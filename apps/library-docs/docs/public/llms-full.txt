@@ -8850,7 +8850,7 @@ Each major sketch capability has its own step-by-step visual guide with live sta
 |---|---|
 | [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, live **Active outline mobility** (DOF), inline formulas, **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), **Fillet** / **Chamfer** corner batches, and linear circle patterns |
 | [Curves, equations, bands & text](/studio/sketches/curves-bands-text) | Parametric & explicit **Equation curve** presets (Harmonic cam, Sine plate, Teardrop foil, Hyperbolic arch), **Spline** tangent handles, exact **Ellipse** & **Bézier** curves, **Band** pulley belts, and **Text** + **Explode text** |
-| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Find open ends**, **Find overlaid lines**, associative multi-instance **Offset** (`Miter` / `Round` / `Bevel`), **Object snaps**, **Link face outline + inset**, tilted planes, and DXF / image tracing |
+| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, associative **Offset**, 3D-space planes & face projection, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
 
 ---
 
@@ -9172,59 +9172,75 @@ Every created offset stays listed under **OFFSET** (`#1`, `#2`, ...) with live i
 
 ![Rectangle with associative 2x 4 mm Outward Round offset showing Closed profile ready (3) and live offset controls](/shots/studio/sketches/stage-11-associative-offset.jpg)
 
-## 2. Trim (`T`), Extend (`E`), Split (`K`) & diagnostics
+## 2. Trim (`T`), Extend (`E`), Split (`K`), Centre arc (`Q`) & gap cuts
 
 | Key | Tool | Behavior |
 |---|---|---|
-| <kbd>T</kbd> | **Trim** | Click any segment to clip it back to the nearest crossing geometry, or drag across up to three straight segments in one stroke |
+| <kbd>T</kbd> | **Trim** | Click any segment to clip it back to the nearest crossing geometry, or drag across up to three straight segments in one stroke. On a single settled circle, line, arc, or polyline, **Trim** also unlocks `Cut circle gap` / `Cut line gap` / `Cut arc gap` / `Cut polyline gap` to punch an exact **Gap length** (`mm`) opening at your click point |
 | <kbd>E</kbd> | **Extend** | Click near the open end of a line or arc to extend it smoothly until it meets the next sketch entity |
-| <kbd>K</kbd> | **Split** | Click anywhere along a line, arc, or circle to insert a split vertex for selective trimming or constraining |
+| <kbd>K</kbd> | **Split** | Click anywhere along a line, arc, or circle to insert a split vertex for selective trimming, constraining, or anchoring an arc |
+| <kbd>Q</kbd> | **Centre arc** | Click the arc centre, the start point (setting radius), then sweep to the end point; joins neatly with lines meeting its ends |
 
-### Fixing open contours & duplicate lines
-When a complex drawn outline refuses to close or extrude, use the two built-in diagnostics at the top of the sketch panel:
-
-- **Find open ends**: highlights every unconnected endpoint (`Open A`, `Open B`, ...) with dashed orange callouts and coordinates so you can seal microscopic breaks immediately—or click **Finish open path (Thin extrude)** if the open chain is intentional.
-- **Find overlaid lines**: detects collinear overlapping or duplicate segments so hidden double lines never corrupt downstream Booleans or extrusions.
+![Open horizontal line extended to a vertical boundary with Extend, split at midpoint with Split, and anchored to a 90-degree Centre arc](/shots/studio/sketches/stage-22-centre-arc-extend-split.jpg)
 
 ![Trim tool clipping intersecting rectangle and circle segments, displaying 1 closed and 2 open ends alongside expanded 6/6 Object snaps](/shots/studio/sketches/stage-19-trim-and-osnaps.jpg)
 
-## 3. Outline transforms (Translate, Rotate, Mirror)
+### Fixing open contours & duplicate lines
+When a complex drawn outline refuses to close or extrude, use the two built-in diagnostics in the sketch panel:
 
-When a closed outline is active in **Select** (<kbd>S</kbd>), you can reposition or duplicate it directly inside the sketch:
+- **Find open ends**: highlights every unconnected endpoint (`Open A`, `Open B`, ...) with dashed orange callouts and coordinates so you can seal microscopic breaks immediately—or click **Finish open path (Thin extrude)** if the open chain is intentional.
+- **Find overlaid lines** (available in **Select** <kbd>S</kbd>): scans all straight segments for exact collinear overlaps, groups every duplicate set (`Group 1 · 2 segments`), highlights each occurrence on canvas, and provides **Select highlighted edge** and **Trim highlighted edge** so hidden double lines never corrupt downstream Booleans or extrusions.
 
-- **Translate** (`dx`, `dy` mm): shifts an outline precisely along sketch X/Y without recreating its constraints.
-- **Rotate** (pivot X/Y + angle in degrees): rotates the outline cleanly about a chosen pivot point.
-- **Mirror**: mirrors an outline across a chosen construction or reference edge.
+![Two adjacent rectangles sharing an exact vertical edge diagnosed by Find overlaid lines, highlighting Group 1 with Select highlighted edge and Trim highlighted edge actions](/shots/studio/sketches/stage-25-overlaid-lines.jpg)
 
-## 4. Object snaps & Alignment guides
+## 3. In-place outline transforms (Move, Rotate, Mirror)
+
+When a single closed straight polygon (3–16 points) is active in **Select** (<kbd>S</kbd>) or **Dimension** (<kbd>D</kbd>), three coordinate-level transform editors appear below **Constraints**:
+
+- **Move outline…** (`ΔX`, `ΔY` mm → **Apply move**): shifts the active outline in sketch X/Y while preserving horizontal/vertical and edge-length constraints (replaces in place, no copy).
+- **Rotate outline…** (**Angle** in degrees + **Pivot** → **Apply rotation**): rotates the outline about its first point or a custom pivot. Outlines with horizontal/vertical constraints accept exact `90°` multiples (`90°`, `180°`, `270°`) and automatically swap `H` ↔ `V` constraints rather than silently dropping them; unconstrained outlines rotate to any finite angle.
+- **Mirror outline in place…** (**Mirror line** `X = coordinate` or `Y = coordinate` → **Apply mirror**): reflects the active outline across a sketch axis line while preserving side IDs and orthogonal constraints.
+
+![Asymmetric L-profile translated by 15 mm X and 10 mm Y, rotated 90 degrees with H/V constraints preserved, and open Mirror outline in place controls](/shots/studio/sketches/stage-23-outline-transforms.jpg)
+
+## 4. Object snaps, Alignment guides & precision helpers
 
 Expand **Object snaps** (`6/6`) in the sketch panel to toggle all 6 geometric snap modes independently:
 
 - **Endpoint**, **Midpoint**, **Centre**, **Quadrant**, **Origin**, and **Edge crossing**.
 - **Alignment guides**: projects live horizontal and vertical dashed inference lines from existing endpoints, midpoints, arc centres, and the sketch origin so points align cleanly as you draw or drag.
-- Additional precision helpers activate automatically when relevant: **Two-point snap**, circle-from-chord placement, and **Arc extension snap**.
+- **Circle from two points** (available when **Circle** <kbd>C</kbd> is active before placing a centre): pick two chord points on canvas, type **Radius (mm)**, and click `Use circle 1` or `Use circle 2` to place the exact circle passing through both points.
+- **Two-point snap** (available whenever two or more reference points exist in the sketch): pick two endpoints, choose **Ratio** (e.g. `0.5` for exact midpoint) or **Distance (mm)**, inspect the cyan `Calculated` marker on canvas, and press **Use point**.
 
-## 5. Face sketches, Link face outline + inset & tilted planes
+![Circle from two points placed through construction chord endpoints alongside active Two-point snap displaying the cyan Calculated midpoint at Ratio 0.5](/shots/studio/sketches/stage-24-precision-helpers.jpg)
 
-When you select a planar face of a 3D solid before pressing <kbd>S</kbd> (**Sketch**), the panel header reads `SKETCH · ... · on face` (`Plane: Selected face`) and exposes three face-reuse actions:
+## 5. Sketching anywhere in 3D space: faces, tilted & construction planes
 
-- **Use its outline**: copies the face's outer boundary and inner holes into the sketch as editable profile shapes.
-- **As references**: copies the face's edges as dashed construction geometry for snapping and dimensioning.
-- **Link face outline + inset**: creates a live associative link to a single planar face with a straight outer loop and no holes, generating an automatic inward wall inset at your chosen **Offset** distance. Whenever the upstream solid changes size, the linked face outline and inset pocket regenerate automatically.
+You are never restricted to the ground `XY (top)` plane. Studio supports placing a 2D sketch on any plane in 3D space:
+
+1. Coordinate planes: switch **Plane** between `XY (top)`, `XZ (front)`, and `YZ (right)`.
+2. Offset and tilted planes: set **Offset** (`±10,000 mm` along plane normal) and **Angle** (`±89°` about the local X axis) directly in the sketch panel (blur or press <kbd>Tab</kbd> to apply without finishing).
+3. Any planar 3D face (`Selected face`): select a planar face on a solid before pressing <kbd>S</kbd> (**Sketch**). The header reads `SKETCH · ... · on face` and exposes **Use its outline** (copies outer loop and holes as editable profile shapes), **As references** (projects edges and holes as dashed construction guides), and **Link face outline + inset** (for hole-free straight faces—associatively updates whenever the upstream solid changes).
+4. Construction planes (**Construct** menu): create an **Offset Plane**, **Angle Plane**, **Tangent Plane** (tangent to cylindrical or curved surfaces), **3-Point Plane**, or **Midplane**, then pick that plane in the sketch **Plane** selector.
+5. 3-vertex or midpoint planes: launch from the command palette (<kbd>Space</kbd>) with vertex selections.
+6. True 3D wireframe sketches: when a curve or frame must move freely across X, Y, and Z rather than lying on one plane, use **3D Sketch** in the **Frames** workflow.
+
+![NEMA-17 motor bracket top face with Selected face sketch active and all outer edges plus five holes projected as dashed construction references via As references](/shots/studio/sketches/stage-26-face-projection.jpg)
 
 ![Face-attached sketch on top of an extruded solid using Link face outline + inset, showing Closed profile ready (2) and Plane Selected face](/shots/studio/sketches/stage-12-face-link-inset.jpg)
 
-### Offset, tilted & construction planes
-- **Offset** (`mm`) and **Angle** (`°`) in the sketch panel lift or tilt any coordinate or face sketch plane (for example `Offset = 15 mm`, `Angle = 30°`, shown in the top pill as `Sketch · 30° tilted plane`) while keeping sketch-local coordinates intact.
-- From the command palette (<kbd>Space</kbd>), you can also start sketches on **Midpoint**, **3-Vertex**, or named **Construction plane** references.
-
 ![30 degree tilted sketch plane offset by 15 mm with an open polyline diagnosed by Find open ends (Open A and Open B callouts) and Finish open path (Thin extrude)](/shots/studio/sketches/stage-21-tilted-plane-open-ends.jpg)
 
-## 6. DXF import/export & Trace image
+## 6. DXF import/export & Reference Canvas auto-trace
 
-- DXF export: any finished sketch can be exported to standard `AC1015` DXF (preserving lines, arcs, circles, slots, and hole loops; Bézier curves are omitted from DXF).
-- DXF import and underlay: import existing 2D `.dxf` drawings as editable sketch loops or reference underlays; `.dwg` files are detected with a clear conversion notice to save/convert to `.dxf` first.
-- Reference image canvas: attach a calibrated image canvas to a plane (`CANVASES` in the left tree) to trace real-world profiles, brackets, or gaskets directly with **Line**, **Arc**, and **Spline**.
+- DXF export: any finished sketch can be exported from its history item to standard `AC1015` DXF (preserving lines, arcs, circles, slots, and hole loops; Bézier curves are omitted from DXF).
+- DXF import (**Specs** tab → **Drafts** → **Add drawing** `+`): upload a `.dxf` file to create an editable sketch draft and reference underlay. Studio extracts the outer dimensions and hole diameters into the **Drafts** list so you can inspect, edit, and click **Confirm** per dimension. `.dwg` files are detected with a notice to convert to `.dxf` first.
+
+![DXF flange imported into Specs Drafts showing editable sketch contours on XY and per-dimension Confirm controls with width confirmed at 80 mm](/shots/studio/sketches/stage-27-dxf-import-draft.jpg)
+
+- **Reference Canvas** & **Canvas to Sketch** (**Construct** → **Reference Canvas** or `CANVASES +` in the left **Tree**): attach a PNG, JPEG, or SVG image to `XY Plane`, `XZ Plane`, `YZ Plane`, or a construction plane, tune **Opacity**, position, and **Calibrate 2 points** to real-world millimetres, then either trace manually in Sketch or click **Canvas to Sketch** to auto-extract outer and hole loops (**Channel** `Auto` / `Transparency` / `Brightness`, **Curve mode** `Polylines` / `Splines`, **Threshold**, **Simplify**, **Include holes**) and commit directly via **Create Sketch** or **Create & Edit**.
+
+![Reference Canvas panel running Canvas to Sketch auto-trace on a mounting plate silhouette, previewing 1 outer and 3 hole loops in cyan ready for Create Sketch](/shots/studio/sketches/stage-28-reference-canvas-trace.jpg)
 
 ---
 
