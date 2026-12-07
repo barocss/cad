@@ -71,7 +71,7 @@ Every tool key works even while a numeric field has focus (pressing a tool key e
 While drawing or editing a profile, the right-hand sketch inspector shows live readiness badges right under the `SKETCH` title:
 
 - Profile readiness badge: shows `Draw a profile` when empty, `Open contour (N open ends)` when segments are not yet closed, or `Closed profile ready (N)` once one or more valid closed loops (including **Equation curve** loops and **Band** belts) are ready for 3D modeling.
-- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, or `Band profile`.
+- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, `Ellipse`, `Band profile`, or `Complex outline (64+ seg)` (for dense exploded text or imported contours beyond the 64-segment solver cap).
 
 Double-click any inline dimension pill on the canvas (`width` / `height` on a rectangle, or `len` / `rad` on a closed polygon) to edit it directly on screen:
 
@@ -92,7 +92,15 @@ As soon as the sketch reaches `Closed profile ready`, a quick **Extrude** button
 
 ![Extruded 80 x 50 x 8 mm plate with circular bore and slot created directly from one multi-loop sketch](/shots/studio/sketches/stage-02-multi-loop-plate-3d.jpg)
 
-## 5. Corner fillet & chamfer quick reference {#chamfer-a-sketch-corner}
+## 5. Mixed Line + Arc tangent chains & Thin Extrude open paths
+
+Press <kbd>L</kbd> (**Line**) to start a chain, then press <kbd>A</kbd> (**Arc**) mid-chain to sweep a tangent arc and <kbd>L</kbd> again to continue straight segments back to the start point. Studio automatically infers tangency markers (`T`) at smooth line-arc joints and displays live arc radius pills (`R26`).
+
+![Closed arch profile built with a single Line and Arc chain showing R26 arc, H/V glyphs, tangency markers, and Under-constrained 4 DOF](/shots/studio/sketches/stage-13-line-arc-arch.jpg)
+
+- Open paths: an open polyline or Bézier curve does not need to close if you want a thin-walled rib or stiffener—click **Finish open path (Thin extrude)** in the right-hand panel to finish directly as an open path for Thin Extrude.
+
+## 6. Corner fillet & chamfer quick reference {#chamfer-a-sketch-corner}
 
 With **Select** (<kbd>S</kbd>), pick one or more corners on an independent closed outline (<kbd>Shift</kbd> adds corners or selects a chain of straight edges):
 
@@ -100,7 +108,7 @@ With **Select** (<kbd>S</kbd>), pick one or more corners on an independent close
 - Convex and reflex corners can be edited in the same batch; one **Undo** restores the entire pre-batch outline.
 - See [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions#batch-corner-fillet-and-chamfer) for full stage screenshots and rules.
 
-## 6. Reopening sketches & parameter bindings
+## 7. Reopening sketches & parameter bindings
 
 Any finished sketch can be reopened from the feature tree or via the **Edit Sketch** toast action. Reopening preserves geometric constraints, side IDs, and parameter bindings:
 

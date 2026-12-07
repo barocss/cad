@@ -35,8 +35,10 @@ Every created offset stays listed under **OFFSET** (`#1`, `#2`, ...) with live i
 ### Fixing open contours & duplicate lines
 When a complex drawn outline refuses to close or extrude, use the two built-in diagnostics at the top of the sketch panel:
 
-- **Find open ends**: highlights every unconnected endpoint (`PathGap`) on canvas and offers guided gap inspection/closing so you can seal microscopic breaks immediately.
+- **Find open ends**: highlights every unconnected endpoint (`Open A`, `Open B`, ...) with dashed orange callouts and coordinates so you can seal microscopic breaks immediately—or click **Finish open path (Thin extrude)** if the open chain is intentional.
 - **Find overlaid lines**: detects collinear overlapping or duplicate segments so hidden double lines never corrupt downstream Booleans or extrusions.
+
+![Trim tool clipping intersecting rectangle and circle segments, displaying 1 closed and 2 open ends alongside expanded 6/6 Object snaps](/shots/studio/sketches/stage-19-trim-and-osnaps.jpg)
 
 ## 3. Outline transforms (Translate, Rotate, Mirror)
 
@@ -48,9 +50,9 @@ When a closed outline is active in **Select** (<kbd>S</kbd>), you can reposition
 
 ## 4. Object snaps & Alignment guides
 
-Expand **Object snaps** in the sketch panel to toggle all 6 geometric snap modes independently:
+Expand **Object snaps** (`6/6`) in the sketch panel to toggle all 6 geometric snap modes independently:
 
-- **Endpoint**, **Midpoint**, **Center**, **Quadrant**, **Intersection**, and **Tangent**.
+- **Endpoint**, **Midpoint**, **Centre**, **Quadrant**, **Origin**, and **Edge crossing**.
 - **Alignment guides**: projects live horizontal and vertical dashed inference lines from existing endpoints, midpoints, arc centres, and the sketch origin so points align cleanly as you draw or drag.
 - Additional precision helpers activate automatically when relevant: **Two-point snap**, circle-from-chord placement, and **Arc extension snap**.
 
@@ -65,8 +67,10 @@ When you select a planar face of a 3D solid before pressing <kbd>S</kbd> (**Sket
 ![Face-attached sketch on top of an extruded solid using Link face outline + inset, showing Closed profile ready (2) and Plane Selected face](/shots/studio/sketches/stage-12-face-link-inset.jpg)
 
 ### Offset, tilted & construction planes
-- **Offset** (`mm`) and **Angle** (`°`) in the sketch panel lift or tilt any coordinate or face sketch plane while keeping sketch-local coordinates intact.
+- **Offset** (`mm`) and **Angle** (`°`) in the sketch panel lift or tilt any coordinate or face sketch plane (for example `Offset = 15 mm`, `Angle = 30°`, shown in the top pill as `Sketch · 30° tilted plane`) while keeping sketch-local coordinates intact.
 - From the command palette (<kbd>Space</kbd>), you can also start sketches on **Midpoint**, **3-Vertex**, or named **Construction plane** references.
+
+![30 degree tilted sketch plane offset by 15 mm with an open polyline diagnosed by Find open ends (Open A and Open B callouts) and Finish open path (Thin extrude)](/shots/studio/sketches/stage-21-tilted-plane-open-ends.jpg)
 
 ## 6. DXF import/export & Trace image
 

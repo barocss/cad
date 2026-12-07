@@ -8905,7 +8905,7 @@ Every tool key works even while a numeric field has focus (pressing a tool key e
 While drawing or editing a profile, the right-hand sketch inspector shows live readiness badges right under the `SKETCH` title:
 
 - Profile readiness badge: shows `Draw a profile` when empty, `Open contour (N open ends)` when segments are not yet closed, or `Closed profile ready (N)` once one or more valid closed loops (including **Equation curve** loops and **Band** belts) are ready for 3D modeling.
-- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, or `Band profile`.
+- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, `Ellipse`, `Band profile`, or `Complex outline (64+ seg)` (for dense exploded text or imported contours beyond the 64-segment solver cap).
 
 Double-click any inline dimension pill on the canvas (`width` / `height` on a rectangle, or `len` / `rad` on a closed polygon) to edit it directly on screen:
 
@@ -8926,7 +8926,15 @@ As soon as the sketch reaches `Closed profile ready`, a quick **Extrude** button
 
 ![Extruded 80 x 50 x 8 mm plate with circular bore and slot created directly from one multi-loop sketch](/shots/studio/sketches/stage-02-multi-loop-plate-3d.jpg)
 
-## 5. Corner fillet & chamfer quick reference {#chamfer-a-sketch-corner}
+## 5. Mixed Line + Arc tangent chains & Thin Extrude open paths
+
+Press <kbd>L</kbd> (**Line**) to start a chain, then press <kbd>A</kbd> (**Arc**) mid-chain to sweep a tangent arc and <kbd>L</kbd> again to continue straight segments back to the start point. Studio automatically infers tangency markers (`T`) at smooth line-arc joints and displays live arc radius pills (`R26`).
+
+![Closed arch profile built with a single Line and Arc chain showing R26 arc, H/V glyphs, tangency markers, and Under-constrained 4 DOF](/shots/studio/sketches/stage-13-line-arc-arch.jpg)
+
+- Open paths: an open polyline or Bézier curve does not need to close if you want a thin-walled rib or stiffener—click **Finish open path (Thin extrude)** in the right-hand panel to finish directly as an open path for Thin Extrude.
+
+## 6. Corner fillet & chamfer quick reference {#chamfer-a-sketch-corner}
 
 With **Select** (<kbd>S</kbd>), pick one or more corners on an independent closed outline (<kbd>Shift</kbd> adds corners or selects a chain of straight edges):
 
@@ -8934,7 +8942,7 @@ With **Select** (<kbd>S</kbd>), pick one or more corners on an independent close
 - Convex and reflex corners can be edited in the same batch; one **Undo** restores the entire pre-batch outline.
 - See [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions#batch-corner-fillet-and-chamfer) for full stage screenshots and rules.
 
-## 6. Reopening sketches & parameter bindings
+## 7. Reopening sketches & parameter bindings
 
 Any finished sketch can be reopened from the feature tree or via the **Edit Sketch** toast action. Reopening preserves geometric constraints, side IDs, and parameter bindings:
 
@@ -9023,7 +9031,9 @@ Instead of leaving corner rounding only to 3D features, you can round or bevel 2
 Circles drawn inside a closed polygon outline attach to that outline so you can constrain them directly against outline edges and vertices:
 
 - Constrain a hole's centre distance (`dx` / `dy` / Euclidean), wall clearance gap to an edge, or tangency / concentricity with other circles or arcs.
-- Select a single attached circle in **Select** (<kbd>S</kbd>) to create a 1D **Linear pattern** along `X` or `Y` with parametric `Spacing` and `Count`. Derived copies stay linked to the seed circle and can themselves be referenced by pattern-copy dimensions.
+- Select a single attached circle in **Select** (<kbd>S</kbd>) to create a 1D linear pattern (`LINEAR PATTERNS`) along `X` or `Y` with parametric spacing (`20 mm`) and count (`× 3`). Derived copies stay linked to the seed circle and can themselves be referenced by pattern-copy dimensions.
+
+![Closed outline with a 3x Linear Circle Pattern (sp1, 20 mm spacing along +X) and a diagonal read-only Reference Dimension (73.79)](/shots/studio/sketches/stage-20-pattern-and-refdim.jpg)
 
 ## 8. Redundancy & conflict diagnostics
 
@@ -9071,6 +9081,10 @@ Once the badge reads `Closed profile ready (1)`, click **Extrude** in the top ba
 
 ![3D Harmonic cam solid extruded directly from the parametric Equation curve sketch](/shots/studio/sketches/stage-07-equation-cam-3d.jpg)
 
+For open wave or profile shapes defined as `y = f(x)`, switch to **Explicit y = f(x)** (for example the built-in **Sine plate** preset `10 * sin(x / 10) + 16` with `Close to X axis`):
+
+![Explicit y = f(x) Sine plate equation curve closed cleanly to the X axis, ready for direct 3D extrusion](/shots/studio/sketches/stage-16-equation-sine-plate.jpg)
+
 ## 2. Splines (`P`) & draggable tangent handles
 
 Press <kbd>P</kbd> (**Spline**) and click sequential fit points. Click the starting point to close the loop (or switch tools to leave it open).
@@ -9092,12 +9106,16 @@ Click three points: centre, end of the first semi-axis (`Rx` and rotation angle)
 - Aspect ratios narrower than `1 : 5` are refused (use **Slot** or **Spline** instead).
 - Click **Make curves of the sketch** to convert a kept main-shape ellipse into an exact degree-2 rational ellipse curve for **Loft** or **Sweep**.
 
+![Exact Ellipse drawn with tool I showing Rx, Ry, Angle controls in the ELLIPSE section and 192 tangent arcs](/shots/studio/sketches/stage-14-ellipse-exact.jpg)
+
 ### Bézier (`B`)
 Click 3 control points for a quadratic Bézier or 4 control points for a cubic Bézier.
 
 - The solid curve starts along the first control leg and arrives along the last without passing through the interior poles.
 - Edit exact pole coordinates in the **BÉZIER** section while it is the active shape.
-- A Bézier curve is never part of a closed sketch profile; click **Make curves of the sketch** to promote it into a single exact polynomial 3D curve usable as a **Loft** guide or **Sweep** path.
+- Click **Make curves of the sketch** to promote it into a single exact polynomial 3D curve usable as a **Loft** guide or **Sweep** path, or click **Finish open path (Thin extrude)** to extrude a thin wall directly along the Bézier curve.
+
+![Cubic Bézier curve with 4 control points, dashed control polygon, BÉZIER coordinate table, and Finish open path (Thin extrude)](/shots/studio/sketches/stage-15-cubic-bezier.jpg)
 
 ## 4. Pulley belt Bands (`M`)
 
@@ -9121,8 +9139,14 @@ Moving a source pulley, changing its radius, or binding **Offset** / **Width** t
 Press <kbd>G</kbd> (**Text**) and click an anchor point on the sketch plane to configure 2D typography for engraving, embossing, or stencil cuts:
 
 1. In **SKETCH TEXT**, enter your string in **Text**, select a `.ttf` TrueType font file, and tune **Size** (mm), **Anchor X** / **Anchor Y**, **Angle**, **Tracking**, and curve **Tol** (mm).
-2. Click **Place text** to commit the text entity onto the sketch plane.
-3. Click **Explode text** to convert the TrueType glyph outlines into editable closed sketch loops ready for **Extrude** (boss emboss or cut engrave).
+2. Uploading a `.ttf` font places the live text preview directly at your anchor (or click **Place text** / **Add another**).
+3. Click **Explode text** to convert the TrueType glyph outlines (including inner counters such as the holes inside `A` and `D`) into editable closed sketch curves ready for **Extrude** (boss emboss or cut engrave).
+
+![Exploded TrueType text CAD converted into 5 closed curve loops ready for direct extrusion](/shots/studio/sketches/stage-17-text-exploded.jpg)
+
+Click **Extrude** in the top bar right after **Explode text** to generate exact 3D embossed lettering with preserved inner counters:
+
+![3D solid CAD lettering extruded directly from exploded TrueType sketch text](/shots/studio/sketches/stage-18-text-extruded-3d.jpg)
 
 ---
 
@@ -9159,8 +9183,10 @@ Every created offset stays listed under **OFFSET** (`#1`, `#2`, ...) with live i
 ### Fixing open contours & duplicate lines
 When a complex drawn outline refuses to close or extrude, use the two built-in diagnostics at the top of the sketch panel:
 
-- **Find open ends**: highlights every unconnected endpoint (`PathGap`) on canvas and offers guided gap inspection/closing so you can seal microscopic breaks immediately.
+- **Find open ends**: highlights every unconnected endpoint (`Open A`, `Open B`, ...) with dashed orange callouts and coordinates so you can seal microscopic breaks immediately—or click **Finish open path (Thin extrude)** if the open chain is intentional.
 - **Find overlaid lines**: detects collinear overlapping or duplicate segments so hidden double lines never corrupt downstream Booleans or extrusions.
+
+![Trim tool clipping intersecting rectangle and circle segments, displaying 1 closed and 2 open ends alongside expanded 6/6 Object snaps](/shots/studio/sketches/stage-19-trim-and-osnaps.jpg)
 
 ## 3. Outline transforms (Translate, Rotate, Mirror)
 
@@ -9172,9 +9198,9 @@ When a closed outline is active in **Select** (<kbd>S</kbd>), you can reposition
 
 ## 4. Object snaps & Alignment guides
 
-Expand **Object snaps** in the sketch panel to toggle all 6 geometric snap modes independently:
+Expand **Object snaps** (`6/6`) in the sketch panel to toggle all 6 geometric snap modes independently:
 
-- **Endpoint**, **Midpoint**, **Center**, **Quadrant**, **Intersection**, and **Tangent**.
+- **Endpoint**, **Midpoint**, **Centre**, **Quadrant**, **Origin**, and **Edge crossing**.
 - **Alignment guides**: projects live horizontal and vertical dashed inference lines from existing endpoints, midpoints, arc centres, and the sketch origin so points align cleanly as you draw or drag.
 - Additional precision helpers activate automatically when relevant: **Two-point snap**, circle-from-chord placement, and **Arc extension snap**.
 
@@ -9189,8 +9215,10 @@ When you select a planar face of a 3D solid before pressing <kbd>S</kbd> (**Sket
 ![Face-attached sketch on top of an extruded solid using Link face outline + inset, showing Closed profile ready (2) and Plane Selected face](/shots/studio/sketches/stage-12-face-link-inset.jpg)
 
 ### Offset, tilted & construction planes
-- **Offset** (`mm`) and **Angle** (`°`) in the sketch panel lift or tilt any coordinate or face sketch plane while keeping sketch-local coordinates intact.
+- **Offset** (`mm`) and **Angle** (`°`) in the sketch panel lift or tilt any coordinate or face sketch plane (for example `Offset = 15 mm`, `Angle = 30°`, shown in the top pill as `Sketch · 30° tilted plane`) while keeping sketch-local coordinates intact.
 - From the command palette (<kbd>Space</kbd>), you can also start sketches on **Midpoint**, **3-Vertex**, or named **Construction plane** references.
+
+![30 degree tilted sketch plane offset by 15 mm with an open polyline diagnosed by Find open ends (Open A and Open B callouts) and Finish open path (Thin extrude)](/shots/studio/sketches/stage-21-tilted-plane-open-ends.jpg)
 
 ## 6. DXF import/export & Trace image
 
