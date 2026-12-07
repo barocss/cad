@@ -57,6 +57,35 @@ Order matters in parametric B-rep modeling. Following the classic engineering se
 
 ![Step 3: Completed variable-radius conic fillet block and hollowed 2.5 mm Shell case with chamfered interior corners](/shots/studio/modeling/fillet-chamfer-shell.jpg)
 
+## Feature-by-feature option reference (Fillet, Chamfer, Shell, Draft & Split)
+
+<ModelingVideo
+  src="/videos/studio/modeling/solid-modify-deep-dive.mp4"
+  poster="/shots/studio/modeling/solid-deep/stage-05-fillet-variable-g2.jpg"
+  caption="Solid Modify option deep dive: Curvature (G2) Fillet with Tension control, Shell 3 mm followed by outer-corner Chamfer, and 8° Draft followed by an oblique X+Y=57 mitre Split into two bodies."
+/>
+
+### Fillet (`Shift+F`) advanced profiles & stations
+- **Type**: **Edge** (picked edges or all edges of a picked face), **Face** (tangent blend between two faces), or **Full round** (center top face replaced by a full tangent arc).
+- **Radius mode**: **Constant** or **Varying** (set **Radius**, **End radius**, and optional interior stations under **Radius controls**: **Ends**, **Ends and interior**, or **Ends and two interior points** by `%` position).
+- **Section**: **Circular** (exact arc), **Conic** (adjustable **Rho** `0..1`), or **Curvature (G2)** (adjustable **Tension** `0..1` for smooth Class-A highlight transitions).
+- **Step roll-over** (**Strict** vs **Roll over step**) and **Keep top edge** (**Off** vs **Keep edge**) control how large blends interact with neighboring steps and rims.
+
+![80 mm top edge blended with Curvature (G2) Fillet at Tension 0.65 showing Type, Radius mode, Section, Step roll-over, and Keep top edge HUD controls](/shots/studio/modeling/solid-deep/stage-05-fillet-variable-g2.jpg)
+
+### Chamfer (`C`) & Shell ordering
+- **Chamfer** supports three profiles under **Type**: **Equal (45°)**, **Two distances** (independent **Distance** + **Distance 2** with **Flip**), and **Distance & angle** (**Distance** + **Angle** `0°..90°` with **Flip**).
+- **Shell** removes one or more picked faces and offsets remaining walls inward by **Wall** thickness (`Uniform`).
+- Opening-edge order rule: never fillet or chamfer the edges of the face you plan to open *before* **Shell** (Studio blocks it with `Round the opening after the shell`). Run **Shell** first, then apply **Chamfer** or **Fillet** to the opening rim or outer corners.
+
+![70 x 50 x 26 mm block hollowed first with Shell 3 mm followed by live Chamfer on the outer vertical corner](/shots/studio/modeling/solid-deep/stage-06-chamfer-twodist-shell.jpg)
+
+### Draft & oblique Split
+- **Draft**: tapers selected side walls by **Angle** (`-45°..+45°`) along a pull axis (`+Z` default, cardinal axes, or an inferred tilted pull vector) so moulded and cast parts release cleanly from tooling.
+- **Split**: cuts a solid into two independent bodies along a cardinal plane (**X**, **Y**, **Z**) or an arbitrary oblique mitre plane (**Normal**: **Any direction** with **Normal X**, **Normal Y**, **Normal Z**, and offset **At** in `mm`). Choose **Output side** (**Both**, **Negative**, or **Positive**) to keep both halves or trim away one side.
+
+![Drafted 8 degree block bisected by an oblique Split plane (Normal 1, 1, 0 at X+Y=57 mm, Output side Both) producing 2 clean solids](/shots/studio/modeling/solid-deep/stage-07-draft-mitre-split.jpg)
+
 ## Same models via MCP (`feature_add`)
 
 ```json

@@ -66,6 +66,47 @@ Master the four core operations that build 80% of mechanical parts: **Box** / **
 
 ![Step 4: Final two-body assembly showing the L-bracket alongside the 360° revolved stepped collar](/shots/studio/modeling/solid-basics.jpg)
 
+## Feature-by-feature option reference
+
+<ModelingVideo
+  src="/videos/studio/modeling/solid-create-deep-dive.mp4"
+  poster="/shots/studio/modeling/solid-deep/stage-01-extrude-draft-cut.jpg"
+  caption="Solid Create option deep dive: tapered 8° Extrude + Through all Cut, Symmetric Round-cap Two-sided Thin extrude on an open curve, 270° cutaway Revolve with live 3D arc handle, and 4x Counterbored bolt circle + center Countersunk Hole."
+/>
+
+### Extrude (`E`) options
+- **Distance** & **Draft** (`-60°..+60°`): extrude straight or tapered mold-ready walls in one step.
+- **Operation**: **Join to body**, **Cut from body**, **New body**, or **Intersect**.
+- **Depth**: **Distance** (exact mm), **Through all** (cuts cleanly through the entire target body regardless of thickness), or **To face** (terminates flush on another body's face).
+- **Region**: when a sketch contains multiple enclosed loops, extrude **All regions** or pick an individual `Region 1`, `Region 2`, etc.
+
+![Tapered 22 mm 8 degree Extrude block with live Cut from body Through all rectangular pocket preview](/shots/studio/modeling/solid-deep/stage-01-extrude-draft-cut.jpg)
+
+### Thin extrude options
+- Works on both open sketch chains (`Finish open path (Thin extrude)`) and hole-free closed loops.
+- **Thickness** (`mm`), **Side** (**One side**, **Other side**, **Symmetric**), and **End cap** (**Miter**, **Round**, **Square** for open curves).
+- **Extent**: **Distance**, **Symmetric**, **Two sides** (independent **Distance 1**, **Distance 2**, **Draft**, and **Draft 2**), or **To object**, plus **Start offset** (`mm`).
+
+![Open L-curve extruded with Thin extrude using 3 mm Symmetric wall, Round end caps, Two sides (16 mm and 6 mm), and 4 degree Draft](/shots/studio/modeling/solid-deep/stage-02-thin-extrude-open.jpg)
+
+### Revolve options
+- **Axis**: choose **Sketch X**, **Sketch Y**, or click any straight 3D edge lying in the sketch plane (linked associatively to the upstream edge).
+- **Angle** (`1°..360°`): enter any partial cutaway angle (for example `270°`) or drag the live 3D circular arc handle in the viewport to inspect internal bores and shoulders.
+
+![Stepped hub revolved 270 degrees about Sketch Y showing cutaway internal bore and interactive 3D angle drag arc](/shots/studio/modeling/solid-deep/stage-03-revolve-cutaway.jpg)
+
+### Hole (`H`) types, bolt patterns & presets
+- Six hole types under **Type**:
+  - **Through**: straight clearance bore through the entire body.
+  - **To a depth**: flat-bottom blind bore to exact **Depth**.
+  - **Blind with 118° drill point**: standard twist-drill conical tip on `+Z` top faces, showing live total depth including the `118°` cone height.
+  - **Counterbored**: socket-head cap screw seat (**Counterbore Ø** + **Counterbore depth**), **Through** or **To a depth**.
+  - **Countersunk**: `90°` flat-head seat (**Countersink Ø**), **Through** or **To a depth**.
+  - **Tapped**: ISO metric threads (`M3`–`M20`, auto-sizing the tap-drill diameter and carrying cosmetic thread callouts into 2D Drawings—load fastener sizes in **Library** first when starting from a blank part).
+- Built-in patterning under **Copies**: **One hole**, **In a row** (**Count** `2..64`, `Step X` / `Step Y`), or **On a circle** (instant bolt circle with **Count** `2..64` and `Circle centre` coordinates), plus **Hole presets** for one-click standard clearances.
+
+![Flange block with 4x Counterbored bolt circle (On a circle) and live center Countersunk Ø16 x 90 degree Hole preview with 3D rim drag handles](/shots/studio/modeling/solid-deep/stage-04-hole-cbore-tapped.jpg)
+
 ## Same model via MCP (`feature_add`)
 
 With the ergonomic MCP normalizer, you can create the exact two-body scene above in one `feature_add` call after setting `plateW = 76` and `plateD = 48`:
