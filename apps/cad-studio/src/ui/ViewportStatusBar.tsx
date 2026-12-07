@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type MutableRefObject } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -6,6 +6,7 @@ import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { MeshAssemblyGpuDrivenStats } from '../viewport/meshAssembly';
 import { GPU_DRIVEN_INSTANCE_THRESHOLD } from '../viewport/meshAssembly';
 import { computeQuickMeasurement } from '../app/quickMeasurement';
+import { useExclusivePopover } from '../app/popoverBus';
 import { formatShortcutBinding, formatShortcutKbd, type RepeatableTarget } from '../app/repeatCommand';
 import { Icon } from './atoms';
 import { CursorReadout } from './CursorReadout';
@@ -64,6 +65,8 @@ export interface ViewportStatusBarProps {
   readonly cursorSink: MutableRefObject<((p: Vec3 | null) => void) | null>;
   readonly navigationControls?: StatusBarNavigationControls;
   readonly repeatCommand?: StatusBarRepeatCommand;
+  /** Collapse navigation controls behind a compact single-row `Nav ▾` popover to maximize 3D canvas area. */
+  readonly compactNav?: boolean;
 }
 
 /** Bottom-left viewport status bar showing live Quick Measurement above projection/body/timing readout. */
@@ -87,7 +90,11 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
   cursorSink,
   navigationControls,
   repeatCommand,
+  compactNav = false,
 }: ViewportStatusBarProps) {
+  const [navOpen, setNavOpen] = useState(false);
+  const navAnchorRef = useRef<HTMLDivElement>(null);
+  useExclusivePopover('nav', compactNav && navOpen, () => setNavOpen(false));
   const quickReadout = useMemo(() => {
     if (!quickMeasurementEnabled || hideQuickMeasurement || modelUnavailable || !fresh || busy) {
       return null;
@@ -131,9 +138,80 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
   const lockedAxes = navPrefs
     ? (['yaw', 'pitch', 'roll'] as const).filter(axis => navPrefs.viewAngleLock[axis])
     : [];
+  const activePresetLabel = navPrefs
+    ? (NAVIGATION_PRESETS.find(p => p.id === navPrefs.preset)?.label ?? 'Default')
+    : 'Default';
+
+  const navControlsContent = nav && navPrefs ? (
+    <>
+      <select
+        className="nav-status-select"
+        aria-label="Navigation preset"
+        title="Switch CAD navigation preset"
+        value={navPrefs.preset}
+        onChange={e => nav.setPreset(e.target.value as NavigationPresetId)}
+      >
+        {NAVIGATION_PRESETS.map(p => (
+          <option key={p.id} value={p.id}>
+            {p.label}{p.id === navPrefs.preset && navPrefs.overrides.length > 0 ? ' *' : ''}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className={navPrefs.freeOrbit ? 'nav-status-btn on' : 'nav-status-btn'}
+        aria-pressed={navPrefs.freeOrbit}
+        title="Toggle Free Orbit trackball mode"
+        onClick={() => nav.setFreeOrbit(!navPrefs.freeOrbit)}
+      >
+        {navPrefs.freeOrbit ? 'Free Orbit' : 'Turntable'}
+      </button>
+      <button
+        type="button"
+        className={navPrefs.orbitAround !== 'view-center' ? 'nav-status-btn on' : 'nav-status-btn'}
+        title="Cycle orbit pivot target"
+        aria-label={`Orbit around ${ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}`}
+        onClick={() => {
+          const idx = ORBIT_PIVOT_ORDER.indexOf(navPrefs.orbitAround);
+          nav.setOrbitAround(ORBIT_PIVOT_ORDER[(idx + 1) % ORBIT_PIVOT_ORDER.length]);
+        }}
+      >
+        Pivot: {ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}
+      </button>
+      {navigationControls?.onOpenGesturePreferences && (
+        <button
+          type="button"
+          className={navigationControls.mouseGesturesEnabled ? 'nav-status-btn on' : 'nav-status-btn'}
+          aria-label="Mouse gesture preferences"
+          title="Customize Mouse Gesture Ring & repeat shortcut"
+          onClick={() => {
+            setNavOpen(false);
+            navigationControls.onOpenGesturePreferences?.();
+          }}
+        >
+          <Icon name="gesture" small />
+          <span>Gestures</span>
+        </button>
+      )}
+      {navigationControls?.onOpenPreferences && (
+        <button
+          type="button"
+          className="nav-status-btn"
+          aria-label="Navigation preferences"
+          title="Open navigation preferences"
+          onClick={() => {
+            setNavOpen(false);
+            navigationControls.onOpenPreferences?.();
+          }}
+        >
+          <Icon name="tune" small />
+        </button>
+      )}
+    </>
+  ) : null;
 
   return (
-    <div className="corner-left">
+    <div className={compactNav ? 'corner-left corner-left-compact' : 'corner-left'}>
       {quickReadout && (
         <div
           className="quick-measure-bar"
@@ -149,10 +227,6 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
           <span className="quick-measure-text">{quickReadout.text}</span>
         </div>
       )}
-      <span className="mono muted" title={statusText}>
-        {statusText}
-        {!modelUnavailable && <CursorReadout sink={cursorSink} />}
-      </span>
       {gpuStats && gpuStats.active && (
         <span
           className="mono"
@@ -191,42 +265,39 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
           </span>
         </span>
       )}
-      {nav && navPrefs && (
-        <div className="nav-status-bar" role="group" aria-label="Viewport navigation controls">
-          <select
-            className="nav-status-select"
-            aria-label="Navigation preset"
-            title="Switch CAD navigation preset"
-            value={navPrefs.preset}
-            onChange={e => nav.setPreset(e.target.value as NavigationPresetId)}
-          >
-            {NAVIGATION_PRESETS.map(p => (
-              <option key={p.id} value={p.id}>
-                {p.label}{p.id === navPrefs.preset && navPrefs.overrides.length > 0 ? ' *' : ''}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className={navPrefs.freeOrbit ? 'nav-status-btn on' : 'nav-status-btn'}
-            aria-pressed={navPrefs.freeOrbit}
-            title="Toggle Free Orbit trackball mode"
-            onClick={() => nav.setFreeOrbit(!navPrefs.freeOrbit)}
-          >
-            {navPrefs.freeOrbit ? 'Free Orbit' : 'Turntable'}
-          </button>
-          <button
-            type="button"
-            className={navPrefs.orbitAround !== 'view-center' ? 'nav-status-btn on' : 'nav-status-btn'}
-            title="Cycle orbit pivot target"
-            aria-label={`Orbit around ${ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}`}
-            onClick={() => {
-              const idx = ORBIT_PIVOT_ORDER.indexOf(navPrefs.orbitAround);
-              nav.setOrbitAround(ORBIT_PIVOT_ORDER[(idx + 1) % ORBIT_PIVOT_ORDER.length]);
-            }}
-          >
-            Pivot: {ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}
-          </button>
+      {compactNav ? (
+        <>
+          {!modelUnavailable && (
+            <span className="mono muted corner-cursor-line">
+              <CursorReadout sink={cursorSink} />
+            </span>
+          )}
+          <div className="corner-left-row" ref={navAnchorRef}>
+            <span className="mono muted corner-status-text" title={statusText}>
+              {statusText.replace(/^Perspective\b/, 'Persp').replace(/^Orthographic\b/, 'Ortho')}
+            </span>
+          {nav && navPrefs && (
+            <div className="nav-popover-anchor">
+              <button
+                type="button"
+                className={navOpen || navPrefs.freeOrbit || navPrefs.orbitAround !== 'view-center' ? 'nav-status-btn on' : 'nav-status-btn'}
+                data-nav-compact-trigger="true"
+                aria-label="Viewport navigation controls"
+                aria-haspopup="dialog"
+                aria-expanded={navOpen}
+                title={`Navigation: ${activePresetLabel} · ${navPrefs.freeOrbit ? 'Free Orbit' : 'Turntable'} · Pivot: ${ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}`}
+                onClick={() => setNavOpen(v => !v)}
+              >
+                <span>{activePresetLabel === 'Default' ? 'Nav' : activePresetLabel}</span>
+                <Icon name={navOpen ? 'expand_more' : 'expand_less'} small />
+              </button>
+              {navOpen && (
+                <div className="card nav-popover" role="dialog" aria-label="Viewport navigation menu">
+                  <div className="nav-status-bar">{navControlsContent}</div>
+                </div>
+              )}
+            </div>
+          )}
           {lockedAxes.length > 0 && (
             <span className="nav-status-tag" title="Active view angle locks">
               Lock: {lockedAxes.map(a => a[0].toUpperCase()).join('')}
@@ -251,30 +322,44 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
               <span className="mono repeat-status-key">{formatShortcutKbd(repeatCommand.shortcut)}</span>
             </button>
           )}
-          {navigationControls?.onOpenGesturePreferences && (
-            <button
-              type="button"
-              className={navigationControls.mouseGesturesEnabled ? 'nav-status-btn on' : 'nav-status-btn'}
-              aria-label="Mouse gesture preferences"
-              title="Customize Mouse Gesture Ring & repeat shortcut"
-              onClick={navigationControls.onOpenGesturePreferences}
-            >
-              <Icon name="gesture" small />
-              <span>Gestures</span>
-            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <span className="mono muted" title={statusText}>
+            {statusText}
+            {!modelUnavailable && <CursorReadout sink={cursorSink} />}
+          </span>
+          {nav && navPrefs && (
+            <div className="nav-status-bar" role="group" aria-label="Viewport navigation controls">
+              {navControlsContent}
+              {lockedAxes.length > 0 && (
+                <span className="nav-status-tag" title="Active view angle locks">
+                  Lock: {lockedAxes.map(a => a[0].toUpperCase()).join('')}
+                </span>
+              )}
+              {navigationControls?.spacePanActive && (
+                <span className="nav-status-tag on" role="status">
+                  Space Pan
+                </span>
+              )}
+              {repeatCommand?.target && (
+                <button
+                  type="button"
+                  className="nav-status-btn repeat-status-btn"
+                  aria-label={`Repeat ${repeatCommand.target.label} (${formatShortcutBinding(repeatCommand.shortcut)})`}
+                  title={`Repeat ${repeatCommand.target.label} (${formatShortcutBinding(repeatCommand.shortcut)})`}
+                  data-repeat-status={repeatCommand.target.label}
+                  onClick={repeatCommand.onRepeat}
+                >
+                  <Icon name="restart_alt" small />
+                  <span>{repeatCommand.target.label}</span>
+                  <span className="mono repeat-status-key">{formatShortcutKbd(repeatCommand.shortcut)}</span>
+                </button>
+              )}
+            </div>
           )}
-          {navigationControls?.onOpenPreferences && (
-            <button
-              type="button"
-              className="nav-status-btn"
-              aria-label="Navigation preferences"
-              title="Open navigation preferences"
-              onClick={navigationControls.onOpenPreferences}
-            >
-              <Icon name="tune" small />
-            </button>
-          )}
-        </div>
+        </>
       )}
     </div>
   );

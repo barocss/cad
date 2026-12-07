@@ -166,8 +166,10 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
     snapStep, cycleSnapStep, setSelection, contactStop,
   } = picking;
   const [selectOpen, setSelectOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   useExclusivePopover('display', displayOpen, () => setDisplayOpen(false));
   useExclusivePopover('select', selectOpen, () => setSelectOpen(false));
+  useExclusivePopover('tools', toolsOpen, () => setToolsOpen(false));
   const sharpCommand = commandById('select-sharp-edges');
   const selectMenuCommands = (['select-edge-loop', 'select-boundary-edges', 'invert-selection'] as const)
     .map(id => commandById(id))
@@ -292,12 +294,43 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         </div>
         </div>}
     {section && <SectionBar vertexMove={vertexMove} sectionExclusion={sectionExclusion} section={section} documentSession={documentSession} setSection={setSection} hatch={sectionHatchOn} setHatch={setSectionHatchOn} box={sectionBox} facePick={sectionFacePick} setFacePick={setSectionFacePick} onSketch={sketchSection} eye={cameraEye} onProblem={reportSectionProblem} />}
+    {toolsOpen && (
+      <div className="card viewport-tools-popover" role="dialog" aria-label="Snap and inspection tools">
+        <div className="viewport-tools-row">
+          <span className="viewport-tools-label">Snap &amp; Units</span>
+          <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Cycle grid snap step (1, 0.5, 0.1, 5, 10 mm, off)"
+            onClick={cycleSnapStep}>
+            <Icon name="adjust" small />{snapStep ? `Grid ${fmt(snapStep)} mm` : 'Grid off'}
+          </Button>
+          {contactStop && <ContactStopToolbarChip controller={contactStop} />}
+          <span className="chip mono">mm</span>
+        </div>
+        {!rendering && (
+          <div className="viewport-tools-row">
+            <span className="viewport-tools-label">Inspect</span>
+            <Button size="sm" variant={analysis ? 'default' : 'ghost'} aria-label="Surface analysis" className={analysis ? 'on' : ''} data-tip={analysis === 'zebra' ? 'Zebra stripes' : analysis === 'draft' ? 'Draft angle' : analysis === 'curvature' ? 'Curvature map' : 'Surface analysis'}
+              data-tip-desc="Cycle: Zebra · Draft · Curvature · Overhang · Off"
+              onClick={() => { setMapHover(null); setMouldSpread(0); setAnalysis(a => a === null ? 'zebra' : a === 'zebra' ? 'draft' : a === 'draft' ? 'curvature' : a === 'curvature' && printing ? 'overhang' : null); }}>
+              {analysis === 'zebra' ? 'Zebra' : analysis === 'draft' ? 'Draft' : analysis === 'curvature' ? 'Curv' : analysis === 'overhang' ? 'Overhang' : 'Surface'}
+            </Button>
+            {viewBackend === 'webgl2' ? (
+              <Button size="sm" variant="ghost" aria-label="Analysis map" disabled data-tip="Analysis map" data-tip-desc="Maps require WebGPU (browser is on WebGL2)">Maps</Button>
+            ) : (
+              <Button size="sm" variant={mapKind ? 'default' : 'ghost'} aria-label="Analysis map" className={mapKind ? 'on' : ''} data-tip="Analysis map" data-tip-desc="Cycle: Thickness · Draft · Access · Mould · Off"
+                onClick={() => { setMapHover(null); setMouldSpread(0); const pull = !!doc.mould?.pull; setMapKind(k => k === null ? 'thickness' : k === 'thickness' ? (pull ? 'draft' : 'access') : k === 'draft' ? 'access' : k === 'access' ? (pull ? 'parting' : null) : k === 'parting' ? 'halves' : null); }}>
+                {mapKind === 'thickness' ? 'Thickness' : mapKind === 'draft' ? 'Draft' : mapKind === 'access' ? 'Access' : mapKind === 'parting' ? 'Parting' : mapKind === 'halves' ? 'Halves' : 'Maps'}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    )}
     {sketchCameraProblem?.doc === doc && <span className="muted small" role="status" aria-label="Sketch camera input">{sketchCameraProblem.message}</span>}
     {sectionProblem?.doc === doc && <span className="muted small" role="status">{sectionProblem.reason}</span>}
         </div>
         <div className="card views" role="group" aria-label="Views">
           <Button size="sm" variant={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'default' : 'ghost'} aria-label="Display and previews" aria-expanded={displayOpen} className={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'on' : ''}
-            title="Display mode and isolation" onClick={() => setDisplayOpen(o => { if (!o) setSelectOpen(false); return !o; })}>Display</Button>
+            title="Display mode and isolation" onClick={() => setDisplayOpen(o => { if (!o) { setSelectOpen(false); setToolsOpen(false); } return !o; })}>Display</Button>
           {(['iso', 'top', 'front', 'right'] as const).map(v => <Button size="sm" variant="ghost" key={v} onClick={() => viewport.current?.setView(v)}>{v === 'iso' ? 'Iso' : v[0].toUpperCase() + v.slice(1)}</Button>)}
           {sketching && <Button size="sm" variant="ghost" aria-label="Normal to sketch" title="Normal to sketch"
             onClick={() => viewport.current?.faceActiveSketch()}><Icon name="filter_center_focus" small /></Button>}
@@ -314,12 +347,6 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             aria-pressed={aoActive} disabled={!aoAvailable} className={aoActive ? 'on' : ''}
             title={aoAvailable ? 'Ambient occlusion' : 'Requires shaded view'}
             onKeyDown={keepViewToggleKeys} onClick={() => setAo(v => !v)}>AO</Button>}
-          {!rendering && <Button size="sm" variant={analysis ? 'default' : 'ghost'} aria-label="Surface analysis" className={analysis ? 'on' : ''} data-tip={analysis === 'zebra' ? 'Zebra stripes' : analysis === 'draft' ? 'Draft angle' : analysis === 'curvature' ? 'Curvature map' : 'Surface analysis'}
-            data-tip-desc="Cycle: Zebra · Draft · Curvature · Overhang · Off"
-            onClick={() => { setMapHover(null); setMouldSpread(0); setAnalysis(a => a === null ? 'zebra' : a === 'zebra' ? 'draft' : a === 'draft' ? 'curvature' : a === 'curvature' && printing ? 'overhang' : null); }}>{analysis === 'zebra' ? 'Zebra' : analysis === 'draft' ? 'Draft' : analysis === 'curvature' ? 'Curv' : analysis === 'overhang' ? 'Overhang' : 'Analyse'}</Button>}
-          {!rendering && viewBackend === 'webgl2' && <Button size="sm" variant="ghost" aria-label="Analysis map" disabled data-tip="Analysis map" data-tip-desc="Maps require WebGPU (browser is on WebGL2)">Maps</Button>}
-          {!rendering && viewBackend !== 'webgl2' && <Button size="sm" variant={mapKind ? 'default' : 'ghost'} aria-label="Analysis map" className={mapKind ? 'on' : ''} data-tip="Analysis map" data-tip-desc="Cycle: Thickness · Draft · Access · Mould · Off"
-            onClick={() => { setMapHover(null); setMouldSpread(0); const pull = !!doc.mould?.pull; setMapKind(k => k === null ? 'thickness' : k === 'thickness' ? (pull ? 'draft' : 'access') : k === 'draft' ? 'access' : k === 'access' ? (pull ? 'parting' : null) : k === 'parting' ? 'halves' : null); }}>{mapKind === 'thickness' ? 'Thickness' : mapKind === 'draft' ? 'Draft' : mapKind === 'access' ? 'Access' : mapKind === 'parting' ? 'Parting' : mapKind === 'halves' ? 'Halves' : 'Maps'}</Button>}
           <Button size="sm" variant="ghost" onClick={() => setTheme(v => v === 'dark' ? 'light' : 'dark')} title="Toggle light / dark" aria-label="Toggle light or dark theme"><Icon name={theme === 'dark' ? 'light_mode' : 'dark_mode'} small /></Button>
         </div>
         {(doc.instances?.length ?? 0) > 0 && <ExplodeButton store={explodeStore} />}
@@ -336,16 +363,27 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             aria-expanded={selectOpen}
             data-tip="Select menu"
             data-tip-desc="Lasso mode, Select Sharp Edges & selection tools"
-            onClick={() => setSelectOpen(o => { if (!o) setDisplayOpen(false); return !o; })}
+            onClick={() => setSelectOpen(o => { if (!o) { setDisplayOpen(false); setToolsOpen(false); } return !o; })}
           >
             <Icon name={dragSelectMode === 'lasso' ? 'lasso_select' : 'select_box'} small />
             {dragSelectMode === 'lasso' ? 'Lasso' : 'Select'}
           </Button>
         )}
-        {contactStop && <ContactStopToolbarChip controller={contactStop} />}
-        <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Cycle grid snap step (1, 0.5, 0.1, 5, 10 mm, off)"
-          onClick={cycleSnapStep}>
-          <Icon name="adjust" small />{snapStep ? `Grid ${fmt(snapStep)} mm` : 'Grid off'}</Button>
-        <span className="chip mono">mm</span>
+        <Button
+          size="sm"
+          variant={toolsOpen || !!analysis || !!mapKind || !!contactStop?.enabled ? 'default' : 'secondary'}
+          className={`chip snap${toolsOpen || !!analysis || !!mapKind || !!contactStop?.enabled ? ' on' : ''}`}
+          data-viewport-tools-trigger="true"
+          aria-label="Snap and inspection tools"
+          aria-expanded={toolsOpen}
+          data-tip="Snap & Inspect"
+          data-tip-desc="Grid snap, Contact Stop, Surface analysis & WebGPU maps"
+          onClick={() => setToolsOpen(o => { if (!o) { setDisplayOpen(false); setSelectOpen(false); } return !o; })}
+        >
+          <Icon name="adjust" small />
+          {analysis ? (analysis === 'zebra' ? 'Zebra' : analysis === 'draft' ? 'Draft' : analysis === 'curvature' ? 'Curv' : 'Overhang')
+            : mapKind ? mapKind[0].toUpperCase() + mapKind.slice(1)
+            : snapStep ? `${fmt(snapStep)} mm` : 'Grid off'}
+        </Button>
       </div></Profiler>;
 }

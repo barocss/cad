@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-export type StudioPopoverId = 'display' | 'select' | 'variants' | 'checks' | 'templates' | 'export';
+export type StudioPopoverId = 'display' | 'select' | 'variants' | 'checks' | 'templates' | 'export' | 'nav' | 'tools';
 
 export const STUDIO_CLOSE_POPOVERS_EVENT = 'studio:close-popovers';
 
