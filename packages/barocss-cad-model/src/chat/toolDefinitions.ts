@@ -221,8 +221,18 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'set_material',
-    description: 'Sets what bodies are made of: a material id from the material library (their mass, the BOM and a library part\'s checks read it before the brief\'s material). bodies: body keys (default: all of the part).',
-    input_schema: { type: 'object', properties: { material: { type: 'string' }, bodies: { ...nameList, description: 'Body keys (default: all).' } }, required: ['material'], additionalProperties: false },
+    description: 'Sets material and/or display look (color #RRGGBB/null, opacity 0.1..1, name) on base-part or part bodies. bodies: body keys (default: all).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        material: { type: 'string' },
+        color: { type: ['string', 'null'] },
+        opacity: { type: ['number', 'null'], minimum: 0.1, maximum: 1 },
+        name: { type: ['string', 'null'] },
+        bodies: nameList,
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'set_stock',

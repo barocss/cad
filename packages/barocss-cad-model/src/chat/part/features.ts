@@ -973,15 +973,114 @@ async function deleteFeatureTool(state: ChatState, args: Record<string, unknown>
   if ('error' in r) return fail(state, r.error);
   return accept(state, r.doc, evaluate, options, `deleted feature${r.removed.length > 1 ? 's' : ''} ${r.removed.join(', ')}`, { note_indices: 'later features moved down; face and edge names (by feature id) stayed as they were' });
 }
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function normalizeHexColor(raw: string): string | null {
+  const t = raw.trim();
+  if (!HEX_COLOR_RE.test(t)) return null;
+  if (t.length === 4) {
+    return `#${t[1]}${t[1]}${t[2]}${t[2]}${t[3]}${t[3]}`.toLowerCase();
+  }
+  return t.toLowerCase();
+}
+
 async function setMaterialTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
-  // (O73: the body's material, on its look — what its mass, the BOM and a library part's checks read before the brief's.
-  // A placed part's own bodies through "part", as every part tool.)
-  const id = typeof args.material === 'string' ? args.material : '', keys = strings(args.bodies), picked = keys.length ? state.bodies.filter(b => keys.includes(b.key)) : state.bodies;
-  if (!MATERIALS.some(m => m.id === id)) return fail(state, `[MATERIAL_UNKNOWN] "${id}" is not a material here; materials: ${MATERIALS.map(m => m.id).join(', ')}.`);
-  if (!picked.length || (keys.length && picked.length !== keys.length)) return fail(state, `No body ${keys.filter(k => !state.bodies.some(b => b.key === k)).join(', ') || 'to set'} (bodies: ${state.bodies.map(b => b.key).join(', ') || 'none'}).`);
+  // (O73 + #1863: a body's material, display colour, opacity and label on StudioDoc.bodies —
+  // works directly on base-part bodies as well as placed parts through "part".)
+  const hasMaterial = args.material !== undefined;
+  const hasColor = args.color !== undefined;
+  const hasOpacity = args.opacity !== undefined;
+  const hasName = args.name !== undefined;
+
+  if (!hasMaterial && !hasColor && !hasOpacity && !hasName) {
+    return fail(state, '[MATERIAL_UNKNOWN] Pass "material", "color" (#RRGGBB or null), "opacity" (0.1..1), or "name".');
+  }
+
+  const patch: Record<string, unknown> = {};
+  let materialId: string | undefined;
+  if (hasMaterial) {
+    const id = typeof args.material === 'string' ? args.material : '';
+    if (!MATERIALS.some(m => m.id === id)) {
+      return fail(state, `[MATERIAL_UNKNOWN] "${id}" is not a material here; materials: ${MATERIALS.map(m => m.id).join(', ')}.`);
+    }
+    materialId = id;
+    patch.material = id;
+  }
+
+  let normalizedColor: string | null | undefined;
+  if (hasColor) {
+    if (args.color === null || args.color === '') {
+      normalizedColor = null;
+      patch.color = undefined;
+    } else if (typeof args.color === 'string') {
+      const hex = normalizeHexColor(args.color);
+      if (!hex) return fail(state, `[BAD_COLOR] "${args.color}" is not a valid hex colour (use "#RRGGBB" such as "#d9534f", or null to reset).`);
+      normalizedColor = hex;
+      patch.color = hex;
+    } else {
+      return fail(state, '[BAD_COLOR] "color" must be a hex string such as "#d9534f" or null to reset.');
+    }
+  }
+
+  let normalizedOpacity: number | undefined;
+  if (hasOpacity) {
+    if (args.opacity === null) {
+      normalizedOpacity = 1;
+      patch.opacity = 1;
+    } else if (typeof args.opacity === 'number' && Number.isFinite(args.opacity) && args.opacity >= 0.1 && args.opacity <= 1) {
+      normalizedOpacity = args.opacity;
+      patch.opacity = args.opacity;
+    } else {
+      return fail(state, '[BAD_OPACITY] "opacity" must be a number between 0.1 and 1.');
+    }
+  }
+
+  let normalizedName: string | null | undefined;
+  if (hasName) {
+    if (args.name === null || args.name === '') {
+      normalizedName = null;
+      patch.name = undefined;
+    } else if (typeof args.name === 'string') {
+      normalizedName = args.name.trim().slice(0, 80);
+      patch.name = normalizedName || undefined;
+    } else {
+      return fail(state, '[BAD_NAME] "name" must be a string or null to clear.');
+    }
+  }
+
+  const keys = strings(args.bodies);
+  const matchesBody = (b: ChatState['bodies'][number], k: string) =>
+    b.key === k || (b.ref !== undefined && `n${b.ref.node}` === k);
+  const picked = keys.length
+    ? state.bodies.filter(b => keys.some(k => matchesBody(b, k)))
+    : state.bodies;
+  const unmatched = keys.filter(k => !state.bodies.some(b => matchesBody(b, k)));
+  if (!picked.length || unmatched.length) {
+    return fail(state, `No body ${unmatched.join(', ') || 'to set'} (bodies: ${state.bodies.map(b => b.key).join(', ') || 'none'}).`);
+  }
+
   let doc = state.doc;
-  for (const b of picked) doc = withLook(doc, b, { material: id });
-  return { state: { ...state, doc }, content: json({ ok: true, bodies: picked.map(b => b.key), material: id }), isError: false, changed: true, summary: `${picked.map(b => b.key).join(', ')}: ${id}` };
+  for (const b of picked) doc = withLook(doc, b, patch);
+  const bodyKeys = picked.map(b => b.key);
+  const parts: string[] = [];
+  if (materialId !== undefined) parts.push(materialId);
+  if (normalizedColor !== undefined) parts.push(normalizedColor ?? 'default color');
+  if (normalizedOpacity !== undefined) parts.push(`opacity ${normalizedOpacity}`);
+  if (normalizedName !== undefined) parts.push(normalizedName ? `"${normalizedName}"` : 'cleared name');
+  return {
+    state: { ...state, doc },
+    content: json({
+      ok: true,
+      bodies: bodyKeys,
+      ...(materialId !== undefined ? { material: materialId } : {}),
+      ...(normalizedColor !== undefined ? { color: normalizedColor } : {}),
+      ...(normalizedOpacity !== undefined ? { opacity: normalizedOpacity } : {}),
+      ...(normalizedName !== undefined ? { name: normalizedName } : {}),
+    }),
+    isError: false,
+    changed: true,
+    summary: `${bodyKeys.join(', ')}: ${parts.join(', ')}`,
+  };
 }
 async function loadRowsTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const loaded = loadPersonRows(state.doc, args.kind, args.file, args.feature, state.rowFiles);
