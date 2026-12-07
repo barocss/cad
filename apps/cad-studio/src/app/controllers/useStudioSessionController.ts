@@ -2256,7 +2256,7 @@ export function useStudioSessionController() {
   const reviewView = candidateView && !inPlace && !variantsOpen && !bomOpen && !libraryOpen && !paramsOpen && !stepAsk && !routePanelOpen;
   const { candidateAvailable, hideCandidatePreview, toggleCandidatePreview, placedProposal, viewportInstances, viewportPlacements } = usePlacedCandidatePreview({
     candidate: candidateReview, setCandidate: setCandidateReview, reviewView, showInVersions: versionsVisible && candidateView,
-    dockVisible: dockDocked || layout.dockSheet, localCandidateView,
+    dockVisible: (dockDocked && !layout.dockCollapsed) || layout.dockSheet, localCandidateView,
     instances: instancesStepped, placements: instancesPlaced, isolatedInstances,
     proposal: placedPreviewEnabled && ghost?.after && ghost.placed?.kind === 'ready' ? ghost.placed : undefined,
     reviewTaskRun, setToast,
@@ -2582,7 +2582,11 @@ export function useStudioSessionController() {
   });
   const midpointReview = midpointSketch.currentReview();
   const insetReview = insetRelink.currentReview();
-  useEffect(() => { if (!dockDocked && (bomOpen || libraryOpen || paramsOpen || routePanelOpen || stepAsk || midpointReview || insetReview)) layout.setDockSheet(true); }, [dockDocked, bomOpen, libraryOpen, paramsOpen, routePanelOpen, stepAsk, midpointReview, insetReview, layout.setDockSheet]);
+  useEffect(() => {
+    if (!(bomOpen || libraryOpen || paramsOpen || routePanelOpen || stepAsk || midpointReview || insetReview)) return;
+    if (!dockDocked) layout.setDockSheet(true);
+    else if (layout.dockCollapsed) layout.setDockCollapsed(false);
+  }, [dockDocked, bomOpen, libraryOpen, paramsOpen, routePanelOpen, stepAsk, midpointReview, insetReview, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
 
   const bodyRevealOpenIntent = openIntent.current;
   const browserActions = useBrowserActions({
