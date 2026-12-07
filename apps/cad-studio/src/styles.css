@@ -678,6 +678,82 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 4px; background: #2e3034; font-size: 11px; color: var(--text-2); }
 .views { display: flex; gap: 2px; padding: 2px; }
 .views.display { flex-wrap: wrap; align-items: center; max-width: 320px; }
+.views.display.display-popover {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 304px;
+  max-width: 320px;
+  max-height: 352px;
+  padding: 6px 8px 8px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+}
+.display-popover-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.views .display-popover-tab {
+  height: 24px;
+  justify-content: center;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.views .display-popover-tab.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.display-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 298px;
+  overflow-y: auto;
+  padding-right: 1px;
+}
+.display-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.display-section-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  user-select: none;
+}
+.display-sketch-details > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.display-sketch-details > summary::-webkit-details-marker { display: none; }
+.display-sketch-details > summary::before {
+  content: '▸';
+  font-size: 9px;
+  transition: transform 0.12s ease;
+}
+.display-sketch-details[open] > summary::before { transform: rotate(90deg); }
+.display-section-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
 .views button { height: 22px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; }
 .views button:hover { background: #34363b; }
 .views button.on { background: var(--accent); color: var(--accent-ink); }
