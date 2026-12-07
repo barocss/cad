@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BaroCSS CAD",
+  "version": "0.1.0",
+  "identifier": "dev.barocss.cad",
+  "build": {
+    "beforeDevCommand": "pnpm --filter @barocss/cad-studio-app dev",
+    "devUrl": "http://127.0.0.1:52020",
+    "beforeBuildCommand": "pnpm --filter @barocss/cad-studio-app build && node scripts/build-sidecar.mjs",
+    "frontendDist": "../../cad-studio/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "BaroCSS CAD Studio",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self' http://127.0.0.1:* https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://openrouter.ai"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": [
+      "binaries/barocss-cad-daemon"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["bcad"],
+        "name": "BaroCSS CAD Document",
+        "description": "Parametric B-rep CAD document",
+        "role": "Editor",
+        "mimeType": "application/vnd.barocss.cad+bcad"
+      },
+      {
+        "ext": ["step", "stp"],
+        "name": "STEP CAD Exchange File",
+        "description": "ISO 10303 STEP AP214/AP203 B-rep solid",
+        "role": "Editor",
+        "mimeType": "model/step"
+      },
+      {
+        "ext": ["stl", "3mf", "glb"],
+        "name": "3D Mesh Model",
+        "description": "3D manufacturing mesh asset",
+        "role": "Viewer"
+      }
+    ]
+  }
+}

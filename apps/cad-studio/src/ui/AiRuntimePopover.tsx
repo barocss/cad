@@ -9,6 +9,7 @@ import {
   type StoredAiRuntimeSettings,
 } from '../chat/aiRuntime';
 import { START_CHAT_COMMAND } from '../chat/client';
+import { AiModelRouterSection } from './AiModelRouterSection';
 import { Icon } from './atoms';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -222,6 +223,8 @@ export function AiRuntimePopover({
             )}
             <div className="muted small">Stored locally in this browser only; never uploaded to BaroCSS servers.</div>
           </div>
+
+          <AiModelRouterSection settings={settings} onUpdateSettings={onUpdateSettings} />
 
           <div className="ai-runtime-section">
             <div className="ai-runtime-section-head">

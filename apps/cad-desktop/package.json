@@ -1,0 +1,14 @@
+{
+  "name": "@barocss/cad-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tauri v2 local desktop wrapper for BaroCSS CAD Studio with bundled MCP/Cloud/AI sidecar daemon",
+  "license": "MIT",
+  "scripts": {
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "validate": "node scripts/validate-desktop.mjs",
+    "dev": "tauri dev",
+    "build": "node scripts/build-sidecar.mjs && tauri build"
+  }
+}
