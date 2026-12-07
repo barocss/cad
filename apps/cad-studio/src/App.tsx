@@ -711,6 +711,8 @@ function StudioShell() {
               proposalBusy={proposalBusy}
               onAcceptProposal={p => void acceptIt(p)}
               onRejectProposal={rejectIt}
+              canUndo={!historyControls.undo.disabled}
+              onUndo={() => historyControls.replay(false)}
               onExploreVariants={prompt => variantExplorer.openExplorer(prompt)}
             />
           </Suspense>

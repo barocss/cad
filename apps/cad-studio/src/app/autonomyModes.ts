@@ -8,7 +8,7 @@ export interface AutonomyMode {
   readonly tooltip: string;
 }
 
-export const DEFAULT_AUTONOMY_LEVEL: AutonomyLevel = 2;
+export const DEFAULT_AUTONOMY_LEVEL: AutonomyLevel = 3;
 
 const MODE_SPECS: readonly {
   readonly level: AutonomyLevel;
@@ -28,7 +28,7 @@ const MODE_SPECS: readonly {
   {
     level: 3,
     label: 'Auto-Build Safe',
-    description: 'Auto-accepts low/medium-risk proposals passing hard checks',
+    description: 'Builds live step-by-step; auto-accepts low/medium-risk safe edits',
   },
   {
     level: 4,

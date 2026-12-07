@@ -78,7 +78,10 @@ const DEFAULT_MAX_STEPS = 16;
 
 function stateNoteForBrowser(doc: StudioDoc, level: number): string {
   const open = (doc.proposals ?? []).filter(p => p.status === 'open').length;
-  return `[Current part: ${doc.nodes.length} feature${doc.nodes.length === 1 ? '' : 's'}. Call query (action "summary") when you need its faces and edges. Autonomy L${level}.${open ? ` ${open} open proposal${open > 1 ? 's' : ''}.` : ''}]`;
+  const liveHint = level >= 3
+    ? ' Apply base-part changes directly in incremental visual milestones so each step renders live in 3D (avoid wrapping normal part edits in propose).'
+    : '';
+  return `[Current part: ${doc.nodes.length} feature${doc.nodes.length === 1 ? '' : 's'}. Call query (action "summary") when you need its faces and edges. Autonomy L${level}.${liveHint}${open ? ` ${open} open proposal${open > 1 ? 's' : ''}.` : ''}]`;
 }
 
 function resolveBrowserWorkspaceMode(
@@ -398,7 +401,7 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
   const systemPrompt = `${TOOLSET.prompt}\n\n${dynamicToolset.promptAddendum}`;
 
   const modeProposalOnly = studioContextRequiresProposalOnly(turnContext);
-  const autonomyLevel = modeProposalOnly ? 1 : (options.autonomy ?? 2);
+  const autonomyLevel = modeProposalOnly ? 1 : (options.autonomy ?? 3);
   const contextBlock = turnContext ? `\n\n${formatStudioContextPrompt(turnContext)}` : '';
   const snapshotNote = options.viewportSnapshot ? formatViewportSnapshotNote(options.viewportSnapshot) : '';
   const turnImages: BrowserAiImage[] = options.viewportSnapshot
