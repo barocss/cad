@@ -137,10 +137,11 @@ function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews,
   const views = sectionViews?.views;
   const rows = useMemo(() => flattenModelTree({
     bodies, fresh, expandedBodies: body.expandedSet, bodySteps: body.stepsOf,
+    bodyGroupOf: body.groupOf, collapsedBodyGroups: body.collapsedGroups,
     planes, sketches: geometry.sketches.indices, skeletons,
     instances, openPaths: reveal.openPaths, singleSelectedInstance: instanceState.singleSelectedId,
     cuts, direct, sectionViews: views && { views, adding: sectionUi.adding }, canvases: referenceCanvases?.canvases,
-  }), [bodies, fresh, body.expandedSet, body.stepsOf, planes, geometry.sketches.indices, skeletons, instances, reveal.openPaths,
+  }), [bodies, fresh, body.expandedSet, body.stepsOf, body.groupOf, body.collapsedGroups, planes, geometry.sketches.indices, skeletons, instances, reveal.openPaths,
     instanceState.singleSelectedId, cuts, direct, views, sectionUi.adding, referenceCanvases?.canvases]);
 
   const instanceProps = { instances, locked: geometry.locked, iconFor, open: reveal.openPaths, onToggle: reveal.togglePath, registerRow: reveal.registerInstance,
@@ -156,7 +157,7 @@ function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews,
           case 'canvases': return referenceCanvases ? <CanvasesHead controller={referenceCanvases} locked={geometry.locked} /> : null;
           default: return <div className="ol-head">{HEAD_LABELS[data.section]}</div>;
         }
-      case 'body': case 'body-step': return renderBodyTreeRow(body, row);
+      case 'body-group': case 'body': case 'body-step': return renderBodyTreeRow(body, row);
       case 'plane': return <ConstructionPlaneRow doc={doc} index={data.node} editNode={geometry.bodies.rows.editNode} locked={geometry.locked}
         onEdit={(index, event) => geometry.bodies.changes.editFeature(index, -1, event)} />;
       case 'sketch': return <SketchRow index={data.node} selected={geometry.sketches.selected} readers={sketchReaders} onPick={geometry.sketches.onPick} />;
@@ -177,10 +178,18 @@ function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews,
     ...(sectionUi.adding ? ['section-add'] : []),
     ...(sectionUi.editingId ? [`section:${sectionUi.editingId}`] : []),
   ], [body.renaming, sectionUi.adding, sectionUi.editingId]);
-  const { setOpen, expandable } = body, { togglePath } = reveal;
-  const expandableOf = useCallback((row: ModelTreeRow) => (row.data.kind === 'body' ? expandable(row.data.bodyIndex) : undefined), [expandable]);
+  const { setOpen, setGroupOpen, expandable } = body, { togglePath } = reveal;
+  const expandableOf = useCallback((row: ModelTreeRow) => (
+    row.data.kind === 'body' ? expandable(row.data.bodyIndex)
+      : row.data.kind === 'body-group' ? true
+      : undefined
+  ), [expandable]);
   const onExpand = useCallback((row: ModelTreeRow, expand: boolean) => {
     const { data } = row;
+    if (data.kind === 'body-group') {
+      setGroupOpen(data.group, expand);
+      return true;
+    }
     if (data.kind === 'body') {
       if (!expandable(data.bodyIndex)) return false;
       setOpen(data.bodyKey, expand);
@@ -191,6 +200,6 @@ function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews,
       return true;
     }
     return false;
-  }, [expandable, setOpen, togglePath]);
+  }, [expandable, setGroupOpen, setOpen, togglePath]);
   return <ModelTree label={label} rows={rows} renderRow={renderRow} pinnedKeys={pinned} expandableOf={expandableOf} onExpand={onExpand} handleRef={reveal.registerTree} />;
 }

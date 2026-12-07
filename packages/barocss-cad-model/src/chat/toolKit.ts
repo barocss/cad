@@ -51,9 +51,9 @@ export const json = (v: unknown) => JSON.stringify(v);
 export function describeBodies(doc: StudioDoc, bodies: BodyResult[], detail: boolean, cap = 120, page = 1) {
   return bodies.map(b => {
     const ref = refOf(b), node = doc.nodes[ref.node], m = b.mesh;
-    const ownName = lookOf(doc, b).name;
+    const ownLook = lookOf(doc, b), ownName = ownLook.name, ownGroup = ownLook.group;
     const out: Record<string, unknown> = {
-      key: b.key, ...(ownName ? { name: ownName } : {}), made_by: node ? `${ref.node}: ${featureLabel(node, ref.node, doc.nodes)}` : undefined, ...(b.idealModel ? { ideal_model: b.idealModel } : {}),
+      key: b.key, ...(ownName ? { name: ownName } : {}), ...(ownGroup ? { group: ownGroup } : {}), made_by: node ? `${ref.node}: ${featureLabel(node, ref.node, doc.nodes)}` : undefined, ...(b.idealModel ? { ideal_model: b.idealModel } : {}),
       volume: b.volume === null ? null : r3(b.volume), bounds: { min: v3(m.bounds.min), max: v3(m.bounds.max) },
       ...(b.sweepFit ? { sweep_fit: b.sweepFit } : {}),
       face_count: m.faces.length, edge_count: m.edges.length,

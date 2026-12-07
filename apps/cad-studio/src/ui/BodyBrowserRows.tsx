@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type Dispatch, type SetStateAction, type MouseEvent, type PointerEventHandler } from 'react';
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction, type MouseEvent, type PointerEventHandler } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -50,6 +50,21 @@ export function useBodyRowRenderers({ model, selection, rows, changes, registerB
   const highlightedNodeSet = useMemo(() => new Set(highlightedNodes ?? []), [highlightedNodes]);
   const stepsOf = useCallback((i: number) => bodySteps(evaluated.nodes, refOf(bodies[i]).node), [evaluated.nodes, bodies]);
   const setOpen = useCallback((key: string, open: boolean) => setExpanded(x => open ? (x.includes(key) ? x : [...x, key]) : x.filter(k => k !== key)), [setExpanded]);
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const setGroupOpen = useCallback((group: string, open: boolean) => {
+    setCollapsedGroups(prev => {
+      const has = prev.has(group);
+      if (open && !has) return prev;
+      if (!open && has) return prev;
+      const next = new Set(prev);
+      if (open) next.delete(group); else next.add(group);
+      return next;
+    });
+  }, []);
+  const groupOf = useCallback((i: number) => {
+    const b = bodies[i];
+    return b ? lookOf(doc, b).group : undefined;
+  }, [bodies, doc]);
 
   const renderBodyRow = (b: BodyResult, i: number) => {
     if (!fresh) {
@@ -98,10 +113,46 @@ export function useBodyRowRenderers({ model, selection, rows, changes, registerB
       <Icon name={iconFor(evaluated.nodes[k])} small /><span className="ol-label">{stepLabel}</span></button>;
   };
 
+  const renderGroupRow = (group: string, bodyIndices: readonly number[], isExpanded: boolean) => {
+    const allHidden = bodyIndices.length > 0 && bodyIndices.every(i => bodies[i] && lookOf(doc, bodies[i]).hidden);
+    const anySelected = bodyIndices.some(i => selectedSet.has(i));
+    const toggleGroupHidden = () => {
+      const nextHidden = !allHidden;
+      const nextDoc = bodyIndices.reduce((d, i) => (bodies[i] ? withLook(d, bodies[i], { hidden: nextHidden }) : d), doc);
+      if (!commitVisibility(nextDoc)) return;
+      if (nextHidden && anySelected) setSelection(emptySel);
+    };
+    const pickGroup = (e: React.MouseEvent) => {
+      const visible = bodyIndices.filter(i => bodies[i] && !lookOf(doc, bodies[i]).hidden);
+      if (!visible.length) return;
+      setDirectSel([]); setInstanceSel([]);
+      setSelection(prev => e.shiftKey
+        ? { faces: [], edges: [], bodies: [...new Set([...selectedBodies(prev), ...visible])] }
+        : { faces: [], edges: [], bodies: visible });
+    };
+    return <div className={'ol-row ol-group' + (anySelected ? ' sel' : '') + (allHidden ? ' hidden-obj' : '')} data-body-group={group}>
+      <button className="ol-caret" aria-label={isExpanded ? `Collapse group ${group}` : `Expand group ${group}`} aria-expanded={isExpanded} onClick={() => setGroupOpen(group, !isExpanded)}>
+        <Icon name={isExpanded ? 'expand_more' : 'chevron_right'} small />
+      </button>
+      <button className="ol-eye" aria-label={allHidden ? `Show group ${group}` : `Hide group ${group}`} data-tip={allHidden ? 'Show group' : 'Hide group'} onClick={toggleGroupHidden}>
+        <Icon name={allHidden ? 'visibility_off' : 'visibility'} small />
+      </button>
+      <button className={'ol ol-group-btn' + (anySelected ? ' sel' : '')} onClick={pickGroup} onDoubleClick={() => setGroupOpen(group, !isExpanded)} title={`${group} (${bodyIndices.length}) — Click to select group, double-click to toggle`}>
+        <Icon name="folder_open" small />
+        <span className="ol-label">{group}</span>
+        <span className="ol-group-count">{bodyIndices.length}</span>
+      </button>
+    </div>;
+  };
+
   return {
+    renderGroup: renderGroupRow,
     renderBody: (i: number) => renderBodyRow(bodies[i], i),
     renderStep,
     stepsOf,
+    groupOf,
+    collapsedGroups,
+    setGroupOpen,
     /** The caret's rule: a body with fewer than two steps does not open. */
     expandable: (i: number) => fresh && stepsOf(i).length >= 2,
     setOpen,
@@ -112,10 +163,11 @@ export function useBodyRowRenderers({ model, selection, rows, changes, registerB
 
 export type BodyRowRenderers = ReturnType<typeof useBodyRowRenderers>;
 
-/** Render a flattened body / body-step / bodies-head row. */
+/** Render a flattened body / body-group / body-step / bodies-head row. */
 export function renderBodyTreeRow(r: BodyRowRenderers, row: ModelTreeRow) {
   const { data } = row;
   if (data.kind === 'head') return <div className="ol-head">Bodies</div>;
+  if (data.kind === 'body-group') return r.renderGroup(data.group, data.bodyIndices, !!row.expanded);
   if (data.kind === 'body') return r.renderBody(data.bodyIndex);
   if (data.kind === 'body-step') return r.renderStep(data.bodyIndex, data.node);
   return null;
@@ -130,10 +182,16 @@ export function BodyBrowserRows(props: BodyBrowserRowsProps) {
   const { bodies, fresh } = props.model;
   const rows = useMemo(() => flattenModelTree({
     bodies, fresh, expandedBodies: r.expandedSet, bodySteps: r.stepsOf,
+    bodyGroupOf: r.groupOf, collapsedBodyGroups: r.collapsedGroups,
     planes: NONE, sketches: NONE, skeletons: NONE, instances: NONE, openPaths: NO_PATHS, singleSelectedInstance: null, cuts: NONE, direct: NONE,
-  }), [bodies, fresh, r.expandedSet, r.stepsOf]);
+  }), [bodies, fresh, r.expandedSet, r.stepsOf, r.groupOf, r.collapsedGroups]);
   const pinned = useMemo(() => (props.rows.renaming ? [`body:${props.rows.renaming}`] : []), [props.rows.renaming]);
   return <ModelTree label="Bodies" rows={rows} pinnedKeys={pinned} renderRow={row => renderBodyTreeRow(r, row)}
-    expandableOf={row => (row.data.kind === 'body' ? r.expandable(row.data.bodyIndex) : undefined)}
-    onExpand={(row, expand) => { if (row.data.kind !== 'body' || !r.expandable(row.data.bodyIndex)) return false; r.setOpen(row.data.bodyKey, expand); return true; }} />;
+    expandableOf={row => (row.data.kind === 'body' ? r.expandable(row.data.bodyIndex) : row.data.kind === 'body-group' ? true : undefined)}
+    onExpand={(row, expand) => {
+      if (row.data.kind === 'body-group') { r.setGroupOpen(row.data.group, expand); return true; }
+      if (row.data.kind !== 'body' || !r.expandable(row.data.bodyIndex)) return false;
+      r.setOpen(row.data.bodyKey, expand);
+      return true;
+    }} />;
 }

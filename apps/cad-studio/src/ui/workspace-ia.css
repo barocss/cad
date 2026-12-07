@@ -483,6 +483,24 @@
   max-width: 190px;
 }
 
+/* Collapsible Model Tree body group folder rows (#1912) */
+.ol-row.ol-group .ol-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.ol-row.ol-group .ol-group-count {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+  font: 500 10px var(--mono);
+  line-height: 16px;
+}
+
 /* Left collapsible navigation panel (Tree / Specs / Versions) */
 .left-nav,
 .left-nav-strip {

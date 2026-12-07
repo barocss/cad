@@ -23,6 +23,7 @@ export type ModelTreeSection = 'bodies' | 'planes' | 'sketches' | 'skeletons' | 
 
 export type ModelTreeRowData =
   | { kind: 'head'; section: ModelTreeSection; count: number }
+  | { kind: 'body-group'; group: string; bodyIndices: number[] }
   | { kind: 'body'; bodyIndex: number; bodyKey: string }
   | { kind: 'body-step'; bodyIndex: number; bodyKey: string; node: number }
   | { kind: 'plane'; node: number }
@@ -62,6 +63,10 @@ export interface ModelTreeInput {
   expandedBodies: ReadonlySet<string>;
   /** A body's feature steps (only called for expanded bodies). */
   bodySteps(bodyIndex: number): readonly number[];
+  /** Optional collapsible folder/group name for each body (BodyLook.group). */
+  bodyGroupOf?(bodyIndex: number): string | undefined;
+  /** Body group names currently collapsed in the tree. */
+  collapsedBodyGroups?: ReadonlySet<string>;
   planes: readonly number[];
   sketches: readonly number[];
   skeletons: readonly { key: string }[];
@@ -102,12 +107,39 @@ export function flattenModelTree(input: ModelTreeInput): ModelTreeRow[] {
   const { bodies } = input;
   if (bodies.length) {
     const parent = head('bodies', bodies.length);
-    for (let i = 0; i < bodies.length; i++) {
+    const pushBody = (i: number, level: number, parentKey: string) => {
       const bodyKey = bodies[i].key, key = `body:${bodyKey}`;
       const open = input.fresh && input.expandedBodies.has(bodyKey);
       const steps = open ? input.bodySteps(i) : NO_STEPS;
-      push(key, 2, parent, MODEL_TREE_ROW_PX, { kind: 'body', bodyIndex: i, bodyKey }, open ? steps.length > 0 : undefined, open);
-      for (const node of steps) push(`step:${bodyKey}:${node}`, 3, key, MODEL_TREE_ROW_PX, { kind: 'body-step', bodyIndex: i, bodyKey, node });
+      push(key, level, parentKey, MODEL_TREE_ROW_PX, { kind: 'body', bodyIndex: i, bodyKey }, open ? steps.length > 0 : undefined, open);
+      for (const node of steps) push(`step:${bodyKey}:${node}`, level + 1, key, MODEL_TREE_ROW_PX, { kind: 'body-step', bodyIndex: i, bodyKey, node });
+    };
+    const grouped = new Map<string, number[]>();
+    const ungrouped: number[] = [];
+    if (input.bodyGroupOf) {
+      for (let i = 0; i < bodies.length; i++) {
+        const g = input.bodyGroupOf(i)?.trim();
+        if (g) {
+          let list = grouped.get(g);
+          if (!list) { list = []; grouped.set(g, list); }
+          list.push(i);
+        } else {
+          ungrouped.push(i);
+        }
+      }
+    }
+    if (grouped.size > 0) {
+      for (const [group, indices] of grouped) {
+        const gKey = `group:${group}`;
+        const expanded = !(input.collapsedBodyGroups?.has(group));
+        push(gKey, 2, parent, MODEL_TREE_ROW_PX, { kind: 'body-group', group, bodyIndices: indices }, true, expanded);
+        if (expanded) {
+          for (const i of indices) pushBody(i, 3, gKey);
+        }
+      }
+      for (const i of ungrouped) pushBody(i, 2, parent);
+    } else {
+      for (let i = 0; i < bodies.length; i++) pushBody(i, 2, parent);
     }
   }
   if (input.planes.length) {

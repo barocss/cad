@@ -259,7 +259,7 @@ export interface SketchOutline {
   ellipse?: { center: [number, number]; rx: number; ry: number; angle: number };
 }
 export interface PrintFaceRef { readonly face: string; readonly normal: readonly [number, number, number] }
-export interface BodyLook { name?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef }
+export interface BodyLook { name?: string; group?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef }
 export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden' | 'ghost' | 'opacity'>;
 export interface Made { command: string; values: Record<string, number | string>; nodes?: number }
 /** One explicit same-document planar face outline and its inward offset. */
