@@ -5,6 +5,7 @@ import { wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { sketchTextShapeError } from '@barocss/cad-model/sketch';
+import { liveBand } from '@barocss/cad-model/sketch/band';
 import { redundancy } from '@barocss/cad-model/sketch/rules';
 
 export type SketchBadgeTone = 'ok' | 'warn' | 'error' | 'muted';
@@ -60,7 +61,7 @@ function classifyShapeProfile(
  * and constraint/DOF status for the Sketch Inspector badge strip and quick-Extrude CTA.
  */
 export function sketchProfileSummary(
-  sketch: Pick<SketchState, 'shape' | 'done'>,
+  sketch: Pick<SketchState, 'shape' | 'done' | 'band'>,
   solved: SolveResult | null,
   parameters: Readonly<Record<string, number>> = {},
 ): SketchProfileSummary {
@@ -70,6 +71,14 @@ export function sketchProfileSummary(
   ];
   let closedProfiles = 0;
   let openEnds = 0;
+  let validBand = false;
+  if (sketch.band) {
+    const lb = liveBand(sketch as SketchState);
+    if (lb && !('error' in lb)) {
+      closedProfiles += 1;
+      validBand = true;
+    }
+  }
   for (const item of shapes) {
     const info = classifyShapeProfile(item, parameters);
     if (info.closed) closedProfiles += 1;
@@ -94,7 +103,10 @@ export function sketchProfileSummary(
   let constraintLabel: string | null = null;
   let constraintTone: SketchBadgeTone = 'muted';
   const active = sketch.shape;
-  if (active) {
+  if (validBand) {
+    constraintLabel = 'Band profile';
+    constraintTone = 'ok';
+  } else if (active) {
     if (active.kind === 'polygon') {
       if (active.closed && !active.pending) {
         if (solved) {
