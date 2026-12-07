@@ -128,7 +128,15 @@ export function parse(source: string): Stmt[] {
         if (is('else')) { next(); otherwise = is('if') ? [statement()] : block(); }
         return { t: 'if', test, then, else: otherwise, line: t.line, col: t.col };
       }
-      const expr = expression(); semi();
+      const expr = expression();
+      if (is('=')) {
+        const eq = peek();
+        const hint = expr.t === 'name'
+          ? `use "const ${expr.name} = ..." — model scripts bind names once with const (no reassignment)`
+          : 'assignment "=" is not supported; bind values with "const name = ..."';
+        throw scriptError('SYNTAX', hint, eq.line, eq.col);
+      }
+      semi();
       return { t: 'expr', expr, line: t.line, col: t.col };
     } finally { depth--; }
   }
@@ -235,6 +243,18 @@ const SPECIAL = new Set([
   'set_parameters', 'add_part', 'place_part', 'add_mate', 'lock_part', 'pattern_part', 'cut_parts', 'add_assembly_step', 'set_material',
 ]);
 
+const COMMON_MISTAKE_HINTS: Readonly<Record<string, string>> = {
+  propose: 'propose is an outer tool (call proposals.propose directly, or run commands directly inside model scripts)',
+  accept_proposal: 'accept_proposal is an outer tool (call proposals.accept directly)',
+  run_command: 'call commands directly by name inside model scripts (e.g. box({...}), fillet(...))',
+  add_features: 'use feature({kind: ...}) inside model scripts',
+  edit_feature: 'use edit(handle, {...}) inside model scripts',
+  delete_feature: 'use remove(handle) inside model scripts',
+  Math: 'call math helpers directly without Math. (sin, cos, tan, sqrt, abs, min, max, round, floor, ceil, PI)',
+  set_color: 'use set_material({bodies: [...], color: "#rrggbb"}) to color bodies',
+  color: 'use set_material({bodies: [...], color: "#rrggbb"}) to color bodies',
+};
+
 /** Runs a parsed script against the host. Throws a refusal (scriptError: typed, with its line) on the first problem. */
 export async function runScript(program: Stmt[], host: ScriptHost): Promise<ScriptRun> {
   const scopes: Map<string, Value>[] = [new Map()], run: ScriptRun = { calls: [], names: {} };
@@ -245,6 +265,8 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
     for (let s = scopes.length - 1; s >= 0; s--) if (scopes[s].has(name)) return scopes[s].get(name)!;
     if (name === 'PI') return Math.PI;
     if (name in PURE || SPECIAL.has(name) || commandOf.has(name)) return made({ fn: name });
+    const hint = COMMON_MISTAKE_HINTS[name];
+    if (hint) return fail('UNKNOWN_NAME', `"${name}" is not defined (hint: ${hint})`, at);
     return fail('UNKNOWN_NAME', `"${name}" is not defined${similar(name, [...commandOf.keys(), ...SPECIAL, ...Object.keys(PURE)])}`, at);
   };
   const num = (v: Value, at: Pos, what: string): number => typeof v === 'number' && Number.isFinite(v) ? v : fail('TYPE', `${what} must be a number`, at);
