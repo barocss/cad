@@ -46,7 +46,12 @@ export async function runOps(dispatch: PartRun, state: ChatState, input: unknown
     if (opId && tx.applied.includes(opId)) { results.push({ op: k, opId, skipped: 'already applied' }); continue; }
     // (Through the dispatcher: a part tool may name an instance with "part", assembly tools are batchable too.)
     const r = await dispatch(cur, op.tool, opArgs, evaluate);
-    if (r.isError) { let why: unknown = r.content; try { why = JSON.parse(r.content).error; } catch { /* plain text */ } return { fail: fail(state, `op ${k} (${op.tool}${opId ? ` ${opId}` : ''}) was refused: ${String(why)} Nothing was applied.`, { failed_op: k, kept: 'nothing was applied' }) }; }
+    if (r.isError) {
+      let out: Record<string, unknown> = {};
+      try { out = JSON.parse(r.content); } catch { /* plain text */ }
+      const why = formatRefusalReason(out, r.content);
+      return { fail: fail(state, `op ${k} (${op.tool}${opId ? ` ${opId}` : ''}) was refused: ${why} Nothing was applied.`, { failed_op: k, kept: 'nothing was applied' }) };
+    }
     orders.push(idsOf(cur.doc.nodes)); cur = r.state; let did: unknown = r.summary; try { did = JSON.parse(r.content).did ?? r.summary; } catch { /* plain text */ }
     results.push({ op: k, ...(opId ? { opId } : {}), did }); kept.push({ tool: op.tool, args: opArgs, ...(opId ? { opId } : {}) });
   }
@@ -84,7 +89,7 @@ class ScriptOn implements ScriptHost {
     const v1 = v1Call(tool, args), named = v1 && !('error' in v1) ? v1.name : tool;
     const r = await this.dispatch(this.cur, tool, { ...args, ...(takesArgument(named, 'response_format') ? { response_format: 'concise' } : {}), ...(this.because && takesArgument(named, 'because') ? { because: this.because } : {}) }, this.evaluate);
     let out: Record<string, unknown> = {}; try { out = JSON.parse(r.content); } catch { /* plain text */ }
-    if (r.isError) return { ok: false, why: String(out.error ?? r.content) };
+    if (r.isError) return { ok: false, why: formatRefusalReason(out, r.content) };
     this.cur = r.state;
     const now = scopePart
       ? (r.state.doc.instances?.find(i => i.id === scopePart)?.doc.nodes ?? [])
@@ -132,7 +137,16 @@ export async function moveOpsWith(dispatch: PartRun, state: ChatState, ops: read
   return { ops: out, state: cur };
 }
 
-export const errorOf = (o: ToolOutcome) => { try { return String(JSON.parse(o.content).error); } catch { return o.content; } };
+function formatRefusalReason(out: Record<string, unknown>, fallback: string): string {
+  const err = typeof out.error === 'string' ? out.error : fallback;
+  const detail = typeof out.detail === 'string' ? out.detail.trim() : '';
+  if (detail && !err.includes(detail)) return `${err} Detail: ${detail.slice(0, 280)}`;
+  return err;
+}
+
+export const errorOf = (o: ToolOutcome) => {
+  try { return formatRefusalReason(JSON.parse(o.content), o.content); } catch { return o.content; }
+};
 
 async function applyOpsTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, _options: CallOptions, dispatch: PartRun): Promise<ToolOutcome> {
   // All or nothing: each op runs on what the one before left; one refusal and nothing is applied.

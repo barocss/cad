@@ -48,7 +48,7 @@ export class CadPartError extends KernelError {
  * threads. The part document's own text stays at `fileBytes`. `stepTessellatedBytes`: a file whose excess over
  * `stepBytes` is tessellated meshes (AP242: the studio's own mesh exports, scans) — see `stepSizeProblem`.
  */
-export const CadPartLimits = Object.freeze({ features: 512, parameters: 256, points: 1024, edges: 64, copies: 64, fileBytes: 4 << 20, stepBytes: 32 << 20, stepTessellatedBytes: 128 << 20, length: 10000, meshTriangles: 2_000_000, planarMeshTriangles: 100_000, subdVertices: 100_000 });
+export const CadPartLimits = Object.freeze({ features: 2048, parameters: 256, points: 1024, edges: 64, copies: 64, fileBytes: 4 << 20, stepBytes: 32 << 20, stepTessellatedBytes: 128 << 20, length: 10000, meshTriangles: 2_000_000, planarMeshTriangles: 100_000, subdVertices: 100_000 });
 
 /**
  * Why a STEP file is too large to read, or null: its text past `stepTessellatedBytes`, or what is not tessellated in

@@ -290,7 +290,7 @@ function admit(input: unknown): CadPartDocument {
   const doc = input as unknown as CadPartDocument;
   if (!isRecord(doc.parameters) || Object.keys(doc.parameters).length > CadPartLimits.parameters) fail('parameters must be an object of at most 256 entries');
   for (const [k, v] of Object.entries(doc.parameters)) if (!ID.test(k) || typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > CadPartLimits.length) fail(`parameter ${k} must be a finite number within ±10000`);
-  if (!Array.isArray(doc.features) || doc.features.length > CadPartLimits.features) fail('features must be an array of at most 512 features');
+  if (!Array.isArray(doc.features) || doc.features.length > CadPartLimits.features) fail(`features must be an array of at most ${CadPartLimits.features} features`);
   const seen = new Set<string>();
   for (const f of doc.features) {
     if (!isRecord(f) || typeof f.id !== 'string' || !ID.test(f.id)) fail('every feature needs an id (a letter, then letters, digits, _ or -)');

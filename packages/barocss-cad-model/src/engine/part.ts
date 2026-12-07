@@ -874,7 +874,7 @@ function textFeatures(node: TextNode, index: number, available: number): CadPart
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Text solid: the scalar run has no filled component.', { source: 'text-solid' });
   const needed = count === 1 ? 3 : 3 * count - 1;
-  if (needed > available) throw refusal('LIMIT', 'Text solid: expanded components exceed the native 512-feature budget.', { source: 'text-solid' });
+  if (needed > available) throw refusal('LIMIT', `Text solid: expanded components exceed the native ${CadPartLimits.features}-feature budget.`, { source: 'text-solid' });
   const root = id(index), reserved = new Set<string>(), axes = textAxes(node.plane), features: CadPartFeature[] = [];
   for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));
   let target = '', emitted = 0;
@@ -912,7 +912,7 @@ function textReliefFeatures(node: TextReliefNode & Pick<ModelNode, 'sigs'>, inde
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Text relief: the scalar run has no filled component.', { source: 'text-relief' });
   if (count > CadPartLimits.edges) throw refusal('LIMIT', 'Text relief: the run exceeds the native 64-component relief budget.', { source: 'text-relief' });
-  if (count + 1 > available) throw refusal('LIMIT', 'Text relief: expanded components exceed the native 512-feature budget.', { source: 'text-relief' });
+  if (count + 1 > available) throw refusal('LIMIT', `Text relief: expanded components exceed the native ${CadPartLimits.features}-feature budget.`, { source: 'text-relief' });
   const root = id(index), reserved = new Set<string>(), axes = textAxes(), features: CadPartFeature[] = [], sketches: string[] = [];
   for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));
   for (let g = 0; g < run.glyphs.length; g++) for (let c = 0; c < run.glyphs[g].components.length; c++) {
@@ -930,7 +930,7 @@ function textReliefFeatures(node: TextReliefNode & Pick<ModelNode, 'sigs'>, inde
   return features;
 }
 function checkTextExpansion(features: readonly CadPartFeature[]): void {
-  if (features.length > CadPartLimits.features) throw refusal('LIMIT', 'Text solid: the complete part exceeds the native 512-feature budget.', { source: 'text-solid' });
+  if (features.length > CadPartLimits.features) throw refusal('LIMIT', `Text solid: the complete part exceeds the native ${CadPartLimits.features}-feature budget.`, { source: 'text-solid' });
   const parameters = Object.keys(params);
   if (parameters.length > CadPartLimits.parameters) throw refusal('LIMIT', 'Text solid: the part exceeds the native parameter budget.', { source: 'text-solid' });
   for (const name of parameters) if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) || !Number.isFinite(params[name]) || Math.abs(params[name]) > CadPartLimits.length) throw refusal('BAD_VALUE', 'Text solid: a part parameter fails native admission.', { source: 'text-solid' });
@@ -954,7 +954,7 @@ function surfaceEmbossTextFeatures(node: SurfaceEmbossNode & Pick<ModelNode, 'si
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Surface emboss: the scalar text run has no filled component.', { source: 'surface-emboss' });
   if (count > CadPartLimits.edges) throw refusal('LIMIT', 'Surface emboss: the text run exceeds the native 64-component budget.', { source: 'surface-emboss' });
-  if (count + 1 > available) throw refusal('LIMIT', 'Surface emboss: expanded text components exceed the native 512-feature budget.', { source: 'surface-emboss' });
+  if (count + 1 > available) throw refusal('LIMIT', `Surface emboss: expanded text components exceed the native ${CadPartLimits.features}-feature budget.`, { source: 'surface-emboss' });
   const root = id(index), reserved = new Set<string>(), axes = textAxes(tSpec.plane), features: CadPartFeature[] = [], sketches: string[] = [];
   for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));
   for (let g = 0; g < run.glyphs.length; g++) for (let c = 0; c < run.glyphs[g].components.length; c++) {
