@@ -449,13 +449,16 @@ function StudioShell() {
 
   return (
     <div
-      className={'studio ia-3panel' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')}
+      className={'studio ia-3panel has-command-ribbon' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')}
       style={{
         '--history-left': historyLeft + 'px',
         '--strip-w': '0px',
         '--dock-strip-w': dockEdge + 'px',
         '--chat-col-w': '0px',
-        '--rail-w': sketch ? '88px' : rendering || drawing ? '44px' : '116px',
+        '--topbar-h': '38px',
+        '--ribbon-h': rendering || drawing ? '0px' : '42px',
+        '--chrome-top': rendering || drawing ? '38px' : '80px',
+        '--rail-w': '0px',
       } as CSSProperties}
     >
       <Profiler id="topbar" onRender={onBlockRender}>
@@ -522,7 +525,7 @@ function StudioShell() {
         {viewportElement}
         <TooltipLayer />
         <Profiler id="toolbar" onRender={onBlockRender}>
-          <nav className={'card toolbar' + (sketch ? ' sketch-toolbar' : ' model-toolbar')} aria-label="Tools" hidden={rendering || drawing}>
+          <nav className={'card toolbar command-ribbon' + (sketch ? ' sketch-toolbar' : ' model-toolbar')} aria-label="Tools" hidden={rendering || drawing}>
             <ModelTools
               workspace={workspace}
               sketch={sketch}
@@ -545,15 +548,20 @@ function StudioShell() {
                 clearanceActive: previewMode === 'clearance',
                 toggleClearance: () => choosePreview(previewMode === 'clearance' ? 'none' : 'clearance'),
               }}
+              variantsLauncher={{
+                open: variantExplorer.open,
+                visible: !sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0,
+                onOpen: () => variantExplorer.openExplorer(),
+              }}
             />
           </nav>
         </Profiler>
         <StudioStageOverlays c={stageController} variantExplorerOpen={variantExplorer.open} />
-        {(variantExplorer.open || variantExplorer.scrubberOpen || (!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0)) && (
+        {(variantExplorer.open || variantExplorer.scrubberOpen) && (
           <Suspense fallback={null}>
             <VariantExplorerOverlay
               controller={variantExplorer}
-              showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0}
+              showLauncher={false}
             />
             {variantExplorer.scrubberOpen && <VariantParameterScrubber controller={variantExplorer} />}
           </Suspense>
@@ -561,7 +569,7 @@ function StudioShell() {
       </div>
 
       {!dockHidden && (
-      <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} sheetRightOffset={chatColumnShown ? layout.chatShown : CHAT_STRIP} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
+      <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} sheetRightOffset={chatColumnShown ? layout.chatShown : 0} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
         {dockDocked && hud ? hud : stepAsk ? (
           <Suspense fallback={null}><StepExportPanel controller={modelExports} /></Suspense>
         ) : routePanelOpen ? (
@@ -621,6 +629,7 @@ function StudioShell() {
 
       <ChatColumn
         side="right"
+        hideCollapsedStrip
         open={chat}
         width={layout.chatShown}
         onOpen={setChat}

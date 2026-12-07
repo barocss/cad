@@ -2550,7 +2550,7 @@ export function useStudioSessionController() {
   const historyLeft = HISTORY_LEFT_RAIL;
   const historyLayout = useFeatureHistoryLayout({
     nodes: doc.nodes, marker, sketching: !!sketch, commandActive: !!active, rendering: rendering || drawing,
-    left: historyLeft, strip: dockEdge + (chatColumnShown ? 0 : CHAT_STRIP),
+    left: historyLeft, strip: dockEdge,
   });
   const midpointReview = midpointSketch.currentReview();
   const insetReview = insetRelink.currentReview();
