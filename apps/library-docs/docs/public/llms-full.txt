@@ -7991,6 +7991,9 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |
 | Multi-section nozzles, ducts, curved tubes, twisted/tapered 3D rails | **Loft**, **Sweep**, **Pipe**, exact NURBS sweep | [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe) |
 | Injection-molded cases, bosses with ribs, snap latches, cooling vents | **Shell**, **Mounting Boss**, **Lip & Groove**, **Snap-Fit Hook**, **Vent / Grill**, **Rib** | [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures) |
+| Finned heatsinks, bolt-circle flanges, boolean cuts, symmetric halves | **Union**, **Subtract**, **Intersect**, **Linear pattern**, **Circular pattern**, **Mirror**, **Align** | [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns) |
+| Double-curved canopies, aerodynamic fairings, organic SubD pods | **Surface patch**, **Ruled surface**, **Boundary fill**, **Thicken**, **SubD box**, **Edit cage** | [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd) |
+| Press-brake trays, flat-pattern DXF, involute gears, helical springs | **Sheet plate**, **Flange**, **Perforate**, **Spur gear**, internal gear, helical spring | [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears) |
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
 | Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
 
@@ -8089,6 +8092,9 @@ A frame creates separate solid bodies along a 3D skeleton with shared section pr
 - [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell)
 - [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe)
 - [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures)
+- [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns)
+- [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd)
+- [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)
 - [Sketches](/studio/sketches): planes, drawing tools, constraints, and profile limits.
 - [Part features](/studio/features): complete feature reference.
 - [Parameters and configurations](/studio/parameters): bindings and accepted values.
@@ -8557,6 +8563,276 @@ When designing CNC-routed interlocking plates rather than molded plastic:
 - [Modeling workflow hub](/studio/modeling)
 - [Part features reference](/studio/features)
 - [Manufacturing checks (Moulding, Print & CNC)](/studio/manufacturing)
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/booleans-patterns -->
+
+# Booleans, patterns & precision placement
+
+Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply features across rows, rings, and grids with **Linear pattern**, **Circular pattern**, and **Mirror**, and position assemblies to exact faces with **Align**, **Move**, and **Rotate**.
+
+## When to use these tools
+
+- Use **Linear pattern** (<kbd>P</kbd>) and **Circular pattern** when repeating identical fins, ribs, bosses, or bolt-hole cutter tools — editing the original seed updates every copy automatically.
+- Use **Union** (<kbd>U</kbd>) to fuse overlapping bodies into one watertight solid, **Subtract** (<kbd>D</kbd>) to carve pockets or patterned hole sets with a tool body, and **Intersect** (<kbd>I</kbd>) to keep only the overlapping volume.
+- Use **Mirror** (<kbd>M</kbd>) to duplicate symmetric halves across `XY`, `XZ`, or `YZ`.
+- Use **Align** (<kbd>A</kbd>) and **Move** (<kbd>G</kbd>) / **Rotate** (<kbd>R</kbd>) when mating faces flush, centering between two faces, or distributing multiple bodies evenly.
+
+## Selection preconditions
+
+| Command | Shortcut | Select before clicking | Notes |
+|---|---|---|---|
+| **Union** | <kbd>U</kbd> | 2 overlapping solid bodies (<kbd>Shift</kbd>-click) | Bodies must overlap in volume (not just touch along an edge or point) |
+| **Subtract** | <kbd>D</kbd> | Target solid first, then tool solid (<kbd>Shift</kbd>-click) | Patterned bodies work directly as a single multi-piece tool |
+| **Intersect** | <kbd>I</kbd> | 2 overlapping solid bodies | Keeps shared intersection volume |
+| **Linear pattern** | <kbd>P</kbd> | 1 body | Set axis (`X`/`Y`/`Z`), **Spacing**, and **Count** |
+| **Circular pattern** | — | 1 body | Set axis (`X`/`Y`/`Z`), **Angle**, **Count**, and pivot point |
+| **Mirror** | <kbd>M</kbd> | 1 body | Choose mirror plane (`XY`, `XZ`, `YZ`) and whether to keep the original |
+| **Align** | <kbd>A</kbd> | 1 source face on the body to move, then 1 target face | Supports flush or coplanar mating with optional gap and in-plane spin |
+
+## Step-by-step in Studio: finned heatsink + 6-bolt flanged hub
+
+### 1. Build the seed solids
+
+1. On the left (`X = -75.. -11`), create the `64 × 52 × 6` mm heatsink base plate and one `4 × 46 × 22` mm cooling fin seated `1 mm` into the top of the base (`Z = 5..27`) so the upcoming **Union** overlaps cleanly in volume.
+2. On the right (`center = [42, 0]`), create a Ø64 × 10 mm flange cylinder and a concentric Ø28 × 16 mm raised hub (`Z = 8..24`, overlapping `2 mm` into the flange).
+
+![Step 1: Heatsink base with one seed fin on the left and concentric flange plus hub cylinders on the right](/shots/studio/modeling/patterns-step1-base.jpg)
+
+### 2. Pattern the fins and bolt-hole cutters
+
+1. Select the single cooling fin, press <kbd>P</kbd> (**Linear pattern**), choose axis `X`, set spacing to `9` mm and count to `7`, and click **Apply**.
+2. Select the flange and hub together, press <kbd>U</kbd> (**Union**) to merge them into one solid.
+3. Create one Ø7 mm cutter cylinder at `(65, 0, -2)` with height `14` mm (passing cleanly above and below the 10 mm flange), select it, and run **Circular pattern** around `Z` with pivot `(42, 0, 0)`, angle `60°`, and count `6`.
+
+![Step 2: Seven linearly patterned heatsink fins on the left and six circular-patterned bolt-hole cutter tools around the flange hub on the right](/shots/studio/modeling/patterns-step2-patterns.jpg)
+
+### 3. Combine with Union & Subtract, then drill the center bore
+
+1. <kbd>Shift</kbd>-click the heatsink base and the 7-fin pattern, then press <kbd>U</kbd> (**Union**) to fuse all 7 fins into a single monolithic heatsink solid.
+2. <kbd>Shift</kbd>-click the merged flange hub first and the 6-cylinder bolt ring second, then press <kbd>D</kbd> (**Subtract**) to carve all six bolt holes in one boolean step.
+3. Select the top face of the hub, press <kbd>H</kbd> (**Hole**), and drill a Ø14 mm **Through** center bore at `(42, 0)`.
+
+![Step 3: Completed monolithic 7-fin heatsink and 6-bolt flanged hub with center bore](/shots/studio/modeling/booleans-patterns.jpg)
+
+## Same two-part showcase via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "box", "id": "hs_base", "origin": [-75, -26, 0], "width": 64, "depth": 52, "height": 6 },
+    { "kind": "box", "id": "fin0", "origin": [-72, -23, 5], "width": 4, "depth": 46, "height": 22 },
+    { "kind": "linear-pattern", "id": "fins", "parent": "fin0", "direction": [1, 0, 0], "spacing": 9, "count": 7 },
+    { "kind": "union", "id": "heatsink", "left": "hs_base", "right": "fins" },
+    { "kind": "cylinder", "id": "flange_raw", "center": [42, 0, 0], "radius": 32, "height": 10 },
+    { "kind": "cylinder", "id": "hub", "center": [42, 0, 8], "radius": 14, "height": 16 },
+    { "kind": "union", "id": "flange_hub", "left": "flange_raw", "right": "hub" },
+    { "kind": "cylinder", "id": "bolt_tool", "center": [65, 0, -2], "radius": 3.5, "height": 14 },
+    { "kind": "circular-pattern", "id": "bolt_ring", "parent": "bolt_tool", "axis": "z", "angle": 60, "count": 6, "pivot": [42, 0, 0] },
+    { "kind": "difference", "id": "flange_bolted", "parent": "flange_hub", "tool": "bolt_ring" },
+    { "kind": "hole", "id": "center_bore", "parent": "flange_bolted", "center": [42, 0], "radius": 7 }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Union** leaves two separate bodies or refuses non-manifold contact | Solids touch only along a coplanar face, edge, or vertex with zero overlap | Extend one solid `0.5–1.0 mm` into the other before running **Union** |
+| **Subtract** leaves a thin paper skin on the top/bottom face | Cutter height ends exactly coplanar with the target face (`Z = 0` or `Z = 10`) | Overshoot cutter tools past both entry and exit faces (e.g., `Z = -2..12` for a `0..10` plate) |
+| **Circular pattern** overlaps copies | `angle × count > 360°` or copies intersect each other | Set `angle = 360 / count` (e.g., `60°` for 6 copies) |
+
+## Next playbook
+
+Continue to [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/surfacing-subd -->
+
+# Freeform NURBS surfacing & SubD
+
+Create double-curved industrial design canopies, fairings, and organic housings using the **Surface** ribbon tab (**Surface patch**, **Ruled surface**, **Band surface**, **Trim surface**, **Extend surface**, **Boundary fill**, and **Thicken**) and **SubD** cage modeling converted to exact B-spline solids.
+
+## Choosing between NURBS surfacing and SubD
+
+| Technique | Best for | Output representation |
+|---|---|---|
+| **Surface patch** / **Ruled surface** / **Band surface** → **Thicken** / **Boundary fill** | Aerodynamic panels, fairings, transition sheets controlled by exact 3D boundary curves and NURBS poles | Open B-rep sheet or watertight thickened/boundary-filled B-rep solid |
+| **SubD box** / **SubD tube** / **SubD torus** + **Edit cage** | Organic handheld shapes, enclosures, ergonomic grips sculpted by pushing/extruding cage faces and creasing sharp edges | Exact Catmull-Clark limit B-spline solid (editable by downstream holes, booleans, and STEP export) |
+
+## Selection preconditions
+
+Switch to the **Surface** domain sub-tab in the Design ribbon for surfacing tools, or open the command palette (<kbd>Space</kbd>) for **SubD box** and **Edit cage**:
+
+| Command | Ribbon / entry | Select before clicking | Result |
+|---|---|---|---|
+| **Surface patch** | **Surface** | 2–N closed boundary edges or 3D curves | C0 or G1 smooth B-rep sheet |
+| **Ruled surface** | **Surface** | Edge chain or curve | Straight rulings along normal, tangent, or vector |
+| **Band surface** | **Surface** | First edge chain (then pick second chain) | Exact ruled sheet bridging two edge chains |
+| **Trim surface** | **Surface** | Target sheet + intersecting cutter (body, plane, or curve) | Trimmed sheet keeping the chosen side |
+| **Extend surface** | **Surface** | Open boundary edge(s) of a sheet | Linear (G1) or natural (G2) surface extension |
+| **Boundary fill** | **Surface** | 2+ intersecting sheets/planes/solids forming a closed cell | Watertight solid materialized from selected volume cell(s) |
+| **Thicken** | **Surface** | 1 open NURBS sheet | Uniform-thickness solid (`normal`, `reverse`, or `both`) |
+| **SubD box** / **Edit cage** | <kbd>Space</kbd> palette | Nothing (new SubD) or 1 SubD feature (**Edit cage**) | Exact B-spline solid sculpted with vertex/edge/face gizmos and creases |
+
+## Step-by-step in Studio
+
+### 1. Create and thicken a double-curved bicubic NURBS canopy
+
+1. Switch to the **Surface** ribbon tab to author a bicubic NURBS patch (or pass an explicit `degreeU: 3, degreeV: 3` control net with positive weights via `thicken` in MCP).
+2. Apply **Thicken** with **Thickness** = `3.8` mm and side `both` so the double-curved sheet becomes a watertight solid ready for mounting bosses, holes, and STEP export.
+
+![Step 1: Double-curved bicubic NURBS aero canopy thickened to a 3.8 mm watertight solid in the Surface tab](/shots/studio/modeling/surfacing-step1-canopy.jpg)
+
+### 2. Sculpt a smooth SubD dome
+
+1. Open the command palette (<kbd>Space</kbd>) and run **SubD box** to insert a subdivision cage.
+2. Run **Edit cage** on the SubD feature:
+   - Press <kbd>1</kbd>, <kbd>2</kbd>, or <kbd>3</kbd> to pick vertices, edges, or faces.
+   - Drag faces with the gizmo to taper the crown, or hold <kbd>Shift</kbd> while dragging to extrude new quad loops.
+   - Press <kbd>Tab</kbd> to toggle between **Box** control cage and **Smooth** exact B-spline preview.
+3. Click **Done** (<kbd>Enter</kbd>) to commit the exact B-spline solid to feature history.
+
+![Step 2: Smooth exact B-spline SubD dome placed alongside the thickened NURBS canopy](/shots/studio/modeling/surfacing-step2-subd.jpg)
+
+### 3. Add sharp base creases in the Cage editor
+
+1. Duplicate or create a second **SubD box** and open **Edit cage**.
+2. Press <kbd>2</kbd> (edge mode), double-click one bottom perimeter edge to select the entire bottom loop, and press <kbd>C</kbd> (**Crease**).
+3. Notice how the bottom rim snaps into a crisp flat seating plane while the upper dome remains C2-smooth — ideal for resting on a flat baseplate or receiving downstream **Hole** and **Union** features.
+
+![Step 3: Side-by-side comparison of thickened bicubic NURBS canopy, smooth SubD dome, and base-creased SubD pod](/shots/studio/modeling/surfacing-subd.jpg)
+
+## Thickened bicubic NURBS canopy via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    {
+      "kind": "thicken",
+      "name": "nurbs_aero_canopy",
+      "thickness": 3.8,
+      "side": "both",
+      "surface": {
+        "degreeU": 3,
+        "degreeV": 3,
+        "knotsU": [0, 0, 0, 0, 1, 1, 1, 1],
+        "knotsV": [0, 0, 0, 0, 1, 1, 1, 1],
+        "controlPoints": [
+          [[-58, -26, 12], [-58, -8, 13], [-58, 8, 11], [-58, 26, 7]],
+          [[-32, -26, 14], [-32, -8, 24], [-32, 8, 23], [-32, 26, 12]],
+          [[-6, -26, 12], [-6, -8, 23], [-6, 8, 24], [-6, 26, 14]],
+          [[20, -26, 7], [20, -8, 11], [20, 8, 13], [20, 26, 12]]
+        ],
+        "weights": [[1, 1, 1, 1], [1, 1.25, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]]
+      }
+    }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Boundary fill** finds zero enclosed cells | Two or more bounding sheets stop short of intersecting cleanly | Run **Extend surface** on the open boundary edges so all enclosing sheets clearly cross each other |
+| **Thicken** self-intersects on tight curvature | Wall **Thickness** exceeds the surface's smallest radius of curvature | Reduce **Thickness** or smooth the sharp control-pole pinch |
+| **SubD** cage check warns of non-manifold edges | An edge is shared by 3+ faces or vertices are unmerged | Open **Edit cage**, run **Weld near** on duplicate vertices, and keep every face closed as clean quads |
+
+## Next playbook
+
+Continue to [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/sheet-metal-gears -->
+
+# Sheet metal & machine elements
+
+Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** ribbon tab, and generate involute **Spur gear**s, internal ring gears, bevel gears, and helical springs in the **Parts** ribbon tab.
+
+## When to use these tools
+
+- Use **Sheet plate**, **Flange**, **Path flange**, **Bead**, **Perforate**, and **Corner relief** whenever a part will be laser-cut and press-brake bent — every bend tracks thickness, inner bend radius, and K-factor so **Show the flat pattern** and **Export flat DXF** produce shop-ready blanks.
+- Use **Spur gear**, internal ring gear, bevel gear, helical spring, **Shaft**, and **Bearing** in the **Parts** tab instead of sketching tooth profiles by hand — the kernel generates exact involute flanks with center-distance meshing checks.
+
+## Selection preconditions
+
+| Command | Ribbon tab | Select before clicking | Notes |
+|---|---|---|---|
+| **Sheet plate** | **Sheet** | 1 closed sketch | Sets shared thickness, inner bend radius, and K-factor (or bend table) |
+| **Flange** | **Sheet** | 1+ straight sheet edges | Drag length/angle handles directly on the viewport edge |
+| **Corner relief** | **Sheet** | 1 bend corner edge | Cuts square or round tear relief before bending |
+| **Perforate** | **Sheet** | 1 planar sheet face (or closed boundary sketch) | Punches hex, round, square, or slotted vent arrays respecting bend margins |
+| **Bead** | **Sheet** | 1 planar sheet face + path | Forms stiffening rib along a path |
+| **Spur gear** / internal gear / bevel gear / spring | **Parts** | Nothing required | Parametric module, teeth, face width, bore, and center coordinates |
+
+## Step-by-step in Studio
+
+### 1. Start a sheet-metal base plate
+
+1. Sketch a `70 × 56` mm rectangle on XY and click **Finish sketch**.
+2. Switch to the **Sheet** ribbon tab, select the sketch, and click **Sheet plate**.
+3. Set thickness to `1.5` mm, inner bend radius to `2` mm, and K-factor to `0.5` (or bind your shop's bend table rows), then click **Apply**.
+
+![Step 1: Flat 70 × 56 × 1.5 mm Sheet plate ready for edge flanges in the Sheet ribbon tab](/shots/studio/modeling/sheet-gears-step1-plate.jpg)
+
+### 2. Bend 90° flanges and punch hex perforations
+
+1. Click the front top edge (`n1.side0|n1.top`), click **Flange**, set length to `24` mm and angle to `90°`, and click **Apply**.
+2. Repeat on the opposite top edge (`n1.side2|n1.top`) to form a U-channel tray.
+3. Click the flat floor face (`n1.top`), click **Perforate**, choose `hex` pattern with hole size `5` mm, pitch `8.5` mm, margin `10` mm, and bend margin `6` mm, and click **Apply**.
+4. Select the sheet body to inspect its **Flat pattern** dimensions in the Inspector, click **Show the flat pattern** to preview bend centerlines, or click **Export flat DXF** for laser/waterjet cutting.
+
+![Step 2: U-channel sheet metal tray with two 90° edge flanges and hex cooling perforations respecting bend margins](/shots/studio/modeling/sheet-gears-step2-flanges.jpg)
+
+### 3. Add a meshing planetary gear pair and helical spring
+
+1. Switch to the **Parts** ribbon tab.
+2. Insert a **Spur gear** sun (`module = 2`, `teeth = 18`, `faceWidth = 10`, `bore = 10`) at center `(30, 0)`.
+3. Insert a concentric internal ring gear (`module = 2`, `teeth = 48`, `faceWidth = 10`, `rim = 112`) at the same center `(30, 0)` — pitch diameters are `36 mm` and `96 mm`, leaving an exact `30 mm` annulus for `15`-tooth planet gears (`(48 − 18) / 2 = 15`).
+4. Add a helical compression spring (`wire = 2.2`, `diameter = 20`, `activeCoils = 6`, `freeLength = 42`) beside the gearset at `(108, 0)`.
+
+![Step 3: Complete showcase of perforated sheet-metal U-tray, meshing m=2 spur and internal ring gears, and helical compression spring in the Parts tab](/shots/studio/modeling/sheet-metal-gears.jpg)
+
+## Same multi-part showcase via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "sketch", "id": "sh_sk", "profile": "rectangle", "min": [-115, -28], "max": [-45, 28] },
+    { "kind": "sheet-base", "id": "plate", "sketch": "sh_sk", "thickness": 1.5, "bendRadius": 2, "kFactor": 0.5 },
+    { "kind": "sheet-flange", "id": "flange_l", "parent": "plate", "edges": ["n1.side0|n1.top"], "length": 24, "angleDegrees": 90 },
+    { "kind": "sheet-flange", "id": "flange_r", "parent": "flange_l", "edges": ["n1.side2|n1.top"], "length": 24, "angleDegrees": 90 },
+    {
+      "kind": "sheet-perforate", "id": "perf", "parent": "flange_r", "face": "n1.top",
+      "pattern": "hex", "holeSize": 5, "pitch": 8.5, "margin": 10, "bendMargin": 6
+    },
+    { "kind": "gear", "id": "sun_gear", "module": 2, "teeth": 18, "width": 10, "bore": 10, "center": [30, 0] },
+    { "kind": "internal-gear", "id": "ring_gear", "module": 2, "teeth": 48, "width": 10, "rim": 112, "center": [30, 0] },
+    { "kind": "spring", "id": "coil_spring", "wire": 2.2, "diameter": 20, "activeCoils": 6, "freeLength": 42, "center": [108, 0] }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Flange** is disabled on a box | The body is a regular extruded solid, not a sheet-metal body | Start from **Sheet plate** (not **Box** or **Extrude**) so the body carries sheet rules |
+| Internal gear refused under 34 teeth | Unshifted internal gear tip falls inside its base circle | Increase tooth count (`≥ 34`) or add the positive profile shift `profileShift` suggested by the refusal |
+| `internal-gear@1` asks for `cutter` | Shaper-cut generator requires pinion-cutter teeth `{ teeth }` | Supply `cutter: { teeth: 24 }` or omit `generator` (MCP defaults to schematic `internal-gear@0`) |
+| **Perforate** cuts zero holes | `margin` + `bendMargin` leaves less space than `holeSize` | Reduce `margin` / `bendMargin` or shrink `holeSize` / `pitch` |
+
+## Related guides
+
+- [Modeling workflow hub](/studio/modeling)
+- [Part features reference](/studio/features)
+- [Shop rows (bend tables, fasteners & mounts)](/studio/rows)
+- [Threads, gears and springs (kernel math)](/how/threads-gears)
 
 ---
 

@@ -12,6 +12,9 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |
 | Multi-section nozzles, ducts, curved tubes, twisted/tapered 3D rails | **Loft**, **Sweep**, **Pipe**, exact NURBS sweep | [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe) |
 | Injection-molded cases, bosses with ribs, snap latches, cooling vents | **Shell**, **Mounting Boss**, **Lip & Groove**, **Snap-Fit Hook**, **Vent / Grill**, **Rib** | [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures) |
+| Finned heatsinks, bolt-circle flanges, boolean cuts, symmetric halves | **Union**, **Subtract**, **Intersect**, **Linear pattern**, **Circular pattern**, **Mirror**, **Align** | [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns) |
+| Double-curved canopies, aerodynamic fairings, organic SubD pods | **Surface patch**, **Ruled surface**, **Boundary fill**, **Thicken**, **SubD box**, **Edit cage** | [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd) |
+| Press-brake trays, flat-pattern DXF, involute gears, helical springs | **Sheet plate**, **Flange**, **Perforate**, **Spur gear**, internal gear, helical spring | [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears) |
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
 | Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
 
@@ -110,6 +113,9 @@ A frame creates separate solid bodies along a 3D skeleton with shared section pr
 - [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell)
 - [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe)
 - [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures)
+- [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns)
+- [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd)
+- [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)
 - [Sketches](/studio/sketches): planes, drawing tools, constraints, and profile limits.
 - [Part features](/studio/features): complete feature reference.
 - [Parameters and configurations](/studio/parameters): bindings and accepted values.
