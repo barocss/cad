@@ -412,8 +412,8 @@
 }
 
 .studio.ia-3panel .corner-left {
-  left: calc(42px + var(--strip-w, 0px));
-  max-width: min(240px, max(150px, calc(100% - 480px)));
+  left: calc(14px + var(--strip-w, 0px));
+  max-width: min(195px, max(135px, calc(100% - 490px)));
 }
 
 .studio.ia-3panel .corner-left > .mono {
@@ -426,7 +426,7 @@
 
 .studio.ia-3panel .corner-right {
   gap: 2px;
-  max-width: calc(100% - 196px - var(--strip-w, 0px) - var(--dock-strip-w, 0px));
+  max-width: calc(100% - 224px - var(--strip-w, 0px) - var(--dock-strip-w, 0px));
 }
 
 .studio.ia-3panel .corner-right .card.views {

@@ -16,10 +16,10 @@ describe('#1892 responsive 1440px Tree+Chat layout fixes', () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/workspace-ia.css'), 'utf8');
     const leftMatch = css.match(/\.studio\.ia-3panel\s+\.corner-left\s*\{([^}]+)\}/);
     assert.ok(leftMatch);
-    assert.match(leftMatch[1], /max\(150px/, '.corner-left must preserve >=150px for Persp/solids readout');
+    assert.match(leftMatch[1], /max\(135px/, '.corner-left must preserve >=135px for Persp/solids readout');
     const rightMatch = css.match(/\.studio\.ia-3panel\s+\.corner-right\s*\{([^}]+)\}/);
     assert.ok(rightMatch);
-    assert.match(rightMatch[1], /max-width:\s*calc\(100% - 196px/, '.corner-right must leave room for .corner-left');
+    assert.match(rightMatch[1], /max-width:\s*calc\(100% - 224px/, '.corner-right must leave non-overlapping room for .corner-left');
   });
 
   it('uses compact runtime badge in narrow Chat header while preserving full Quickstart label', () => {
