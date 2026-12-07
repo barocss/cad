@@ -199,6 +199,133 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* Design ribbon domain sub-tabs (Solid | Surface | Sheet | Plastic | Parts | Mesh) */
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-soft);
+  flex: none;
+  margin-right: 4px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tab {
+  height: 24px;
+  padding: 0 6.5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 11px/1 var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Onshape-style compact icon-first strip & split buttons */
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-strip .tool:not(.model-command):not(.model-group-trigger):not(.ribbon-split-caret) {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-strip .tool[data-state='off'],
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-strip .tool.off {
+  opacity: 0.62;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-strip .tool[data-state='off']:hover,
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-strip .tool.off:hover {
+  opacity: 0.92;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .rail-flyout-anchor.ribbon-split-group {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  border-radius: 6px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-split-group:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-split-group > .tool:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-split-caret {
+  width: 15px !important;
+  min-width: 15px;
+  height: 28px;
+  padding: 0 !important;
+  gap: 0 !important;
+  border-radius: 0 6px 6px 0;
+  color: var(--muted);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-split-caret:hover {
+  color: var(--text);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-icon-menu-trigger {
+  height: 28px;
+  padding: 0 5px 0 6px !important;
+  gap: 1px !important;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown-grid {
+  min-width: 316px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tools {
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tools::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 1320px) {
+  .studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tab {
+    padding: 0 6px;
+    font-size: 10.5px;
+  }
+  .studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tools .tool.model-command .tool-btn-label {
+    display: none;
+  }
+  .studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tools .tool.model-command {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
 @media (max-width: 1260px) {
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-command,
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-group-trigger {
