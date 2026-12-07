@@ -58,6 +58,7 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
 
   const button = (
     <ToolIconButton
+      className={inOverflow ? undefined : 'tool-labeled'}
       state={templatesOpen ? 'on' : 'idle'}
       aria-label="New from a template"
       aria-haspopup="menu"
@@ -71,7 +72,8 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
         setTemplatesOpen(value => !value);
       }}
     >
-      <Icon name="library_add" />
+      <Icon name="library_add" small={!inOverflow} />
+      {!inOverflow && <span>Templates</span>}
     </ToolIconButton>
   );
 

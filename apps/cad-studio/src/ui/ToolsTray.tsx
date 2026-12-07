@@ -5,14 +5,35 @@ import { ToolIconButton } from '@/components/ui/tool-button';
 import { Icon } from './atoms';
 import { ExportMenu } from './ExportMenu';
 import { TemplatePicker } from './TemplatePicker';
+import { computeVariableWidthFit } from './toolsTrayFit';
+
+export { computeVariableWidthFit };
 
 const px = (value: string) => Number.parseFloat(value) || 0;
 
-function fitting(tray: HTMLElement, count: number): number {
+function fitting(
+  tray: HTMLElement,
+  keys: readonly string[],
+  cachedWidths: Map<string, number>,
+): number {
   const bar = tray.parentElement;
-  // The inline tools and the overflow trigger use the same ToolIconButton size.
-  const slot = tray.querySelector('button.tool')?.getBoundingClientRect().width;
-  if (!bar || !slot) return count;
+  const fallbackSlot = tray.querySelector('button.tool:not(.tool-labeled)')?.getBoundingClientRect().width
+    ?? tray.querySelector('button.tool')?.getBoundingClientRect().width;
+  if (!bar || !fallbackSlot) return keys.length;
+
+  // Record exact rendered widths (including horizontal margins) of currently inline items.
+  let inlineIdx = 0;
+  for (const child of Array.from(tray.children)) {
+    if (child.classList.contains('tools-more-anchor')) continue;
+    const key = keys[inlineIdx];
+    if (key !== undefined) {
+      const st = getComputedStyle(child);
+      const w = child.getBoundingClientRect().width + px(st.marginLeft) + px(st.marginRight);
+      if (w > 0) cachedWidths.set(key, w);
+    }
+    inlineIdx++;
+  }
+
   const style = getComputedStyle(bar);
   let room = bar.getBoundingClientRect().width - px(style.paddingLeft) - px(style.paddingRight)
     - px(style.borderLeftWidth) - px(style.borderRightWidth);
@@ -24,25 +45,27 @@ function fitting(tray: HTMLElement, count: number): number {
     if (el === tray || el.classList.contains('grow')) continue;
     room -= el.getBoundingClientRect().width + px(childStyle.marginLeft) + px(childStyle.marginRight);
   }
-  room -= px(style.columnGap) * (shown - 1);
+  room -= px(style.columnGap) * Math.max(0, shown - 1);
   const gap = px(getComputedStyle(tray).columnGap);
-  const slots = Math.floor((room + gap) / (slot + gap));
-  return slots >= count ? count : Math.max(0, slots - 1);
+  const itemWidths = keys.map(k => cachedWidths.get(k) ?? fallbackSlot);
+  return computeVariableWidthFit(itemWidths, room, gap, fallbackSlot);
 }
 
 type ToolProps = { hidden?: boolean; disabled?: boolean; 'aria-label'?: string; inOverflow?: boolean; onCloseOverflow?: () => void };
 
 export function ToolsTray({ items }: { items: readonly ReactNode[] }) {
   const tools = items.filter((item): item is ReactElement<ToolProps> => isValidElement<ToolProps>(item) && !item.props.hidden);
+  const toolKeys = tools.map((item, idx) => String(item.key ?? idx));
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const measuredFit = useRef(tools.length);
+  const cachedWidthsRef = useRef<Map<string, number>>(new Map());
   const focusAfterResize = useRef<{ element: HTMLElement; label: string | null } | null>(null);
   const [fit, setFit] = useState(tools.length), [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     const tray = ref.current, bar = tray?.parentElement; if (!tray || !bar) return;
     const measure = () => {
-      const next = fitting(tray, tools.length);
+      const next = fitting(tray, toolKeys, cachedWidthsRef.current);
       if (next === measuredFit.current) return;
       measuredFit.current = next;
       const active = document.activeElement;
@@ -57,7 +80,7 @@ export function ToolsTray({ items }: { items: readonly ReactNode[] }) {
     const ro = new ResizeObserver(measure);
     ro.observe(bar); for (const el of Array.from(bar.children)) ro.observe(el);
     return () => ro.disconnect();
-  }, [tools.length]);
+  }, [toolKeys.join('|')]);
   useLayoutEffect(() => {
     const pending = focusAfterResize.current;
     focusAfterResize.current = null;

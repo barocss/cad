@@ -126,8 +126,8 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
     {focus.dialog}
     <div className="grow" />
     <ToolsTray items={[
-      <ToolIconButton key="tool0" state={chat.open ? 'on' : 'idle'} aria-label="AI Copilot" data-tip="AI Copilot" data-tip-key="⌘L" data-tip-desc="Toggle AI Copilot pane"
-        onClick={chat.toggle}><Icon name="chat" /></ToolIconButton>,
+      <ToolIconButton key="tool0" className="tool-labeled" state={chat.open ? 'on' : 'idle'} aria-label="AI Copilot" data-tip="AI Copilot" data-tip-key="⌘L" data-tip-desc="Toggle AI Copilot pane"
+        onClick={chat.toggle}><Icon name="chat" small /><span>AI</span></ToolIconButton>,
       <ToolIconButton key="tool1" className="tool-group-start" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(false, event)}><Icon name="undo" /></ToolIconButton>,
       <ToolIconButton key="tool2" aria-label="Redo" data-tip={history.redo.text} data-tip-key="⇧⌘Z" disabled={history.redo.disabled}
