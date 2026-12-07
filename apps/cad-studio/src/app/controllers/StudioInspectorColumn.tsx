@@ -2,7 +2,7 @@ import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
 import { defaultPbrForMaterial } from '../../viewport/renderAppearanceResolve';
-import { lookKey, lookOf } from '@barocss/cad-model/app';
+import { lookKey, lookKeyChain, lookOf, ownLookKey } from '@barocss/cad-model/app';
 import type { Appearance } from '@barocss/cad-model/doc';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
@@ -208,7 +208,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           const baseKeys = selectedBodies(selection).map(i => {
             const b = bodies[i];
             if (!b) return undefined;
-            return render.appearances[b.key] ? b.key : lookKey(doc.nodes, b);
+            return render.appearances[b.key] ? b.key : ownLookKey(doc.nodes, b);
           }).filter((k): k is string => !!k);
           const allSelectedKeys = [...baseKeys, ...instanceRender.keys];
           const firstKey = allSelectedKeys[0];
@@ -240,16 +240,23 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 }
               }
             } else {
-              const body = bodies.find(b => b.key === firstKey || lookKey(doc.nodes, b) === firstKey);
-              const look = body ? lookOf(doc, body) : doc.bodies?.[firstKey];
-              const rawColor = look?.color;
-              const matPbr = defaultPbrForMaterial(look?.material);
-              if ((typeof rawColor === 'string' && rawColor.startsWith('#')) || matPbr) {
-                inheritedAppearance = {
-                  ...render.defaultAppearance,
-                  ...(matPbr ?? {}),
-                  ...(typeof rawColor === 'string' && rawColor.startsWith('#') ? { color: rawColor as `#${string}` } : {}),
-                };
+              const body = bodies.find(b => b.key === firstKey || ownLookKey(doc.nodes, b) === firstKey || lookKey(doc.nodes, b) === firstKey);
+              const ancestorRender = body
+                ? lookKeyChain(doc.nodes, body).map(k => render.appearances[k]).find((a): a is Appearance => !!a)
+                : undefined;
+              if (ancestorRender) {
+                inheritedAppearance = ancestorRender;
+              } else {
+                const look = body ? lookOf(doc, body) : doc.bodies?.[firstKey];
+                const rawColor = look?.color;
+                const matPbr = defaultPbrForMaterial(look?.material);
+                if ((typeof rawColor === 'string' && rawColor.startsWith('#')) || matPbr) {
+                  inheritedAppearance = {
+                    ...render.defaultAppearance,
+                    ...(matPbr ?? {}),
+                    ...(typeof rawColor === 'string' && rawColor.startsWith('#') ? { color: rawColor as `#${string}` } : {}),
+                  };
+                }
               }
             }
           }

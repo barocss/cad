@@ -31,7 +31,7 @@ import { ROWS_NOT_FROM_PERSON } from '../../engine/rowFiles';
 import type { RowKind } from '../../engine/rowDefinitions';
 import { datumPlane, readReferences } from '../references';
 import { checkNode, deleteFeature } from '../features';
-import { lookKey, lookOf, withLook } from '../../app/bodies';
+import { lookKeyChain, lookOf, withLook } from '../../app/bodies';
 import { APPEARANCES, FINISH_KINDS, defaultRender, type Appearance, type AppearanceFinish, type FinishKind, type Hex } from '../../engine/render';
 import { MATERIALS } from '../../library/materials';
 import { resolveNames, resolveSelectors } from '../names';
@@ -1151,20 +1151,25 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   // or keep existing explicit Render appearances in sync when color/opacity changes.
   const clearOnly = appearancePreset === null && !hasMetallic && !hasRoughness && !hasClearcoat && !hasFilm && !hasFinish;
   const needsRenderUpdate = hasPbr || ((hasColor || hasOpacity) && picked.some(b => {
-    const lKey = lookKey(doc.nodes, b);
-    return !!(doc.render?.appearances?.[b.key] || doc.render?.appearances?.[lKey]);
+    const chain = lookKeyChain(doc.nodes, b);
+    return !!(doc.render?.appearances?.[b.key] || chain.some(k => !!doc.render?.appearances?.[k]));
   }));
   if (needsRenderUpdate) {
     const baseRender = doc.render ?? defaultRender();
     const nextAppearances: Record<string, Appearance> = { ...baseRender.appearances };
     for (const b of picked) {
-      const lKey = lookKey(doc.nodes, b);
+      const chain = lookKeyChain(doc.nodes, b);
+      const targetKey = chain[0];
       if (clearOnly) {
         delete nextAppearances[b.key];
-        delete nextAppearances[lKey];
+        delete nextAppearances[targetKey];
+        // If a forked sibling still inherits an ancestor Render appearance, pin this branch back
+        // to the default appearance without wiping the shared ancestor key for its siblings.
+        const hasAncestorAppearance = chain.length > 1 && chain.slice(1).some(k => !!nextAppearances[k]);
+        if (hasAncestorAppearance) nextAppearances[targetKey] = { ...baseRender.defaultAppearance };
         continue;
       }
-      const existingRender = nextAppearances[b.key] ?? nextAppearances[lKey];
+      const existingRender = nextAppearances[b.key] ?? chain.map(k => nextAppearances[k]).find((a): a is Appearance => !!a);
       const existingDesignColor = lookOf(doc, b).color;
       const start: Appearance = appearancePreset
         ? { ...appearancePreset.appearance }
@@ -1191,9 +1196,10 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
         if (finishVal === null) delete start.finish;
         else start.finish = finishVal;
       }
-      // Store under the lineage-stable lookKey so downstream Booleans (Subtract/Union/Fillet) preserve Render PBR.
-      nextAppearances[lKey] = start;
-      if (b.key !== lKey) delete nextAppearances[b.key];
+      // Store under the fork-safe lineage key (ownLookKey) so downstream linear Booleans preserve
+      // Render PBR while forked siblings (e.g. Subtract + Intersect from the same solid) stay independent.
+      nextAppearances[targetKey] = start;
+      if (b.key !== targetKey) delete nextAppearances[b.key];
     }
     doc = { ...doc, render: { ...baseRender, appearances: nextAppearances } };
   }

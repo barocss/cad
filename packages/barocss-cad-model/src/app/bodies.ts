@@ -7,9 +7,9 @@ import { isSketchNode, type ModelNode, type StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { commands } from './commands';
 import { refOf } from './bodyRef';
-import { BODY_COLOURS, bodyMaterialOf, lookKey, lookOf, materialIdOf, partMaterial, rootOf, withLook } from './bodyLook';
+import { BODY_COLOURS, bodyMaterialOf, lookKey, lookKeyChain, lookOf, materialIdOf, ownLookKey, partMaterial, rootOf, withLook } from './bodyLook';
 
-export { BODY_COLOURS, bodyMaterialOf, lookKey, lookOf, materialIdOf, partMaterial, rootOf, withLook };
+export { BODY_COLOURS, bodyMaterialOf, lookKey, lookKeyChain, lookOf, materialIdOf, ownLookKey, partMaterial, rootOf, withLook };
 /** What a body is called: its own name, else the shape or feature it was first made by (and its part). */
 export function bodyName(doc: StudioDoc, body: BodyResult): string {
   const own = lookOf(doc, body).name; if (own) return own;
