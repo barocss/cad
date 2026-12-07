@@ -1,6 +1,6 @@
 import { NamedInspectionViews } from './NamedInspectionViews';
 import type { useStudioInspectionViews } from '../app/useStudioInspectionViews';
-import { Profiler, useState, type ComponentProps, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
+import { Profiler, useEffect, useState, type ComponentProps, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
 import { Button } from '@/components/ui/button';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { Selection, Command, Ctx, Values } from '@barocss/cad-model/app/commands';
@@ -167,9 +167,21 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
   } = picking;
   const [selectOpen, setSelectOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [displayTab, setDisplayTab] = useState<'viewport' | 'preferences'>('viewport');
   useExclusivePopover('display', displayOpen, () => setDisplayOpen(false));
   useExclusivePopover('select', selectOpen, () => setSelectOpen(false));
   useExclusivePopover('tools', toolsOpen, () => setToolsOpen(false));
+  useEffect(() => {
+    if (!displayOpen && !toolsOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDisplayOpen(false);
+        setToolsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [displayOpen, toolsOpen, setDisplayOpen]);
   const sharpCommand = commandById('select-sharp-edges');
   const selectMenuCommands = (['select-edge-loop', 'select-boundary-edges', 'invert-selection'] as const)
     .map(id => commandById(id))
@@ -228,69 +240,118 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         {/* (The previews' toggles stacked above the row, at its right: never over the history bar or the timeline.) */}
         {displayOpen && <div className="previews" role="group" aria-label="Previews">
         {/* (G21's display mode and isolate, in the column too: the Views row stays as narrow as the history bar assumes.) */}
-        <div className="card views display" role="group" aria-label="Display">
-          {inspection && <NamedInspectionViews inspection={inspection} selectedKeys={inspection.selectedKeys} />}
-          {wheelZoom && <Button size="sm" variant={wheelZoom.enabled ? 'default' : 'ghost'} aria-label="Reverse wheel zoom" aria-pressed={wheelZoom.enabled}
-            title="Reverse scroll zoom in Model and Sketch"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => sketchCameraAction(() => wheelZoom.set(!wheelZoom.enabled))}>Reverse wheel zoom</Button>}
-          {wheelZoom && !wheelZoom.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Wheel zoom preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="wheel-zoom-session-only" /></span>}
-          {navigationPreferences && <Button size="sm" variant="ghost" aria-label="Navigation preferences"
-            title="CAD mouse presets, Space pan, Free Orbit"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => navigationPreferences.open()}>Navigation: {navigationPreferences.presetLabel}…</Button>}
-          {mouseGesturePreferences && <Button size="sm" variant="ghost" aria-label="Mouse gesture preferences"
-            title="Customize Mouse Gesture Ring & repeat shortcut"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => mouseGesturePreferences.open()}>Mouse Gestures: {mouseGesturePreferences.label}…</Button>}
-          {(sketchReopenCamera || autoScaleSketchOnFirstDimension || sketchAlignmentGuides) && <div className="cad-scope-row muted small" role="group" aria-label="Sketch">Sketch</div>}
-          {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
-            title="Face and fit existing sketches when reopened"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => sketchCameraAction(() => sketchReopenCamera.set(!sketchReopenCamera.enabled))}>Auto-frame reopened sketches</Button>}
-          {sketchReopenCamera && !sketchReopenCamera.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch camera preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-camera-session-only" /></span>}
-          {autoScaleSketchOnFirstDimension && <Button size="sm" variant={autoScaleSketchOnFirstDimension.enabled ? 'default' : 'ghost'} aria-label="Auto-scale sketch on first dimension" aria-pressed={autoScaleSketchOnFirstDimension.enabled}
-            title="Scale sketch proportionally on its first dimension."
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => autoScaleSketchOnFirstDimension.set(!autoScaleSketchOnFirstDimension.enabled)}>Auto-scale sketch on first dimension</Button>}
-          {autoScaleSketchOnFirstDimension && !autoScaleSketchOnFirstDimension.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch first-dimension scale preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-first-dim-autoscale-session-only" /></span>}
-          {sketchAlignmentGuides && <Button size="sm" variant={sketchAlignmentGuides.enabled ? 'default' : 'ghost'} aria-label="Sketch alignment guides" aria-pressed={sketchAlignmentGuides.enabled}
-            title="Infer H/V alignment guides from sketch points"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => sketchAlignmentGuides.set(!sketchAlignmentGuides.enabled)}>Alignment guides</Button>}
-          {sketchAlignmentGuides && !sketchAlignmentGuides.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch alignment guides preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-alignment-guides-session-only" /></span>}
-          {quickMeasurement && <Button size="sm" variant={quickMeasurement.enabled ? 'default' : 'ghost'} aria-label="Quick measurement" aria-pressed={quickMeasurement.enabled}
-            title="Live selection metrics in viewport status bar"
-            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
-            onClick={() => quickMeasurement.set(!quickMeasurement.enabled)}>Quick measurement</Button>}
-          {quickMeasurement && !quickMeasurement.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Quick measurement preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="quick-measurement-session-only" /></span>}
-          <label className="cad-display-control"><span className="sr">CAD display mode</span>
-            <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
-              data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
-              onChange={event => { clearDisplayModeFailure(); setDisplayMode(event.target.value as DisplayMode); }}>
-              {CAD_DISPLAY_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-            </select>
-          </label>
-          <Button size="sm" variant={isIsolated ? 'default' : 'ghost'} aria-label={isIsolated ? 'Restore view' : 'Isolate selection'} aria-pressed={isIsolated} className={isIsolated ? 'on' : ''}
-            disabled={!isIsolated && !!isolationReason} title={isIsolated ? 'Restore view' : isolationReason ?? 'Isolate selected bodies or instances'}
-            onClick={toggleIsolation}>{isIsolated ? 'Restore view' : 'Isolate selection'}</Button>
-          {setIsolationContextMode && (
-            <label className="cad-display-control"><span className="sr">Isolate context</span>
-              <select aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
-                onChange={event => setIsolationContextMode(event.target.value as 'hide' | 'ghost' | 'wireframe')}>
-                <option value="ghost">Context: Ghost</option>
-                <option value="wireframe">Context: Wireframe</option>
-                <option value="hide">Context: Hide</option>
-              </select>
-            </label>
-          )}
-          {onTogglePeekHidden && (
-            <Button size="sm" variant={peekHiddenActive ? 'default' : 'ghost'} aria-label="Peek hidden under cursor" aria-pressed={!!peekHiddenActive}
-              className={peekHiddenActive ? 'on' : ''} title="Preview hidden/ghost parts under cursor (Shift+H)"
-              onClick={onTogglePeekHidden}>Peek hidden</Button>
-          )}
-          {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
-          {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
+        <div className="card views display display-popover" role="group" aria-label="Display">
+          <div className="display-popover-tabs" role="tablist" aria-label="Display sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={displayTab === 'viewport'}
+              className={`display-popover-tab${displayTab === 'viewport' ? ' active' : ''}`}
+              onClick={() => setDisplayTab('viewport')}
+            >
+              Viewport
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={displayTab === 'preferences'}
+              className={`display-popover-tab${displayTab === 'preferences' ? ' active' : ''}`}
+              onClick={() => setDisplayTab('preferences')}
+            >
+              Preferences
+            </button>
+          </div>
+          <div className="display-popover-body" role="tabpanel" aria-label={displayTab === 'viewport' ? 'Viewport display' : 'Display preferences'}>
+            {displayTab === 'viewport' ? (
+              <>
+                <div className="display-section">
+                  <div className="display-section-title">Shading &amp; Isolation</div>
+                  <div className="display-section-grid">
+                    <label className="cad-display-control"><span className="sr">CAD display mode</span>
+                      <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
+                        data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
+                        onChange={event => { clearDisplayModeFailure(); setDisplayMode(event.target.value as DisplayMode); }}>
+                        {CAD_DISPLAY_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
+                      </select>
+                    </label>
+                    <Button size="sm" variant={isIsolated ? 'default' : 'ghost'} aria-label={isIsolated ? 'Restore view' : 'Isolate selection'} aria-pressed={isIsolated} className={isIsolated ? 'on' : ''}
+                      disabled={!isIsolated && !!isolationReason} title={isIsolated ? 'Restore view' : isolationReason ?? 'Isolate selected bodies or instances'}
+                      onClick={toggleIsolation}>{isIsolated ? 'Restore view' : 'Isolate selection'}</Button>
+                    {setIsolationContextMode && (
+                      <label className="cad-display-control"><span className="sr">Isolate context</span>
+                        <select aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
+                          onChange={event => setIsolationContextMode(event.target.value as 'hide' | 'ghost' | 'wireframe')}>
+                          <option value="ghost">Context: Ghost</option>
+                          <option value="wireframe">Context: Wireframe</option>
+                          <option value="hide">Context: Hide</option>
+                        </select>
+                      </label>
+                    )}
+                    {onTogglePeekHidden && (
+                      <Button size="sm" variant={peekHiddenActive ? 'default' : 'ghost'} aria-label="Peek hidden under cursor" aria-pressed={!!peekHiddenActive}
+                        className={peekHiddenActive ? 'on' : ''} title="Preview hidden/ghost parts under cursor (Shift+H)"
+                        onClick={onTogglePeekHidden}>Peek hidden</Button>
+                    )}
+                  </div>
+                  {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
+                  {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
+                </div>
+                {inspection && (
+                  <div className="display-section">
+                    <NamedInspectionViews inspection={inspection} selectedKeys={inspection.selectedKeys} />
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="display-section">
+                  <div className="display-section-title">Camera &amp; Input</div>
+                  <div className="display-section-grid">
+                    {wheelZoom && <Button size="sm" variant={wheelZoom.enabled ? 'default' : 'ghost'} aria-label="Reverse wheel zoom" aria-pressed={wheelZoom.enabled}
+                      title="Reverse scroll zoom in Model and Sketch"
+                      onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                      onClick={() => sketchCameraAction(() => wheelZoom.set(!wheelZoom.enabled))}>Reverse wheel zoom</Button>}
+                    {wheelZoom && !wheelZoom.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Wheel zoom preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="wheel-zoom-session-only" /></span>}
+                    {navigationPreferences && <Button size="sm" variant="ghost" aria-label="Navigation preferences"
+                      title="CAD mouse presets, Space pan, Free Orbit"
+                      onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                      onClick={() => navigationPreferences.open()}>Navigation: {navigationPreferences.presetLabel}…</Button>}
+                    {mouseGesturePreferences && <Button size="sm" variant="ghost" aria-label="Mouse gesture preferences"
+                      title="Customize Mouse Gesture Ring & repeat shortcut"
+                      onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                      onClick={() => mouseGesturePreferences.open()}>Mouse Gestures: {mouseGesturePreferences.label}…</Button>}
+                    {quickMeasurement && <Button size="sm" variant={quickMeasurement.enabled ? 'default' : 'ghost'} aria-label="Quick measurement" aria-pressed={quickMeasurement.enabled}
+                      title="Live selection metrics in viewport status bar"
+                      onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                      onClick={() => quickMeasurement.set(!quickMeasurement.enabled)}>Quick measurement</Button>}
+                    {quickMeasurement && !quickMeasurement.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Quick measurement preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="quick-measurement-session-only" /></span>}
+                  </div>
+                </div>
+                {(sketchReopenCamera || autoScaleSketchOnFirstDimension || sketchAlignmentGuides) && (
+                  <details className="display-section display-sketch-details" open={sketching}>
+                    <summary className="display-section-title" aria-label="Sketch">Sketch{sketching ? ' · Active' : ''}</summary>
+                    <div className="display-section-grid">
+                      {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
+                        title="Face and fit existing sketches when reopened"
+                        onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                        onClick={() => sketchCameraAction(() => sketchReopenCamera.set(!sketchReopenCamera.enabled))}>Auto-frame reopened sketches</Button>}
+                      {sketchReopenCamera && !sketchReopenCamera.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch camera preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-camera-session-only" /></span>}
+                      {autoScaleSketchOnFirstDimension && <Button size="sm" variant={autoScaleSketchOnFirstDimension.enabled ? 'default' : 'ghost'} aria-label="Auto-scale sketch on first dimension" aria-pressed={autoScaleSketchOnFirstDimension.enabled}
+                        title="Scale sketch proportionally on its first dimension."
+                        onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                        onClick={() => autoScaleSketchOnFirstDimension.set(!autoScaleSketchOnFirstDimension.enabled)}>Auto-scale sketch on first dimension</Button>}
+                      {autoScaleSketchOnFirstDimension && !autoScaleSketchOnFirstDimension.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch first-dimension scale preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-first-dim-autoscale-session-only" /></span>}
+                      {sketchAlignmentGuides && <Button size="sm" variant={sketchAlignmentGuides.enabled ? 'default' : 'ghost'} aria-label="Sketch alignment guides" aria-pressed={sketchAlignmentGuides.enabled}
+                        title="Infer H/V alignment guides from sketch points"
+                        onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+                        onClick={() => sketchAlignmentGuides.set(!sketchAlignmentGuides.enabled)}>Alignment guides</Button>}
+                      {sketchAlignmentGuides && !sketchAlignmentGuides.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch alignment guides preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-alignment-guides-session-only" /></span>}
+                    </div>
+                  </details>
+                )}
+              </>
+            )}
+          </div>
         </div>
         </div>}
     {section && <SectionBar vertexMove={vertexMove} sectionExclusion={sectionExclusion} section={section} documentSession={documentSession} setSection={setSection} hatch={sectionHatchOn} setHatch={setSectionHatchOn} box={sectionBox} facePick={sectionFacePick} setFacePick={setSectionFacePick} onSketch={sketchSection} eye={cameraEye} onProblem={reportSectionProblem} />}
