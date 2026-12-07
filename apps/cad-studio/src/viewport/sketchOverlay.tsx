@@ -150,7 +150,7 @@ export function drawSketchOverlay({
     }}
       onDoubleClick={e => {
         if (hasActiveExpressionEditor('sk-dim:' + key)) { e.stopPropagation(); e.preventDefault(); return; }
-        if (key.startsWith('len') || key.startsWith('rad')) { e.stopPropagation(); dimensions.onDimEdit?.(key); }
+        if (key.startsWith('len') || key.startsWith('rad') || key === 'width' || key === 'height' || key === 'diameter') { e.stopPropagation(); dimensions.onDimEdit?.(key); }
       }}>
       <rect {...box} rx={4} className="dim-chip" /><text x={x} y={y + 4} textAnchor="middle" className="dim-text">{displayText}</text></g>;
   };
@@ -248,7 +248,23 @@ export function drawSketchOverlay({
     pts.forEach((p, i) => items.push(<circle key={'rp' + i} cx={p[0]} cy={p[1]} r={3} className="sk-point" />));
     if (x1 > x0 && y1 > y0) { glyph([x0, y0], [x1, y0], 'b'); glyph([x1, y0], [x1, y1], 'r'); }
     const top = P((x0 + x1) / 2, y0), side = P(x1, (y0 + y1) / 2);
-    items.push(label(top[0], top[1] + 20, String(x1 - x0), 'width', false, s), label(side[0] + 36, side[1], String(y1 - y0), 'height', false, s));
+    const widthAt: [number, number] = [top[0], top[1] + 20];
+    const heightAt: [number, number] = [side[0] + 36, side[1]];
+    items.push(label(widthAt[0], widthAt[1], String(x1 - x0), 'width', false, s), label(heightAt[0], heightAt[1], String(y1 - y0), 'height', false, s));
+    if (sk.shape === s && (sk.editDim === 'width' || sk.editDim === 'height') && dimensionArea) {
+      const dimKey = sk.editDim;
+      const isWidth = dimKey === 'width';
+      const initialExpr = s.expressions?.[dimKey] ?? s.dimHints?.[dimKey] ?? null;
+      const rawTrim = initialExpr?.trim() ?? '';
+      const boundParameter = rawTrim && PARAMETER_NAME.test(rawTrim) && !isReservedParameterIdentifier(rawTrim) ? rawTrim : null;
+      editor = <InlineSketchDimension key={dimKey} at={isWidth ? widthAt : heightAt} area={dimensionArea}
+        label={isWidth ? 'Rectangle width' : 'Rectangle height'} value={isWidth ? (x1 - x0) : (y1 - y0)} driving arc={false}
+        sourceId={'sk-dim:' + dimKey} doc={doc} extraParameters={extraParameters} extraExpressions={extraExpressions}
+        initialExpr={initialExpr} boundParameter={boundParameter}
+        onConfirm={(value, meta) => dimensions.onDimCommit?.(dimKey, value, s, meta)}
+        onClose={() => dimensions.onDimEdit?.(null)}
+        onTabNext={() => dimensions.onDimEdit?.(isWidth ? 'height' : 'width')} />;
+    }
   } else if (s?.kind === 'circle') {
     const points = projectSketchCircle(s, P).map(point => point.join(',')).join(' ');
     items.push(<polygon key="c" points={points} className={'sk-shape' + (s.construction ? ' construction' : '')} />);

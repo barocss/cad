@@ -1,4 +1,5 @@
 import { Profiler, Suspense, lazy, useCallback, useEffect, useMemo, type CSSProperties } from 'react';
+import { commands } from '@barocss/cad-model/app';
 import { setBlobStore } from '@barocss/cad-model/engine/blobs';
 import { boundsOf } from '@barocss/cad-model/engine/bounds';
 import { fmt, prefixDoc } from '@barocss/cad-model/engine/doc';
@@ -22,6 +23,7 @@ import { Hud } from './ui/Hud';
 import { ModelTools } from './ui/ModelTools';
 import { StudioNoticeStack } from './ui/StudioNoticeStack';
 import { StudioTopBar } from './ui/StudioTopBar';
+import { sketchProfileSummary } from './ui/sketchSettledStatus';
 import { TooltipLayer } from './ui/Tooltip';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
@@ -483,6 +485,11 @@ function StudioShell() {
             requestMode: requestWorkspace,
             requestSketch: requestSketchWorkspace,
             finishSketch: sketchSession.finishSketch,
+            closedProfileReady: sketch ? sketchProfileSummary(sketch, null, doc.parameters).readyToExtrude : false,
+            finishAndExtrude: () => {
+              const extrude = commands.find(item => item.id === 'extrude');
+              if (extrude) startTool(extrude);
+            },
             cancelSketch: cancel,
             finishBlocked: !!sketchSession.circleChord.visible,
             focus: { remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus, dialog: workspaceModeExit.dialog },

@@ -41,6 +41,7 @@ interface Props {
   onConfirm(value: number, meta?: InlineSketchDimensionConfirmMeta): void;
   onClose(): void;
   onAxis?(axis: DimensionAxis): void;
+  onTabNext?(direction: 1 | -1): void;
 }
 
 const PURE_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -61,9 +62,11 @@ export function InlineSketchDimension({
   onConfirm,
   onClose,
   onAxis,
+  onTabNext,
 }: Props) {
   const initialText = initialExpr && initialExpr.trim().length > 0 ? initialExpr : String(value);
   const initialTextRef = useRef(initialText);
+  const tabbingRef = useRef(false);
   const [entry, setEntry] = useState<{ mode: ArcMode; text: string }>({ mode: 'radius', text: initialText });
   const [submittedError, setSubmittedError] = useState<string | null>(null);
   const [refError, setRefError] = useState<string | null>(null);
@@ -155,6 +158,38 @@ export function InlineSketchDimension({
     });
   }
 
+  function commitCurrentInput(): boolean {
+    const trimmed = entry.text.trim();
+    const evaluation = evalText(entry.text);
+    if (evaluation.error || evaluation.parsed.kind === 'empty' || evaluation.parsed.kind === 'error') {
+      setSubmittedError(evaluation.error ?? 'Enter a numeric value or expression.');
+      return false;
+    }
+    const { parsed, usedPromotions } = evaluation;
+    if (parsed.kind === 'assign') {
+      const numeric = entry.mode === 'diameter' ? parsed.value / 2 : parsed.value;
+      const boundExpr = arc && entry.mode === 'diameter' ? `(${parsed.name}) * 0.5` : parsed.name;
+      const extra = usedPromotions.filter(p => expressionParameterNames(boundExpr).includes(p.symbol) || (parsed.expr !== null && expressionParameterNames(parsed.expr).includes(p.symbol)));
+      onConfirm(numeric, {
+        assignment: { name: parsed.name, value: parsed.value, expr: parsed.expr, isUpdate: parsed.isUpdate },
+        expr: boundExpr,
+        usedPromotions: extra.length ? extra : usedPromotions,
+      });
+      return true;
+    }
+    if (parsed.kind === 'expr') {
+      const numeric = entry.mode === 'diameter' ? parsed.value / 2 : parsed.value;
+      const boundExpr = arc && entry.mode === 'diameter' ? `(${parsed.expr}) * 0.5` : parsed.expr;
+      onConfirm(numeric, { expr: boundExpr, usedPromotions });
+      return true;
+    }
+    // Preserve exact IEEE-754 numeric literals (e.g. high-precision decimals in tests).
+    const rawNum = PURE_NUMBER_RE.test(trimmed) ? Number(trimmed) : parsed.value;
+    const numeric = entry.mode === 'diameter' ? rawNum / 2 : rawNum;
+    onConfirm(numeric, initialExpr ? { expr: null } : undefined);
+    return true;
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     event.stopPropagation();
     if (event.key === 'Escape') {
@@ -164,38 +199,16 @@ export function InlineSketchDimension({
     }
     const input = event.target;
     if (!(input instanceof HTMLInputElement)) return;
+    if (event.key === 'Tab' && onTabNext) {
+      event.preventDefault();
+      if (!commitCurrentInput()) return;
+      tabbingRef.current = true;
+      onTabNext(event.shiftKey ? -1 : 1);
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
-      const trimmed = entry.text.trim();
-      const evaluation = evalText(entry.text);
-      if (evaluation.error || evaluation.parsed.kind === 'empty' || evaluation.parsed.kind === 'error') {
-        setSubmittedError(evaluation.error ?? 'Enter a numeric value or expression.');
-        return;
-      }
-      const { parsed, usedPromotions } = evaluation;
-      if (parsed.kind === 'assign') {
-        const numeric = entry.mode === 'diameter' ? parsed.value / 2 : parsed.value;
-        const boundExpr = arc && entry.mode === 'diameter' ? `(${parsed.name}) * 0.5` : parsed.name;
-        const extra = usedPromotions.filter(p => expressionParameterNames(boundExpr).includes(p.symbol) || (parsed.expr !== null && expressionParameterNames(parsed.expr).includes(p.symbol)));
-        onConfirm(numeric, {
-          assignment: { name: parsed.name, value: parsed.value, expr: parsed.expr, isUpdate: parsed.isUpdate },
-          expr: boundExpr,
-          usedPromotions: extra.length ? extra : usedPromotions,
-        });
-        input.blur();
-        return;
-      }
-      if (parsed.kind === 'expr') {
-        const numeric = entry.mode === 'diameter' ? parsed.value / 2 : parsed.value;
-        const boundExpr = arc && entry.mode === 'diameter' ? `(${parsed.expr}) * 0.5` : parsed.expr;
-        onConfirm(numeric, { expr: boundExpr, usedPromotions });
-        input.blur();
-        return;
-      }
-      // Preserve exact IEEE-754 numeric literals (e.g. high-precision decimals in tests).
-      const rawNum = PURE_NUMBER_RE.test(trimmed) ? Number(trimmed) : parsed.value;
-      const numeric = entry.mode === 'diameter' ? rawNum / 2 : rawNum;
-      onConfirm(numeric, initialExpr ? { expr: null } : undefined);
+      if (!commitCurrentInput()) return;
       input.blur();
     } else if (
       onAxis
@@ -219,6 +232,10 @@ export function InlineSketchDimension({
       style={{ left, top, width, height }}
       onKeyDown={onKeyDown}
       onBlur={event => {
+        if (tabbingRef.current) {
+          tabbingRef.current = false;
+          return;
+        }
         if (!keepsDimensionDraft(event.relatedTarget)) onClose();
       }}
     >
@@ -236,6 +253,7 @@ export function InlineSketchDimension({
         title={
           (arc ? 'Enter expression, name = value, or toggle R / Ø · Escape cancels'
             : (driving ? 'Edit driving dimension, name = value, or click another dim · Escape cancels' : 'Enter value, name = value, or click another dim · Escape cancels'))
+          + (onTabNext ? ' · Tab next dim' : '')
           + (onAxis ? ' · A aligned · H horizontal · V vertical' : '')
         }
         onFocus={event => {

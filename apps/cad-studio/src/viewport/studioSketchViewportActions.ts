@@ -352,6 +352,26 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
     onDimCommit(key, value, source, meta) {
       if (liveShape.current !== source) return;
       const hasMetaChange = !!(meta?.assignment || meta?.expr !== undefined || meta?.usedPromotions?.length);
+      if (source.kind === 'rectangle') {
+        if ((key !== 'width' && key !== 'height') || sketch?.shape !== source || sketch.editDim !== key) return;
+        const valid = Number.isFinite(value) && value >= 0.5;
+        const x0 = Math.min(source.a[0], source.b[0]), y0 = Math.min(source.a[1], source.b[1]);
+        const curW = Math.abs(source.b[0] - source.a[0]), curH = Math.abs(source.b[1] - source.a[1]);
+        const curVal = key === 'width' ? curW : curH;
+        setSketch(current => current && current.editDim === key ? { ...current, editDim: null } : current);
+        if (valid && (value !== curVal || hasMetaChange)) {
+          const pendingAdditions: Record<string, SketchPendingParam> = {};
+          if (meta?.assignment) pendingAdditions[meta.assignment.name] = { value: meta.assignment.value, expr: meta.assignment.expr };
+          for (const promo of meta?.usedPromotions ?? []) pendingAdditions[promo.symbol] = { value: promo.value, expr: null };
+          const nextRect = attachShapeExprAndPending(source, key, meta?.expr, pendingAdditions);
+          const nextW = key === 'width' ? value : curW;
+          const nextH = key === 'height' ? value : curH;
+          updateShape({ ...nextRect, a: [x0, y0], b: [x0 + nextW, y0 + nextH] }, false);
+        } else if (!valid) {
+          setSketchError(`${key === 'width' ? 'Width' : 'Height'} must be at least 0.5 mm.`);
+        }
+        return;
+      }
       if (source.kind === 'circle') {
         if (key !== 'diameter' || sketch?.shape !== source || sketch.editDim !== key) return;
         const valid = Number.isFinite(value) && value >= 0.5;
