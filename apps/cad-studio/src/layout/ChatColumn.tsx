@@ -11,12 +11,14 @@ export const columnShown = (chat: boolean, openProposals: number, decided: numbe
  * width dragged at the right edge, or a strip of icons when collapsed. While a proposal is open the column shows it,
  * the chat open or not. `content` is null where the chat cannot show (the Render and Drawing workspaces).
  */
-export function ChatColumn({ open, width, onOpen, onWidth, openProposals, decided, decidedShown, onShowDecided, proposals, content, side = 'left' }: {
+export function ChatColumn({ open, width, onOpen, onWidth, openProposals, decided, decidedShown, onShowDecided, proposals, content, side = 'left', hideCollapsedStrip = false }: {
   open: boolean; width: number; onOpen(open: boolean): void; onWidth(width: number): void;
   /** Proposals open, decided (accepted or rejected), and whether the decided ones are shown (they then show the column). */
   openProposals: number; decided: number; decidedShown: boolean; onShowDecided(): void;
   proposals: ReactNode; content: ReactNode;
   side?: 'left' | 'right';
+  /** When true, omits the collapsed 44px vertical strip when closed (AI is launched from the top navigation bar instead). */
+  hideCollapsedStrip?: boolean;
 }) {
   const chat = open && content !== null, shown = columnShown(chat, openProposals, decided, decidedShown);
   const column = useRef<HTMLElement>(null), historyToggle = useRef<HTMLElement | null>(null);
@@ -27,6 +29,7 @@ export function ChatColumn({ open, width, onOpen, onWidth, openProposals, decide
     // move focus for unrelated state updates or when the same button survives.
     if (activated && !activated.isConnected) column.current?.querySelector<HTMLButtonElement>('[data-proposal-history-toggle]')?.focus();
   }, [decidedShown]);
+  if (hideCollapsedStrip && !shown) return null;
   const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
     const handle = e.currentTarget, x0 = e.clientX, w0 = width;
     handle.setPointerCapture(e.pointerId);

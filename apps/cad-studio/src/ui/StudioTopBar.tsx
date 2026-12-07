@@ -126,9 +126,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
     {focus.dialog}
     <div className="grow" />
     <ToolsTray items={[
-      <ToolIconButton key="tool0" className="tool-labeled" state={chat.open ? 'on' : 'idle'} aria-label="AI Copilot" data-tip="AI Copilot" data-tip-key="⌘L" data-tip-desc="Toggle AI Copilot pane"
-        onClick={chat.toggle}><Icon name="chat" small /><span>AI</span></ToolIconButton>,
-      <ToolIconButton key="tool1" className="tool-group-start" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
+      <ToolIconButton key="tool1" aria-label="Undo" data-tip={history.undo.text} data-tip-key="⌘Z" disabled={history.undo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(false, event)}><Icon name="undo" /></ToolIconButton>,
       <ToolIconButton key="tool2" aria-label="Redo" data-tip={history.redo.text} data-tip-key="⇧⌘Z" disabled={history.redo.disabled}
         onPointerDown={focus.remember} onClick={event => history.replay(true, event)}><Icon name="redo" /></ToolIconButton>,
@@ -160,6 +158,20 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool13" aria-label="Insert part" data-tip="Insert part" data-tip-desc="Place another part (.bcad) as an instance"
         onClick={() => partInput.current?.click()}><Icon name="add_to_photos" /></ToolIconButton>,
     ]} />
+    <ToolIconButton
+      className="tool-labeled ai-nav-btn"
+      state={chat.open ? 'on' : 'idle'}
+      aria-label="AI Copilot"
+      aria-pressed={chat.open}
+      data-tip="AI Copilot"
+      data-tip-key="⌘L"
+      data-tip-desc="Open or close the split AI Copilot pane"
+      onClick={chat.toggle}
+    >
+      <Icon name="chat" small />
+      <span>AI</span>
+      <Kbd>⌘L</Kbd>
+    </ToolIconButton>
     <input ref={partInput} type="file" accept=".bcad,.json" hidden aria-label="Part file" onChange={event => {
       const selected = event.target.files?.[0];
       if (selected) void file.insertPart(selected);

@@ -10,11 +10,12 @@ export function modelFitArea(canvas: HTMLCanvasElement): CameraFitArea | undefin
   if (!toolbar?.getClientRects().length) return undefined;
   const box = canvas.getBoundingClientRect();
   const toolbarBox = toolbar.getBoundingClientRect();
+  const isHorizontalRibbon = toolbarBox.width > toolbarBox.height * 2;
   const panels = (selector: string) => Array.from(studio.querySelectorAll(selector), element => element.getBoundingClientRect())
     .filter(rect => rect.width > 0 && rect.height > 0 && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top);
-  const left = Math.max(box.left, toolbarBox.right) + PADDING;
+  const left = (isHorizontalRibbon ? box.left : Math.max(box.left, toolbarBox.right)) + PADDING;
   const right = Math.min(box.right, ...panels('.dock, .dock-strip').map(rect => rect.left)) - PADDING;
-  const top = Math.max(box.top, ...panels('.topbar, .view-cube').map(rect => rect.bottom)) + PADDING;
+  const top = Math.max(box.top, ...(isHorizontalRibbon ? [toolbarBox.bottom] : []), ...panels('.topbar, .view-cube').map(rect => rect.bottom)) + PADDING;
   const bottom = Math.min(box.bottom, ...panels('.corner-right, .corner-right .previews, .history').map(rect => rect.top)) - PADDING;
   if (right <= left || bottom <= top) return undefined;
   return { left: (left - box.left) / box.width, right: (right - box.left) / box.width,
