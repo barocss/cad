@@ -5,7 +5,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readStudioFile } from '@barocss/cad-model/doc';
-import { shouldReloadMcpLiveDoc } from '../src/app/useMcpLiveBridge';
+import {
+  buildMcpSelectionPayload,
+  serializeSelectionSignature,
+  shouldReloadMcpLiveDoc,
+} from '../src/app/useMcpLiveBridge';
 
 test('Live MCP Bridge stamp change detector & end-to-end cad-mcp JSON-RPC 2.0 authoring of multi-stage Actuator Housing', async () => {
   // 1. Unit check for live bridge stamp detection
@@ -109,4 +113,28 @@ test('Live MCP Bridge stamp change detector & end-to-end cad-mcp JSON-RPC 2.0 au
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Bi-directional MCP selection payload & signature formatting', () => {
+  const payload = buildMcpSelectionPayload({
+    fileName: 'housing.bcad',
+    bodies: [0],
+    faces: [{ body: 0, face: 4 }],
+    edges: [{ body: 0, edge: 9 }],
+    instances: ['inst-1'],
+    direct: ['curve-1'],
+  });
+  assert.equal(payload.fileName, 'housing.bcad');
+  assert.deepEqual(payload.bodies, [0]);
+  assert.deepEqual(payload.faces, ['body0:face4']);
+  assert.deepEqual(payload.edges, ['body0:edge9']);
+  assert.deepEqual(payload.instances, ['inst-1']);
+  assert.deepEqual(payload.direct, ['curve-1']);
+  assert.ok(payload.updatedAt.length > 0);
+
+  const sigA = serializeSelectionSignature({ fileName: 'a.bcad', bodies: [0], faces: [{ body: 0, face: 2 }] });
+  const sigB = serializeSelectionSignature({ fileName: 'a.bcad', bodies: [0], faces: [{ body: 0, face: 2 }] });
+  const sigC = serializeSelectionSignature({ fileName: 'a.bcad', bodies: [0], faces: [{ body: 0, face: 3 }] });
+  assert.equal(sigA, sigB);
+  assert.notEqual(sigA, sigC);
 });

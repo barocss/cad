@@ -637,6 +637,66 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['view', 'alignMode', 'silhouetteFraming', 'segmentation', 'rendered', 'reference', 'metrics']),
     annotations: { title: 'Compare Picture Silhouette Diff', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'workspace_list',
+    title: 'List Workspace CAD Documents',
+    description:
+      'List .bcad documents in the active MCP workspace directory (or a specified directory) and report the currently active document path.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Optional directory to list (defaults to active MCP workspace or current document directory).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      workspaceDir: { type: ['string', 'null'] },
+      activeDocPath: { type: ['string', 'null'] },
+      files: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            path: { type: 'string' },
+            sizeBytes: { type: 'integer' },
+            mtimeMs: { type: 'number' },
+            active: { type: 'boolean' },
+          },
+        },
+      },
+    }, ['workspaceDir', 'activeDocPath', 'files']),
+    annotations: { title: 'List Workspace CAD Documents', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'studio_selection',
+    title: 'Read Live CAD Studio Selection',
+    description:
+      'Read the faces, edges, bodies, instances, and direct-modeling items currently selected by the user in a live CAD Studio 3D viewport via the bi-directional MCP bridge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bridgeUrl: { type: 'string', description: 'Optional Studio bridge base URL (e.g. http://127.0.0.1:52024).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      source: { type: 'string', enum: ['bridge-http', 'sidecar', 'none'] },
+      selection: {
+        type: ['object', 'null'],
+        properties: {
+          fileName: { type: ['string', 'null'] },
+          bodies: { type: 'array', items: { type: 'integer' } },
+          faces: { type: 'array', items: { type: 'string' } },
+          edges: { type: 'array', items: { type: 'string' } },
+          instances: { type: 'array', items: { type: 'string' } },
+          direct: { type: 'array', items: { type: 'string' } },
+          updatedAt: { type: 'string' },
+        },
+      },
+    }, ['source', 'selection']),
+    annotations: { title: 'Read Live CAD Studio Selection', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
@@ -820,8 +880,18 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
     },
     {
       name: 'mcp',
-      usage: 'barocss-cad mcp [--structured] [--doc <file.bcad>]',
-      description: 'Run stdio JSON-RPC 2.0 MCP server with typed schemas and deterministic refusals.',
+      usage: 'barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>]',
+      description: 'Run stdio JSON-RPC 2.0 MCP server with typed schemas, workspace listing, live Studio selection, and deterministic refusals.',
+    },
+    {
+      name: 'init',
+      usage: 'barocss-cad init [--client claude|codex|all] [--scope user|project] [--workspace <dir>] [--doc <file.bcad>] [--dry-run]',
+      description: 'Install the official barocss-cad SKILL.md and idempotently register the local stdio MCP server for Claude Code and/or OpenAI Codex.',
+    },
+    {
+      name: 'studio',
+      usage: 'barocss-cad studio [file.bcad|workspaceDir] [--port <n>] [--host <addr>] [--static-dir <dist>]',
+      description: 'Start the standalone bi-directional SSE Live CAD Studio bridge for instant MCP-to-Studio reload and viewport selection sync.',
     },
   ];
 

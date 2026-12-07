@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
@@ -27,6 +27,12 @@ import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import {
+  defaultSelectionSidecarPath,
+  normalizeSelectionPayload,
+  readSidecarSelection,
+  type StudioSelectionSnapshot,
+} from './studioBridge.ts';
+import {
   CliRefusalError,
   loadBcadDocument,
   saveBcadDocument,
@@ -39,18 +45,29 @@ import {
 export interface McpOptions {
   structured?: boolean;
   docPath?: string;
+  workspaceDir?: string;
+  bridgeUrl?: string;
 }
 
-interface JsonRpcRequest {
+export interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
   method?: string;
   params?: Record<string, unknown>;
 }
 
+export interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
 interface McpSession {
   doc: StudioDoc;
   docPath: string | null;
+  workspaceDir: string | null;
+  bridgeUrl: string | null;
   chatState: ChatState;
 }
 
@@ -914,6 +931,67 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         return toolOk(report as unknown as Record<string, unknown>);
       }
 
+      case 'workspace_list': {
+        const dirArg = typeof args.dir === 'string' && args.dir.trim() ? resolve(args.dir.trim()) : null;
+        const targetDir = dirArg ?? session.workspaceDir ?? (session.docPath ? dirname(session.docPath) : null);
+        const files: Array<{ name: string; path: string; sizeBytes: number; mtimeMs: number; active: boolean }> = [];
+        if (targetDir && existsSync(targetDir)) {
+          for (const entry of readdirSync(targetDir)) {
+            if (!entry.toLowerCase().endsWith('.bcad')) continue;
+            const full = join(targetDir, entry);
+            try {
+              const st = statSync(full);
+              if (!st.isFile()) continue;
+              files.push({
+                name: entry,
+                path: full,
+                sizeBytes: st.size,
+                mtimeMs: st.mtimeMs,
+                active: session.docPath === full,
+              });
+            } catch {
+              // Ignore unreadable entries.
+            }
+          }
+          files.sort((a, b) => a.name.localeCompare(b.name));
+        }
+        return toolOk({
+          ok: true,
+          workspaceDir: targetDir,
+          activeDocPath: session.docPath,
+          files,
+        });
+      }
+
+      case 'studio_selection': {
+        const bridgeBase =
+          (typeof args.bridgeUrl === 'string' && args.bridgeUrl.trim() ? args.bridgeUrl.trim() : null) ??
+          session.bridgeUrl ??
+          process.env.BAROCSS_STUDIO_BRIDGE_URL ??
+          null;
+        if (bridgeBase) {
+          try {
+            const url = `${bridgeBase.replace(/\/+$/, '')}/api/mcp-live-selection`;
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.ok) {
+              const data = (await res.json()) as { selection?: unknown };
+              const selection: StudioSelectionSnapshot | null = data.selection
+                ? normalizeSelectionPayload(data.selection)
+                : null;
+              return toolOk({ ok: true, source: 'bridge-http', selection });
+            }
+          } catch {
+            // Fall back to sidecar file if HTTP bridge is offline.
+          }
+        }
+        const sidecarPath = defaultSelectionSidecarPath(session.docPath, session.workspaceDir);
+        const sidecar = readSidecarSelection(sidecarPath);
+        if (sidecar) {
+          return toolOk({ ok: true, source: 'sidecar', selection: sidecar });
+        }
+        return toolOk({ ok: true, source: 'none', selection: null });
+      }
+
       default:
         return toolRefusal({ code: 'UNKNOWN_TOOL', message: `Unknown structured MCP tool "${name}".` });
     }
@@ -922,14 +1000,24 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
   }
 }
 
-function sendJson(obj: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(obj)}\n`);
+export interface McpDispatcher {
+  handleMessage(req: JsonRpcRequest): Promise<JsonRpcResponse | null>;
+  getSessionState(): { docPath: string | null; workspaceDir: string | null; bridgeUrl: string | null; revision: string };
 }
 
-/** Runs the stdio JSON-RPC 2.0 structured MCP server (`barocss-cad mcp [--structured]`). */
-export async function serveStructuredMcp(options: McpOptions = {}): Promise<number> {
+/**
+ * Creates a transport-agnostic JSON-RPC 2.0 MCP session dispatcher.
+ * Shared across stdio (`serveStructuredMcp`), desktop daemons, and HTTP MCP gateways.
+ */
+export async function createMcpDispatcher(options: McpOptions = {}): Promise<McpDispatcher> {
   let doc: StudioDoc = emptyDoc();
   let docPath: string | null = null;
+  const workspaceDir = options.workspaceDir
+    ? resolve(options.workspaceDir)
+    : options.docPath
+      ? dirname(resolve(options.docPath))
+      : null;
+  const bridgeUrl = options.bridgeUrl?.trim() || null;
 
   if (options.docPath) {
     const abs = resolve(options.docPath);
@@ -937,8 +1025,7 @@ export async function serveStructuredMcp(options: McpOptions = {}): Promise<numb
     if (existsSync(abs)) {
       const loaded = await loadBcadDocument(abs);
       if (!loaded.ok) {
-        process.stderr.write(`${JSON.stringify({ ok: false, refusal: loaded.refusal })}\n`);
-        return 1;
+        throw new CliRefusalError(loaded.refusal);
       }
       doc = loaded.doc;
       docPath = loaded.path;
@@ -949,49 +1036,45 @@ export async function serveStructuredMcp(options: McpOptions = {}): Promise<numb
   const session: McpSession = {
     doc,
     docPath,
+    workspaceDir,
+    bridgeUrl,
     chatState: makeChatState(doc, ev.ok ? ev.bodies : []),
   };
 
-  let chain = Promise.resolve();
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-  const handleMessage = async (req: JsonRpcRequest) => {
+  const handleMessage = async (req: JsonRpcRequest): Promise<JsonRpcResponse | null> => {
     const id = req.id;
     const isNotification = id === undefined || id === null;
     if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
-      if (!isNotification) {
-        sendJson({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } });
-      }
-      return;
+      return isNotification
+        ? null
+        : { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
     }
 
     switch (req.method) {
       case 'initialize': {
         const reqVersion = typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion : '2025-03-26';
         const protocolVersion = SUPPORTED_VERSIONS.has(reqVersion) ? reqVersion : '2025-03-26';
-        sendJson({
+        return {
           jsonrpc: '2.0',
-          id,
+          id: id ?? null,
           result: {
             protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: 'barocss-cad-mcp', version: '1.0.0' },
           },
-        });
-        return;
+        };
       }
 
       case 'notifications/initialized':
       case 'initialized':
-        return;
+        return null;
 
       case 'ping':
-        if (!isNotification) sendJson({ jsonrpc: '2.0', id, result: {} });
-        return;
+        return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
 
       case 'tools/list': {
-        if (isNotification) return;
-        sendJson({
+        if (isNotification) return null;
+        return {
           jsonrpc: '2.0',
           id,
           result: {
@@ -1004,28 +1087,53 @@ export async function serveStructuredMcp(options: McpOptions = {}): Promise<numb
               annotations: t.annotations,
             })),
           },
-        });
-        return;
+        };
       }
 
       case 'tools/call': {
-        if (isNotification) return;
+        if (isNotification) return null;
         const toolName = req.params?.name;
         if (typeof toolName !== 'string' || !toolName) {
-          sendJson({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tools/call requires "name".' } });
-          return;
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tools/call requires "name".' } };
         }
         const callResult = await handleToolCall(session, toolName, req.params?.arguments);
-        sendJson({ jsonrpc: '2.0', id, result: callResult });
-        return;
+        return { jsonrpc: '2.0', id, result: callResult };
       }
 
       default:
-        if (!isNotification) {
-          sendJson({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${req.method}` } });
-        }
+        return isNotification
+          ? null
+          : { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${req.method}` } };
     }
   };
+
+  return {
+    handleMessage,
+    getSessionState: () => ({
+      docPath: session.docPath,
+      workspaceDir: session.workspaceDir,
+      bridgeUrl: session.bridgeUrl,
+      revision: revisionOf(session.doc),
+    }),
+  };
+}
+
+function sendJson(obj: Record<string, unknown> | JsonRpcResponse): void {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+/** Runs the stdio JSON-RPC 2.0 structured MCP server (`barocss-cad mcp [--structured]`). */
+export async function serveStructuredMcp(options: McpOptions = {}): Promise<number> {
+  let dispatcher: McpDispatcher;
+  try {
+    dispatcher = await createMcpDispatcher(options);
+  } catch (error) {
+    process.stderr.write(`${JSON.stringify({ ok: false, refusal: toCliRefusal(error, 'MCP_INIT_ERROR') })}\n`);
+    return 1;
+  }
+
+  let chain = Promise.resolve();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   await new Promise<void>(resolveDone => {
     rl.on('line', line => {
@@ -1039,7 +1147,8 @@ export async function serveStructuredMcp(options: McpOptions = {}): Promise<numb
           sendJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
           return;
         }
-        await handleMessage(req);
+        const response = await dispatcher.handleMessage(req);
+        if (response) sendJson(response);
       });
     });
     rl.on('close', () => {
