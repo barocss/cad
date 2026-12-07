@@ -63,6 +63,10 @@ Expand **Object snaps** (`6/6`) in the sketch panel to toggle all 6 geometric sn
 - **Alignment guides**: projects live horizontal and vertical dashed inference lines from existing endpoints, midpoints, arc centres, and the sketch origin so points align cleanly as you draw or drag.
 - **Circle from two points** (available when **Circle** <kbd>C</kbd> is active before placing a centre): pick two chord points on canvas, type **Radius (mm)**, and click `Use circle 1` or `Use circle 2` to place the exact circle passing through both points.
 - **Two-point snap** (available whenever two or more reference points exist in the sketch): pick two endpoints, choose **Ratio** (e.g. `0.5` for exact midpoint) or **Distance (mm)**, inspect the cyan `Calculated` marker on canvas, and press **Use point**.
+- **Arc extension snap** (available while drawing lines next to an existing arc): toggles tangent/circular continuation snapping from an arc endpoint (`Pick the arc end.`).
+- Construction visibility & clearing: click **Hide construction** / **Show construction** in the modify toolbar to temporarily hide construction lines (excluded from snapping and **Trim** while kept in the sketch), or click **Clear profile** to wipe all drawn shapes and start fresh on the same plane.
+
+![Slot outline alongside an open Centre arc and Line tool showing Hide construction toggle and precision snap controls](/shots/studio/sketches/stage-32-slot-construction-arc-ext.jpg)
 
 ![Circle from two points placed through construction chord endpoints alongside active Two-point snap displaying the cyan Calculated midpoint at Ratio 0.5](/shots/studio/sketches/stage-24-precision-helpers.jpg)
 
@@ -75,7 +79,12 @@ You are never restricted to the ground `XY (top)` plane. Studio supports placing
 3. Any planar 3D face (`Selected face`): select a planar face on a solid before pressing <kbd>S</kbd> (**Sketch**). The header reads `SKETCH · ... · on face` and exposes **Use its outline** (copies outer loop and holes as editable profile shapes), **As references** (projects edges and holes as dashed construction guides), and **Link face outline + inset** (for hole-free straight faces—associatively updates whenever the upstream solid changes).
 4. Construction planes (**Construct** menu): create an **Offset Plane**, **Angle Plane**, **Tangent Plane** (tangent to cylindrical or curved surfaces), **3-Point Plane**, or **Midplane**, then pick that plane in the sketch **Plane** selector.
 5. 3-vertex or midpoint planes: launch from the command palette (<kbd>Space</kbd>) with vertex selections.
-6. True 3D wireframe sketches: when a curve or frame must move freely across X, Y, and Z rather than lying on one plane, use **3D Sketch** in the **Frames** workflow.
+6. True 3D wireframe sketches: when a curve or frame must move freely across X, Y, and Z rather than lying on one plane, use [3D Sketch (wireframes & frames)](/studio/sketches/3d-sketch).
+
+### Direct 3D Create bar & instant Edit Sketch jump-back
+- While sketching, the `CREATE` group on the right side of the sketch ribbon lets you launch **Extrude**, **Revolve**, **Sweep**, **Loft**, and related 3D tools in one click—Studio automatically finishes the sketch, starts the 3D operation, and shows a non-blocking **Edit Sketch** banner so you can jump straight back into the sketch anytime.
+
+![Auto-finished Sketch 1 extruded directly from the Sketch Create bar into a 50 x 36 x 8 mm solid with center bore and Edit Sketch jump-back toast](/shots/studio/sketches/stage-33-sketch-direct-create.jpg)
 
 ![NEMA-17 motor bracket top face with Selected face sketch active and all outer edges plus five holes projected as dashed construction references via As references](/shots/studio/sketches/stage-26-face-projection.jpg)
 

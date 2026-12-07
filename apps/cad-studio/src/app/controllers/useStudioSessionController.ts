@@ -2948,7 +2948,7 @@ export function useStudioSessionController() {
   }, [embedConfig.embed, selectQuickFitPreset, setQuickFitMode]);
 
   const showQuickstart = !quickFitMode && !quickstartDismissed && workspace === 'Design' && isInitialStarterWorkspace(doc)
-    && !sketch && !drawing && !rendering && !active && !palette && !help && !chat && !project.opening();
+    && !sketch && !skel.session && !cageEd.session && !drawing && !rendering && !active && !palette && !help && !chat && !project.opening();
   const handleQuickstartPrompt = (prompt: string) => {
     setQuickstartDismissed(true);
     setChat(true);

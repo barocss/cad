@@ -8848,9 +8848,10 @@ Each major sketch capability has its own step-by-step visual guide with live sta
 
 | Playbook | What you build & master |
 |---|---|
-| [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, live **Active outline mobility** (DOF), inline formulas, **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), **Fillet** / **Chamfer** corner batches, and linear circle patterns |
+| [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, inline `=` formulas (`w = 80`, `w / 2`), live **Active outline mobility** (DOF), **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), batch **Fillet** & **Two distances** **Chamfer**, constraint filtering, and linear circle patterns |
 | [Curves, equations, bands & text](/studio/sketches/curves-bands-text) | Parametric & explicit **Equation curve** presets (Harmonic cam, Sine plate, Teardrop foil, Hyperbolic arch), **Spline** tangent handles, exact **Ellipse** & **Bézier** curves, **Band** pulley belts, and **Text** + **Explode text** |
-| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, associative **Offset**, 3D-space planes & face projection, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
+| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, **Arc extension snap**, **Hide construction**, associative **Offset**, 3D-space planes & face projection, direct 3D **Create** bar, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
+| [3D sketch (wireframes & frames)](/studio/sketches/3d-sketch) | Full 3D space wireframe sketching across **XY**, **XZ**, and **YZ** work planes (<kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd>/<kbd>Tab</kbd>), **X**/**Y**/**Z** axis locks, 3D constraints (**Fixed**, **Length**, **Angle**, **Parallel**, **Perpendicular**), and 3D DOF diagnostics |
 
 ---
 
@@ -8993,9 +8994,12 @@ Press <kbd>D</kbd> (**Dimension**) or double-click an existing dimension pill on
 
 - Supported dimension types: edge length (`len`), arc radius or diameter (`rad`), point-to-point Euclidean / `dx` / `dy` distances, edge-to-edge angles, circle diameter (`Ø`), circle-to-point / circle-to-circle distances, and edge-to-circle wall gap.
 - Tab cycling: while editing an inline dimension, press <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to commit the current value and jump straight to the next editable dimension.
-- Formulas and parameter creation: type arithmetic expressions like `width * 0.5 + 4`, reference existing document parameters, or declare a new inline parameter (`rib_w = 18`) right in the dimension field. Clicking another dimension pill while an expression editor is open inserts a live reference to it.
+- Formulas and parameter creation: press <kbd>=</kbd> inside any sketch dimension or panel input (**Width**, **Height**, radius, edge length, distance, or angle) to open the live expression editor. Declare a brand-new parameter inline (for example `w = 80`) or bind an expression (`w / 2`, `width * 0.5 + 4`)—bound fields display live `= w` / `= w / 2` formula pills and stage new parameters cleanly until **Finish**. Clicking another dimension pill while an expression editor is open inserts a live reference to it.
 - Auto-scale on first dimension: when you enter the very first driving dimension on a freshly drawn unconstrained outline, the entire outline scales proportionally to match that dimension so your drawn proportions never invert or tangle.
+- In-sketch undo and redo: press <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> and <kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd> inside Sketch mode to step back and forth through individual strokes, constraints, trims, and offsets without leaving the sketch.
 - Draggable dimension labels: in **Select** or **Dimension** mode, drag any straight driving length chip outward or inward to organize crowded drawings; press <kbd>Escape</kbd> mid-drag to cancel, or click the reset icon beside a moved label to restore automatic placement.
+
+![Rectangle with inline formula expressions w = 80 on Width and w / 2 = 40 on Height showing live = w and = w / 2 expression pills in the Sketch panel](/shots/studio/sketches/stage-29-inline-formulas.jpg)
 
 ## 4. Driven reference dimensions
 
@@ -9016,13 +9020,17 @@ When sketching a half-profile for a turned shaft, hub, or flange that will be re
 
 ![Stepped shaft half-profile with mirrored Ø96 Axis Diameter constraint about the Y axis](/shots/studio/sketches/stage-05-revolve-axis-dia.jpg)
 
-## 6. Batch corner Fillet & Chamfer {#batch-corner-fillet-and-chamfer}
+![Stepped shaft profile editing an active About Y diameter (70 mm) alongside expanded Active outline mobility listing per-point first-order freedom directions](/shots/studio/sketches/stage-31-revolve-dia-and-mobility.jpg)
+
+## 6. Batch corner Fillet & asymmetric Chamfer {#batch-corner-fillet-and-chamfer}
 
 Instead of leaving corner rounding only to 3D features, you can round or bevel 2D sketch corners directly before extrusion:
 
 1. In **Select** (<kbd>S</kbd>), click one corner vertex—or <kbd>Shift</kbd>-click multiple corners (convex and reflex corners work together in the same batch).
-2. Click **Fillet** (tangent arc) or **Chamfer** (straight bevel), enter the radius or distance in mm, verify the live preview, and click **Apply**.
-3. The solver automatically adds tangent (`T`) markers, arc radius constraints (`R2`), and bevel angle/length constraints (`135°`, `2.83`) while preserving unaffected side IDs.
+2. Click **Fillet** (tangent arc) or **Chamfer** (straight bevel). For **Chamfer**, switch **Distance mode** between **Equal** (symmetric `45°` bevel) and **Two distances** to enter independent **Incoming distance** and **Outgoing distance** values (for example `12 mm` × `5 mm`).
+3. Verify the live yellow preview on canvas and click **Apply**. The solver automatically adds tangent (`T`) markers, `TANGENCY` toggles, `ARC PAIRS` (`= R` / concentric chips), and editable radius/bevel rows in **CONSTRAINTS** (click **Edit** on any fillet or chamfer row later to resize it cleanly).
+
+![Batch R8 Fillet on both top corners with ARC PAIRS controls plus live Two distances Chamfer preview (12 mm incoming, 5 mm outgoing) on the bottom-right corner](/shots/studio/sketches/stage-30-batch-fillet-two-dist-chamfer.jpg)
 
 ![L-bracket after batch R2 Fillet on both convex and reflex corners plus 2 mm Chamfer on the top-left corner, showing 17/17 solver constraints](/shots/studio/sketches/stage-04-corner-fillet-chamfer.jpg)
 
@@ -9035,10 +9043,9 @@ Circles drawn inside a closed polygon outline attach to that outline so you can 
 
 ![Closed outline with a 3x Linear Circle Pattern (sp1, 20 mm spacing along +X) and a diagonal read-only Reference Dimension (73.79)](/shots/studio/sketches/stage-20-pattern-and-refdim.jpg)
 
-## 8. Redundancy & conflict diagnostics
+## 8. Constraint filtering, redundancy & conflict diagnostics
 
-Every constraint edit is checked before it mutates the sketch:
-
+- Constraint list filtering: use the **Kind** dropdown (`All kinds`, `Horizontal`, `Vertical`, `Length`, `Radius`, `Tangent`, etc.) and **Picked only** checkbox under **CONSTRAINTS** to isolate the rules attached to the currently selected vertex, edge, or circle.
 - Over-constrained / redundant: if a new constraint is already implied by existing rules, Studio refuses it and names the implied relation instead of silently adding redundant equations.
 - Proven conflict: on orthogonal (`H`/`V`/length/`dx`/`dy`/fix) outlines with inconsistent values, the solver identifies the exact conflicting constraint set and highlights the conflicting rows in the **CONSTRAINTS** list.
 - Non-convergence: if a complex curved edit cannot converge numerically, the sketch stays cleanly at its last valid solved outline with the refusal reason displayed.
@@ -9211,6 +9218,10 @@ Expand **Object snaps** (`6/6`) in the sketch panel to toggle all 6 geometric sn
 - **Alignment guides**: projects live horizontal and vertical dashed inference lines from existing endpoints, midpoints, arc centres, and the sketch origin so points align cleanly as you draw or drag.
 - **Circle from two points** (available when **Circle** <kbd>C</kbd> is active before placing a centre): pick two chord points on canvas, type **Radius (mm)**, and click `Use circle 1` or `Use circle 2` to place the exact circle passing through both points.
 - **Two-point snap** (available whenever two or more reference points exist in the sketch): pick two endpoints, choose **Ratio** (e.g. `0.5` for exact midpoint) or **Distance (mm)**, inspect the cyan `Calculated` marker on canvas, and press **Use point**.
+- **Arc extension snap** (available while drawing lines next to an existing arc): toggles tangent/circular continuation snapping from an arc endpoint (`Pick the arc end.`).
+- Construction visibility & clearing: click **Hide construction** / **Show construction** in the modify toolbar to temporarily hide construction lines (excluded from snapping and **Trim** while kept in the sketch), or click **Clear profile** to wipe all drawn shapes and start fresh on the same plane.
+
+![Slot outline alongside an open Centre arc and Line tool showing Hide construction toggle and precision snap controls](/shots/studio/sketches/stage-32-slot-construction-arc-ext.jpg)
 
 ![Circle from two points placed through construction chord endpoints alongside active Two-point snap displaying the cyan Calculated midpoint at Ratio 0.5](/shots/studio/sketches/stage-24-precision-helpers.jpg)
 
@@ -9223,7 +9234,12 @@ You are never restricted to the ground `XY (top)` plane. Studio supports placing
 3. Any planar 3D face (`Selected face`): select a planar face on a solid before pressing <kbd>S</kbd> (**Sketch**). The header reads `SKETCH · ... · on face` and exposes **Use its outline** (copies outer loop and holes as editable profile shapes), **As references** (projects edges and holes as dashed construction guides), and **Link face outline + inset** (for hole-free straight faces—associatively updates whenever the upstream solid changes).
 4. Construction planes (**Construct** menu): create an **Offset Plane**, **Angle Plane**, **Tangent Plane** (tangent to cylindrical or curved surfaces), **3-Point Plane**, or **Midplane**, then pick that plane in the sketch **Plane** selector.
 5. 3-vertex or midpoint planes: launch from the command palette (<kbd>Space</kbd>) with vertex selections.
-6. True 3D wireframe sketches: when a curve or frame must move freely across X, Y, and Z rather than lying on one plane, use **3D Sketch** in the **Frames** workflow.
+6. True 3D wireframe sketches: when a curve or frame must move freely across X, Y, and Z rather than lying on one plane, use [3D Sketch (wireframes & frames)](/studio/sketches/3d-sketch).
+
+### Direct 3D Create bar & instant Edit Sketch jump-back
+- While sketching, the `CREATE` group on the right side of the sketch ribbon lets you launch **Extrude**, **Revolve**, **Sweep**, **Loft**, and related 3D tools in one click—Studio automatically finishes the sketch, starts the 3D operation, and shows a non-blocking **Edit Sketch** banner so you can jump straight back into the sketch anytime.
+
+![Auto-finished Sketch 1 extruded directly from the Sketch Create bar into a 50 x 36 x 8 mm solid with center bore and Edit Sketch jump-back toast](/shots/studio/sketches/stage-33-sketch-direct-create.jpg)
 
 ![NEMA-17 motor bracket top face with Selected face sketch active and all outer edges plus five holes projected as dashed construction references via As references](/shots/studio/sketches/stage-26-face-projection.jpg)
 
@@ -9241,6 +9257,51 @@ You are never restricted to the ground `XY (top)` plane. Studio supports placing
 - **Reference Canvas** & **Canvas to Sketch** (**Construct** → **Reference Canvas** or `CANVASES +` in the left **Tree**): attach a PNG, JPEG, or SVG image to `XY Plane`, `XZ Plane`, `YZ Plane`, or a construction plane, tune **Opacity**, position, and **Calibrate 2 points** to real-world millimetres, then either trace manually in Sketch or click **Canvas to Sketch** to auto-extract outer and hole loops (**Channel** `Auto` / `Transparency` / `Brightness`, **Curve mode** `Polylines` / `Splines`, **Threshold**, **Simplify**, **Include holes**) and commit directly via **Create Sketch** or **Create & Edit**.
 
 ![Reference Canvas panel running Canvas to Sketch auto-trace on a mounting plate silhouette, previewing 1 outer and 3 hole loops in cyan ready for Create Sketch](/shots/studio/sketches/stage-28-reference-canvas-trace.jpg)
+
+---
+
+<!-- Group: Studio | Route: /studio/sketches/3d-sketch -->
+
+# 3D Sketch (wireframes & space frames)
+
+When a path or structural frame moves freely across all three axes (`X`, `Y`, and `Z`) rather than lying on a single 2D plane, use **3D sketch** to author a parametric 3D wireframe skeleton with live 3D plane switching, axis locking, and a dedicated 3D constraint solver.
+
+## Live walkthrough: Advanced 2D constraints & 3D Sketch
+
+## 1. Launching a 3D Sketch
+
+- Open the **Command palette** and run **3D sketch**, or switch to the **Frames** ribbon tab and choose **3D sketch**.
+- To edit an existing 3D skeleton later, open its history menu in the feature timeline and choose **Edit in 3D sketch** (or select it and click **Edit 3D Sketch** in the inspector).
+- The right-hand inspector switches to `3D SKETCH` with tool controls, active work plane selectors, axis lock toggles, live 3D constraint diagnostics, and `Undo` / `Delete` / `Cancel` / `Apply`.
+
+## 2. Drawing across 3D work planes & axis locks
+
+A 3D sketch places every new point on the active work plane passing through the previous point, so you can turn corners in true 3D space without creating intermediate construction planes:
+
+| Control | Key | Behavior |
+|---|---|---|
+| **Line** | <kbd>L</kbd> | Click points in 3D space; each new point connects to the previous point with a segment. Press <kbd>Escape</kbd> to end the current chain |
+| **Select** | <kbd>S</kbd> | Pick and drag 3D points or select segments and constraints (<kbd>Shift</kbd> adds) |
+| **XY** / **XZ** / **YZ** | <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> (<kbd>Tab</kbd> cycles) | Switches the active drawing plane through the last placed point |
+| **X** / **Y** / **Z** | <kbd>X</kbd> / <kbd>Y</kbd> / <kbd>Z</kbd> | Locks the next placed point (or currently dragged point) strictly along the chosen world axis from the previous vertex |
+
+![5-point 3D Sketch wireframe climbing across XY, XZ, and YZ work planes with Fixed origin anchor, blue free points, and live 12 degrees of freedom readout](/shots/studio/sketches/stage-34-3d-sketch-wireframe.jpg)
+
+## 3. 3D constraints & live DOF diagnostics
+
+Switch to **Select** (<kbd>S</kbd>) and click points or segments to apply 3D solver constraints offered directly in the **3D sketch** panel:
+
+- Point constraints: **Fixed** (pins a 3D vertex with a golden anchor `⚓`), point-to-point **Distance**.
+- Segment constraints: **Length**, **Along X** / **Along Y** / **Along Z**, **Parallel**, **Perpendicular**, **Equal**, and segment-to-segment **Angle**.
+- Live solver banner: displays remaining 3D degrees of freedom (for example `Under-defined · 12 free · free points blue`), highlights unconstrained vertices in blue on canvas, and flags any `unmet` or `redundant` constraints inline beside each constraint row.
+- Click a numeric constraint row to edit its length, distance, or angle directly; click **Undo** to revert individual 3D sketch steps, **Delete** to remove selected entities, and **Apply** to commit the 3D skeleton to the model history.
+
+## 4. Using a 3D Sketch downstream
+
+Once applied, a 3D skeleton is a first-class parametric feature in the document tree:
+
+- Frames and weldments: attach structural profiles (`Frame`, `Frame member`, `Gusset`, `End cap`, `Weld bead`) directly along the 3D skeleton segments—see [Frames and weldments](/studio/frames).
+- 3D Sweep and Pipe paths: use 3D wireframe chains as guide/spine paths for tubular routing and manifolds—see [Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe).
 
 ---
 

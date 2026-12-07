@@ -43,9 +43,12 @@ Press <kbd>D</kbd> (**Dimension**) or double-click an existing dimension pill on
 
 - Supported dimension types: edge length (`len`), arc radius or diameter (`rad`), point-to-point Euclidean / `dx` / `dy` distances, edge-to-edge angles, circle diameter (`Ø`), circle-to-point / circle-to-circle distances, and edge-to-circle wall gap.
 - Tab cycling: while editing an inline dimension, press <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to commit the current value and jump straight to the next editable dimension.
-- Formulas and parameter creation: type arithmetic expressions like `width * 0.5 + 4`, reference existing document parameters, or declare a new inline parameter (`rib_w = 18`) right in the dimension field. Clicking another dimension pill while an expression editor is open inserts a live reference to it.
+- Formulas and parameter creation: press <kbd>=</kbd> inside any sketch dimension or panel input (**Width**, **Height**, radius, edge length, distance, or angle) to open the live expression editor. Declare a brand-new parameter inline (for example `w = 80`) or bind an expression (`w / 2`, `width * 0.5 + 4`)—bound fields display live `= w` / `= w / 2` formula pills and stage new parameters cleanly until **Finish**. Clicking another dimension pill while an expression editor is open inserts a live reference to it.
 - Auto-scale on first dimension: when you enter the very first driving dimension on a freshly drawn unconstrained outline, the entire outline scales proportionally to match that dimension so your drawn proportions never invert or tangle.
+- In-sketch undo and redo: press <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> and <kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd> inside Sketch mode to step back and forth through individual strokes, constraints, trims, and offsets without leaving the sketch.
 - Draggable dimension labels: in **Select** or **Dimension** mode, drag any straight driving length chip outward or inward to organize crowded drawings; press <kbd>Escape</kbd> mid-drag to cancel, or click the reset icon beside a moved label to restore automatic placement.
+
+![Rectangle with inline formula expressions w = 80 on Width and w / 2 = 40 on Height showing live = w and = w / 2 expression pills in the Sketch panel](/shots/studio/sketches/stage-29-inline-formulas.jpg)
 
 ## 4. Driven reference dimensions
 
@@ -66,13 +69,17 @@ When sketching a half-profile for a turned shaft, hub, or flange that will be re
 
 ![Stepped shaft half-profile with mirrored Ø96 Axis Diameter constraint about the Y axis](/shots/studio/sketches/stage-05-revolve-axis-dia.jpg)
 
-## 6. Batch corner Fillet & Chamfer {#batch-corner-fillet-and-chamfer}
+![Stepped shaft profile editing an active About Y diameter (70 mm) alongside expanded Active outline mobility listing per-point first-order freedom directions](/shots/studio/sketches/stage-31-revolve-dia-and-mobility.jpg)
+
+## 6. Batch corner Fillet & asymmetric Chamfer {#batch-corner-fillet-and-chamfer}
 
 Instead of leaving corner rounding only to 3D features, you can round or bevel 2D sketch corners directly before extrusion:
 
 1. In **Select** (<kbd>S</kbd>), click one corner vertex—or <kbd>Shift</kbd>-click multiple corners (convex and reflex corners work together in the same batch).
-2. Click **Fillet** (tangent arc) or **Chamfer** (straight bevel), enter the radius or distance in mm, verify the live preview, and click **Apply**.
-3. The solver automatically adds tangent (`T`) markers, arc radius constraints (`R2`), and bevel angle/length constraints (`135°`, `2.83`) while preserving unaffected side IDs.
+2. Click **Fillet** (tangent arc) or **Chamfer** (straight bevel). For **Chamfer**, switch **Distance mode** between **Equal** (symmetric `45°` bevel) and **Two distances** to enter independent **Incoming distance** and **Outgoing distance** values (for example `12 mm` × `5 mm`).
+3. Verify the live yellow preview on canvas and click **Apply**. The solver automatically adds tangent (`T`) markers, `TANGENCY` toggles, `ARC PAIRS` (`= R` / concentric chips), and editable radius/bevel rows in **CONSTRAINTS** (click **Edit** on any fillet or chamfer row later to resize it cleanly).
+
+![Batch R8 Fillet on both top corners with ARC PAIRS controls plus live Two distances Chamfer preview (12 mm incoming, 5 mm outgoing) on the bottom-right corner](/shots/studio/sketches/stage-30-batch-fillet-two-dist-chamfer.jpg)
 
 ![L-bracket after batch R2 Fillet on both convex and reflex corners plus 2 mm Chamfer on the top-left corner, showing 17/17 solver constraints](/shots/studio/sketches/stage-04-corner-fillet-chamfer.jpg)
 
@@ -85,10 +92,9 @@ Circles drawn inside a closed polygon outline attach to that outline so you can 
 
 ![Closed outline with a 3x Linear Circle Pattern (sp1, 20 mm spacing along +X) and a diagonal read-only Reference Dimension (73.79)](/shots/studio/sketches/stage-20-pattern-and-refdim.jpg)
 
-## 8. Redundancy & conflict diagnostics
+## 8. Constraint filtering, redundancy & conflict diagnostics
 
-Every constraint edit is checked before it mutates the sketch:
-
+- Constraint list filtering: use the **Kind** dropdown (`All kinds`, `Horizontal`, `Vertical`, `Length`, `Radius`, `Tangent`, etc.) and **Picked only** checkbox under **CONSTRAINTS** to isolate the rules attached to the currently selected vertex, edge, or circle.
 - Over-constrained / redundant: if a new constraint is already implied by existing rules, Studio refuses it and names the implied relation instead of silently adding redundant equations.
 - Proven conflict: on orthogonal (`H`/`V`/length/`dx`/`dy`/fix) outlines with inconsistent values, the solver identifies the exact conflicting constraint set and highlights the conflicting rows in the **CONSTRAINTS** list.
 - Non-convergence: if a complex curved edit cannot converge numerically, the sketch stays cleanly at its last valid solved outline with the refusal reason displayed.
