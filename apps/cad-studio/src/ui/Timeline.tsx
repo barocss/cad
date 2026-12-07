@@ -29,17 +29,40 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
     if (rest.length) tracks[bodyKey] = rest; else delete tracks[bodyKey];
     onChange({ ...animation, tracks });
   };
+  const [collapsed, setCollapsed] = useState(false);
   const animated = Object.keys(animation.tracks).length;
+  const handlePlayToggle = () => {
+    const nextPlaying = !playing;
+    if (nextPlaying && animated === 0 && !animation.turntable) {
+      onChange({ ...animation, turntable: true });
+    }
+    onPlay(nextPlaying);
+  };
+  if (collapsed) {
+    return (
+      <div className="card timeline timeline-collapsed" aria-label="Timeline">
+        <ToolIconButton aria-label="Expand timeline" title="Show animation & turntable timeline" onClick={() => setCollapsed(false)}>
+          <Icon name="expand_less" />
+        </ToolIconButton>
+        <button type="button" className="link" onClick={() => setCollapsed(false)}>
+          {animation.turntable ? 'Turntable' : 'Animate'}{animated ? ` · ${animated}` : ''}
+        </button>
+        <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} onClick={handlePlayToggle}>
+          <Icon name={playing ? 'pause' : 'play_arrow'} />
+        </ToolIconButton>
+      </div>
+    );
+  }
   return (
     <div className="card timeline" aria-label="Timeline">
-      <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} onClick={() => onPlay(!playing)}><Icon name={playing ? 'pause' : 'play_arrow'} /></ToolIconButton>
+      <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause animation' : animated === 0 && !animation.turntable ? 'Play 360° turntable' : 'Play animation'} onClick={handlePlayToggle}><Icon name={playing ? 'pause' : 'play_arrow'} /></ToolIconButton>
       <input className="scrub" type="range" aria-label="Time" min={0} max={animation.duration} step={0.01} value={time} onChange={e => onTime(Number(e.target.value))} />
       <span className="mono">{time.toFixed(2)} / </span>
       <Input className={'dur ' + NUM} type="number" aria-label="Duration" min={0.1} step={0.5} value={animation.duration}
         onChange={e => { const v = Number(e.target.value); if (v >= 0.1) onChange({ ...animation, duration: v }); }} /><span className="mono">s</span>
       <label className="check-inline"><input type="checkbox" aria-label="Turntable" checked={animation.turntable} onChange={e => onChange({ ...animation, turntable: e.target.checked })} />Turntable</label>
       {onExportVideo && <Button variant="ghost" aria-label="Export animation video" disabled={exporting} title="A WebM video of the animation over its duration (30 frames a second)" onClick={onExportVideo}>{exporting ? 'Recording…' : 'Export video'}</Button>}
-      <div className="sep" />
+      {(bodyKey || animated > 0) && <div className="sep" />}
       {bodyKey ? <>
         <span className="muted small">{bodyLabel}</span>
         {(['X', 'Y', 'Z'] as const).map((a, k) => <Input key={a} className={'off ' + NUM} type="number" step="any" aria-label={`Offset ${a}`} title={`Offset ${a} (mm)`} placeholder={a} value={offset[k]}
@@ -47,7 +70,10 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
         <Button variant="ghost" onClick={setKey}>Set key</Button>
         {keys.map(k => <span key={k.t} className="key-chip"><button className="link" title="Go to this key" onClick={() => onTime(k.t)}>{k.t}s</button>
           <button className="link" aria-label={`Remove key at ${k.t}s`} onClick={() => removeKey(k.t)}>×</button></span>)}
-      </> : <span className="muted small">{animated ? `${animated} animated bod${animated > 1 ? 'ies' : 'y'} · ` : ''}No body selected.</span>}
+      </> : animated > 0 ? <span className="muted small">{animated} animated bod{animated > 1 ? 'ies' : 'y'}</span> : null}
+      <ToolIconButton aria-label="Collapse timeline" title="Hide timeline for an unobstructed render view" onClick={() => setCollapsed(true)}>
+        <Icon name="expand_more" />
+      </ToolIconButton>
     </div>
   );
 }
