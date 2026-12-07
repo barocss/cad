@@ -40,7 +40,7 @@ export function defaultPbrForMaterial(materialId?: string | null): Partial<Appea
 
 /**
  * Resolves the Render appearance for a base-part body:
- * 1. Explicit Render override (`render.appearances[bodyKey]`) wins.
+ * 1. Explicit Render override (`render.appearances[bodyKey]` or lineage-stable `render.appearances[bodyLookKey]`) wins.
  * 2. Otherwise combines engineering material PBR defaults (`doc.bodies[lookKey].material`)
  *    and the body's Design colour (`doc.bodies[lookKey].color`) on top of `defaultAppearance`.
  * 3. Falls back to `render.defaultAppearance`.
@@ -50,8 +50,9 @@ export function resolveBaseBodyRenderAppearance(
   bodyKey: string,
   designColor?: Vec3 | null,
   materialId?: string | null,
+  bodyLookKey?: string | null,
 ): Appearance {
-  const explicit = render.appearances[bodyKey];
+  const explicit = render.appearances[bodyKey] ?? (bodyLookKey ? render.appearances[bodyLookKey] : undefined);
   if (explicit) return explicit;
   const matPbr = defaultPbrForMaterial(materialId);
   if (designColor || matPbr) {
@@ -61,7 +62,7 @@ export function resolveBaseBodyRenderAppearance(
       ...(designColor ? { color: rgbVecToHex(designColor) } : {}),
     };
   }
-  return appearanceOf(render, bodyKey);
+  return appearanceOf(render, bodyLookKey ?? bodyKey);
 }
 
 /**

@@ -3,7 +3,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { bodyNodeOf } from '@barocss/cad-model/engine/ids';
-import { lookOf, rgbOf, rootOf } from '@barocss/cad-model/app/bodies';
+import { lookKey, lookOf, rgbOf, rootOf } from '@barocss/cad-model/app/bodies';
 import type { ProposalOverlay } from '../engine/client';
 import type { Active } from '../app/commandState';
 import { meshSig, sameMeshes } from '../app/bodyResults';
@@ -80,6 +80,9 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
       return m ? [[i, m] as [number, string]] : [];
     }),
   ), [shownBodies, doc]);
+  const bodyLookKeys = useMemo(() => new Map(
+    shownBodies.map((b, i) => [i, lookKey(doc.nodes, b)] as [number, string]),
+  ), [shownBodies, doc.nodes]);
   const inspectionVisible = display.inspectionVisibleKeys;
   const hiddenBodies = useMemo(() => {
     const keep = inspectionVisible ? new Set(inspectionVisible) : null;
@@ -106,5 +109,5 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
   })), [shownBodies, doc]);
   // (While placing, the pointer looks through the shape being placed: the preview's new bodies.)
   const placeSkip = useMemo(() => { const have = new Set(bodies.map(b => b.key)); return new Set((previewBodies ?? []).filter(b => !have.has(b.key)).map(b => b.key)); }, [bodies, previewBodies]);
-  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, bodyMaterials, hiddenBodies, docGhostBodies, bodyOpacities, proposalTint, faceColors, placeSkip };
+  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, bodyMaterials, bodyLookKeys, hiddenBodies, docGhostBodies, bodyOpacities, proposalTint, faceColors, placeSkip };
 }

@@ -435,11 +435,22 @@ export function ChatPanel(props: ChatPanelProps) {
           <TaskRunCards key={props.taskRun.reopened.runId} initialRun={props.taskRun.reopened} actions={props.taskRun}
             blocked={running || !!props.blocked} statuses={statuses} />
         </section>}
-        {messages.map(m => m.role === 'user'
+        {messages.map((m, mi) => m.role === 'user'
           ? <Message key={m.id} from="user">
               {m.parts.some(p => p.type === 'file') && <div className="chat-thumbs">{m.parts.map((p, k) => p.type === 'file' ? <img key={k} src={p.url} alt={p.filename ?? 'image'} title={p.filename} /> : null)}</div>}
               {compactLocalPaths(m.parts.map(p => p.type === 'text' ? p.text : '').join(''))}</Message>
-          : <Fragment key={m.id}>{m.parts.map((p, k) => <ChatPart key={k} part={p} {...props} taskRunBlocked={running || !!props.blocked} runStatuses={statuses} />)}</Fragment>)}
+          : <Fragment key={m.id}>{m.parts.map((p, k) => (
+              <ChatPart
+                key={k}
+                part={p}
+                {...props}
+                taskRunBlocked={running || !!props.blocked}
+                runStatuses={statuses}
+                onContinue={mi === messages.length - 1 && !running && enabled && !props.blocked
+                  ? () => { void chat.send('Continue from where you stopped and finish the remaining work.', [], [], chips); }
+                  : undefined}
+              />
+            ))}</Fragment>)}
         {running && (
           <div className="chat-msg notice busy chat-live-status" role="status" data-chat-live-status="true">
             <span className="chat-live-dot" aria-hidden="true" />
@@ -592,10 +603,32 @@ export function ChatPanel(props: ChatPanelProps) {
   );
 }
 
+const STEP_CAP_NOTICE_RE = /^Stopped after \d+ steps\./;
+
 /** One part of an assistant message: a run of text, a tool call (a proposal's linked card under its `propose`), a notice, the thinking. */
-function ChatPart({ part: p, taskRunBlocked, runStatuses, ...props }: { part: StudioMessage['parts'][number]; taskRunBlocked: boolean; runStatuses: RunStatuses } & ChatPanelProps) {
+function ChatPart({ part: p, taskRunBlocked, runStatuses, onContinue, ...props }: { part: StudioMessage['parts'][number]; taskRunBlocked: boolean; runStatuses: RunStatuses; onContinue?: () => void } & ChatPanelProps) {
   if (p.type === 'text') return <Message from="assistant">{compactLocalPaths(p.text)}</Message>;
-  if (p.type === 'data-notice') return <Message from="notice">{compactLocalPaths(p.data.text)}</Message>;
+  if (p.type === 'data-notice') {
+    const text = compactLocalPaths(p.data.text);
+    const showContinue = !!onContinue && STEP_CAP_NOTICE_RE.test(text.trim());
+    return (
+      <Message from="notice">
+        <span className={showContinue ? 'chat-notice-row' : undefined}>
+          <span>{text}</span>
+          {showContinue && (
+            <button
+              type="button"
+              className="chat-continue-btn"
+              data-chat-continue="true"
+              onClick={onContinue}
+            >
+              Continue
+            </button>
+          )}
+        </span>
+      </Message>
+    );
+  }
   // (O17c: the model's thinking, when the CLI streams it — one collapsed line.)
   if (p.type === 'reasoning') return p.text ? <Reasoning text={compactLocalPaths(p.text)} /> : null;
   if (p.type !== 'dynamic-tool') return null;

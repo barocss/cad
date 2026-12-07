@@ -221,7 +221,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'set_material',
-    description: 'Sets engineering material, display look (color #RRGGBB/null, opacity 0.1..1, name), and/or Render PBR appearance (appearance preset e.g. look-cast-aluminium/look-chrome/look-painted-red/look-rubber, metallic 0..1, roughness 0..1, clearcoat 0..1, film 0..1, finish: cast|sand-cast|machined|turned|brushed|knurled|blasted|none) on base-part or part bodies. bodies: body keys (default: all).',
+    description: 'Sets engineering material, display look (color #RRGGBB/null, opacity 0.1..1, name — semantic part name like "Front Splitter", NEVER a material name; omit name when styling multiple bodies so each keeps its part name), and/or Render PBR appearance (appearance preset e.g. look-cast-aluminium/look-chrome/look-painted-red/look-rubber, metallic 0..1, roughness 0..1, clearcoat 0..1, film 0..1, finish: cast|sand-cast|machined|turned|brushed|knurled|blasted|none) on base-part or part bodies. bodies: body keys (default: all).',
     input_schema: {
       type: 'object',
       properties: {

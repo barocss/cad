@@ -186,6 +186,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   /** Bodies' own colours by index (StudioDoc.bodies). */
   bodyColors?: Map<number, [number, number, number]>;
   bodyMaterials?: Map<number, string>;
+  bodyLookKeys?: Map<number, string>;
   /** Per-body surface opacity in [0.1, 1] by index (StudioDoc.bodies). */
   bodyOpacities?: Map<number, number>;
   faceColors?: Map<number, Map<number, [number, number, number]>>;
@@ -543,7 +544,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
       selectedFaces: p.selection.faces, selectedEdges: renderedEdgeSelection(), selectedBodies: p.selection.bodies,
       // (Both renderers draw a dragged body by its matrix, its turn too — G16 for WebGL2; the offsets keep its move.)
       offsets: offsetsOf(p),
-      transforms: p.transforms ?? undefined, ghostBodies: p.ghost, bodyOpacities: p.bodyOpacities, bodyColors: p.bodyColors, bodyMaterials: p.bodyMaterials, faceColors: p.faceColors, hiddenBodies: p.hiddenBodies,
+      transforms: p.transforms ?? undefined, ghostBodies: p.ghost, bodyOpacities: p.bodyOpacities, bodyColors: p.bodyColors, bodyMaterials: p.bodyMaterials, bodyLookKeys: p.bodyLookKeys, faceColors: p.faceColors, hiddenBodies: p.hiddenBodies,
       hoverBody: p.modelUnavailable ? undefined : (so && !so.hidden && so.kind === 'body' && so.bodyIndex !== undefined ? so.bodyIndex : p.hoverBody ?? undefined),
     };
   };
@@ -821,7 +822,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
 
   const displayScope = displayModeScope(props), hasInstances = !!props.instances?.length;
   useEffect(() => { if (backend) props.onBackend?.(backend); }, [backend, props.onBackend]);
-  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.bodyOpacities, props.offsets, props.transforms, props.bodyColors, props.bodyMaterials, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, props.isolatedBodies, props.isolationContextMode, props.peekTarget, props.selectOtherPreview, displayScope, hasInstances, backend]);
+  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.bodyOpacities, props.offsets, props.transforms, props.bodyColors, props.bodyMaterials, props.bodyLookKeys, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, props.isolatedBodies, props.isolationContextMode, props.peekTarget, props.selectOtherPreview, displayScope, hasInstances, backend]);
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
