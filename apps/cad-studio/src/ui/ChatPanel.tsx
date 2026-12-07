@@ -311,9 +311,28 @@ export function ChatPanel(props: ChatPanelProps) {
               )}
             </div>}
         {enabled && !messages.length && !props.taskRun?.reopened && (
-          <div className="chat-empty muted cad-scope-row" {...cadContractAttrs({ status: 'empty' })}>
-            <span>Describe a part or change, or drop a sketch/photo.</span>
-            <InfoTip title="Saved with part" desc="Chat history is saved inside the .bcad file." auditId="chat-history-note" />
+          <div className="chat-empty-hero" {...cadContractAttrs({ status: 'empty' })}>
+            <div className="chat-empty-head">
+              <span className="chat-empty-badge">Claude CAD Agent</span>
+              <InfoTip title="Saved with part" desc="Chat history is saved inside the .bcad file." auditId="chat-history-note" />
+            </div>
+            <p className="chat-empty-desc">Describe a part or change, or drop a sketch/photo.</p>
+            <div className="chat-empty-starters" aria-label="Agent starter prompts">
+              {[
+                '자동차 직렬 4기통 엔진 외형 모델링 해줘',
+                'M6 볼트 4개 CNC 알루미늄 베어링 플랜지 만들어줘',
+                '현재 파트에 R2 필렛을 추가하고 DFM 점검해줘',
+              ].map(sample => (
+                <button
+                  key={sample}
+                  type="button"
+                  className="chat-starter-pill"
+                  onClick={() => setText(sample)}
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {props.taskRun?.reopened && <section className="chat-tool" aria-label="Reopened task run">
@@ -358,19 +377,24 @@ export function ChatPanel(props: ChatPanelProps) {
       </div>}
       {!!chips.length && <div className="chat-chips" aria-label="Selection sent as context">{chips.map(c => <span key={c.name} className="chat-chip" title={`Selected ${c.kind} sent as context`}>{c.name}
         <button type="button" aria-label={`Leave out ${c.name}`} onClick={() => setDropped(d => [...d, c.name])}><Icon name="close" small /></button></span>)}</div>}
-      <form className="chat-input" onSubmit={e => { e.preventDefault(); send(); }}>
+      <form className="chat-input chat-composer-card" onSubmit={e => { e.preventDefault(); send(); }}>
         <input ref={fileInput} type="file" accept={`${ACCEPT},application/json,.json`} multiple hidden aria-label="Chat image file" onChange={e => { if (e.target.files) void attach([...e.target.files]); e.target.value = ''; }} />
-        <button type="button" className="tool" aria-label="Attach image" title="Attach image or JSON (or paste/drop)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" /></button>
-        {props.captureViewport && <button type="button" className={'tool' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
-          title={includeViewport ? 'Viewport snapshot attached to next send' : 'Attach live viewport snapshot'}
-          disabled={!enabled || running} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" /></button>}
         <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled || running} placeholder={props.blocked ?? (enabled ? (props.modeGuidance?.placeholder ?? 'Ask for a part or a change…') : 'Chat is off')}
           onChange={e => setText(e.target.value)}
           onPaste={e => { const files = [...e.clipboardData.files].filter(f => f.type.startsWith('image/') || /\.json$/i.test(f.name)); if (files.length) { e.preventDefault(); void attach(files); } }}
           onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
-        {running
-          ? <button type="button" className="ghost" onClick={chat.stop}>Stop</button>
-          : <button type="submit" className="primary" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length && !includeViewport) || !!props.blocked}>Send</button>}
+        <div className="chat-composer-bar">
+          <div className="chat-composer-tools">
+            <button type="button" className="tool chat-composer-icon" aria-label="Attach image" title="Attach image or JSON (or paste/drop)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" small /></button>
+            {props.captureViewport && <button type="button" className={'tool chat-composer-icon' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
+              title={includeViewport ? 'Viewport snapshot attached to next send' : 'Attach live viewport snapshot'}
+              disabled={!enabled || running} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" small /></button>}
+            <span className="chat-composer-hint" aria-hidden="true">Enter ↵</span>
+          </div>
+          {running
+            ? <button type="button" className="chat-stop-btn" onClick={chat.stop}>Stop</button>
+            : <button type="submit" className="primary chat-send-btn" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length && !includeViewport) || !!props.blocked}>Send</button>}
+        </div>
       </form>
         </>
       )}

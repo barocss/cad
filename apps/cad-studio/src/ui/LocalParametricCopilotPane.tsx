@@ -406,7 +406,7 @@ export function LocalParametricCopilotPane({ docParameters, onCommit }: LocalPar
           </div>
         )}
         <form
-          className="instant-composer"
+          className="instant-composer chat-composer-card"
           onSubmit={e => {
             e.preventDefault();
             submitPrompt(input);
@@ -432,16 +432,19 @@ export function LocalParametricCopilotPane({ docParameters, onCommit }: LocalPar
                 : '부품을 설명해 주세요 (예: M6 볼트 4개 플랜지, 608 베어링 시트 Ø22 mm)…'
             }
           />
-          <Button
-            type="submit"
-            size="xs"
-            variant="default"
-            className="instant-send-btn"
-            disabled={busy || !input.trim()}
-            aria-label="Send CAD prompt"
-          >
-            Send
-          </Button>
+          <div className="chat-composer-bar">
+            <span className="chat-composer-hint" aria-hidden="true">Enter ↵ · 0 ms Local CAD</span>
+            <Button
+              type="submit"
+              size="xs"
+              variant="default"
+              className="instant-send-btn chat-send-btn"
+              disabled={busy || !input.trim()}
+              aria-label="Send CAD prompt"
+            >
+              Send
+            </Button>
+          </div>
         </form>
       </div>
     </div>
