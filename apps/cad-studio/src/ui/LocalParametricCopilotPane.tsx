@@ -7,27 +7,24 @@ import {
 } from '@barocss/cad';
 import {
   COPILOT_PROMPT_PRESETS,
+  applyCopilotFollowUpPrompt,
   compileCopilotGraphToStudioDoc,
+  type CopilotFollowUpChange,
 } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 
 export interface LocalParametricCopilotPaneProps {
-  /** Live top-level document parameters from Studio so external slider edits stay in bidirectional sync. */
+  /** Live top-level document parameters from Studio so external Specs slider edits stay in bidirectional sync. */
   docParameters?: Readonly<Record<string, number>>;
   onCommit(doc: StudioDoc): void;
 }
 
-interface SliderBounds {
-  readonly min: number;
-  readonly max: number;
-  readonly step: number;
-}
-
-interface ActiveCopilotState {
-  readonly prompt: string;
+interface CopilotChatTurn {
+  readonly id: number;
+  readonly userText: string;
+  readonly mode: 'generate' | 'follow-up' | 'dfm-repair' | 'restore';
   readonly graph: CopilotFeatureGraph;
-  readonly bounds: Readonly<Record<string, SliderBounds>>;
   readonly violations: readonly CopilotDfmViolation[];
   readonly appliedFixes: readonly string[];
   readonly dagSvg: string;
@@ -35,47 +32,62 @@ interface ActiveCopilotState {
   readonly volumeCM3: number;
   readonly holeCount: number;
   readonly highlightedParam: string;
+  readonly changes?: readonly CopilotFollowUpChange[];
 }
 
-function initialSliderRange(name: string, val: number): SliderBounds {
-  const lower = name.toLowerCase();
-  if (lower.includes('wall') || lower.includes('thick') || lower.includes('fillet')) {
-    return { min: 0.5, max: Math.max(12, Math.round(val * 3)), step: 0.2 };
-  }
-  if (lower.includes('hole') || lower.includes('bore')) {
-    return { min: 1, max: Math.max(40, Math.round(val * 2.5)), step: 0.5 };
-  }
-  return { min: Math.max(8, Math.round(val * 0.4)), max: Math.max(160, Math.round(val * 2.2)), step: 1 };
+function visibleGraphParams(graph: CopilotFeatureGraph) {
+  const isCircular = graph.features.some(f => f.kind === 'sketch' && f.params.profile === 'circle');
+  return graph.parameters.filter(p => !(isCircular && p.name === 'D'));
 }
 
-function buildBoundsMap(graph: CopilotFeatureGraph): Record<string, SliderBounds> {
-  const map: Record<string, SliderBounds> = {};
-  for (const p of graph.parameters) {
-    map[p.name] = initialSliderRange(p.name, p.valueMM);
-  }
-  return map;
+function followUpSuggestionsFor(graph: CopilotFeatureGraph): readonly string[] {
+  const names = new Set(graph.parameters.map(p => p.name));
+  const out: string[] = [];
+  if (names.has('H')) out.push('높이 +5mm');
+  if (names.has('W')) out.push('전체 +10%');
+  if (names.has('HOLE_DIA')) out.push('M8 볼트로 변경');
+  if (names.has('WALL')) out.push('벽두께 3mm');
+  if (names.has('BORE_DIA')) out.push('보어 28mm로 수정');
+  return out.slice(0, 4);
 }
 
 /**
- * Zero-latency local Parametric CAD Copilot embedded directly in ChatPanel:
- * parses Korean & English mechanical design prompts into native live-editable parametric 3D B-Rep solids,
- * exposes flicker-free locked-bound parameter sliders (committing cleanly on release), runs instant
- * DFM checks, and auto-repairs manufacturability issues with one click ($0, works 100% offline/locally).
+ * Conversational Local Parametric CAD Chat (Claude / Codex / Antigravity style):
+ * - Scrollable multi-turn conversation thread (user bubbles + structured CAD assistant cards)
+ * - Natural EN/KO incremental follow-up editing, 1-click DFM auto-repair, and per-turn Restore / Undo
+ * - Unified with left Specs panel (no duplicate parameter sliders in chat)
+ * - Bottom-pinned chat composer (Enter to send, Shift+Enter for newline)
  */
 export function LocalParametricCopilotPane({ docParameters, onCommit }: LocalParametricCopilotPaneProps) {
-  const [prompt, setPrompt] = useState<string>(COPILOT_PROMPT_PRESETS[0].prompt);
-  const [state, setState] = useState<ActiveCopilotState | null>(null);
-  const [draftValues, setDraftValues] = useState<Record<string, number>>({});
-  const committedGraphRef = useRef<CopilotFeatureGraph | null>(null);
+  const [input, setInput] = useState('');
+  const [turns, setTurns] = useState<readonly CopilotChatTurn[]>([]);
+  const [activeTurnId, setActiveTurnId] = useState<number | null>(null);
+  const [undoStack, setUndoStack] = useState<readonly CopilotChatTurn[]>([]);
+  const [presetsOpen, setPresetsOpen] = useState(false);
 
-  // Sync external Studio parameter edits (e.g. from QuickParameterSliders or Specs inspector) back into
-  // Instant CAD without triggering another rebuild or shifting locked slider bounds.
+  const nextIdRef = useRef(1);
+  const committedGraphRef = useRef<CopilotFeatureGraph | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const activeTurn = turns.find(t => t.id === activeTurnId) ?? turns[turns.length - 1] ?? null;
+
+  // Auto-scroll conversation log to the latest assistant turn.
   useEffect(() => {
-    if (!docParameters || !committedGraphRef.current) return;
-    setState(prev => {
-      if (!prev) return prev;
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [turns.length]);
+
+  // Bidirectional sync: when the user edits a parameter in the left Specs panel, reflect it in the active turn's graph
+  // so subsequent conversational follow-ups build seamlessly on top of the latest Specs values.
+  useEffect(() => {
+    if (!docParameters || !committedGraphRef.current || activeTurnId === null) return;
+    setTurns(prev => {
+      const idx = prev.findIndex(t => t.id === activeTurnId);
+      if (idx < 0) return prev;
+      const target = prev[idx];
       let changed = false;
-      const nextParams = prev.graph.parameters.map(p => {
+      const nextParams = target.graph.parameters.map(p => {
         const ext = docParameters[p.name];
         if (typeof ext === 'number' && Number.isFinite(ext) && ext !== p.valueMM) {
           changed = true;
@@ -84,318 +96,367 @@ export function LocalParametricCopilotPane({ docParameters, onCommit }: LocalPar
         return p;
       });
       if (!changed) return prev;
-      const nextGraph: CopilotFeatureGraph = { ...prev.graph, parameters: nextParams };
+      const nextGraph: CopilotFeatureGraph = { ...target.graph, parameters: nextParams };
       committedGraphRef.current = nextGraph;
-      const nextBounds: Record<string, SliderBounds> = { ...prev.bounds };
-      for (const p of nextParams) {
-        const b = nextBounds[p.name] ?? initialSliderRange(p.name, p.valueMM);
-        if (p.valueMM < b.min || p.valueMM > b.max) {
-          nextBounds[p.name] = {
-            ...b,
-            min: Math.min(b.min, p.valueMM),
-            max: Math.max(b.max, p.valueMM),
-          };
-        }
-      }
-      return { ...prev, graph: nextGraph, bounds: nextBounds };
+      const nextTurns = prev.slice();
+      nextTurns[idx] = { ...target, graph: nextGraph };
+      return nextTurns;
     });
-  }, [docParameters]);
+  }, [docParameters, activeTurnId]);
 
-  const commitGraph = (
-    nextPrompt: string,
+  const appendAndCommitTurn = (
+    userText: string,
+    mode: CopilotChatTurn['mode'],
     graph: CopilotFeatureGraph,
-    bounds: Readonly<Record<string, SliderBounds>>,
     highlightedParam = 'W',
     appliedFixes: readonly string[] = [],
     repairedFeatureIds: readonly string[] = [],
+    changes?: readonly CopilotFollowUpChange[],
+    pushUndo = true,
   ) => {
     const compiled = compileCopilotGraphToStudioDoc(graph, {
       highlightedParam,
       repairedFeatureIds,
     });
-    const volMM3 = compiled.volumeMM3;
-    committedGraphRef.current = graph;
-    setDraftValues({});
-    setState({
-      prompt: nextPrompt,
+    if (pushUndo && activeTurn) {
+      setUndoStack(prev => [...prev.slice(-9), activeTurn]);
+    }
+    const turn: CopilotChatTurn = {
+      id: nextIdRef.current++,
+      userText,
+      mode,
       graph,
-      bounds,
       violations: compiled.violations,
       appliedFixes,
       dagSvg: compiled.dagSvg,
       validBrep: compiled.compilation.check.valid,
-      volumeCM3: Math.round((volMM3 / 1000) * 10) / 10,
+      volumeCM3: Math.round((compiled.volumeMM3 / 1000) * 10) / 10,
       holeCount: compiled.compilation.holeCountBuilt,
       highlightedParam,
-    });
+      changes,
+    };
+    committedGraphRef.current = graph;
+    setTurns(prev => [...prev, turn]);
+    setActiveTurnId(turn.id);
+    setPresetsOpen(false);
     onCommit(compiled.doc);
   };
 
-  const generateFromPrompt = (rawPrompt: string) => {
+  const sendPrompt = (rawPrompt: string, forceFresh = false) => {
     const trimmed = rawPrompt.trim();
     if (!trimmed) return;
-    setPrompt(trimmed);
-    const graph = synthesizeParametricGraph(trimmed);
-    commitGraph(trimmed, graph, buildBoundsMap(graph), graph.parameters[0]?.name ?? 'W');
-  };
+    setInput('');
 
-  const commitParamValue = (paramName: string, nextVal: number) => {
-    if (!state) return;
-    const baseGraph = committedGraphRef.current ?? state.graph;
-    const existing = baseGraph.parameters.find(p => p.name === paramName)?.valueMM;
-    if (existing === nextVal) {
-      setDraftValues(prev => {
-        if (!(paramName in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[paramName];
-        return copy;
-      });
-      return;
+    // When a part is already active in this conversation, apply natural EN/KO incremental follow-up edits first
+    // (e.g. "높이 25mm, 외경 90mm로 수정해줘", "+10%", "M8 볼트로 변경") so untouched parameters stay intact.
+    if (!forceFresh && activeTurn) {
+      const baseGraph = committedGraphRef.current ?? activeTurn.graph;
+      const followUp = applyCopilotFollowUpPrompt(baseGraph, trimmed);
+      if (followUp.matched) {
+        appendAndCommitTurn(
+          trimmed,
+          'follow-up',
+          followUp.nextGraph,
+          followUp.changes[0]?.name ?? activeTurn.highlightedParam,
+          activeTurn.appliedFixes,
+          [],
+          followUp.changes,
+          true,
+        );
+        return;
+      }
     }
-    const nextGraph: CopilotFeatureGraph = {
-      ...baseGraph,
-      parameters: baseGraph.parameters.map(p =>
-        p.name === paramName ? { ...p, valueMM: nextVal } : p,
-      ),
-    };
-    // Keep locked slider bounds intact (only widen if value goes outside) so the track never jumps!
-    const prevBound = state.bounds[paramName] ?? initialSliderRange(paramName, nextVal);
-    const nextBounds: Record<string, SliderBounds> = {
-      ...state.bounds,
-      [paramName]: {
-        ...prevBound,
-        min: Math.min(prevBound.min, nextVal),
-        max: Math.max(prevBound.max, nextVal),
-      },
-    };
-    commitGraph(state.prompt, nextGraph, nextBounds, paramName, state.appliedFixes);
-  };
 
-  const runDfmAutoRepair = () => {
-    if (!state) return;
-    const repair = autoRepairGraphDfm(state.graph);
-    commitGraph(
-      state.prompt,
-      repair.repairedGraph,
-      buildBoundsMap(repair.repairedGraph),
-      state.highlightedParam,
-      repair.appliedFixes,
-      repair.violationsBefore.map(v => v.featureId),
+    const graph = synthesizeParametricGraph(trimmed);
+    appendAndCommitTurn(
+      trimmed,
+      'generate',
+      graph,
+      graph.parameters[0]?.name ?? 'W',
+      [],
+      [],
+      undefined,
+      true,
     );
   };
 
-  const svgUri = state
-    ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.dagSvg)}`
-    : null;
+  const restoreTurn = (turn: CopilotChatTurn) => {
+    if (activeTurn && activeTurn.id !== turn.id) {
+      setUndoStack(prev => [...prev.slice(-9), activeTurn]);
+    }
+    const compiled = compileCopilotGraphToStudioDoc(turn.graph, {
+      highlightedParam: turn.highlightedParam,
+    });
+    committedGraphRef.current = turn.graph;
+    setActiveTurnId(turn.id);
+    onCommit(compiled.doc);
+  };
+
+  const undoLastCopilotChange = () => {
+    if (!undoStack.length) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack(prev => prev.slice(0, -1));
+    const compiled = compileCopilotGraphToStudioDoc(previous.graph, {
+      highlightedParam: previous.highlightedParam,
+    });
+    committedGraphRef.current = previous.graph;
+    setActiveTurnId(previous.id);
+    onCommit(compiled.doc);
+  };
+
+  const runDfmAutoRepair = () => {
+    if (!activeTurn) return;
+    const baseGraph = committedGraphRef.current ?? activeTurn.graph;
+    const repair = autoRepairGraphDfm(baseGraph);
+    appendAndCommitTurn(
+      `Auto-Repair DFM (${repair.violationsBefore.length})`,
+      'dfm-repair',
+      repair.repairedGraph,
+      activeTurn.highlightedParam,
+      repair.appliedFixes,
+      repair.violationsBefore.map(v => v.featureId),
+      undefined,
+      true,
+    );
+  };
+
+  const startNewChat = () => {
+    setTurns([]);
+    setActiveTurnId(null);
+    setUndoStack([]);
+    committedGraphRef.current = null;
+    setPresetsOpen(false);
+    inputRef.current?.focus();
+  };
+
+  const suggestions = activeTurn ? followUpSuggestionsFor(activeTurn.graph) : [];
 
   return (
-    <div
-      data-local-parametric-copilot="true"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        padding: '8px 10px',
-        overflowY: 'auto',
-        flex: 1,
-      }}
-    >
-      <div style={{ fontSize: 11, color: 'var(--muted-foreground, #94a3b8)', lineHeight: 1.4 }}>
-        Instant Local Parametric Engine (EN / KO · 0 ms · Offline-Ready). Describe a mechanical part to generate a native live-editable 3D B-Rep.
-      </div>
-
-      {/* Quick engineering prompt chips */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-        {COPILOT_PROMPT_PRESETS.map(p => (
-          <Button
-            key={p.id}
-            type="button"
-            size="xs"
-            variant={prompt === p.prompt ? 'secondary' : 'outline'}
-            onClick={() => generateFromPrompt(p.prompt)}
-          >
-            {p.label}
-          </Button>
-        ))}
-      </div>
-
-      {/* Natural language prompt box */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <textarea
-          aria-label="Parametric CAD prompt"
-          rows={3}
-          value={prompt}
-          onChange={e => setPrompt(e.target.value)}
-          onKeyDown={e => {
-            e.stopPropagation();
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              generateFromPrompt(prompt);
-            }
-          }}
-          placeholder="e.g. M6 볼트 4개 플랜지, 608 베어링 시트 Ø22 mm CNC 알루미늄"
-          style={{
-            width: '100%',
-            padding: '6px 8px',
-            borderRadius: 6,
-            fontSize: 12,
-            background: 'rgba(255,255,255,0.04)',
-            border: '1px solid var(--border-subtle, rgba(255,255,255,0.14))',
-            color: 'inherit',
-            resize: 'vertical',
-          }}
-        />
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <Button
-            type="button"
-            size="xs"
-            variant={state && state.violations.length > 0 ? 'outline' : 'default'}
-            onClick={() => generateFromPrompt(prompt)}
-          >
-            Generate Live 3D B-Rep
-          </Button>
-          {state && state.violations.length > 0 && (
-            <Button
-              type="button"
-              size="xs"
-              variant="default"
-              onClick={runDfmAutoRepair}
-            >
-              Auto-Repair DFM ({state.violations.length}) &amp; Rebuild
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {state && (
-        <>
-          {/* Summary readout */}
-          <div
-            style={{
-              padding: 8,
-              borderRadius: 6,
-              background: 'rgba(255,255,255,0.03)',
-              border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
-              fontSize: 11,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-            }}
-          >
-            <div>
-              <strong>{state.graph.family.toUpperCase()}</strong> · {state.graph.process.toUpperCase()} ·{' '}
-              {state.graph.material.toUpperCase()}
-              {state.graph.standardLibraryRef ? ` · ${state.graph.standardLibraryRef}` : ''}
-            </div>
-            <div style={{ color: state.validBrep ? '#34d399' : '#f87171' }}>
-              {state.validBrep ? 'Watertight B-Rep Valid' : 'Invalid B-Rep'} · {state.volumeCM3} cm³ ·{' '}
-              {state.holeCount} holes
-            </div>
-            {state.violations.length > 0 ? (
-              <div style={{ color: '#fbbf24' }}>
-                DFM Alerts ({state.violations.length}):{' '}
-                {state.violations.map(v => `${v.rule} (${v.measured.toFixed(1)} < ${v.limit.toFixed(1)})`).join(' · ')}
-              </div>
-            ) : (
-              <div style={{ color: '#34d399' }}>
-                DFM Pass: 0 violations{state.appliedFixes.length > 0 ? ` (${state.appliedFixes.length} auto-repaired)` : ''}
-              </div>
-            )}
-          </div>
-
-          {/* Live Interactive Parameter Sliders (locked bounds, flicker-free commit on release) */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-              padding: 8,
-              borderRadius: 6,
-              background: 'rgba(255,255,255,0.025)',
-              border: '1px solid var(--border-subtle, rgba(255,255,255,0.09))',
-            }}
-          >
-            <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', opacity: 0.7 }}>
-              LIVE PARAMETERS (RELEASE TO REBUILD 3D)
-            </div>
-            {state.graph.parameters
-              .filter(p => {
-                const isCircular = state.graph.features.some(f => f.kind === 'sketch' && f.params.profile === 'circle');
-                return !(isCircular && p.name === 'D');
-              })
-              .map(p => {
-              const range = state.bounds[p.name] ?? initialSliderRange(p.name, p.valueMM);
-              const val = draftValues[p.name] ?? p.valueMM;
-              return (
-                <label
-                  key={p.name}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '64px 1fr 52px',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 11,
-                  }}
+    <div className="instant-chat-root" data-local-parametric-copilot="true">
+      {/* Scrollable conversational transcript */}
+      <div className="instant-chat-log" ref={logRef} aria-live="polite" aria-label="Instant CAD conversation">
+        {turns.length === 0 ? (
+          <div className="instant-chat-empty">
+            <div className="instant-chat-empty-title">Instant CAD Copilot</div>
+            <p className="instant-chat-empty-desc">
+              한국어·영어로 원하는 부품을 말하면 파라메트릭 3D B-Rep을 바로 생성하고,
+              대화를 이어가며 치수·홀·DFM을 수정할 수 있습니다.
+            </p>
+            <div className="instant-starter-label">STARTER PARTS</div>
+            <div className="instant-starter-grid" aria-label="Parametric part starters">
+              {COPILOT_PROMPT_PRESETS.map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="instant-starter-card"
+                  title={p.prompt}
+                  onClick={() => sendPrompt(p.prompt, true)}
                 >
-                  <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.name}</span>
-                  <input
-                    type="range"
-                    aria-label={`Parameter ${p.name}`}
-                    min={range.min}
-                    max={range.max}
-                    step={range.step}
-                    value={val}
-                    style={{ accentColor: 'var(--accent, #e5c05b)' }}
-                    onChange={e => {
-                      const next = Number(e.target.value);
-                      if (Number.isFinite(next)) {
-                        setDraftValues(prev => ({ ...prev, [p.name]: next }));
-                      }
-                    }}
-                    onPointerUp={e => {
-                      const next = Number(e.currentTarget.value);
-                      if (Number.isFinite(next)) commitParamValue(p.name, next);
-                    }}
-                    onTouchEnd={e => {
-                      const next = Number(e.currentTarget.value);
-                      if (Number.isFinite(next)) commitParamValue(p.name, next);
-                    }}
-                    onKeyUp={e => {
-                      const next = Number(e.currentTarget.value);
-                      if (Number.isFinite(next)) commitParamValue(p.name, next);
-                    }}
-                    onBlur={e => {
-                      const next = Number(e.currentTarget.value);
-                      if (Number.isFinite(next)) commitParamValue(p.name, next);
-                    }}
-                    onKeyDown={e => e.stopPropagation()}
-                  />
-                  <span style={{ textAlign: 'right', fontFamily: 'ui-monospace, monospace' }}>
-                    {val.toFixed(1)} mm
-                  </span>
-                </label>
+                  <span className="instant-starter-card-title">{p.label}</span>
+                  <span className="instant-starter-card-prompt">{p.prompt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {turns.map((turn, index) => {
+              const isActive = activeTurn?.id === turn.id;
+              const isLatest = index === turns.length - 1;
+              const params = visibleGraphParams(turn.graph);
+              const svgUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(turn.dagSvg)}`;
+              return (
+                <div key={turn.id} className="instant-turn" data-copilot-turn={turn.id}>
+                  {/* User message bubble */}
+                  <div className="chat-msg user instant-user-bubble">{turn.userText}</div>
+
+                  {/* Assistant reply card */}
+                  <div className={`instant-assistant-card${isActive ? ' active' : ''}`}>
+                    <div className="instant-assistant-head">
+                      <span className="instant-assistant-spec">
+                        <strong>{turn.graph.family.toUpperCase()}</strong>
+                        {' · '}
+                        {turn.graph.process.toUpperCase()}
+                        {' · '}
+                        {turn.graph.material.toUpperCase()}
+                        {turn.graph.standardLibraryRef ? ` · ${turn.graph.standardLibraryRef}` : ''}
+                      </span>
+                      {isActive ? (
+                        <span className="instant-active-pill">Active</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="instant-restore-btn"
+                          onClick={() => restoreTurn(turn)}
+                        >
+                          Restore
+                        </button>
+                      )}
+                    </div>
+
+                    {turn.changes && turn.changes.length > 0 && (
+                      <div className="instant-diff-line" data-copilot-followup-summary="true">
+                        Updated:{' '}
+                        {turn.changes.map(c => `${c.name} ${c.from} → ${c.to} mm`).join(' · ')}
+                      </div>
+                    )}
+
+                    <div className={`instant-status-line ${turn.validBrep ? 'ok' : 'err'}`}>
+                      {turn.validBrep ? 'Watertight B-Rep Valid' : 'Invalid B-Rep'}
+                      {' · '}
+                      {turn.volumeCM3} cm³
+                      {' · '}
+                      {turn.holeCount} holes
+                    </div>
+
+                    {turn.violations.length > 0 ? (
+                      <div className="instant-dfm-row warn">
+                        <span>
+                          DFM Alerts ({turn.violations.length}):{' '}
+                          {turn.violations.map(v => `${v.rule} (${v.measured.toFixed(1)} < ${v.limit.toFixed(1)})`).join(' · ')}
+                        </span>
+                        {isActive && (
+                          <Button type="button" size="xs" variant="default" onClick={runDfmAutoRepair}>
+                            Auto-Repair DFM ({turn.violations.length})
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="instant-dfm-row ok">
+                        DFM Pass: 0 violations
+                        {turn.appliedFixes.length > 0 ? ` (${turn.appliedFixes.length} auto-repaired)` : ''}
+                      </div>
+                    )}
+
+                    {/* Compact parameter readout (full sliders live in left Specs panel) */}
+                    {params.length > 0 && (
+                      <div className="instant-param-pills" aria-label="Turn parameters">
+                        {params.map(p => (
+                          <span key={p.name} className="instant-param-pill">
+                            <span className="instant-param-key">{p.name}</span>
+                            <span className="instant-param-val">{p.valueMM} mm</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <details className="instant-dag-details" open={false}>
+                      <summary>Feature DAG · {turn.graph.features.length} features</summary>
+                      <div className="instant-dag-frame">
+                        <img src={svgUri} alt="Live Parametric Feature DAG" />
+                      </div>
+                    </details>
+
+                    {/* Quick follow-up chips on the latest active turn */}
+                    {isLatest && isActive && suggestions.length > 0 && (
+                      <div className="instant-suggestions" aria-label="Quick follow-up edits">
+                        {suggestions.map(s => (
+                          <button
+                            key={s}
+                            type="button"
+                            className="instant-suggestion-chip"
+                            onClick={() => sendPrompt(s)}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               );
             })}
-          </div>
+          </>
+        )}
+      </div>
 
-          {/* Feature DAG SVG Preview */}
-          {svgUri && (
-            <div
-              style={{
-                borderRadius: 6,
-                overflow: 'hidden',
-                border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
-              }}
+      {/* Collapsible preset drawer when user wants a fresh part mid-conversation */}
+      {presetsOpen && turns.length > 0 && (
+        <div className="instant-presets-drawer" aria-label="Quick part presets">
+          {COPILOT_PROMPT_PRESETS.map(p => (
+            <Button
+              key={p.id}
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => sendPrompt(p.prompt, true)}
             >
-              <img
-                src={svgUri}
-                alt="Live Parametric Feature DAG"
-                style={{ width: '100%', height: 'auto', display: 'block' }}
-              />
-            </div>
-          )}
-        </>
+              {p.label}
+            </Button>
+          ))}
+        </div>
       )}
+
+      {/* Bottom-pinned Claude / Antigravity-style chat composer */}
+      <div className="instant-composer-wrap">
+        {turns.length > 0 && (
+          <div className="instant-composer-meta">
+            <button
+              type="button"
+              className={`instant-meta-btn${presetsOpen ? ' active' : ''}`}
+              onClick={() => setPresetsOpen(o => !o)}
+            >
+              + New part
+            </button>
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                className="instant-meta-btn"
+                aria-label="Undo last copilot change"
+                onClick={undoLastCopilotChange}
+              >
+                Undo
+              </button>
+            )}
+            <span className="instant-meta-spacer" />
+            <button
+              type="button"
+              className="instant-meta-btn"
+              aria-label="New Instant CAD conversation"
+              onClick={startNewChat}
+            >
+              Clear chat
+            </button>
+          </div>
+        )}
+        <form
+          className="instant-composer"
+          onSubmit={e => {
+            e.preventDefault();
+            sendPrompt(input);
+          }}
+        >
+          <textarea
+            ref={inputRef}
+            aria-label="Parametric CAD prompt"
+            rows={2}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              e.stopPropagation();
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendPrompt(input);
+              }
+            }}
+            placeholder={
+              activeTurn
+                ? '대화하듯 수정 (예: 높이 25mm, 외경 90mm로 수정해줘 / +10% / M8 볼트)…'
+                : '부품을 설명해 주세요 (예: M6 볼트 4개 플랜지, 608 베어링 시트 Ø22 mm)…'
+            }
+          />
+          <Button
+            type="submit"
+            size="xs"
+            variant="default"
+            className="instant-send-btn"
+            disabled={!input.trim()}
+            aria-label="Send CAD prompt"
+          >
+            Send
+          </Button>
+        </form>
+      </div>
     </div>
   );
 }

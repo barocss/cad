@@ -37,4 +37,294 @@
 .chat-thumb { position: relative; }
 .chat-thumb button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: var(--panel-solid); color: var(--text-2); display: grid; place-items: center; cursor: pointer; }
 .chat-input .tool { flex: none; }
+
+/* Conversational Instant CAD chat pane (#1808) */
+.instant-chat-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+  padding-top: 4px;
+}
+.instant-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 2px 6px;
+}
+.instant-chat-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px;
+}
+.instant-chat-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.instant-chat-empty-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.instant-starter-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.instant-starter-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.instant-starter-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.instant-starter-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.instant-starter-card-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.instant-starter-card-prompt {
+  font-size: 10.5px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  width: 100%;
+}
+.instant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.instant-user-bubble {
+  font-size: 12px;
+  line-height: 1.45;
+}
+.instant-assistant-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.instant-assistant-card.active {
+  border-color: rgba(232, 194, 90, 0.35);
+  background: rgba(255, 255, 255, 0.04);
+}
+.instant-assistant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.instant-assistant-spec {
+  color: var(--text);
+  font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.instant-active-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+.instant-restore-btn {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10px;
+  cursor: pointer;
+}
+.instant-restore-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.instant-diff-line {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  color: #5ee39b;
+  font-weight: 500;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.instant-status-line.ok { color: #34d399; }
+.instant-status-line.err { color: #f87171; }
+.instant-dfm-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.instant-dfm-row.ok { color: #34d399; }
+.instant-dfm-row.warn { color: #fbbf24; }
+.instant-param-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+.instant-param-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.instant-param-key { color: var(--muted); }
+.instant-param-val { color: var(--text); font-weight: 500; }
+.instant-dag-details {
+  margin-top: 2px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 4px;
+}
+.instant-dag-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 10.5px;
+  user-select: none;
+}
+.instant-dag-details summary:hover { color: var(--text-2); }
+.instant-dag-frame {
+  margin-top: 5px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+}
+.instant-dag-frame img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.instant-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.instant-suggestion-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.instant-suggestion-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.instant-presets-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+.instant-composer-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+.instant-composer-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.instant-meta-spacer { flex: 1; }
+.instant-meta-btn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.instant-meta-btn:hover,
+.instant-meta-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.instant-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+}
+.instant-composer:focus-within {
+  border-color: var(--accent);
+}
+.instant-composer textarea {
+  flex: 1;
+  min-height: 36px;
+  max-height: 110px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: 400 12px/1.45 var(--sans);
+}
+.instant-send-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+}
 }
