@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import type { RenderShotsController } from '../state/useRenderShots';
-import { formatShotMetaSummary, formatShotTimestamp } from '../state/renderShots';
+import { exportShotFilename, formatShotMetaSummary, formatShotTimestamp } from '../state/renderShots';
 import { Icon } from './atoms';
 import './renderCompare.css';
 
@@ -31,6 +31,7 @@ export interface RenderShotsStripProps {
   >;
   available: boolean;
   geometryReady: boolean;
+  fileName?: string;
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onBottomChange?(bottomPx: number): void;
@@ -44,12 +45,35 @@ export function RenderShotsStrip({
   controller,
   available,
   geometryReady,
+  fileName = 'render',
   collapsed: controlledCollapsed,
   onCollapsedChange,
   onBottomChange,
 }: RenderShotsStripProps) {
   const stripRef = useRef<HTMLElement | null>(null);
   const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(false);
+  const [shotFeedback, setShotFeedback] = useState<string | null>(null);
+  const feedbackTimer = useRef<number | null>(null);
+  const prevShotCount = useRef(controller.shots.length);
+  const showFeedback = (msg: string) => {
+    setShotFeedback(msg);
+    if (feedbackTimer.current !== null && typeof window !== 'undefined') window.clearTimeout(feedbackTimer.current);
+    if (typeof window !== 'undefined') {
+      feedbackTimer.current = window.setTimeout(() => { setShotFeedback(null); feedbackTimer.current = null; }, 4500);
+    }
+  };
+  useEffect(() => () => {
+    if (feedbackTimer.current !== null && typeof window !== 'undefined') window.clearTimeout(feedbackTimer.current);
+  }, []);
+  useEffect(() => {
+    if (controller.shots.length > prevShotCount.current) {
+      const latest = controller.shots[controller.shots.length - 1];
+      if (latest) {
+        showFeedback(`Captured ${latest.label} (${latest.metadata.width}×${latest.metadata.height})`);
+      }
+    }
+    prevShotCount.current = controller.shots.length;
+  }, [controller.shots]);
   const collapsed = controlledCollapsed ?? uncontrolledCollapsed;
   const setCollapsed = (next: boolean) => {
     setUncontrolledCollapsed(next);
@@ -214,10 +238,20 @@ export function RenderShotsStrip({
             <span className="render-shots-sep" aria-hidden="true" />
             <span
               className="render-shots-meta"
-              title={`${selectedShot.label} · ${formatShotTimestamp(selectedShot.timestamp)} · ${formatShotMetaSummary(selectedShot.metadata)}`}
+              data-render-shot-meta
+              title={`${selectedShot.label} · ${formatShotTimestamp(selectedShot.timestamp)} · ${formatShotMetaSummary(selectedShot.metadata)} · ${selectedShot.metadata.width}×${selectedShot.metadata.height}`}
             >
-              {selectedShot.label} · {formatShotTimestamp(selectedShot.timestamp)} · {selectedShot.metadata.materialPreset}
+              {selectedShot.label} · {selectedShot.metadata.materialPreset} · {selectedShot.metadata.width}×{selectedShot.metadata.height}
             </span>
+            {shotFeedback && (
+              <span
+                role="status"
+                data-render-shot-feedback
+                className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+              >
+                {shotFeedback}
+              </span>
+            )}
             <div className="render-shots-actions" role="group" aria-label="Selected shot actions">
               <Button
                 size="xs"
@@ -242,8 +276,12 @@ export function RenderShotsStrip({
                 size="xs"
                 variant="ghost"
                 aria-label="Export shot PNG"
-                title={`Download ${selectedShot.label} as PNG`}
-                onClick={() => { void exportShot(selectedShot.id); }}
+                title={`Download ${exportShotFilename(fileName, selectedShot)} (${selectedShot.metadata.width}×${selectedShot.metadata.height})`}
+                onClick={() => {
+                  const downloadName = exportShotFilename(fileName, selectedShot);
+                  void exportShot(selectedShot.id);
+                  showFeedback(`Saved ${downloadName} (${selectedShot.metadata.width}×${selectedShot.metadata.height})`);
+                }}
               >
                 <Icon name="download" small />
               </Button>
