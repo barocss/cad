@@ -118,9 +118,9 @@ export function StudioStageOverlays({
     stepAsk, stlAsk,
     active, chatRunning, previewBodies, chatAndHealth, aiRuntime,
     showQuickstart, setQuickstartDismissed, handleQuickstartPrompt, handleQuickstartCard,
-    handleQuickstartDrop, activeSurfacedParams, setSurfacedParams, handleQuickParameterChange,
+    handleQuickstartDrop, activeSurfacedParams, setSurfacedParams, handleQuickParameterChange, parameterActions,
     proposals, massReady, placedPreviewEnabled, proposalReviewRecovery,
-    spatialPinPrompt, workspace, showLeftTab, enterQuickFit, activeDomainPacks, activateDomainPack,
+    spatialPinPrompt, workspace, showLeftTab, browserOpen, leftPanelHidden, leftPanelTab, enterQuickFit, activeDomainPacks, activateDomainPack,
     requestSketchWorkspace,
   } = c;
   const readGpuDrivenStats = useCallback(
@@ -287,12 +287,21 @@ export function StudioStageOverlays({
           />
         </Suspense>
       )}
-      {!showQuickstart && !proposals.ghost && !variantExplorerOpen && !spatialPinPrompt.open && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
+      {!showQuickstart && !proposals.ghost && !variantExplorerOpen && !spatialPinPrompt.open && !(browserOpen && !leftPanelHidden && leftPanelTab === 'specs') && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
         <QuickParameterSliders
           parameters={doc.parameters}
           surfacedNames={activeSurfacedParams}
           busy={busy}
+          lastMs={lastMs}
+          resetScopeKey={docGeneration}
           onChangeParameter={handleQuickParameterChange}
+          onResetParameters={restored => {
+            parameterActions.submit({
+              parameters: { ...doc.parameters, ...restored },
+              nodes: doc.nodes,
+              configurations: doc.configurations,
+            });
+          }}
           onOpenAllParameters={() => showLeftTab('specs')}
           onOpenQuickFit={() => enterQuickFit()}
           onDismiss={() => setSurfacedParams([])}

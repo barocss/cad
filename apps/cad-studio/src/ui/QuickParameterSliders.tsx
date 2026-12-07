@@ -1,9 +1,16 @@
-// Auto-surfaced floating canvas parameter sliders (#929):
+// Auto-surfaced floating canvas parameter sliders:
 // Appears over the live WebGPU viewport whenever a Quickstart parametric template or an AI turn
-// introduces top-level document parameters, enabling immediate tactile adjustment.
+// introduces top-level document parameters, enabling immediate tactile adjustment, direct numeric
+// typing, one-click reset to initial values, and optional fast-part live preview.
 import { useEffect, useRef, useState } from 'react';
 import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
+import {
+  canUseSmartLivePreview,
+  collectModifiedParameters,
+  isParameterModified,
+  parseDirectParameterValue,
+} from './quickParamHelpers';
 import './quickstart.css';
 
 export { parameterUnit };
@@ -14,19 +21,29 @@ export interface QuickParameterSlidersProps {
   /** Ordered list of parameter names to surface (capped at 6). */
   surfacedNames: readonly string[];
   busy?: boolean;
+  /** Most recent worker evaluation duration in milliseconds (gates smart Live drag preview). */
+  lastMs?: number | null;
+  /** Monotonic key (e.g. `docGeneration`) that resets initial baseline snapshot when a new part loads. */
+  resetScopeKey?: number | string;
   onChangeParameter(name: string, value: number): void;
+  /** Optional atomic batch reset callback when resetting multiple modified parameters at once. */
+  onResetParameters?(values: Readonly<Record<string, number>>): void;
   onOpenAllParameters(): void;
   onOpenQuickFit?(): void;
   onDismiss(): void;
 }
 
 const MAX_SLIDERS = 6;
+const LIVE_PREVIEW_INTERVAL_MS = 90;
 
 export function QuickParameterSliders({
   parameters,
   surfacedNames,
   busy = false,
+  lastMs = null,
+  resetScopeKey = 0,
   onChangeParameter,
+  onResetParameters,
   onOpenAllParameters,
   onOpenQuickFit,
   onDismiss,
@@ -34,14 +51,47 @@ export function QuickParameterSliders({
   const [collapsed, setCollapsed] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, number>>({});
   const [lockedBounds, setLockedBounds] = useState<Record<string, ParameterSliderBounds>>({});
+  const [initialSnapshot, setInitialSnapshot] = useState<Record<string, number>>({});
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [livePreview, setLivePreview] = useState(false);
+
   const draggingNameRef = useRef<string | null>(null);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const lastMsRef = useRef(lastMs);
+  lastMsRef.current = lastMs;
+  const lastLiveDispatchAtRef = useRef(0);
   const pendingCommitRef = useRef<{ name: string; value: number } | null>(null);
+  const lastScopeKeyRef = useRef<number | string>(resetScopeKey);
 
   const visible = surfacedNames
     .filter(name => typeof parameters[name] === 'number' && Number.isFinite(parameters[name]))
     .slice(0, MAX_SLIDERS);
+  const visibleSig = visible.join('|');
+
+  // Capture initial parameter values whenever a new document scope loads or a brand-new parameter appears.
+  useEffect(() => {
+    const scopeChanged = lastScopeKeyRef.current !== resetScopeKey;
+    if (scopeChanged) lastScopeKeyRef.current = resetScopeKey;
+    setInitialSnapshot(prev => {
+      const next: Record<string, number> = scopeChanged ? {} : { ...prev };
+      let changed = scopeChanged;
+      for (const name of visible) {
+        if (!(name in next)) {
+          next[name] = parameters[name];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (scopeChanged) {
+      setLockedBounds({});
+      setEditingName(null);
+      setDrafts({});
+      pendingCommitRef.current = null;
+    }
+  }, [resetScopeKey, visibleSig, parameters]);
 
   // Initialize stable slider bounds per parameter (only widening if external value exceeds range,
   // never shrinking or shifting the slider track while the user is dragging).
@@ -66,7 +116,7 @@ export function QuickParameterSliders({
       }
       return changed ? next : prev;
     });
-  }, [parameters, visible.join('|')]);
+  }, [parameters, visibleSig]);
 
   // Clear local slider drafts ONLY for parameters not actively dragged or waiting for a queued commit,
   // so pointer drags never snap back mid-evaluation.
@@ -83,7 +133,7 @@ export function QuickParameterSliders({
   }, [parameters]);
 
   // Flush any buffered slider value the instant worker evaluation becomes idle (`busy: true -> false`),
-  // preventing "Wait for mass results" rejections and ensuring final geometry matches the exact thumb value.
+  // preventing worker-busy rejections and ensuring final geometry matches the exact thumb value.
   useEffect(() => {
     if (busy) return;
     const pending = pendingCommitRef.current;
@@ -104,15 +154,68 @@ export function QuickParameterSliders({
 
   const flushCommit = (name: string, value: number) => {
     if (busyRef.current) {
-      // Queue for immediate flush when `busy` clears so the final release value is never dropped.
       pendingCommitRef.current = { name, value };
       return;
     }
     pendingCommitRef.current = null;
     if (parameters[name] !== value) {
       onChangeParameter(name, value);
+    } else {
+      setDrafts(prev => {
+        if (!(name in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[name];
+        return copy;
+      });
     }
   };
+
+  const commitDirectEdit = (name: string, rawText: string) => {
+    setEditingName(null);
+    const parsed = parseDirectParameterValue(rawText);
+    if (parsed === null) return;
+    setDrafts(d => ({ ...d, [name]: parsed }));
+    flushCommit(name, parsed);
+  };
+
+  const resetSingle = (name: string) => {
+    const initial = initialSnapshot[name];
+    if (typeof initial !== 'number' || !Number.isFinite(initial)) return;
+    setEditingName(prev => (prev === name ? null : prev));
+    setDrafts(d => ({ ...d, [name]: initial }));
+    flushCommit(name, initial);
+  };
+
+  const effectiveCurrentMap: Record<string, number> = {};
+  for (const name of visible) {
+    effectiveCurrentMap[name] = drafts[name] ?? parameters[name];
+  }
+  const modifiedNames = collectModifiedParameters(visible, effectiveCurrentMap, initialSnapshot);
+
+  const resetAll = () => {
+    if (!modifiedNames.length) return;
+    setEditingName(null);
+    pendingCommitRef.current = null;
+    const restored: Record<string, number> = {};
+    for (const name of modifiedNames) {
+      const initial = initialSnapshot[name];
+      if (typeof initial === 'number' && Number.isFinite(initial)) {
+        restored[name] = initial;
+      }
+    }
+    const keys = Object.keys(restored);
+    if (!keys.length) return;
+    setDrafts(prev => ({ ...prev, ...restored }));
+    if (onResetParameters) {
+      onResetParameters(restored);
+    } else {
+      for (const key of keys) {
+        onChangeParameter(key, restored[key]);
+      }
+    }
+  };
+
+  const liveFastReady = typeof lastMs === 'number' && Number.isFinite(lastMs) && lastMs < 40;
 
   if (!visible.length) return null;
 
@@ -130,6 +233,29 @@ export function QuickParameterSliders({
           <Icon name={collapsed ? 'expand_less' : 'expand_more'} small />
         </button>
         <div className="quick-params-actions">
+          {modifiedNames.length > 0 && (
+            <button
+              type="button"
+              className="ghost tiny"
+              aria-label="Reset all parameters"
+              title="Reset all surfaced parameters to their initial values"
+              onClick={resetAll}
+            >
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            className={'ghost tiny quick-params-live-btn' + (livePreview ? ' active' : '')}
+            aria-label="Toggle live preview while dragging"
+            aria-pressed={livePreview}
+            title={liveFastReady
+              ? `Live drag preview (last rebuild ${Math.round(lastMs ?? 0)} ms)`
+              : 'Live drag preview (activates automatically on fast parts < 40 ms)'}
+            onClick={() => setLivePreview(v => !v)}
+          >
+            Live
+          </button>
           {onOpenQuickFit && (
             <button
               type="button"
@@ -171,12 +297,65 @@ export function QuickParameterSliders({
             const min = Math.min(bounds.min, current);
             const max = Math.max(bounds.max, current);
             const unit = parameterUnit(name);
+            const modified = isParameterModified(current, initialSnapshot[name]);
+            const isEditing = editingName === name;
+
             return (
-              <label key={name} className="quick-param-row">
-                <span className="quick-param-meta">
+              <div key={name} className="quick-param-row">
+                <div className="quick-param-meta">
                   <span className="mono quick-param-name" title={name}>{name}</span>
-                  <span className="mono quick-param-val">{Number(current.toFixed(2))}{unit ? ` ${unit}` : ''}</span>
-                </span>
+                  <div className="quick-param-val-group">
+                    {modified && (
+                      <button
+                        type="button"
+                        className="quick-param-reset-btn"
+                        aria-label={`Reset ${name}`}
+                        title={`Reset ${name} to ${Number((initialSnapshot[name] ?? committed).toFixed(2))}${unit ? ` ${unit}` : ''}`}
+                        onClick={() => resetSingle(name)}
+                      >
+                        <Icon name="undo" small />
+                      </button>
+                    )}
+                    {isEditing ? (
+                      <span className="quick-param-inline-wrap">
+                        <input
+                          type="number"
+                          step="any"
+                          autoFocus
+                          className="mono quick-param-inline-input"
+                          aria-label={`Direct input for ${name}`}
+                          value={editingText}
+                          onChange={e => setEditingText(e.currentTarget.value)}
+                          onBlur={() => commitDirectEdit(name, editingText)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitDirectEdit(name, editingText);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingName(null);
+                            }
+                            e.stopPropagation();
+                          }}
+                        />
+                        {unit && <span className="mono quick-param-unit">{unit}</span>}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="mono quick-param-val-btn"
+                        aria-label={`Edit value of ${name}`}
+                        title="Click to type an exact value"
+                        onClick={() => {
+                          setEditingName(name);
+                          setEditingText(String(Number(current.toFixed(2))));
+                        }}
+                      >
+                        {Number(current.toFixed(2))}{unit ? ` ${unit}` : ''}
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <input
                   type="range"
                   aria-label={`Adjust ${name}`}
@@ -184,12 +363,22 @@ export function QuickParameterSliders({
                   max={max}
                   step={bounds.step}
                   value={current}
-                  onPointerDown={() => { draggingNameRef.current = name; }}
+                  onPointerDown={() => {
+                    draggingNameRef.current = name;
+                    setEditingName(null);
+                  }}
                   onChange={e => {
                     const next = Number(e.currentTarget.value);
                     if (!Number.isFinite(next)) return;
                     setDrafts(d => ({ ...d, [name]: next }));
                     pendingCommitRef.current = { name, value: next };
+                    if (canUseSmartLivePreview(livePreview, lastMsRef.current, busyRef.current)) {
+                      const now = Date.now();
+                      if (now - lastLiveDispatchAtRef.current >= LIVE_PREVIEW_INTERVAL_MS) {
+                        lastLiveDispatchAtRef.current = now;
+                        onChangeParameter(name, next);
+                      }
+                    }
                   }}
                   onPointerUp={e => {
                     draggingNameRef.current = null;
@@ -213,7 +402,7 @@ export function QuickParameterSliders({
                   }}
                   onKeyDown={e => e.stopPropagation()}
                 />
-              </label>
+              </div>
             );
           })}
         </div>
