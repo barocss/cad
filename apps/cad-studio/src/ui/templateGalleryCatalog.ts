@@ -48,7 +48,7 @@ export const TEMPLATE_CATEGORY_TABS: readonly TemplateCategoryTab[] = [
   { id: 'all', label: 'All' },
   { id: 'parametric', label: 'Parametric Parts' },
   { id: 'assemblies', label: 'Assemblies' },
-  { id: 'robots', label: 'Robots' },
+  { id: 'robots', label: 'Samples · Robots' },
   { id: 'starters', label: 'Starters & Saved' },
 ];
 
