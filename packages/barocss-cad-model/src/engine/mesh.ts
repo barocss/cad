@@ -687,10 +687,93 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     if (frame) edge.nativeFilletRim = frame;
   }
   facetCrease?.smoothSeamNormals(b.p, b.n, b.f, b.faces);
+  smoothFreeformCurvedSeams(b.p, b.n, b.f, b.faces);
   const positions = new Float64Array(b.p), normals = new Float32Array(b.n), faceOfVertex = new Float32Array(b.f), indices = new Uint32Array(b.i);
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let v = 0; v < positions.length; v += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], positions[v + k]); max[k] = Math.max(max[k], positions[v + k]); }
   return { positions, normals, faceOfVertex, indices, faces: b.faces, edgeLines: new Float64Array(lines), edgeOfSegment: new Float32Array(segmentEdge), edges, bounds: { min, max }, quality };
+}
+
+/**
+ * Blends split vertex normals across gentle (< 32°) seams between adjacent freeform curved
+ * B-rep faces (such as polygonal-section `Loft · smooth` longitudinal strips, including after
+ * Boolean Subtract/Intersect) while leaving planar faces, sharp creases (≥ 32°), chamfers,
+ * and exact analytic cylinders/planes untouched.
+ */
+const FREEFORM_SMOOTH_SEAM_COS = Math.cos(32 * Math.PI / 180);
+
+function smoothFreeformCurvedSeams(
+  positions: readonly number[],
+  normals: number[],
+  faceOfVertex: readonly number[],
+  faces: readonly DisplayFace[],
+): void {
+  const vertexCount = positions.length / 3;
+  if (vertexCount < 6 || faces.length < 2) return;
+  let hasFreeform = false;
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    if (f.kind === 'curved' && !f.facet && !f.exact) { hasFreeform = true; break; }
+  }
+  if (!hasFreeform) return;
+
+  // Group vertices at identical spatial coordinates (quantized to 1e-4 mm)
+  const buckets = new Map<string, number[]>();
+  const q = (v: number) => Math.round(v * 1e4);
+  for (let i = 0; i < vertexCount; i++) {
+    const o = i * 3;
+    const key = `${q(positions[o])},${q(positions[o + 1])},${q(positions[o + 2])}`;
+    let list = buckets.get(key);
+    if (!list) { list = []; buckets.set(key, list); }
+    list.push(i);
+  }
+
+  for (const verts of buckets.values()) {
+    if (verts.length < 2) continue;
+    // Skip any vertex touching a planar, facet, or exact-analytic face so caps/rims stay crisp.
+    let eligible = true;
+    let firstFace = -1;
+    let multiFace = false;
+    for (let k = 0; k < verts.length; k++) {
+      const fi = faceOfVertex[verts[k]];
+      const f = faces[fi];
+      if (!f || f.kind !== 'curved' || f.facet || f.exact) { eligible = false; break; }
+      if (firstFace === -1) firstFace = fi;
+      else if (fi !== firstFace) multiFace = true;
+    }
+    if (!eligible || !multiFace) continue;
+
+    // Require every pair of normals at this seam vertex to be within the smooth dihedral threshold (< 32°).
+    let smooth = true;
+    for (let a = 0; a < verts.length && smooth; a++) {
+      const oa = verts[a] * 3;
+      const nax = normals[oa], nay = normals[oa + 1], naz = normals[oa + 2];
+      for (let b = a + 1; b < verts.length; b++) {
+        const ob = verts[b] * 3;
+        const d = nax * normals[ob] + nay * normals[ob + 1] + naz * normals[ob + 2];
+        if (d < FREEFORM_SMOOTH_SEAM_COS) { smooth = false; break; }
+      }
+    }
+    if (!smooth) continue;
+
+    // Deduplicate by face index so faces with multiple shared vertices don't bias the average.
+    const seenFaces = new Set<number>();
+    let sx = 0, sy = 0, sz = 0;
+    for (let k = 0; k < verts.length; k++) {
+      const fi = faceOfVertex[verts[k]];
+      if (seenFaces.has(fi)) continue;
+      seenFaces.add(fi);
+      const o = verts[k] * 3;
+      sx += normals[o]; sy += normals[o + 1]; sz += normals[o + 2];
+    }
+    const mag = Math.hypot(sx, sy, sz);
+    if (!(mag > 1e-8)) continue;
+    const nx = sx / mag, ny = sy / mag, nz = sz / mag;
+    for (let k = 0; k < verts.length; k++) {
+      const o = verts[k] * 3;
+      normals[o] = nx; normals[o + 1] = ny; normals[o + 2] = nz;
+    }
+  }
 }
 
 /** Whether a mesh has a freeform face not yet measured (chordOf takes it as unbounded until measureChords runs). */

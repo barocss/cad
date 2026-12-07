@@ -473,7 +473,10 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
   var layer = plainLayer(n, roughness);
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, footprint); }
-  let c = shadeLayered(in.world, base, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
+  // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
+  if (alpha < 0.999 && !front) { layer.coat = 0.0; }
+  var c = shadeLayered(in.world, base, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
+  if (alpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }
   return vec4f(c * alpha, alpha);
 }
 
@@ -488,7 +491,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
 struct Oit { @location(0) accum: vec4f, @location(1) reveal: f32 }
 fn oitOf(c: vec4f, world: vec3f) -> Oit {
   let d = max(dot(world - frame.eye.xyz, frame.forward.xyz), 0.0) / max(frame.viewport.w, 1e-6);
-  let w = clamp(1.0 / (1e-3 + pow(d * 0.5, 3.0)), 1e-2, 3e3);
+  let w = clamp(1.0 / (1e-3 + pow(d * 0.85, 4.0)), 1e-2, 3e3);
   var o: Oit;
   o.accum = c * w;
   o.reveal = c.a;
@@ -534,7 +537,9 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
     let ab = brdfScaleBias(nov, rough);
     fresnel = f0 * ab.x + ab.y;
   }
-  var c = ambient * base * (1.0 - metallic) + reflected * fresnel + emissive * base;
+  // Avoid double-stacking dielectric sky reflection underneath an active clear coat so dark clearcoated paints/glass keep deep richness.
+  let baseReflectScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;
+  var c = ambient * base * (1.0 - metallic) + reflected * fresnel * baseReflectScale + emissive * base;
   if (layer.coat > 0.0) {
     // (The coat's own reflection, sharp, on the surface's unfinished normal; it takes its share from what lies under it.)
     let cn = layer.coatN;

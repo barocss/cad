@@ -376,7 +376,7 @@ export class GpuRenderer implements ViewRenderer {
       if (b.edges) { b.edges.material = { color: t.edge }; b.edges.visible = env ? env.edges : true; }
       this.paint(b, new Map()); b.state = '';
     }
-    if (this.ground) { this.ground.material = { opacity: env ? 0.55 : t.shadow }; this.ground.visible = env ? env.ground : true; }
+    if (this.ground) { this.ground.material = { opacity: env ? 0.68 : t.shadow }; this.ground.visible = env ? env.ground : true; }
     this.showProps();
     this.paintInstances();
     this.viewer.requestRender();
@@ -788,9 +788,9 @@ export class GpuRenderer implements ViewRenderer {
   private placeGround(): void {
     const b = this.bounds();
     if (!b) { if (this.ground) this.ground.visible = false; return; }
-    const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2, r = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]) * 1.5 + 20, z = b.min[2] - 0.02;
+    const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2, r = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]) * 1.5 + 20, z = b.min[2] - 0.01;
     this.ground ??= this.viewer.add({ positions: [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], indices: [0, 1, 2, 0, 2, 3] },
-      { material: { shadowOnly: true, opacity: this.settings ? 0.55 : this.theme.shadow }, pickable: false, castShadow: false, clipped: false });
+      { material: { shadowOnly: true, opacity: this.settings ? 0.68 : this.theme.shadow }, pickable: false, castShadow: false, clipped: false });
     place(this.ground, [r, 0, 0, 0, 0, r, 0, 0, 0, 0, 1, 0, cx, cy, z, 1]);
     this.ground.visible = this.settings ? this.settings.environment.ground : true;
   }
@@ -1127,7 +1127,7 @@ export class GpuRenderer implements ViewRenderer {
             ...(l.castShadow === undefined ? {} : { castShadow: l.castShadow }), ...(l.shadowRadius === undefined ? {} : { shadowRadius: l.shadowRadius }) });
       const e = r.environment;
       const envMap = e.map ? this.imageTexture(e.map.image) : e.studio ? this.studioTexture(e.studio.kind) : null;
-      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: e.ambient, exposure: e.exposure, toneMapping: e.toneMapping, ...postOf(e.post), softShadows: RENDER_SUN_SIZE, contactShadows: { strength: 0.5 }, ambientOcclusion: e.occlusion && !this.interacting ? { radius: aoRadius, strength: 0.9 } : false, ...(envMap ? { map: envMap, mapIntensity: e.map?.intensity ?? e.studio?.intensity ?? 1 } : {}) };
+      v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: e.ambient, exposure: e.exposure, toneMapping: e.toneMapping, ...postOf(e.post), softShadows: RENDER_SUN_SIZE, contactShadows: { strength: 0.72 }, ambientOcclusion: e.occlusion && !this.interacting ? { radius: aoRadius, strength: 0.9 } : false, ...(envMap ? { map: envMap, mapIntensity: e.map?.intensity ?? e.studio?.intensity ?? 1 } : {}) };
     } else {
       v.lights = this.lights(camera);
       v.environment = { sky: [0.95, 0.96, 1], ground: [0.55, 0.53, 0.5], ambient: 0.4, ambientOcclusion: this.aoEnabled && !this.interacting && !lineOnly ? { radius: aoRadius, strength: this.theme.ao } : false };
