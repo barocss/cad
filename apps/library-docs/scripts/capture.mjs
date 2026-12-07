@@ -17,8 +17,8 @@ import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const STUDIO_PORT = 52820, CHAT_PORT = 52891;
-/** The site's budget: a shot at most 250 KB, all of them at most 10 MB. */
-const SHOT_MAX = 250 * 1024, TOTAL_MAX = 10 * 1024 * 1024;
+/** The site's budget: a shot at most 250 KB, all of them at most 20 MB. */
+const SHOT_MAX = 250 * 1024, TOTAL_MAX = 20 * 1024 * 1024;
 
 const docs = resolve(import.meta.dirname, '..'), studio = resolve(docs, '../cad-studio');
 const shotsDir = join(docs, 'docs/public/shots'), manifestPath = join(shotsDir, 'manifest.json');

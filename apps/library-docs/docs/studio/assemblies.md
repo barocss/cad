@@ -3,6 +3,16 @@
 An assembly is a document that places other parts as instances, positioned by mates or by typed values. The document's
 own bodies are the **base part**.
 
+## Live walkthrough: Planetary Gearbox assembly, mates & steps
+
+<ModelingVideo
+  src="/videos/studio/assemblies/assemble-mates-explode.mp4"
+  poster="/shots/studio/assemblies/stage-01-gearbox-assembly.jpg"
+  caption="Assemble workspace walkthrough on a 6-part Planetary Gearbox: inspect the assembled housing and gears, scrub the continuous 0–100% Explode slider while opening the 2-step Mate guide (Concentric), and step through sequenced build instructions in Steps."
+/>
+
+![Assembled 6-part Planetary Gearbox in the Assemble workspace showing Ring Housing base, Sun Gear 18T, three Planet Gears 15T, Planet Carrier, and the Assemble command ribbon](/shots/studio/assemblies/stage-01-gearbox-assembly.jpg)
+
 ## Placing parts
 
 - **Insert part** in the top bar places another `.bcad` as an instance.
@@ -130,6 +140,15 @@ The freedom that mates leave is also what makes a mechanism move. [Robots](/stud
   | clear | Farther than the threshold |
 
 ## Exploded view
+
+- Use the **Explode** preset button in the viewport bar (`0`, `×0.5`, `×1`, `×2`) or drag the adjacent continuous `0%–100%` **Explode** slider to separate assembly parts smoothly while inspecting internal clearances or selecting occluded faces.
+- When creating a mate with **Add mate**, the right-hand **Mates** panel guides you through **Step 1 of 2** (reference face or axis that stays) → **Step 2 of 2** (mating face that moves) with one-click mate type pills (**Auto**, **Coincident**, **Concentric**, **Offset**).
+
+![Planetary Gearbox exploded to 75 percent via the continuous Explode slider with the 2-step Concentric Mate creation guide active](/shots/studio/assemblies/stage-02-mate-guide-explode.jpg)
+
+- Open **Steps** from the Assemble ribbon to author sequenced build instructions (**New step from selection**, **Play**, **Repeat**, **Seek**, **Capture view**, and per-step **Explode**). Selecting a step isolates only the parts introduced up to that stage so technicians can verify each sub-assembly clearly.
+
+![Assembly Steps panel showing Step 1 of 3 (Seat Sun Gear in Housing) isolating the base Ring Housing and cyan Sun Gear with Play, Seek, and Explode controls](/shots/studio/assemblies/stage-03-steps-explode.jpg)
 
 **Explode** spreads the parts apart for display; each click steps the factor (`×0.5`, …), and the last turns it off.
 The placements don't change, so mates and exports are unaffected.

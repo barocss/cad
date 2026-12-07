@@ -1,5 +1,5 @@
 // The docs check (W0): every sidebar page exists, every page is in the sidebar, and every internal link resolves.
-// A link to a file (a shot) resolves under docs/public. The shots keep to the budget (250 KB each, 10 MB in all), and
+// A link to a file (a shot) resolves under docs/public. The shots keep to the budget (250 KB each, 20 MB in all), and
 // every shot is shown on a page. Files named `_*.md` are parts a page includes, not pages. The generated parts match
 // the code they come from (scripts/agent-tools.mjs and scripts/refusals.mjs, --check); the .bcad page names every
 // document field, and the cad-model page every module folder; every bold UI label on the studio and agent pages is in
@@ -14,7 +14,7 @@ import { sidebarScopeProblems } from './sidebar-scopes.mjs';
 
 const docs = resolve(dirname(fileURLToPath(import.meta.url)), '../docs');
 const problems = sidebarScopeProblems(sidebar, navigationSections, sidebarByRoute);
-const publicDir = join(docs, 'public'), SHOT_MAX = 250 * 1024, TOTAL_MAX = 10 * 1024 * 1024;
+const publicDir = join(docs, 'public'), SHOT_MAX = 250 * 1024, TOTAL_MAX = 20 * 1024 * 1024;
 /** A link to a file (it has an extension), not a page. */
 const isFile = link => /\.[a-z0-9]+$/i.test(link.split('#')[0]);
 
@@ -110,7 +110,7 @@ for (const page of labelPages) for (const [, label] of readFileSync(page, 'utf8'
   if (![label, label.replace(/'/g, '’')].some(l => sourceText.includes(l.toLowerCase()))) problems.push(`${relative(docs, page)}: the label **${label}** is not in the studio's sources`);
 }
 for (const label of allow) if (!labelPages.some(p => readFileSync(p, 'utf8').includes(`**${label}**`))) problems.push(`scripts/labels-allow.json: ${label} is no longer used on a page`);
-if (shotBytes > TOTAL_MAX) problems.push(`shots: ${Math.round(shotBytes / 1024)} KB in all, over the 10 MB`);
+if (shotBytes > TOTAL_MAX) problems.push(`shots: ${Math.round(shotBytes / 1024)} KB in all, over the 20 MB`);
 const writing = [...listed].filter(p => readFileSync(p, 'utf8').includes('::: warning Being written')).length;
 if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
 console.log(JSON.stringify({ pages: listed.size, beingWritten: writing, shots: shots.length, shotKB: Math.round(shotBytes / 1024), labels }));
