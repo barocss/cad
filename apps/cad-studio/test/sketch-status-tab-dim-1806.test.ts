@@ -61,6 +61,21 @@ test('sketchProfileSummary reports empty, open contour, under-constrained, and f
   assert.equal(multi.closedProfiles, 2);
   assert.equal(multi.profileLabel, 'Closed profile ready (2)');
   assert.equal(multi.readyToExtrude, true);
+
+  const bandSummary = sketchProfileSummary(
+    {
+      shape: null,
+      done: [
+        { kind: 'circle', c: [0, 0], r: 16, construction: true, ids: ['e1'] },
+        { kind: 'circle', c: [50, 0], r: 10, construction: true, ids: ['e2'] },
+      ],
+      band: { id: 'b1', sources: ['e1', 'e2'], offset: 2, width: 4 },
+    },
+    null,
+  );
+  assert.equal(bandSummary.readyToExtrude, true);
+  assert.equal(bandSummary.profileLabel, 'Closed profile ready (1)');
+  assert.equal(bandSummary.constraintLabel, 'Band profile');
 });
 
 test('InlineSketchDimension advertises Tab next dim when onTabNext is supplied', () => {

@@ -197,7 +197,17 @@ export const sidebar = [
           { text: 'Booleans, patterns & placement', link: '/studio/modeling/booleans-patterns', lane: 'outer' },
           { text: 'Freeform NURBS surfacing & SubD', link: '/studio/modeling/surfacing-subd', lane: 'outer' },
           { text: 'Sheet metal & machine elements', link: '/studio/modeling/sheet-metal-gears', lane: 'outer' },
-          { text: 'Sketches', link: '/studio/sketches', lane: 'outer' },
+          {
+            text: 'Sketches',
+            link: '/studio/sketches',
+            lane: 'outer',
+            collapsed: true,
+            items: [
+              { text: 'Constraints, dimensions & solver', link: '/studio/sketches/constraints-dimensions', lane: 'outer' },
+              { text: 'Curves, equations, bands & text', link: '/studio/sketches/curves-bands-text', lane: 'outer' },
+              { text: 'Modify, offsets, planes & DXF', link: '/studio/sketches/modify-planes-dxf', lane: 'outer' },
+            ],
+          },
           { text: 'Part features', link: '/studio/features', lane: 'outer' },
           { text: 'Parameters and configurations', link: '/studio/parameters', lane: 'outer' },
           { text: 'Frames and weldments', link: '/studio/frames', lane: 'outer' },
