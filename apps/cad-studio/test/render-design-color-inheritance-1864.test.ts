@@ -86,3 +86,34 @@ test('#1864 renderKeysOf maps instance#bodyIndex selections to inst:<id>:<bodyKe
   // Fallback without entryOf falls back cleanly to inst:p1
   assert.deepEqual(renderKeysOf(['p1#1']), { keys: ['inst:p1'], mode: 'keys', nested: false });
 });
+
+test('#1879 engineering material provides realistic default PBR metallic/roughness and placed-part inner render appearances are honored', () => {
+  const render = defaultRender();
+  const blockTint: [number, number, number] = [0.7, 0.72, 0.75];
+
+  // Base body with al6061 engineering material inherits metallic aluminium PBR + Design color
+  const al = resolveBaseBodyRenderAppearance(render, 'b1', blockTint, 'al6061');
+  assert.equal(al.color, '#b3b8bf');
+  assert.ok(al.metallic >= 0.9);
+  assert.ok(al.roughness <= 0.4);
+
+  // Grey cast iron gets sand-cast finish automatically
+  const iron = resolveBaseBodyRenderAppearance(render, 'b2', undefined, 'grey-iron');
+  assert.equal(iron.finish?.kind, 'sand-cast');
+  assert.ok(iron.metallic >= 0.75);
+
+  // Placed instance honors inst.doc.render.appearances[bodyKey] when parent has no override,
+  // while parent inst:<id>:<bodyKey> override still wins
+  const instChrome = { color: '#e6e8ea' as const, metallic: 1, roughness: 0.04, opacity: 1 };
+  const fromInstDef = resolveInstanceBodyRenderAppearance(render, 'p1', 'b1', blockTint, instChrome, 'al6061');
+  assert.equal(fromInstDef.roughness, 0.04);
+  assert.equal(fromInstDef.metallic, 1);
+
+  const parentOverride = {
+    ...render,
+    appearances: { 'inst:p1:b1': { color: '#a8161a' as const, metallic: 0, roughness: 0.5, opacity: 1, clearcoat: 1 } },
+  };
+  const fromParent = resolveInstanceBodyRenderAppearance(parentOverride, 'p1', 'b1', blockTint, instChrome, 'al6061');
+  assert.equal(fromParent.color, '#a8161a');
+  assert.equal(fromParent.clearcoat, 1);
+});

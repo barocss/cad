@@ -27,7 +27,7 @@ export const GROUPS: Record<string, Group> = {
       parameters: ['set_parameters', 'add?, set?, rename?, bind?, remove? — named parameters; bind a feature\'s value to one'],
       load_rows: ['load_rows', 'kind, file, part?, feature? — rows from the person’s conversation file'],
       delete: ['delete_feature', 'index, expectedRevision?'],
-      material: ['set_material', 'material?, color?, opacity?, name?, bodies?, part? — body material/color'],
+      material: ['set_material', 'material?, color?, opacity?, name?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? — material, color & render PBR'],
       stock: ['set_stock', 'file?, remove?, allowance? — the shop\'s stock list and the allowance'],
       frame_stock: ['set_frame_stock', 'file?, remove?, kerf? — the shop\'s stock lengths for frames and the saw\'s kerf (FRb)'],
       frame_sections: ['set_frame_sections', 'file?, remove? — your section library: rows a frame names by {kind: "library", id} (FRc)'],

@@ -31,7 +31,8 @@ import { ROWS_NOT_FROM_PERSON } from '../../engine/rowFiles';
 import type { RowKind } from '../../engine/rowDefinitions';
 import { datumPlane, readReferences } from '../references';
 import { checkNode, deleteFeature } from '../features';
-import { withLook } from '../../app/bodies';
+import { lookOf, withLook } from '../../app/bodies';
+import { APPEARANCES, FINISH_KINDS, defaultRender, type Appearance, type AppearanceFinish, type FinishKind, type Hex } from '../../engine/render';
 import { MATERIALS } from '../../library/materials';
 import { resolveNames, resolveSelectors } from '../names';
 import { rematchNames } from '../../engine/rematch';
@@ -984,16 +985,61 @@ function normalizeHexColor(raw: string): string | null {
   return t.toLowerCase();
 }
 
+const DEFAULT_FINISH_SPEC: Readonly<Record<FinishKind, AppearanceFinish>> = {
+  cast: { kind: 'cast', scale: 0.6, strength: 0.7 },
+  'sand-cast': { kind: 'sand-cast', scale: 1.2, strength: 0.8 },
+  machined: { kind: 'machined', scale: 0.4, strength: 0.6, axis: [1, 0, 0] },
+  turned: { kind: 'turned', scale: 0.3, strength: 0.6, axis: [0, 0, 1] },
+  brushed: { kind: 'brushed', scale: 0.15, strength: 0.7, axis: [1, 0, 0] },
+  knurled: { kind: 'knurled', scale: 1.2, strength: 0.8, axis: [0, 0, 1] },
+  blasted: { kind: 'blasted', scale: 0.2, strength: 0.7 },
+};
+
+function resolveAppearancePreset(raw: string): (typeof APPEARANCES)[number] | undefined {
+  const key = raw.trim().toLowerCase();
+  return APPEARANCES.find(a => a.id === key || a.id === `look-${key}` || a.label.toLowerCase() === key);
+}
+
+function parseFinishArg(raw: unknown): AppearanceFinish | null | { error: string } {
+  if (raw === null || raw === '' || raw === 'none') return null;
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as FinishKind;
+    if ((FINISH_KINDS as readonly string[]).includes(k)) return { ...DEFAULT_FINISH_SPEC[k] };
+    return { error: `[BAD_FINISH] "${raw}" is not a finish kind; use none or one of: ${FINISH_KINDS.join(', ')}.` };
+  }
+  if (isObj(raw) && typeof raw.kind === 'string') {
+    const k = raw.kind.trim().toLowerCase() as FinishKind;
+    if (!(FINISH_KINDS as readonly string[]).includes(k)) {
+      return { error: `[BAD_FINISH] "${raw.kind}" is not a finish kind; use one of: ${FINISH_KINDS.join(', ')}.` };
+    }
+    const base = DEFAULT_FINISH_SPEC[k];
+    const scale = raw.scale === undefined ? base.scale : Number(raw.scale);
+    const strength = raw.strength === undefined ? base.strength : Number(raw.strength);
+    if (!Number.isFinite(scale) || scale <= 0 || scale > 10) return { error: '[BAD_FINISH] finish.scale must be a number in (0, 10].' };
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1) return { error: '[BAD_FINISH] finish.strength must be a number in [0, 1].' };
+    const axis = raw.axis !== undefined && isVec3(raw.axis) ? raw.axis as [number, number, number] : base.axis;
+    return { kind: k, scale, strength, ...(axis ? { axis } : {}) };
+  }
+  return { error: `[BAD_FINISH] "finish" must be none, a finish kind (${FINISH_KINDS.join(', ')}), or {kind, scale?, strength?, axis?}.` };
+}
+
 async function setMaterialTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
-  // (O73 + #1863: a body's material, display colour, opacity and label on StudioDoc.bodies —
-  // works directly on base-part bodies as well as placed parts through "part".)
+  // (O73 + #1863 + #1879: a body's engineering material, display look on StudioDoc.bodies,
+  // and Render PBR appearance on StudioDoc.render.appearances — works on base-part and placed-part bodies.)
   const hasMaterial = args.material !== undefined;
   const hasColor = args.color !== undefined;
   const hasOpacity = args.opacity !== undefined;
   const hasName = args.name !== undefined;
+  const hasAppearance = args.appearance !== undefined;
+  const hasMetallic = args.metallic !== undefined;
+  const hasRoughness = args.roughness !== undefined;
+  const hasClearcoat = args.clearcoat !== undefined;
+  const hasFilm = args.film !== undefined;
+  const hasFinish = args.finish !== undefined;
+  const hasPbr = hasAppearance || hasMetallic || hasRoughness || hasClearcoat || hasFilm || hasFinish;
 
-  if (!hasMaterial && !hasColor && !hasOpacity && !hasName) {
-    return fail(state, '[MATERIAL_UNKNOWN] Pass "material", "color" (#RRGGBB or null), "opacity" (0.1..1), or "name".');
+  if (!hasMaterial && !hasColor && !hasOpacity && !hasName && !hasPbr) {
+    return fail(state, '[MATERIAL_UNKNOWN] Pass "material", "color", "opacity", "name", or Render PBR ("appearance", "metallic", "roughness", "clearcoat", "film", "finish").');
   }
 
   const patch: Record<string, unknown> = {};
@@ -1048,6 +1094,43 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
     }
   }
 
+  let appearancePreset: (typeof APPEARANCES)[number] | null | undefined;
+  if (hasAppearance) {
+    if (args.appearance === null || args.appearance === '') {
+      appearancePreset = null;
+    } else if (typeof args.appearance === 'string') {
+      const preset = resolveAppearancePreset(args.appearance);
+      if (!preset) {
+        return fail(state, `[BAD_APPEARANCE] "${args.appearance}" is not a render appearance preset; presets: ${APPEARANCES.map(a => a.id).join(', ')}.`);
+      }
+      appearancePreset = preset;
+      if (!hasColor) patch.color = preset.appearance.color;
+    } else {
+      return fail(state, `[BAD_APPEARANCE] "appearance" must be a preset id (${APPEARANCES.map(a => a.id).join(', ')}) or null to reset.`);
+    }
+  }
+
+  const parseUnit = (raw: unknown, field: string): number | undefined | { error: string } => {
+    if (raw === undefined) return undefined;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    return { error: `[BAD_PBR] "${field}" must be a number between 0 and 1.` };
+  };
+  const metallicVal = parseUnit(args.metallic, 'metallic');
+  if (isObj(metallicVal) && 'error' in metallicVal) return fail(state, metallicVal.error);
+  const roughnessVal = parseUnit(args.roughness, 'roughness');
+  if (isObj(roughnessVal) && 'error' in roughnessVal) return fail(state, roughnessVal.error);
+  const clearcoatVal = parseUnit(args.clearcoat, 'clearcoat');
+  if (isObj(clearcoatVal) && 'error' in clearcoatVal) return fail(state, clearcoatVal.error);
+  const filmVal = parseUnit(args.film, 'film');
+  if (isObj(filmVal) && 'error' in filmVal) return fail(state, filmVal.error);
+
+  let finishVal: AppearanceFinish | null | undefined;
+  if (hasFinish) {
+    const parsed = parseFinishArg(args.finish);
+    if (parsed && 'error' in parsed) return fail(state, parsed.error);
+    finishVal = parsed;
+  }
+
   const keys = strings(args.bodies);
   const matchesBody = (b: ChatState['bodies'][number], k: string) =>
     b.key === k || (b.ref !== undefined && `n${b.ref.node}` === k);
@@ -1060,12 +1143,66 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   }
 
   let doc = state.doc;
-  for (const b of picked) doc = withLook(doc, b, patch);
+  if (Object.keys(patch).length > 0) {
+    for (const b of picked) doc = withLook(doc, b, patch);
+  }
+
+  // Update Render PBR appearances (doc.render.appearances) when PBR fields are given,
+  // or keep existing explicit Render appearances in sync when color/opacity changes.
+  const clearOnly = appearancePreset === null && !hasMetallic && !hasRoughness && !hasClearcoat && !hasFilm && !hasFinish;
+  const needsRenderUpdate = hasPbr || ((hasColor || hasOpacity) && picked.some(b => !!doc.render?.appearances?.[b.key]));
+  if (needsRenderUpdate) {
+    const baseRender = doc.render ?? defaultRender();
+    const nextAppearances: Record<string, Appearance> = { ...baseRender.appearances };
+    for (const b of picked) {
+      if (clearOnly) {
+        delete nextAppearances[b.key];
+        continue;
+      }
+      const existingRender = nextAppearances[b.key];
+      const existingDesignColor = lookOf(doc, b).color;
+      const start: Appearance = appearancePreset
+        ? { ...appearancePreset.appearance }
+        : existingRender
+          ? { ...existingRender }
+          : {
+              ...baseRender.defaultAppearance,
+              ...(existingDesignColor ? { color: existingDesignColor as Hex } : {}),
+            };
+      if (typeof normalizedColor === 'string') start.color = normalizedColor as Hex;
+      else if (normalizedColor === null && !appearancePreset) start.color = baseRender.defaultAppearance.color;
+      if (normalizedOpacity !== undefined) start.opacity = normalizedOpacity;
+      if (metallicVal !== undefined) start.metallic = metallicVal;
+      if (roughnessVal !== undefined) start.roughness = roughnessVal;
+      if (clearcoatVal !== undefined) {
+        if (clearcoatVal > 0) start.clearcoat = clearcoatVal;
+        else delete start.clearcoat;
+      }
+      if (filmVal !== undefined) {
+        if (filmVal > 0) start.film = filmVal;
+        else delete start.film;
+      }
+      if (finishVal !== undefined) {
+        if (finishVal === null) delete start.finish;
+        else start.finish = finishVal;
+      }
+      nextAppearances[b.key] = start;
+    }
+    doc = { ...doc, render: { ...baseRender, appearances: nextAppearances } };
+  }
+
   const bodyKeys = picked.map(b => b.key);
   const parts: string[] = [];
   if (materialId !== undefined) parts.push(materialId);
+  if (appearancePreset) parts.push(appearancePreset.id);
+  else if (appearancePreset === null) parts.push('reset appearance');
   if (normalizedColor !== undefined) parts.push(normalizedColor ?? 'default color');
   if (normalizedOpacity !== undefined) parts.push(`opacity ${normalizedOpacity}`);
+  if (metallicVal !== undefined) parts.push(`metallic ${metallicVal}`);
+  if (roughnessVal !== undefined) parts.push(`roughness ${roughnessVal}`);
+  if (clearcoatVal !== undefined) parts.push(`clearcoat ${clearcoatVal}`);
+  if (filmVal !== undefined) parts.push(`film ${filmVal}`);
+  if (finishVal !== undefined) parts.push(finishVal ? `finish ${finishVal.kind}` : 'no finish');
   if (normalizedName !== undefined) parts.push(normalizedName ? `"${normalizedName}"` : 'cleared name');
   return {
     state: { ...state, doc },
@@ -1073,8 +1210,14 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
       ok: true,
       bodies: bodyKeys,
       ...(materialId !== undefined ? { material: materialId } : {}),
+      ...(appearancePreset !== undefined ? { appearance: appearancePreset ? appearancePreset.id : null } : {}),
       ...(normalizedColor !== undefined ? { color: normalizedColor } : {}),
       ...(normalizedOpacity !== undefined ? { opacity: normalizedOpacity } : {}),
+      ...(metallicVal !== undefined ? { metallic: metallicVal } : {}),
+      ...(roughnessVal !== undefined ? { roughness: roughnessVal } : {}),
+      ...(clearcoatVal !== undefined ? { clearcoat: clearcoatVal } : {}),
+      ...(filmVal !== undefined ? { film: filmVal } : {}),
+      ...(finishVal !== undefined ? { finish: finishVal ? finishVal.kind : null } : {}),
       ...(normalizedName !== undefined ? { name: normalizedName } : {}),
     }),
     isError: false,

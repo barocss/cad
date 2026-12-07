@@ -74,6 +74,12 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
     const fresh = (b: BodyResult) => { if (had) return !had.has(`${b.key}:${meshSig(b.mesh)}`); const at = previewNodes && bodyNodeOf(previewNodes, b.key); return !!previewNodes && !!at && rootOf(previewNodes, at.node) >= evaluated.nodes.length; };
     return new Map(shownBodies.flatMap((b, i) => { const c = shownBodies === routePreviewBodies ? PREVIEW_TINT : lookOf(doc, b).color ?? (shownBodies === previewBodies && fresh(b) && !overlaid ? PREVIEW_TINT : undefined); return c ? [[i, rgbOf(c)] as [number, [number, number, number]]] : []; }));
   }, [shownBodies, doc, previewBodies, routePreviewBodies, previewNodes, evaluated.nodes.length, ghost, bodies, proposalOverlay]);
+  const bodyMaterials = useMemo(() => new Map(
+    shownBodies.flatMap((b, i) => {
+      const m = lookOf(doc, b).material;
+      return m ? [[i, m] as [number, string]] : [];
+    }),
+  ), [shownBodies, doc]);
   const inspectionVisible = display.inspectionVisibleKeys;
   const hiddenBodies = useMemo(() => {
     const keep = inspectionVisible ? new Set(inspectionVisible) : null;
@@ -100,5 +106,5 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
   })), [shownBodies, doc]);
   // (While placing, the pointer looks through the shape being placed: the preview's new bodies.)
   const placeSkip = useMemo(() => { const have = new Set(bodies.map(b => b.key)); return new Set((previewBodies ?? []).filter(b => !have.has(b.key)).map(b => b.key)); }, [bodies, previewBodies]);
-  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, hiddenBodies, docGhostBodies, bodyOpacities, proposalTint, faceColors, placeSkip };
+  return { drawnBodies, shownBodies, animatedOffsets, previewNodes, bodyColors, bodyMaterials, hiddenBodies, docGhostBodies, bodyOpacities, proposalTint, faceColors, placeSkip };
 }

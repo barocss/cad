@@ -82,6 +82,8 @@ export interface ViewState {
   peekTarget?: PeekHiddenTarget | null;
   /** Bodies' own colours (0…1 RGB) in the modelling view, by index; the rest are the theme's grey. */
   bodyColors?: Map<number, [number, number, number]>;
+  /** Bodies' engineering material ids (e.g. al6061, steel, abs) by index for default Render PBR fallback. */
+  bodyMaterials?: Map<number, string>;
   /** Colours of single faces, by body and face index (WebGPU only). */
   faceColors?: Map<number, Map<number, [number, number, number]>>;
   /** Bodies hidden in the browser: not drawn, not picked. */
