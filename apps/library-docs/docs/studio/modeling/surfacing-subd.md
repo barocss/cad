@@ -1,62 +1,94 @@
-# Freeform NURBS surfacing & SubD
+# NURBS Surfacing & SubD Cage Sculpting
 
-Create double-curved industrial design canopies, fairings, and organic housings using the **Surface** ribbon tab (**Surface patch**, **Ruled surface**, **Band surface**, **Trim surface**, **Extend surface**, **Boundary fill**, and **Thicken**) and **SubD** cage modeling converted to exact B-spline solids.
+Model double-curved aerodynamic canopies, drafted surface skirts, conformal curved embosses, watertight surface-to-solid transitions, and exact B-spline subdivision forms using the **Surface** ribbon domain, **Direct geometry** tools, and the **SubD** **Cage editor**.
 
 <ModelingVideo
-  src="/videos/studio/modeling/surfacing-subd-walkthrough.mp4"
-  poster="/shots/studio/modeling/surfacing-subd.jpg"
-  caption="Freeform modeling walkthrough: thickened bicubic NURBS aero canopy → smooth exact B-spline SubD dome → creased SubD pod comparison."
+  src="/videos/studio/modeling/surfacing-subd-deep-dive.mp4"
+  poster="/shots/studio/modeling/loft-surface-deep/stage-06-nurbs-thicken-both.jpg"
+  caption="Surfacing & SubD deep dive: drafted Ruled surface → Natural G2 Extend surface → bicubic NURBS Thicken with live 3D handle → SubD box Cage editor with sharp bottom edge crease."
 />
 
-## Choosing between NURBS surfacing and SubD
+## Choosing between NURBS Surfacing and SubD
 
-| Technique | Best for | Output representation |
+| Approach | Best for | Output representation |
 |---|---|---|
-| **Surface patch** / **Ruled surface** / **Band surface** → **Thicken** / **Boundary fill** | Aerodynamic panels, fairings, transition sheets controlled by exact 3D boundary curves and NURBS poles | Open B-rep sheet or watertight thickened/boundary-filled B-rep solid |
-| **SubD box** / **SubD tube** / **SubD torus** + **Edit cage** | Organic handheld shapes, enclosures, ergonomic grips sculpted by pushing/extruding cage faces and creasing sharp edges | Exact Catmull-Clark limit B-spline solid (editable by downstream holes, booleans, and STEP export) |
+| **Surface** ribbon tools | Controlled open sheets, drafted skirts, edge-chain bands, G1/G2 extensions, trimming, conformal curved embosses, and watertight **Boundary fill** / **Sew** / **Thicken** solids | Native analytic & NURBS B-rep sheets and solids |
+| **Direct geometry** (`Direct geometry` panel) | Direct NURBS pole & weight editing, 2–4 curve **Loft** / **Fill** (Coons patch), **Intersection curves**, **Trim by the curve**, and one-click **Thicken into a body** / **Sew into a body** | Independent NURBS curves and surfaces stored under `CURVES AND SURFACES` |
+| **SubD** (**SubD box**, **SubD torus**, **SubD tube**, **Edit cage**) | Organic enclosures, ergonomic handles, smooth domes with selectively sharp creased edges and mirror symmetry | Exact Catmull-Clark limit surface converted to native B-spline B-rep (full STEP & Boolean compatibility) |
 
-## Selection preconditions
+## Complete Surface ribbon command reference
 
-Switch to the **Surface** domain sub-tab in the Design ribbon for surfacing tools, or open the command palette (<kbd>Space</kbd>) for **SubD box** and **Edit cage**:
+Switch to the **Surface** tab in the Design ribbon to access the parametric surfacing tools (plus **Boundary fill** via the <kbd>Space</kbd> command palette):
 
-| Command | Ribbon / entry | Select before clicking | Result |
-|---|---|---|---|
-| **Surface patch** | **Surface** | 2–N closed boundary edges or 3D curves | C0 or G1 smooth B-rep sheet |
-| **Ruled surface** | **Surface** | Edge chain or curve | Straight rulings along normal, tangent, or vector |
-| **Band surface** | **Surface** | First edge chain (then pick second chain) | Exact ruled sheet bridging two edge chains |
-| **Trim surface** | **Surface** | Target sheet + intersecting cutter (body, plane, or curve) | Trimmed sheet keeping the chosen side |
-| **Extend surface** | **Surface** | Open boundary edge(s) of a sheet | Linear (G1) or natural (G2) surface extension |
-| **Boundary fill** | **Surface** | 2+ intersecting sheets/planes/solids forming a closed cell | Watertight solid materialized from selected volume cell(s) |
-| **Thicken** | **Surface** | 1 open NURBS sheet | Uniform-thickness solid (`normal`, `reverse`, or `both`) |
-| **SubD box** / **Edit cage** | <kbd>Space</kbd> palette | Nothing (new SubD) or 1 SubD feature (**Edit cage**) | Exact B-spline solid sculpted with vertex/edge/face gizmos and creases |
+| Command | Selection precondition | Key HUD fields & options |
+|---|---|---|
+| **Surface patch** | Closed 3D loop of 2+ edges (or a face loop) | **Continuity** (`C0 position`, `G1 tangent`), **Bulge** (`-2` to `+2`) |
+| **Ruled surface** | 1+ edges (or a face) on one body | **Direction** (`Normal`, `Tangent`), **Length**, **Draft** (`-85°` to `+85°`), **Corners** (`Miter`, `Split`), **Flip direction** (`No`, `Yes`) |
+| **Band surface** | First edge chain or face, then click second chain | **Flip** (`No`, `Yes`), **Chain** (`Tangent chain`, `Single edge`), **Re-pick** (when editing) |
+| **Trim surface** | Open sheet body (+ optional cutting body) | **Keep side** (`Positive (+normal)`, `Negative (-normal)`, `Outside tool`, `Inside tool`, `Keep both split regions`), **Plane normal (when 1 body)** (`Z plane`, `X plane`, `Y plane`), **Plane offset** |
+| **Extend surface** | Open sheet body or boundary edges | **Mode** (`Natural (G2 curved)`, `Linear (G1 tangent)`), **Distance**, **Boundary side (if no edges)** (`U max`, `U min`, `V max`, `V min`) |
+| **Boundary fill** | 2+ intersecting sheets, solids, or planes | Materializes enclosed watertight volume cells into a solid |
+| **Sew** | 2+ direct or sheet surfaces with matching boundaries | **Tolerance** (`0` = automatic up to `1` mm); copies surfaces into an independent body and hides the direct sources |
+| **Thicken** | 1 open NURBS surface | **Thickness**, **Side** (`Normal`, `Reverse`, `Both`), **Geometry** (`Sampled`, `Exact planar`, `Exact cylinder`), live 3D thickness drag handle |
+| **Surface emboss** | Closed sketch or outline + curved target face(s) | **Mode** (`Emboss`, `Deboss`, `Split face`), **Depth**, **Projection** (`Along sketch normal / vector`, `Closest surface normal`), **Dir X (0 = auto)** / **Dir Y (0 = auto)** / **Dir Z (0 = auto)** |
+| **Project curve** | Sketch or direct curve + target face(s) | **Projection mode** (`Along direction`, `Closest point`), **Direction** (`Sketch normal`, `Custom vector` + X/Y/Z), **Boundary handling** (`Trim at face boundary`, `Require full face`) |
 
-## Step-by-step in Studio
+## 1. Drafted Ruled surface & Natural (G2) Extend surface
 
-### 1. Create and thicken a double-curved bicubic NURBS canopy
+1. Switch to the **Surface** tab in the Design ribbon.
+2. Select the top face (or boundary edges) of a base solid and click **Ruled surface**. Set **Direction** to **Normal**, **Length** to `16` mm, **Draft** to `22°`, and **Corners** to **Miter**, then click **Apply** to build an open drafted skirt sheet (`Ruled surface 16 · 22°`).
+3. Select the resulting sheet in the Browser tree and click **Extend surface**.
+4. Choose **Mode** = **Natural (G2 curved)** (or **Linear (G1 tangent)**), enter **Distance** = `10` mm, pick **Boundary side (if no edges)** = **U max** (or click specific boundary edges), confirm the live `preview`, and click **Apply**.
 
-1. Switch to the **Surface** ribbon tab to author a bicubic NURBS patch (or pass an explicit `degreeU: 3, degreeV: 3` control net with positive weights via `thicken` in MCP).
-2. Apply **Thicken** with **Thickness** = `3.8` mm and side `both` so the double-curved sheet becomes a watertight solid ready for mounting bosses, holes, and STEP export.
+![Stage 1: Drafted Ruled surface skirt in the Surface tab extended by 10 mm with Natural (G2 curved) Extend surface](/shots/studio/modeling/loft-surface-deep/stage-05-surface-ruled-extend.jpg)
 
-![Step 1: Double-curved bicubic NURBS aero canopy thickened to a 3.8 mm watertight solid in the Surface tab](/shots/studio/modeling/surfacing-step1-canopy.jpg)
+## 2. Direct NURBS control net & Thicken into a watertight solid
 
-### 2. Sculpt a smooth SubD dome
+Direct NURBS curves and surfaces appear under `CURVES AND SURFACES` in the Browser tree. Selecting one or more opens the **Direct geometry** inspector on the right:
 
-1. Open the command palette (<kbd>Space</kbd>) and run **SubD box** to insert a subdivision cage.
-2. Run **Edit cage** on the SubD feature:
-   - Press <kbd>1</kbd>, <kbd>2</kbd>, or <kbd>3</kbd> to pick vertices, edges, or faces.
-   - Drag faces with the gizmo to taper the crown, or hold <kbd>Shift</kbd> while dragging to extrude new quad loops.
-   - Press <kbd>Tab</kbd> to toggle between **Box** control cage and **Smooth** exact B-spline preview.
-3. Click **Done** (<kbd>Enter</kbd>) to commit the exact B-spline solid to feature history.
+- One curve: inspect **Degree**, **Domain**, **Length**, and **Chord**, edit individual pole coordinates and NURBS weights (`P0..Pn`), split, refit, or transform (**Rotate**, **Scale**, **Duplicate**, **Shear**).
+- One surface: edit `Pi,j` poles and weights, **Extend** by distance, trim by `u from`/`u to`/`v from`/`v to`, or run **Thicken into a body**.
+- Two curves: **Join**, **Ruled surface**, **Sweep**, or **Loft**.
+- 3–4 curves: **Loft** through curves in pick order, or **Fill** a 4-curve closed loop into a Coons patch.
+- Surface + closed curve: **Trim by the curve** (`Outside the loop (a hole)` or `Inside the loop`).
+- Two or more surfaces: compute **Intersection curves** or **Sew into a body** with tolerance (`0` = automatic).
 
-![Step 2: Smooth exact B-spline SubD dome placed alongside the thickened NURBS canopy](/shots/studio/modeling/surfacing-step2-subd.jpg)
+To turn a double-curved bicubic NURBS canopy into a solid wall:
 
-### 3. Add sharp base creases in the Cage editor
+1. Select `Aero canopy patch` under `CURVES AND SURFACES` and click **Thicken** in the **Surface** ribbon.
+2. Set **Thickness** = `4` mm, **Side** = **Both** (or **Normal** / **Reverse**), and **Geometry** = **Sampled** (use **Exact planar** or **Exact cylinder** for analytic sheets to emit exact 6-face native B-reps).
+3. Drag the live 3D thickness arrow in the viewport or type the value, then click **Apply**.
 
-1. Duplicate or create a second **SubD box** and open **Edit cage**.
-2. Press <kbd>2</kbd> (edge mode), double-click one bottom perimeter edge to select the entire bottom loop, and press <kbd>C</kbd> (**Crease**).
-3. Notice how the bottom rim snaps into a crisp flat seating plane while the upper dome remains C2-smooth — ideal for resting on a flat baseplate or receiving downstream **Hole** and **Union** features.
+![Stage 2: Double-curved bicubic NURBS canopy with control net and live 3D thickness handle in the Thicken HUD](/shots/studio/modeling/loft-surface-deep/stage-06-nurbs-thicken-both.jpg)
 
-![Step 3: Side-by-side comparison of thickened bicubic NURBS canopy, smooth SubD dome, and base-creased SubD pod](/shots/studio/modeling/surfacing-subd.jpg)
+## 3. SubD Primitives & Cage Editor deep dive
+
+Create a subdivision solid via the <kbd>Space</kbd> command palette (which automatically enables the **SubD** domain pack in the Design ribbon):
+
+| SubD primitive | Key HUD parameters | Best for |
+|---|---|---|
+| **SubD box** | **Width X**, **Depth Y**, **Height Z**, **Quads along a side** | Enclosures, domes, pebbles, ergonomic grips |
+| **SubD torus** | **Ring radius**, **Tube radius**, **Quads round**, **Quads across** | Smooth rings, gaskets, sculptural handles |
+| **SubD tube** | **Outer radius**, **Inner radius**, **Length**, **Quads round**, **Quads along** | Sleeves, collars, clamps (insert holding loops to tighten rims) |
+
+Select any SubD body and run **Edit cage** to open the **Cage editor** panel:
+
+| Section | Controls & shortcuts | What it does |
+|---|---|---|
+| Pick mode | **Vertex** (<kbd>1</kbd>), **Edge** (<kbd>2</kbd>), **Face** (<kbd>3</kbd>) | Choose which control-cage elements respond to viewport clicks |
+| Overlap depth | **Front candidate** / **Back candidate** | Disambiguate overlapping cage elements without orbiting |
+| Display | **Box** / **Smooth** (<kbd>Tab</kbd>) | Switch between raw control cage and exact B-spline limit surface preview |
+| Drag controls | **Drag tool**, **Drag frame** (`World axes`, `Edge tangent`, `Face normal`, `Face U`, `Face V`), **Pivot** | Constrain 3D gizmo drags to world or local cage frames |
+| Selection helpers | **Loop** (double-click edge), **Ring** (Alt-double-click), **Grow**, **Shrink**, **Linked**, **Linked within creases**, **Shortest path** | Expand or narrow topological selections cleanly |
+| Topology ops | **Extrude** (<kbd>E</kbd> or <kbd>Shift</kbd>-drag), **Insert loop** (<kbd>L</kbd> with `Loop ratio` preview), **Slide loop** (`Slide ratio`), **Inset face** / **Inset region**, **Bridge** (<kbd>B</kbd>), **Fill** (<kbd>F</kbd>), **Weld** (<kbd>W</kbd>), **Weld near**, **Delete** (<kbd>⌫</kbd>) | Add detail loops, pull lugs, close holes, or merge vertices within `0.01` mm |
+| Creases & precision | **Crease** (<kbd>C</kbd>), **Smooth edges**, **Move selection**, **Rotate selection**, **Scale selection** | Sharpen specific edges (tracked under **Picked edge creases** and dart diagnostics) or enter numeric transforms |
+| Symmetry & commit | **Mirror** (`None`, `+X`, `+Y`, `+Z`), **Undo**, **Redo**, **Cancel**, **Done** | Reflects the positive side across the chosen plane; **Done** commits only when **Cage checks** pass |
+
+![Stage 3: SubD box inside Edit cage with bottom edge loop selected, Crease applied (3 sharp edges, 2 darts), and live 3D Move gizmo](/shots/studio/modeling/loft-surface-deep/stage-07-subd-cage-sculpt.jpg)
+
+### Side-by-side NURBS canopy vs. smooth & creased SubD solids
+
+![Side-by-side comparison of thickened bicubic NURBS canopy, smooth SubD dome, and base-creased SubD pod](/shots/studio/modeling/surfacing-subd.jpg)
 
 ## Thickened bicubic NURBS canopy via MCP (`feature_add`)
 
@@ -91,8 +123,9 @@ Switch to the **Surface** domain sub-tab in the Design ribbon for surfacing tool
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
 | **Boundary fill** finds zero enclosed cells | Two or more bounding sheets stop short of intersecting cleanly | Run **Extend surface** on the open boundary edges so all enclosing sheets clearly cross each other |
-| **Thicken** self-intersects on tight curvature | Wall **Thickness** exceeds the surface's smallest radius of curvature | Reduce **Thickness** or smooth the sharp control-pole pinch |
-| **SubD** cage check warns of non-manifold edges | An edge is shared by 3+ faces or vertices are unmerged | Open **Edit cage**, run **Weld near** on duplicate vertices, and keep every face closed as clean quads |
+| **Thicken** refuses with `OFFSET_FOLDS` or self-intersects | Wall **Thickness** exceeds the surface's smallest radius of curvature | Reduce **Thickness**, switch **Side** outward, or relax the sharp control-pole pinch |
+| **Sew into a body** is blocked on trimmed surfaces | **Sew** supports whole surfaces and single rectangular inside trims | Use Untrim on irregular openings before sewing, then apply **Trim surface** or boolean cuts afterward |
+| **SubD** **Done** is disabled in **Edit cage** | Open non-manifold edge, unmerged vertices, or degenerate face detected by **Cage checks** | Run **Weld near** on duplicate vertices, close gaps with **Fill** / **Bridge**, and inspect **Cage details** |
 
 ## Next playbook
 
