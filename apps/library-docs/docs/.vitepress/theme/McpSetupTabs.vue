@@ -1,30 +1,48 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 
-type TabId = 'claude' | 'cursor' | 'webmcp';
+type TabId = 'init' | 'claude' | 'codex' | 'remote' | 'webmcp';
 
-const active = ref<TabId>('claude');
+const active = ref<TabId>('init');
 const copied = ref(false);
 
 const TABS: Record<TabId, { label: string; lang: string; note: string; code: string }> = {
+  init: {
+    label: '1-Command Init',
+    lang: 'bash',
+    note: 'Install the official barocss-cad SKILL.md and register the stdio MCP server for Claude Code & Codex:',
+    code: `barocss-cad init --client claude,codex \\
+  --workspace ./parts --bridge-url http://127.0.0.1:52024
+barocss-cad studio ./parts/bracket.bcad --port 52024`,
+  },
   claude: {
     label: 'Claude Code',
-    lang: 'bash',
-    note: 'Register the local CAD MCP server (132 modeling, drawing, DFM & robot actions) in one command:',
-    code: 'claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad',
-  },
-  cursor: {
-    label: 'Cursor / Windsurf',
     lang: 'json',
-    note: 'Add to .cursor/mcp.json to let your coding agent inspect and edit .bcad documents:',
+    note: 'Add to ~/.claude.json or project .mcp.json for structured B-rep tools + live Studio selection:',
     code: `{
   "mcpServers": {
     "barocss-cad": {
-      "command": "node",
-      "args": ["apps/cad-studio/scripts/cad-mcp.mjs", "--doc", "./part.bcad"]
+      "type": "stdio",
+      "command": "barocss-cad",
+      "args": ["mcp", "--structured", "--workspace", "./parts", "--bridge-url", "http://127.0.0.1:52024"]
     }
   }
 }`,
+  },
+  codex: {
+    label: 'OpenAI Codex',
+    lang: 'toml',
+    note: 'Add to ~/.codex/config.toml (written automatically by barocss-cad init --client codex):',
+    code: `[mcp_servers.barocss_cad]
+command = "barocss-cad"
+args = ["mcp", "--structured", "--workspace", "./parts", "--bridge-url", "http://127.0.0.1:52024"]`,
+  },
+  remote: {
+    label: 'Remote MCP (Cloud)',
+    lang: 'bash',
+    note: 'Self-host CAD Cloud with OAuth 2.1 PKCE, Streamable HTTP /mcp, and ChatGPT Apps SDK 3D widget:',
+    code: `docker compose -f docker-compose.cloud.yml up --build -d
+# Connect ChatGPT Apps / Claude Remote Connector to: https://<your-domain>/mcp`,
   },
   webmcp: {
     label: 'Browser WebMCP',

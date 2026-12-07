@@ -59,7 +59,7 @@ These captures show the deterministic proposal lifecycle exercised against the r
 
    ![The chat column showing thinking, tool calls, the refused direct batch, and proposal P1](/shots/agent/proposals/refused-then-proposed.png)
 
-Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
+Continue to [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp), [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app), [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp), [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
 
 ---
 
@@ -563,6 +563,10 @@ The studio's tools also run outside the browser:
 
 Both use the same tool layer as the studio's chat, with the same gates and the same proposals, and the same tool
 contract (see [Tools](/agent/tools)). Both work on local files only.
+
+::: tip Looking for the full distribution guides?
+See [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp) for `barocss-cad init`, `SKILL.md`, and the bi-directional SSE Live Studio bridge, [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app) for the bundled desktop daemon and Ollama discovery, or [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp) for OAuth 2.1 PKCE and Streamable HTTP `/mcp`.
+:::
 
 ## cad-mcp: the tools over MCP
 

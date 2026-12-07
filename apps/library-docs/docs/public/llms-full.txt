@@ -152,9 +152,9 @@ See [Shop rows](/studio/rows) for all supported manufacturing tables.
 
 Studio ships a provider-agnostic AI runtime with three connection modes in the Chat header:
 
-1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini), including automatic multi-angle visual self-verification.
+1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, Gemini, OpenRouter, or local Ollama via the Model Router) — see [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app).
 2. **Local CLI bridge.** Connect Studio to your local CLI session for workspace-assisted workflows.
-3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/) or the [Headless CLI & MCP guide](/agent/cli).
+3. **External coding agents (MCP).** Install the official `barocss-cad` skill and bi-directional live Studio bridge for Claude Code or OpenAI Codex in one command (`barocss-cad init --client claude,codex`) — see [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp) or [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp).
 
 Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D Spatial Pin** inline prompt, or open **Chat** to describe larger changes:
 
@@ -170,6 +170,775 @@ Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D
 ![The Draw workspace: orthographic views, title block, and sheet settings](/shots/guide/getting-started/drawing.jpg)
 
 - **BaroCSS Review.** Share read-only `.bcad` files and Before/After approval diffs with teammates right in the browser — see [BaroCSS Review](/studio/review).
+
+---
+
+<!-- Group: Introduction | Route: /guide/claude-codex-mcp -->
+
+# Claude Code, Codex & Live Studio MCP
+
+Run BaroCSS CAD directly from **Claude Code**, **OpenAI Codex**, **Cursor**, or any stdio JSON-RPC 2.0 MCP coding agent while watching every parametric B-rep edit stream into a live WebGPU CAD Studio viewport in under 50 ms — and click faces or edges in Studio so your agent knows the exact geometry you mean.
+
+![Bi-directional MCP live sync in BaroCSS CAD Studio showing live_mounting_bracket.bcad and clicked face selection](/shots/guide/claude-codex-live-mcp.jpg)
+
+## Architecture Overview
+
+The local AI engineering workflow separates **deterministic B-rep authoring** (headless CLI + MCP) from **interactive 3D visualization and picking** (CAD Studio) through an atomic `.bcad` file and a lightweight bi-directional HTTP/SSE bridge:
+
+```text
+Claude Code / OpenAI Codex / Cursor
+  │  reads SKILL.md (4-stage engineering protocol)
+  │  speaks JSON-RPC 2.0 over stdio
+  ▼
+barocss-cad mcp --structured --workspace <dir> --doc <part.bcad> --bridge-url http://127.0.0.1:52024
+  │  1. parametric modeling, strict B-rep `check`, STEP/STL/GLB/DXF/PDF export
+  │  2. atomic write (temp + rename) to <part.bcad>
+  │  3. calls `studio_selection` -> GET /api/mcp-live-selection (or .barocss-selection.json sidecar)
+  ▼
+barocss-cad studio <part.bcad> --port 52024   (or Vite dev with CAD_STUDIO_MCP_DOC=<part.bcad>)
+  │  fs.watch(dirname) + 20 ms debounce -> pushes SSE `doc-updated` (< 50 ms)
+  │  POST /api/mcp-live-selection <- Studio pushes clicked faces/edges/bodies/instances
+  │  POST /api/mcp-live-doc       <- Studio manual write-back (atomic)
+  ▼
+BaroCSS CAD Studio (WebGPU / WebGL2)
+  useMcpLiveBridge() -> EventSource('/api/mcp-live-doc/stream') + selection sync
+```
+
+## 1. One-Command Setup (`barocss-cad init`)
+
+The `barocss-cad init` subcommand installs the official `barocss-cad` `SKILL.md` and idempotently registers the structured stdio MCP server for Claude Code and/or OpenAI Codex **without clobbering existing MCP servers, TOML sections, or comments**.
+
+```bash
+# Install for both Claude Code and OpenAI Codex (user scope)
+barocss-cad init --client claude,codex
+
+# Or from the monorepo root without a global install
+node packages/barocss-cad-cli/bin/barocss-cad.mjs init --client claude,codex
+```
+
+### All `barocss-cad init` Flags
+
+| Flag | Values / Default | Purpose |
+| :--- | :--- | :--- |
+| `--client`, `--clients` | `claude` \| `codex` \| `claude,codex` \| `all` (default: `all`) | Target coding agent(s) to configure. |
+| `--scope` | `user` \| `project` (default: `user`) | `user` writes into `$HOME`; `project` writes repo-scoped `.mcp.json`, `.codex/config.toml`, and project skills. |
+| `--workspace <dir>` | Optional path | Binds `--workspace <dir>` into the registered MCP command args so `workspace_list` discovers all `.bcad` files in that folder. |
+| `--doc <file.bcad>` | Optional path | Pre-binds a default `.bcad` document for single-part sessions. |
+| `--bridge-url <url>` | Optional URL (e.g. `http://127.0.0.1:52024`) | Points `studio_selection` at your running live CAD Studio bridge. |
+| `--command <bin>` | Default: `barocss-cad` | Override the executable path (for example, an absolute path to `bin/barocss-cad.mjs` or `node`). |
+| `--home <dir>` / `--project <dir>` | Optional paths | Override target `$HOME` or project root (useful for CI, dotfiles repos, or isolated environments). |
+| `--dry-run` | Flag | Print the structured JSON change plan without writing any files. |
+
+### Exact Files Written by `init`
+
+| Client | Scope | Skill File (`SKILL.md`) | MCP Registration File |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | `user` | `~/.claude/skills/barocss-cad/SKILL.md` | `~/.claude.json` (`mcpServers["barocss-cad"]`) |
+| **Claude Code** | `project` | `<project>/.claude/skills/barocss-cad/SKILL.md` | `<project>/.mcp.json` (`mcpServers["barocss-cad"]`) |
+| **OpenAI Codex** | `user` | `~/.agents/skills/barocss-cad/SKILL.md` | `~/.codex/config.toml` (`[mcp_servers.barocss_cad]`) |
+| **OpenAI Codex** | `project` | `<project>/.agents/skills/barocss-cad/SKILL.md` | `<project>/.codex/config.toml` (`[mcp_servers.barocss_cad]`) |
+
+Running `barocss-cad init` a second time with the same options is a clean no-op (`"action": "unchanged"` on every file):
+
+```json
+{
+  "schema": "barocss-cad-init",
+  "version": 1,
+  "ok": true,
+  "scope": "user",
+  "dryRun": false,
+  "clients": ["claude", "codex"],
+  "mcpServer": {
+    "name": "barocss-cad",
+    "command": "barocss-cad",
+    "args": ["mcp", "--structured", "--workspace", "/path/to/parts"]
+  },
+  "files": [
+    { "client": "claude", "kind": "skill", "path": "/Users/you/.claude/skills/barocss-cad/SKILL.md", "action": "created" },
+    { "client": "claude", "kind": "mcp-config", "path": "/Users/you/.claude.json", "action": "updated" },
+    { "client": "codex", "kind": "skill", "path": "/Users/you/.agents/skills/barocss-cad/SKILL.md", "action": "created" },
+    { "client": "codex", "kind": "mcp-config", "path": "/Users/you/.codex/config.toml", "action": "updated" }
+  ]
+}
+```
+
+### Manual Configuration Reference
+
+::: code-group
+
+```json [Claude Code (.mcp.json / ~/.claude.json)]
+{
+  "mcpServers": {
+    "barocss-cad": {
+      "type": "stdio",
+      "command": "barocss-cad",
+      "args": [
+        "mcp",
+        "--structured",
+        "--workspace",
+        "/absolute/path/to/cad-project",
+        "--bridge-url",
+        "http://127.0.0.1:52024"
+      ]
+    }
+  }
+}
+```
+
+```toml [OpenAI Codex (~/.codex/config.toml)]
+[mcp_servers.barocss_cad]
+command = "barocss-cad"
+args = [
+  "mcp",
+  "--structured",
+  "--workspace",
+  "/absolute/path/to/cad-project",
+  "--bridge-url",
+  "http://127.0.0.1:52024"
+]
+```
+
+```json [Cursor (.cursor/mcp.json)]
+{
+  "mcpServers": {
+    "barocss-cad": {
+      "command": "barocss-cad",
+      "args": [
+        "mcp",
+        "--structured",
+        "--workspace",
+        "./cad"
+      ]
+    }
+  }
+}
+```
+
+:::
+
+::: tip Running Directly from a Cloned Repository
+If `barocss-cad` is not on your global `PATH`, build the CLI once (`pnpm --filter @barocss/cad-cli build`) and register `command: "node"` with `args: ["/abs/path/to/packages/barocss-cad-cli/bin/barocss-cad.mjs", "mcp", "--structured", ...]`, or set `BAROCSS_CAD_USE_DIST=1` for instant startup from `dist/cli.mjs`.
+:::
+
+## 2. The Official `barocss-cad` Skill (`SKILL.md`)
+
+Installing the MCP server gives an agent **tools**; installing `SKILL.md` gives it **mechanical engineering discipline**. The bundled skill (`packages/barocss-cad-cli/skills/barocss-cad/SKILL.md`) enforces a repeatable 5-step engineering protocol:
+
+1. **Inspect Workspace & Selection First**:
+   - Call `workspace_list` to discover `.bcad` files in the project directory and identify the active document.
+   - Call `studio_selection` whenever the user says *"fillet this edge"*, *"add holes on this face"*, or *"thicken the selected body"*.
+   - Open existing models with `doc_open` or create a fresh parametric document with `doc_create`.
+2. **Model Parametrically (No Magic Numbers)**:
+   - Declare driving variables first via `parameter_set` (for example `flange_r`, `flange_t`, `stator_r`, `stator_h`, `bore_r`, `bolt_r`).
+   - Author features via `feature_add`, `feature_modify`, or deterministic scripts via `replay_script` referencing `{ "parameter": "<name>" }`.
+   - Call `commands_schemas` whenever exact command field ranges or selection requirements are needed.
+3. **Pass the Strict B-rep & Manufacturing Gate (`check`)**:
+   - Run `check` after every structural milestone.
+   - Never treat a part as finished until `check` returns `"ok": true` and `"exitCode": 0` (closed manifold B-rep, positive volume, zero self-intersections, zero hard requirement failures).
+4. **Verify Visually Across Multiple Views**:
+   - Call `render_preview` (`isometric`, `front`, `top`, `right`, or `sheet`) to visually confirm proportions, bolt clearances, and hole symmetry.
+   - When reverse-engineering from a photo or sketch, call `compare_picture` to quantify 2D silhouette IoU, Chamfer distance, and bounding-box match.
+5. **Save & Export Manufacturing Deliverables**:
+   - Persist validated geometry with `doc_save` (which streams live into CAD Studio over SSE).
+   - Export manufacturing outputs via `export_step` (ISO 10303 AP214), `export_stl` (binary 3D-printing mesh), or `export_asset` (`glb`, `svg`, `dxf`, `pdf`).
+
+## 3. Bi-Directional Live Studio Bridge
+
+You can run the live SSE bridge either as a **standalone CLI server** (`barocss-cad studio`) or embedded in the **Studio Vite dev server** (`CAD_STUDIO_MCP_DOC`).
+
+### Option A — Standalone Bridge (`barocss-cad studio`)
+
+```bash
+# Watch a single .bcad file and serve built Studio static assets if available
+barocss-cad studio ./parts/mounting_bracket.bcad --port 52024 --static-dir apps/cad-studio/dist
+
+# Or watch an entire workspace directory of .bcad files
+barocss-cad studio ./parts --port 52024
+```
+
+### Option B — Live Dev Server Mode
+
+```bash
+CAD_STUDIO_MCP_DOC=/absolute/path/to/mounting_bracket.bcad pnpm --filter @barocss/cad-studio-app dev
+```
+
+Open `http://127.0.0.1:52020`. `useMcpLiveBridge` detects the active bridge on startup, opens an `EventSource` to `/api/mcp-live-doc/stream`, and switches automatically to sub-50 ms live pushes (with graceful 800 ms polling fallback if SSE is unavailable).
+
+### Bridge HTTP & SSE Endpoints
+
+| Endpoint | Method | Purpose |
+| :--- | :--- | :--- |
+| `/api/mcp-live-doc/status` | `GET` | Returns `{ active, ready, bidirectional, sse, fileName, docPath, stamp, mtimeMs, sizeBytes, selectionUpdatedAt }`. |
+| `/api/mcp-live-doc/stream` | `GET` | `text/event-stream` SSE channel pushing `status`, `doc-updated` (triggered by `fs.watch` + 20 ms debounce), and `selection-updated` events. |
+| `/api/mcp-live-doc` | `GET` | Streams raw `.bcad` binary container bytes with `x-mcp-filename` and `x-mcp-stamp` headers. |
+| `/api/mcp-live-doc` | `POST` | Accepts `.bcad` bytes saved manually in Studio, writes atomically to disk, and broadcasts `doc-updated`. |
+| `/api/mcp-live-selection` | `GET` / `POST` | Stores and returns the user's current 3D viewport selection (`bodies`, `faces`, `edges`, `instances`, `direct`, `updatedAt`). Also writes `.barocss-selection.json` beside the `.bcad` file for offline sidecar lookup. |
+| `/api/mcp-live-workspace` | `GET` | Lists `.bcad` files in `workspaceDir` with size, mtime, and `active` flag. |
+
+### How Viewport Selection Handoff Works
+
+When a user clicks a face, edge, or body in CAD Studio while the bridge is active:
+
+1. Studio debounces the selection change (120 ms) and sends a `POST /api/mcp-live-selection` payload:
+
+```json
+{
+  "fileName": "live_mounting_bracket",
+  "bodies": [],
+  "faces": ["body0:face9"],
+  "edges": [],
+  "instances": [],
+  "direct": [],
+  "updatedAt": "2026-12-07T01:23:11.302Z"
+}
+```
+
+2. The bridge stores the snapshot in memory, broadcasts `event: selection-updated` over SSE, and persists `.barocss-selection.json` in the document's directory.
+3. In Claude Code or Codex, the agent calls `studio_selection` (via `--bridge-url`, `BAROCSS_STUDIO_BRIDGE_URL`, or automatic sidecar fallback) and immediately receives `"faces": ["body0:face9"]` with `"source": "bridge-http"` or `"sidecar"`.
+
+## 4. Complete Structured MCP Tool Catalog (`barocss-cad mcp`)
+
+`barocss-cad mcp --structured` exposes 19 strongly typed JSON-RPC 2.0 tools (every tool defines both `inputSchema` and `outputSchema` plus MCP `annotations`):
+
+| Group | Tools |
+| :--- | :--- |
+| **Workspace & Live Studio** | `workspace_list`, `studio_selection`, `doc_create`, `doc_open`, `doc_save` |
+| **Parametric Modeling** | `parameter_set`, `feature_add`, `feature_modify`, `commands_schemas` |
+| **Scripts & Reproducibility** | `export_script`, `replay_script` |
+| **Verification & Visual QA** | `check`, `export_snapshot`, `render_preview`, `compare_picture` |
+| **CAD & Manufacturing I/O** | `import_step`, `export_step`, `export_stl`, `export_asset` |
+
+### End-to-End JSON-RPC 2.0 Session Example
+
+```json
+// 1. Create a bound document
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"doc_create","arguments":{"path":"/tmp/motor_mount.bcad"}}}
+
+// 2. Define parametric variables first
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parameter_set","arguments":{"add":{"flange_r":52,"flange_t":10,"stator_r":34,"stator_h":42,"bore_r":14,"bolt_r":3.4}}}}
+
+// 3. Author parametric flanged housing + bore + 4 bolt holes
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"feature_add","arguments":{"features":[
+  {"kind":"sketch","profile":"circle","center":[0,0],"radius":{"parameter":"flange_r"}},
+  {"kind":"extrude","sketch":0,"height":{"parameter":"flange_t"}},
+  {"kind":"sketch","profile":"circle","center":[0,0],"radius":{"parameter":"stator_r"}},
+  {"kind":"extrude","sketch":2,"height":{"parameter":"stator_h"},"from":0},
+  {"kind":"union","left":{"node":1,"side":"solid"},"right":{"node":3,"side":"solid"}},
+  {"kind":"hole","parent":{"node":4,"side":"solid"},"center":[0,0],"radius":{"parameter":"bore_r"}},
+  {"kind":"hole","parent":{"node":5,"side":"solid"},"center":[44,0],"radius":{"parameter":"bolt_r"}},
+  {"kind":"hole","parent":{"node":6,"side":"solid"},"center":[-44,0],"radius":{"parameter":"bolt_r"}},
+  {"kind":"hole","parent":{"node":7,"side":"solid"},"center":[0,44],"radius":{"parameter":"bolt_r"}},
+  {"kind":"hole","parent":{"node":8,"side":"solid"},"center":[0,-44],"radius":{"parameter":"bolt_r"}}
+]}}}
+
+// 4. Verify strict B-rep gate (must return ok: true, exitCode: 0)
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"check","arguments":{}}}
+
+// 5. Read the user's clicked face from live CAD Studio
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"studio_selection","arguments":{}}}
+
+// 6. Export manufacturing STEP AP214
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"export_step","arguments":{"out":"/tmp/motor_mount.step"}}}
+```
+
+## 5. Refusal Recovery & Troubleshooting
+
+| Symptom / Refusal Code | Root Cause & Fix |
+| :--- | :--- |
+| `COMMAND_STALE` / `EDIT_STALE` | Studio or another agent modified the `.bcad` file after your last read. Call `doc_open` or `export_snapshot` to fetch the fresh 16-hex `revision`, then retry. |
+| `FILLET_RADIUS_TOO_LARGE` / edge failure | Fillet radius exceeds adjacent wall thickness or chord length. Reduce the radius or apply fillets after Boolean cuts. |
+| `NON_MANIFOLD` / open shell | Sketch contour is not closed or two bodies meet along a zero-thickness tangent edge. Add a small overlap (e.g. `0.2 mm`) before `union` and re-run `check`. |
+| `studio_selection` returns `source: "none"` | Ensure either `barocss-cad studio` or Vite with `CAD_STUDIO_MCP_DOC` is running, and pass `--bridge-url http://127.0.0.1:52024` (or save inside the same folder so `.barocss-selection.json` is discovered automatically). |
+| Studio does not auto-reload | Open DevTools Network tab and confirm `GET /api/mcp-live-doc/status` returns `"active": true, "sse": true`. |
+
+## Related Guides
+
+- [cad-mcp and cad-cli Reference](/agent/cli)
+- [Desktop App (Tauri v2) & Unified AI Model Router](/guide/desktop-app)
+- [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp)
+- [Refusal Codes Reference](/reference/refusals)
+
+---
+
+<!-- Group: Introduction | Route: /guide/desktop-app -->
+
+# Desktop App (Tauri v2) & AI Model Router
+
+BaroCSS CAD runs both zero-install in the browser and as a lightweight **Tauri v2 native desktop app** (`apps/cad-desktop`) with OS file associations, a bundled local sidecar daemon (`127.0.0.1:52023`), and a **Unified AI Model Router** supporting Anthropic, Google Gemini, OpenAI, OpenRouter, and local Ollama / LM Studio models.
+
+![BaroCSS CAD Studio AI Runtime popover showing Ollama local model discovery, WebGPU Ready preflight, role-based model routing, and External MCP Client config tabs](/shots/guide/desktop-model-router.jpg)
+
+## 1. Why Tauri v2 for Local Desktop CAD
+
+| Property | Tauri v2 (`apps/cad-desktop`) | Traditional Electron Wrapper |
+| :--- | :--- | :--- |
+| **Installer Footprint** | ~15–35 MB (uses OS WebView + bundled daemon) | ~180–280 MB (ships full Chromium copy) |
+| **WebGPU Support** | Native **WKWebView** (macOS 14.5+/15+) & **WebView2** (Windows Chromium) with automatic WebGL2 fallback | Bundled Chromium WebGPU |
+| **File System & OS Integration** | Double-click `.bcad`, `.step`, `.stp`, `.stl`, `.3mf`, `.glb` with atomic Rust temp+rename Safe Save | Requires Node IPC bridge |
+| **CORS-Free BYOK & Local LLMs** | Bundled localhost sidecar proxies allowlisted AI providers & Ollama with zero browser CORS friction | Requires disabling webSecurity or custom main-process proxy |
+| **Zero-Conflict UI Codebase** | Loads `apps/cad-studio/dist` directly — 100% shared frontend with web Studio | Same |
+
+## 2. Desktop Application Structure (`apps/cad-desktop`)
+
+```text
+apps/cad-desktop/
+├── package.json                       # @barocss/cad-desktop scripts (validate, build:sidecar, dev, build)
+├── README.md                          # Build & signing overview
+├── scripts/
+│   ├── build-sidecar.mjs              # Prepares src-tauri/binaries/barocss-cad-daemon-<target-triple>
+│   └── validate-desktop.mjs           # Automated integrity test for Tauri v2 config, caps & Rust IPC
+└── src-tauri/
+    ├── Cargo.toml                     # Rust crate (tauri v2, dialog, fs, shell plugins)
+    ├── build.rs                       # tauri_build::build()
+    ├── tauri.conf.json                # Product metadata, window config, CSP, externalBin, fileAssociations
+    ├── capabilities/default.json      # Least-privilege Tauri v2 capability allowlist
+    └── src/
+        ├── main.rs                    # Desktop binary entrypoint
+        └── lib.rs                     # Typed IPC commands & secret vault state
+```
+
+### Native File Associations (`tauri.conf.json`)
+
+The bundle registers native OS handlers for:
+- **Editor**: `.bcad` (`application/vnd.barocss.cad+bcad`), `.step`, `.stp` (`model/step`)
+- **Viewer**: `.stl`, `.3mf`, `.glb`
+
+### Least-Privilege Capabilities (`capabilities/default.json`)
+
+Sidecar process execution is restricted strictly to `binaries/barocss-cad-daemon`:
+
+```json
+{
+  "identifier": "default",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "fs:allow-read-file",
+    "fs:allow-write-file",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [{ "name": "binaries/barocss-cad-daemon", "sidecar": true, "args": true }]
+    }
+  ]
+}
+```
+
+### Rust IPC Commands (`src-tauri/src/lib.rs`)
+
+| Command | Arguments | Return Value & Behavior |
+| :--- | :--- | :--- |
+| `get_desktop_runtime_info` | *(none)* | Returns `{ appName, version, os, arch, daemonUrl, mcpDiscoveryPath, supportedExtensions }`. |
+| `read_local_cad_file` | `path: string` | Validates extension allowlist (`bcad`, `step`, `stp`, `stl`, `3mf`, `glb`, `dxf`, `svg`) and returns `{ path, fileName, bytes }`. |
+| `write_local_cad_file` | `path: string`, `bytes: number[]` | Validates extension allowlist, writes to `<path>.<pid>.tmp`, and atomically renames over `<path>`. |
+| `store_provider_secret` | `provider: string`, `apiKey: string` | Stores or clears provider API keys in desktop vault state. |
+| `load_provider_secret` | `provider: string` | Retrieves stored key for the requested provider. |
+
+## 3. Bundled Local Desktop Daemon (`desktopDaemon.ts`)
+
+Both the Tauri sidecar (`binaries/barocss-cad-daemon`) and standalone local web development can launch the unified local daemon:
+
+```bash
+# Start the unified local daemon on http://127.0.0.1:52023
+pnpm --filter @barocss/cad-studio-app run desktop-daemon
+```
+
+### Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `BAROCSS_DESKTOP_DAEMON_HOST` | `127.0.0.1` | Localhost bind address (keep loopback-only for local desktop security). |
+| `BAROCSS_DESKTOP_DAEMON_PORT` | `52023` | Daemon HTTP port. |
+| `BAROCSS_DESKTOP_DATA_DIR` | `~/.barocss/desktop-vault` | Disk directory for offline-first Cloud projects, Team Libraries, and PLM revisions. |
+
+### Automatic Bridge Discovery (`~/.barocss/mcp-bridge.json`)
+
+On startup, the daemon atomically writes `~/.barocss/mcp-bridge.json` (and deletes it cleanly on graceful shutdown) so external CLI tools and IDEs can auto-discover the running desktop app:
+
+```json
+{
+  "schema": "barocss-desktop-bridge",
+  "version": 1,
+  "pid": 48210,
+  "url": "http://127.0.0.1:52023",
+  "mcpUrl": "http://127.0.0.1:52023/mcp",
+  "cloudApiUrl": "http://127.0.0.1:52023/api/v1",
+  "aiProxyUrl": "http://127.0.0.1:52023/api/ai-proxy",
+  "startedAt": "2026-12-07T01:28:00.000Z"
+}
+```
+
+### Unified Daemon HTTP API
+
+| Endpoint | Method | Role |
+| :--- | :--- | :--- |
+| `/health` & `/api/desktop/info` | `GET` | Daemon readiness, PID, active service URLs, and discovery file path. |
+| `/api/ai-proxy/models?baseUrl=...` | `GET` | Queries an OpenAI-compatible or Ollama `/v1/models` endpoint (default `http://127.0.0.1:11434/v1`) and normalizes `{ ok, baseUrl, models: [{ id, ownedBy }] }`. |
+| `/api/ai-proxy/chat` | `POST` | Forwards `{ targetUrl, headers, payload }` to allowlisted AI providers without browser CORS restrictions. |
+| `/api/v1/*` | `GET/POST/PUT/DELETE` | Proxies directly to the embedded persistent `CloudPlmServer` (`libraries`, `projects`, `shares`, `collab/rooms`, `plm/vault`). |
+| `/mcp` | `POST` | Lightweight local JSON-RPC 2.0 MCP endpoint (`initialize`, `tools/list`, `tools/call` for `desktop_status` and `vault_libraries_list`). |
+
+::: warning Strict AI Proxy Host Allowlist
+To prevent SSRF, `/api/ai-proxy/*` rejects any URL whose hostname is not in the explicit allowlist (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, `127.0.0.1`, `localhost`, `[::1]`) with `HTTP 403`.
+:::
+
+## 4. Unified AI Model Router & Local Ollama Setup
+
+Studio's **AI Runtime** popover (`apps/cad-studio/src/ui/AiRuntimePopover.tsx` + `AiModelRouterSection.tsx`) gives users full control over cloud and air-gapped local LLMs from one panel.
+
+### Supported Providers & Default Models
+
+| Provider ID | Display Label | Default Model | Recommended Presets |
+| :--- | :--- | :--- | :--- |
+| `anthropic` | Anthropic | `claude-sonnet-4-5` | `claude-sonnet-4-5`, `claude-opus-4-6`, `claude-haiku-4-5` |
+| `google` | Google Gemini | `gemini-2.5-pro` | `gemini-2.5-pro`, `gemini-2.5-flash` |
+| `openai` | OpenAI | `gpt-4.1` | `gpt-4.1`, `o4-mini`, `gpt-4.1-mini` |
+| `openrouter` | OpenRouter | `anthropic/claude-sonnet-4.5` | `anthropic/claude-sonnet-4.5`, `google/gemini-2.5-pro`, `openai/gpt-4.1` |
+| `openai-compatible` | Ollama / Local OpenAI-compatible | `qwen2.5-coder:32b` | `qwen2.5-coder:32b`, `llama3.3:70b`, `deepseek-r1:32b` |
+
+### Multi-Role Model Routing (`Planning` · `Fast Edit` · `Vision QA`)
+
+CAD workflows have three distinct latency and reasoning profiles. Inside the **Model Router** section, you can leave roles blank (inheriting your primary BYOK model) or assign dedicated models per role:
+
+- **Planning**: Complex multi-body architectures, constraint sketches, and assembly mates (e.g. `claude-opus-4-6` or `gemini-2.5-pro`).
+- **Fast Edit**: Interactive dimension changes, fillets, and hole patterns (e.g. `claude-haiku-4-5`, `gemini-2.5-flash`, or local `qwen2.5-coder:32b`).
+- **Vision QA**: Inspecting multi-angle `render_preview` captures and reference photos (e.g. `gemini-2.5-pro` or `gpt-4.1`).
+
+Settings persist locally in `localStorage` under `studio.aiRuntime` (`readAiRuntimeSettings` / `writeAiRuntimeSettings`) and resolve cleanly via `resolveRoleModel(settings, 'planning' | 'fastEdit' | 'visionQa')`. API keys stay strictly on your machine and are never uploaded to BaroCSS servers.
+
+### Step-by-Step: Running 100% Offline with Ollama
+
+1. Install [Ollama](https://ollama.com/) and pull a strong tool-calling coding model:
+   ```bash
+   ollama pull qwen2.5-coder:32b
+   ```
+2. If connecting directly from a browser tab (without the desktop sidecar proxy), start Ollama with CORS enabled for localhost:
+   ```bash
+   OLLAMA_ORIGINS="http://127.0.0.1:52020,http://localhost:52020" ollama serve
+   ```
+3. In CAD Studio, open the **AI Runtime** pill in the Chat header:
+   - Choose **BYOK** (or **Auto**).
+   - Select **Ollama / Local OpenAI-compatible**.
+   - Confirm endpoint `http://127.0.0.1:11434/v1` (API key can stay blank).
+   - Click **Detect Ollama / Local** — Studio queries `/v1/models`, shows `Found N models`, and renders clickable model chips.
+   - Click any chip (for example `qwen2.5-coder:32b`) to activate it immediately.
+
+### WebGPU Hardware Preflight & One-Click MCP Config Copy
+
+- **WebGPU Preflight Badge**: Automatically probes `navigator.gpu` and WebGL2 (`detectWebGpuCapability()`), displaying **WebGPU Ready** (green) or **WebGL2 Fallback** directly inside the Model Router header.
+- **External MCP Clients**: Switch between **Claude** (JSON) and **Codex** (TOML) tabs and click **Copy MCP Config** or **Copy init CLI** to connect external coding agents without hunting through docs.
+
+## 5. Building & Packaging Native Installers
+
+### Prerequisites
+
+- Node.js 22+ and `pnpm`
+- Rust toolchain (`rustc >= 1.77`, `cargo`)
+- Tauri v2 CLI (`cargo install tauri-cli --version "^2.0.0"`)
+- Platform build tools: Xcode Command Line Tools (macOS), MSVC Build Tools + WebView2 (Windows), or `libwebkit2gtk-4.1-dev` (Linux)
+
+### Commands
+
+```bash
+# 1. Validate Tauri v2 config, capabilities, file associations & Rust entrypoints
+pnpm --filter @barocss/cad-desktop run validate
+
+# 2. Build the sidecar launcher for the host target triple
+pnpm --filter @barocss/cad-desktop run build:sidecar
+
+# 3. Launch native Tauri dev window (connects to Studio Vite dev server)
+pnpm --filter @barocss/cad-desktop run dev
+
+# 4. Build production Studio bundle + native .dmg / .msi / .AppImage installers
+pnpm --filter @barocss/cad-desktop run build
+```
+
+## Related Guides
+
+- [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp)
+- [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp)
+- [Embedding & Self-Hosting](/guide/embedding)
+
+---
+
+<!-- Group: Introduction | Route: /guide/cloud-remote-mcp -->
+
+# CAD Cloud, Remote MCP & ChatGPT Apps SDK
+
+Deploy BaroCSS CAD Cloud to expose parametric B-rep generation, ISO 10303 STEP exports, real-time multi-user collaboration, and persistent PLM/BOM queries over **Remote Streamable HTTP MCP (`/mcp`)** with **OAuth 2.1 PKCE** — complete with an interactive **ChatGPT Apps SDK 3D preview widget (`text/html+skybridge`)** and one-click **"Open in BaroCSS CAD Studio →"** Cloud Share handoff.
+
+![Interactive ChatGPT Apps SDK 3D CAD preview widget showing watertight shaded Actuator Flange Mount, live parameter sliders, Remote MCP rebuild status, STEP download, and Open in BaroCSS CAD Studio button](/shots/guide/cloud-chatgpt-widget.jpg)
+
+## Architecture Overview
+
+A single zero-dependency Node 22 server (`apps/cad-studio/server/cloudPlmServer.ts`) unifies four production surfaces:
+
+```text
+ChatGPT Apps / Claude Remote Connectors / Cursor Remote / Web Studio
+  │
+  ├── OAuth 2.1 PKCE (S256) + Dynamic Client Registration
+  │     GET  /.well-known/oauth-protected-resource      (RFC 9728)
+  │     GET  /.well-known/oauth-authorization-server    (RFC 8414)
+  │     POST /oauth/register                            (RFC 7591)
+  │     GET|POST /oauth/authorize                       (PKCE S256)
+  │     POST /oauth/token                               (HS256 Bearer JWT)
+  │
+  ├── Remote Streamable HTTP MCP (Protocol 2025-03-26)
+  │     POST   /mcp  (JSON-RPC 2.0 + Mcp-Session-Id)
+  │     GET    /mcp  (SSE server-to-client notifications)
+  │     DELETE /mcp  (session teardown -> 204)
+  │
+  ├── ChatGPT Apps SDK Interactive 3D Widget
+  │     MCP Resource: ui://widget/barocss-cad-preview.html  (text/html+skybridge)
+  │     HTTP Preview: GET /widgets/cad-preview?partId=...
+  │     STEP Export:  GET /widgets/cad-preview/:partId/export.step
+  │
+  └── Cloud Vault, Live Collab & Persistent PLM REST API
+        /api/v1/projects/:id/files/*    (content-addressed SHA-256 blobs + ETag If-Match)
+        /api/v1/shares/:shareId         (durable Studio Cloud Share links)
+        /api/v1/libraries               (Team Standard-Parts Libraries)
+        /api/v1/collab/rooms/:id/stream (SSE presence, HLC CRDT LWW ops, 3D review pins)
+        /api/v1/plm/*                   (Revision lifecycle, ECO gates, O(1) Where-Used, MBOM CSV/JSON)
+```
+
+## 1. Starting CAD Cloud Locally or with Docker
+
+### Quick Local Launch (Development)
+
+```bash
+# Starts on http://127.0.0.1:52022 (OAuth optional by default for rapid local testing)
+pnpm --filter @barocss/cad-studio-app run cloud
+
+# Enable strict OAuth 2.1 enforcement on /mcp
+CAD_CLOUD_REQUIRE_OAUTH=1 pnpm --filter @barocss/cad-studio-app run cloud
+```
+
+Verify health:
+
+```bash
+curl -s http://127.0.0.1:52022/health | jq
+```
+
+```json
+{
+  "ok": true,
+  "service": "barocss-cloud-plm",
+  "version": 1,
+  "uptimeMs": 412,
+  "libraryCount": 1,
+  "shareCount": 0,
+  "activeCollabRooms": 0,
+  "plmRevisionCount": 5,
+  "remoteMcpEndpoint": "/mcp",
+  "oauthDiscovery": "/.well-known/oauth-protected-resource",
+  "chatgptWidgetPreview": "/widgets/cad-preview"
+}
+```
+
+### Self-Hosted Production Deployment (Docker Compose)
+
+The repository ships a ready-to-deploy `Dockerfile.cloud` and `docker-compose.cloud.yml` at the root:
+
+```bash
+# Build and start CAD Cloud + Remote MCP + persistent Docker volume
+CAD_CLOUD_PORT=52022 \
+CAD_CLOUD_REQUIRE_OAUTH=1 \
+docker compose -f docker-compose.cloud.yml up --build -d
+```
+
+### Environment Variables Reference
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `CAD_CLOUD_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Network interface to bind. |
+| `CAD_CLOUD_PORT` | `52022` | HTTP port. |
+| `CAD_CLOUD_DATA_DIR` | `.barocss-cloud-data` (`/data/barocss-cloud` in Docker) | Persistent disk volume for blobs, manifests, shares, collab rooms, and `plm-vault.json`. |
+| `CAD_CLOUD_REQUIRE_OAUTH` | `0` (`1` in Docker) | When `1`, `/mcp` enforces OAuth 2.1 PKCE Bearer tokens and per-tool scopes (`cad:read`, `cad:write`, `plm:release`). |
+| `CAD_CLOUD_TOKEN` | *(unset)* | Optional static Bearer token for `/api/v1/*` REST routes (supports `?token=` query param for browser `EventSource` SSE). |
+
+::: tip Production HTTPS Requirement for ChatGPT & Claude Connectors
+Both OpenAI ChatGPT Apps and Claude Remote Connectors require an **HTTPS** public origin for OAuth 2.1 redirects and `/mcp`. Place Caddy, Nginx, or Cloudflare Tunnel in front of port `52022` and forward `X-Forwarded-Proto: https` and `Host` headers — `OAuth21Server.resolveOrigin()` automatically emits `https://` URLs in `.well-known` discovery documents and widget links.
+:::
+
+#### Example Caddy Reverse Proxy (`Caddyfile`)
+
+```txt
+cad-cloud.example.com {
+  reverse_proxy 127.0.0.1:52022 {
+    flush_interval -1
+  }
+}
+```
+
+*(Setting `flush_interval -1` ensures SSE streams on `GET /mcp` and `/api/v1/collab/rooms/:id/stream` flush immediately with zero proxy buffering.)*
+
+## 2. OAuth 2.1 PKCE + Dynamic Client Registration Flow
+
+When `CAD_CLOUD_REQUIRE_OAUTH=1` is active, any unauthenticated request to `/mcp` returns `401 Unauthorized` with an **RFC 9728** `WWW-Authenticate` header so remote MCP clients auto-discover the OAuth endpoints:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="https://cad-cloud.example.com/.well-known/oauth-protected-resource", scope="cad:read cad:write"
+```
+
+### Scopes
+
+| Scope | Granted Capabilities |
+| :--- | :--- |
+| `cad:read` | `cad_export_step`, `plm_where_used`, `plm_bom_summary`, `cloud_list_libraries`, MCP resource reads |
+| `cad:write` | `cad_generate_part`, `cad_update_part` (creates/updates B-rep solids, STEP artifacts, and Cloud Shares) |
+| `plm:release` | Reserved for PLM ECO release-gate approval workflows |
+
+### End-to-End OAuth 2.1 Walkthrough (`curl`)
+
+```bash
+ORIGIN="http://127.0.0.1:52022"
+
+# 1. Discover protected resource & authorization server metadata
+curl -s "$ORIGIN/.well-known/oauth-protected-resource" | jq
+curl -s "$ORIGIN/.well-known/oauth-authorization-server" | jq
+
+# 2. Dynamically register an MCP client (RFC 7591)
+CLIENT_ID=$(curl -s -X POST "$ORIGIN/oauth/register" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_name": "My CAD Remote Client",
+    "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]
+  }' | jq -r '.client_id')
+
+# 3. Generate PKCE S256 verifier & challenge
+VERIFIER="barocss_pkce_verifier_secret_string_at_least_43_chars_long_12345"
+CHALLENGE=$(node -e "const c=require('crypto');console.log(c.createHash('sha256').update('$VERIFIER').digest('base64url'))")
+
+# 4. Authorize (browser opens consent screen; append &approve=1 in automated scripts)
+CODE=$(curl -s -D - -o /dev/null \
+  "$ORIGIN/oauth/authorize?client_id=$CLIENT_ID&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&response_type=code&code_challenge=$CHALLENGE&code_challenge_method=S256&scope=cad%3Aread%20cad%3Awrite&state=xyz&approve=1" \
+  | grep -i '^location:' | sed -E 's/.*code=([^&]+).*/\1/' | tr -d '\r')
+
+# 5. Exchange single-use authorization code + PKCE verifier for Bearer token
+TOKEN=$(curl -s -X POST "$ORIGIN/oauth/token" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=authorization_code&code=$CODE&client_id=$CLIENT_ID&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&code_verifier=$VERIFIER" \
+  | jq -r '.access_token')
+```
+
+## 3. Remote Streamable HTTP MCP (`/mcp`)
+
+`RemoteMcpGateway` implements **MCP Streamable HTTP (`2025-03-26`)**:
+
+- **`POST /mcp`**: Executes JSON-RPC 2.0 requests (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`). Calling `initialize` mints a session ID returned in the `Mcp-Session-Id` response header.
+- **`GET /mcp`**: Opens a persistent `text/event-stream` SSE channel bound to `Mcp-Session-Id` for real-time `part-updated` push notifications.
+- **`DELETE /mcp`**: Terminates the session and closes attached SSE streams (`204 No Content`).
+
+### Remote MCP Tool Catalog
+
+| Tool | Required Scope | Annotations | Behavior |
+| :--- | :--- | :--- | :--- |
+| `cad_generate_part` | `cad:write` | `readOnlyHint: false` | Evaluates a parametric B-rep solid (`flange` \| `bracket` \| `enclosure`) in `@barocss/cad-model`, computes exact volume/mass/bounds, exports STEP AP214, saves `.bcad` + `.step` into `PersistentCloudVault`, creates a Cloud Share link, and returns `_meta["openai/outputTemplate"] = "ui://widget/barocss-cad-preview.html"`. |
+| `cad_update_part` | `cad:write` | `idempotentHint: true` | Updates `width`, `depth`, `height`, or `boreRadius` for `partId`, rebuilds the B-rep solid & STEP file, broadcasts SSE `part-updated`, and returns refreshed mesh + mass metrics. |
+| `cad_export_step` | `cad:read` | `readOnlyHint: true` | Returns STEP AP214 byte size, SHA-256 digest, download URL, and ISO-10303-21 header preview. |
+| `plm_where_used` | `cad:read` | `readOnlyHint: true` | O(1) parent-assembly impact lookup in `PersistentPlmVaultStore` (e.g. `COTS-M6-BOLT` -> `SUB-DRIVE-200`, `ASM-ROVER-100`). |
+| `plm_bom_summary` | `cad:read` | `readOnlyHint: true` | Returns revision counts, released counts, ECO packages, and full rolled-up MBOM (`totalMassG`, `totalCostUsd`). |
+| `cloud_list_libraries` | `cad:read` | `readOnlyHint: true` | Lists published Team Standard-Parts Libraries in `PersistentCloudVault`. |
+
+### Calling Remote `/mcp` with `curl`
+
+```bash
+# 1. Initialize Streamable HTTP session and capture Mcp-Session-Id
+SESSION_ID=$(curl -s -D - -X POST "$ORIGIN/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}' \
+  | grep -i '^mcp-session-id:' | awk '{print $2}' | tr -d '\r')
+
+# 2. Generate a parametric flanged housing
+curl -s -X POST "$ORIGIN/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "cad_generate_part",
+      "arguments": {
+        "title": "Actuator Flange Mount",
+        "preset": "flange",
+        "width": 104,
+        "depth": 104,
+        "height": 38,
+        "boreRadius": 14,
+        "holeCount": 4
+      }
+    }
+  }' | jq '.result.structuredContent | {partId, metrics, studioShareUrl, stepDownloadUrl}'
+
+# 3. Query PLM Where-Used & BOM Rollup
+curl -s -X POST "$ORIGIN/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plm_where_used","arguments":{"partNumber":"COTS-M6-BOLT"}}}' | jq
+
+# 4. Close session cleanly
+curl -s -X DELETE "$ORIGIN/mcp" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION_ID"
+```
+
+## 4. OpenAI ChatGPT Apps SDK Interactive 3D Widget (`text/html+skybridge`)
+
+Legacy ChatGPT Plugins have been superseded by **ChatGPT Apps SDK** built on top of Remote MCP + sandboxed `text/html+skybridge` widgets.
+
+### How BaroCSS CAD Integrates with ChatGPT Apps SDK
+
+1. **Tool Metadata Binding**: Both `cad_generate_part` and `cad_update_part` declare:
+   ```json
+   "_meta": {
+     "openai/outputTemplate": "ui://widget/barocss-cad-preview.html",
+     "openai/toolInvocation/invoking": "Building parametric B-rep solid in BaroCSS CAD Cloud…",
+     "openai/toolInvocation/invoked": "Parametric 3D CAD solid ready."
+   }
+   ```
+2. **Widget Resource Delivery**: ChatGPT calls `resources/read` for `ui://widget/barocss-cad-preview.html` and receives the self-contained HTML5 widget with MIME type `text/html+skybridge`.
+3. **Zero-Dependency 3D B-rep Canvas**: The widget renders the evaluated B-rep triangle mesh (`previewMesh.positions`, `previewMesh.indices`) with interactive drag-to-orbit, scroll-to-zoom, and `Iso` / `Top` / `Front` / `Right` camera presets — no external CDN scripts or heavy WebGL libraries required.
+4. **Live Parameter Round-Trip**:
+   - Inside ChatGPT, clicking **Apply Parameters via Remote MCP** calls `window.openai.callTool('cad_update_part', { partId, width, depth, height, boreRadius })` and updates the 3D solid + mass/volume cards in place.
+   - Outside ChatGPT (when opened directly at `GET /widgets/cad-preview?partId=...`), the same button posts directly to `POST /mcp`.
+5. **Studio & Manufacturing Handoff**:
+   - **Open in BaroCSS CAD Studio →** opens the full 5-workspace CAD Studio pre-pointed at the persisted Cloud Share (`/?cloudServer=...&share=sh_...`).
+   - **Download STEP (AP214)** streams the real `ISO-10303-21` B-rep solid from `/widgets/cad-preview/:partId/export.step`.
+
+### Connecting to ChatGPT or Claude Remote Connectors
+
+1. Deploy CAD Cloud behind HTTPS (for example `https://cad-cloud.example.com`).
+2. In **ChatGPT** (Settings → Apps / Developer Mode → Add App) or **Claude** (Settings → Connectors → Add Custom Connector):
+   - **MCP Server URL**: `https://cad-cloud.example.com/mcp`
+   - **Authentication**: OAuth 2.1 (auto-discovered via `/.well-known/oauth-protected-resource`)
+3. Approve the `cad:read cad:write` consent prompt.
+4. Prompt naturally:
+   - *"Design a 104 mm aluminum actuator flange mount with a 14 mm center bore and 4 mounting holes, then show me the 3D preview."*
+   - *"Increase height to 46 mm and tell me the new Al-6061 mass."*
+   - *"Check where `COTS-M6-BOLT` is used in our PLM vault and summarize the assembly BOM."*
+
+## 5. Cloud Vault, Live Collaboration & PLM REST API
+
+In addition to `/mcp`, the same server powers CAD Studio's **Versions** and **PLM Vault** panels:
+
+| Surface | Key Endpoints | Highlights |
+| :--- | :--- | :--- |
+| **Cloud Project Store** | `GET/PUT/DELETE /api/v1/projects/:id/files/*` | Content-addressed SHA-256 blob storage, atomic manifest writes, optimistic ETag concurrency (`If-Match` / `If-None-Match` → `412`). |
+| **Share Links & Team Libraries** | `POST /api/v1/projects/:id/shares`, `GET /api/v1/shares/:shareId`, `GET/POST /api/v1/libraries` | Durable read/edit links + publishable standard-parts catalogs. |
+| **Live Multi-User Collab** | `GET /api/v1/collab/rooms/:id/stream`, `POST .../join`, `POST .../ops`, `POST .../pins` | Real-time SSE teammate presence, HLC LWW CRDT parameter sync, and durable face-anchored 3D review pins. |
+| **Persistent PLM Vault** | `GET /api/v1/plm/vault`, `POST /api/v1/plm/revisions`, `POST .../approve`, `POST /api/v1/plm/eco`, `GET .../where-used`, `GET .../bom` | Immutable `RELEASED` `409` protection, ECO release gate `422` enforcement, O(1) Where-Used impact, and ERP BOM CSV/JSON exports. |
+
+## Related Guides
+
+- [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp)
+- [Desktop App (Tauri v2) & Unified AI Model Router](/guide/desktop-app)
+- [Embedding & Self-Hosting](/guide/embedding)
+- [Projects and Versions in Studio](/studio/projects)
 
 ---
 
@@ -303,6 +1072,9 @@ On browsers without WebGPU (Firefox, Safari, VMs, headless environments), BaroCS
 
 ## Related Pages
 
+- [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp)
+- [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app)
+- [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp)
 - [Quick-Fit & Casual Studio](/studio/quick-fit)
 - [BaroCSS Review](/studio/review)
 - [React CAD SDK (`@barocss/cad-react/sdk`)](/packages/cad-react/sdk)
@@ -10669,7 +11441,7 @@ These captures show the deterministic proposal lifecycle exercised against the r
 
    ![The chat column showing thinking, tool calls, the refused direct batch, and proposal P1](/shots/agent/proposals/refused-then-proposed.png)
 
-Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
+Continue to [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp), [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app), [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp), [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
 
 ---
 
@@ -11173,6 +11945,10 @@ The studio's tools also run outside the browser:
 
 Both use the same tool layer as the studio's chat, with the same gates and the same proposals, and the same tool
 contract (see [Tools](/agent/tools)). Both work on local files only.
+
+::: tip Looking for the full distribution guides?
+See [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp) for `barocss-cad init`, `SKILL.md`, and the bi-directional SSE Live Studio bridge, [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app) for the bundled desktop daemon and Ollama discovery, or [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp) for OAuth 2.1 PKCE and Streamable HTTP `/mcp`.
+:::
 
 ## cad-mcp: the tools over MCP
 

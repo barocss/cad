@@ -56,9 +56,9 @@ See [Shop rows](/studio/rows) for all supported manufacturing tables.
 
 Studio ships a provider-agnostic AI runtime with three connection modes in the Chat header:
 
-1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini), including automatic multi-angle visual self-verification.
+1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, Gemini, OpenRouter, or local Ollama via the Model Router) — see [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app).
 2. **Local CLI bridge.** Connect Studio to your local CLI session for workspace-assisted workflows.
-3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/) or the [Headless CLI & MCP guide](/agent/cli).
+3. **External coding agents (MCP).** Install the official `barocss-cad` skill and bi-directional live Studio bridge for Claude Code or OpenAI Codex in one command (`barocss-cad init --client claude,codex`) — see [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp) or [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp).
 
 Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D Spatial Pin** inline prompt, or open **Chat** to describe larger changes:
 
