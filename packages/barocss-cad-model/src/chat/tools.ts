@@ -40,7 +40,7 @@ import { VIEW_HANDLERS } from './part/views';
 import { HISTORY_HANDLERS, moveOpsWith } from './part/history';
 import { VERSION_HANDLERS } from '../versions/tools';
 import { ASSEMBLY_CHANGES, PROPOSAL_HANDLERS, acceptProposalWith, autonomy, changesPart, previewProposalWith, proposalNeededAtL2, proposalOfWith, proposeWith, rebaseProposalWith, type Decider } from './part/proposals';
-import { BATCHABLE, MUTATORS, PART_SCOPED, describe, unknownArguments } from './toolDefinitions';
+import { BATCHABLE, MUTATORS, PART_SCOPED, TOOLS, describe, unknownArguments } from './toolDefinitions';
 import { isObj, isVec3 } from '../util/guards';
 import { revisionOf } from '../util/revision';
 import { BROWSER_PROPOSAL_AUTHOR, browserExtrudeTarget, browserHoleTarget, canProposeBrowserPrimitive,
@@ -206,11 +206,83 @@ const partReply = (content: string, inst: PartInstance, shop: { provenance: unkn
  * tool with `part` set to an instance id builds that part (in its own coordinates), and the assembly is
  * re-solved after it, as after a change of the base part.
  */
+type SchemaLike = {
+  type?: string | readonly string[];
+  anyOf?: readonly SchemaLike[];
+  oneOf?: readonly SchemaLike[];
+  properties?: Record<string, SchemaLike>;
+};
+
+function schemaExpectedKind(schema: SchemaLike | undefined): 'object' | 'array' | 'either' | null {
+  if (!schema) return null;
+  const types = new Set<string>();
+  const collect = (s: SchemaLike | undefined) => {
+    if (!s) return;
+    if (typeof s.type === 'string') types.add(s.type);
+    else if (Array.isArray(s.type)) for (const t of s.type) if (typeof t === 'string') types.add(t);
+    if (Array.isArray(s.anyOf)) for (const sub of s.anyOf) collect(sub);
+    if (Array.isArray(s.oneOf)) for (const sub of s.oneOf) collect(sub);
+  };
+  collect(schema);
+  if (types.has('string')) return null;
+  const hasObj = types.has('object');
+  const hasArr = types.has('array');
+  if (hasObj && hasArr) return 'either';
+  if (hasObj) return 'object';
+  if (hasArr) return 'array';
+  return null;
+}
+
+const TOOL_SCHEMA_MAP = new Map<string, Record<string, SchemaLike>>(
+  TOOLS.map(t => [t.name, ((t.input_schema as SchemaLike | undefined)?.properties ?? {})]),
+);
+
+/**
+ * Unwraps JSON-stringified object/array arguments sent by MCP clients (e.g. Claude Code CLI 2.1.x)
+ * for consolidated v2 tools whose frozen `tools-v2.json` schema declares only `{ action }`.
+ * Strict string properties are never parsed.
+ */
+export function coerceSerializedJsonArgs(
+  toolName: string,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const props = TOOL_SCHEMA_MAP.get(toolName);
+  if (!props) return raw;
+  let next: Record<string, unknown> | null = null;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') continue;
+    const expected = schemaExpectedKind(props[key]);
+    if (!expected) continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    if (expected === 'array' && !trimmed.startsWith('[')) continue;
+    if (expected === 'object' && !trimmed.startsWith('{')) continue;
+    if (expected === 'either' && !trimmed.startsWith('[') && !trimmed.startsWith('{')) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const valid =
+        expected === 'array'
+          ? Array.isArray(parsed)
+          : expected === 'object'
+            ? !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            : !!parsed && typeof parsed === 'object';
+      if (valid) {
+        if (!next) next = { ...raw };
+        next[key] = parsed;
+      }
+    } catch {
+      // Leave invalid JSON intact so the handler reports its standard validation error.
+    }
+  }
+  return next ?? raw;
+}
+
 export async function runTool(state: ChatState, name: string, input: unknown, evaluate: Evaluate): Promise<ToolOutcome> {
   // (A consolidated tool, A5.3: the v1 call it stands for, under the same gates.)
   [name, input] = viaV2(name, input);
   const v1 = v1Call(name, input);
   if (v1) { if ('error' in v1) return fail(state, v1.error); name = v1.name; input = v1.args; }
+  if (isObj(input)) input = coerceSerializedJsonArgs(name, input);
   // (Autonomy L1: the agent proposes, the user changes the part, D41.)
   const level = autonomy(state);
   if (level === 1 && changesPart(name, input)) return fail(state, 'At autonomy L1 the agent only proposes: make this change with propose, and the user accepts it in the studio.');
@@ -251,7 +323,7 @@ async function runToolUnchecked(state: ChatState, name: string, input: unknown, 
     if (v1) { if ('error' in v1) return fail(state, v1.error); name = v1.name; input = v1.args; }
   }
   if (name === 'describe') { const d = describe(isObj(input) ? input : {}); return 'error' in d ? fail(state, String(d.error)) : { state, content: json(d), isError: false, changed: false, summary: 'described' }; }
-  const args = isObj(input) ? input : {};
+  const args = isObj(input) ? coerceSerializedJsonArgs(name, input) : {};
   // (A9-3: an argument the tool does not take is refused, named — never dropped, so a call never says it did what it ignored.)
   // O24(d): refuse explicit connector joints' forbidden raw fields before the generic unknown-argument gate.
   if (name === 'add_mate' || name === 'edit_mate') {

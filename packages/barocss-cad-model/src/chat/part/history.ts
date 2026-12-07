@@ -30,6 +30,15 @@ export async function runOps(dispatch: PartRun, state: ChatState, input: unknown
   let cur: ChatState = state;
   for (let k = 0; k < ops.length; k++) {
     let op = ops[k] as Record<string, unknown>;
+    if (isObj(op) && typeof op.args === 'string') {
+      const trimmed = op.args.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          if (isObj(parsed)) op = { ...op, args: parsed };
+        } catch { /* leave intact for validation error */ }
+      }
+    }
     // (An op may name a consolidated tool, A5.3: it is kept as the v1 call, so a proposal replays the same.)
     if (isObj(op) && typeof op.tool === 'string') { const v1 = v1Call(op.tool, op.args); if (v1 && !('error' in v1)) op = { ...op, tool: v1.name, args: v1.args }; }
     if (!isObj(op) || typeof op.tool !== 'string' || !BATCHABLE.has(op.tool)) return { fail: fail(state, `op ${k}: tool is one of ${[...BATCHABLE].join(', ')}.`, { kept: 'nothing was applied' }) };
