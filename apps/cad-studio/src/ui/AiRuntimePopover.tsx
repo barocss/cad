@@ -21,6 +21,8 @@ export interface AiRuntimePopoverProps {
   probingLocal?: boolean;
   /** Render popover aligned right (Chat header) or above (Quickstart overlay). */
   placement?: 'below-right' | 'above-right';
+  /** Compact header mode (used inside the narrow Chat header) so the badge shows `shortLabel` without ellipsis clipping. */
+  compact?: boolean;
   /** Optional controlled open signal (e.g. triggered from Chat setup button). */
   open?: boolean;
   onOpenChange?(open: boolean): void;
@@ -41,6 +43,7 @@ export function AiRuntimePopover({
   resolved,
   probingLocal = false,
   placement = 'below-right',
+  compact = false,
   open: controlledOpen,
   onOpenChange,
   onUpdateSettings,
@@ -113,7 +116,7 @@ export function AiRuntimePopover({
         onClick={() => setOpen(!isOpen)}
       >
         <span className={`ai-runtime-dot tone-${resolved.badgeTone}`} aria-hidden="true" />
-        <span className="ai-runtime-label">{resolved.mode === 'local-mcp' && resolved.enabled ? 'Local MCP Connected' : resolved.shortLabel}</span>
+        <span className="ai-runtime-label">{!compact && resolved.mode === 'local-mcp' && resolved.enabled ? 'Local MCP Connected' : resolved.shortLabel}</span>
         <Icon name={isOpen ? 'expand_less' : 'expand_more'} small />
       </button>
 
