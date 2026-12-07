@@ -10,7 +10,9 @@ import { encodeStudioFile, rectanglePart, type StudioDoc } from '@barocss/cad-mo
 import type { EcoGateChecks, HlcTimestamp } from '@barocss/cad';
 import type { CloudShareAccess, PublishTeamPartInput, TeamLibrary, TeamLibraryPart } from '../src/storage/cloudStore';
 import { CollabRoomHub } from './collabRoomHub';
+import { OAuth21Server } from './oauth21Server';
 import { PersistentPlmVaultStore, type PlmCheckInInput } from './plmVaultStore';
+import { RemoteMcpGateway } from './remoteMcpGateway';
 
 export interface CloudPlmServerOptions {
   /** Directory on disk where projects, blobs, shares, and libraries are persisted. */
@@ -23,6 +25,14 @@ export interface CloudPlmServerOptions {
   readonly maxBodyBytes?: number;
   /** Whether to seed starter standard parts in Team Libraries when the catalog is empty. Default: true. */
   readonly seedStarterLibraries?: boolean;
+  /** Require OAuth 2.1 PKCE Bearer access tokens on `/mcp`. Default: false (enable in production). */
+  readonly requireOAuth?: boolean;
+  /** Optional HMAC secret for signing OAuth 2.1 access tokens. */
+  readonly oauthSecret?: string;
+  /** Optional public origin override (e.g. `https://cad.example.com`) for OAuth metadata & Studio links. */
+  readonly publicOrigin?: string;
+  /** Optional Studio web app origin for "Open in BaroCSS CAD Studio" links. */
+  readonly studioWebOrigin?: string;
 }
 
 export interface PersistedFileRecord {
@@ -467,14 +477,25 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
   const plmStore = new PersistentPlmVaultStore(options.dataDir, {
     seedStarterAssembly: options.seedStarterLibraries,
   });
+  const oauth = new OAuth21Server({
+    ...(options.oauthSecret ? { signingSecret: options.oauthSecret } : {}),
+    ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}),
+  });
+  const remoteMcp = new RemoteMcpGateway({
+    vault,
+    plmStore,
+    oauth,
+    requireOAuth: options.requireOAuth ?? process.env.CAD_CLOUD_REQUIRE_OAUTH === '1',
+    ...(options.studioWebOrigin ? { studioWebOrigin: options.studioWebOrigin } : {}),
+  });
   const corsOrigin = options.corsOrigin ?? '*';
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
 
   const setCors = (res: ServerResponse) => {
     res.setHeader('Access-Control-Allow-Origin', corsOrigin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-Match, If-None-Match, X-Barocss-Part-Meta');
-    res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Barocss-Tag');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-Match, If-None-Match, X-Barocss-Part-Meta, Mcp-Session-Id');
+    res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Barocss-Tag, Mcp-Session-Id');
   };
 
   const sendJson = (res: ServerResponse, status: number, payload: unknown, extraHeaders: Record<string, string> = {}) => {
@@ -513,8 +534,21 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
         shareCount: s.shareCount,
         activeCollabRooms: collabHub.activeRoomCount(),
         plmRevisionCount: plmStore.revisionCount(),
+        remoteMcpEndpoint: '/mcp',
+        oauthDiscovery: '/.well-known/oauth-protected-resource',
+        chatgptWidgetPreview: '/widgets/cad-preview',
       });
       return;
+    }
+
+    // OAuth 2.1 PKCE discovery & token endpoints (`/.well-known/oauth-*`, `/oauth/*`)
+    if (pathname.startsWith('/.well-known/oauth-') || pathname.startsWith('/oauth/')) {
+      if (await oauth.handleRequest(req, res, parsedUrl, pathname)) return;
+    }
+
+    // Remote Streamable HTTP MCP (`/mcp`) + ChatGPT Apps SDK interactive 3D widget (`/widgets/cad-preview`)
+    if (pathname === '/mcp' || pathname === '/widgets/cad-preview' || pathname.startsWith('/widgets/cad-preview/')) {
+      if (await remoteMcp.handleRequest(req, res, parsedUrl, pathname)) return;
     }
 
     // Optional Bearer Token authentication (supports `?token=` query param for browser EventSource SSE)
