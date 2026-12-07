@@ -139,7 +139,7 @@ export function useStudioChat(props: ChatPanelProps) {
     }
     if (done.end === 'error') notices.push(done.error ?? 'The chat request failed.');
     if (done.end === 'aborted') notices.push(doc ? 'Stopped. The changes made so far are kept (one undo removes them).' : 'Stopped.');
-    latest.current.onPreview(null);
+    latest.current.onPreview(null, null);
     setLivePreviewBodies(null);
     if (doc) {
       const openBefore = (base.proposals ?? []).filter(p => p.status === 'open').length;
@@ -285,12 +285,15 @@ export function useStudioChat(props: ChatPanelProps) {
     const attachmentIsCurrent = approval || faceDiagnosis ? () =>
       approval?.documentIsCurrent() !== false && faceDiagnosis?.isCurrent() !== false : undefined;
     if (attachmentIsCurrent) attachmentSessionContext.current = attachmentIsCurrent;
-    const previews = latestPump((d: StudioDoc) => latest.current.evaluate(d), bodies => {
-      if (turn.current?.previews === previews && bodies) {
-        setLivePreviewBodies(bodies.length);
-        latest.current.onPreview(bodies);
-      }
-    });
+    const previews = latestPump(
+      (d: StudioDoc) => latest.current.evaluate(d).then(bodies => (bodies ? { doc: d, bodies } : null)),
+      result => {
+        if (turn.current?.previews === previews && result) {
+          setLivePreviewBodies(result.bodies.length);
+          latest.current.onPreview(result.bodies, result.doc);
+        }
+      },
+    );
     setLivePreviewBodies(null);
     setLastDirectApply(null);
     let end!: (stopped: string[]) => void;

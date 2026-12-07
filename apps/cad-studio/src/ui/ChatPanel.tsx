@@ -77,7 +77,7 @@ export interface ChatPanelProps {
   studioContext?(): StudioTurnContext;
   /** On-demand live viewport PNG capture (opt-in per turn). */
   captureViewport?(): Promise<ViewportSnapshotCaptureResult>;
-  onPreview(bodies: BodyResult[] | null): void;
+  onPreview(bodies: BodyResult[] | null, doc?: StudioDoc | null): void;
   /** The whole evaluation of a document (the merge of a turn onto edits made during it checks each step, O133). */
   check(doc: StudioDoc): Promise<EvalResult | null>;
   /** The turn's part, once; `merged`: it was merged onto edits the person made while it ran (O133). */

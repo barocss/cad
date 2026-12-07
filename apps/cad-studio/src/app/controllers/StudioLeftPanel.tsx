@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useMemo } from 'react';
 import type { PartInstance } from '@barocss/cad-model/doc';
 import { linkSource } from '../../storage/linked';
+import { resolveLeftPanelTreeModel } from '../studioLiveTreeModel';
 import { LeftNavigationPanel } from '../../ui/LeftNavigationPanel';
 import { ModelBrowser } from '../../ui/ModelBrowser';
 import { countRenderedInstanceBodies, resolveBrowserBodyReadout } from '../../ui/studioBodyReadout';
@@ -18,6 +19,7 @@ const VersionsPanel = lazy(() => import('../../storage/VersionsPanel').then(m =>
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
     doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews, referenceCanvases,
+    chatRunning, previewBodies, chatPreviewDoc,
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, setMenu,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
@@ -70,14 +72,25 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
       : null,
   } : null;
 
+  const treeModel = resolveLeftPanelTreeModel({
+    doc,
+    evaluated,
+    namesDoc,
+    bodies,
+    fresh,
+    chatRunning,
+    previewBodies,
+    chatPreviewDoc,
+  });
+
   const paramCount = Object.keys(doc.parameters).length + drivenState.entries.length;
   const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances) + c.meshAssembly.bodyCount;
   const browserReadout = resolveBrowserBodyReadout({
-    rootBodyCount: bodies.length,
-    instanceCount: doc.instances?.length ?? 0,
+    rootBodyCount: treeModel.bodies.length,
+    instanceCount: treeModel.doc.instances?.length ?? 0,
     renderedInstanceBodyCount,
-    fresh,
-    busy,
+    fresh: treeModel.fresh,
+    busy: treeModel.livePreviewActive ? false : busy,
     instancesBusy: placedBusy,
   });
   const badges = useMemo(
@@ -99,13 +112,13 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
           ref={referenceBrowser}
           embedded
           model={{
-            doc,
-            evaluated,
-            namesDoc,
-            bodies,
+            doc: treeModel.doc,
+            evaluated: treeModel.evaluated,
+            namesDoc: treeModel.namesDoc,
+            bodies: treeModel.bodies,
             generation: docGeneration,
-            fresh,
-            busy,
+            fresh: treeModel.fresh,
+            busy: treeModel.livePreviewActive ? false : busy,
             renderedInstanceBodyCount,
             instancesBusy: placedBusy,
           }}
@@ -148,7 +161,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             },
             cuts: { editing: cutDraft?.editing ?? null, onEdit: cutEditor.open, onDelete: deleteCut },
             direct: { selected: directSel, actions: { retarget: retargetActiveSweep, commit: commitDirect, selectGeometry: setDirectSel, selectModel: setSelection } },
-            locked: !!active || !!sketch || rendering || drawing,
+            locked: !!active || !!sketch || rendering || drawing || treeModel.livePreviewActive,
           }}
         />
       ) : null}
