@@ -52,6 +52,22 @@ export interface DrawingMetadataProps {
   onRefused(message: string): void;
 }
 
+export const INLINE_TITLE_FIELD_KEYS = ['number', 'material', 'drawnBy'] as const;
+
+export function applyInlineTitleBlockField(
+  current: DrawingTitleBlock,
+  key: (typeof TITLE_FIELDS)[number][0],
+  rawValue: string,
+): DrawingTitleBlock {
+  const value = rawValue.trim();
+  const next: DrawingTitleBlock = {
+    ...current,
+    ...(value ? { template: 'extended' } : {}),
+  };
+  delete next[key];
+  return value ? { ...next, [key]: value } : next;
+}
+
 export function DrawingMetadata({ settings, wholeSettings = settings, onChange, onRefused }: DrawingMetadataProps) {
   const block = settings.titleBlock ?? { template: 'basic' }, rows = settings.revisions ?? [];
   const summaries = revisionLocationSummaryMap(wholeSettings);
@@ -73,13 +89,34 @@ export function DrawingMetadata({ settings, wholeSettings = settings, onChange, 
     const next = { ...settings, revisions };
     onChange(settings.tables?.some(t => t.from === 'revisions') ? next : withTable(next, 'revisions', true)); setDescription(''); setEco('');
   };
+  const inlineFields = TITLE_FIELDS.filter(([key]) => (INLINE_TITLE_FIELD_KEYS as readonly string[]).includes(key));
+  const extraFields = TITLE_FIELDS.filter(([key]) => !(INLINE_TITLE_FIELD_KEYS as readonly string[]).includes(key));
+  const commitField = (key: (typeof TITLE_FIELDS)[number][0], value: string) => {
+    setBlock(applyInlineTitleBlockField(block, key, value));
+  };
   return <>
     <label className={FIELD}><span>Title block</span><NativeSelect className={CONTROL} aria-label="Title block template" value={block.template} onChange={e => setBlock({ ...block, template: e.target.value as DrawingTitleBlock['template'] })}>
       <option value="basic">Basic</option><option value="extended">Extended</option>
     </NativeSelect></label>
-    {block.template === 'extended' && <details aria-label="Title block fields"><summary>Title block fields</summary>
-      {TITLE_FIELDS.map(([key, label]) => <MetadataField key={key} label={label} value={block[key] ?? ''} set={value => { const next = { ...block }; delete next[key]; setBlock(value ? { ...next, [key]: value } : next); }} />)}
-    </details>}
+    <div
+      data-title-block-inline-fields
+      className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/40 p-2"
+    >
+      <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+        Title Block Fields
+      </div>
+      {inlineFields.map(([key, label]) => (
+        <MetadataField key={key} label={label} value={block[key] ?? ''} set={value => commitField(key, value)} />
+      ))}
+      <details aria-label="Title block fields">
+        <summary className="text-[11px] text-muted-foreground">More title block fields</summary>
+        <div className="mt-1 flex flex-col gap-1">
+          {extraFields.map(([key, label]) => (
+            <MetadataField key={key} label={label} value={block[key] ?? ''} set={value => commitField(key, value)} />
+          ))}
+        </div>
+      </details>
+    </div>
     <details aria-label="Revision history"><summary>Revision history ({rows.length})</summary>
       <label className={FIELD}><span>Revision table</span><input className={TICK} type="checkbox" aria-label="Revision table" checked={!!settings.tables?.some(t => t.from === 'revisions')} onChange={e => onChange(withTable(settings, 'revisions', e.target.checked))} /></label>
       {rows.map(r => {
