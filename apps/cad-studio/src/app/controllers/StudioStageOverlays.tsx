@@ -118,9 +118,9 @@ export function StudioStageOverlays({
     stepAsk, stlAsk,
     active, chatRunning, previewBodies, chatAndHealth, aiRuntime,
     showQuickstart, setQuickstartDismissed, handleQuickstartPrompt, handleQuickstartCard,
-    handleQuickstartDrop, activeSurfacedParams, setSurfacedParams, handleQuickParameterChange, parameterActions,
-    proposals, massReady, placedPreviewEnabled, proposalReviewRecovery,
-    spatialPinPrompt, workspace, showLeftTab, browserOpen, leftPanelHidden, leftPanelTab, enterQuickFit, activeDomainPacks, activateDomainPack,
+    handleQuickstartDrop,
+    proposals, massReady, placedPreviewEnabled, proposalReviewRecovery, editChangeDiff, compareOverlay,
+    spatialPinPrompt, workspace, activeDomainPacks, activateDomainPack,
     requestSketchWorkspace,
   } = c;
   const readGpuDrivenStats = useCallback(
@@ -287,26 +287,46 @@ export function StudioStageOverlays({
           />
         </Suspense>
       )}
-      {!showQuickstart && !proposals.ghost && !variantExplorerOpen && !spatialPinPrompt.open && !(browserOpen && !leftPanelHidden && leftPanelTab === 'specs') && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
-        <QuickParameterSliders
-          parameters={doc.parameters}
-          surfacedNames={activeSurfacedParams}
-          busy={busy}
-          lastMs={lastMs}
-          resetScopeKey={docGeneration}
-          onChangeParameter={handleQuickParameterChange}
-          onResetParameters={restored => {
-            parameterActions.submit({
-              parameters: { ...doc.parameters, ...restored },
-              nodes: doc.nodes,
-              configurations: doc.configurations,
-            });
-          }}
-          onOpenAllParameters={() => showLeftTab('specs')}
-          onOpenQuickFit={() => enterQuickFit()}
-          onDismiss={() => setSurfacedParams([])}
-        />
-      )}
+      {!showQuickstart && !proposals.ghost && !compareOverlay && editChangeDiff.overlay && (() => {
+        const summary = summarizeEditDiffOverlay(editChangeDiff.overlay);
+        if (!summary) return null;
+        return (
+          <div className="edit-diff-pill" role="status" aria-label="Geometry change diff">
+            <span className="edit-diff-title">{editChangeDiff.source === 'gizmo' ? 'Gizmo diff' : 'Param diff'}</span>
+            {summary.addedText && (
+              <span className="edit-diff-chip is-add mono">
+                <span className="edit-diff-dot" />
+                {summary.addedText} added
+              </span>
+            )}
+            {summary.removedText && (
+              <span className="edit-diff-chip is-remove mono">
+                <span className="edit-diff-dot" />
+                {summary.removedText} removed
+              </span>
+            )}
+            <button
+              type="button"
+              className={'edit-diff-btn' + (editChangeDiff.pinned ? ' is-pinned' : '')}
+              aria-label="Pin change diff"
+              aria-pressed={editChangeDiff.pinned}
+              title={editChangeDiff.pinned ? 'Unpin diff overlay' : 'Keep diff overlay visible'}
+              onClick={editChangeDiff.togglePin}
+            >
+              {editChangeDiff.pinned ? 'Pinned' : 'Pin'}
+            </button>
+            <button
+              type="button"
+              className="edit-diff-btn"
+              aria-label="Dismiss change diff"
+              title="Clear diff overlay"
+              onClick={editChangeDiff.clear}
+            >
+              <Icon name="close" small />
+            </button>
+          </div>
+        );
+      })()}
 
       {!rendering && !drawing && !sketch && !active && !proposals.ghost && !variantExplorerOpen && (workspace === 'Design' || workspace === 'Assemble') && (
         <ContextualActionChips
