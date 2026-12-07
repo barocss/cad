@@ -336,7 +336,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   lattice: { selection: 'none: the part (one body) hollowed by hollow (its exact closed shell); the lattice is a separate mesh body inside it, in the mass and 3MF', values: { cell: 'the gyroid\u2019s period L', thickness: 'the band k: the lattice is |G| \u2264 k, 0 < k < 1.5 (k 0.6: about 39% solid)', h: 'voxel size of the field (at most cell/4)' } },
   'split-bed': { selection: 'none: the part (one body); the document\u2019s printer and print direction (axis-aligned) decide the bed', values: { connector: 'dowel (a separate pin, a bore in both pieces) | plug (a pin made one with the lower piece)', d: 'pin diameter', length: 'pin length (half in each piece)', count: 'connectors per cut, 1–8', fit: 'radial clearance of each bore over its pin (default: the printing process\u2019s fit gap)', wall: 'least material round a bore' } },
   split: { selection: 'bodies: [one body]', values: { axis: 'normal of the cutting plane: x | y | z | n (any direction: nx, ny, nz)', at: 'plane position (axis n: the value of nx·x + ny·y + nz·z on the plane — x + y = at for 1, 1, 0, a mitre)', nx: 'axis n: the normal\'s X', ny: 'its Y', nz: 'its Z' } },
-  union: { selection: 'bodies: [two bodies]', values: {} },
+  union: { selection: 'bodies: [two or more bodies]', values: {} },
   difference: { selection: 'bodies: [body to cut, tool body]', values: {} },
   intersect: { selection: 'bodies: [two bodies]', values: {} },
   'explode-text': {
