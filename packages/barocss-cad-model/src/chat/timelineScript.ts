@@ -293,9 +293,15 @@ function collectPartSteps(
     }
     for (const rawKey of Object.keys(doc.bodies).sort()) {
       const look = doc.bodies[rawKey] as BodyLook | undefined;
-      if (!look?.material) continue;
+      if (!look?.material && !look?.color && look?.opacity === undefined && !look?.name) continue;
       const mappedLk = renameBodyKey(rawKey, idMap);
       const targets = lookToOutputKeys.get(mappedLk) ?? [mappedLk];
+      const lookParts = [
+        look.material,
+        look.color,
+        look.opacity !== undefined ? `opacity ${look.opacity}` : undefined,
+        look.name ? `"${look.name}"` : undefined,
+      ].filter(Boolean);
       steps.push({
         step: nextStep(),
         scope,
@@ -304,9 +310,12 @@ function collectPartSteps(
         args: {
           ...(scope === 'base' ? {} : { part: scope }),
           bodies: targets,
-          material: look.material,
+          ...(look.material ? { material: look.material } : {}),
+          ...(look.color ? { color: look.color } : {}),
+          ...(look.opacity !== undefined ? { opacity: look.opacity } : {}),
+          ...(look.name ? { name: look.name } : {}),
         },
-        label: `${scope}: set material ${look.material} on ${targets.join(', ')}`,
+        label: `${scope}: set ${lookParts.join(' / ')} on ${targets.join(', ')}`,
       });
     }
   }
