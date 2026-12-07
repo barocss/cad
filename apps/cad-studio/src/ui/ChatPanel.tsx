@@ -117,6 +117,10 @@ export interface ChatPanelProps {
   proposalBusy?: boolean;
   onAcceptProposal?(p: Proposal): void;
   onRejectProposal?(p: Proposal): void;
+  /** Whether the document has an undoable step (for 1-click Undo turn after direct AI apply). */
+  canUndo?: boolean;
+  /** Revert the most recent committed step (one AI turn). */
+  onUndo?(): void;
   /** Open the Generative Variant Explorer overlay when user asks for alternatives or clicks the trigger (#937). */
   onExploreVariants?(prompt?: string): void;
 }
@@ -234,6 +238,8 @@ export function ChatPanel(props: ChatPanelProps) {
 
   const enabled = !!status?.enabled;
   const activeMode: 'agent' | 'instant' = copilotMode === 'instant' ? 'instant' : 'agent';
+  const latestAssistant = running ? [...messages].reverse().find(m => m.role === 'assistant') : undefined;
+  const activeStepCount = latestAssistant ? latestAssistant.parts.filter(p => p.type === 'dynamic-tool').length : 0;
   return (
     <aside className="card chat" aria-label="Chat"
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
@@ -344,7 +350,41 @@ export function ChatPanel(props: ChatPanelProps) {
               {m.parts.some(p => p.type === 'file') && <div className="chat-thumbs">{m.parts.map((p, k) => p.type === 'file' ? <img key={k} src={p.url} alt={p.filename ?? 'image'} title={p.filename} /> : null)}</div>}
               {compactLocalPaths(m.parts.map(p => p.type === 'text' ? p.text : '').join(''))}</Message>
           : <Fragment key={m.id}>{m.parts.map((p, k) => <ChatPart key={k} part={p} {...props} taskRunBlocked={running || !!props.blocked} runStatuses={statuses} />)}</Fragment>)}
-        {running && <div className="chat-msg notice busy">Working…</div>}
+        {running && (
+          <div className="chat-msg notice busy chat-live-status" role="status" data-chat-live-status="true">
+            <span className="chat-live-dot" aria-hidden="true" />
+            <span>
+              {chat.livePreviewBodies !== null
+                ? `Building live · ${activeStepCount || 1} step${activeStepCount === 1 ? '' : 's'} · ${chat.livePreviewBodies} ${chat.livePreviewBodies === 1 ? 'body' : 'bodies'}`
+                : activeStepCount > 0
+                  ? `Working… · ${activeStepCount} step${activeStepCount === 1 ? '' : 's'}`
+                  : 'Working…'}
+            </span>
+          </div>
+        )}
+        {!running && chat.lastDirectApply && (
+          <div className="chat-applied-bar" role="status" data-chat-applied-bar="true">
+            <span className="chat-applied-label">
+              {chat.lastDirectApply.undone
+                ? 'Reverted last AI turn'
+                : `Applied live to 3D · ${chat.lastDirectApply.summary}`}
+            </span>
+            {!chat.lastDirectApply.undone && props.onUndo && (
+              <button
+                type="button"
+                className="chat-undo-turn-btn"
+                data-chat-undo-turn="true"
+                disabled={props.canUndo === false}
+                onClick={() => {
+                  props.onUndo?.();
+                  chat.markDirectApplyUndone();
+                }}
+              >
+                Undo
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {!!rowFiles.length && <div className="chat-thumbs pending" aria-label="Attached row files">{rowFiles.map((file, index) => <span key={index}>{file.name}<button type="button" className="tool tiny" aria-label={`Remove row file ${index + 1}`} onClick={() => setRowFiles(list => list.filter((_, k) => k !== index))}>×</button></span>)}</div>}
       {!!images.length && <div className="chat-thumbs pending" aria-label="Attached images">{images.map((img, k) => <span key={k} className="chat-thumb">

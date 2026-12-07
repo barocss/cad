@@ -24,14 +24,14 @@ import { viewportSnapshotDataUrl, type ViewportSnapshot } from './viewportSnapsh
 import { StudioTransport, type StudioMessage, type TurnDone, type TurnInputs } from './transport';
 import { scriptedChat, scriptedTransport, withTurnEnd } from './scripted';
 import { turnMoved, versionsToMerge } from '../app/editInPlace';
-import { AUTONOMY_MODES, normalizeAutonomyLevel } from '../app/autonomyModes';
+import { AUTONOMY_MODES, DEFAULT_AUTONOMY_LEVEL, normalizeAutonomyLevel } from '../app/autonomyModes';
 import type { TaskRunFindingSelection } from './taskRunOffer';
 import type { ChatPanelProps } from '../ui/ChatPanel';
 
 /** What each autonomy level lets the agent do (D41). */
 export const AUTONOMY_TIPS = AUTONOMY_MODES.map(mode => mode.tooltip);
 function readAutonomy(): number {
-  try { return normalizeAutonomyLevel(localStorage.getItem('studio.autonomy')); } catch { return 2; }
+  try { return normalizeAutonomyLevel(localStorage.getItem('studio.autonomy')); } catch { return DEFAULT_AUTONOMY_LEVEL; }
 }
 /** A notice of its own (an attachment refused before any turn): an assistant message with only that part. */
 const noticeMessage = (text: string): StudioMessage => ({ id: `notice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, role: 'assistant', parts: [{ type: 'data-notice', data: { text } }] });
@@ -70,6 +70,8 @@ export function useStudioChat(props: ChatPanelProps) {
           ...(runtime.resolved.reason ? { reason: runtime.resolved.reason } : {}),
         };
   const [autonomy, setAutonomyState] = useState(readAutonomy);
+  const [livePreviewBodies, setLivePreviewBodies] = useState<number | null>(null);
+  const [lastDirectApply, setLastDirectApply] = useState<{ summary: string; bodies: number | null; undone: boolean } | null>(null);
   const suppliedRows = useRef<RowFileInput[]>([]);
   const rowAuthority = useRef<PersonRowFiles | undefined>(undefined);
   const replaceRowFiles = (next?: PersonRowFiles) => { revokePersonRowFiles(rowAuthority.current); rowAuthority.current = next; latest.current.onRowFiles?.(next); };
@@ -138,7 +140,17 @@ export function useStudioChat(props: ChatPanelProps) {
     if (done.end === 'error') notices.push(done.error ?? 'The chat request failed.');
     if (done.end === 'aborted') notices.push(doc ? 'Stopped. The changes made so far are kept (one undo removes them).' : 'Stopped.');
     latest.current.onPreview(null);
-    if (doc) latest.current.onCommit(doc, done.selection, merged);
+    setLivePreviewBodies(null);
+    if (doc) {
+      const openBefore = (base.proposals ?? []).filter(p => p.status === 'open').length;
+      const openAfter = (doc.proposals ?? []).filter(p => p.status === 'open').length;
+      const changedModel = modelHash(doc) !== modelHash(from);
+      if (changedModel && openAfter <= openBefore) {
+        const summary = diffLine(treeDiff(from, doc)) || 'Updated 3D model';
+        setLastDirectApply({ summary, bodies: null, undone: false });
+      }
+      latest.current.onCommit(doc, done.selection, merged);
+    }
     else if (done.selection && !moved) latest.current.onSelect(done.selection);
     // (Stopped: useChat reads the stream no further, so the notices are added to the turn's message once it has settled.)
     t.end(done.end === 'aborted' ? notices : []);
@@ -273,7 +285,14 @@ export function useStudioChat(props: ChatPanelProps) {
     const attachmentIsCurrent = approval || faceDiagnosis ? () =>
       approval?.documentIsCurrent() !== false && faceDiagnosis?.isCurrent() !== false : undefined;
     if (attachmentIsCurrent) attachmentSessionContext.current = attachmentIsCurrent;
-    const previews = latestPump((d: StudioDoc) => latest.current.evaluate(d), bodies => { if (turn.current?.previews === previews && bodies) latest.current.onPreview(bodies); });
+    const previews = latestPump((d: StudioDoc) => latest.current.evaluate(d), bodies => {
+      if (turn.current?.previews === previews && bodies) {
+        setLivePreviewBodies(bodies.length);
+        latest.current.onPreview(bodies);
+      }
+    });
+    setLivePreviewBodies(null);
+    setLastDirectApply(null);
     let end!: (stopped: string[]) => void;
     const ended = new Promise<string[]>(resolve => { end = resolve; });
     turn.current = { message, base, shared: base, built: null, ops: [], previews, ended, end, scope: latest.current.scope ?? null,
@@ -300,5 +319,6 @@ export function useStudioChat(props: ChatPanelProps) {
 
   /** A new conversation: a new CLI session, its quotes, rows, traces and blobs forgotten. */
   const reset = () => { session.current = undefined; attachmentSessionContext.current = undefined; said.current = []; suppliedRows.current = []; replaceRowFiles(); traces.current = []; chatBlobs.current = newChatBlobs(); chat.setMessages([]); };
-  return { status, runtime, autonomy, setAutonomy, messages: chat.messages, running, send, stop: () => void chat.stop(), reset, notice, imageLimitNotice };
+  const markDirectApplyUndone = () => setLastDirectApply(prev => (prev ? { ...prev, undone: true } : null));
+  return { status, runtime, autonomy, setAutonomy, messages: chat.messages, running, livePreviewBodies, lastDirectApply, markDirectApplyUndone, send, stop: () => void chat.stop(), reset, notice, imageLimitNotice };
 }

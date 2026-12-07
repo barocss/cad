@@ -250,7 +250,7 @@ const InteractiveChatPanel = await buildInteractiveModule<(props: Loose) => Loos
 // ---------------------------------------------------------------------------
 
 test('AUTONOMY_MODES maps levels 1..4 1:1 with human-readable labels, descriptions, and tooltips', () => {
-  assert.equal(DEFAULT_AUTONOMY_LEVEL, 2);
+  assert.equal(DEFAULT_AUTONOMY_LEVEL, 3);
   assert.equal(AUTONOMY_MODES.length, 4);
   assert.deepEqual(
     AUTONOMY_MODES.map(mode => [mode.level, mode.code, mode.label]),
@@ -268,9 +268,9 @@ test('AUTONOMY_MODES maps levels 1..4 1:1 with human-readable labels, descriptio
 
   assert.equal(normalizeAutonomyLevel(1), 1);
   assert.equal(normalizeAutonomyLevel('3'), 3);
-  assert.equal(normalizeAutonomyLevel(0), 2);
-  assert.equal(normalizeAutonomyLevel(99), 2);
-  assert.equal(normalizeAutonomyLevel('invalid'), 2);
+  assert.equal(normalizeAutonomyLevel(0), 3);
+  assert.equal(normalizeAutonomyLevel(99), 3);
+  assert.equal(normalizeAutonomyLevel('invalid'), 3);
   assert.equal(autonomyModeOf(4).label, 'Autonomous Spec-Guard');
   assert.equal(formatAutonomyLabel(1), 'Review All');
   assert.equal(formatAutonomyTooltip(2), AUTONOMY_MODES[1].tooltip);

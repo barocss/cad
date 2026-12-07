@@ -391,6 +391,6 @@ export function stateNote(doc: StudioDoc, level = 2): string {
 const AUTONOMY: Record<number, string> = {
   1: 'propose every change (propose); the user accepts it.',
   2: 'change values of one feature or of parameters directly (every hard requirement still passing); propose anything more in this turn (several features, adding, deleting or moving features, what a feature is built on); the user accepts proposals. On an empty part, build it directly (the first build).',
-  3: 'change the part, and accept your own proposals of low or medium risk that change no hard requirement.',
-  4: 'change the part, and accept proposals that break no hard requirement.',
+  3: 'apply base-part changes directly step-by-step (do not wrap normal part edits in propose so the user sees each milestone render live in 3D with 1-click Undo); for complex multi-part models, build in incremental visual milestones (core block, major sub-components, details, then body colors via features.material) rather than one giant script; accept your own proposals of low or medium risk that change no hard requirement.',
+  4: 'apply base-part changes directly step-by-step in incremental visual milestones so the user watches the 3D model build live; accept proposals that break no hard requirement.',
 };
