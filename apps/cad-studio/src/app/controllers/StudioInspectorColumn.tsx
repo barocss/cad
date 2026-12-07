@@ -1,7 +1,9 @@
 import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
+import { defaultPbrForMaterial } from '../../viewport/renderAppearanceResolve';
 import { lookOf } from '@barocss/cad-model/app';
+import type { Appearance } from '@barocss/cad-model/doc';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
 import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
@@ -206,7 +208,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           const baseKeys = selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k);
           const allSelectedKeys = [...baseKeys, ...instanceRender.keys];
           const firstKey = allSelectedKeys[0];
-          let inheritedColor: `#${string}` | undefined;
+          let inheritedAppearance: Appearance | undefined;
           if (firstKey && !render.appearances[firstKey]) {
             if (firstKey.startsWith('inst:')) {
               const rest = firstKey.slice(5);
@@ -215,13 +217,34 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 const instId = rest.slice(0, sep), bodyKey = rest.slice(sep + 1);
                 const inst = doc.instances?.find(i => i.id === instId);
                 const instBody = instanceBodies.get(instId)?.bodies.find(b => b.key === bodyKey);
-                const raw = inst?.looks?.[bodyKey]?.color ?? (inst && instBody ? lookOf(inst.doc, instBody).color : inst?.doc.bodies?.[bodyKey]?.color);
-                if (typeof raw === 'string' && raw.startsWith('#')) inheritedColor = raw as `#${string}`;
+                const instRender = inst?.doc.render?.appearances?.[bodyKey];
+                if (instRender) {
+                  inheritedAppearance = instRender;
+                } else {
+                  const baseLook = inst && instBody ? lookOf(inst.doc, instBody) : inst?.doc.bodies?.[bodyKey];
+                  const rawColor = inst?.looks?.[bodyKey]?.color ?? baseLook?.color;
+                  const matPbr = defaultPbrForMaterial(inst?.looks?.[bodyKey]?.material ?? baseLook?.material);
+                  if ((typeof rawColor === 'string' && rawColor.startsWith('#')) || matPbr) {
+                    inheritedAppearance = {
+                      ...render.defaultAppearance,
+                      ...(matPbr ?? {}),
+                      ...(typeof rawColor === 'string' && rawColor.startsWith('#') ? { color: rawColor as `#${string}` } : {}),
+                    };
+                  }
+                }
               }
             } else {
               const body = bodies.find(b => b.key === firstKey);
-              const raw = body ? lookOf(doc, body).color : doc.bodies?.[firstKey]?.color;
-              if (typeof raw === 'string' && raw.startsWith('#')) inheritedColor = raw as `#${string}`;
+              const look = body ? lookOf(doc, body) : doc.bodies?.[firstKey];
+              const rawColor = look?.color;
+              const matPbr = defaultPbrForMaterial(look?.material);
+              if ((typeof rawColor === 'string' && rawColor.startsWith('#')) || matPbr) {
+                inheritedAppearance = {
+                  ...render.defaultAppearance,
+                  ...(matPbr ?? {}),
+                  ...(typeof rawColor === 'string' && rawColor.startsWith('#') ? { color: rawColor as `#${string}` } : {}),
+                };
+              }
             }
           }
           return (
@@ -237,7 +260,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               available={viewport.current?.backend === 'webgpu'}
               geometryReady={renderGeometryReady}
               selectedKeys={allSelectedKeys}
-              inheritedColor={inheritedColor}
+              inheritedAppearance={inheritedAppearance}
               onChange={commitRender}
               onExport={exportImage}
               shots={{

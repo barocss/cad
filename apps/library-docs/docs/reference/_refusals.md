@@ -397,11 +397,14 @@
 | `[ALIGN_PICK]` | `app` | Could not read geometry bounds for …. |
 | `[ALIGN_TURN]` | `app` | The picked faces have invalid normal or axis directions. |
 | `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
+| `[BAD_APPEARANCE]` | `chat/part` | "…" is not a render appearance preset; presets: …. |
 | `[BAD_COLOR]` | `chat/part` | "…" is not a valid hex colour (use "#RRGGBB" such as "#d9534f", or null to reset). |
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
+| `[BAD_FINISH]` | `chat/part` | "…" is not a finish kind; use none or one of: …. |
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
 | `[BAD_NAME]` | `chat/part` | "name" must be a string or null to clear. |
 | `[BAD_OPACITY]` | `chat/part` | "opacity" must be a number between 0.1 and 1. |
+| `[BAD_PBR]` | `chat/part` | "…" must be a number between 0 and 1. |
 | `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Snap Copy requires command initialization via commands.ts. |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
 | `[BAD_VALUE]` | `app`, `chat`, `engine`, `sketch` | …: enter x, y, z coordinates separated by commas. |
@@ -541,7 +544,7 @@
 | `[LOOP_MATE_UNSUPPORTED]` | `robot` | … (… between ….… and ….…) closes a loop, and no loop closure holds that mate yet: concentric round faces, edges, cones or spheres, coincident, distance or … |
 | `[LOOP_OPEN]` | `api`, `robot` | the robot has a closed loop (…); facade sweep/CCD does not yet check its closed motion |
 | `[LOOP_PASSIVE]` | `robot` | the loop… … degree… of freedom: give … of …, and the rest are solved (… given) |
-| `[MATERIAL_UNKNOWN]` | `chat/part` | Pass "material", "color" (#RRGGBB or null), "opacity" (0.1..1), or "name". |
+| `[MATERIAL_UNKNOWN]` | `chat/part` | Pass "material", "color", "opacity", "name", or Render PBR ("appearance", "metallic", "roughness", "clearcoat", "film", "finish"). |
 | `[MATE_FACES]` | `assembly` | …… |
 | `[MATE_FACE_UNKNOWN]` | `assembly` | … |
 | `[MATE_KIND]` | `assembly` | "kind" is one of …. |

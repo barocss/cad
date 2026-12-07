@@ -909,7 +909,7 @@ export class GpuRenderer implements ViewRenderer {
       const wireContext = isolated && isolationMode === 'wireframe';
       const hideContext = isolated && isolationMode === 'hide';
       const fadeContext = isolated && isolationMode === 'ghost';
-      const look = this.settings ? resolveBaseBodyRenderAppearance(this.settings, b.result.key, bodyColor) : null;
+      const look = this.settings ? resolveBaseBodyRenderAppearance(this.settings, b.result.key, bodyColor, view.bodyMaterials?.get(bi)) : null;
       const lookOpacity = look ? look.opacity : 1;
       const baseOpacity = customOpacity !== undefined
         ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
@@ -1793,7 +1793,7 @@ export class GpuRenderer implements ViewRenderer {
       it.shapes.forEach((shape, bi) => {
         if (!shape) return;
         const mine = it.looks[bi];
-        const look = r ? resolveInstanceBodyRenderAppearance(r, it.id, it.bodies[bi]?.key, mine?.color) : null;
+        const look = r ? resolveInstanceBodyRenderAppearance(r, it.id, it.bodies[bi]?.key, mine?.color, mine?.renderAppearance, mine?.material) : null;
         const base: Vec3 = look ? WHITE : mine?.color ?? this.theme.base;
         // (Copies drawing one geometry agree on its colour; one with face colours of its own paints a copy of its own.)
         const edgeLessSelected = !it.bodies[bi].mesh.edgeLines.length && !this.fadedInstance(it.id) && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
@@ -1841,7 +1841,7 @@ export class GpuRenderer implements ViewRenderer {
         const tiles = this.instanceTiles.get(m) ?? {}; this.instanceTiles.set(m, tiles);
         const dm = this.instanceMeshes.get(it.id)?.[bi], shared = it.sharing[bi];
         const mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost, customOpacity = mine?.opacity;
-        const look = r ? resolveInstanceBodyRenderAppearance(r, it.id, it.bodies[bi]?.key, mine?.color) : null;
+        const look = r ? resolveInstanceBodyRenderAppearance(r, it.id, it.bodies[bi]?.key, mine?.color, mine?.renderAppearance, mine?.material) : null;
         const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
         const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
         const partnerLit = !peeking && !faded && !ghost && !selected && !this.contactLinks.has(it.id) && instanceBodyLit(this.connectionBodies, it.id, bi, sourceBodies);
