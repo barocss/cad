@@ -12,6 +12,22 @@ Click **Render** in the top bar to open it. The **Render** panel, in the dock, h
 
 ![The Render workspace: the part in a brass appearance, the Render panel in the dock and the timeline under the viewport](/shots/studio/rendering/appearance.jpg)
 
+## Live walkthrough: One-click PBR materials, studio lighting & turntable
+
+<ModelingVideo
+  src="/videos/studio/rendering/render-studio-pbr.mp4"
+  poster="/shots/studio/rendering/stage-01-pbr-swatches-lighting.jpg"
+  caption="Render workspace walkthrough on the Planetary Gearbox: apply one-click Quick Materials (Brushed Al, Black Anodized) and Studio Lighting presets (Metallic, Warm), inspect multi-sun Azimuth/Elevation controls, and scrub the centered Turntable timeline."
+/>
+
+## Quick Materials & Studio Lighting presets
+
+In the **Appearance** tab, **Quick Materials** apply calibrated engineering PBR parameters in a single click (**Brushed Al**, **Black Anodized**, **Stainless**, **Titanium**, **Matte ABS**, **Clear Acrylic**) while **Studio Lighting** switches between **Studio Soft**, **Metallic**, and **Warm** rigs—every slider (**Metallic**, **Roughness**, **Opacity**, **Finish**, **Clear coat**, **Oil film**) stays live for fine tuning.
+
+![Render Appearance tab showing one-click Brushed Al and Metallic Studio Lighting presets applied to the Planetary Gearbox with centered Turntable timeline and Capture shot compare strip](/shots/studio/rendering/stage-01-pbr-swatches-lighting.jpg)
+
+![Render Lights tab showing multi-sun Azimuth, Elevation, Intensity, and Shadow sliders alongside the Studio Lighting presets](/shots/studio/rendering/stage-02-lighting-turntable.jpg)
+
 ## Path tracing
 
 Use **Render method** to select **Raster** or **Path tracing**. Path tracing requires WebGPU and creates a frozen still.

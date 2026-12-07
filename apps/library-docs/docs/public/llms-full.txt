@@ -9948,6 +9948,10 @@ Showing a variant also blocks modeling edits. Show the master before editing the
 An assembly is a document that places other parts as instances, positioned by mates or by typed values. The document's
 own bodies are the **base part**.
 
+## Live walkthrough: Planetary Gearbox assembly, mates & steps
+
+![Assembled 6-part Planetary Gearbox in the Assemble workspace showing Ring Housing base, Sun Gear 18T, three Planet Gears 15T, Planet Carrier, and the Assemble command ribbon](/shots/studio/assemblies/stage-01-gearbox-assembly.jpg)
+
 ## Placing parts
 
 - **Insert part** in the top bar places another `.bcad` as an instance.
@@ -10075,6 +10079,15 @@ The freedom that mates leave is also what makes a mechanism move. [Robots](/stud
   | clear | Farther than the threshold |
 
 ## Exploded view
+
+- Use the **Explode** preset button in the viewport bar (`0`, `×0.5`, `×1`, `×2`) or drag the adjacent continuous `0%–100%` **Explode** slider to separate assembly parts smoothly while inspecting internal clearances or selecting occluded faces.
+- When creating a mate with **Add mate**, the right-hand **Mates** panel guides you through **Step 1 of 2** (reference face or axis that stays) → **Step 2 of 2** (mating face that moves) with one-click mate type pills (**Auto**, **Coincident**, **Concentric**, **Offset**).
+
+![Planetary Gearbox exploded to 75 percent via the continuous Explode slider with the 2-step Concentric Mate creation guide active](/shots/studio/assemblies/stage-02-mate-guide-explode.jpg)
+
+- Open **Steps** from the Assemble ribbon to author sequenced build instructions (**New step from selection**, **Play**, **Repeat**, **Seek**, **Capture view**, and per-step **Explode**). Selecting a step isolates only the parts introduced up to that stage so technicians can verify each sub-assembly clearly.
+
+![Assembly Steps panel showing Step 1 of 3 (Seat Sun Gear in Housing) isolating the base Ring Housing and cyan Sun Gear with Play, Seek, and Explode controls](/shots/studio/assemblies/stage-03-steps-explode.jpg)
 
 **Explode** spreads the parts apart for display; each click steps the factor (`×0.5`, …), and the last turns it off.
 The placements don't change, so mates and exports are unaffected.
@@ -10897,6 +10910,10 @@ A complete quote request is not manufacturing approval.
 The **Drawing** tab turns the part, or the assembly, into a dimensioned sheet. The sheet is computed from the model,
 so it follows every change; the dimensions and notes you add are kept with it.
 
+## Live walkthrough: 2D orthographic sheet, Title Block, Auto-Dim & Export
+
+![Planetary Gearbox Ring Housing 4-view drawing sheet with hidden lines, centerlines, and live-edited Extended Title Block fields](/shots/studio/drawings/stage-01-sheet-titleblock.jpg)
+
 ## The sheet
 
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
@@ -11358,6 +11375,13 @@ selects which table corner sits on `at`. These positions do not use model coordi
 
 ## Export
 
+Click **Auto-Dim** in the top floating bar to place overall dimensions, pitch-circle callouts (for example `Ø112 PCD · 4× EQ SP`), and bore callouts automatically while resolving missing-dimension checks (`0 Issues`). Then switch to the **Export** tab in the right dock to download production sheets:
+
+- **SVG**, **PDF** (with selectable vector text mode), and **DXF** (`2000` `AC1015` or `R12`, 1 : 1 mm layered) plus **Dimension CSV** and **Inspection CSV** tables.
+- Each export displays a confirmation badge with the exact format and filename written.
+
+![Auto-dimensioned Planetary Gearbox Ring Housing sheet showing 9 placed callouts, 0 Issues status, and the right-dock Export panel with SVG, PDF, DXF, and CSV actions](/shots/studio/drawings/stage-02-autodim-export.jpg)
+
 - **Export SVG** and **Export PDF** write the sheet as shown. With several sheets (Drawing sets above) the PDF has every sheet; the SVG and the DXF are of the sheet shown.
 - **Export DXF** writes it as AutoCAD 2000 or R12, chosen in **DXF version**.
 
@@ -11483,8 +11507,19 @@ moment.
 
 # Manufacturing
 
-A part is checked against the process you choose. Rules use the model's geometry and measurements; some printing
-checks also use its mesh. A check says what it cannot judge instead of passing it.
+The **Manufacture** workspace checks your part against real manufacturing rules, estimates unit and batch costs across processes, prepares 3D prints (**Print**), unfolds **Sheet** metal, inspects **Frame** & **Mould** readiness, and previews CNC toolpaths (**CAM**). A check says what it cannot judge instead of passing it.
+
+## Live walkthrough: Print prep, Cost/DFM KPIs & CAM preview
+
+## Cost, DFM & process comparison
+
+Switch to the **Cost** tab inside the **Manufacture** panel to get live geometry-driven quotes directly from your solid's envelope, volume, face count, and bore count:
+
+- Unified KPI cards summarize best **Unit Cost**, **DFM Check** optimization tips, and **Batch** total across selectable quantities (`1 u` to `5k u`), **Material**, and **Tolerance**.
+- Inspect the live **Process Comparison** breakdown (`Sheet Metal`, `CNC Milling`, `Metal DMLS`), log-log cost-vs-volume curve, and actionable **DFM What-If Savings** (tolerance relaxation, setup consolidation, and corner-radius standardization).
+- Export the complete Cost & DFM audit anytime via **Export JSON** or **Export CSV**.
+
+![Manufacture Cost tab on the Planetary Gearbox showing live envelope metrics, unified Unit Cost / DFM Check / Batch KPI cards, log-log cost curve, DFM What-If Savings, and JSON/CSV export](/shots/studio/manufacturing/stage-01-cost-dfm-kpi.jpg)
 
 ## Choosing the process
 
@@ -11557,6 +11592,13 @@ The dock's **Preview & analysis** section shows one preview at a time: **CNC**, 
 
 ## Preparing a print
 
+Switch to the **Print** tab inside **Manufacture** to prepare parts directly for FDM, SLA, SLS, or MJF printers:
+
+- Run **Hollow for printing**, **Fill with a lattice**, or **Split to fit the bed** directly from the panel or Manufacture command bar.
+- Choose **Export 3MF** (with per-body grouping and embedded thumbnails) or **STL**, or launch directly into Bambu Studio / PrusaSlicer / OrcaSlicer with **Send to Slicer** after verifying fit in **Printer & Bed Placement**.
+
+![Manufacture Print tab showing Hollow for printing, Split to fit the bed, Export 3MF/STL, Send to Slicer, and Printer & Bed Placement controls](/shots/studio/manufacturing/stage-02-print-prep.jpg)
+
 **Hollow for printing** shells a part to a wall thickness with a drain into each cavity. **Fill with a lattice** fills
 the cavity with a gyroid lattice as a separate mesh body. **Split to fit the bed** cuts a part too big for the printer
 into pieces joined by dowels or plugs. **Export 3MF** writes the bodies, materials, colours and print orientation for a
@@ -11566,6 +11608,10 @@ Writing a 3MF file does not run or pass the manufacturability report. Check the 
 the file to the slicer; exported bodies and orientation do not certify the print settings or machine program.
 
 ## CNC skipped operations and tool refusal diagnostics
+
+Open the **CAM** tab inside **Manufacture** to inspect stock removal estimates, tool grid resolution, 3-2-1 **Workholding** clamp deflection, **5-Axis RTCP** swarf clearance, and **CMM DMIS / FAI** inspection moves (**Export 5-Axis NC** and **Export CMM DMIS**).
+
+![Manufacture CAM tab showing CNC display estimate controls alongside Workholding 3-2-1 fixture, 5-Axis RTCP, and CMM DMIS / FAI readiness](/shots/studio/manufacturing/stage-03-cam-toolpath.jpg)
 
 In the CAM preview, any machining operation that cannot reach a pocket, exceeds flute length, or violates tool clearance is surfaced explicitly with its skipped reason rather than silently omitted from the toolpath. Stock and overcut overlays render with depth-bias separation so coplanar inspection faces stay crisp while orbiting.
 
@@ -11579,6 +11625,47 @@ unknown rules, or a failed STEP export. Read the package's `open` list and `comp
 does not mean the request is complete.
 
 How these checks are computed, step by step: [Machining, printing and moulding checks](/how/manufacturing-previews).
+
+---
+
+<!-- Group: Studio | Route: /studio/simulate -->
+
+# Simulate: Structural FEA & Digital Twin
+
+The **Simulate** workspace runs live 3D B-Rep finite-element analysis (**Structural FEA**) and binds real-time IoT telemetry streams (**Digital Twin**) directly onto your parametric CAD geometry. Study definitions—material, supports, force loads, target safety factor, and sensor bindings—are saved inside the `.bcad` document so every design change can be re-verified in one click.
+
+## Live walkthrough: Planetary Gearbox housing FEA & Digital Twin
+
+## 1. Structural FEA setup & one-click Auto-Setup
+
+Open the **Simulate** workspace from the top bar and keep the **Structural FEA** tab active:
+
+1. Material and study settings: pick an engineering alloy under **Material** (such as `Aluminum 6061-T6`, showing `E`, Poisson's ratio `ν`, and `Yield`), set **Target SF** (default `2`), choose **Mesh Grid** (`Coarse`, `Medium`, or `Fine`), and optionally toggle **Gravity (-Z)** for self-weight.
+2. Assign B-Rep boundary conditions:
+   - Manual assignment: click any planar or cylindrical B-Rep face in the 3D viewport, then click **+ Fixed Support** or set **Force (N)** and **Direction** (`-Z (Down)`, `+Z`, `-X`, `+X`, `-Y`, `+Y`) and click **+ Force Load**.
+   - One-click **Auto-Setup & Solve**: automatically picks structural non-hole boundary faces (opposing `-X` / `+X` cantilever faces on brackets and beams, or opposing bottom/top faces on axisymmetric ring housings), builds a 5-point sub-sampled watertight H8 hex mesh, and runs the PCG solver immediately.
+
+![Planetary Gearbox ring housing solved in Structural FEA showing Fixed Supports on n1.bottom, 250 N Force Load on n3.top, converged 132 H8 / 894 DOF PCG solve, and unified Von Mises, Safety PASS, and Displacement KPI cards](/shots/studio/simulate/stage-01-fea-von-mises.jpg)
+
+## 2. Interpreting KPIs, 3D WebGPU maps & exporting reports
+
+Once solved, the **Simulate** panel reports both high-level KPI cards and solver verification metrics:
+
+- Unified KPI grid: **Von Mises** stress (`MPa` against material yield), **Safety** factor (`PASS` / `LOW` against **Target SF**), and **Disp.** (`mm` + solve time in `ms`).
+- 3D stress & displacement overlay: switch between **Von Mises**, **Safety Factor**, and **Displacement** field maps, or toggle **Hide 3D Map** / **Show 3D Map** and **Clear**.
+- Equilibrium & convergence audit: inspect `Mesh & PCG` (element count, DOF, iteration count, and runtime) plus `Equilibrium` (`CONVERGED`, residual force balance `|ΣF|`, and constrained/loaded node counts). If a coarse mesh fails to converge, Studio flags `UNCONVERGED` and recommends refining **Mesh Grid** or selecting larger planar faces.
+- Report export: click **Export JSON** or **Export CSV** at the bottom of the results card to download the full FEA summary table for design reviews and qualification packets.
+
+![Structural FEA switched to the Safety Factor field view on the Planetary Gearbox housing](/shots/studio/simulate/stage-02-fea-safety-factor.jpg)
+
+## 3. Digital Twin (B-Rep IoT sensor binding)
+
+Switch the top mode toggle inside **Simulate** from **Structural FEA** to **Digital Twin** to bind live factory or test-rig telemetry directly onto B-Rep faces:
+
+- Enter a **Sensor Label** (for example `Bearing Temp`), choose a transport **Protocol** (`MQTT`, `OPC-UA`, or `WebSocket`), and specify the **Topic / Node** path.
+- Click a target B-Rep face in the 3D viewport and click **+ Bind Sensor to Face**, or click **Auto-Bind & Stream** to bind and stream live sensor telemetry onto the model with anomaly alerting (`LIVE` / `ALERT` status badge).
+
+![Simulate workspace switched to Digital Twin mode showing B-Rep Sensor Binding with MQTT protocol, topic path, and Auto-Bind & Stream controls](/shots/studio/simulate/stage-03-digital-twin.jpg)
 
 ---
 
@@ -11872,6 +11959,16 @@ Click **Render** in the top bar to open it. The **Render** panel, in the dock, h
 **Scene** and **Source**.
 
 ![The Render workspace: the part in a brass appearance, the Render panel in the dock and the timeline under the viewport](/shots/studio/rendering/appearance.jpg)
+
+## Live walkthrough: One-click PBR materials, studio lighting & turntable
+
+## Quick Materials & Studio Lighting presets
+
+In the **Appearance** tab, **Quick Materials** apply calibrated engineering PBR parameters in a single click (**Brushed Al**, **Black Anodized**, **Stainless**, **Titanium**, **Matte ABS**, **Clear Acrylic**) while **Studio Lighting** switches between **Studio Soft**, **Metallic**, and **Warm** rigs—every slider (**Metallic**, **Roughness**, **Opacity**, **Finish**, **Clear coat**, **Oil film**) stays live for fine tuning.
+
+![Render Appearance tab showing one-click Brushed Al and Metallic Studio Lighting presets applied to the Planetary Gearbox with centered Turntable timeline and Capture shot compare strip](/shots/studio/rendering/stage-01-pbr-swatches-lighting.jpg)
+
+![Render Lights tab showing multi-sun Azimuth, Elevation, Intensity, and Shadow sliders alongside the Studio Lighting presets](/shots/studio/rendering/stage-02-lighting-turntable.jpg)
 
 ## Path tracing
 

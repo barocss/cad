@@ -1,7 +1,24 @@
 # Manufacturing
 
-A part is checked against the process you choose. Rules use the model's geometry and measurements; some printing
-checks also use its mesh. A check says what it cannot judge instead of passing it.
+The **Manufacture** workspace checks your part against real manufacturing rules, estimates unit and batch costs across processes, prepares 3D prints (**Print**), unfolds **Sheet** metal, inspects **Frame** & **Mould** readiness, and previews CNC toolpaths (**CAM**). A check says what it cannot judge instead of passing it.
+
+## Live walkthrough: Print prep, Cost/DFM KPIs & CAM preview
+
+<ModelingVideo
+  src="/videos/studio/manufacturing/manufacture-dfm-cam.mp4"
+  poster="/shots/studio/manufacturing/stage-01-cost-dfm-kpi.jpg"
+  caption="Manufacture workspace walkthrough on the Planetary Gearbox: inspect Print prep (Hollow, Lattice, Split to fit the bed, Export 3MF/STL, Send to Slicer), evaluate live Cost & DFM What-If savings with JSON/CSV export, and review CAM & 5-Axis workholding."
+/>
+
+## Cost, DFM & process comparison
+
+Switch to the **Cost** tab inside the **Manufacture** panel to get live geometry-driven quotes directly from your solid's envelope, volume, face count, and bore count:
+
+- Unified KPI cards summarize best **Unit Cost**, **DFM Check** optimization tips, and **Batch** total across selectable quantities (`1 u` to `5k u`), **Material**, and **Tolerance**.
+- Inspect the live **Process Comparison** breakdown (`Sheet Metal`, `CNC Milling`, `Metal DMLS`), log-log cost-vs-volume curve, and actionable **DFM What-If Savings** (tolerance relaxation, setup consolidation, and corner-radius standardization).
+- Export the complete Cost & DFM audit anytime via **Export JSON** or **Export CSV**.
+
+![Manufacture Cost tab on the Planetary Gearbox showing live envelope metrics, unified Unit Cost / DFM Check / Batch KPI cards, log-log cost curve, DFM What-If Savings, and JSON/CSV export](/shots/studio/manufacturing/stage-01-cost-dfm-kpi.jpg)
 
 ## Choosing the process
 
@@ -74,6 +91,13 @@ The dock's **Preview & analysis** section shows one preview at a time: **CNC**, 
 
 ## Preparing a print
 
+Switch to the **Print** tab inside **Manufacture** to prepare parts directly for FDM, SLA, SLS, or MJF printers:
+
+- Run **Hollow for printing**, **Fill with a lattice**, or **Split to fit the bed** directly from the panel or Manufacture command bar.
+- Choose **Export 3MF** (with per-body grouping and embedded thumbnails) or **STL**, or launch directly into Bambu Studio / PrusaSlicer / OrcaSlicer with **Send to Slicer** after verifying fit in **Printer & Bed Placement**.
+
+![Manufacture Print tab showing Hollow for printing, Split to fit the bed, Export 3MF/STL, Send to Slicer, and Printer & Bed Placement controls](/shots/studio/manufacturing/stage-02-print-prep.jpg)
+
 **Hollow for printing** shells a part to a wall thickness with a drain into each cavity. **Fill with a lattice** fills
 the cavity with a gyroid lattice as a separate mesh body. **Split to fit the bed** cuts a part too big for the printer
 into pieces joined by dowels or plugs. **Export 3MF** writes the bodies, materials, colours and print orientation for a
@@ -83,6 +107,10 @@ Writing a 3MF file does not run or pass the manufacturability report. Check the 
 the file to the slicer; exported bodies and orientation do not certify the print settings or machine program.
 
 ## CNC skipped operations and tool refusal diagnostics
+
+Open the **CAM** tab inside **Manufacture** to inspect stock removal estimates, tool grid resolution, 3-2-1 **Workholding** clamp deflection, **5-Axis RTCP** swarf clearance, and **CMM DMIS / FAI** inspection moves (**Export 5-Axis NC** and **Export CMM DMIS**).
+
+![Manufacture CAM tab showing CNC display estimate controls alongside Workholding 3-2-1 fixture, 5-Axis RTCP, and CMM DMIS / FAI readiness](/shots/studio/manufacturing/stage-03-cam-toolpath.jpg)
 
 In the CAM preview, any machining operation that cannot reach a pocket, exceeds flute length, or violates tool clearance is surfaced explicitly with its skipped reason rather than silently omitted from the toolpath. Stock and overcut overlays render with depth-bias separation so coplanar inspection faces stay crisp while orbiting.
 

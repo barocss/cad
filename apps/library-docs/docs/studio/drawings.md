@@ -3,6 +3,16 @@
 The **Drawing** tab turns the part, or the assembly, into a dimensioned sheet. The sheet is computed from the model,
 so it follows every change; the dimensions and notes you add are kept with it.
 
+## Live walkthrough: 2D orthographic sheet, Title Block, Auto-Dim & Export
+
+<ModelingVideo
+  src="/videos/studio/drawings/draw-2d-sheet-export.mp4"
+  poster="/shots/studio/drawings/stage-01-sheet-titleblock.jpg"
+  caption="Draw workspace walkthrough on the Planetary Gearbox Ring Housing: edit Drawing number, Drawn by, and Material inline in Title Block Fields, run one-click Auto-Dim to place 9 engineering callouts (0 Issues), and switch to Export for SVG, PDF, DXF, and CSV."
+/>
+
+![Planetary Gearbox Ring Housing 4-view drawing sheet with hidden lines, centerlines, and live-edited Extended Title Block fields](/shots/studio/drawings/stage-01-sheet-titleblock.jpg)
+
 ## The sheet
 
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
@@ -463,6 +473,13 @@ Table positions use sheet mm with Y increasing downward; `corner`
 selects which table corner sits on `at`. These positions do not use model coordinates or the model's scale.
 
 ## Export
+
+Click **Auto-Dim** in the top floating bar to place overall dimensions, pitch-circle callouts (for example `Ø112 PCD · 4× EQ SP`), and bore callouts automatically while resolving missing-dimension checks (`0 Issues`). Then switch to the **Export** tab in the right dock to download production sheets:
+
+- **SVG**, **PDF** (with selectable vector text mode), and **DXF** (`2000` `AC1015` or `R12`, 1 : 1 mm layered) plus **Dimension CSV** and **Inspection CSV** tables.
+- Each export displays a confirmation badge with the exact format and filename written.
+
+![Auto-dimensioned Planetary Gearbox Ring Housing sheet showing 9 placed callouts, 0 Issues status, and the right-dock Export panel with SVG, PDF, DXF, and CSV actions](/shots/studio/drawings/stage-02-autodim-export.jpg)
 
 - **Export SVG** and **Export PDF** write the sheet as shown. With several sheets (Drawing sets above) the PDF has every sheet; the SVG and the DXF are of the sheet shown.
 - **Export DXF** writes it as AutoCAD 2000 or R12, chosen in **DXF version**.

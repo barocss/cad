@@ -233,6 +233,7 @@ export const sidebar = [
           { text: 'Drawings', link: '/studio/drawings', lane: 'outer' },
           { text: 'BOM and quotes', link: '/studio/bom', lane: 'outer' },
           { text: 'Manufacturing', link: '/studio/manufacturing', lane: 'outer' },
+          { text: 'Simulate: FEA & Digital Twin', link: '/studio/simulate', lane: 'outer' },
           { text: 'Shop rows', link: '/studio/rows', lane: 'outer' },
         ],
       },
