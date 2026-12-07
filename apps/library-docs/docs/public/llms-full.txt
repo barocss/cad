@@ -8166,6 +8166,41 @@ Master the four core operations that build 80% of mechanical parts: **Box** / **
 
 ![Step 4: Final two-body assembly showing the L-bracket alongside the 360° revolved stepped collar](/shots/studio/modeling/solid-basics.jpg)
 
+## Feature-by-feature option reference
+
+### Extrude (`E`) options
+- **Distance** & **Draft** (`-60°..+60°`): extrude straight or tapered mold-ready walls in one step.
+- **Operation**: **Join to body**, **Cut from body**, **New body**, or **Intersect**.
+- **Depth**: **Distance** (exact mm), **Through all** (cuts cleanly through the entire target body regardless of thickness), or **To face** (terminates flush on another body's face).
+- **Region**: when a sketch contains multiple enclosed loops, extrude **All regions** or pick an individual `Region 1`, `Region 2`, etc.
+
+![Tapered 22 mm 8 degree Extrude block with live Cut from body Through all rectangular pocket preview](/shots/studio/modeling/solid-deep/stage-01-extrude-draft-cut.jpg)
+
+### Thin extrude options
+- Works on both open sketch chains (`Finish open path (Thin extrude)`) and hole-free closed loops.
+- **Thickness** (`mm`), **Side** (**One side**, **Other side**, **Symmetric**), and **End cap** (**Miter**, **Round**, **Square** for open curves).
+- **Extent**: **Distance**, **Symmetric**, **Two sides** (independent **Distance 1**, **Distance 2**, **Draft**, and **Draft 2**), or **To object**, plus **Start offset** (`mm`).
+
+![Open L-curve extruded with Thin extrude using 3 mm Symmetric wall, Round end caps, Two sides (16 mm and 6 mm), and 4 degree Draft](/shots/studio/modeling/solid-deep/stage-02-thin-extrude-open.jpg)
+
+### Revolve options
+- **Axis**: choose **Sketch X**, **Sketch Y**, or click any straight 3D edge lying in the sketch plane (linked associatively to the upstream edge).
+- **Angle** (`1°..360°`): enter any partial cutaway angle (for example `270°`) or drag the live 3D circular arc handle in the viewport to inspect internal bores and shoulders.
+
+![Stepped hub revolved 270 degrees about Sketch Y showing cutaway internal bore and interactive 3D angle drag arc](/shots/studio/modeling/solid-deep/stage-03-revolve-cutaway.jpg)
+
+### Hole (`H`) types, bolt patterns & presets
+- Six hole types under **Type**:
+  - **Through**: straight clearance bore through the entire body.
+  - **To a depth**: flat-bottom blind bore to exact **Depth**.
+  - **Blind with 118° drill point**: standard twist-drill conical tip on `+Z` top faces, showing live total depth including the `118°` cone height.
+  - **Counterbored**: socket-head cap screw seat (**Counterbore Ø** + **Counterbore depth**), **Through** or **To a depth**.
+  - **Countersunk**: `90°` flat-head seat (**Countersink Ø**), **Through** or **To a depth**.
+  - **Tapped**: ISO metric threads (`M3`–`M20`, auto-sizing the tap-drill diameter and carrying cosmetic thread callouts into 2D Drawings—load fastener sizes in **Library** first when starting from a blank part).
+- Built-in patterning under **Copies**: **One hole**, **In a row** (**Count** `2..64`, `Step X` / `Step Y`), or **On a circle** (instant bolt circle with **Count** `2..64` and `Circle centre` coordinates), plus **Hole presets** for one-click standard clearances.
+
+![Flange block with 4x Counterbored bolt circle (On a circle) and live center Countersunk Ø16 x 90 degree Hole preview with 3D rim drag handles](/shots/studio/modeling/solid-deep/stage-04-hole-cbore-tapped.jpg)
+
 ## Same model via MCP (`feature_add`)
 
 With the ergonomic MCP normalizer, you can create the exact two-body scene above in one `feature_add` call after setting `plateW = 76` and `plateD = 48`:
@@ -8260,6 +8295,29 @@ Order matters in parametric B-rep modeling. Following the classic engineering se
 5. Set **Thickness** to `2.5` mm (drag the wall thickness arrow or type `2.5` directly), verify the inner walls follow all four 45° corner chamfers cleanly, and click **Apply**.
 
 ![Step 3: Completed variable-radius conic fillet block and hollowed 2.5 mm Shell case with chamfered interior corners](/shots/studio/modeling/fillet-chamfer-shell.jpg)
+
+## Feature-by-feature option reference (Fillet, Chamfer, Shell, Draft & Split)
+
+### Fillet (`Shift+F`) advanced profiles & stations
+- **Type**: **Edge** (picked edges or all edges of a picked face), **Face** (tangent blend between two faces), or **Full round** (center top face replaced by a full tangent arc).
+- **Radius mode**: **Constant** or **Varying** (set **Radius**, **End radius**, and optional interior stations under **Radius controls**: **Ends**, **Ends and interior**, or **Ends and two interior points** by `%` position).
+- **Section**: **Circular** (exact arc), **Conic** (adjustable **Rho** `0..1`), or **Curvature (G2)** (adjustable **Tension** `0..1` for smooth Class-A highlight transitions).
+- **Step roll-over** (**Strict** vs **Roll over step**) and **Keep top edge** (**Off** vs **Keep edge**) control how large blends interact with neighboring steps and rims.
+
+![80 mm top edge blended with Curvature (G2) Fillet at Tension 0.65 showing Type, Radius mode, Section, Step roll-over, and Keep top edge HUD controls](/shots/studio/modeling/solid-deep/stage-05-fillet-variable-g2.jpg)
+
+### Chamfer (`C`) & Shell ordering
+- **Chamfer** supports three profiles under **Type**: **Equal (45°)**, **Two distances** (independent **Distance** + **Distance 2** with **Flip**), and **Distance & angle** (**Distance** + **Angle** `0°..90°` with **Flip**).
+- **Shell** removes one or more picked faces and offsets remaining walls inward by **Wall** thickness (`Uniform`).
+- Opening-edge order rule: never fillet or chamfer the edges of the face you plan to open *before* **Shell** (Studio blocks it with `Round the opening after the shell`). Run **Shell** first, then apply **Chamfer** or **Fillet** to the opening rim or outer corners.
+
+![70 x 50 x 26 mm block hollowed first with Shell 3 mm followed by live Chamfer on the outer vertical corner](/shots/studio/modeling/solid-deep/stage-06-chamfer-twodist-shell.jpg)
+
+### Draft & oblique Split
+- **Draft**: tapers selected side walls by **Angle** (`-45°..+45°`) along a pull axis (`+Z` default, cardinal axes, or an inferred tilted pull vector) so moulded and cast parts release cleanly from tooling.
+- **Split**: cuts a solid into two independent bodies along a cardinal plane (**X**, **Y**, **Z**) or an arbitrary oblique mitre plane (**Normal**: **Any direction** with **Normal X**, **Normal Y**, **Normal Z**, and offset **At** in `mm`). Choose **Output side** (**Both**, **Negative**, or **Positive**) to keep both halves or trim away one side.
+
+![Drafted 8 degree block bisected by an oblique Split plane (Normal 1, 1, 0 at X+Y=57 mm, Output side Both) producing 2 clean solids](/shots/studio/modeling/solid-deep/stage-07-draft-mitre-split.jpg)
 
 ## Same models via MCP (`feature_add`)
 
