@@ -7,9 +7,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { encodeStudioFile, rectanglePart, type StudioDoc } from '@barocss/cad-model/doc';
-import type { HlcTimestamp } from '@barocss/cad';
+import type { EcoGateChecks, HlcTimestamp } from '@barocss/cad';
 import type { CloudShareAccess, PublishTeamPartInput, TeamLibrary, TeamLibraryPart } from '../src/storage/cloudStore';
 import { CollabRoomHub } from './collabRoomHub';
+import { PersistentPlmVaultStore, type PlmCheckInInput } from './plmVaultStore';
 
 export interface CloudPlmServerOptions {
   /** Directory on disk where projects, blobs, shares, and libraries are persisted. */
@@ -463,6 +464,9 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
     seedStarterLibraries: options.seedStarterLibraries,
   });
   const collabHub = new CollabRoomHub(options.dataDir);
+  const plmStore = new PersistentPlmVaultStore(options.dataDir, {
+    seedStarterAssembly: options.seedStarterLibraries,
+  });
   const corsOrigin = options.corsOrigin ?? '*';
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
 
@@ -508,6 +512,7 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
         libraryCount: s.libraryCount,
         shareCount: s.shareCount,
         activeCollabRooms: collabHub.activeRoomCount(),
+        plmRevisionCount: plmStore.revisionCount(),
       });
       return;
     }
@@ -784,6 +789,137 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
         const resolved = collabHub.resolvePin(roomId, pinId, String(body.resolvedBy ?? 'Engineer').slice(0, 48));
         if (!resolved) { sendText(res, 404, 'Review pin not found'); return; }
         sendJson(res, 200, resolved);
+        return;
+      }
+
+      // 5. Persistent PLM Vault, Revision Lifecycle, ECO Gate & ERP BOM API: /api/v1/plm/...
+      if (pathname === '/api/v1/plm/vault' && method === 'GET') {
+        sendJson(res, 200, plmStore.getSummary());
+        return;
+      }
+
+      if (pathname === '/api/v1/plm/revisions' && method === 'POST') {
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 256 * 1024))) as Partial<PlmCheckInInput>;
+        const partId = safeId(String(body.partId ?? ''));
+        const revision = safeId(String(body.revision ?? ''));
+        if (!partId || !revision || !body.name?.trim()) {
+          sendText(res, 400, 'Valid partId, revision, and name are required');
+          return;
+        }
+        try {
+          const created = plmStore.checkInRevision({
+            partId,
+            revision,
+            name: body.name.trim(),
+            author: body.author?.trim() || 'engineer',
+            ...(body.parentRevision ? { parentRevision: body.parentRevision } : {}),
+            unitMassG: Number.isFinite(body.unitMassG) ? Number(body.unitMassG) : 10,
+            unitCostUsd: Number.isFinite(body.unitCostUsd) ? Number(body.unitCostUsd) : 0,
+            processCategory: body.processCategory ?? 'cnc',
+            requiredApprovals: body.requiredApprovals ?? 1,
+            children: body.children ?? [],
+            linkedDrawingIds: body.linkedDrawingIds ?? [],
+            linkedMateIds: body.linkedMateIds ?? [],
+            linkedSimIds: body.linkedSimIds ?? [],
+          });
+          sendJson(res, 201, created);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendText(res, /Immutable RELEASED/i.test(msg) ? 409 : 400, msg);
+        }
+        return;
+      }
+
+      const plmSubmitMatch = pathname.match(/^\/api\/v1\/plm\/revisions\/([^/]+)\/([^/]+)\/submit$/);
+      if (plmSubmitMatch && method === 'POST') {
+        const partId = safeId(decodeURIComponent(plmSubmitMatch[1]));
+        const revision = safeId(decodeURIComponent(plmSubmitMatch[2]));
+        if (!partId || !revision) { sendText(res, 400, 'Invalid partId or revision'); return; }
+        try {
+          sendJson(res, 200, plmStore.submitForReview(partId, revision));
+        } catch (err) {
+          sendText(res, 409, err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      const plmApproveMatch = pathname.match(/^\/api\/v1\/plm\/revisions\/([^/]+)\/([^/]+)\/approve$/);
+      if (plmApproveMatch && method === 'POST') {
+        const partId = safeId(decodeURIComponent(plmApproveMatch[1]));
+        const revision = safeId(decodeURIComponent(plmApproveMatch[2]));
+        if (!partId || !revision) { sendText(res, 400, 'Invalid partId or revision'); return; }
+        const raw = await readBody(req, 32 * 1024);
+        const body = raw.byteLength
+          ? (JSON.parse(new TextDecoder().decode(raw)) as { approver?: string; gateChecks?: Partial<EcoGateChecks> })
+          : {};
+        try {
+          const result = plmStore.approveRevision(
+            partId,
+            revision,
+            body.approver?.trim() || 'lead-eng',
+            body.gateChecks,
+          );
+          if (!result.ok) {
+            sendJson(res, 422, { error: 'ECO release gate blocked', blockingReasons: result.blockingReasons });
+            return;
+          }
+          sendJson(res, 200, result.revision);
+        } catch (err) {
+          sendText(res, 409, err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      const plmBomMatch = pathname.match(/^\/api\/v1\/plm\/revisions\/([^/]+)\/([^/]+)\/bom$/);
+      if (plmBomMatch && method === 'GET') {
+        const partId = safeId(decodeURIComponent(plmBomMatch[1]));
+        const revision = safeId(decodeURIComponent(plmBomMatch[2]));
+        if (!partId || !revision) { sendText(res, 400, 'Invalid partId or revision'); return; }
+        try {
+          const bundle = plmStore.getBomBundle(partId, revision);
+          const fmt = parsedUrl.searchParams.get('format');
+          if (fmt === 'csv') {
+            res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8' });
+            res.end(bundle.csv);
+            return;
+          }
+          if (fmt === 'erp-json') {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(bundle.erpJson);
+            return;
+          }
+          sendJson(res, 200, bundle);
+        } catch (err) {
+          sendText(res, 404, err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      const plmWhereUsedMatch = pathname.match(/^\/api\/v1\/plm\/where-used\/([^/]+)$/);
+      if (plmWhereUsedMatch && method === 'GET') {
+        const partId = safeId(decodeURIComponent(plmWhereUsedMatch[1]));
+        if (!partId) { sendText(res, 400, 'Invalid partId'); return; }
+        sendJson(res, 200, plmStore.getWhereUsed(partId));
+        return;
+      }
+
+      if (pathname === '/api/v1/plm/eco' && method === 'POST') {
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 64 * 1024))) as {
+          ecoId: string;
+          targetPartId: string;
+          fromRevision: string;
+          toRevision: string;
+          topAssemblyId: string;
+          topAssemblyRevision: string;
+          gateChecks: EcoGateChecks;
+        };
+        try {
+          const pkg = plmStore.executeEco(body);
+          sendJson(res, 201, pkg);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendText(res, /blocked by release gate/i.test(msg) ? 422 : 400, msg);
+        }
         return;
       }
 
