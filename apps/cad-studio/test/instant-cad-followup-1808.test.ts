@@ -53,7 +53,7 @@ test('#1808 LocalParametricCopilotPane renders conversational chat layout with s
   const html = renderToStaticMarkup(
     createElement(LocalParametricCopilotPane, { onCommit: () => {} }),
   );
-  assert.match(html, /class="instant-chat-log"/);
+  assert.match(html, /instant-chat-log/);
   assert.match(html, /Instant CAD Copilot/);
   assert.match(html, /class="instant-starter-grid"/);
   assert.match(html, /class="instant-composer"/);
