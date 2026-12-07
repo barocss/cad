@@ -10,7 +10,7 @@ Each major sketch capability has its own step-by-step visual guide with live sta
 |---|---|
 | [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, live **Active outline mobility** (DOF), inline formulas, **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), **Fillet** / **Chamfer** corner batches, and linear circle patterns |
 | [Curves, equations, bands & text](/studio/sketches/curves-bands-text) | Parametric & explicit **Equation curve** presets (Harmonic cam, Sine plate, Teardrop foil, Hyperbolic arch), **Spline** tangent handles, exact **Ellipse** & **Bézier** curves, **Band** pulley belts, and **Text** + **Explode text** |
-| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Find open ends**, **Find overlaid lines**, associative multi-instance **Offset** (`Miter` / `Round` / `Bevel`), **Object snaps**, **Link face outline + inset**, tilted planes, and DXF / image tracing |
+| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, associative **Offset**, 3D-space planes & face projection, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
 
 ---
 
