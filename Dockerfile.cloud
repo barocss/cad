@@ -1,0 +1,25 @@
+# Production self-hosted container for BaroCSS CAD Cloud + Remote Streamable HTTP MCP + OAuth 2.1 + ChatGPT Apps SDK Widget
+FROM node:22-slim AS base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable
+
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages ./packages
+COPY apps/cad-studio ./apps/cad-studio
+
+RUN pnpm install --frozen-lockfile --filter @barocss/cad-studio-app...
+
+ENV CAD_CLOUD_HOST=0.0.0.0
+ENV CAD_CLOUD_PORT=52022
+ENV CAD_CLOUD_DATA_DIR=/data/barocss-cloud
+ENV CAD_CLOUD_REQUIRE_OAUTH=1
+
+VOLUME ["/data/barocss-cloud"]
+EXPOSE 52022
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:52022/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["node", "apps/cad-studio/scripts/cloud-server.mjs"]

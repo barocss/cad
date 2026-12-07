@@ -1,0 +1,20 @@
+services:
+  barocss-cad-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile.cloud
+    container_name: barocss-cad-cloud
+    restart: unless-stopped
+    ports:
+      - "${CAD_CLOUD_PORT:-52022}:52022"
+    environment:
+      CAD_CLOUD_HOST: "0.0.0.0"
+      CAD_CLOUD_PORT: "52022"
+      CAD_CLOUD_DATA_DIR: "/data/barocss-cloud"
+      CAD_CLOUD_REQUIRE_OAUTH: "${CAD_CLOUD_REQUIRE_OAUTH:-1}"
+      CAD_CLOUD_TOKEN: "${CAD_CLOUD_TOKEN:-}"
+    volumes:
+      - barocss_cloud_data:/data/barocss-cloud
+
+volumes:
+  barocss_cloud_data:
