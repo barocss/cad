@@ -1280,7 +1280,37 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
       const projectedAnchor = diag.anchorPoint
         ? projectPt([diag.anchorPoint[0], diag.anchorPoint[1], diag.anchorPoint[2]])
         : null;
-      const pos = computeCalloutPosition(projectedAnchor, w, h);
+      const studioEl = c.closest('.studio');
+      const canvasRect = c.getBoundingClientRect();
+      let safeTop = 56;
+      let safeLeft = 16;
+      let safeRight = w - 16;
+      let safeBottom = h - 16;
+      if (studioEl) {
+        const chromeTop = parseFloat(getComputedStyle(studioEl).getPropertyValue('--chrome-top'));
+        const topChrome = Array.from(studioEl.querySelectorAll('.topbar, nav.toolbar, .command-ribbon'), el => el.getBoundingClientRect())
+          .filter(r => r.width > 0 && r.height > 0 && r.bottom > canvasRect.top);
+        const topLimit = Math.max(
+          Number.isFinite(chromeTop) ? chromeTop : 0,
+          ...topChrome.map(r => r.bottom - canvasRect.top),
+        );
+        if (topLimit > 0) safeTop = Math.max(safeTop, topLimit + 12);
+        const leftChrome = Array.from(studioEl.querySelectorAll('.browser, .browser-dock'), el => el.getBoundingClientRect())
+          .filter(r => r.width > 0 && r.height > 0 && r.right > canvasRect.left && r.left < canvasRect.right);
+        for (const r of leftChrome) safeLeft = Math.max(safeLeft, r.right - canvasRect.left + 12);
+        const rightChrome = Array.from(studioEl.querySelectorAll('.dock, .dock-strip, .hud'), el => el.getBoundingClientRect())
+          .filter(r => r.width > 0 && r.height > 0 && r.left < canvasRect.right && r.right > canvasRect.left);
+        for (const r of rightChrome) safeRight = Math.min(safeRight, r.left - canvasRect.left - 12);
+        const bottomChrome = Array.from(studioEl.querySelectorAll('.history'), el => el.getBoundingClientRect())
+          .filter(r => r.width > 0 && r.height > 0 && r.top < canvasRect.bottom);
+        for (const r of bottomChrome) safeBottom = Math.min(safeBottom, r.top - canvasRect.top - 12);
+      }
+      const pos = computeCalloutPosition(projectedAnchor, w, h, {
+        top: safeTop,
+        left: safeLeft,
+        right: safeRight,
+        bottom: safeBottom,
+      });
       items.push(
         <ErrorDiagnosticSvgOverlay
           key="error-diagnostic"
