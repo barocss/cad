@@ -34,6 +34,12 @@ export function thickenNodeProblem(node: Record<string, unknown>, parameters: Re
   try {
     const dim = node.thickness;
     const t = typeof dim === 'number' ? dim : dim && typeof dim === 'object' && 'parameter' in dim ? parameters[String(dim.parameter)] : NaN;
+    if (node.parent && !node.surface) {
+      if (!(typeof t === 'number' && Number.isFinite(t) && t > 0)) return 'Thicken thickness must be a positive number.';
+      const side = node.side;
+      if (side !== undefined && side !== 'normal' && side !== 'reverse' && side !== 'both') return 'Thicken side must be normal, reverse or both.';
+      return null;
+    }
     thickenSpec(node.surface as RawNurbsSurface, { t, side: node.side as ThickenOptions['side'], mode: node.mode as ThickenOptions['mode'] });
     return null;
   } catch (error) { return error instanceof Error ? error.message : String(error); }

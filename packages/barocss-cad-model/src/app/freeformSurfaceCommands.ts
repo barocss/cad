@@ -172,7 +172,25 @@ export const trimSurfaceCommand: Command = {
     ] },
     { key: 'offset', label: 'Plane offset', kind: 'mm' },
   ],
-  defaults: () => ({ keep: 'positive', axis: 'z', offset: 0 }),
+  defaults: ctx => {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    const pos = sheet?.mesh.positions;
+    if (pos && pos.length >= 3) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < pos.length; i += 3) {
+        const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+      const axis = dx >= dy && dx >= dz ? 'x' : dy >= dz ? 'y' : 'z';
+      const mid = axis === 'x' ? (minX + maxX) / 2 : axis === 'y' ? (minY + maxY) / 2 : (minZ + maxZ) / 2;
+      const offset = Math.round(mid * 10) / 10;
+      return { keep: 'positive', axis, offset };
+    }
+    return { keep: 'positive', axis: 'z', offset: 0 };
+  },
   build(ctx, values: Values) {
     const bodies = selectedBodyList(ctx);
     const sheet = bodies.find(isSheetBody);
@@ -220,7 +238,7 @@ export const extendSurfaceCommand: Command = {
       { value: 'v-max', label: 'V max' }, { value: 'v-min', label: 'V min' },
     ] },
   ],
-  defaults: () => ({ mode: 'natural', distance: 10, side: 'u-max' }),
+  defaults: () => ({ mode: 'linear', distance: 10, side: 'u-max' }),
   build(ctx, values: Values) {
     const bodies = selectedBodyList(ctx);
     const sheet = bodies.find(isSheetBody);

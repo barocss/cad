@@ -1,25 +1,58 @@
-import type { Command } from './commands';
+import type { Command, Ctx, Field } from './commands';
+import type { BodyResult } from '../engine/evaluate';
 import { withNode } from '../doc/graph';
 import { thickenNode, thickenSnapshot } from '../engine/thicken';
+import { refOf } from './bodyRef';
 import { THICKEN_HINT } from './thickenHint';
 
+function selectedSheetBody(ctx: Ctx): BodyResult | null {
+  const seen = new Set<number>();
+  const sheets: BodyResult[] = [];
+  const visit = (bi: number) => {
+    if (seen.has(bi)) return;
+    seen.add(bi);
+    const body = ctx.bodies[bi];
+    if (body?.topology?.kind === 'sheet') sheets.push(body);
+  };
+  for (const bi of ctx.selection.bodies) visit(bi);
+  for (const f of ctx.selection.faces) visit(f.body);
+  for (const e of ctx.selection.edges) visit(e.body);
+  return sheets.length === 1 ? sheets[0] : null;
+}
+
 export const thickenCommand: Command = {
-  id: 'thicken', label: 'Thicken', icon: 'cad-shell', group: 'create', keywords: 'surface wall solid snapshot',
+  id: 'thicken', label: 'Thicken', icon: 'cad-shell', group: 'create', keywords: 'surface wall solid snapshot sheet',
   hint: THICKEN_HINT,
   available(ctx) {
+    if (selectedSheetBody(ctx)) return { ok: true };
     try { thickenSnapshot(ctx); return { ok: true }; }
-    catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
+    catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (ctx.direct?.length) return { ok: false, reason: msg };
+      return { ok: false, reason: 'Select an open surface or sheet body to thicken into a solid.' };
+    }
   },
-  fields: () => [
-    { key: 't', label: 'Thickness', kind: 'mm', min: 0, max: 10000 },
-    { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }] },
-    { key: 'mode', label: 'Geometry', kind: 'choice', options: [
-      { value: 'sampled', label: 'Sampled' }, { value: 'exact-planar', label: 'Exact planar' }, { value: 'exact-cylinder', label: 'Exact cylinder' },
-    ] },
-  ],
+  fields: ctx => {
+    const common: Field[] = [
+      { key: 't', label: 'Thickness', kind: 'mm', min: 0, max: 10000 },
+      { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }] },
+    ];
+    if (selectedSheetBody(ctx)) return common;
+    return [
+      ...common,
+      { key: 'mode', label: 'Geometry', kind: 'choice', options: [
+        { value: 'sampled', label: 'Sampled' }, { value: 'exact-planar', label: 'Exact planar' }, { value: 'exact-cylinder', label: 'Exact cylinder' },
+      ] },
+    ];
+  },
   defaults: () => ({ t: 2, side: 'normal', mode: 'sampled' }),
-  steps: ctx => [{ label: 'Copied source', text: thickenSnapshot(ctx).name, done: true }],
+  steps: ctx => {
+    const sheet = selectedSheetBody(ctx);
+    if (sheet) return [{ label: 'Target sheet', text: sheet.key, done: true }];
+    return [{ label: 'Copied source', text: thickenSnapshot(ctx).name, done: true }];
+  },
   handles: (ctx, values) => {
+    if (selectedSheetBody(ctx)) return [];
     try {
       const { surface } = thickenSnapshot(ctx);
       const rows = surface.controlPoints;
@@ -36,5 +69,19 @@ export const thickenCommand: Command = {
       return [{ key: 't', at: [c[0] + dir[0] * t, c[1] + dir[1] * t, c[2] + dir[2] * t], dir, min: 0.1 }];
     } catch { return []; }
   },
-  build: (ctx, values) => withNode(ctx.doc, thickenNode(thickenSnapshot(ctx), Number(values.t), String(values.side ?? 'normal'), String(values.mode ?? 'sampled'))),
+  build: (ctx, values) => {
+    const sheet = selectedSheetBody(ctx);
+    if (sheet) {
+      const thickness = Number(values.t);
+      const side = values.side === 'reverse' || values.side === 'both' ? values.side : undefined;
+      return withNode(ctx.doc, {
+        kind: 'thicken',
+        name: sheet.key,
+        parent: refOf(sheet),
+        thickness,
+        ...(side ? { side } : {}),
+      });
+    }
+    return withNode(ctx.doc, thickenNode(thickenSnapshot(ctx), Number(values.t), String(values.side ?? 'normal'), String(values.mode ?? 'sampled')));
+  },
 };

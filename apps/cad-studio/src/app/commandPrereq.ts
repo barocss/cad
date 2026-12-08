@@ -67,6 +67,9 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/.test(lower)) {
     return { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', reason, action: 'sketch' };
   }
+  if (/\b1 or more edges\b|\bedge chain\b/.test(lower)) {
+    return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
+  }
   if (/\bsurfaces?\b|\bopen sheets?\b|\bsheet bod(?:y|ies)\b|\bsheet boundar(?:y|ies)\b/.test(lower)) {
     return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
   }

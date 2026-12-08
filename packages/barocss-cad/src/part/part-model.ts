@@ -1441,7 +1441,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const exactBore = borePlan && { ...borePlan, thickness: dim(borePlan.source.thickness, 'Thicken thickness', true) };
       const stock = hole?.kind === 'hole' ? ref(hole.target, 'tube stock').author : undefined;
       const circle = stock?.kind === 'extrude' ? ref(stock.sketch, 'tube sketch').author : undefined;
-      const exactCylinder = hole?.kind === 'thicken' && hole.mode === 'exact-cylinder' ? {
+      const exactCylinder = hole?.kind === 'thicken' && hole.mode === 'exact-cylinder' && hole.surface ? {
         id: hole.id, surface: cloneSurface(hole.surface, 'surface'),
         thickness: dim(hole.thickness, 'Thicken thickness', true), side: hole.side,
       } : undefined;
@@ -1456,13 +1456,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         ? ref(original.sketch, 'second box wall Offset sketch').author : undefined;
       const secondBoxWall = secondBoxWallPart && secondBoxWallSketch?.kind === 'sketch' && secondBoxWallSketch.profile === 'rectangle'
         && originalRectangularPrism(firstOffset!.target, secondBoxWallPart, t, 'second box wall Offset stock');
-      const secondCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' ? {
+      const secondCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' && original.surface ? {
         id: original.id, surface: cloneSurface(original.surface, 'surface'),
         thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
       } : undefined;
       const firstReplacement = hole?.kind === 'replace-face' ? hole : undefined;
       const replacementSource = firstReplacement ? ref(firstReplacement.target, 'original replacement source').author : undefined;
-      const replacementCylinder = replacementSource?.kind === 'thicken' && replacementSource.mode === 'exact-cylinder' ? {
+      const replacementCylinder = replacementSource?.kind === 'thicken' && replacementSource.mode === 'exact-cylinder' && replacementSource.surface ? {
         id: replacementSource.id, surface: cloneSurface(replacementSource.surface, 'surface'),
         thickness: dim(replacementSource.thickness, 'Thicken thickness', true), side: replacementSource.side,
       } : undefined;
@@ -1565,13 +1565,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const sweep = exactSweepFaceEditSource(author, ref);
       const firstReplacement = author?.kind === 'replace-face' ? author : undefined;
       const replacedSweep = firstReplacement ? exactSweepFaceEditSource(ref(firstReplacement.target, 'original sweep source').author, ref) : undefined;
-      const exactCylinder = author?.kind === 'thicken' && author.mode === 'exact-cylinder' ? {
+      const exactCylinder = author?.kind === 'thicken' && author.mode === 'exact-cylinder' && author.surface ? {
         id: author.id, surface: cloneSurface(author.surface, 'surface'),
         thickness: dim(author.thickness, 'Thicken thickness', true), side: author.side,
       } : undefined;
       const firstOffset = author?.kind === 'offset-face' ? author : undefined;
       const original = firstOffset ? ref(firstOffset.target, 'original radial source').author : undefined;
-      const radialCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' ? {
+      const radialCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' && original.surface ? {
         id: original.id, surface: cloneSurface(original.surface, 'surface'),
         thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
       } : undefined;

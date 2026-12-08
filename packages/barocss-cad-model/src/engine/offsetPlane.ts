@@ -89,7 +89,7 @@ export function resolveOffsetPlaneDistance(doc: StudioDoc, binding: OffsetPlaneR
         exactSweep: { id: featureId(doc.nodes, node.parent.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...owner.path } },
       }).offset;
     }
-  } else if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder') {
+  } else if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder' && owner.surface) {
     const cap = exactSemicylinderCapSource(doc.nodes, node.parent.node, doc.parameters);
     if (cap?.faces.includes(face)) frame = queryFaceEditCapabilities(source, face, {
       mode: 'offset',
@@ -121,7 +121,7 @@ export function resolveReplacementPlane(doc: StudioDoc, node: ReplaceFaceNode, p
   const { source, target } = boundSolids(doc, node.target, node.parent, prefix, missing, build);
   const paired = exactSemicylinderCapAfterWall(doc.nodes, node.parent.node, doc.parameters, face);
   const owner = doc.nodes[paired?.sourceIndex ?? originalSweep ?? node.parent.node];
-  if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder') {
+  if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder' && owner.surface) {
     const cap = paired?.source ?? exactSemicylinderCapSource(doc.nodes, node.parent.node, doc.parameters);
     const authored = cap && { id: cap.id, surface: { ...owner.surface, kind: 'surface' as const, id: 'surface' }, thickness: cap.thickness, side: owner.side };
     const frame = authored && queryFaceEditCapabilities(source, face, {

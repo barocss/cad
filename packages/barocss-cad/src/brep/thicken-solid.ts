@@ -3,6 +3,7 @@
 // on a grid. An offset deeper than the surface's tightest curve towards it would fold over itself: refused by name
 // (`OFFSET_FOLDS`, the shell's check, R11.3, D114).
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
+import { tessellateBrep } from './brep-tessellate.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { Brep } from './brep-core.js';
@@ -58,5 +59,106 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
     quad(A[k + 1][n], A[k][n], B[k][n], B[k + 1][n]);
     quad(A[0][k + 1], A[0][k], B[0][k], B[0][k + 1]);
   }
+  return brepFromTriangles(pos, idx, { id: req.id ?? 'thicken', maximumTriangles: 400_000 });
+}
+
+export interface ThickenSheetBrepRequest {
+  readonly id?: string;
+  readonly brep: Brep;
+  /** Wall thickness, mm. */
+  readonly thickness: number;
+  /** Which way: along the normal (default), against it, or half each way. */
+  readonly side?: 'normal' | 'reverse' | 'both';
+}
+
+/**
+ * Thicken an open parametric sheet B-rep (e.g., Ruled, Patch, Band, Extend, Trim) into a closed watertight solid
+ * by offsetting its welded tessellation along smooth vertex normals and stitching all open boundary edges.
+ */
+export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
+  const t = req.thickness;
+  if (!(t > 0) || !Number.isFinite(t)) throw new RangeError('a thickness must be positive');
+  const mesh = tessellateBrep(req.brep);
+  const rawPos = mesh.positions;
+  const rawIdx = mesh.indices;
+  if (rawIdx.length < 3) throw new RangeError('the sheet body has no surface triangles to thicken');
+
+  // Weld coincident vertices shared across adjacent sheet faces.
+  const QUANT = 1e4;
+  const vertKeyToIdx = new Map<string, number>();
+  const verts: Point[] = [];
+  const remap = new Int32Array(rawPos.length / 3);
+  for (let i = 0; i < remap.length; i++) {
+    const x = rawPos[i * 3], y = rawPos[i * 3 + 1], z = rawPos[i * 3 + 2];
+    const key = `${Math.round(x * QUANT)},${Math.round(y * QUANT)},${Math.round(z * QUANT)}`;
+    let idxV = vertKeyToIdx.get(key);
+    if (idxV === undefined) {
+      idxV = verts.length;
+      vertKeyToIdx.set(key, idxV);
+      verts.push([x, y, z]);
+    }
+    remap[i] = idxV;
+  }
+
+  const tris: [number, number, number][] = [];
+  const nx = new Float64Array(verts.length);
+  const ny = new Float64Array(verts.length);
+  const nz = new Float64Array(verts.length);
+  const halfEdgeCounts = new Map<string, number>();
+  const edgeKey = (u: number, v: number) => `${u}:${v}`;
+
+  for (let i = 0; i < rawIdx.length; i += 3) {
+    const a = remap[rawIdx[i]], b = remap[rawIdx[i + 1]], c = remap[rawIdx[i + 2]];
+    if (a === b || b === c || c === a) continue;
+    const pa = verts[a], pb = verts[b], pc = verts[c];
+    const ab = sub(pb, pa), ac = sub(pc, pa);
+    const fn = cross(ab, ac);
+    if (Math.hypot(fn[0], fn[1], fn[2]) < 1e-14) continue;
+    tris.push([a, b, c]);
+    nx[a] += fn[0]; ny[a] += fn[1]; nz[a] += fn[2];
+    nx[b] += fn[0]; ny[b] += fn[1]; nz[b] += fn[2];
+    nx[c] += fn[0]; ny[c] += fn[1]; nz[c] += fn[2];
+    const k1 = edgeKey(a, b), k2 = edgeKey(b, c), k3 = edgeKey(c, a);
+    halfEdgeCounts.set(k1, (halfEdgeCounts.get(k1) ?? 0) + 1);
+    halfEdgeCounts.set(k2, (halfEdgeCounts.get(k2) ?? 0) + 1);
+    halfEdgeCounts.set(k3, (halfEdgeCounts.get(k3) ?? 0) + 1);
+  }
+  if (!tris.length) throw new RangeError('the sheet body has no non-degenerate surface triangles to thicken');
+
+  const nV = verts.length;
+  const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
+  const pos: number[] = new Array(nV * 6);
+  for (let i = 0; i < nV; i++) {
+    let lx = nx[i], ly = ny[i], lz = nz[i];
+    const mag = Math.hypot(lx, ly, lz);
+    if (mag > 1e-12) { lx /= mag; ly /= mag; lz /= mag; }
+    else { lx = 0; ly = 0; lz = 1; }
+    const [vx, vy, vz] = verts[i];
+    pos[i * 3] = vx + lx * lo;
+    pos[i * 3 + 1] = vy + ly * lo;
+    pos[i * 3 + 2] = vz + lz * lo;
+    const topOff = (nV + i) * 3;
+    pos[topOff] = vx + lx * hi;
+    pos[topOff + 1] = vy + ly * hi;
+    pos[topOff + 2] = vz + lz * hi;
+  }
+
+  const idx: number[] = [];
+  for (const [a, b, c] of tris) {
+    // Outer (+hi) face
+    idx.push(nV + a, nV + b, nV + c);
+    // Inner (+lo) face (reversed winding)
+    idx.push(a, c, b);
+  }
+  // Stitch every open boundary half-edge (u -> v) whose twin (v -> u) does not exist.
+  for (const [key, count] of halfEdgeCounts) {
+    if (count !== 1) continue;
+    const sep = key.indexOf(':');
+    const u = Number(key.slice(0, sep));
+    const v = Number(key.slice(sep + 1));
+    if (halfEdgeCounts.has(edgeKey(v, u))) continue;
+    idx.push(nV + u, u, v, nV + u, v, nV + v);
+  }
+
   return brepFromTriangles(pos, idx, { id: req.id ?? 'thicken', maximumTriangles: 400_000 });
 }
