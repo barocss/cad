@@ -33,8 +33,13 @@ export function TooltipLayer() {
       described = null;
     };
     const show = (el: HTMLElement) => {
-      const box = el.getBoundingClientRect();
-      const inRibbon = Boolean(el.closest('.command-ribbon'));
+      const rawBox = el.getBoundingClientRect();
+      const ribbon = el.closest('.command-ribbon');
+      const inRibbon = Boolean(ribbon);
+      const ribbonBottom = ribbon ? ribbon.getBoundingClientRect().bottom : rawBox.bottom;
+      const box = inRibbon
+        ? new DOMRect(rawBox.left, rawBox.top, rawBox.width, Math.max(rawBox.height, ribbonBottom - rawBox.top + 4))
+        : rawBox;
       setTip({
         title: el.dataset.tip ?? '',
         key: el.dataset.tipKey || undefined,
@@ -44,7 +49,7 @@ export function TooltipLayer() {
         ready: el.dataset.tipReady === '1',
         cta: el.dataset.tipCta || undefined,
         box,
-        side: inRibbon ? 'bottom' : box.left < 80 ? 'right' : 'bottom',
+        side: inRibbon ? 'bottom' : rawBox.left < 80 ? 'right' : 'bottom',
       });
     };
     const focusIn = (event: FocusEvent) => {
