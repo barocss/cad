@@ -7995,6 +7995,8 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Double-curved canopies, aerodynamic fairings, organic SubD pods | **Surface patch**, **Ruled surface**, **Boundary fill**, **Thicken**, **SubD box**, **Edit cage** | [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd) |
 | Press-brake trays, flat-pattern DXF, involute gears, helical springs | **Sheet plate**, **Flange**, **Perforate**, **Spur gear**, internal gear, helical spring | [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears) |
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
+| Off-axis planes, tangent/midplane datums, smart edge selection & ISO 286 fits | **Midplane**, **Tangent plane**, **Plane at angle**, **Plane along path**, **Construct point**, **Construct axis**, **Select Edge Loop**, **Select Sharp Edges**, **Fit class**, **Fit pair** | [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums) |
+| History-free direct edits, beveled stock ramps & multi-surface solid closure | **Pivot face**, **Remove History**, **Offset face**, **Replace face**, **Transform face**, **Delete face**, **Boundary fill**, Direct NURBS poles | [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling) |
 | Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
@@ -8124,6 +8126,8 @@ A frame creates separate solid bodies along a 3D skeleton with shared section pr
 - [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe)
 - [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures)
 - [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns)
+- [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums)
+- [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling)
 - [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd)
 - [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)
 - [Sketches](/studio/sketches): planes, drawing tools, constraints, and profile limits.
@@ -8710,6 +8714,19 @@ Combine solids with **Union**, **Subtract**, and **Intersect**; multiply bodies 
 
 ![Stage 1: Six-fin heatsink built with Linear pattern (Total span = 48 mm) beside a live Circular pattern preview (6 bosses over 300°) showing the 3D center puck and spread arc handle](/shots/studio/modeling/part3-deep/stage-01-linear-circular-pattern.jpg)
 
+### Body Pattern vs. Feature Cut Pattern
+
+Choose a **Body Pattern** (`Linear pattern`, `Circular pattern`, `Curve pattern`) when multiplying solid bodies or bosses, and choose a Feature Cut Pattern when repeating an existing boolean cut or pocket across a host solid without rebuilding the seed solid:
+
+| Feature Cut Pattern | Axis / Guide input | Rules & capabilities |
+|---|---|---|
+| **Linear cut pattern** (`linear-feature-pattern`) | 1 axis (`X`, `Y`, `Z`), **Spacing**, **Count** | Repeats the picked cut feature cleanly along one global axis |
+| **Rectangular cut pattern** (`rectangular-feature-pattern`) | 2 global axes (`Axis 1` / `Axis 2`), **Spacing**, **Count** | Creates a 2D grid of cutouts (e.g. `4 × 2` mounting pockets or ventilation slots) in a single history step |
+| **Fill cut pattern** (`fill-feature-pattern`) | Straight world XY boundary mask (`≤ 16` vertices), `Spacing 1/2`, `Count 1/2` | Automatically populates cuts inside the captured polygon mask; original cut stays, reference points falling inside or on holes are skipped, and later sketch edits do not alter the captured mask |
+| **Path cut pattern** (`curve-feature-pattern`) | Open polyline or single planar quadratic span | Repeats the cut along a curve path with fixed orientation |
+
+![Rectangular Feature Cut Pattern (4 × 2) repeating a single pocket cutout across a 120 × 64 × 10 mm plate in one history feature](/shots/studio/modeling/part4-datums-direct/stage-04-feature-cut-patterns.jpg)
+
 ## 2. Transform & Alignment tools (**Move & Align**)
 
 Open the **Transform** split menu in the **Solid** ribbon to position bodies precisely without breaking feature history:
@@ -8730,6 +8747,10 @@ Use the **Face tools** split menu in the **Solid** ribbon to modify existing sol
 | **Transform face** | 1+ faces on a solid | **Mode** = **Translate** (**Offset X** / **Offset Y** / **Offset Z**), **Rotate** (**Pivot X** / **Pivot Y** / **Pivot Z**, **Axis X** / **Axis Y** / **Axis Z**, **Angle**), or **Normal offset** (**Normal distance**) |
 | **Replace face** | 1 source face + reference plane/face | Extends or trims the solid so the source face conforms cleanly to a new target plane |
 | **Delete face** | 1+ faces (for example a pocket, fillet, or boss face set) | Removes the picked faces and heals the surrounding faces back into a closed solid |
+| **Pivot face** | 1 planar stock face + <kbd>Shift</kbd>-click 1 straight hinge edge | Tilts a rectangular stock or convex polygon wall about its picked edge (`-45°..+45°`) |
+| **Remove History** | 1 solid body | Freezes the evaluated B-rep into a standalone `base-feature` for history-free direct edits |
+
+For a full guide to **Pivot face**, **Remove History**, **Boundary fill**, and the **Direct Geometry** NURBS panels, see [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling).
 
 ![Stage 2: Transform face live preview in Rotate mode tilting a flat top face by 18° around Pivot (-24, 0, 24) and Axis Y into a ramped wedge](/shots/studio/modeling/part3-deep/stage-02-direct-face-transform.jpg)
 
@@ -8792,6 +8813,170 @@ Use the **Face tools** split menu in the **Solid** ribbon to modify existing sol
 ## Next playbook
 
 Continue to [Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/construction-datums -->
+
+# Construction Datums, Smart Selection & ISO Fits
+
+Build accurate off-axis features on Construction Planes, Axes, and Points; speed up complex fillet and shell workflows with **Smart Selection**; and verify clearances directly during modeling using **Measure**, **Interference**, and ISO 286 Fit classes.
+
+## 1. Construction Geometry (Planes, Axes & Points)
+
+When a sketch or mirror needs a plane that does not exist on the world axes (`XY`, `XZ`, `YZ`) or on a flat solid face, create a parametric construction datum via the Command Palette (<kbd>Space</kbd> / <kbd>⇧⌘K</kbd>) or **Sketch** plane picker. Every construction datum updates automatically when its parent faces, edges, or curves move.
+
+| Tool | Command ID | Select first / inputs | Key HUD options & geometry behavior |
+|---|---|---|---|
+| **Midplane** | `midplane` | 2 planar faces or planes | Bisects two parallel faces halfway between them, or bisects the dihedral angle between two non-parallel planes (**Alternate** switches to the perpendicular bisector; **Flip** reverses normal) |
+| **Plane at angle** | `plane-at-angle` | 1 linear edge, datum axis (`X`/`Y`/`Z`), or sketch/skeleton segment | Rotates a reference plane around the chosen axis by **Angle (°)** (`Flip` reverses normal) |
+| **3-point plane** | `three-point-plane` | 3 non-collinear vertices, edge endpoints, sketch/skeleton points, or scan points | Passes cleanly through all three 3D points (refuses if points are collinear) |
+| **Tangent plane** | `tangent-plane` | 1 cylindrical, conical, or spherical face | Places a plane tangent to the curved face at **Angle (°)** (plus `Elevation (°)` on spheres, or aligned parallel to a reference plane / passing through a reference point) |
+| **Plane along path** | `plane-along-path` | 1 2D/3D curve, sketch chain, or skeleton path | Creates a plane normal to the path tangent using a rotation-minimizing frame at normalized `Parameter t` (`0..1`) or exact **Distance (mm)** (**From end**, **Flip**) |
+| **Construct point** | `construct-point` | Vertex, scan point, or typed `[X, Y, Z]` coordinates | Creates a persistent 3D reference point for 3-point planes, measurements, and reverse-engineering alignments |
+| **Construct axis** | `construct-axis` | 2 vertices / scan points, or a cylindrical/conical face | Creates a persistent 3D reference axis for **Revolve**, **Circular pattern**, and **Plane at angle** |
+
+![Construction planes on a stepped flange hub: Tangent 35° on the cylindrical boss, Center Midplane bisecting parallel flange walls, and a 30° Mounting Plane rotated about Y](/shots/studio/modeling/part4-datums-direct/stage-01-construction-planes.jpg)
+
+### Hosting sketches on construction planes
+
+1. Create the construction plane (`Tangent plane`, `Midplane`, `Plane at angle`, `3-point plane`, or `Plane along path`).
+2. Select the plane in the viewport or Browser tree and click **Sketch** (<kbd>S</kbd>).
+3. Draw your profile and run **Extrude** (<kbd>E</kbd>) — choosing **Join** or **Cut** automatically merges your off-axis feature into the solid with full parametric associativity.
+
+### Same construction planes via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "sketch", "id": "base_sk", "profile": "rectangle", "min": [-36, -24], "max": [36, 24] },
+    { "kind": "extrude", "id": "base", "sketch": "base_sk", "height": 10 },
+    { "kind": "sketch", "id": "boss_sk", "profile": "circle", "center": [0, 0], "radius": 18, "plane": { "origin": [0, 0, 10], "normal": [0, 0, 1], "xAxis": [1, 0, 0] } },
+    { "kind": "extrude", "id": "boss", "sketch": "boss_sk", "height": 30 },
+    { "kind": "union", "id": "hub", "a": "base", "b": "boss" },
+    { "kind": "plane-at-angle", "id": "mount_plane", "name": "30° Mounting Plane", "axis": { "kind": "datum", "axis": "y" }, "angleDeg": 30 }
+  ]
+}
+```
+
+## 2. Smart Selection Tools (Inspect / **Select**)
+
+Picking dozens of edges manually before **Fillet** (<kbd>Shift+F</kbd>) or **Chamfer** (<kbd>C</kbd>) is slow and error-prone. Studio provides four topological selection accelerators accessible by shortcut, the bottom viewport **Select** popover, or the Command Palette:
+
+| Tool | Shortcut | Select first | What it selects |
+|---|---|---|---|
+| **Select Edge Loop** | <kbd>L</kbd> | 1+ seed edges | Walks the connected tangent chain, quad loop, open boundary loop, or face perimeter loop containing each seed edge |
+| **Select Boundary Edges** | <kbd>Shift</kbd>+<kbd>B</kbd> | 1+ faces (or open sheet body) | Selects the outer and inner perimeter edges of picked faces, or all open free edges on a surface sheet |
+| **Select Sharp Edges** | <kbd>Shift</kbd>+<kbd>S</kbd> | 1 body (or whole model) | Selects all sharp mechanical edges whose adjacent faces meet above the dihedral angle threshold — skipping smooth tangent seams |
+| **Invert Selection** | <kbd>Shift</kbd>+<kbd>I</kbd> | Any active face, edge, or body selection | Inverts the selection within the active entity kind (an empty selection selects all visible bodies) |
+
+![Select Sharp Edges (Shift+S) highlighting every crisp mechanical edge on a stepped bearing flange hub in one keystroke](/shots/studio/modeling/part4-datums-direct/stage-03-selection-sharp-edges.jpg)
+
+> [!TIP]
+> Press <kbd>Shift+S</kbd> (**Select Sharp Edges**) on a finished bracket or flange, then immediately press <kbd>C</kbd> (**Chamfer**) or <kbd>Shift+F</kbd> (**Fillet**) to break all sharp edges uniformly in two keystrokes.
+
+## 3. In-Modeling Inspection & ISO 286 Fits
+
+Check clearances, distances, and mechanical tolerances directly inside the **Design** workspace before moving to **Draw** or **Manufacture**:
+
+| Tool | Shortcut / access | Selection precondition | What it reports & checks |
+|---|---|---|---|
+| **Measure** | <kbd>Shift</kbd>+<kbd>M</kbd> | 1–2 faces, edges, vertices, or bodies | Exact minimum distance, center-to-center distance, parallel face gap, dihedral angle, cylinder diameter/radius, edge length, and planar area; pins live callouts in the viewport (<kbd>Alt+M</kbd> focuses pins in the dock) |
+| **Interference** | Command Palette / Inspect | 2+ bodies (or empty selection to check all bodies) | Exact Boolean overlap volume (mm³) and highlighted clash regions between colliding bodies |
+| **Fit class** | Command Palette (`fit-class`) | 1 cylindrical face (bore or shaft) or a side face of a key, keyseat, or keyway | Assigns an ISO 286 tolerance class loaded from **Library → FITS** (capital letter such as `H7` for holes, lowercase such as `g6` for shafts) and records upper/lower size limits on the body |
+| **Fit pair** | Command Palette (`fit-pair`) | 2 cylindrical faces that already carry one hole class (`H7`) and one shaft class (`g6`) | Declares a mating hole–shaft fit pair, computes minimum/maximum clearance from the fit table, and runs an exact Boolean check at MMC/LMC limit sizes (refusing a clearance fit if actual geometry contradicts it) |
+
+### Assigning and verifying an ISO hole–shaft fit
+
+1. Open **Library → FITS** in the top bar and load your ISO 286 fit table (Studio ships with no hard-coded hidden assumptions — every limit traces back to the loaded table).
+2. Click the cylindrical bearing bore face, run **Fit class**, and choose a hole tolerance class such as **`H7`**.
+3. Click the mating shaft cylindrical face, run **Fit class**, and choose a shaft tolerance class such as **`g6`**.
+4. <kbd>Shift</kbd>-click both cylindrical faces and run **Fit pair** → **Declare it**. Studio computes the exact clearance range and attaches the fit note for downstream 2D engineering drawings and inspection sheets.
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **3-point plane** refuses with collinear points | All 3 picked points lie on a single straight line | Pick a third vertex or point offset from the line joining the first two |
+| **Fit class** reports no fit tables loaded | No ISO 286 fit table has been loaded into the document yet | Open **Library → FITS** and load a fit table first |
+| **Fit pair** refuses with matching classes | Both selected faces carry hole classes (e.g. `H7` + `H8`) or both carry shaft classes | Assign one capital-letter hole class (`H7`) and one lowercase shaft class (`g6`) |
+| **Tangent plane** disabled | Selected face is planar rather than cylindrical, conical, or spherical | Pick a curved cylindrical/conical/spherical face first |
+
+## Next playbook
+
+Continue to [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/direct-modeling -->
+
+# Direct Modeling, Pivot Face & History-Free Editing
+
+Modify existing B-rep solids and imported STEP parts directly by pushing, rotating, pivoting, replacing, or deleting faces — without digging back through upstream sketches. When you want to freeze a complex parametric tree into a lightweight standalone body, use **Remove History**, or combine open freeform patches into solids with **Boundary fill** and the **Direct Geometry** panel.
+
+## 1. Direct Face Editing (**Solid** → **Face tools**)
+
+All six direct face and history tools live inside the **Face tools** split menu on the **Solid** ribbon:
+
+| Command | Selection precondition | Key HUD options & behavior |
+|---|---|---|
+| **Offset face** | 1+ faces on a box, drafted extrusion, straight polygon extrusion, through-hole plate, or prior offset | Offsets planar, cylindrical, or conical faces along their outward/inward normal and cleanly re-intersects neighboring walls |
+| **Replace face** | 1 source face + 1 target reference plane or planar face | Extends or trims the solid so the source face conforms flush to the target plane |
+| **Transform face** | 1+ faces on a solid | Three modes: **Translate** (`Offset X/Y/Z`), **Rotate** (`Pivot X/Y/Z`, `Axis X/Y/Z`, `Angle`), and **Normal offset** (`Normal distance`) |
+| **Delete face** | 1+ faces (e.g. a pocket, fillet chain, boss, or hole wall) | Removes the selected faces and heals surrounding faces back into a closed, watertight solid |
+| **Pivot face** | 1 planar stock face + <kbd>Shift</kbd>-select 1 of its straight hinge edges | Hinges the planar face around the picked straight edge by **Angle** (`-45°` to `+45°`) with a live 3D angle handle — ideal for beveled stock ramps and chamfered mounting pads |
+| **Remove History** | 1 solid body | Freezes the evaluated B-rep into a standalone **Base feature** (`base-feature`), collapsing upstream history nodes for fast downstream direct edits or clean STEP sharing |
+
+![Direct Face Editing in Studio: a solid block widened with Offset face (+8 mm) and ramped with Transform face (Rotate 16°), with the Solid → Face tools split menu open showing Offset face, Replace face, Transform face, Delete face, Pivot face, and Remove History](/shots/studio/modeling/part4-datums-direct/stage-02-direct-face-edit.jpg)
+
+### Pivot face vs. Transform face (Rotate) vs. Draft
+
+- Use **Pivot face** when you have rectangular stock (or an original convex polygon wall) and want to tilt a planar face around one of its own straight edges — simply pick the face, <kbd>Shift</kbd>-click the hinge edge, and drag the live angle handle (`-45°..+45°`).
+- Use **Transform face** → **Rotate** when you need an arbitrary 3D pivot point (`Pivot X/Y/Z`) or custom rotation axis (`Axis X/Y/Z`) that does not lie on an existing stock edge.
+- Use **Draft** when tapering multiple vertical mold walls simultaneously relative to a single pull axis and neutral plane.
+
+### When to use Remove History (`base-feature`)
+
+- *Defeaturing / clean handoff*: Freeze a deep 40-feature tree into a single exact B-rep `base-feature` while keeping downstream direct edits (`Delete face`, `Offset face`, `Hole`, `Fillet`) lightweight.
+- *Reversible via Undo*: **Remove History** is a regular history commit — pressing <kbd>⌘Z</kbd> restores your full upstream feature tree in one step.
+
+### Recommended feature order for Direct Face edits
+
+> [!IMPORTANT]
+> Apply **Offset face** on prismatic / through-hole / drafted stock *before* rotating faces with **Transform face**, and apply cosmetic **Fillet** / **Chamfer** *after* direct face pushes so edge blends stay crisp and predictable.
+
+## 2. Freeform Direct Geometry & NURBS Curve Editing
+
+For imported IGES/STEP curves, sculptural surfaces, or custom 3D rails outside the parametric sketcher, open the **Direct** inspector panel (`CURVES AND SURFACES` in the left tree):
+
+| Direct panel / tool | What it does | How it connects back to solids |
+|---|---|---|
+| Direct Pole Editor | Move individual 3D NURBS control points (poles) and adjust rational weights live on curves and surfaces | Changes update live; promote surfaces into feature history via **Thicken** or **Sew** |
+| **Bridge Curve** | Creates a smooth **G1** (tangent) or **G2** (curvature-continuous) 3D connecting curve between two open curve endpoints or surface edges | Use the bridged curve as a **Sweep** rail, **Loft** guide, or **Fill** boundary |
+| 4-curve **Fill** patch | Fits a smooth Coons/Gordon NURBS surface across 3 or 4 boundary curves with optional tangent/curvature continuity along adjacent surfaces | Close a multi-patch quilt with **Sew** or **Boundary fill** |
+| **NURBS Surface Join** | Stitches adjacent NURBS patches along matching boundaries and inspects edge continuity (`G0` gap, `G1` tangent angle, `G2` curvature ratio) | Convert joined watertight quilts into an editable solid via **Sew into a body** |
+
+## 3. Boundary Fill (`boundary-fill`)
+
+When a shape is easiest to define by intersecting **open surfaces**, **construction planes**, and **solid faces** rather than sequential Boolean cuts:
+
+1. Build or position the enclosing open surfaces, planes, or solids so they completely bound one or more closed 3D volumes (every boundary must cross cleanly with no open gaps).
+2. Run **Boundary fill** from the Command Palette (<kbd>Space</kbd>) or **Surface** workflow.
+3. Select the bounding tools (bodies, open sheets, and/or construction planes) and choose the enclosed cells to keep.
+4. Click **Apply** to emit a watertight solid B-rep body directly into your feature tree.
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Pivot face** refuses selection | Only a face was selected without its straight hinge edge, or the face is curved | Pick 1 planar stock face and <kbd>Shift</kbd>-click 1 of its straight edges on the same body |
+| **Offset face** refuses after **Transform face** | **Offset face** requires a box, drafted extrusion, straight polygon extrusion, through-hole plate, or prior offset | Apply **Offset face** before **Transform face**, or use **Transform face** → **Normal offset** instead |
+| **Delete face** cannot close the solid | Adjacent surfaces cannot extend to intersect cleanly around the removed region | Select the entire feature face set together (e.g., all walls of a pocket or all faces in a fillet chain) |
+| **Boundary fill** finds 0 closed cells | Bounding sheets/planes have a tiny gap and do not fully enclose a volume | Extend open sheets past each other with **Extend surface** before running **Boundary fill** |
+
+## Next playbook
+
+Continue to [Booleans, Patterns & Precision Placement](/studio/modeling/booleans-patterns) or [Freeform NURBS Surfacing & SubD](/studio/modeling/surfacing-subd).
 
 ---
 
@@ -10379,6 +10564,14 @@ A part's own configurations stay in **Parameters** (see [Parameters and configur
   - a variant name that isn't there (`[VARIANT_UNKNOWN]`).
 
   See [Refusal codes](/reference/refusals).
+
+## Assembly cut (`assembly-cut`)
+
+Use **Assembly cut** (from the **Assemble** workspace or Command Palette <kbd>Space</kbd>) to machine a through-hole, dowel bore, or pocket directly across one or more placed part instances *in assembly context*:
+
+- *Preserves part definitions*: The cut lives on the assembly rather than modifying the source `.bcad` part file — ideal for match-drilled plates, pinned shaft-and-collar assemblies, or post-weld machining.
+- *Scope & selection*: Select the target placed instances in the viewport or assembly tree, run **Assembly cut**, and set the profile position, diameter/size, and depth in the Assembly Cut HUD.
+- *Downstream outputs*: Assembly cuts appear automatically in assembly drawings, interference checks, mass totals, and STEP / 3MF exports.
 
 ---
 
