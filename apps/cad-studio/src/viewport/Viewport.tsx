@@ -1657,14 +1657,17 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
     if (vb && !boxed && !props.handles?.some(sameOwner)) valueBox.current = null;
     const valueEditor = boxed ? <HandleValueBox key={boxed.id} label={boxed.label} value={boxed.value} unit={boxed.unit ?? ''} at={handleLayout(boxed, projector()).to} width={w} height={h} autoFocus={!!vb?.focus} onType={boxed.onType!} /> : null;
     // Axis triad, bottom-left, clear of the history bar and bottom-left status readout.
+    // Hidden in Render workspace so showcase renders stay unobstructed.
     const basis = cam.basis();
     const { right, up } = basis; const tx = 36, ty = h - 104;
-    ['#e5534b', '#57b26b', '#4f8ff7'].forEach((color, k) => {
-      const a: Vec3 = [0, 0, 0]; a[k] = 1;
-      const x = a[0] * right[0] + a[1] * right[1] + a[2] * right[2], y = -(a[0] * up[0] + a[1] * up[1] + a[2] * up[2]);
-      items.push(<g key={'t' + k}><line x1={tx} y1={ty} x2={tx + x * 20} y2={ty + y * 20} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
-        <text x={tx + x * 27} y={ty + y * 27 + 3} fontSize={9} textAnchor="middle" fill={color} fontFamily="IBM Plex Mono">{'XYZ'[k]}</text></g>);
-    });
+    if (!propsRef.current.render) {
+      ['#e5534b', '#57b26b', '#4f8ff7'].forEach((color, k) => {
+        const a: Vec3 = [0, 0, 0]; a[k] = 1;
+        const x = a[0] * right[0] + a[1] * right[1] + a[2] * right[2], y = -(a[0] * up[0] + a[1] * up[1] + a[2] * up[2]);
+        items.push(<g key={'t' + k}><line x1={tx} y1={ty} x2={tx + x * 20} y2={ty + y * 20} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+          <text x={tx + x * 27} y={ty + y * 27 + 3} fontSize={9} textAnchor="middle" fill={color} fontFamily="IBM Plex Mono">{'XYZ'[k]}</text></g>);
+      });
+    }
     const editingModelDim = !sk && props.modelDimEdit && props.modelDims
       ? props.modelDims.find(d => d.sketchIndex === props.modelDimEdit!.sketchIndex && d.key === props.modelDimEdit!.key)
       : undefined;
