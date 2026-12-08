@@ -1230,6 +1230,9 @@ const allCommands: Command[] = [
     defaults: ctx => ({ path: eligibleCurvePatternPaths(ctx.doc)[0]?.value ?? '', spacing: 8, count: 3 }),
     build: (ctx, v) => {
       const why = priorRectangularCutProblem(ctx, 'Path cut pattern'); if (why) throw why;
+      if (!ctx.curvePatternPath && (typeof v.path !== 'string' || !v.path.trim())) {
+        throw refusal('VALUE', 'Path cut pattern: draw or select an open polyline or planar quadratic curve first.');
+      }
       const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
       const node = { kind: 'curve-feature-pattern' as const, parent, ...(source ? { source } : {}),
         path: ctx.curvePatternPath ?? { objectId: String(v.path) }, spacing: Number(v.spacing), count: Number(v.count) };

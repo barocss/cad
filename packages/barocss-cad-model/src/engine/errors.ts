@@ -321,6 +321,9 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /CONTACT_LEAVES_FACE/i,
     title: 'The fillet runs off its faces',
     hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' },
+  { text: /Path cut pattern: (?:use exactly one objectId reference|draw or select an open polyline)/i,
+    title: 'Select a path curve first',
+    hint: 'Draw an open polyline or planar quadratic curve, then choose it in Path.' },
   { code: 'EQUATION_CURVE_ACCURACY',
     title: 'Equation curve exceeds accuracy tolerance',
     hint: 'Increase Samples (up to 64) or narrow the domain range so the spline tracks the formula within tolerance.' },
@@ -621,6 +624,9 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /inside corner of their face/i,
     title: 'These edges meet at an inside corner',
     hint: 'Chamfer inside-corner edges separately, or pick outside corners.' },
+  { text: /a chamfer of .* does not fit inside a circle/i,
+    title: 'The chamfer is as large as the circle',
+    hint: 'Use a Distance smaller than the circle’s radius.' },
   { text: /full round|does not fit inside a circle/i,
     title: 'The fillet is as large as the circle',
     hint: 'Use a radius a little smaller than the circle’s radius.' },
@@ -903,6 +909,16 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         title: 'The fillet runs off its faces',
         hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
       };
+    case 'OFFSET_FOLDS': {
+      const limit = diagnostic.limit;
+      const limitText = limit !== undefined && Number.isFinite(limit) && limit > 0
+        ? ` Keep thickness below ${+limit.toPrecision(3)} mm.`
+        : '';
+      return {
+        title: 'The wall thickness folds across a tight curve',
+        hint: `A curved face bends tighter than this offset thickness.${limitText || ' Reduce Wall thickness so the inner surface does not fold.'}`,
+      };
+    }
     case 'EQUATION_CURVE_ACCURACY': {
       const measured = diagnostic.measured;
       const limit = diagnostic.limit;
@@ -1031,6 +1047,16 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
   const unmatched = /^the surfaces do not close: (\d+ edges?) meet no other surface \((surfaces? [\d, ]+)\)$/.exec(detail);
   if (unmatched)
     return { title: 'Sew leaves unmatched edges', hint: `${unmatched[1]} could not be matched on ${unmatched[2]} in the listed source order. Check the gap and the tolerance.` };
+  if (codes.has('OFFSET_FOLDS') || code === 'OFFSET_FOLDS') {
+    const radiusMatch = /\bradius\s+(\d+(?:\.\d+)?)\s*mm\b/i.exec(detail);
+    const radiusNote = radiusMatch
+      ? ` (minimum curve radius ${radiusMatch[1]} mm). Reduce Wall thickness below ${radiusMatch[1]} mm.`
+      : '. Reduce Wall thickness so the offset surface does not fold.';
+    return {
+      title: 'The wall thickness folds across a tight curve',
+      hint: `A curved face bends tighter than this wall thickness${radiusNote}`,
+    };
+  }
   if (codes.has('SHELL_REGIONS_SHARP')) {
     const location = /\(at ((?:-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?:, -?\d+(?:\.\d+)?(?:e[+-]?\d+)?){2})\): shelling there is not supported yet/i.exec(detail)?.[1];
     return {
