@@ -105,65 +105,49 @@ export const SOLID_TRANSFORM_SPLIT: RibbonSplitSpec = {
   ],
 };
 
-export const DOMAIN_INLINE_COMMAND_IDS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly string[]> = {
+export interface DomainRibbonGroup {
+  readonly label: string;
+  readonly ids: readonly string[];
+}
+
+export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly DomainRibbonGroup[]> = {
   surface: [
-    'surface-patch',
-    'ruled-surface',
-    'band-surface',
-    'trim-surface',
-    'extend-surface',
-    'sew',
-    'thicken',
-    'surface-emboss',
-    'project-curve',
+    { label: 'Create', ids: ['surface-patch', 'ruled-surface', 'band-surface'] },
+    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'sew', 'thicken'] },
+    { label: 'Detail', ids: ['surface-emboss', 'project-curve'] },
   ],
   sheet: [
-    'sheet-plate',
-    'sheet-profile',
-    'sheet-flange',
-    'sheet-path-flange',
-    'sheet-corner-relief',
-    'sheet-bead',
-    'sheet-perforate',
-    'tab-and-slot',
-    'finger-joint',
-    'dogbone',
+    { label: 'Base', ids: ['sheet-plate', 'sheet-profile'] },
+    { label: 'Bend', ids: ['sheet-flange', 'sheet-path-flange', 'sheet-corner-relief'] },
+    { label: 'Form', ids: ['sheet-bead', 'sheet-perforate'] },
+    { label: 'Joinery', ids: ['tab-and-slot', 'finger-joint', 'dogbone'] },
   ],
   plastic: [
-    'rib',
-    'lip-groove',
-    'snap-fit',
-    'mounting-boss',
-    'vent',
-    'connector',
-    'oring-gland',
-    'text-relief',
-    'cylindrical-wrap',
-    'profile-relief',
-    'explode-text',
+    { label: 'Enclosure', ids: ['rib', 'lip-groove', 'snap-fit', 'mounting-boss'] },
+    { label: 'Openings', ids: ['vent', 'connector', 'oring-gland'] },
+    { label: 'Detail', ids: ['text-relief', 'cylindrical-wrap', 'profile-relief', 'explode-text'] },
   ],
   mesh: [
-    'convert-mesh-to-cad',
-    'fit-mesh-section',
-    'decimate',
-    'hollow',
-    'lattice',
-    'split-bed',
-    'cell-grid',
+    { label: 'Reverse', ids: ['convert-mesh-to-cad', 'fit-mesh-section', 'decimate'] },
+    { label: 'Print Prep', ids: ['hollow', 'lattice', 'split-bed', 'cell-grid'] },
   ],
   frames: [
-    'frame',
-    'frame-member',
-    'gusset',
-    'end-cap',
-    'weld-bead',
+    { label: 'Members', ids: ['frame', 'frame-member'] },
+    { label: 'Connections', ids: ['gusset', 'end-cap', 'weld-bead'] },
   ],
   subd: [
-    'subd-box',
-    'subd-torus',
-    'subd-tube',
-    'subd-edit',
+    { label: 'Primitives', ids: ['subd-box', 'subd-torus', 'subd-tube'] },
+    { label: 'Edit', ids: ['subd-edit'] },
   ],
+};
+
+export const DOMAIN_INLINE_COMMAND_IDS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly string[]> = {
+  surface: DOMAIN_RIBBON_GROUPS.surface.flatMap(g => g.ids),
+  sheet: DOMAIN_RIBBON_GROUPS.sheet.flatMap(g => g.ids),
+  plastic: DOMAIN_RIBBON_GROUPS.plastic.flatMap(g => g.ids),
+  mesh: DOMAIN_RIBBON_GROUPS.mesh.flatMap(g => g.ids),
+  frames: DOMAIN_RIBBON_GROUPS.frames.flatMap(g => g.ids),
+  subd: DOMAIN_RIBBON_GROUPS.subd.flatMap(g => g.ids),
 };
 
 export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
@@ -190,7 +174,62 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
   },
 ];
 
-export const PARTS_DIRECT_IDS = ['bearing', 'fastener', 'pin', 'mount', 'spring', 'cam'] as const;
+export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount'] as const;
+export const PARTS_MECHANISM_IDS = ['spring', 'cam'] as const;
+export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
+
+/** Concise display labels for stacked 2-tier ribbon tiles (accessible aria-label keeps full command.label). */
+export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
+  'sweep-curve': 'Sweep',
+  'offset-face': 'Face',
+  'face-thread': 'Thread',
+  'surface-patch': 'Patch',
+  'ruled-surface': 'Ruled',
+  'band-surface': 'Band',
+  'trim-surface': 'Trim',
+  'extend-surface': 'Extend',
+  'surface-emboss': 'Emboss',
+  'project-curve': 'Project',
+  'sheet-plate': 'Plate',
+  'sheet-profile': 'Profile',
+  'sheet-flange': 'Flange',
+  'sheet-path-flange': 'Path Flange',
+  'sheet-corner-relief': 'Relief',
+  'sheet-bead': 'Bead',
+  'sheet-perforate': 'Perforate',
+  'tab-and-slot': 'Tab & Slot',
+  'finger-joint': 'Finger Joint',
+  'lip-groove': 'Lip & Groove',
+  'snap-fit': 'Snap-fit',
+  'mounting-boss': 'Boss',
+  'oring-gland': 'O-Ring',
+  'text-relief': 'Text Relief',
+  'cylindrical-wrap': 'Wrap',
+  'profile-relief': 'Profile',
+  'explode-text': 'Explode',
+  gear: 'Gears',
+  pulley: 'Drives',
+  shaft: 'Shafts',
+  pin: 'Pin',
+  'convert-mesh-to-cad': 'To B-Rep',
+  'fit-mesh-section': 'Fit Section',
+  decimate: 'Simplify',
+  hollow: 'Hollow',
+  lattice: 'Lattice',
+  'split-bed': 'Split Bed',
+  'cell-grid': 'Cell Grid',
+  'frame-member': 'Member',
+  'end-cap': 'End Cap',
+  'weld-bead': 'Weld Bead',
+  'subd-box': 'Box',
+  'subd-torus': 'Torus',
+  'subd-tube': 'Tube',
+  'subd-edit': 'Edit Cage',
+};
+
+export function ribbonShortLabel(cmd: Command): string {
+  return RIBBON_SHORT_LABELS[cmd.id] ?? cmd.label;
+}
 
 const COMMAND_BY_ID = new Map<string, Command>(commands.map(c => [c.id, c]));
 
