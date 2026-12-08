@@ -2,6 +2,7 @@
 // their sizes and sources, removed (a row a bearing uses stays).
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editBearingRows } from '@barocss/cad-model/engine/bearings';
+import { STARTER_BEARING_ROWS } from '../app/starterCatalogs';
 import { Icon } from './atoms';
 import { ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ export function BearingRows({ doc, onCommit, onError }: { doc: StudioDoc; onComm
       <Button variant="ghost" aria-label={`Remove bearing row ${r.id}`} title="Remove the row" onClick={() => apply([], [r.id])}><Icon name="delete" small /></Button>
     </div>)}
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Load sample bearings" title="Load starter ISO 15 bearing estimates (608, 6204, 6205) — verify before manufacture" onClick={() => apply([...STARTER_BEARING_ROWS])}>Load sample bearings</Button>
       <Button variant="ghost" asChild><label className="file-button">Add a bearing rows file…<input type="file" accept="application/json,.json" aria-label="Bearing rows file" hidden onChange={ev => { const f = ev.currentTarget.files?.[0]; if (f) void addFile(f); ev.currentTarget.value = ''; }} /></label></Button>
     </div>
   </section>;

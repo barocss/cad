@@ -191,6 +191,7 @@ import { sectionSketchAction } from '../sectionSketch';
 import { TOOLS, sketchRegion, switchTool } from '../sketchControls';
 import { createStudioAssemblyCommits, createStudioAssemblyFeatureActions } from '../studioAssemblyChanges';
 import { launchStudioCommand } from '../studioCommandLaunch';
+import { loadStarterCatalogKind, STARTER_CATALOG_LABELS } from '../starterCatalogs';
 import { BROWSER_PLACEMENT, PALETTE_EXTRA, emptySel } from '../studioConstants';
 import { createStudioDocumentEntryActions } from '../studioDocumentEntryActions';
 import { createStudioFilletPicking } from '../studioFilletPicking';
@@ -931,6 +932,25 @@ export function useStudioSessionController() {
         onOpenLibrary: () => {
           setToast(null);
           setLibraryOpen(true);
+        },
+        onLoadStarterCatalog: (kind, retryCommand) => {
+          const res = loadStarterCatalogKind(docNow.current, kind);
+          if ('error' in res) {
+            setToast({ title: 'Could not load starter rows', hint: res.error, detail: '' });
+            return;
+          }
+          commit(res.doc);
+          setToast({
+            title: `Loaded ${STARTER_CATALOG_LABELS[kind]}`,
+            hint: `Starter estimates added to Library — click ${retryCommand.label} again (or select its target) to continue.`,
+            detail: '',
+            inputPick: retryCommand,
+          });
+        },
+        onStartCommandId: commandId => {
+          setToast(null);
+          const nextCmd = commands.find(command => command.id === commandId);
+          if (nextCmd) startRef.current(nextCmd);
         },
       },
       entry: {

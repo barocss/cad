@@ -2,6 +2,7 @@
 // or marked an estimate; none is built in — loaded from a file, listed, removed (a row a ring uses stays).
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editRingRows } from '@barocss/cad-model/engine/rings';
+import { STARTER_RING_ROWS } from '../app/starterCatalogs';
 import { Icon } from './atoms';
 import { ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ export function RingRows({ doc, onCommit, onError }: { doc: StudioDoc; onCommit(
       <Button variant="ghost" aria-label={`Remove ring row ${r.id}`} title="Remove the row" onClick={() => apply([], [r.id])}><Icon name="delete" small /></Button>
     </div>)}
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Load sample retaining rings" title="Load starter DIN 471 retaining ring estimates (Ø12, Ø20, Ø25) — verify before manufacture" onClick={() => apply([...STARTER_RING_ROWS])}>Load sample retaining rings</Button>
       <Button variant="ghost" asChild><label className="file-button">Add a ring rows file…<input type="file" accept="application/json,.json" aria-label="Ring rows file" hidden onChange={ev => { const f = ev.currentTarget.files?.[0]; if (f) void addFile(f); ev.currentTarget.value = ''; }} /></label></Button>
     </div>
   </section>;
