@@ -93,11 +93,13 @@ Moving a source pulley, changing its radius, or binding **Offset** / **Width** t
 
 ## 5. Sketch Text (`G`) & Explode text
 
-Press <kbd>G</kbd> (**Text**) and click an anchor point on the sketch plane to configure 2D typography for engraving, embossing, or stencil cuts:
+Press <kbd>G</kbd> (**Text**) and click an anchor point on the sketch plane to configure 2D typography for engraving, embossing, or stencil cuts. Studio bundles a built-in default TrueType font (`ABeeZee-Regular.ttf`) and pre-fills starter text so a live glyph preview appears immediately without uploading a file:
 
-1. In **SKETCH TEXT**, enter your string in **Text**, select a `.ttf` TrueType font file, and tune **Size** (mm), **Anchor X** / **Anchor Y**, **Angle**, **Tracking**, and curve **Tol** (mm).
-2. Uploading a `.ttf` font places the live text preview directly at your anchor (or click **Place text** / **Add another**).
-3. Click **Explode text** to convert the TrueType glyph outlines (including inner counters such as the holes inside `A` and `D`) into editable closed sketch curves ready for **Extrude** (boss emboss or cut engrave).
+1. In **SKETCH TEXT**, edit **Text** and adjust **Size** (mm), **Anchor X** / **Anchor Y**, **Angle**, **Tracking**, and curve **Tol** (mm). To switch typefaces, optionally choose any local `.ttf` TrueType font file.
+2. Click on the sketch plane to drop the live preview at your anchor (or click **Add another** to place additional labels in the same sketch).
+3. Click **Explode text** to convert the glyph outlines (including inner counters such as the holes inside `A` and `D`) into editable closed sketch curves ready for **Extrude** (boss emboss or cut engrave).
+
+![Sketch Ribbon with large labeled DRAW, CURVES, MODIFY, and CREATE tiles and live BAROCSS text placed immediately with the built-in ABeeZee-Regular.ttf default font](/shots/studio/sketches/sketch-ribbon-v2-text-default.jpg)
 
 ![Exploded TrueType text CAD converted into 5 closed curve loops ready for direct extrusion](/shots/studio/sketches/stage-17-text-exploded.jpg)
 
