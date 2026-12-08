@@ -12,10 +12,17 @@ interface RenderPlaybackOptions {
   fileName: string;
   onNotice(notice: FriendlyError): void;
 }
+/** Minimum interval (ms) between React `setTime` commits during pure turntable playback to avoid 60 Hz full-app re-renders. */
+export const TURNTABLE_UI_SYNC_INTERVAL_MS = 100;
+const MAX_FRAME_DT_SECONDS = 0.1;
+
 export function useRenderPlayback({ render, rendering, state, viewport, fileName, onNotice: setToast }: RenderPlaybackOptions) {
   const { time, setTime, playing, setPlaying, turnFrom } = state;
   const lastApplied = useRef<TurntableAppliedPose | null>(null);
+  const timeRef = useRef(time);
+  const lastUiSyncTimeRef = useRef(time);
   const { turntable, duration } = render.animation;
+  const hasTracks = Object.keys(render.animation.tracks).length > 0;
   const syncTurntable = useCallback((nextTime: number) => {
     const syncState: TurntableSyncState = { base: turnFrom.current, lastApplied: lastApplied.current };
     const applied = syncTurntableCamera(syncState, { rendering, turntable, time: nextTime, duration, viewport: viewport.current });
@@ -23,32 +30,56 @@ export function useRenderPlayback({ render, rendering, state, viewport, fileName
     lastApplied.current = syncState.lastApplied;
     return applied;
   }, [duration, rendering, turnFrom, turntable, viewport]);
-  // Playing: time runs (looping), the bodies follow their keys and a turntable turns the camera.
+  // Playing: drive the turntable camera directly inside rAF (interactive shading on) and throttle
+  // React state sync during pure turntable playback so the full Studio tree doesn't re-render at 60 Hz.
   useEffect(() => {
     if (!playing || !rendering) return;
-    let raf = 0, last = performance.now();
+    viewport.current?.setAnimating?.(true);
+    let raf = 0;
+    let last = performance.now();
+    let lastUiSync = last;
     const step = (now: number) => {
-      const dt = (now - last) / 1000; last = now;
-      setTime(t => (t + dt) % turntableDuration(duration));
+      const dt = Math.min(Math.max(0, (now - last) / 1000), MAX_FRAME_DT_SECONDS);
+      last = now;
+      const next = (timeRef.current + dt) % turntableDuration(duration);
+      timeRef.current = next;
+      syncTurntable(next);
+      if (hasTracks || now - lastUiSync >= TURNTABLE_UI_SYNC_INTERVAL_MS) {
+        lastUiSync = now;
+        lastUiSyncTimeRef.current = next;
+        setTime(next);
+      }
       raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, rendering, duration, setTime]);
+    return () => {
+      cancelAnimationFrame(raf);
+      viewport.current?.setAnimating?.(false);
+      if (Math.abs(timeRef.current - lastUiSyncTimeRef.current) > 1e-9) {
+        lastUiSyncTimeRef.current = timeRef.current;
+        setTime(timeRef.current);
+      }
+    };
+  }, [playing, rendering, duration, hasTracks, setTime, syncTurntable, viewport]);
   useEffect(() => {
-    syncTurntable(time);
-  }, [syncTurntable, time]);
+    // External time changes (scrubbing, keyframe jump, reset) update the live clock immediately.
+    if (!playing || Math.abs(time - lastUiSyncTimeRef.current) > 1e-9) {
+      timeRef.current = time;
+      lastUiSyncTimeRef.current = time;
+      syncTurntable(time);
+    }
+  }, [playing, syncTurntable, time]);
   useEffect(() => () => {
     turnFrom.current = null;
     lastApplied.current = null;
   }, [turnFrom]);
   const play = (on: boolean) => {
-    if (on) syncTurntable(time);
+    if (on) syncTurntable(timeRef.current);
     setPlaying(on);
   };
   // (By body key; put on the bodies shown — in a section the kept ones and the exact section's pieces, each moved as
   // its body is: G19.5 — further down.)
-  const animatedAt = useMemo(() => !rendering || !Object.keys(render.animation.tracks).length ? null : offsetsAt(render.animation, time), [rendering, render.animation, time]);
+  const animatedAt = useMemo(() => !rendering || !hasTracks ? null : offsetsAt(render.animation, time), [rendering, hasTracks, render.animation, time]);
   // (RS2's recorder: a video of the motion at its own timing, or of the Render workspace's animation over its duration.)
   const [videoBusy, setVideoBusy] = useState(false);
   const recordVideo = async (seconds: number, draw: (t: number) => void, name: string) => {
@@ -63,8 +94,14 @@ export function useRenderPlayback({ render, rendering, state, viewport, fileName
   };
   const exportRenderVideo = () => {
     setPlaying(false);
-    syncTurntable(time);
-    void recordVideo(duration, setTime, `${fileName}-render.webm`);
+    viewport.current?.setAnimating?.(false);
+    syncTurntable(timeRef.current);
+    void recordVideo(duration, t => {
+      timeRef.current = t;
+      lastUiSyncTimeRef.current = t;
+      syncTurntable(t);
+      setTime(t);
+    }, `${fileName}-render.webm`);
   };
   const exportImage = async () => {
     const png = await viewport.current?.capture();

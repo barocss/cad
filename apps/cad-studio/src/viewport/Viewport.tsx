@@ -108,6 +108,8 @@ export interface ViewportHandle {
   pickRenderFocus(done: (focus: number | null) => void): () => void;
   getCamera(): RenderCamera;
   setCamera(c: RenderCamera): void;
+  /** Toggle fast interactive shading (skipping screen-space AO/contact shadows) during playback; false settles full quality. */
+  setAnimating?(active: boolean): void;
   /** Which renderer draws: WebGPU, the WebGL2 fallback, or none yet. */
   readonly backend: 'webgpu' | 'webgl2' | null;
   /** Display capability diagnosis; unsupported requests retain the prior mode and section state. */
@@ -438,13 +440,18 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
   const hover = useRef<ViewportHover>({ face: null, edge: null });
   // While the camera moves (orbit, pan, zoom), frames leave out ambient occlusion; 180 ms after the last
   // move a full frame is drawn with it, the same as before. (One function, kept for the component's life.)
-  const settle = useRef(0), requestRef = useRef<() => void>(() => undefined);
+  const settle = useRef(0), animating = useRef(false), requestRef = useRef<() => void>(() => undefined);
   const moving = useRef(() => {
     ++turning.current;
     propsRef.current.onUserCameraInteract?.();
     const r = renderer.current; if (!r) return;
     r.interacting = true; window.clearTimeout(settle.current);
-    settle.current = window.setTimeout(() => { if (renderer.current) { renderer.current.interacting = false; requestRef.current(); } }, 180);
+    settle.current = window.setTimeout(() => {
+      if (renderer.current) {
+        renderer.current.interacting = animating.current;
+        if (!animating.current) requestRef.current();
+      }
+    }, 180);
   });
   /** The band's derived outline, recomputed only when the band or the shapes change. */
   const bandCache = useRef<SketchBandCache | null>(null);
@@ -1164,6 +1171,16 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
     },
     getCamera() { const c = camera.current; return { target: [...c.target] as [number, number, number], distance: c.distance, yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho }; },
     setCamera(v) { ++turning.current; const c = camera.current; c.target = [...v.target] as Vec3; c.distance = v.distance; c.yaw = v.yaw; c.pitch = v.pitch; c.roll = 0; c.fovY = v.fovY; setOrthographic(v.ortho); request(); },
+    setAnimating(active) {
+      animating.current = active;
+      const r = renderer.current;
+      if (!r) return;
+      window.clearTimeout(settle.current);
+      if (r.interacting !== active) {
+        r.interacting = active;
+        if (!active) request();
+      }
+    },
     get backend() { return backend; },
     overlayLines() { return renderer.current?.overlayLines?.() ?? {}; },
     overlayTexts() { return renderer.current?.overlayTexts?.() ?? {}; },
