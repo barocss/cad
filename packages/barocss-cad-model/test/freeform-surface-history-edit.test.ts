@@ -89,19 +89,22 @@ test('Ruled surface, Extend surface, Trim surface, and Surface patch expose edit
   assert.equal(trimNode.tool.origin[0], 15);
   assert.equal(evaluateDoc(editedTrim, 4).ok, true);
 
-  // 4. Surface patch (index 2 on Cylinder rim)
-  let cyl = withNode(emptyDoc(), { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15 });
-  cyl = withNode(cyl, { kind: 'extrude', sketch: 0, height: 20 });
-  cyl = withNode(cyl, {
+  // 4. Surface patch (index 2 on Box top 4-edge boundary loop)
+  let box = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] });
+  box = withNode(box, { kind: 'extrude', sketch: 0, height: 10 });
+  box = withNode(box, {
     kind: 'surface-patch',
     version: 1,
-    sides: [{ parent: { node: 1, side: 'solid' }, edges: ['n1.side0#1|n1.top', 'n1.side0#2|n1.top'] }],
+    sides: [{
+      parent: { node: 1, side: 'solid' },
+      edges: ['n1.side0|n1.top', 'n1.side1|n1.top', 'n1.side2|n1.top', 'n1.side3|n1.top'],
+    }],
     continuity: 'C0',
     bulge: 0,
   });
-  const patchCmd = editCommand(2, cyl.nodes);
+  const patchCmd = editCommand(2, box.nodes);
   assert.ok(patchCmd, 'surface-patch should be editable in History');
-  const ctxPatch = ctxOf(cyl);
+  const ctxPatch = ctxOf(box);
   const patchDefaults = patchCmd.defaults!(ctxPatch);
   assert.equal(patchDefaults.continuity, 'C0');
   assert.equal(patchDefaults.bulge, 0);
@@ -110,5 +113,6 @@ test('Ruled surface, Extend surface, Trim surface, and Surface patch expose edit
   assert.ok(patchNode.kind === 'surface-patch');
   assert.equal(patchNode.continuity, 'G1');
   assert.equal(patchNode.bulge, 0.6);
-  assert.equal(evaluateDoc(editedPatch, 5).ok, true);
+  const pr = evaluateDoc(editedPatch, 5);
+  assert.ok(pr.ok, pr.ok ? '' : `${pr.error.title}: ${pr.error.detail}`);
 });
