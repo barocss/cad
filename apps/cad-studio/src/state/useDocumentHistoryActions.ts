@@ -35,9 +35,10 @@ interface DocumentHistoryOptions {
   invalidateWork(): void;
   cancelReview(): void;
   cancel(): void;
+  onReplayNotice?(message: StudioNotice): void;
 }
 
-export function useDocumentHistoryActions({history, document, boundary, stop, invalidateWork, cancelReview, cancel}: DocumentHistoryOptions) {
+export function useDocumentHistoryActions({history, document, boundary, stop, invalidateWork, cancelReview, cancel, onReplayNotice}: DocumentHistoryOptions) {
   const {undo, redo, setUndo, setRedo} = history;
   const {doc, current, marker, currentMarker, setDoc, setMarker, setSelection} = document;
   const {clearDraft, resetView, identity, captureBinding, restoreBinding, restoreIdentity} = boundary;
@@ -80,8 +81,10 @@ export function useDocumentHistoryActions({history, document, boundary, stop, in
     const action = describeHistoryAction(entry.doc, doc);
     invalidateWork();
     undoEntry(entry, doc, marker);
-    stop.notice({ title: `Undone: ${action}`, hint: 'Press ⇧⌘Z to redo.', detail: '' });
-  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork, stop]);
+    if (!entry.documentBoundary) {
+      onReplayNotice?.({ title: `Undone: ${action}`, hint: 'Press ⇧⌘Z to redo.', detail: '' });
+    }
+  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork, onReplayNotice]);
 
   const doRedo = useCallback(() => {
     cancelReview();
@@ -93,8 +96,10 @@ export function useDocumentHistoryActions({history, document, boundary, stop, in
     setUndo(stack => [...stack, nextUndoEntry]);
     setRedo(stack => stack.slice(0, -1));
     restoreHistoryEntry(entry);
-    stop.notice({ title: `Redone: ${action}`, hint: 'Press ⌘Z to undo.', detail: '' });
-  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo, stop]);
+    if (!entry.documentBoundary) {
+      onReplayNotice?.({ title: `Redone: ${action}`, hint: 'Press ⌘Z to undo.', detail: '' });
+    }
+  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo, onReplayNotice]);
 
   const cancelWork = () => {
     const entry = stop.take(current.current, stop.evaluated.current, undo.at(-1));
