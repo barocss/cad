@@ -10,7 +10,7 @@ Studio uses a focused **3-panel layout** built around six task-intent workspaces
   - **Workspace switcher:** **Design**, **Assemble**, **Draw**, **Manufacture** (`Print`, `Sheet`, `Frame`, `Mould`, `CAM`, `Cost`), **Simulate**, and **Render**.
   - **Design Health Pill:** Live `Checks` status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
   - **Document & Export menu:** **New part**, **Templates**, **Library**, **Open**, **Save**, **Undo**/**Redo** (with live action toasts), **Quick-Fit** toggle, Live MCP sync badge (when connected), `?` Shortcut Guide, and consolidated exports (`STEP`, `IGES`, `STL`, `3MF`, `URDF`/`MJCF`/`SDF`/`USD`).
-  - **8-Tab 2-Tier Design Ribbon:** Switch directly across **Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, and **SubD** with stacked large icons, semantic group footers, live selection context chip (`1 face · 10/16 ready`), in-flow prerequisite badges (`Sk`, `Face`, `Edge`, `2+`, `Shaft`, `Lib`), **Variants** (<kbd>⌥V</kbd>), and **Search** (<kbd>⇧⌘K</kbd>). See [Domain quick-start recipes](/studio/modeling/domain-quickstarts).
+  - **8-Tab 2-Tier Design Ribbon:** Switch directly across **Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, and **SubD** with stacked large icons, semantic group footers, live selection context chip (`1 face · 10/16 ready`), in-flow prerequisite badges (`Sk`, `Face`, `Edge`, `2+`, `Shaft`, `Lib`), **Variants** (<kbd>⌥V</kbd>), and **Search** (<kbd>⇧⌘K</kbd>). See [Domain quick-start recipes](/studio/modeling/domain-quickstarts) and [Navigation, Mouse Gestures, Shortcuts & Feature History](/studio/ergonomics).
 - **Left panel (3 collapsible tabs):**
   - **Tree:** Bodies, placed assembly instances, drafts, reference geometry, and feature hierarchy.
   - **Specs:** Parameters, configurations, design brief, hard/soft requirements, and Shop Rows.
@@ -26,6 +26,13 @@ Studio uses a focused **3-panel layout** built around six task-intent workspaces
   - Context-sensitive geometry inspector (`SELECTION · FACE`, `SELECTION · EDGE`, or overall part mass, centre of mass, and bounding box).
   - Mass and volume display `…` while B-Rep integration runs asynchronously, never `0` or stale values.
   - Hosts active command parameters, measurement tools, joints, mates, and **Preview & analysis** panels.
+
+## Template Gallery, Quickstart & Live MCP sync
+
+- *Template Gallery*: Click **Templates** in the top bar to browse 20+ parametric parts, multi-body assemblies, and kinematic robot samples (`All`, `Parametric Parts`, `Assemblies`, `Samples · Robots`, `Starters & Saved`), filter by keyword, or save your own current part as a reusable local template via `Save template`.
+- *Live MCP status badge*: When Studio is bridged to an external AI agent (Claude Code or Codex via `CAD_STUDIO_MCP_DOC`), a live MCP status pill appears in the top bar. Click it to pause/resume automatic document sync or trigger an immediate `Sync now` pull without reloading the page. See [Claude Code, Codex & Live MCP](/guide/claude-codex-mcp).
+
+![Template Gallery dialog displaying filterable categories (Parametric Parts, Assemblies, Samples · Robots, Starters & Saved), isometric preview cards, search input, and Save template bar](/shots/studio/tour/template-gallery-dialog.jpg)
 
 ## Commands and keys
 

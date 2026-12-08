@@ -114,6 +114,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 ### Studio
 - [Studio](/studio/): BaroCSS CAD Studio is the browser application for parametric B-Rep modeling, AI-assisted design, kinematic assemblies, 2D engineering drawings, DFM inspection, and WebGPU rendering.
 - [Tour of the studio](/studio/tour): Studio uses a focused **3-panel layout** built around six task-intent workspaces (**Design**, **Assemble**, **Draw**, **Manufacture**, **Simulate**, and **Render**):
+- [Navigation, gestures & history](/studio/ergonomics): Customize CAD camera controls to match the 3D software you already know, trigger frequent modeling and sketch commands with radial mouse gestures, look up any shortcut via `?`, and scrub or group para
 - [Quick-Fit and Casual Studio](/studio/quick-fit): Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** i
 - [BaroCSS Review](/studio/review): **BaroCSS Review** is the standalone read-only review application for inspecting CAD designs and approval bundles in any browser. Share `.bcad` documents so teammates, mechanical leads, and manufactur
 - [Modeling](/studio/modeling): Use this hub to pick the right modeling technique, see what you must select before each command activates, and jump into step-by-step Studio playbooks with live viewport screenshots and matching MCP r

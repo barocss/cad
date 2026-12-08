@@ -127,6 +127,13 @@ The freedom that mates leave is also what makes a mechanism move. [Robots](/stud
 
 ![Interference: a cylinder through a box, with the overlap's volume](/shots/studio/assemblies/interference.jpg)
 
+### Collision-aware dragging (**Contact Stop**)
+
+Enable **Contact Stop** (inside the bottom viewport Snap & inspection tools or inline in the **Move** HUD) to prevent interpenetration while positioning parts interactively:
+
+- *Stops cleanly on contact*: As you drag a part or assembly gizmo handle toward another solid or enclosure wall, movement halts right at the physical contact boundary and renders live contact markers on the touching faces.
+- *Configurable clearance margin*: Type a minimum **Contact clearance (mm)** standoff (default `0` mm) to maintain an intentional assembly air gap while dragging.
+
 - **Interference** finds where bodies overlap and by how much. For example, a cylinder through a box gives
   `Box ∩ Cylinder` and its overlap volume.
 - **Clearance**, in the dock's **Preview & analysis**, classes every pair of bodies and draws it on the model:

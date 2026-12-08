@@ -13,6 +13,16 @@ so it follows every change; the dimensions and notes you add are kept with it.
 
 ![Planetary Gearbox Ring Housing 4-view drawing sheet with hidden lines, centerlines, and live-edited Extended Title Block fields](/shots/studio/drawings/stage-01-sheet-titleblock.jpg)
 
+## AI Drawing Copilot bar (`Auto-Dim`, `Fix Issues`, `AI GD&T & Review`)
+
+The floating toolbar centered above the drawing sheet gives one-click access to deterministic layout automation and AI-assisted drawing QA:
+
+![Draw workspace showing the floating AI Drawing Copilot bar (Auto-Dim, Fix Issues, Ask AI, AI GD&T & Review) above a 4-view Third-angle A4 engineering drawing](/shots/studio/drawings/drawing-ai-copilot-bar.jpg)
+
+- *Auto-Dim*: Automatically lays out non-overlapping overall dimensions, step heights, hole locations, and callouts while preserving any manual dimensions or tolerances you already authored.
+- *Fix Issues*: Surfaces the live count of open drawing issues (overlaps, missing dimensions, lost references, datum warnings) and fixes or routes them directly to the Drawing AI copilot.
+- *AI GD&T & Review*: Prompts the AI copilot with the sheet's exact dimension count and open issue codes to suggest an A/B/C datum scheme, geometric tolerances (flatness, perpendicularity, position, concentricity), and missing inspection callouts.
+
 ## The sheet
 
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
