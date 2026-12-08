@@ -7999,6 +7999,37 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
 
+## Body type & selection-context matrix (Create & Modify)
+
+Studio tracks the geometric kind of every body in your model tree. Which **Create** and **Modify** commands appear enabled — and which HUD fields they expose — depends on **both** the body type and the exact face, edge, or sketch you selected first.
+
+### A. Available Create & Modify tools by body type
+
+| Body / geometry type | Native Create & Modify tools | Notes & conversion path |
+|---|---|---|
+| Analytic / Native B-rep Solid (**Box**, **Cylinder**, **Extrude**, **Revolve**, **Loft**, **Sweep**, **Pipe**, **Parts**) | **Extrude**, **Thin extrude**, **Revolve**, **Hole**, **Fillet**, **Face fillet**, **Full round**, **Chamfer**, **Shell**, **Draft**, **Split**, **Thread**, **Offset face**, **Transform face**, **Replace face**, **Delete face**, **Union** / **Subtract** / **Intersect**, **Linear pattern** / **Circular pattern** / **Curve pattern**, **Mirror**, **Plastic** features | Full parametric history & exact STEP export |
+| Sheet Metal body (**Sheet plate**, **Sheet profile**) | **Flange**, **Path flange**, **Corner relief**, **Bead**, **Perforate**, **Tab & slot**, **Finger joint**, **Dogbone**, **Bend table…**, 1:1 flat-pattern DXF | Carries sheet **Thickness**, **Bend radius (inner)**, and **K-factor (0.5: estimate)**; use **Sheet** tools instead of **Shell** |
+| Open Surface / Sheet body (**Surface patch**, **Ruled surface**, **Band surface**) | **Trim surface**, **Extend surface**, **Boundary fill**, **Sew**, **Thicken**, **Surface emboss**, **Project curve** | Open sheets cannot run solid **Shell** or solid Booleans until closed into a solid via **Thicken**, **Sew**, or **Boundary fill** |
+| **SubD** body (**SubD box**, **SubD torus**, **SubD tube**) | **Edit cage** (`Vertex` / `Edge` / `Face`, **Crease**, **Insert loop**, **Slide loop**, **Mirror**); once committed, downstream **Hole**, **Split**, and Booleans | Commits to an exact B-spline B-rep solid when **Cage checks** pass |
+| Imported Mesh body (`.stl` / `.obj`) | **Convert mesh to CAD**, **Fit section curves**, **Decimate**, **Hollow for printing**, **Fill with a lattice**, **Split to fit the bed**, **Cell grid** | Use **Convert mesh to CAD** or **Fit section curves** before running analytic **Fillet**, **Draft**, or **Offset face** |
+| Structural Frame body (**Frame**, **Structural member**) | **Gusset**, **End cap**, **Weld bead**, **Cut list**, drawing **Cut list table** & **Weld symbols** | Trimmed member solids grouped by profile section & end cuts |
+| Direct NURBS (**CURVES AND SURFACES**) | **Direct geometry** inspector (pole & weight editing, **Join**, **Ruled surface**, **Sweep**, **Loft**, 4-curve **Fill**, **Trim by the curve**, **Intersection curves**, **Thicken into a body**, **Sew into a body**) | Independent direct geometry copied into feature history when thickened, sewn, or swept |
+
+### B. How the same command adapts to your selected solid or face
+
+| Command | Context 1 | Context 2 | What changes in HUD / geometry |
+|---|---|---|---|
+| **Box** (<kbd>B</kbd>) | Nothing selected | Horizontal top face (`+Z`) selected | Blank: `32 × 32 × 16` beside existing bodies; top face: `16 × 16 × 16` auto-seated centered on that face |
+| **Extrude** / **Revolve** / **Pipe** | Sketch on XY or construction plane | Sketch on an existing solid face | Face-hosted sketches unlock **Operation** (**Join**, **Cut**, **New body**) and face-aware **End** (**To face**, **Through all**) |
+| **Fillet** / **Face fillet** / **Full round** | 1+ edges (or 1 face) vs 2 non-touching faces vs 1 flat rib top | Edge fillet exposes **Constant** / **Varying**, **Conic**, **G2**; **Face fillet** bridges across chamfers/steps between two faces; **Full round** turns 1 flat rib top into a full half-cylinder |
+| **Hole** (<kbd>H</kbd>) | Flat face facing `±X`, `±Y`, or `±Z` | Curved or tilted face | Axis-aligned flat faces open all 6 hole types + **Copies**; tilted or curved faces refuse cleanly |
+| **Thread** | External cylindrical shaft face | Internal cylindrical hole face | External shaft shows **Relief groove** and uses shaft Ø; internal hole replaces **Relief groove** with **Nominal Ø** and **Clearance on a bolt** (`0.04` mm) |
+| **Cylindrical wrap** | Original `+Y` wall of a **Cylinder** primitive (`Height = radius`) | Sketch-extruded cylinder or `-Y` half | Native **Cylinder** `+Y` first quarter succeeds; extruded cylinders refuse with `CAPABILITY` |
+| **Linear pattern** | Standalone body | Boss seated on a plate | Plate-hosted boss adds **Join to plate** under **Result** alongside **One body** / **Separate bodies** |
+| **Meshing gear** / **Gear rack** | No gear selected (or **Spur gear** vs **Internal gear** vs **Bevel gear**) | Selecting an existing gear drops **Module** / placement fields and automatically meshes beside, inside (pinion), on the same bevel apex, or beneath as a coupled rack |
+
+![Context-adaptive Modify: Thread on an external Ø12 mm shaft automatically detects the shaft diameter and exposes Relief groove for an ISO 68-1 helical B-spline thread](/shots/studio/modeling/primitives-deep/stage-02-context-thread-fullround.jpg)
+
 ## Selection preconditions cheat sheet
 
 The most common reason a modeling command appears disabled in the ribbon is its selection precondition. Select the required geometry in the viewport or Browser tree *first*, then click the tool (or press its shortcut):
@@ -8165,6 +8196,24 @@ Master the four core operations that build 80% of mechanical parts: **Box** / **
 4. Verify the preview shows a closed axisymmetric solid and click **Apply**.
 
 ![Step 4: Final two-body assembly showing the L-bracket alongside the 360° revolved stepped collar](/shots/studio/modeling/solid-basics.jpg)
+
+## Individual Solid Primitives (Box through Polygon prism & Text)
+
+Start solid parts directly without sketching using the **Solid** primitives menu (or <kbd>Space</kbd> palette). Every primitive shows live 3D drag handles (a base translation puck plus size arrows) and lets you click the ground or a flat face to place it:
+
+| Primitive | Shortcut / anchor | HUD fields & limits | Behavior & tips |
+|---|---|---|---|
+| **Box** | <kbd>B</kbd> · corner (`At X`, `At Y`, `At Z`) | **Width X**, **Depth Y**, **Height Z**, **At X**, **At Y**, **At Z** | Selecting a horizontal `+Z` top face before pressing <kbd>B</kbd> auto-seats a `16 × 16 × 16` mm block centered on that face |
+| **Cylinder** | <kbd>Y</kbd> · base center (`Centre X`, `Centre Y`, `At Z`) | **Radius**, **Height**, **Centre X**, **Centre Y**, **At Z** | Required native primitive if you plan to run **Cylindrical wrap** on its `+Y` wall |
+| **Sphere** | Base standing on **At Z** | **Radius**, **Centre X**, **Centre Y**, **At Z** | Stands on **At Z** (sphere center is at `At Z + Radius`) |
+| **Cone** | Base center on **At Z** | **Base radius**, **Top radius** (`≥ 0`), **Height**, **Centre X**, **Centre Y**, **At Z** | Set **Top radius** = `0` for a pointed cone, or `> 0` for a flat-topped frustum |
+| **Torus** | Base standing on **At Z** | **Ring radius**, **Tube radius**, **Centre X**, **Centre Y**, **At Z** | **Tube radius** must stay strictly smaller than **Ring radius** |
+| **Tube** | Base center on **At Z** | **Outer radius**, **Inner radius**, **Length**, **Centre X**, **Centre Y**, **At Z** | Hollow round sleeve (`Inner radius < Outer radius`) |
+| **Wedge** | Corner (`At X`, `At Y`, `At Z`) | **Width X**, **Depth Y**, **Height Z**, **At X**, **At Y**, **At Z** | Right-triangular ramp sloping down along `+X` |
+| **Polygon prism** | Base center on **At Z** | **Sides** (`3–12`, default `6`), **Across flats**, **Height**, **Centre X**, **Centre Y**, **At Z** | Regular hex nut / bolt head / polygonal boss sized directly across opposite flats |
+| **Text** | `.ttf` outline solid | **Text**, **Font file**, **Em size**, **Height**, **Curve tolerance**, **Tracking** | Creates independent editable B-rep bodies from original static TrueType font outlines |
+
+![All eight Solid primitives side by side: Box, Cylinder, Sphere, Cone frustum, Torus, Tube, Wedge, and live Polygon prism HUD preview](/shots/studio/modeling/primitives-deep/stage-01-solid-primitives-gallery.jpg)
 
 ## Feature-by-feature option reference
 
@@ -8917,6 +8966,20 @@ Switch to the **Parts** tab in the Design ribbon for parametric mechanical compo
 | **Thread** | **Solid** ribbon (`face-thread`) | Cuts a modelled right- or left-hand ISO metric thread directly onto a picked shaft or tap-drill hole cylinder, with automatic shoulder relief grooves |
 
 ![Stage 2: Spur gear (m=2, z=20) alongside a live Bevel gear preview in the Parts tab showing Module (heel), Teeth, Mate's teeth, Shaft angle Σ, Face width, Bore, and Spiral angle β](/shots/studio/modeling/part3-deep/stage-04-parts-bevel-spur-gear.jpg)
+
+### Advanced mechanical primitives & context-adaptive gear meshing
+
+| Command | Key HUD fields & context behavior |
+|---|---|
+| **Worm gear pair** | **Axial module**, **Starts** (`1–4`), **Worm reference Ø**, **Hand** (`Right`, `Left`), **Wheel** (`Cylindrical (helical gear)`, `Throated (enveloping; ZA worm)`), **Worm form** (`ZI (involute helicoid)`, `ZA (straight axial sides)`), **Wheel teeth**, **Wheel face width**, **Wheel bore**, **Worm bore** |
+| **Spring** | **Type** (`Compression`, `Extension`, `Torsion`), **Wire Ø**, **Mean coil Ø**, **Active coils**, **Pitch**, **Ends** (`Closed and ground`, `Closed`, `Open`), **Hooks** (`Machine loops`, `Crossover`), **Initial tension (N, yours)**, **Start leg** / **End leg** (torsion), **Hand**, **Shear modulus G (MPa)** / **Young's modulus E (MPa)**, **Working load (N)** / **Working moment (N·mm)** |
+| **Cam** | **Follower** (`Roller`, `Flat face`), **Motion** (`Translating`, `Oscillating`), **Base circle radius**, **Roller radius**, **Offset** / **Pivot distance** / **Arm length**, **Lift (mm; swing ° when oscillating)**, **Rise angle**, **Rise law** (`Cycloidal`, `3-4-5 polynomial`, `Modified trapezoid`, `Harmonic`), **Dwell after the rise**, **Return angle**, **Return law**, **Thickness**, **Bore Ø (0: none)** |
+| **Meshing gear** | Adapts automatically to the selected gear: next to a **Spur gear** at exact center distance, inside an **Internal gear** as a pinion, or sharing the apex and shaft angle of a **Bevel gear** (with **Direction** and **Bore**) |
+| **Gear rack** | Standalone: asks for **Module**, **Teeth**, **Face width**, **Height**, and position; with a gear selected: drops **Module** and position and asks only for **Teeth**, **Height**, and **Direction**, meshing directly beneath the selected gear |
+
+![Live Cam preview in the Parts tab showing Roller follower, Translating motion, Cycloidal rise/return laws, and live 3D drag puck and radius handle](/shots/studio/modeling/primitives-deep/stage-03-mech-worm-spring-cam.jpg)
+
+![Context-adaptive Gear rack preview coupled directly under a selected Spur gear (m=2, z=18) alongside its Meshing gear (z=24), showing reduced Teeth / Height / Direction HUD](/shots/studio/modeling/primitives-deep/stage-04-context-gear-mesh-rack.jpg)
 
 ## Step-by-step showcase: perforated U-tray + meshing gears + spring
 
