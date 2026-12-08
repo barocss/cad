@@ -37,7 +37,7 @@ export interface RibbonSplitSpec {
   readonly menuIds: readonly string[];
 }
 
-export const SOLID_CREATE_DIRECT_IDS = ['revolve', 'loft', 'sweep-curve', 'hole', 'pipe'] as const;
+export const SOLID_CREATE_DIRECT_IDS = ['revolve', 'sweep-curve', 'hole', 'pipe'] as const;
 
 export const SOLID_EXTRUDE_SPLIT: RibbonSplitSpec = {
   id: 'extrude',
@@ -45,6 +45,14 @@ export const SOLID_EXTRUDE_SPLIT: RibbonSplitSpec = {
   label: 'Extrude',
   sectionTitle: 'Extrude',
   menuIds: ['extrude', 'thin-extrude'],
+};
+
+export const SOLID_LOFT_SPLIT: RibbonSplitSpec = {
+  id: 'loft',
+  primaryId: 'loft',
+  label: 'Loft',
+  sectionTitle: 'Loft & Turn',
+  menuIds: ['loft', 'smooth-turn', 'ruled-turn'],
 };
 
 export const SOLID_PRIMITIVE_IDS = [
@@ -75,7 +83,7 @@ export const SOLID_FACE_SPLIT: RibbonSplitSpec = {
   primaryId: 'offset-face',
   label: 'Face tools',
   sectionTitle: 'Direct Face Edit',
-  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face'],
+  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face', 'pivot-face', 'remove-history'],
 };
 
 export const SOLID_THREAD_ID = 'face-thread';
@@ -164,7 +172,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
     primaryId: 'gear',
     label: 'Gears',
     sectionTitle: 'Gears',
-    menuIds: ['gear', 'gear-mesh', 'gear-rack'],
+    menuIds: ['gear', 'gear-mesh', 'gear-rack', 'internal-gear', 'bevel-gear', 'worm-pair'],
   },
   {
     id: 'parts-drive',
@@ -182,7 +190,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
   },
 ];
 
-export const PARTS_DIRECT_IDS = ['bearing', 'fastener', 'pin', 'mount'] as const;
+export const PARTS_DIRECT_IDS = ['bearing', 'fastener', 'pin', 'mount', 'spring', 'cam'] as const;
 
 const COMMAND_BY_ID = new Map<string, Command>(commands.map(c => [c.id, c]));
 

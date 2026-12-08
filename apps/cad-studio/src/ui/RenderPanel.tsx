@@ -806,7 +806,7 @@ function SourceTab({ render, onChange }: { render: RenderSettings; onChange(next
     </div>
     <div className="card-title" style={{ marginTop: 10 }}>MATERIALS · @SHADER</div>
     {Object.keys(render.materials).map(name => <div className="light" key={name}>
-      <div className="card-title">{name}<Button variant="ghost" size="xs" aria-label={`Remove material ${name}`} onClick={() => removeMaterial(name)}>×</Button></div>
+      <div className="card-title">{name}<Button variant="ghost" size="xs" aria-label={`Remove material ${name}`} onClick={() => removeMaterial(name)}><Icon name="close" small /></Button></div>
       <textarea className="code" aria-label={`Material ${name} source`} spellCheck={false} rows={5} value={drafts[name] ?? ''} onChange={e => setDrafts(d => ({ ...d, [name]: e.target.value }))} />
       {errors[name] && <div className="diag" role="alert">{errors[name]}</div>}
       <Button variant="ghost" disabled={drafts[name] === render.materials[name]} onClick={() => applyMaterial(name)}>Apply {name}</Button>
