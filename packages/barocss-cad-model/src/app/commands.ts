@@ -1435,7 +1435,7 @@ const allCommands: Command[] = [
       if (kind === 'intersect') {
         const bodyA = ctx.bodies[picked[0]], bodyB = ctx.bodies[picked[1]];
         if (bodyA && bodyB && !boundsOverlap3D(bodyA.mesh.bounds, bodyB.mesh.bounds)) {
-          throw refusal('BOOLEAN_EMPTY_INTERSECT', 'The two bodies do not overlap in 3D: Intersect would delete both bodies. Move them so their volumes overlap first.');
+          throw refusal('BOOLEAN_REFUSED', 'The two bodies do not overlap in 3D: Intersect would delete both bodies. Move them so their volumes overlap first.');
         }
       }
       const [a, b] = refs;
@@ -1445,7 +1445,7 @@ const allCommands: Command[] = [
       if (kind === 'intersect') {
         const evaluated = evaluateDoc(nextDoc, 0);
         if (evaluated.ok && !evaluated.bodies.some(body => refOf(body).node === nextIndex)) {
-          throw refusal('BOOLEAN_EMPTY_INTERSECT', 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.');
+          throw refusal('BOOLEAN_REFUSED', 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.');
         }
       }
       return nextDoc;

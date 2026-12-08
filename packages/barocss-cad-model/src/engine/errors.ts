@@ -680,7 +680,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /angleDegrees must be in/i,
     title: 'The angle must be between 1° and 360°',
     hint: 'Enter an angle greater than 0°; 360° makes a full turn.' },
-  { code: 'BOOLEAN_EMPTY_INTERSECT',
+  { text: /do not overlap in 3D|have no 3D overlap/i,
     title: 'The two bodies do not overlap',
     hint: 'Intersect keeps only shared 3D volume. Move the bodies so they overlap before running Intersect.' },
   { text: /result's boundary touches itself/i,
