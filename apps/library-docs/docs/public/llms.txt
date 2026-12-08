@@ -114,7 +114,13 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 ### Studio
 - [Studio](/studio/): BaroCSS CAD Studio is the browser application for parametric B-Rep modeling, AI-assisted design, kinematic assemblies, 2D engineering drawings, DFM inspection, and WebGPU rendering.
 - [Tour of the studio](/studio/tour): Studio uses a focused **3-panel layout** built around six task-intent workspaces (**Design**, **Assemble**, **Draw**, **Manufacture**, **Simulate**, and **Render**):
-- [한국어 빠른 시작 (Korean Quick-Start)](/studio/ko-quickstart): BaroCSS CAD Studio는 브라우저에서 바로 동작하는 정확한 B-Rep 파라미터 CAD 스튜디오입니다. 이 페이지는 한국어 사용자를 위한 핵심 개념 요약과 전체 영문 매뉴얼 빠른 이동 지도입니다.
+- [한국어 빠른 시작 (Korean Quick-Start)](/studio/ko-quickstart): BaroCSS CAD Studio는 브라우저에서 바로 동작하는 정확한 B-Rep 파라미터 CAD 스튜디오입니다. 이 페이지는 한눈에 보는 빠른 시작 요약이며, 영역별 상세 한국어 문서는 [한국어 CAD Studio 매뉴얼 허브](/studio/ko/)([선택 체계](/studio/ko/selection-system) · [8개 탭 레시피](/studio/k
+- [한국어 가이드 (Korean)](/studio/ko/): BaroCSS CAD Studio의 핵심 워크플로를 한국어로 정리한 실전 매뉴얼 모음입니다. 각 페이지는 실제 CAD Studio 화면 캡처와 함께 바로 따라 할 수 있는 단계별 절차를 제공합니다.
+- [점 · 선 · 면 · 바디 선택 체계](/studio/ko/selection-system): BaroCSS CAD Studio는 *엔티티 우선(Entity-First)* 방식으로 동작합니다. 뷰포트에서 점, 모서리, 평면, 곡면, 바디 중 무엇을 먼저 선택했는지에 따라 우측 상단 컨텍스트 칩(`1 face · 10/16 ready`)이 실행 가능한 명령 수를 실시간으로 안내합니다.
+- [8개 Design 탭 빠른 시작 & 스타터 카탈로그](/studio/ko/domain-quickstarts): BaroCSS CAD Studio의 모든 전문 설계 기능은 상단 **Design** 리본의 8개 탭(**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD**)에 기본 노출되어 있습니다. 또한 모든 8개 탭 오른쪽에 **Transform & Bool**(`
+- [스케치 리본 v2 · 구속 · 텍스트 · 3D 스케치](/studio/ko/sketches): **Design** 워크스페이스에서 <kbd>S</kbd>(**Sketch**)를 누르면 2D 스케치 모드로 진입합니다. 평면을 먼저 선택하지 않으면 기본 `XY (top)` 평면에 열리며, 기존 솔리드의 평면을 선택한 채 <kbd>S</kbd>를 누르면 해당 면 위에 바로 스케치가 생성됩니다.
+- [어셈블리 & 2D 도면](/studio/ko/assemblies-drawings): **Assemble** 워크스페이스에서는 **Insert part**(`.bcad` 부품 배치)와 **Library**(카탈로그 부품 삽입)로 조립품을 구성하고, 메이트·충돌 정지 드래그·제자리 편집·어셈블리 컷·STEP 검증을 수행합니다.
+- [제조 · 시뮬 · 렌더 · PLM · AI · 검증 랩](/studio/ko/manufacture-simulate-render): **Manufacture** 우측 인스펙터는 6개 탭(`Print`, `Sheet`, `Frame`, `Mould`, `CAM Beta`, `Cost`)으로 구성됩니다.
 - [Navigation, gestures & history](/studio/ergonomics): Customize CAD camera controls to match the 3D software you already know, trigger frequent modeling and sketch commands with radial mouse gestures, look up any shortcut via `?`, and scrub or group para
 - [Verification labs (39 workbenches)](/studio/verification-labs): CAD Studio keeps 39 specialized qualification workbenches, fixture loaders, and kernel stress suites tucked out of the default **Design** inspector inside the collapsible **VERIFICATION LABS** drawer.
 - [Quick-Fit and Casual Studio](/studio/quick-fit): Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** i

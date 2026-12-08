@@ -1,6 +1,6 @@
 # 한국어 빠른 시작 가이드 (Korean Quick-Start)
 
-BaroCSS CAD Studio는 브라우저에서 바로 동작하는 정확한 B-Rep 파라미터 CAD 스튜디오입니다. 이 페이지는 한국어 사용자를 위한 핵심 개념 요약과 전체 영문 매뉴얼 빠른 이동 지도입니다.
+BaroCSS CAD Studio는 브라우저에서 바로 동작하는 정확한 B-Rep 파라미터 CAD 스튜디오입니다. 이 페이지는 한눈에 보는 빠른 시작 요약이며, 영역별 상세 한국어 문서는 [한국어 CAD Studio 매뉴얼 허브](/studio/ko/)([선택 체계](/studio/ko/selection-system) · [8개 탭 레시피](/studio/ko/domain-quickstarts) · [스케치](/studio/ko/sketches) · [어셈블리 & 도면](/studio/ko/assemblies-drawings) · [제조·시뮬·렌더·PLM·AI](/studio/ko/manufacture-simulate-render))에서 바로 볼 수 있습니다.
 
 ![CAD Studio 8-tab Design Ribbon layout with Tree/Specs/Versions left panel, 3D viewport, and right inspector](/shots/studio/tour/layout.jpg)
 

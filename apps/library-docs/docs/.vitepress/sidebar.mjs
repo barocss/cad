@@ -183,6 +183,19 @@ export const sidebar = [
     items: [
       { text: 'Tour of the studio', link: '/studio/tour', lane: 'GPU' },
       { text: '한국어 빠른 시작 (Korean Quick-Start)', link: '/studio/ko-quickstart', lane: 'outer' },
+      {
+        text: '한국어 가이드 (Korean)',
+        link: '/studio/ko/',
+        lane: 'outer',
+        collapsed: true,
+        items: [
+          { text: '점 · 선 · 면 · 바디 선택 체계', link: '/studio/ko/selection-system', lane: 'outer' },
+          { text: '8개 Design 탭 빠른 시작 & 스타터 카탈로그', link: '/studio/ko/domain-quickstarts', lane: 'outer' },
+          { text: '스케치 리본 v2 · 구속 · 텍스트 · 3D 스케치', link: '/studio/ko/sketches', lane: 'outer' },
+          { text: '어셈블리 & 2D 도면', link: '/studio/ko/assemblies-drawings', lane: 'outer' },
+          { text: '제조 · 시뮬 · 렌더 · PLM · AI · 검증 랩', link: '/studio/ko/manufacture-simulate-render', lane: 'outer' },
+        ],
+      },
       { text: 'Navigation, gestures & history', link: '/studio/ergonomics', lane: 'outer' },
       { text: 'Verification labs (39 workbenches)', link: '/studio/verification-labs', lane: 'outer' },
       { text: 'Quick-Fit and Casual Studio', link: '/studio/quick-fit', lane: 'outer' },

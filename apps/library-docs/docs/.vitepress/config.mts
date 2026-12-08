@@ -38,7 +38,8 @@ const topNav: DefaultTheme.NavItem[] = [
         text: 'Start Here',
         items: [
           { text: '60-Second Quickstart', link: '/guide/getting-started' },
-          { text: '한국어 빠른 시작 (Korean)', link: '/studio/ko-quickstart' },
+          { text: '한국어 가이드 (Korean Hub)', link: '/studio/ko/' },
+          { text: '한국어 빠른 시작 (Quickstart)', link: '/studio/ko-quickstart' },
           { text: 'Studio Overview (5 Workspaces)', link: '/studio/' },
           { text: 'Workspace Tour & Shortcuts', link: '/studio/tour' },
           { text: 'Core Concepts', link: '/guide/concepts' },
