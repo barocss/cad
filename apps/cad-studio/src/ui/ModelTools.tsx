@@ -41,6 +41,34 @@ const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
   .map(id => commands.find(c => c.id === id))
   .filter((c): c is Command => Boolean(c));
 
+const SKETCH_TOOL_SHORT_LABEL: Record<SketchTool, string> = {
+  rectangle: 'Rect',
+  circle: 'Circle',
+  polygon: 'Line',
+  arc: 'Arc',
+  carc: 'Ctr Arc',
+  slot: 'Slot',
+  ellipse: 'Ellipse',
+  spline: 'Spline',
+  bezier: 'Bézier',
+  'equation-curve': 'Equation',
+  text: 'Text',
+  band: 'Band',
+  trim: 'Trim',
+  extend: 'Extend',
+  split: 'Split',
+  select: 'Select',
+  dimension: 'Dim',
+};
+
+const SKETCH_CREATE_SHORT_LABEL: Record<(typeof SKETCH_LAUNCH_FEATURE_IDS)[number], string> = {
+  extrude: 'Extrude',
+  'thin-extrude': 'Thin',
+  revolve: 'Revolve',
+  loft: 'Loft',
+  'sweep-curve': 'Sweep',
+};
+
 interface ModelToolsProps {
   workspace?: StudioWorkspace;
   sketch: SketchState | null;
@@ -874,6 +902,7 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
     return (
       <ToolIconButton
         key={t.tool}
+        className="sketch-ribbon-tile"
         state={sketch.tool === t.tool ? 'on' : 'idle'}
         data-tip={t.label}
         data-tip-key={t.key}
@@ -884,6 +913,7 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
         onClick={() => (onSelectSketchTool ? onSelectSketchTool(t.tool) : setSketch(s => s && switchTool(s, t.tool)))}
       >
         <Icon name={t.icon} />
+        <span className="tool-btn-label">{SKETCH_TOOL_SHORT_LABEL[t.tool] ?? t.label}</span>
       </ToolIconButton>
     );
   };
@@ -891,12 +921,12 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
     <div className="sketch-tool-palette" data-sketch-palette="categorized">
       {SKETCH_TOOL_GROUPS.map(group => (
         <div key={group.id} className="sketch-tool-group" role="group" aria-label={group.label}>
-          <div className="sketch-tool-group-label">{group.label}</div>
           <div className="sketch-tool-grid">
             {group.tools.map(renderSketchTool)}
             {group.id === 'modify' && (
               <>
                 <ToolIconButton
+                  className="sketch-ribbon-tile"
                   state={sketch.construct ? 'on' : 'idle'}
                   data-tip="Construction"
                   data-tip-focus
@@ -907,46 +937,56 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
                   onClick={() => (onToggleConstruction ? onToggleConstruction() : setSketch(s => s && { ...s, construct: !s.construct }))}
                 >
                   <Icon name="cad-sk-construction" />
+                  <span className="tool-btn-label">Const</span>
                 </ToolIconButton>
                 {(sketch.done ?? []).some(d => d.construction) && (
                   <ToolIconButton
+                    className="sketch-ribbon-tile"
                     state={sketch.hideConstruction ? 'on' : 'idle'}
                     data-tip={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
                     data-tip-desc="Hidden reference shapes stay with the sketch. They are excluded from snapping and Trim."
                     aria-label={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
+                    aria-pressed={!!sketch.hideConstruction}
+                    title={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
                     onClick={() => setSketch(s => s && { ...s, hideConstruction: !s.hideConstruction })}
                   >
                     <Icon name={sketch.hideConstruction ? 'visibility_off' : 'visibility'} />
+                    <span className="tool-btn-label">{sketch.hideConstruction ? 'Show' : 'Hide'}</span>
                   </ToolIconButton>
                 )}
                 <ToolIconButton
+                  className="sketch-ribbon-tile"
                   data-tip="Clear profile"
                   data-tip-desc="Remove every shape drawn in this sketch"
                   aria-label="Clear profile"
                   onClick={clearSketchProfile}
                 >
                   <Icon name="ink_eraser" />
+                  <span className="tool-btn-label">Clear</span>
                 </ToolIconButton>
               </>
             )}
           </div>
+          <div className="sketch-tool-group-label">{group.label}</div>
         </div>
       ))}
       <div className="sketch-tool-group" role="group" aria-label="Create 3D">
-        <div className="sketch-tool-group-label">Create</div>
         <div className="sketch-tool-grid">
           {SKETCH_LAUNCH_FEATURES.map(cmd => (
             <ToolIconButton
               key={cmd.id}
+              className="sketch-ribbon-tile"
               data-tip={`${cmd.label} (finishes sketch)`}
               data-tip-desc="Auto-finish this sketch and start tool"
               aria-label={cmd.label}
               onClick={() => command.startTool(cmd)}
             >
               <Icon name={commandIconName(cmd.id, cmd.icon)} />
+              <span className="tool-btn-label">{SKETCH_CREATE_SHORT_LABEL[cmd.id as (typeof SKETCH_LAUNCH_FEATURE_IDS)[number]] ?? cmd.label}</span>
             </ToolIconButton>
           ))}
         </div>
+        <div className="sketch-tool-group-label">Create</div>
       </div>
     </div>
   );

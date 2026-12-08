@@ -460,8 +460,8 @@ function StudioShell() {
         '--dock-strip-w': dockEdge + 'px',
         '--chat-col-w': '0px',
         '--topbar-h': '38px',
-        '--ribbon-h': rendering || drawing ? '0px' : workspace === 'Design' && !sketch ? '112px' : '42px',
-        '--chrome-top': rendering || drawing ? '38px' : workspace === 'Design' && !sketch ? '150px' : '80px',
+        '--ribbon-h': rendering || drawing ? '0px' : sketch ? '82px' : workspace === 'Design' ? '112px' : '42px',
+        '--chrome-top': rendering || drawing ? '38px' : sketch ? '120px' : workspace === 'Design' ? '150px' : '80px',
         '--rail-w': '0px',
       } as CSSProperties}
     >

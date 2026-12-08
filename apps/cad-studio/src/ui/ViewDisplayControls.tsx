@@ -411,10 +411,12 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
           <Button size="sm" variant="ghost" onClick={() => setTheme(v => v === 'dark' ? 'light' : 'dark')} title="Toggle light / dark" aria-label="Toggle light or dark theme"><Icon name={theme === 'dark' ? 'light_mode' : 'dark_mode'} small /></Button>
         </div>
         {(doc.instances?.length ?? 0) > 0 && <ExplodeButton store={explodeStore} />}
-        <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="Cycle pick filter (All / Faces / Edges / Bodies)"
-          onClick={cyclePickFilter}>
-          <Icon name="ads_click" small />{({ all: 'Pick all', face: 'Faces', edge: 'Edges', body: 'Bodies' } as const)[pickFilter]}</Button>
-        {setDragSelectMode && selectionCtx && (
+        {!sketching && (
+          <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="Cycle pick filter (All / Faces / Edges / Bodies)"
+            onClick={cyclePickFilter}>
+            <Icon name="ads_click" small />{({ all: 'Pick all', face: 'Faces', edge: 'Edges', body: 'Bodies' } as const)[pickFilter]}</Button>
+        )}
+        {!sketching && setDragSelectMode && selectionCtx && (
           <Button
             size="sm"
             variant={selectOpen || dragSelectMode === 'lasso' ? 'default' : 'secondary'}
