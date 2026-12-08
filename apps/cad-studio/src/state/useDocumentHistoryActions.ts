@@ -5,6 +5,7 @@ import { clearRecovery } from '../app/recovery';
 import type { StudioNotice } from '../app/studioNotice';
 import type { ProjectDocumentBinding } from '../storage/useProject';
 import { carrySketchSelection } from './profileSelection';
+import { describeHistoryAction } from './studioHistoryControls';
 import type { WorkHistory } from './workOwnership';
 
 type Entry = WorkHistory<StudioDoc>;
@@ -76,20 +77,24 @@ export function useDocumentHistoryActions({history, document, boundary, stop, in
     cancelReview();
     const entry = undo.at(-1);
     if (!entry) return;
+    const action = describeHistoryAction(entry.doc, doc);
     invalidateWork();
     undoEntry(entry, doc, marker);
-  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork]);
+    stop.notice({ title: `Undone: ${action}`, hint: 'Press ⇧⌘Z to redo.', detail: '' });
+  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork, stop]);
 
   const doRedo = useCallback(() => {
     cancelReview();
     const entry = redo.at(-1);
     if (!entry) return;
+    const action = describeHistoryAction(doc, entry.doc);
     invalidateWork();
-    const undoEntry = reverseHistoryEntry(entry, doc, marker);
-    setUndo(stack => [...stack, undoEntry]);
+    const nextUndoEntry = reverseHistoryEntry(entry, doc, marker);
+    setUndo(stack => [...stack, nextUndoEntry]);
     setRedo(stack => stack.slice(0, -1));
     restoreHistoryEntry(entry);
-  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo]);
+    stop.notice({ title: `Redone: ${action}`, hint: 'Press ⌘Z to undo.', detail: '' });
+  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo, stop]);
 
   const cancelWork = () => {
     const entry = stop.take(current.current, stop.evaluated.current, undo.at(-1));
