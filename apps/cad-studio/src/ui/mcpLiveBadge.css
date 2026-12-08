@@ -1,0 +1,149 @@
+/* Live MCP connection status badge & sync control popover (ui/McpLiveBadge.tsx). */
+@layer legacy {
+.mcp-live-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.mcp-live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(76, 175, 125, 0.42);
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel-solid));
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.mcp-live-chip:hover,
+.mcp-live-chip.open {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 18%, var(--panel-solid));
+}
+
+.mcp-live-chip.state-paused {
+  border-color: rgba(226, 184, 75, 0.48);
+  background: color-mix(in srgb, #e2b84b 12%, var(--panel-solid));
+}
+
+.mcp-live-chip.state-paused:hover,
+.mcp-live-chip.state-paused.open {
+  border-color: #e2b84b;
+}
+
+.mcp-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px rgba(76, 175, 125, 0.24);
+  flex-shrink: 0;
+}
+
+.mcp-live-chip.state-paused .mcp-live-dot,
+.mcp-live-dot.state-paused {
+  background: #e2b84b;
+  box-shadow: 0 0 0 2px rgba(226, 184, 75, 0.22);
+}
+
+.mcp-live-pending {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.mcp-live-label {
+  line-height: 1;
+}
+
+.mcp-live-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 264px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+}
+
+.mcp-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mcp-live-head-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-live-mode-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font: 10px var(--mono);
+  color: var(--muted);
+}
+
+.mcp-live-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mcp-live-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.mcp-live-key {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.mcp-live-val {
+  color: var(--text);
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-live-notice {
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(226, 184, 75, 0.38);
+  background: rgba(226, 184, 75, 0.1);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.mcp-live-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+}

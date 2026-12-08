@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,9 +9,11 @@ import { join, resolve } from 'node:path';
 import { readStudioFile } from '@barocss/cad-model/doc';
 import {
   buildMcpSelectionPayload,
+  formatMcpSyncTime,
   serializeSelectionSignature,
   shouldReloadMcpLiveDoc,
 } from '../src/app/useMcpLiveBridge';
+import { McpLiveBadge } from '../src/ui/McpLiveBadge';
 
 test('Live MCP Bridge stamp change detector & end-to-end cad-mcp JSON-RPC 2.0 authoring of multi-stage Actuator Housing', async () => {
   // 1. Unit check for live bridge stamp detection
@@ -137,4 +141,79 @@ test('Bi-directional MCP selection payload & signature formatting', () => {
   const sigC = serializeSelectionSignature({ fileName: 'a.bcad', bodies: [0], faces: [{ body: 0, face: 3 }] });
   assert.equal(sigA, sigB);
   assert.notEqual(sigA, sigC);
+});
+
+test('MCP Live topbar badge renders zero markup when inactive and full sync controls when active', () => {
+  // Pause gating & time formatting helpers
+  const activeStatus = { active: true, ready: true, fileName: 'flange.bcad', stamp: '300:1024' };
+  assert.equal(shouldReloadMcpLiveDoc('200:900', activeStatus, false), true);
+  assert.equal(shouldReloadMcpLiveDoc('200:900', activeStatus, true), false);
+
+  const now = new Date('2026-12-08T10:30:20').getTime();
+  assert.equal(formatMcpSyncTime(null, now), 'Waiting for sync');
+  assert.match(formatMcpSyncTime(now - 2_000, now), /Just now/);
+  assert.match(formatMcpSyncTime(now - 18_000, now), /18s ago/);
+  assert.match(formatMcpSyncTime(now - 185_000, now), /3m ago/);
+
+  const noop = () => {};
+  const noopSync = async () => true;
+
+  // 1. Inactive (CAD_STUDIO_MCP_DOC unset): renders absolutely nothing (zero DOM overhead).
+  const inactiveHtml = renderToStaticMarkup(
+    createElement(McpLiveBadge, {
+      active: false,
+      ready: false,
+      fileName: null,
+      paused: false,
+      syncing: false,
+      pendingUpdate: false,
+      lastSyncAt: null,
+      sse: false,
+      togglePause: noop,
+      syncNow: noopSync,
+    }),
+  );
+  assert.equal(inactiveHtml, '');
+
+  // 2. Active & Live with popover open: green dot chip, filename, sync time, Pause + Sync now buttons.
+  const liveHtml = renderToStaticMarkup(
+    createElement(McpLiveBadge, {
+      active: true,
+      ready: true,
+      fileName: 'actuator.bcad',
+      paused: false,
+      syncing: false,
+      pendingUpdate: false,
+      lastSyncAt: now - 2_000,
+      sse: true,
+      togglePause: noop,
+      syncNow: noopSync,
+      defaultOpen: true,
+    }),
+  );
+  assert.match(liveHtml, /MCP Live/);
+  assert.match(liveHtml, /actuator\.bcad/);
+  assert.match(liveHtml, /SSE/);
+  assert.match(liveHtml, /Pause/);
+  assert.match(liveHtml, /Sync now/);
+
+  // 3. Paused with pending update: shows MCP Paused, pending notice, and Resume button.
+  const pausedHtml = renderToStaticMarkup(
+    createElement(McpLiveBadge, {
+      active: true,
+      ready: true,
+      fileName: 'actuator.bcad',
+      paused: true,
+      syncing: false,
+      pendingUpdate: true,
+      lastSyncAt: now - 15_000,
+      sse: true,
+      togglePause: noop,
+      syncNow: noopSync,
+      defaultOpen: true,
+    }),
+  );
+  assert.match(pausedHtml, /MCP Paused/);
+  assert.match(pausedHtml, /New MCP update waiting/);
+  assert.match(pausedHtml, /Resume/);
 });

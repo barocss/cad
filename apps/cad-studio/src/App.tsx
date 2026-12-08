@@ -119,7 +119,7 @@ function StudioShell() {
     instances: instanceSel,
     direct: directSel,
   }), [fileName, c.selection.bodies, c.selection.faces, c.selection.edges, instanceSel, directSel]);
-  useMcpLiveBridge(open, setToast, { selection: mcpSelection });
+  const mcpLive = useMcpLiveBridge(open, setToast, { selection: mcpSelection });
 
   const variantExplorer = useVariantExplorer({
     doc,
@@ -552,6 +552,7 @@ function StudioShell() {
             onApplyQuickFix: chatAndHealth.applyHealthQuickFix,
             onFixWithAi: chatAndHealth.fixHealthWithAi,
           }}
+          mcpLive={mcpLive}
         />
       </Profiler>
 
