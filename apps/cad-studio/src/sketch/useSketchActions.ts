@@ -1,5 +1,6 @@
 import { clearProfileIdentity, prepareClearedProfile } from './clearedProfileIdentity';
 import { manualSketchRegion } from './manualSketchRegion';
+import { resolveReopenedFaceOutline } from './sketchLaunch';
 import { readOwnedNativeEdges, ownsNativeEdgeCopy } from '../app/ownedNativeEdgeCopy';
 import { nativeEdgeCurveSource } from '../app/nativeEdgeCurveSource';
 import { directTrimRestriction } from './directTrimReadiness';
@@ -524,8 +525,16 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       }
     }
     setEditNode(null); setActive(null); setPreviewBodies(null); setSelection(emptySel);
-    const floor = node.pocketFloor && node.on ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, pocketFloor: node.pocketFloor } } : undefined;
-    const anchor = constructionAnchor ?? floor;
+    const reopenedOutline = !constructionAnchor && node.on
+      ? resolveReopenedFaceOutline(sourceDoc, index, node.on, plane, bodies)
+      : undefined;
+    const floor = node.pocketFloor && node.on
+      ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, pocketFloor: node.pocketFloor, ...(reopenedOutline ? { outline: reopenedOutline } : {}) } }
+      : undefined;
+    const faceAnchor = floor ?? (reopenedOutline && node.on
+      ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, outline: reopenedOutline } }
+      : undefined);
+    const anchor = constructionAnchor ?? faceAnchor;
     const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(anchor ? { anchor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(reopened.offsets ? { offsets: reopened.offsets } : {}), ...(reopened.offsetSeq !== undefined ? { offsetSeq: reopened.offsetSeq } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
     reopenedDraft.current = { doc: sourceDoc, source: stored, draft, recoveredLengths: new WeakSet() };
     setSketch(draft);

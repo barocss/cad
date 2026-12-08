@@ -3104,12 +3104,12 @@ export function useStudioSessionController() {
 
   const [editingModelDim, setEditingModelDim] = useState<{ sketchIndex: number; key: string; error?: string | null } | null>(null);
   const modelDims = useMemo(() => {
-    if (sketch || active || drawing || rendering || (printEnabled && !printReason) || (camEnabled && !camReason)
+    if (sketch || active || pendingSketchLaunch || drawing || rendering || (printEnabled && !printReason) || (camEnabled && !camReason)
       || cageInputActive || section || measure || skel.tool || modelUnavailable || variants.showing || inPlace) {
       return [] as ModelSketchDimCallout[];
     }
     return extractModelSketchDimensions(shownDoc, bodies, selection, editNode, marker, evaluated.nodes);
-  }, [sketch, active, drawing, rendering, printEnabled, printReason, camEnabled, camReason, cageInputActive, section, measure, skel.tool, modelUnavailable, variants.showing, inPlace, shownDoc, bodies, selection, editNode, marker, evaluated.nodes]);
+  }, [sketch, active, pendingSketchLaunch, drawing, rendering, printEnabled, printReason, camEnabled, camReason, cageInputActive, section, measure, skel.tool, modelUnavailable, variants.showing, inPlace, shownDoc, bodies, selection, editNode, marker, evaluated.nodes]);
   useEffect(() => {
     if (!editingModelDim) return;
     if (!modelDims.some(d => d.sketchIndex === editingModelDim.sketchIndex && d.key === editingModelDim.key)) {
