@@ -89,6 +89,7 @@ interface Props {
   onFile?(key: string, file: File): void;
   onBoxPreset(owner: Active, patch: BoxDimensions): boolean;
   onHoleOptions(owner: Active, patch: Values): boolean;
+  onLoadFastenerSizes?(owner: Active): void;
   placeOnFaceActions?: PlaceOnFaceHudActions;
   errorDiagnostic?: ResolvedFeatureDiagnostic | null;
   onApplySafeRepair?(repair: SafeLimitRepair, resolved: ResolvedFeatureDiagnostic): void;
@@ -99,7 +100,7 @@ interface Props {
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onBoxPreset, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
+export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onLoadFastenerSizes, onBoxPreset, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
   // (Steady through a viewport handle drag: each move's brief 'busy' keeps showing the last answer, see holdHudPreview.)
   const hold = useStoreValue(heldPreviewOf(store));
@@ -384,6 +385,18 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           || (active.cmd.id === 'edit' && fields.some(field => field.key === 'span')))
           && <LinearSpanSpacing span={Number(active.values.span)} count={Number(active.values.count)} />}
       </div>
+      {active.cmd.id === 'hole' && active.values.type === 'tapped' && onLoadFastenerSizes
+        && fields.some(field => field.key === 'thread' && field.kind === 'choice' && field.options.length === 0) && (
+        <div className="hud-steps" role="group" aria-label="Tapped hole fastener sizes">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button variant="secondary" size="xs" type="button"
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+              onClick={() => onLoadFastenerSizes(active)}>
+              Load sample fastener sizes
+            </Button>
+          </div>
+        </div>
+      )}
       {active.cmd.id === 'hole' ? <HolePresets key={activeKey(active, active.values)} values={active.values}
         onUse={options => onHoleOptions(active, options)} onReset={() => {
           const defaults = active.cmd.defaults?.(active.ctx);

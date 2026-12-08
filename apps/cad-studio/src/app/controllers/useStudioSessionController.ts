@@ -7,7 +7,7 @@ import {
   type PcbStepManifest,
 } from '@barocss/cad-model/assembly';
 import { usePcbRevisionController } from './usePcbRevisionController';
-import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
+import { commands, patchValues, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
@@ -2865,6 +2865,23 @@ export function useStudioSessionController() {
     pending: commandApply, onNotice: setToast,
   });
 
+  const loadHoleFastenerSizes = (owner: Active) => {
+    const current = activeStore.get();
+    if (!current || current.cmd !== owner.cmd || current.ctx !== owner.ctx || current.cmd.id !== 'hole' || !canChangeDocument()) return;
+    const res = loadStarterCatalogKind(docNow.current, 'fastener-sizes');
+    if ('error' in res) {
+      setToast({ title: 'Could not load starter rows', hint: res.error, detail: '' });
+      return;
+    }
+    commandApply.clearApply();
+    commandPreview.retire();
+    commit(res.doc);
+    const nextCtx = { ...current.ctx, doc: res.doc };
+    const nextValues = patchValues(current.cmd, nextCtx, current.values, { type: 'tapped' });
+    hudValues.current = nextValues;
+    setActive({ ...current, ctx: nextCtx, values: nextValues, preview: 'busy', error: undefined });
+  };
+
   const featureDiagnostic = useFeatureDiagnostic({
     activeStore,
     doc,
@@ -3238,7 +3255,7 @@ export function useStudioSessionController() {
     canChangeDocument, pushUndo, setDoc, commit, commitRender, commitPrintPreview, commitPrintDirection,
     commitDrawing, commitDirect, commitFitTables, commitInstances, commitParts, commitAssembly,
     stageFeatureCandidate, applyRoundedInsetEdit,
-    start, startTool, cancel, apply, uploadFont, applyHoleOptions, applyBoxPreset, changeHudValue, setHudExpressionDraft, applyHud,
+    start, startTool, cancel, apply, uploadFont, applyHoleOptions, loadHoleFastenerSizes, applyBoxPreset, changeHudValue, setHudExpressionDraft, applyHud,
     changeFillet, removeFilletEdge, locateFilletEdge, filletEndpointLocations, displayedFilletEndpoints,
     filletPickedEdgeHighlight, replacementEndpointLocations, historyEndpointLocations, publishFilletStations,
     toolDragStart, toolDragEnd, onSpot, placeOnFace,
