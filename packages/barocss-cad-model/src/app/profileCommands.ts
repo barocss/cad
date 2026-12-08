@@ -78,6 +78,7 @@ function baseOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | n
 }
 const opFields = (base: boolean): Field[] => base ? [{ key: 'op', label: 'Operation', kind: 'choice', options: [{ value: 'join', label: 'Join to body' }, { value: 'new', label: 'New body' }, { value: 'cut', label: 'Cut from body' }] }] : [];
 const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
+const TEXT_SKETCH_REASON = 'This sketch contains unexploded text: run Explode text first to turn it into profile curves.';
 /** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
 function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   const tool = { node: doc.nodes.length - 1, side: 'solid' as const };
@@ -223,6 +224,7 @@ export const extrudeCommand: Command = {
     if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
     const p = extrudeProfile(ctx);
     if (p) {
+      if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
       if (isOpenSketch(p.node)) return no('This sketch is open: use Thin extrude for constant-thickness walls from open curves.');
       return ok;
     }
@@ -495,6 +497,7 @@ export const revolveCommand: Command = {
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
+    if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
     if (isOpenSketch(p.node)) return no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
     return ok;
   },
@@ -553,6 +556,7 @@ export const pipeCommand: Command = {
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
+    if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
     if (isOpenSketch(p.node)) return no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
     return ok;
   },
