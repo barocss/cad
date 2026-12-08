@@ -201,6 +201,12 @@ test('VariantExplorerOverlay renders compact launcher, 2-4 comparison cards, SVG
   assert.equal(formatVolumeDelta(-2500), '-2.5 cm³');
   assert.equal(specBadgeInfo({ pass: 2, fail: 0, unknown: 0, hardFailing: 0, total: 2, status: 'pass', failingIds: [] }).label, 'Spec 2/2');
   assert.equal(dfmBadgeInfo({ process: 'fdm', pass: 5, warn: 1, fail: 0, unknown: 0, status: 'warn', issues: ['overhang'] }).label, 'DFM 1 warn');
+  assert.equal(dfmBadgeInfo({ process: 'fdm', pass: 5, warn: 0, fail: 0, unknown: 0, status: 'pass', issues: [] }).label, 'DFM PASS');
+
+  // Comparison cards show mass delta + grams, top 2 parameter diffs, and DFM status.
+  assert.match(openHtml, /variant-param-diffs/);
+  assert.match(openHtml, /Key parameter changes/);
+  assert.match(openHtml, /DFM PASS/);
 });
 
 test('VariantParameterScrubber renders sliders with safe-bound track indicators and limit warnings', async () => {

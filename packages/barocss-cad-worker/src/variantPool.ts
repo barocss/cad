@@ -18,10 +18,22 @@ export interface VariantCandidateInput {
   readonly tag?: string;
   /** Parameter overrides applied onto `baseDoc.parameters`. */
   readonly parameters?: Readonly<Record<string, number>>;
+  /** Baseline parameter snapshot used to compute human-readable parameter diffs. */
+  readonly baselineParameters?: Readonly<Record<string, number>>;
   /** Optional explicit candidate document (for structural edits or synthesized bindings). */
   readonly doc?: StudioDoc;
   /** Optional manufacturing process override for DFM checks (e.g. `'fdm'`). */
   readonly process?: string;
+  /** Enable automatic conservative backoff if the candidate fails build or DFM. */
+  readonly guardValidity?: boolean;
+}
+
+export interface VariantParameterDiff {
+  readonly name: string;
+  readonly label: string;
+  readonly before: number;
+  readonly after: number;
+  readonly unit: string;
 }
 
 export interface VariantSpecSummary {
@@ -77,6 +89,7 @@ export interface VariantCandidateResult {
   readonly ok: boolean;
   readonly doc: StudioDoc;
   readonly parameters: Readonly<Record<string, number>>;
+  readonly paramDiffs: readonly VariantParameterDiff[];
   readonly bodies: readonly BodyResult[];
   readonly massG: number | null;
   readonly massAssumed: boolean;
@@ -159,20 +172,82 @@ const CURVED_EDGE_MAX_SEGMENTS = 16;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
-function isWallParam(name: string): boolean {
-  return /(wall|thick|shell|rib|web|flange)/i.test(name);
-}
+const MIN_SAFE_WALL_MM = 1.5;
+const MIN_EDGE_CLEARANCE_MM = 1.5;
 
 function isFilletParam(name: string): boolean {
   return /(fillet|chamfer|round|bevel)/i.test(name);
 }
 
+function isCountParam(name: string): boolean {
+  return /(count|qty|num_|_num|teeth|blades|copies)/i.test(name);
+}
+
+function isSpacingParam(name: string): boolean {
+  return /(spacing|pitch|gap|offset|angle)/i.test(name);
+}
+
 function isHoleParam(name: string): boolean {
-  return /(hole|bore|pilot|bolt|mount|slot|dia|diam|radius)/i.test(name) && !isFilletParam(name);
+  return /(hole|bore|pilot|bolt|mount|slot|tap|thread|clearance)/i.test(name)
+    && !isFilletParam(name)
+    && !isCountParam(name);
+}
+
+function isWallParam(name: string): boolean {
+  if (/(radius|rad|dia|diam|width|depth|length|height|span|spacing|pitch|count)/i.test(name)) return false;
+  return /(wall|thick|shell|rib|web|t_)/i.test(name);
+}
+
+function isOuterRadiusParam(name: string): boolean {
+  return /(radius|rad|dia|diam)/i.test(name)
+    && !isHoleParam(name)
+    && !isFilletParam(name)
+    && !/(bend)/i.test(name);
 }
 
 function isEnvelopeParam(name: string): boolean {
-  return /(width|depth|height|length|span|plate|size|outer|body)/i.test(name);
+  return /(width|depth|height|length|span|plate|size|outer|body|run|riser)/i.test(name) || isOuterRadiusParam(name);
+}
+
+export function formatVariantParamLabel(name: string): string {
+  return name
+    .replace(/_/g, ' ')
+    .replace(/\bthickness\b/gi, 'thick')
+    .replace(/\bradius\b/gi, 'R')
+    .replace(/\bdiameter\b/gi, 'Ø')
+    .replace(/\bwidth\b/gi, 'W')
+    .replace(/\bdepth\b/gi, 'D')
+    .replace(/\bheight\b/gi, 'H')
+    .replace(/\blength\b/gi, 'L')
+    .replace(/\b\w/g, c => c.toUpperCase())
+    .trim();
+}
+
+export function computeVariantParameterDiffs(
+  baseline: Readonly<Record<string, number>>,
+  candidate: Readonly<Record<string, number>>,
+  doc?: StudioDoc,
+): VariantParameterDiff[] {
+  const diffs: (VariantParameterDiff & { rel: number })[] = [];
+  for (const [name, after] of Object.entries(candidate)) {
+    if (typeof after !== 'number' || !Number.isFinite(after)) continue;
+    const before = baseline[name];
+    if (typeof before !== 'number' || !Number.isFinite(before)) continue;
+    if (Math.abs(after - before) < 1e-4) continue;
+    const varInput = doc?.variability?.inputs.find(input => input.name === name && input.type === 'number');
+    const unit = varInput?.unit === 'deg' ? '°' : isCountParam(name) ? '' : 'mm';
+    const rel = Math.abs(after - before) / Math.max(Math.abs(before), 1);
+    diffs.push({
+      name,
+      label: formatVariantParamLabel(name),
+      before: round2(before),
+      after: round2(after),
+      unit,
+      rel,
+    });
+  }
+  diffs.sort((a, b) => b.rel - a.rel || paramPriority(a.name) - paramPriority(b.name) || a.name.localeCompare(b.name));
+  return diffs.map(({ rel: _rel, ...rest }) => rest);
 }
 
 function paramPriority(name: string): number {
@@ -213,8 +288,15 @@ export function computeSafeParameterBounds(
     min = Math.max(0.4, round2(value * 0.35));
     max = round2(Math.max(value * 2.5, value + 4));
     step = value <= 6 ? 0.25 : 0.5;
-    safeMin = Math.max(min, isWallParam(lower) ? 1.2 : 0.5);
+    safeMin = Math.max(min, isWallParam(lower) ? Math.min(value, MIN_SAFE_WALL_MM) : 0.5);
     safeMax = round2(Math.min(max, Math.max(value * 1.8, value + 2)));
+  } else if (isCountParam(lower)) {
+    min = Math.max(1, Math.floor(value));
+    max = Math.max(min + 2, Math.ceil(value));
+    step = 1;
+    safeMin = Math.round(value);
+    safeMax = Math.round(value);
+    unit = '';
   } else if (isHoleParam(lower)) {
     min = Math.max(0.5, round2(value * 0.45));
     max = round2(Math.max(value * 2.0, value + 4));
@@ -394,6 +476,290 @@ function clampToStep(value: number, min: number, max: number, step: number): num
   return round2(Math.min(max, Math.max(min, snapped)));
 }
 
+function resolveDimRef(
+  dim: Dim | undefined,
+  params: Readonly<Record<string, number>>,
+): { value: number; param?: string } | null {
+  if (typeof dim === 'number' && Number.isFinite(dim)) return { value: dim };
+  if (dim && typeof dim === 'object' && 'parameter' in dim && typeof dim.parameter === 'string') {
+    const val = params[dim.parameter];
+    if (typeof val === 'number' && Number.isFinite(val)) return { value: val, param: dim.parameter };
+  }
+  return null;
+}
+
+/**
+ * Clamps a candidate parameter set against geometric clearances extracted directly from
+ * `doc.nodes` (wall thickness >= 1.5 mm, concentric bore radial wall, off-center bolt-circle
+ * outer flange & inner hub clearances, rectangular hole/rib containment, sweep bend ratio,
+ * linear-pattern spacing clearances, and fillet/chamfer safety caps).
+ */
+export function clampGeometricParameterSet(
+  doc: StudioDoc,
+  candidateParams: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const baseParams = doc.parameters ?? {};
+  const out: Record<string, number> = { ...candidateParams };
+  const boundsMap = new Map<string, VariantParameterBounds>();
+  for (const [name, baseVal] of Object.entries(baseParams)) {
+    if (typeof baseVal === 'number' && Number.isFinite(baseVal)) {
+      boundsMap.set(name, computeSafeParameterBounds(doc, name, baseVal));
+    }
+  }
+
+  const snap = (name: string, val: number): number => {
+    const b = boundsMap.get(name);
+    if (!b) return round2(val);
+    return clampToStep(val, b.safeMin, b.safeMax, b.step);
+  };
+
+  // 1. Enforce safe bounds and minimum wall floor (>= 1.5 mm unless baseline is already thinner).
+  for (const [name, rawVal] of Object.entries(out)) {
+    const baseVal = baseParams[name];
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) continue;
+    const isUnchangedBase = typeof baseVal === 'number' && Math.abs(rawVal - baseVal) < 1e-6;
+    let clamped = isUnchangedBase ? rawVal : snap(name, rawVal);
+    if (isWallParam(name) && typeof baseVal === 'number' && Number.isFinite(baseVal)) {
+      const wallFloor = Math.min(baseVal, MIN_SAFE_WALL_MM);
+      if (clamped < wallFloor) clamped = snap(name, wallFloor);
+    }
+    out[name] = clamped;
+  }
+
+  // 2. Gather circle sketches, rectangle sketches, holes, ribs, shells, sweeps, and patterns.
+  type CircleRef = { nodeIndex: number; cx: number; cy: number; baseR: number; rParam?: string };
+  type RectRef = { nodeIndex: number; x0: number; y0: number; baseX1: number; baseY1: number; x1Param?: string; y1Param?: string };
+  type HoleRef = { cx: number; cy: number; baseR: number; rParam?: string };
+
+  const circles: CircleRef[] = [];
+  const rects: RectRef[] = [];
+  const holes: HoleRef[] = [];
+
+  for (let i = 0; i < doc.nodes.length; i++) {
+    const node = doc.nodes[i];
+    if (node.kind === 'sketch' && node.profile === 'circle') {
+      const cx = resolveDimRef(node.center[0], baseParams);
+      const cy = resolveDimRef(node.center[1], baseParams);
+      const rad = resolveDimRef(node.radius, baseParams);
+      if (cx && cy && rad) {
+        circles.push({ nodeIndex: i, cx: cx.value, cy: cy.value, baseR: rad.value, rParam: rad.param });
+      }
+    } else if (node.kind === 'sketch' && node.profile === 'rectangle') {
+      const x0 = resolveDimRef(node.min[0], baseParams);
+      const y0 = resolveDimRef(node.min[1], baseParams);
+      const x1 = resolveDimRef(node.max[0], baseParams);
+      const y1 = resolveDimRef(node.max[1], baseParams);
+      if (x0 && y0 && x1 && y1) {
+        rects.push({
+          nodeIndex: i,
+          x0: x0.value,
+          y0: y0.value,
+          baseX1: x1.value,
+          baseY1: y1.value,
+          x1Param: x1.param,
+          y1Param: y1.param,
+        });
+      }
+    } else if (node.kind === 'hole') {
+      const cx = resolveDimRef(node.center[0], baseParams);
+      const cy = resolveDimRef(node.center[1], baseParams);
+      const rad = resolveDimRef(node.radius, baseParams);
+      if (cx && cy && rad) {
+        holes.push({ cx: cx.value, cy: cy.value, baseR: rad.value, rParam: rad.param });
+      }
+    }
+  }
+
+  // 3. Circle sketch vs hole clearances (coaxial bore radial wall & off-center bolt circle).
+  for (const circle of circles) {
+    const getCircleR = () => (circle.rParam && out[circle.rParam] !== undefined ? out[circle.rParam] : circle.baseR);
+    for (const hole of holes) {
+      const dist = Math.hypot(hole.cx - circle.cx, hole.cy - circle.cy);
+      const getHoleR = () => (hole.rParam && out[hole.rParam] !== undefined ? out[hole.rParam] : hole.baseR);
+
+      if (dist <= 1e-3) {
+        // Coaxial bore inside circle (e.g. bearing bore inside hub/flange).
+        if (circle.baseR > hole.baseR + 0.5) {
+          const baseWall = circle.baseR - hole.baseR;
+          const minRadialWall = Math.max(MIN_SAFE_WALL_MM, Math.min(baseWall, 2.5));
+          const curCircleR = getCircleR();
+          const curHoleR = getHoleR();
+          if (curCircleR - curHoleR < minRadialWall) {
+            if (hole.rParam && out[hole.rParam] !== undefined) {
+              out[hole.rParam] = snap(hole.rParam, Math.min(curHoleR, curCircleR - minRadialWall));
+            }
+            if (circle.rParam && out[circle.rParam] !== undefined) {
+              const adjustedHoleR = getHoleR();
+              if (out[circle.rParam] - adjustedHoleR < minRadialWall) {
+                out[circle.rParam] = snap(circle.rParam, adjustedHoleR + minRadialWall);
+              }
+            }
+          }
+        }
+      } else {
+        // Off-center bolt hole relative to circular flange or inner boss/hub.
+        if (circle.baseR >= dist + hole.baseR + 0.5) {
+          // Outer flange enclosing bolt circle: flange_radius >= dist + bolt_radius + minLigament.
+          const baseLigament = circle.baseR - (dist + hole.baseR);
+          const minLigament = Math.max(MIN_EDGE_CLEARANCE_MM, Math.min(baseLigament, Math.max(2.0, hole.baseR * 0.75)));
+          const reqOuter = dist + getHoleR() + minLigament;
+          if (circle.rParam && out[circle.rParam] !== undefined && out[circle.rParam] < reqOuter) {
+            out[circle.rParam] = snap(circle.rParam, Math.min(circle.baseR, reqOuter));
+          }
+          const finalOuter = getCircleR();
+          if (hole.rParam && out[hole.rParam] !== undefined && finalOuter - dist - out[hole.rParam] < minLigament) {
+            out[hole.rParam] = snap(hole.rParam, Math.max(0.75, finalOuter - dist - minLigament));
+          }
+        } else if (circle.baseR <= dist - hole.baseR - 0.5) {
+          // Inner hub/boss inside bolt circle: hub_radius <= dist - bolt_radius - minGap.
+          const baseGap = (dist - hole.baseR) - circle.baseR;
+          const minGap = Math.max(MIN_EDGE_CLEARANCE_MM, Math.min(baseGap, 2.0));
+          const maxInner = dist - getHoleR() - minGap;
+          if (circle.rParam && out[circle.rParam] !== undefined && out[circle.rParam] > maxInner) {
+            out[circle.rParam] = snap(circle.rParam, Math.max(circle.baseR * 0.85, maxInner));
+          }
+          const finalInner = getCircleR();
+          if (hole.rParam && out[hole.rParam] !== undefined && dist - out[hole.rParam] - finalInner < minGap) {
+            out[hole.rParam] = snap(hole.rParam, Math.max(0.75, dist - finalInner - minGap));
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Keep concentric outer/inner circles in baseline nesting order (e.g. flange_radius > hub_radius).
+  for (let i = 0; i < circles.length; i++) {
+    for (let j = i + 1; j < circles.length; j++) {
+      const a = circles[i], b = circles[j];
+      if (Math.hypot(a.cx - b.cx, a.cy - b.cy) > 1e-3) continue;
+      if (Math.abs(a.baseR - b.baseR) < 1.0) continue;
+      const outer = a.baseR > b.baseR ? a : b;
+      const inner = a.baseR > b.baseR ? b : a;
+      const minStep = Math.max(MIN_SAFE_WALL_MM, Math.min(outer.baseR - inner.baseR, 3.0));
+      const curOuter = outer.rParam && out[outer.rParam] !== undefined ? out[outer.rParam] : outer.baseR;
+      const curInner = inner.rParam && out[inner.rParam] !== undefined ? out[inner.rParam] : inner.baseR;
+      if (curOuter - curInner < minStep) {
+        if (inner.rParam && out[inner.rParam] !== undefined) {
+          out[inner.rParam] = snap(inner.rParam, Math.min(curInner, curOuter - minStep));
+        }
+        const adjInner = inner.rParam && out[inner.rParam] !== undefined ? out[inner.rParam] : inner.baseR;
+        if (outer.rParam && out[outer.rParam] !== undefined && out[outer.rParam] - adjInner < minStep) {
+          out[outer.rParam] = snap(outer.rParam, adjInner + minStep);
+        }
+      }
+    }
+  }
+
+  // 5. Rectangle sketches vs holes & internal ribs.
+  for (const rect of rects) {
+    const getX1 = () => (rect.x1Param && out[rect.x1Param] !== undefined ? out[rect.x1Param] : rect.baseX1);
+    const getY1 = () => (rect.y1Param && out[rect.y1Param] !== undefined ? out[rect.y1Param] : rect.baseY1);
+
+    for (const hole of holes) {
+      const insideBase =
+        hole.cx - hole.baseR >= rect.x0 + 0.25 &&
+        hole.cx + hole.baseR <= rect.baseX1 - 0.25 &&
+        hole.cy - hole.baseR >= rect.y0 + 0.25 &&
+        hole.cy + hole.baseR <= rect.baseY1 - 0.25;
+      if (!insideBase) continue;
+
+      const curHoleR = hole.rParam && out[hole.rParam] !== undefined ? out[hole.rParam] : hole.baseR;
+      const minMarginX = Math.max(MIN_EDGE_CLEARANCE_MM, Math.min(rect.baseX1 - (hole.cx + hole.baseR), Math.max(1.8, hole.baseR * 0.75)));
+      const minMarginY = Math.max(MIN_EDGE_CLEARANCE_MM, Math.min(rect.baseY1 - (hole.cy + hole.baseR), Math.max(1.8, hole.baseR * 0.75)));
+      const minLeftX = Math.min(hole.cx - hole.baseR - rect.x0, MIN_EDGE_CLEARANCE_MM);
+      const minBotY = Math.min(hole.cy - hole.baseR - rect.y0, MIN_EDGE_CLEARANCE_MM);
+
+      if (hole.rParam && out[hole.rParam] !== undefined) {
+        const maxHoleFromOrigin = Math.min(hole.cx - rect.x0 - minLeftX, hole.cy - rect.y0 - minBotY);
+        if (maxHoleFromOrigin > 0.5 && out[hole.rParam] > maxHoleFromOrigin) {
+          out[hole.rParam] = snap(hole.rParam, maxHoleFromOrigin);
+        }
+      }
+      const adjHoleR = hole.rParam && out[hole.rParam] !== undefined ? out[hole.rParam] : hole.baseR;
+      if (rect.x1Param && out[rect.x1Param] !== undefined && getX1() < hole.cx + adjHoleR + minMarginX) {
+        out[rect.x1Param] = snap(rect.x1Param, Math.max(getX1(), hole.cx + adjHoleR + minMarginX));
+      }
+      if (rect.y1Param && out[rect.y1Param] !== undefined && getY1() < hole.cy + adjHoleR + minMarginY) {
+        out[rect.y1Param] = snap(rect.y1Param, Math.max(getY1(), hole.cy + adjHoleR + minMarginY));
+      }
+    }
+
+    // Internal ribs must stay contained inside the outer rectangle.
+    for (const node of doc.nodes) {
+      if (node.kind !== 'rib') continue;
+      const rx = resolveDimRef(node.max[0], baseParams);
+      const ry = resolveDimRef(node.max[1], baseParams);
+      if (rx && rx.value <= rect.baseX1 + 1e-3 && rect.x1Param && out[rect.x1Param] !== undefined) {
+        const reqX = rx.value + Math.max(MIN_SAFE_WALL_MM, rect.baseX1 - rx.value);
+        if (out[rect.x1Param] < reqX) out[rect.x1Param] = snap(rect.x1Param, Math.min(rect.baseX1, reqX));
+      }
+      if (ry && ry.value <= rect.baseY1 + 1e-3 && rect.y1Param && out[rect.y1Param] !== undefined) {
+        const reqY = ry.value + Math.max(MIN_SAFE_WALL_MM, rect.baseY1 - ry.value);
+        if (out[rect.y1Param] < reqY) out[rect.y1Param] = snap(rect.y1Param, Math.min(rect.baseY1, reqY));
+      }
+    }
+  }
+
+  // 6. Shell wall thickness vs enclosing dimensions, and rib Z-height vs extrude height.
+  for (const node of doc.nodes) {
+    if (node.kind === 'shell') {
+      const tRef = resolveDimRef(node.thickness, baseParams);
+      if (tRef?.param && out[tRef.param] !== undefined) {
+        const minWall = Math.min(tRef.value, MIN_SAFE_WALL_MM);
+        if (out[tRef.param] < minWall) out[tRef.param] = snap(tRef.param, minWall);
+        const spans = rects.flatMap(r => [
+          (r.x1Param && out[r.x1Param] !== undefined ? out[r.x1Param] : r.baseX1) - r.x0,
+          (r.y1Param && out[r.y1Param] !== undefined ? out[r.y1Param] : r.baseY1) - r.y0,
+        ]).filter(s => s > 0);
+        if (spans.length > 0) {
+          const maxWall = Math.max(minWall, Math.min(...spans) * 0.22);
+          if (out[tRef.param] > maxWall) out[tRef.param] = snap(tRef.param, maxWall);
+        }
+      }
+    } else if (node.kind === 'sweep') {
+      const sk = doc.nodes[node.sketch];
+      const pipeRef = sk?.kind === 'sketch' && sk.profile === 'circle' ? resolveDimRef(sk.radius, baseParams) : null;
+      const curPipeR = pipeRef ? (pipeRef.param && out[pipeRef.param] !== undefined ? out[pipeRef.param] : pipeRef.value) : null;
+      if (curPipeR !== null) {
+        for (const seg of node.path) {
+          if (seg.kind !== 'bend') continue;
+          const bendRef = resolveDimRef(seg.radius, baseParams);
+          if (bendRef?.param && out[bendRef.param] !== undefined) {
+            const minBend = curPipeR * 1.4;
+            if (out[bendRef.param] < minBend) out[bendRef.param] = snap(bendRef.param, minBend);
+          }
+        }
+      }
+    } else if (node.kind === 'linear-pattern') {
+      const spRef = resolveDimRef(node.spacing, baseParams);
+      if (spRef?.param && out[spRef.param] !== undefined && typeof node.count === 'number' && node.count > 1) {
+        // Keep patterned members within safe clearance of their baseline spacing so fins/ribs never collide or overhang baseplates.
+        const lo = spRef.value * 0.92;
+        const hi = spRef.value * 1.04;
+        if (out[spRef.param] < lo || out[spRef.param] > hi) {
+          out[spRef.param] = snap(spRef.param, Math.min(hi, Math.max(lo, out[spRef.param])));
+        }
+      }
+    } else if (node.kind === 'fillet' || node.kind === 'chamfer') {
+      const dim = node.kind === 'fillet'
+        ? ('radius' in node ? node.radius : undefined)
+        : ('distance' in node ? node.distance : undefined);
+      const rRef = resolveDimRef(dim, baseParams);
+      if (rRef?.param && out[rRef.param] !== undefined) {
+        const wallVals = Object.entries(out)
+          .filter(([k, v]) => isWallParam(k) && typeof v === 'number' && v > 0)
+          .map(([, v]) => v);
+        if (wallVals.length > 0) {
+          const cap = Math.max(0.5, Math.min(...wallVals) * 0.45);
+          if (out[rRef.param] > cap) out[rRef.param] = snap(rRef.param, cap);
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
 function scaleParameterSet(
   doc: StudioDoc,
   kind: VariantPresetKind,
@@ -403,33 +769,39 @@ function scaleParameterSet(
     if (typeof value !== 'number' || !Number.isFinite(value)) continue;
     const bounds = computeSafeParameterBounds(doc, name, value);
     let target = value;
-    if (kind === 'lightweight') {
-      if (isWallParam(name)) target = Math.max(bounds.safeMin, value * 0.72);
-      else if (isEnvelopeParam(name)) target = value * 0.92;
-      else if (isFilletParam(name)) target = value * 0.85;
-      else if (isHoleParam(name)) target = Math.min(bounds.safeMax, value * 1.12);
-      else target = value * 0.9;
+    if (isCountParam(name)) {
+      target = Math.round(value);
+    } else if (isSpacingParam(name)) {
+      target = value;
+    } else if (kind === 'lightweight') {
+      if (isWallParam(name)) target = Math.max(Math.min(value, MIN_SAFE_WALL_MM), bounds.safeMin, value * 0.78);
+      else if (isEnvelopeParam(name)) target = Math.max(bounds.safeMin, value * 0.9);
+      else if (isFilletParam(name)) target = Math.max(bounds.safeMin, value * 0.85);
+      else if (isHoleParam(name)) target = Math.min(bounds.safeMax, value * 1.06);
+      else target = Math.max(bounds.safeMin, value * 0.92);
     } else if (kind === 'stiff') {
-      if (isWallParam(name)) target = Math.min(bounds.safeMax, value * 1.45);
-      else if (isFilletParam(name)) target = Math.min(bounds.safeMax, value * 1.35);
-      else if (isEnvelopeParam(name)) target = value * 1.05;
-      else if (isHoleParam(name)) target = Math.max(bounds.safeMin, value * 0.92);
-      else target = value * 1.12;
+      if (isWallParam(name)) target = Math.min(bounds.safeMax, value * 1.35);
+      else if (isFilletParam(name)) target = Math.min(bounds.safeMax, value * 1.25);
+      else if (isEnvelopeParam(name)) target = Math.min(bounds.safeMax, value * 1.08);
+      else if (isHoleParam(name)) target = Math.max(bounds.safeMin, value * 0.94);
+      else target = Math.min(bounds.safeMax, value * 1.08);
     } else if (kind === 'support-free') {
-      if (isWallParam(name)) target = Math.max(2.0, Math.min(bounds.safeMax, value * 1.15));
-      else if (isFilletParam(name)) target = Math.max(1.0, Math.min(bounds.safeMax, value * 1.2));
-      else if (isEnvelopeParam(name)) target = value * 1.0;
+      if (isWallParam(name)) target = Math.max(Math.min(value, 2.0), Math.min(bounds.safeMax, value * 1.12));
+      else if (isFilletParam(name)) target = Math.max(1.0, Math.min(bounds.safeMax, value * 1.15));
+      else if (isEnvelopeParam(name)) target = value;
       else if (isHoleParam(name)) target = Math.max(bounds.safeMin, value);
-      else target = value * 1.05;
+      else target = Math.min(bounds.safeMax, value * 1.04);
     } else if (kind === 'balanced') {
-      if (isWallParam(name)) target = value * 0.88;
-      else if (isEnvelopeParam(name)) target = value * 0.86;
-      else if (isFilletParam(name)) target = value * 1.1;
-      else target = value * 0.94;
+      if (isWallParam(name)) target = Math.max(Math.min(value, MIN_SAFE_WALL_MM), bounds.safeMin, value * 0.9);
+      else if (isEnvelopeParam(name)) target = Math.max(bounds.safeMin, value * 0.92);
+      else if (isFilletParam(name)) target = Math.min(bounds.safeMax, value * 1.08);
+      else target = Math.max(bounds.safeMin, value * 0.95);
     }
-    out[name] = clampToStep(target, bounds.min, bounds.max, bounds.step);
+    out[name] = Math.abs(target - value) < 1e-6
+      ? value
+      : clampToStep(target, bounds.safeMin, bounds.safeMax, bounds.step);
   }
-  return out;
+  return clampGeometricParameterSet(doc, out);
 }
 
 /**
@@ -456,6 +828,7 @@ export function buildParametricVariantCandidates(
   const configEntries = Object.entries(baseDoc.configurations ?? {});
   const selected = presets.slice(0, requestedCount);
 
+  const baselineParameters = { ...paramDoc.parameters };
   const candidates: VariantCandidateInput[] = selected.map(preset => {
     const parameters = scaleParameterSet(paramDoc, preset.kind);
     return {
@@ -464,6 +837,8 @@ export function buildParametricVariantCandidates(
       kind: preset.kind,
       tag: preset.tag,
       parameters,
+      baselineParameters,
+      guardValidity: true,
       ...(synthesized ? { doc: applyParameterOverrides(paramDoc, parameters) } : {}),
       ...(preset.process ? { process: preset.process } : {}),
     };
@@ -478,6 +853,7 @@ export function buildParametricVariantCandidates(
       kind: 'custom',
       tag: 'Config',
       parameters: merged,
+      baselineParameters,
     });
   }
 
@@ -829,9 +1205,66 @@ export class VariantWorkerPool {
     baseline: VariantBaselineMetrics,
     options: { skipDfm?: boolean; signal?: AbortSignal },
   ): Promise<VariantCandidateResult> {
+    const primary = await this.evaluateAttemptOnLane(lane, baseDoc, candidate, baseline, options);
+    if (
+      !candidate.guardValidity ||
+      options.signal?.aborted ||
+      this.disposed ||
+      (primary.ok && (options.skipDfm || primary.dfm.status !== 'fail'))
+    ) {
+      return primary;
+    }
+
+    const baseParams = candidate.baselineParameters ?? baseDoc.parameters ?? {};
+    const targetParams = candidate.parameters ?? primary.parameters;
+    let best = primary;
+
+    // Conservative backoff toward baseline parameters to recover build/DFM validity on valid parts.
+    for (const blend of [0.5, 0.25, 0]) {
+      if (options.signal?.aborted || this.disposed) break;
+      const blended: Record<string, number> = {};
+      for (const [key, baseVal] of Object.entries(baseParams)) {
+        if (typeof baseVal !== 'number' || !Number.isFinite(baseVal)) continue;
+        const targetVal = targetParams[key];
+        if (typeof targetVal !== 'number' || !Number.isFinite(targetVal)) {
+          blended[key] = baseVal;
+          continue;
+        }
+        const bounds = computeSafeParameterBounds(baseDoc, key, baseVal);
+        const interp = baseVal + (targetVal - baseVal) * blend;
+        blended[key] = clampToStep(interp, bounds.safeMin, bounds.safeMax, bounds.step);
+      }
+      const clamped = clampGeometricParameterSet(candidate.doc ?? baseDoc, blended);
+      const retryCandidate: VariantCandidateInput = {
+        ...candidate,
+        parameters: clamped,
+        ...(candidate.doc ? { doc: applyParameterOverrides(candidate.doc, clamped) } : {}),
+        guardValidity: false,
+      };
+      const attempt = await this.evaluateAttemptOnLane(lane, baseDoc, retryCandidate, baseline, options);
+      if (attempt.ok && (options.skipDfm || attempt.dfm.status !== 'fail')) {
+        return attempt;
+      }
+      if (attempt.ok && !best.ok) {
+        best = attempt;
+      }
+    }
+
+    return best;
+  }
+
+  private async evaluateAttemptOnLane(
+    lane: LaneHandle,
+    baseDoc: StudioDoc,
+    candidate: VariantCandidateInput,
+    baseline: VariantBaselineMetrics,
+    options: { skipDfm?: boolean; signal?: AbortSignal },
+  ): Promise<VariantCandidateResult> {
     const startedAt = performance.now();
     const candidateDoc = applyCandidateToDoc(baseDoc, candidate);
     const parameters = { ...candidateDoc.parameters };
+    const baselineParams = candidate.baselineParameters ?? baseDoc.parameters ?? {};
+    const paramDiffs = computeVariantParameterDiffs(baselineParams, parameters, candidateDoc);
 
     if (options.signal?.aborted || this.disposed) {
       return {
@@ -843,6 +1276,7 @@ export class VariantWorkerPool {
         ok: false,
         doc: candidateDoc,
         parameters,
+        paramDiffs,
         bodies: [],
         massG: null,
         massAssumed: true,
@@ -889,6 +1323,7 @@ export class VariantWorkerPool {
         ok: false,
         doc: candidateDoc,
         parameters,
+        paramDiffs,
         bodies: [],
         massG: null,
         massAssumed: true,
@@ -1018,6 +1453,7 @@ export class VariantWorkerPool {
       ok: true,
       doc: candidateDoc,
       parameters,
+      paramDiffs,
       bodies,
       massG,
       massAssumed,

@@ -69,7 +69,7 @@ export function specBadgeInfo(spec: VariantSpecSummary): { label: string; tone: 
 }
 
 export function dfmBadgeInfo(dfm: VariantDfmSummary): { label: string; tone: 'ok' | 'fail' | 'warn' | 'muted' } {
-  if (dfm.status === 'pass') return { label: 'DFM OK', tone: 'ok' };
+  if (dfm.status === 'pass') return { label: 'DFM PASS', tone: 'ok' };
   if (dfm.status === 'fail') return { label: `DFM ${dfm.fail} fail`, tone: 'fail' };
   if (dfm.status === 'warn') return { label: `DFM ${dfm.warn} warn`, tone: 'warn' };
   return { label: 'DFM —', tone: 'muted' };
@@ -113,6 +113,7 @@ function VariantCard({
 }) {
   const specBadge = specBadgeInfo(candidate.spec);
   const dfmBadge = dfmBadgeInfo(candidate.dfm);
+  const topDiffs = (candidate.paramDiffs ?? []).slice(0, 2);
   const deltaClass = candidate.massDeltaPct === null || Math.abs(candidate.massDeltaPct) < 0.5
     ? 'neutral'
     : candidate.massDeltaPct < 0
@@ -147,15 +148,32 @@ function VariantCard({
       {candidate.ok ? (
         <>
           <div className="variant-metrics-row">
-            <span className="variant-mass">{formatMassGrams(candidate.massG)}</span>
             <span className={`variant-delta ${deltaClass}`}>
-              {formatDeltaPct(candidate.massDeltaPct)} · {formatVolumeDelta(candidate.volumeDeltaMm3)}
+              {formatDeltaPct(candidate.massDeltaPct)} · <strong className="variant-mass">{formatMassGrams(candidate.massG)}</strong>
             </span>
+            <span className="variant-vol-delta">{formatVolumeDelta(candidate.volumeDeltaMm3)}</span>
           </div>
 
+          {topDiffs.length > 0 && (
+            <div className="variant-param-diffs" aria-label="Key parameter changes">
+              {topDiffs.map(diff => (
+                <span
+                  key={diff.name}
+                  className="variant-param-diff"
+                  title={`${diff.name}: ${diff.before}${diff.unit} → ${diff.after}${diff.unit}`}
+                >
+                  <span className="variant-param-diff-name">{diff.label}</span>
+                  <span className="variant-param-diff-val">{diff.before}→{diff.after}{diff.unit}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
           <div className="variant-badges-row">
-            <span className={`variant-explorer-chip tone-${specBadge.tone}`}>{specBadge.label}</span>
             <span className={`variant-explorer-chip tone-${dfmBadge.tone}`}>{dfmBadge.label}</span>
+            {candidate.spec.total > 0 && (
+              <span className={`variant-explorer-chip tone-${specBadge.tone}`}>{specBadge.label}</span>
+            )}
             {candidate.physics.minWallMm !== null && (
               <span className="variant-explorer-chip tone-muted">{candidate.physics.minWallMm}mm wall</span>
             )}
@@ -308,6 +326,7 @@ export function VariantExplorerOverlay({ controller, showLauncher = true }: Vari
               <button
                 type="button"
                 className="variant-btn-primary"
+                title="Apply selected variant (reverts in 1 Undo step)"
                 disabled={committing || scrubbing}
                 onClick={() => void acceptActive()}
               >

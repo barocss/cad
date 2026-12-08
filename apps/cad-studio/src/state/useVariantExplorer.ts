@@ -194,6 +194,8 @@ export function useVariantExplorer(options: UseVariantExplorerOptions): VariantE
   const [baseline, setBaseline] = useState<VariantBaselineMetrics>({ massG: null, volumeMm3: null });
   const [candidates, setCandidates] = useState<VariantCandidateResult[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
   const [compareMode, setCompareMode] = useState<'after' | 'before'>('after');
   const [scrubberOpen, setScrubberOpen] = useState(false);
   const [scrubParameters, setScrubParameters] = useState<Record<string, number>>({});
@@ -332,6 +334,20 @@ export function useVariantExplorer(options: UseVariantExplorerOptions): VariantE
       setBaseline(batch.baseline);
       setCandidates([...batch.results]);
       setEvaluating(false);
+      // Auto-promote the best valid DFM-passing variant if the user has not picked one yet,
+      // enabling immediate live preview & 1-click Accept with 1-step Undo.
+      if (!activeIdRef.current) {
+        const preferred = batch.results.find(c => c.ok && c.dfm.status === 'pass' && c.spec.status !== 'fail')
+          ?? batch.results.find(c => c.ok);
+        if (preferred) {
+          activeIdRef.current = preferred.id;
+          setActiveId(preferred.id);
+          const initial = { ...preferred.parameters };
+          scrubParamsRef.current = initial;
+          setScrubParameters(initial);
+          setPreviewBodies([...preferred.bodies]);
+        }
+      }
     }).catch(cause => {
       if (controller.signal.aborted) return;
       setEvaluating(false);
@@ -416,6 +432,7 @@ export function useVariantExplorer(options: UseVariantExplorerOptions): VariantE
           tag: 'Custom',
           doc: updatedDoc,
           parameters: nextParams,
+          baselineParameters: base.parameters,
           process: sourceCandidate.dfm.process ?? undefined,
         },
         baseline,

@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDoc, prefixDoc, starterDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import {
+  aerospaceRibbedBulkheadDoc,
+  bearingFlangeHubDoc,
+  curvedPipeManifoldDoc,
+  finnedThermalHeatsinkDoc,
+} from '@barocss/cad-model/app/parametricShowcaseModels';
 import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
 import {
   VariantWorkerPool,
   buildParametricVariantCandidates,
+  clampGeometricParameterSet,
   computeSafeParameterBounds,
   createSyncEnginePort,
   evaluateVariants,
@@ -223,4 +230,80 @@ test('projectVariantThumbnail renders curved internal hole rims from mesh.edgeLi
   assert.ok(thumb, 'thumbnail must be produced');
   // 12 outer straight edges + curved top/bottom circular hole rims (decimated to <= 16 segs each)
   assert.ok(thumb.segments.length >= 28, `expected outer box + hole rim segments (>=28), got ${thumb.segments.length}`);
+});
+
+test('CNC Bearing Flange Hub and Bracket-01 generate 3/3 valid DFM-PASS variants with geometric clearance clamping', async () => {
+  // 1. CNC Bearing Flange Hub: coaxial bore + stepped hub + 4 bolt holes at r = 32
+  const hubDoc = bearingFlangeHubDoc();
+  const hubCandidates = buildParametricVariantCandidates(hubDoc, { count: 3 });
+  const hubBatch = await evaluateVariants({ baseDoc: hubDoc, candidates: hubCandidates, maxConcurrency: 3 });
+  assert.equal(hubBatch.results.length, 3);
+  for (const r of hubBatch.results) {
+    assert.equal(r.ok, true, `Hub ${r.label} should build cleanly, got error=${r.error}`);
+    assert.equal(r.dfm.status, 'pass', `Hub ${r.label} should pass DFM, got ${r.dfm.status} (${r.dfm.issues.join(',')})`);
+    assert.ok((r.physics.minWallMm ?? 0) >= 1.5, `Hub ${r.label} minWall should be >= 1.5mm, got ${r.physics.minWallMm}`);
+    assert.ok(r.paramDiffs.length >= 1, `Hub ${r.label} should report parameter diffs`);
+    // Geometric clearances: bolt circle at r = 32 must sit cleanly inside flange_radius and outside hub_radius.
+    const { flange_radius, hub_radius, bore_radius, bolt_radius, flange_thick } = r.parameters;
+    assert.ok(flange_thick >= 1.5, `flange_thick >= 1.5mm (${flange_thick})`);
+    assert.ok(flange_radius >= 32 + bolt_radius + 1.5, `flange_radius (${flange_radius}) must clear outer bolt edge (${32 + bolt_radius})`);
+    assert.ok(hub_radius <= 32 - bolt_radius - 1.5, `hub_radius (${hub_radius}) must clear inner bolt edge (${32 - bolt_radius})`);
+    assert.ok(hub_radius - bore_radius >= 1.5, `hub-bore radial wall (${hub_radius - bore_radius}) >= 1.5mm`);
+  }
+  const hubLight = hubBatch.results.find(r => r.kind === 'lightweight')!;
+  const hubStiff = hubBatch.results.find(r => r.kind === 'stiff')!;
+  assert.ok((hubLight.massDeltaPct ?? 0) < 0, 'Lightweight hub must reduce mass');
+  assert.ok((hubStiff.massDeltaPct ?? 0) > 0, 'Max Stiffness hub must increase mass');
+
+  // 2. Bracket-01 (starterDoc): 3/3 valid & DFM PASS with diffs
+  const bracketDoc = starterDoc();
+  const bracketBatch = await evaluateVariants({
+    baseDoc: bracketDoc,
+    candidates: buildParametricVariantCandidates(bracketDoc, { count: 3 }),
+    maxConcurrency: 3,
+  });
+  assert.equal(bracketBatch.results.length, 3);
+  for (const r of bracketBatch.results) {
+    assert.equal(r.ok, true, `Bracket ${r.label} should build cleanly`);
+    assert.equal(r.dfm.status, 'pass', `Bracket ${r.label} should pass DFM`);
+    assert.ok((r.physics.minWallMm ?? 0) >= 1.5);
+    assert.ok(r.paramDiffs.length >= 1);
+  }
+});
+
+test('clampGeometricParameterSet repairs aggressive bore, bolt-circle, and thin-wall violations across showcase parts', async () => {
+  const hubDoc = bearingFlangeHubDoc();
+  const clamped = clampGeometricParameterSet(hubDoc, {
+    flange_radius: 26,
+    flange_thick: 0.7,
+    hub_radius: 31,
+    hub_height: 20,
+    bore_radius: 24,
+    bolt_radius: 4.5,
+  });
+  assert.ok(clamped.flange_thick >= 1.5);
+  assert.ok(clamped.flange_radius >= 32 + clamped.bolt_radius + 1.5);
+  assert.ok(clamped.hub_radius <= 32 - clamped.bolt_radius - 1.5);
+  assert.ok(clamped.hub_radius - clamped.bore_radius >= 1.5);
+
+  // Showcase models: 100% build success and 0 DFM failures.
+  for (const [label, doc] of [
+    ['Aerospace Ribbed Bulkhead', aerospaceRibbedBulkheadDoc()],
+    ['Finned Thermal Heatsink', finnedThermalHeatsinkDoc()],
+    ['3D Swept Curved Manifold', curvedPipeManifoldDoc()],
+  ] as const) {
+    const batch = await evaluateVariants({
+      baseDoc: doc,
+      candidates: buildParametricVariantCandidates(doc, { count: 3 }),
+      maxConcurrency: 3,
+    });
+    assert.equal(batch.results.length, 3);
+    for (const r of batch.results) {
+      assert.equal(r.ok, true, `${label} ${r.label} must build cleanly`);
+      assert.notEqual(r.dfm.status, 'fail', `${label} ${r.label} must not fail DFM`);
+      assert.ok((r.physics.minWallMm ?? 0) >= 1.5, `${label} ${r.label} minWall >= 1.5mm`);
+    }
+    const light = batch.results.find(r => r.kind === 'lightweight')!;
+    assert.ok((light.massDeltaPct ?? 0) < 0, `${label} Lightweight must reduce mass, got ${light.massDeltaPct}%`);
+  }
 });
