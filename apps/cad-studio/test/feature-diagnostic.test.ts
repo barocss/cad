@@ -314,3 +314,54 @@ test('Sew unmatched topology uses count labels, not gap dimensions or a toleranc
   assert.equal(diagnosticMetricLabels({ diagnosticCode: 'SEW_OPEN_GAP', unit: 'mm' }, 'Requested').measured, 'Requested');
   assert.equal(diagnosticMetricLabels({ diagnosticCode: 'SEW_INDETERMINATE_CORNER', unit: 'mm' }, 'Measured').measured, 'Estimated gap');
 });
+
+test('Split and Draft errors mentioning "shell" never misclassify as Shell or emit bogus mm safe-repair CTAs', () => {
+  const plate = rectanglePart(20, 12, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+
+  // Split error whose prose mentions "shell" must stay generic with no Shell safeRepair
+  const splitRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'The bodies only touch along an edge or a point',
+      hint: 'Check that the target is a closed shell.',
+      detail: '[BOOLEAN_DEGENERATE] open shell touches plane along an edge',
+      code: 'BOOLEAN_DEGENERATE',
+    },
+    bodies: ev.bodies,
+    commandId: 'split',
+    values: { axis: 'x', at: 10, outputSide: 'both' },
+  });
+  assert.equal(splitRes.family, 'generic');
+  assert.equal(splitRes.safeRepair, null);
+
+  // Draft error whose prose mentions "shell" must stay family='draft' and never emit a 'mm' safeRepair
+  const draftRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'The bodies only touch along an edge or a point',
+      hint: 'Open shell cannot be drafted.',
+      detail: 'target shell is open',
+      code: 'BOOLEAN_DEGENERATE',
+    },
+    bodies: ev.bodies,
+    commandId: 'draft',
+    values: { deg: 5, pull: 'z', neutralMode: 'auto' },
+  });
+  assert.equal(draftRes.family, 'draft');
+  assert.ok(!draftRes.safeRepair || draftRes.safeRepair.unit === 'deg', 'Draft must never propose a mm repair');
+
+  // Open surface sheet body must never receive a geometry-bound safeRepair
+  const sheetBody = { ...ev.bodies[0], topology: { kind: 'sheet' as const, openShells: 1, boundaryEdges: 4 } };
+  const sheetDraftRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'The kernel could not build this',
+      hint: 'Check the geometry.',
+      detail: 'open shell',
+      code: 'GEOMETRY',
+    },
+    bodies: [sheetBody],
+    commandId: 'draft',
+    values: { deg: 5, pull: 'z', neutralMode: 'auto' },
+  });
+  assert.equal(sheetDraftRes.safeRepair, null);
+});

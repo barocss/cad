@@ -13,8 +13,14 @@ const ceilingField: Field = { key: 'ceilingThickness', label: 'Ceiling thickness
 
 export const shellCommand: Command = {
   id: 'shell', label: 'Shell', icon: 'cad-shell', hint: 'Hollow a body, leaving the picked faces open', group: 'modify', keywords: 'hollow wall thickness case enclosure',
-  available: ctx => selectedBodies(ctx.selection).length === 1 ? { ok: true }
-    : { ok: false, reason: 'Select the faces to open (Shift-click for more), or a body to hollow closed.' },
+  available: ctx => {
+    const picked = selectedBodies(ctx.selection);
+    if (picked.length !== 1) return { ok: false, reason: 'Select the faces to open (Shift-click for more), or a body to hollow closed.' };
+    if (ctx.bodies[picked[0]]?.topology?.kind === 'sheet') {
+      return { ok: false, reason: 'Select a solid body to shell: open surfaces cannot be hollowed (use Thicken instead).' };
+    }
+    return { ok: true };
+  },
   fields: (ctx, values) => {
     const wall: Field = { key: 't', label: 'Wall', kind: 'mm', min: 0.1 };
     const target = boxShellSelection(ctx, 'shell');
@@ -88,6 +94,10 @@ export const shellCommand: Command = {
     return [{ key: 't', at: [face.centroid[0] - n[0] * t, face.centroid[1] - n[1] * t, face.centroid[2] - n[2] * t], dir: [-n[0], -n[1], -n[2]], min: 0.1, step: 0.5 }];
   },
   build: (ctx, v) => {
+    const picked = selectedBodies(ctx.selection);
+    if (picked.length === 1 && ctx.bodies[picked[0]]?.topology?.kind === 'sheet') {
+      throw refusal('VALUE', 'Select a solid body to shell: open surfaces cannot be hollowed (use Thicken instead).');
+    }
     const join = v.join === 'default' ? undefined : v.join;
     if (join !== undefined && join !== 'sharp' && join !== 'arc') throw refusal('VALUE', 'Choose Default, Sharp, or Round for the Shell inner corner.');
     if (v.wallMode === 'per-face') {

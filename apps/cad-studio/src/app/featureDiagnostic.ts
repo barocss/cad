@@ -148,14 +148,33 @@ export function classifyDiagnosticFamily(
   const text = `${error.title} ${error.detail} ${error.hint}`.toLowerCase();
   const cmd = (commandId ?? node?.kind ?? '').toLowerCase();
 
-  // Native Sew topology diagnostics must win over a generic ‘shell’ in recovery copy.
-  if (code === 'SEW_UNMATCHED_EDGES') return 'sew';
-  if (code.startsWith('SHELL') || cmd === 'shell' || /\bshell\b/.test(text)) return 'shell';
-  if (code.startsWith('CHAMFER') || cmd === 'chamfer' || /\bchamfer\b/.test(text)) return 'chamfer';
-  if (code.startsWith('FILLET') || code.includes('RADIUS_EXCEEDS') || cmd.includes('fillet') || cmd === 'full-round' || /\bfillet\b/.test(text)) return 'fillet';
-  if (code.startsWith('DRAFT') || cmd === 'draft' || cmd === 'pivot-face' || /\bdraft\b/.test(text)) return 'draft';
-  if (code.startsWith('SEW') || cmd === 'sew' || /\bsew(?:ing)?\b/.test(text)) return 'sew';
-  if (code.startsWith('BEAD') || code.startsWith('FRAME') || cmd.startsWith('frame') || /\b(?:butt[- ]joint|weld bead|frame member)\b/.test(text)) return 'frame';
+  // 1. Explicit diagnostic codes take highest priority (native #907 or mapped error codes).
+  if (code === 'SEW_UNMATCHED_EDGES' || code.startsWith('SEW')) return 'sew';
+  if (code.startsWith('SHELL')) return 'shell';
+  if (code.startsWith('CHAMFER')) return 'chamfer';
+  if (code.startsWith('FILLET') || code.includes('RADIUS_EXCEEDS')) return 'fillet';
+  if (code.startsWith('DRAFT')) return 'draft';
+  if (code.startsWith('BEAD') || code.startsWith('FRAME')) return 'frame';
+
+  // 2. Explicit active command or edited feature node kind wins over generic prose words
+  //    (e.g. a Split/Draft/Boolean error mentioning "closed shell" must not be misclassified as 'shell').
+  if (cmd) {
+    if (cmd === 'shell') return 'shell';
+    if (cmd === 'chamfer') return 'chamfer';
+    if (cmd.includes('fillet') || cmd === 'full-round') return 'fillet';
+    if (cmd === 'draft' || cmd === 'pivot-face') return 'draft';
+    if (cmd === 'sew') return 'sew';
+    if (cmd.startsWith('frame')) return 'frame';
+    return 'generic';
+  }
+
+  // 3. Prose fallback only when neither diagnostic code nor command/node kind identifies the family.
+  if (/\bshell\b/.test(text)) return 'shell';
+  if (/\bchamfer\b/.test(text)) return 'chamfer';
+  if (/\bfillet\b/.test(text)) return 'fillet';
+  if (/\bdraft\b/.test(text)) return 'draft';
+  if (/\bsew(?:ing)?\b/.test(text)) return 'sew';
+  if (/\b(?:butt[- ]joint|weld bead|frame member)\b/.test(text)) return 'frame';
   return 'generic';
 }
 
@@ -349,8 +368,11 @@ function estimateGeometrySafeLimit(
   entities: readonly ResolvedDiagnosticEntity[],
   bodies: readonly BodyResult[],
 ): { limit: number; unit: KernelDiagnosticUnit } | null {
+  const targetBody = bodies[entities[0]?.bodyIndex ?? 0];
+  if (targetBody?.topology?.kind === 'sheet') return null;
+
   if (family === 'shell') {
-    const body = bodies[entities[0]?.bodyIndex ?? 0];
+    const body = targetBody;
     if (!body) return null;
     const { min, max } = body.mesh.bounds;
     const minDim = Math.min(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
@@ -402,26 +424,23 @@ function estimateGeometrySafeLimit(
 
 function fieldKeyForFamily(family: DiagnosticFamily, values?: Values, node?: ModelNode): string | null {
   if (family === 'shell') {
-    if (values && 't' in values) return 't';
-    if (isShellNode(node)) return 'thickness';
+    if (values) return 't' in values ? 't' : null;
+    if (node) return isShellNode(node) ? 'thickness' : null;
     return 't';
   }
   if (family === 'fillet') {
-    if (values && 'r' in values) return 'r';
-    if (values && 'radius' in values) return 'radius';
-    if (node?.kind === 'fillet') return 'radius';
+    if (values) return 'r' in values ? 'r' : 'radius' in values ? 'radius' : null;
+    if (node) return node.kind === 'fillet' ? 'radius' : null;
     return 'r';
   }
   if (family === 'chamfer') {
-    if (values && 'd' in values) return 'd';
-    if (values && 'distance' in values) return 'distance';
-    if (node?.kind === 'chamfer') return 'distance';
+    if (values) return 'd' in values ? 'd' : 'distance' in values ? 'distance' : null;
+    if (node) return node.kind === 'chamfer' ? 'distance' : null;
     return 'd';
   }
   if (family === 'draft') {
-    if (values && 'deg' in values) return 'deg';
-    if (values && 'angle' in values) return 'angle';
-    if (node?.kind === 'draft') return 'angle';
+    if (values) return 'deg' in values ? 'deg' : 'angle' in values ? 'angle' : null;
+    if (node) return node.kind === 'draft' ? 'angle' : null;
     return 'deg';
   }
   if (family === 'sew') {
@@ -527,7 +546,12 @@ export function resolveFeatureDiagnostic(input: ResolveFeatureDiagnosticInput): 
   // Compute 1-click deterministic safe-limit repair when a finite safe numeric bound exists.
   let safeRepair: SafeLimitRepair | null = null;
   const fieldKey = fieldKeyForFamily(family, values, node);
-  if (fieldKey && limit !== undefined && Number.isFinite(limit) && unit && !isIndeterminateSewCorner(diagnostic) && !isSewUnmatchedCount(diagnostic)) {
+  const unitMatchesFamily = family === 'draft'
+    ? unit === 'deg'
+    : family === 'shell' || family === 'fillet' || family === 'chamfer' || family === 'sew'
+      ? unit === 'mm'
+      : false;
+  if (fieldKey && limit !== undefined && Number.isFinite(limit) && unit && unitMatchesFamily && !isIndeterminateSewCorner(diagnostic) && !isSewUnmatchedCount(diagnostic)) {
     let candidate = limit;
     if (unit === 'deg' && family === 'draft') {
       const sign = measured !== undefined && measured < 0 && candidate > 0 ? -1 : 1;

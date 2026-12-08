@@ -425,7 +425,7 @@ function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
   if (!picks.length || picks.some(f => f.body !== picks[0].body)) return undefined;
   if (new Set(picks.map(f => f.face)).size !== picks.length) return undefined;
   const body = ctx.bodies[picks[0].body];
-  if (!body) return undefined;
+  if (!body || body.topology?.kind === 'sheet') return undefined;
   const faces = picks.map(f => body.mesh.faces[f.face]);
   if (faces.some(f => !f)) return undefined;
   const perpToAll = (u: readonly [number, number, number]) => isNonCardinalUnit(u) && faces.every(f => faceSquareToPull(f, u));
@@ -474,6 +474,7 @@ function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true): { body: B
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   if (new Set(picks.map(f => f.face)).size !== picks.length) return 'Pick each side face once.';
   const body = ctx.bodies[picks[0].body]; if (!body) return 'Pick side faces of one body to draft (Shift-click for more).';
+  if (body.topology?.kind === 'sheet') return 'Select side faces on a solid body: open surfaces cannot be drafted (use Thicken first).';
   if (typeof pull === 'string') {
     const cylinder = originalCylinderDraftSelection(ctx, pull);
     if (cylinder) return { body, faces: cylinder.faces, extrude: null };
@@ -540,6 +541,7 @@ function faceFilletOf(ctx: Ctx): { body: BodyResult; faces: [string, string] } |
   if (picks[0].body !== picks[1].body) return 'Pick faces of one body.';
   const body = ctx.bodies[picks[0].body], f = picks.map(p => body?.mesh.faces[p.face]);
   if (!body || f.some(x => !x)) return 'Pick two faces of one body to round between.';
+  if (body.topology?.kind === 'sheet') return 'Pick two faces on a solid body: open surfaces cannot be face-filleted (use Thicken first).';
   const [a, b] = f as NonNullable<typeof f[number]>[], crossOf = (u: readonly number[], w: readonly number[]) => Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]);
   if (a.kind === 'plane' && b.kind === 'plane') {
     if (crossOf(a.normal, b.normal) < 1e-6) return 'The two faces are parallel: their planes never meet (a full round takes a top between two sides).';
@@ -563,7 +565,9 @@ function fullRoundOf(ctx: Ctx): { body: BodyResult; faces: string[] } | string {
   const picks = ctx.selection.faces; if (!picks.length) return 'Pick the flat top face of a rib or wall (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   const body = ctx.bodies[picks[0].body], faces = picks.map(f => body?.mesh.faces[f.face]);
-  if (!body || faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[2] - 1) > 1e-6)) return 'A full round takes flat top faces, facing up (+Z).';
+  if (!body) return 'Pick the flat top face of a rib or wall (Shift-click for more).';
+  if (body.topology?.kind === 'sheet') return 'Pick flat top faces on a solid body: open surfaces cannot be full-rounded (use Thicken first).';
+  if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[2] - 1) > 1e-6)) return 'A full round takes flat top faces, facing up (+Z).';
   return { body, faces: faces.flatMap(f => f!.name.split('+')) };
 }
 const FULL_ROUND_ALONG = ['auto', 'x', 'y'] as const;
@@ -580,6 +584,7 @@ export function buildFullRound(ctx: Ctx, v: Values): StudioDoc {
 function threadFaceOf(ctx: Ctx): { body: BodyResult; face: string; radius: number; external: boolean } | string {
   const picks = ctx.selection.faces; if (picks.length !== 1) return 'Pick one round face: a shaft, or a hole (its tap drill).';
   const body = ctx.bodies[picks[0].body], f = body?.mesh.faces[picks[0].face];
+  if (body?.topology?.kind === 'sheet') return 'Pick a round face on a solid body: open surfaces cannot be threaded (use Thicken first).';
   const axis = body && f ? roundFaceAxis(body.mesh, picks[0].face) : null;
   if (!body || !f || f.kind !== 'curved' || !f.radius || !axis) return 'A thread goes on a round face: a shaft, or a hole (its tap drill).';
   // Outward (a shaft) when the face's normals point away from its axis: summed over its vertices. (A whole round face's
@@ -905,6 +910,7 @@ const allCommands: Command[] = [
     available: ctx => {
       const sel = edgesOfOneBody(ctx);
       if (!sel) return no('Select edges of one body to chamfer (Shift-click for more), or a face for all its edges.');
+      if (sel.body.topology?.kind === 'sheet') return no('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
     fields: (_ctx, values) => [
@@ -922,7 +928,9 @@ const allCommands: Command[] = [
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
     build: (ctx, v) => {
-      const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges); if (why) throw refusal('VALUE', why);
+      const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges);
+      if (body.topology?.kind === 'sheet') throw refusal('VALUE', 'Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
+      if (why) throw refusal('VALUE', why);
       const profile = v.profile === 'two-distance' || v.profile === 'distance-angle' ? v.profile : 'equal';
       const distance = Number(v.distance);
       if (!(Number.isFinite(distance) && distance > 0)) throw refusal('VALUE', 'Chamfer distance must be greater than 0 mm.');
@@ -944,6 +952,7 @@ const allCommands: Command[] = [
     available: ctx => {
       const sel = edgesOfOneBody(ctx);
       if (!sel) return no('Select edges of one body to round (Shift-click for more), or a face for all its edges.');
+      if (sel.body.topology?.kind === 'sheet') return no('Select edges on a solid body: open surfaces cannot be filleted (use Thicken first).');
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
     fields: (ctx, values) => {
@@ -980,7 +989,9 @@ const allCommands: Command[] = [
     handles: (ctx, v) => edgeHandle(ctx, 'radius', Number(v.radius), 'fillet',
       Number(v.endRadius ?? 0) === 0 && (!v.stationMode || v.stationMode === 'ends') && (!v.shape || v.shape === 'circular')),
     build: (ctx, v) => {
-      const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges); if (why) throw refusal('VALUE', why);
+      const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges);
+      if (body.topology?.kind === 'sheet') throw refusal('VALUE', 'Select edges on a solid body: open surfaces cannot be filleted (use Thicken first).');
+      if (why) throw refusal('VALUE', why);
       const r = Number(v.radius), endRadius = Number(v.endRadius ?? 0), r1 = endRadius || 0, names = edges.flatMap(e => e.names);
       if (!Number.isFinite(endRadius) || endRadius < 0)
         throw refusal('VALUE', 'Set an end radius of 0 or greater. Use 0 for the same radius.');
@@ -1253,7 +1264,12 @@ const allCommands: Command[] = [
   ...bodyPatternCommands,
   {
     id: 'split', label: 'Split', icon: 'cad-split', hint: 'Cut a body in two along a plane: across X, Y or Z, or any plane (a mitre: normal 1, 1, 0)', group: 'modify', keywords: 'cut plane divide mitre miter oblique tilted angled diagonal',
-    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to split.'),
+    available: ctx => {
+      const body = oneModelBody(ctx);
+      if (!body) return no('Select one solid or mesh body to split.');
+      if (body.topology?.kind === 'sheet') return no('Select a solid or mesh body to split: use Trim for open surfaces.');
+      return ok;
+    },
     fields: () => [{ key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
       { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
       { key: 'at', label: 'At', kind: 'mm' },
@@ -1290,10 +1306,12 @@ const allCommands: Command[] = [
       { label: 'Output side', text: 'Negative and Positive follow the plane normal; reversing it swaps sides. Restore Both in History before adding later features if you need both sides.', done: true },
     ],
     build: (ctx, v) => {
+      const body = oneBody(ctx);
+      if (!body || body.topology?.kind === 'sheet') throw refusal('ONE_BODY', 'Select a solid or mesh body to split: use Trim for open surfaces.');
       const side = splitOutputSide(v.outputSide), output = side ? { outputSide: side } : {};
-      if (v.axis !== 'n') return withNode(ctx.doc, { kind: 'split', parent: refOf(oneBody(ctx)!), axis: v.axis as Axis, at: Number(v.at), ...output });
+      if (v.axis !== 'n') return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: v.axis as Axis, at: Number(v.at), ...output });
       const n = splitNormal(v); if (!n) throw refusal('SPLIT_PLANE', 'Give the plane a direction: its normal must not be zero.');
-      return withNode(ctx.doc, { kind: 'split', parent: refOf(oneBody(ctx)!), axis: 'x', normal: n, at: Number(v.at), ...output });
+      return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: 'x', normal: n, at: Number(v.at), ...output });
     },
   },
   {
@@ -1374,12 +1392,23 @@ const allCommands: Command[] = [
     hint: kind === 'union' ? 'Join two or more bodies into one' : kind === 'difference' ? 'Cut the second body out of the first' : 'Keep only where two bodies overlap',
     shortcut: kind === 'union' ? 'U' : kind === 'difference' ? 'D' : 'I', group: 'combine', keywords: 'boolean combine merge cut',
     available: ctx => {
-      const count = selectedBodies(ctx.selection).length;
-      if (kind === 'union') return count >= 2 ? ok : no('Select two or more bodies (Shift-click to add).');
-      return count === 2 ? ok : no('Select two bodies (Shift-click the second).');
+      const picked = selectedBodies(ctx.selection);
+      if (kind === 'union' ? picked.length < 2 : picked.length !== 2) {
+        return kind === 'union'
+          ? no('Select two or more bodies (Shift-click to add).')
+          : no('Select two bodies (Shift-click the second).');
+      }
+      if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
+        return no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+      }
+      return ok;
     },
     build: ctx => {
-      const refs = selectedBodies(ctx.selection).map(i => refOf(ctx.bodies[i]));
+      const picked = selectedBodies(ctx.selection);
+      if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
+        throw refusal('VALUE', 'Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+      }
+      const refs = picked.map(i => refOf(ctx.bodies[i]));
       if (kind === 'union' && refs.length > 2) {
         let doc = ctx.doc;
         let acc = refs[0];
