@@ -122,7 +122,12 @@ export function ManufactureWorkspacePanel({
         {tab === 'cam' && <span className="mfg-beta-pill">Beta</span>}
       </div>
 
-      <div className="mfg-tabs" role="tablist" aria-label="Manufacture discipline">
+      <div
+        className="mfg-tabs"
+        role="tablist"
+        aria-label="Manufacture discipline"
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 4 }}
+      >
         {MANUFACTURE_TABS.map(item => {
           const active = tab === item.id;
           return (

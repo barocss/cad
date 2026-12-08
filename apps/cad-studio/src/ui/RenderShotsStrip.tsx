@@ -307,7 +307,7 @@ export function RenderShotsStrip({
             </div>
           </>
         ) : (
-          <span className="render-shots-meta">Capture renders to compare against live view or another shot</span>
+          <span className="render-shots-meta">Capture shots to compare side by side</span>
         )}
 
         {shots.length > 0 && (
