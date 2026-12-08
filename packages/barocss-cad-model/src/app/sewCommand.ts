@@ -29,7 +29,7 @@ function planarQuadSurfaceOf(
     const edge = coedge && edgeById.get(coedge.edge);
     if (!coedge || !edge) return null;
     if (edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2) return null;
-    const p = coedge.orientation === 'forward' ? edge.curve.controlPoints[0] : edge.curve.controlPoints[1];
+    const p = coedge.sense === 'forward' ? edge.curve.controlPoints[0] : edge.curve.controlPoints[1];
     pts.push([p[0], p[1], p[2]]);
   }
   const [p0, p1, p2, p3] = pts;
