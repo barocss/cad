@@ -648,13 +648,14 @@ export function useStudioSessionController() {
     setParameterEdit(null); setBusy(false);
   };
 
+  const [keepLaterOnRollback, setKeepLaterOnRollback] = useState(false);
   const pushUndo = () => { undoFor.current = { entry: { doc: docNow.current, marker: markerNow.current }, scope: replacement.current?.scope ?? acceptanceScope, base: doc, beforeInput: evaluatedRef.current }; };
   const commit = useCallback((next: StudioDoc, capture = true, whole = false, authored = false) => commitStudioModel({
-    next, mode: { capture, whole, authored },
+    next, mode: { capture, whole, authored, keepLater: keepLaterOnRollback },
     source: { doc, marker, bodies, evaluated: () => evaluatedRef.current },
     changes: { canChangeDocument, pushUndo, setDoc, setMarker, setDirty, setEditNode, setSelection, setToast,
       retireBodies: () => { setBodies([]); claimBodies.current = true; } },
-  }), [doc, marker, bodies, acceptanceScope]);
+  }), [doc, marker, bodies, acceptanceScope, keepLaterOnRollback]);
   commitRef.current = commit; cageEdRef.current = cageEd;
   const commitFitTables = useFitTableCommit({
     model: { doc, evaluated, workerSession, assembly: inPlace?.assembly },
@@ -3220,7 +3221,7 @@ export function useStudioSessionController() {
     // Document state
     doc, docNow, evaluated, evaluatedRef, shownDoc, namesDoc, bodies, bodiesRef, drawnBodies, shownBodies, viewBodies,
     fresh, busy, slow, lastMs, massReady, modelUnavailable, workerFailure, workerSession, workerSessionNow,
-    fileName, setFileName, dirty, setDirty, docGeneration, marker, setMarker, markerNow, inPlace, inPlaceNow,
+    fileName, setFileName, dirty, setDirty, docGeneration, marker, setMarker, markerNow, keepLaterOnRollback, setKeepLaterOnRollback, inPlace, inPlaceNow,
     askDiscard, setAskDiscard, parameterEdit, shownVariant, refProblems,
     // Selection & UI state
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,

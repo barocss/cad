@@ -43,15 +43,16 @@ interface FeatureHistoryBarProps {
   editNode: number | null;
   highlightedNodeIndices?: readonly number[];
   marker: number | null;
+  keepLater?: boolean;
   source: { innerSteps: ReadonlySet<number>; freeSketches: readonly number[] };
   layout: { historyBar: RefObject<HTMLDivElement | null>; historyRows: boolean; setHistoryRows: Dispatch<SetStateAction<boolean>>; historyLabels: boolean; setHistoryLabels: Dispatch<SetStateAction<boolean>>; historyHidden: number };
-  actions: { pickProfile(index: number, additive: boolean): void; openHistorySketch(index: number, opener: HTMLButtonElement): void; setMarker(marker: number | null): void; setHistoryMenu(target: HistoryMenuTarget): void; openHistoryFeature: MouseEventHandler<HTMLButtonElement>; rememberFocus: PointerEventHandler<HTMLButtonElement>; takeFocus(event: MouseEvent<HTMLButtonElement>): HTMLElement | null; onHoverNode?(index: number | null): void };
+  actions: { pickProfile(index: number, additive: boolean): void; openHistorySketch(index: number, opener: HTMLButtonElement): void; setMarker(marker: number | null): void; setKeepLater?(keep: boolean): void; setHistoryMenu(target: HistoryMenuTarget): void; openHistoryFeature: MouseEventHandler<HTMLButtonElement>; rememberFocus: PointerEventHandler<HTMLButtonElement>; takeFocus(event: MouseEvent<HTMLButtonElement>): HTMLElement | null; onHoverNode?(index: number | null): void };
 }
 
-export function FeatureHistoryBar({ busy = false, doc, selection, editNode, highlightedNodeIndices, marker, source, layout, actions }: FeatureHistoryBarProps) {
+export function FeatureHistoryBar({ busy = false, doc, selection, editNode, highlightedNodeIndices, marker, keepLater = false, source, layout, actions }: FeatureHistoryBarProps) {
   const { innerSteps, freeSketches } = source;
   const { historyBar, historyRows, setHistoryRows, historyLabels, setHistoryLabels, historyHidden } = layout;
-  const { pickProfile, openHistorySketch, setMarker, setHistoryMenu, openHistoryFeature, rememberFocus, takeFocus, onHoverNode } = actions;
+  const { pickProfile, openHistorySketch, setMarker, setKeepLater, setHistoryMenu, openHistoryFeature, rememberFocus, takeFocus, onHoverNode } = actions;
   const totalNodes = doc.nodes.length, markerAt = marker ?? totalNodes;
   const freeSketchSet = useMemo(() => new Set(freeSketches), [freeSketches]);
   const selectedSketchSet = useMemo(() => new Set(selection.sketches ?? []), [selection.sketches]);
@@ -427,6 +428,16 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
         {marker !== null && (
           <div className="history-rollback-banner" role="status" aria-label="History rollback status">
             <span>Rolled back to step {markerAt} / {totalNodes}</span>
+            {setKeepLater && (
+              <label className="history-keep-later-toggle" title="Keep and replay later features when adding a feature while rolled back">
+                <input
+                  type="checkbox"
+                  checked={keepLater}
+                  onChange={e => setKeepLater(e.target.checked)}
+                />
+                <span>Keep later</span>
+              </label>
+            )}
             <button
               type="button"
               className="history-restore-end-btn"

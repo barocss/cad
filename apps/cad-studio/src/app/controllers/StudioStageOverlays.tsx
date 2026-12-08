@@ -83,7 +83,7 @@ export function StudioStageOverlays({
   const {
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
     meshAssembly, viewportInstances, sceneInstanceBodies, placedBusy,
-    workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
+    workerSession, marker, setMarker, keepLaterOnRollback, setKeepLaterOnRollback, docGeneration, fileName, variants, engine,
     drawing, rendering, sketch, setSketch, activeStore, selection, setSelection,
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
@@ -220,12 +220,14 @@ export function StudioStageOverlays({
             editNode={editNode}
             highlightedNodeIndices={highlightedReaders?.nodeIndices}
             marker={marker}
+            keepLater={keepLaterOnRollback}
             source={{ innerSteps, freeSketches }}
             layout={historyLayout.bar}
             actions={{
               pickProfile,
               openHistorySketch: openFromHistory,
               setMarker,
+              setKeepLater: setKeepLaterOnRollback,
               setHistoryMenu,
               openHistoryFeature,
               rememberFocus: workspaceModeExit.rememberFocus,
