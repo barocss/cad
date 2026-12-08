@@ -30,7 +30,13 @@ Clicking *any* dimmed ribbon command opens a calm guidance card with a 1-click a
 | **Frames** | 1. Switch to **Frames** and click **Frame** → confirm the default 3D wireframe or pick a profile → **Apply** · 2. Pick a frame member · 3. Click **End Cap**, **Gusset** (2 meeting members), or **Weld Bead** | **Member**, **Gusset**, **End Cap**, **Weld Bead**, and automatic cut list nesting in **Manufacture** → **Frame** |
 | **SubD** | 1. Switch to **SubD** and click **Box** (**SubD box**), **Torus**, or **Tube** → **Apply** · 2. Select the SubD body · 3. Click **Edit Cage** to push/pull vertices, edges, faces, and creases | Exact B-spline solid downstream (**Hole**, **Split**, Booleans, **Draw** & STEP export) |
 
-## 3. Fast troubleshooting for common domain constraints
+## 3. Shared Transform & Construct groups across all 8 tabs
+
+Every Design domain tab (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, and **SubD**) shares the same right-hand **Transform & Bool** (`Move`, `Pattern`, `Combine`) and **Construct** (`Planes`, `Inspect`) ribbon groups. You can move, mirror, pattern, run booleans, drop construction planes/axes, or measure distances directly from **Surface**, **Sheet**, **Frames**, or **Mesh** without switching back to **Solid**.
+
+![Surface domain tab displaying shared Transform & Bool (Move, Pattern, Combine) and Construct (Planes, Inspect) groups available across all 8 Design tabs](/shots/studio/modeling/shared-transform-construct-ribbon.jpg)
+
+## 4. Fast troubleshooting for common domain constraints
 
 - *Sheet tools stay dimmed on `Bracket-01`*: `Bracket-01` is an ordinary extruded solid, not a sheet-metal body. Start with **Sheet profile** (no sketch needed) or sketch a profile and run **Sheet plate**.
 - *Parts / Plastic catalog tools show `Lib`*: Every starter catalog row is flagged `estimate: true` so unverified numbers are never silently injected. Click **Load all starter samples** in **Library** (or the 1-click button inside any `Lib` notice) to test immediately, then swap in your supplier JSON before manufacturing. See [Shop rows](/studio/rows).

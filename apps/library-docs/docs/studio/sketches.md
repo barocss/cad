@@ -33,7 +33,7 @@ Press <kbd>S</kbd> (**Sketch**) from the **Design** workspace:
 
 ## 2. All 17 sketch tools & shortcuts
 
-Every tool key works even while a numeric field has focus (pressing a tool key exits the input and switches tools cleanly). Press <kbd>X</kbd> at any time to toggle construction geometry (dashed guide lines excluded from the profile).
+Every tool key works even while a numeric field has focus (pressing a tool key exits the input and switches tools cleanly). The Sketch Ribbon displays large labeled tiles grouped into `DRAW`, `CURVES`, `MODIFY`, and `CREATE` (`Extrude`, `Thin`, `Revolve`, `Loft`, `Sweep`). Press <kbd>X</kbd> at any time to toggle construction geometry (dashed guide lines excluded from the profile); once construction lines exist, **Hide construction** appears directly in the ribbon so you can toggle guide visibility without losing references.
 
 ### Draw group
 
@@ -54,7 +54,7 @@ Every tool key works even while a numeric field has focus (pressing a tool key e
 | <kbd>P</kbd> | **Spline** | Click fit points the curve interpolates smoothly; click the first point to close, then press <kbd>S</kbd> (**Select**) to edit fit points or drag tangent handles |
 | <kbd>B</kbd> | **Bézier** | Click 3 control points for quadratic or 4 for cubic; never part of a closed profile—convert with **Make curves of the sketch** for **Loft** guides or **Sweep** paths |
 | <kbd>U</kbd> | **Equation curve** | Author parametric `x(t), y(t)` or explicit `y = f(x)` formulas (or pick built-in presets) in the **EQUATION CURVE** panel section |
-| <kbd>G</kbd> | **Text** | Click an anchor point, load a `.ttf` font and adjust size/tracking/angle, then run **Explode text** to turn glyphs into extrudable closed curves |
+| <kbd>G</kbd> | **Text** | Click an anchor point to place text immediately using the built-in default font (`ABeeZee-Regular.ttf`), optionally upload a custom `.ttf` font and tune size/tracking/angle, then run **Explode text** to turn glyphs into extrudable closed curves |
 | <kbd>M</kbd> | **Band** | Pick two or more convex construction shapes (circles, rectangles, slots, polygons) and press **Make band** to wrap an exact tangent belt |
 
 ### Modify & constrain group
@@ -72,7 +72,7 @@ Every tool key works even while a numeric field has focus (pressing a tool key e
 While drawing or editing a profile, the right-hand sketch inspector shows live readiness badges right under the `SKETCH` title:
 
 - Profile readiness badge: shows `Draw a profile` when empty, `Open contour (N open ends)` when segments are not yet closed, or `Closed profile ready (N)` once one or more valid closed loops (including **Equation curve** loops and **Band** belts) are ready for 3D modeling.
-- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, `Ellipse`, `Band profile`, or `Complex outline (64+ seg)` (for dense exploded text or imported contours beyond the 64-segment solver cap).
+- Constraint status badge: shows `Fully constrained`, `Under-constrained (N DOF)`, `Over-constrained (N redundant)`, `Constraint conflict`, `Ellipse`, `Band profile`, or `Complex outline (64+ seg)` (for dense exploded text or imported contours beyond the 64-segment solver cap; Studio automatically suppresses stacked per-segment length chips and collapses the point table on dense outlines to keep the canvas readable).
 
 Double-click any inline dimension pill on the canvas (`width` / `height` on a rectangle, or `len` / `rad` on a closed polygon) to edit it directly on screen:
 
