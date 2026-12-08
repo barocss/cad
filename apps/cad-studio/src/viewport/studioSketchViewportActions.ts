@@ -388,7 +388,7 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
         return;
       }
       const opened = key === 'len2' ? currentSketchSource() : undefined;
-      setSketch(sketch => sketch && { ...sketch, editDim: null });
+      setSketch(sketch => sketch && { ...sketch, editDim: null, ...(sketch.tool === 'dimension' ? { picked: [] } : {}) });
       if (!hasMetaChange && value === drivingDimensionValue(source, key)) return;
       // An attached circle already stores its size. Confirming it adds no constraint.
       if (!hasMetaChange && key.startsWith('cdia') && value === dimensionValue(source, key)) return;

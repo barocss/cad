@@ -435,6 +435,7 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .vp-overlay .sk-split { fill: none; stroke: #5fd08a; stroke-width: 2.5; pointer-events: none; }
 .vp-overlay .sk-end { fill: #ef6f6c; stroke: none; pointer-events: none; }
 .sk-shape.done { stroke: rgba(241, 242, 244, 0.7); fill: rgba(232, 194, 90, 0.05); }
+.sk-shape.done.open { fill: none; }
 :root[data-theme='light'] .sk-shape.done { stroke: rgba(40, 46, 56, 0.6); }
 .sk-point { fill: var(--accent); }
 .sk-guide { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 4; }

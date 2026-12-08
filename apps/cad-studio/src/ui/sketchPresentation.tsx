@@ -6,6 +6,26 @@ export function duplicatePointDistance(picked: readonly SketchPick[], dimension:
 }
 export const MAKE_CURVES_HELP = 'Each shape of the sketch as a curve in space (for lofts, sweeps and ruled surfaces); matching ellipses become exact ellipse curves. The sketch is kept.';
 
+const BOUNDED_NONCONVERGENCE_RE = /^(.*?)\bXY numerical sketch:\s*Bounded local solve did not meet fixed residual tolerances;\s*this is not an inconsistency proof\.?\s*$/i;
+
+/** Translate raw numerical-solver nonconvergence jargon into clear CAD guidance while keeping technical detail expandable. */
+export function formatSketchRefusalMessage(raw: string): { summary: string; detail?: string } {
+  const trimmed = raw.trim();
+  const match = BOUNDED_NONCONVERGENCE_RE.exec(trimmed);
+  if (!match) return { summary: trimmed };
+  const prefix = match[1].trim().replace(/:\s*$/, '');
+  const summary = prefix
+    ? `${prefix} conflicts with existing constraints or dimensions.`
+    : 'Cannot apply — conflicts with existing constraints or dimensions.';
+  return { summary, detail: trimmed };
+}
+
+export const SKETCH_MODIFY_TOOL_HINTS: Readonly<Record<string, string>> = {
+  trim: 'Click a segment to trim, or drag across up to 3 lines.',
+  extend: 'Click near an open end to extend it to the next edge.',
+  split: 'Click a line, arc, or circle to split it in two.',
+};
+
 export interface SolverRefusalDiagnostic {
   classification: EditRefusalClassification;
   reason: string;

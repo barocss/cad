@@ -199,7 +199,7 @@ export function ConstraintTools({ shape: s, owner, solved, conflictIds, document
     <div className="card-title" style={{ marginTop: 10 }}>ADD CONSTRAINT</div>
     <div className="cons-sel" aria-live="polite">{picked.length
       ? <>Picked <b>{picked.map(p => pickName(s, p)).join(', ')}</b></>
-      : 'Pick points and edges with Select (S) · Shift adds'}</div>
+      : 'Pick edges to constrain, or a corner vertex to Fillet / Chamfer (Shift adds)'}</div>
     <div className="cons-tools" role="group" aria-label="Constraints for the selection" data-sketch-dimension-focus
       onBlur={e => { if (owner.editDim && !keepsDimensionDraft(e.relatedTarget)) onEditDim(null); }}>
       {TOOLS.map(t => <button key={t.kind} type="button" aria-label={t.label} disabled={!!options[t.kind]}
