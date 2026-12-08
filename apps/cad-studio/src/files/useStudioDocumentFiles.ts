@@ -21,7 +21,8 @@ import { currentDocumentSave } from '../state/saveOwnership';
 import { unappliedSaveNotice } from './unappliedSaveNotice';
 import type { useProject } from '../storage/useProject';
 import { placedProposalPreview } from '../viewport/instanceEvaluation';
-import { prepareSignedFinishOpen, readDocumentFile, saveDocumentFile, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
+import { prepareSignedFinishOpen, readDocumentFile, saveDocumentFileWithMeta, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
+import { formatBcadSaveToast } from './exportToastFormat';
 import { stageInstantOpenBodies } from './instantOpenCache';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { isImportedFile } from './importedFilePredicates';
@@ -103,10 +104,11 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   const captureSaveNotice = (title: string) => {
     const order = ++saveNoticeOrder.current, hint = getUnappliedSaveHint?.() ?? null;
     const owner = { token: saveAcceptanceScope, doc, name: fileNameNow.current };
-    return () => {
+    return (): boolean => {
       const notice = unappliedSaveNotice({ hint, currentHint: getUnappliedSaveHint?.() ?? null, order, latest: saveNoticeOrder.current,
         current: currentDocumentSave(owner, saveDocumentToken.current, docNow.current, fileNameNow.current) });
-      if (notice) setToast({ title, hint: notice, detail: '' });
+      if (notice) { setToast({ title, hint: notice, detail: '' }); return true; }
+      return false;
     };
   };
   const handoffIntent = useRef<object | null>(null);
@@ -127,9 +129,9 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     name: string,
     owner: { token: object; doc: StudioDoc; name: string },
     cached?: readonly BodyResult[],
-  ): Promise<SaveFileOutcome | 'failed'> => {
+  ): Promise<{ outcome: SaveFileOutcome; bytes: number } | 'failed'> => {
     try {
-      return await saveDocumentFile(d, name, cached);
+      return await saveDocumentFileWithMeta(d, name, cached);
     } catch (e) {
       if (currentDocumentSave(owner, saveDocumentToken.current, docNow.current, fileNameNow.current)) {
         setToast({ title: 'Could not save', hint: e instanceof Error ? e.message : String(e), detail: '' });
@@ -170,9 +172,10 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       const cached = getCachedBodies?.();
       if (project.view.store) return project.save(doc, name, projectSaveReceipt(name, savedNotice), undefined, cached);
       const owner = { token: saveAcceptanceScope, doc, name };
-      return saveLocalFile(doc, `${name}.bcad`, owner, cached).then(outcome => {
+      return saveLocalFile(doc, `${name}.bcad`, owner, cached).then(result => {
         const isCurrent = currentDocumentSave(owner, saveDocumentToken.current, docNow.current, fileNameNow.current);
-        if (outcome === 'failed') return false;
+        if (result === 'failed') return false;
+        const { outcome, bytes } = result;
         if (outcome === 'cancelled') {
           if (isCurrent) onUnconfirmedSave?.();
           return false;
@@ -180,12 +183,17 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
         if (outcome === 'unconfirmed') {
           if (isCurrent) {
             onUnconfirmedSave?.();
-            savedNotice();
+            if (!savedNotice()) {
+              setToast(formatBcadSaveToast({ fileName: `${name}.bcad`, bytes, solidCount: cached?.length ?? Object.keys(doc.outputs ?? {}).length }));
+            }
           }
           return false;
         }
         if (!isCurrent) return false;
-        setDirty(false); clearRecovery(); void collectRecoveryBlobs(recoveryDoc); savedNotice();
+        setDirty(false); clearRecovery(); void collectRecoveryBlobs(recoveryDoc);
+        if (!savedNotice()) {
+          setToast(formatBcadSaveToast({ fileName: `${name}.bcad`, bytes, solidCount: cached?.length ?? Object.keys(doc.outputs ?? {}).length }));
+        }
         return true;
       });
     });

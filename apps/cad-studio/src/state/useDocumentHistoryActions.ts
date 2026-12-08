@@ -5,6 +5,7 @@ import { clearRecovery } from '../app/recovery';
 import type { StudioNotice } from '../app/studioNotice';
 import type { ProjectDocumentBinding } from '../storage/useProject';
 import { carrySketchSelection } from './profileSelection';
+import { describeHistoryAction } from './studioHistoryControls';
 import type { WorkHistory } from './workOwnership';
 
 type Entry = WorkHistory<StudioDoc>;
@@ -34,9 +35,10 @@ interface DocumentHistoryOptions {
   invalidateWork(): void;
   cancelReview(): void;
   cancel(): void;
+  onReplayNotice?(message: StudioNotice): void;
 }
 
-export function useDocumentHistoryActions({history, document, boundary, stop, invalidateWork, cancelReview, cancel}: DocumentHistoryOptions) {
+export function useDocumentHistoryActions({history, document, boundary, stop, invalidateWork, cancelReview, cancel, onReplayNotice}: DocumentHistoryOptions) {
   const {undo, redo, setUndo, setRedo} = history;
   const {doc, current, marker, currentMarker, setDoc, setMarker, setSelection} = document;
   const {clearDraft, resetView, identity, captureBinding, restoreBinding, restoreIdentity} = boundary;
@@ -76,20 +78,28 @@ export function useDocumentHistoryActions({history, document, boundary, stop, in
     cancelReview();
     const entry = undo.at(-1);
     if (!entry) return;
+    const action = describeHistoryAction(entry.doc, doc);
     invalidateWork();
     undoEntry(entry, doc, marker);
-  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork]);
+    if (!entry.documentBoundary) {
+      onReplayNotice?.({ title: `Undone: ${action}`, hint: 'Press ⇧⌘Z to redo.', detail: '' });
+    }
+  }, [undo, doc, marker, undoEntry, cancelReview, invalidateWork, onReplayNotice]);
 
   const doRedo = useCallback(() => {
     cancelReview();
     const entry = redo.at(-1);
     if (!entry) return;
+    const action = describeHistoryAction(doc, entry.doc);
     invalidateWork();
-    const undoEntry = reverseHistoryEntry(entry, doc, marker);
-    setUndo(stack => [...stack, undoEntry]);
+    const nextUndoEntry = reverseHistoryEntry(entry, doc, marker);
+    setUndo(stack => [...stack, nextUndoEntry]);
     setRedo(stack => stack.slice(0, -1));
     restoreHistoryEntry(entry);
-  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo]);
+    if (!entry.documentBoundary) {
+      onReplayNotice?.({ title: `Redone: ${action}`, hint: 'Press ⌘Z to undo.', detail: '' });
+    }
+  }, [redo, doc, marker, restoreHistoryEntry, reverseHistoryEntry, cancelReview, invalidateWork, setUndo, setRedo, onReplayNotice]);
 
   const cancelWork = () => {
     const entry = stop.take(current.current, stop.evaluated.current, undo.at(-1));

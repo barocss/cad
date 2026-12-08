@@ -45,6 +45,7 @@ import {
   type SlicerHandoffRecord,
 } from './slicerHandoff';
 import { writeDocumentFile } from './documentFile';
+import { formatByteSize, formatStepExportToast } from './exportToastFormat';
 
 export interface ModelExportContext {
   doc: StudioDoc;
@@ -113,7 +114,20 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     current: () => currentStepOwner(stepLatest.current),
     step: (d, name, meshes, rootScope) => stepLatest.current.engine.step(d, name, meshes, rootScope), changed: setStepPreview,
     notice: hint => stepLatest.current.onNotice({ title: 'STEP not prepared', hint, detail: '' }),
-    download: (bytes, name, captured) => { downloadBytes(bytes, name, 'model/step'); const warning = draftWarning(captured); if (warning) stepLatest.current.onNotice({ title: 'STEP written as a draft', hint: warning, detail: '' }); },
+    download: (bytes, name, captured) => {
+      downloadBytes(bytes, name, 'model/step');
+      const latest = stepLatest.current;
+      const placedSolids = (latest.model.shown.instances ?? [])
+        .filter(i => !i.hidden)
+        .reduce((sum, i) => sum + (latest.model.instanceBodies.get(i.id)?.bodies.length ?? 0), 0);
+      const solidCount = Math.max(latest.model.bodies.length + placedSolids, Object.keys(captured.outputs ?? {}).length);
+      latest.onNotice(formatStepExportToast({
+        fileName: name,
+        bytes: bytes.byteLength,
+        solidCount,
+        draftWarning: draftWarning(captured),
+      }));
+    },
   });
   const [editablePreview, setEditablePreview] = useState<EditableStepPreview | null>(null);
   const copyControl = useRef<ReturnType<typeof createEditableStepPreparation> | null>(null);
@@ -323,7 +337,10 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         : captured.target.startsWith('body:')
           ? `Single body ${bodyName(captured.doc, captured.bodies[0])} (${captured.bodies[0].key}).`
           : `${captured.bodies.length} root bodies, including ${hiddenIncluded} hidden. Hidden root bodies are included.`;
+      const totalStlBytes = prepared.reduce((sum, file) => sum + file.bytes.byteLength, 0);
+      const primaryStlName = prepared.length === 1 ? prepared[0].name : `${prepared[0].name} (+${prepared.length - 1} more)`;
       const hints = [
+        `${primaryStlName} (${formatByteSize(totalStlBytes)}).`,
         scopeHint,
         draftWarning(captured.doc),
         captured.orientToBed ? 'Oriented using Print Face / print direction onto the Z=0 bed.' : null,
@@ -333,7 +350,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         fallback.length ? `${fallback.join(', ')} ${fallback.length === 1 ? 'was' : 'were'} written from the on-screen mesh (the kernel’s tessellation refused ${fallback.length === 1 ? 'it' : 'them'}).` : null,
         split ? 'A body whose pieces only touch along an edge or a point is written as one STL a piece; 3MF keeps them in one file as separate objects.' : null,
       ];
-      onNotice({ title: `${captured.format === 'ascii-named-faces' ? 'ASCII Named-Face STL' : 'STL'} written: ${prepared.length} file${prepared.length === 1 ? '' : 's'}`, hint: hints.filter(Boolean).join(' '), detail: '' });
+      onNotice({ title: `${captured.format === 'ascii-named-faces' ? 'ASCII Named-Face STL' : 'STL'} written: ${prepared.length} file${prepared.length === 1 ? '' : 's'} (${formatByteSize(totalStlBytes)})`, hint: hints.filter(Boolean).join(' '), detail: '' });
     } catch (error) {
       if (current()) refuse('STL export could not finish.', error instanceof Error ? error.message : String(error));
     } finally {
@@ -479,7 +496,10 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
           : `${s.objects} bod${s.objects === 1 ? 'y' : 'ies'}`;
       const assemblyLoss = captured.instances?.length && objectsMode !== 'component' ? 'Assembly hierarchy, mates and variant definitions are omitted.' : null;
       const unitLabel = unit === 'm' ? 'metres' : unit === 'in' ? 'inches' : 'millimetres';
+      const threeMfName = `${owner.name}.3mf`;
+      const threeMfSize = formatByteSize(r.bytes.byteLength);
       const hints = [
+        `${threeMfName} (${threeMfSize}).`,
         purchasedRoots.length ? `3MF includes visible purchased root bodies: ${purchasedRoots.map(body => `${body.name} (${body.key})`).join(', ')}. Print layers exclude these bodies; 3MF follows visibility, not bought/made.` : null,
         grouped ? `${grouped.objects} 3MF ${grouped.objects === 1 ? 'object contains' : 'objects contain'} ${grouped.pieces} separate solid pieces.` : null,
         draftWarning(captured),
@@ -496,7 +516,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         !assemblyLoss && captured.variability ? 'Variant definitions are omitted.' : null,
         open ? `${open} edges are not closed: the slicer may repair it.` : null,
       ];
-      latest.onNotice({ title: `3MF written: ${count}, ${s.triangles.toLocaleString()} triangles`, hint: hints.filter(Boolean).join(' '), detail: '' });
+      latest.onNotice({ title: `3MF written: ${count}, ${s.triangles.toLocaleString()} triangles · ${threeMfSize}`, hint: hints.filter(Boolean).join(' '), detail: '' });
     } catch (e) {
       latest.onNotice({ title: 'Could not write 3MF', hint: e instanceof Error ? e.message : String(e), detail: '' });
     }

@@ -1398,6 +1398,7 @@ export function useStudioSessionController() {
       captureBinding: project.documentBinding, restoreBinding: project.restoreDocument, restoreIdentity: restoreHistoryIdentity },
     stop: { evaluated: evaluatedRef, take: stopDocumentWork, markDirty: () => setDirty(true), notice: setToast },
     invalidateWork: invalidateDocumentWork, cancelReview: cancelNativeReview, cancel,
+    onReplayNotice: notice => setToast(prev => (prev?.documentOpen ? prev : notice)),
   });
   const undoNow = useRef(doUndo); undoNow.current = doUndo;
 

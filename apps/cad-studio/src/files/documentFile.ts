@@ -16,13 +16,22 @@ export function writeDocumentFile(doc: StudioDoc, name: string, cachedBodies?: r
 }
 
 /** Encode with round-trip validation (#1218) before opening the save picker or falling back to download. */
+export async function saveDocumentFileWithMeta(
+  doc: StudioDoc,
+  name: string,
+  cachedBodies?: readonly BodyResult[],
+): Promise<{ outcome: SaveFileOutcome; bytes: number }> {
+  const bytes = encodeStudioFile(doc, cachedBodies?.length ? { cachedBodies } : undefined);
+  const outcome = await saveBytes(bytes, name, bytes[0] === 0x7b ? 'application/json' : 'application/octet-stream');
+  return { outcome, bytes: bytes.byteLength };
+}
+
 export async function saveDocumentFile(
   doc: StudioDoc,
   name: string,
   cachedBodies?: readonly BodyResult[],
 ): Promise<SaveFileOutcome> {
-  const bytes = encodeStudioFile(doc, cachedBodies?.length ? { cachedBodies } : undefined);
-  return saveBytes(bytes, name, bytes[0] === 0x7b ? 'application/json' : 'application/octet-stream');
+  return (await saveDocumentFileWithMeta(doc, name, cachedBodies)).outcome;
 }
 
 /** Preserve the two admission checkpoints: a superseded read must not proceed to container decoding. */
