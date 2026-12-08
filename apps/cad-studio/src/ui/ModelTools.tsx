@@ -98,6 +98,7 @@ interface ModelToolsProps {
   };
   openPalette?(): void;
   assembleActions?: {
+    stepsActive?: boolean;
     openSteps(): void;
     toggleClearance(): void;
     clearanceActive: boolean;
@@ -268,7 +269,14 @@ function SimulateCommandRail({ command, openPalette, variantsLauncher }: Pick<Mo
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
         {openPalette && (
-          <ToolIconButton className="model-group-trigger justify-between px-1.5" onClick={openPalette} aria-label="Command palette">
+          <ToolIconButton
+            className="model-group-trigger justify-between px-1.5"
+            onClick={openPalette}
+            aria-label="Command palette"
+            data-tip="Command palette"
+            data-tip-key="⇧⌘K"
+            data-tip-desc="Search and run any modeling, assembly, or inspection command"
+          >
             <span>All tools</span><Kbd>⇧⌘K</Kbd>
           </ToolIconButton>
         )}
@@ -292,12 +300,22 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
         })}
         {assembleActions && (
           <>
-            <ToolIconButton className="model-command justify-start px-2" onClick={assembleActions.openSteps}>
+            <ToolIconButton
+              state={assembleActions.stepsActive ? 'on' : 'idle'}
+              className="model-command justify-start px-2"
+              aria-label="Assembly steps"
+              data-tip="Assembly steps"
+              data-tip-desc="Build step-by-step assembly instructions, explode trails, and playback"
+              onClick={assembleActions.openSteps}
+            >
               <Icon name="list" small /><span>Steps</span>
             </ToolIconButton>
             <ToolIconButton
               state={assembleActions.clearanceActive ? 'on' : 'idle'}
               className="model-command justify-start px-2"
+              aria-label="Clearance preview"
+              data-tip="Clearance"
+              data-tip-desc="Inspect touching surfaces, near clearances, and overlaps between bodies"
               onClick={assembleActions.toggleClearance}
             >
               <Icon name="straighten" small /><span>Clearance</span>
@@ -307,6 +325,9 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
         <ToolIconButton
           state={panels.bomOpen ? 'on' : 'idle'}
           className="model-command justify-start px-2"
+          aria-label="Bill of materials"
+          data-tip="Bill of materials"
+          data-tip-desc="Inspect part quantities, mass rollup, and export purchase CSV"
           onClick={() => panels.setBomOpen(v => !v)}
         >
           <Icon name="cad-bom" small /><span>BOM</span>
@@ -328,7 +349,14 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
         {openPalette && (
-          <ToolIconButton className="model-group-trigger justify-between px-1.5" onClick={openPalette} aria-label="Command palette">
+          <ToolIconButton
+            className="model-group-trigger justify-between px-1.5"
+            onClick={openPalette}
+            aria-label="Command palette"
+            data-tip="Command palette"
+            data-tip-key="⇧⌘K"
+            data-tip-desc="Search and run any modeling, assembly, or inspection command"
+          >
             <span>All tools</span><Kbd>⇧⌘K</Kbd>
           </ToolIconButton>
         )}
@@ -354,7 +382,14 @@ function ManufactureCommandRail({ command, openPalette, variantsLauncher }: Pick
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
         {openPalette && (
-          <ToolIconButton className="model-group-trigger justify-between px-1.5" onClick={openPalette} aria-label="Command palette">
+          <ToolIconButton
+            className="model-group-trigger justify-between px-1.5"
+            onClick={openPalette}
+            aria-label="Command palette"
+            data-tip="Command palette"
+            data-tip-key="⇧⌘K"
+            data-tip-desc="Search and run any modeling, assembly, or inspection command"
+          >
             <span>All tools</span><Kbd>⇧⌘K</Kbd>
           </ToolIconButton>
         )}

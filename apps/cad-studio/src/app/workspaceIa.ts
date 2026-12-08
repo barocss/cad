@@ -269,7 +269,7 @@ export function resolveInspectorSurface(input: InspectorSurfaceInput): Inspector
   if (input.instanceSelectionCount > 1) return 'selected-instances';
   if (input.instanceSelectionCount === 1) return 'instance';
   if (input.workspace === 'Assemble' && input.clearanceActive) return 'clearance';
-  if (input.roboticsPackActive && input.hasJointTree) return 'robot';
+  if (input.roboticsPackActive && (input.hasJointTree || input.workspace === 'Assemble')) return 'robot';
   return 'selection';
 }
 

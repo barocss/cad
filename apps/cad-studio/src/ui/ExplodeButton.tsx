@@ -21,7 +21,7 @@ export function ExplodeButton({ store }: { store: ValueStore<number> }) {
   const pct = explodePercentOf(explode);
   const sliderValue = Math.min(100, pct);
   return (
-    <span className="inline-flex items-center gap-1" data-explode-control>
+    <span className="inline-flex items-center gap-0.5" data-explode-control>
       <Button
         size="sm"
         variant={explode ? 'default' : 'secondary'}
@@ -35,7 +35,7 @@ export function ExplodeButton({ store }: { store: ValueStore<number> }) {
         {explode ? `Explode ×${explode}` : 'Explode'}
       </Button>
       <label
-        className="inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-secondary/70 px-1.5 text-[10px] text-muted-foreground"
+        className="inline-flex h-6 items-center gap-0.5 rounded-md border border-border/60 bg-secondary/70 px-1 text-[10px] text-muted-foreground"
         title="Scrub exploded view smoothly from 0% to 100%"
       >
         <input
@@ -47,9 +47,9 @@ export function ExplodeButton({ store }: { store: ValueStore<number> }) {
           data-explode-slider
           value={sliderValue}
           onChange={e => store.set(explodeFactorFromPercent(Number(e.target.value)))}
-          className="h-1 w-14 cursor-pointer accent-primary"
+          className="h-1 w-10 cursor-pointer accent-primary"
         />
-        <span data-explode-percent className="w-7 text-right font-mono tabular-nums text-foreground">
+        <span data-explode-percent className="w-6 text-right font-mono tabular-nums text-foreground">
           {pct}%
         </span>
       </label>

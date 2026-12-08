@@ -987,7 +987,7 @@ export function useStudioSessionController() {
         },
         sketch: next => { discardFeatureDraft(); setSketch(next.sketch); setPreviewBodies(null); viewport.current?.frameSketch(...next.bounds, next.sketch.plane); },
         sketch3D: () => { cancel(); skel.begin(null); setSelection(emptySel); setEditNode(null); },
-        steps: () => { cancel(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
+        steps: () => { cancel(); interference.close(); setBomOpen(false); setRebuildOpen(false); setVariantsOpen(false); setLibraryOpen(false); setParamsOpen(false); openSteps(); },
         showHiddenUnderCursor: () => viewActionsRef.current.restoreHiddenUnderCursor(),
         peekHiddenUnderCursor: () => viewActionsRef.current.togglePeekHidden(),
         isolateSelection: () => viewActionsRef.current.toggleIsolateSelection(),
