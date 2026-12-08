@@ -1,16 +1,16 @@
 # Tour of the studio
 
-## 5-Workspace IA and 3-panel layout
+## 6-Workspace IA, 8-tab Design Ribbon & 3-panel layout
 
-![The Studio workspace layout showing the viewport, tool rail, feature history bar, and right inspector dock](/shots/studio/tour/layout.jpg)
+![CAD Studio 6-workspace top bar and 8-tab 2-tier Design Ribbon (Solid, Surface, Sheet, Plastic, Parts, Mesh, Frames, SubD) with in-flow prerequisite micro-badges, left Tree/Specs/Versions dock, and right inspector](/shots/studio/tour/layout.jpg)
 
-Studio uses a focused **3-panel layout** built around five task-intent workspaces:
+Studio uses a focused **3-panel layout** built around six task-intent workspaces (**Design**, **Assemble**, **Draw**, **Manufacture**, **Simulate**, and **Render**):
 
 - **Top bar:**
   - **Workspace switcher:** **Design**, **Assemble**, **Draw**, **Manufacture** (`Print`, `Sheet`, `Frame`, `Mould`, `CAM`, `Cost`), **Simulate**, and **Render**.
-  - **Design Health Pill:** Live status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
-  - **Document & Export menu:** **New part**, **Templates**, **Open**, **Save**, **Undo**/**Redo**, **Quick-Fit** toggle, and a consolidated **Export** menu (STEP, IGES, STL, 3MF, URDF/MJCF/SDF/USD).
-  - **Domain Packs:** Toggle specialized command groups (**Robotics & URDF**, **Structural Frames & Welds**, **Mould**, **SubD**, **Developer**) on demand without cluttering the core toolbar.
+  - **Design Health Pill:** Live `Checks` status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
+  - **Document & Export menu:** **New part**, **Templates**, **Library**, **Open**, **Save**, **Undo**/**Redo** (with live action toasts), **Quick-Fit** toggle, Live MCP sync badge (when connected), `?` Shortcut Guide, and consolidated exports (`STEP`, `IGES`, `STL`, `3MF`, `URDF`/`MJCF`/`SDF`/`USD`).
+  - **8-Tab 2-Tier Design Ribbon:** Switch directly across **Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, and **SubD** with stacked large icons, semantic group footers, live selection context chip (`1 face · 10/16 ready`), in-flow prerequisite badges (`Sk`, `Face`, `Edge`, `2+`, `Shaft`, `Lib`), **Variants** (<kbd>⌥V</kbd>), and **Search** (<kbd>⇧⌘K</kbd>). See [Domain quick-start recipes](/studio/modeling/domain-quickstarts).
 - **Left panel (3 collapsible tabs):**
   - **Tree:** Bodies, placed assembly instances, drafts, reference geometry, and feature hierarchy.
   - **Specs:** Parameters, configurations, design brief, hard/soft requirements, and Shop Rows.

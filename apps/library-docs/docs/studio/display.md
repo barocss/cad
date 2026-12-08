@@ -97,6 +97,16 @@ They show only in the Model workspace, and not while an edit is under way, such 
 
 Named inspection views (including saved camera framing, display mode, named section views, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry. Surface shaders and analysis maps are decoupled so you can inspect Zebra/Curvature shading independently of thickness or draft overlays.
 
+## Reference canvases (image calibration & auto-trace to sketch)
+
+Import any PNG, JPEG, or SVG blueprint, product photo, or gasket scan directly onto a 3D modeling plane via `+` next to `CANVASES` in the left Browser tree:
+
+![Imported engineering blueprint SVG in CANVASES with the right REFERENCE CANVAS inspector showing Placement plane, Opacity, X/Y offset, Rotation, Scale, Flip H/V, Calibrate 2 points, and Canvas to Sketch](/shots/studio/display/reference-canvas-panel.jpg)
+
+- *Placement & transform*: Choose **Placement plane** (`XY Plane`, `XZ Plane`, `YZ Plane`, or any planar face / construction plane), tune **Opacity**, nudge `X offset (mm)` / `Y offset (mm)` and `Rotation (°)`, or mirror with **Flip H** / **Flip V**.
+- *Calibrate 2 points*: Click **Calibrate 2 points**, click two known landmarks on the reference image, and type the exact real-world distance in millimetres to set `Scale (mm/px)` accurately.
+- *Canvas to Sketch*: Click **Canvas to Sketch** to auto-trace outer and inner hole contours (`Transparency` or `Brightness` channel) directly into an editable 2D sketch ready for **Extrude** or **Sheet plate**.
+
 ## Frame cost
 
 For diagnosing slow scenes, the viewer can count each body's draw work per display mode: draw calls, triangles, lines

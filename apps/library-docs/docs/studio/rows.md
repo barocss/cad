@@ -38,24 +38,45 @@ where it came from, or saying it is an estimate.
 
 ## Loading rows in the studio
 
-![The library with the sample fastener sizes loaded](/shots/guide/getting-started/library-rows.jpg)
+![Library panel populated in one click via Load all starter samples, unlocking Drives and Fastener on the Parts ribbon immediately](/shots/studio/rows/library-starter-catalogs.jpg)
 
-**Library** lists each kind with what is loaded, for example **Fastener sizes** with the sizes it holds. Load your own file there.
-Two kinds ship with samples you can load in one click: **Load sample fastener sizes** and **Load sample casting rules**.
-Mount rows can't be loaded in the Library yet: attach them in the chat.
+**Library** lists every row kind with what is currently loaded. You can either upload your own shop JSON file (`Add a … file…`) or try any catalog-backed command immediately with one click:
 
-The samples are in `@barocss/cad-model` at `samples/rows/`:
+- **Load all starter samples** (top banner inside **Library**): loads all seven starter sample catalogs (**Fastener sizes**, **Mounts**, **Bearings**, **O-rings**, **Drives**, **Connectors**, and **Retaining rings**) at once.
+- *Per-section sample buttons*: click **Load sample fastener sizes**, **Load sample casting rules**, `Load sample mounts`, **Load sample bearings**, **Load sample O-rings**, **Load sample drives**, **Load sample connectors**, or **Load sample retaining rings**.
+- *1-click from any blocked command*: clicking a dimmed `Lib` command on the ribbon (for example **Pulley**, **Bearing**, **Fastener**, **O-ring gland**, or **Connector opening**) shows a notice with a 1-click `Load sample …` button so you can unlock and test immediately.
 
-- `fastener-sizes.json`: metric coarse M3 to M12, with the fields not cross-checked listed in `unchecked`;
-- `casting-rules.json`: die and sand casting rules, each with the page it was read from.
-- `mounts.json`: mounts.
-  - NSK's UCP204 pillow block and UCFL204 flange unit, from the maker's product pages.
-  - NEMA 17 and NEMA 23 stepper flanges, as estimates with every field `unchecked`: their makers' dimension drawings
-    are PDFs that haven't been read yet.
-  - There's no servo row, since no maker's dimensioned mounting drawing was found to cite.
+Every starter sample row is explicitly marked `estimate: true` (or cites its reference source in `samples/rows/`). Replace or verify starter estimates against your supplier datasheet before manufacturing.
 
-They are examples taken from the sources each row names, not a standard. Check them against your supplier before you
-use a part for manufacture.
+### Copy-paste minimal JSON templates for custom shop files
+
+Each row must specify **either** `"source": "…"` **or** `"estimate": true` (never both, and never neither):
+
+```json
+// Bearings (Add a bearing rows file…)
+[{ "id": "6204", "designation": "6204", "bore": 20, "outside": 47, "width": 14, "chamfer": 1.0, "daMin": 25, "daMax": 26.5, "raMax": 1.0, "source": "SKF 6204 datasheet" }]
+
+// O-Rings (Add an O-ring rows file…)
+[{ "id": "214", "dash": "AS568-214", "insideDiameter": 24.99, "crossSection": 3.53, "source": "Parker O-Ring Handbook" }]
+
+// Drives — chain, v-belt, flat-belt, coupling (Add a drive rows file…)
+[
+  { "kind": "v-belt", "id": "spz", "angle": 34, "datumWidth": 8.5, "aboveDatum": 2.0, "belowDatum": 9.0, "spacing": 12, "edge": 8, "thickness": 8, "source": "ISO 4184 SPZ" },
+  { "kind": "coupling", "id": "jaw-40", "type": "jaw coupling", "bore": [12, 16], "outside": 36, "length": 44, "source": "DIN 740" }
+]
+
+// Connectors — shape: "stadium" | "rect" | "round" (Add a connector rows file…)
+[{ "id": "usb-c", "name": "USB-C receptacle", "opening": { "shape": "stadium", "width": 8.34, "height": 2.56, "depth": 6.2 }, "body": { "shape": "stadium", "width": 8.25, "height": 2.4, "length": 6.51 }, "keepOut": { "margin": 1, "depth": 15 }, "source": "USB-C panel cutout spec" }]
+
+// Retaining rings (Add a ring rows file…)
+[{ "id": "din471-20", "designation": "DIN 471-20", "shaftDiameter": 20, "grooveDiameter": 19.0, "grooveWidth": 1.3, "source": "DIN 471" }]
+```
+
+The shipped sample files live in `@barocss/cad-model` at `samples/rows/`:
+
+- `fastener-sizes.json`: metric coarse M3 to M12, with fields not cross-checked listed in `unchecked`;
+- `casting-rules.json`: die and sand casting rules, each with the source page it was read from;
+- `mounts.json`: UCP204 pillow block, UCFL204 flange unit, and NEMA 17 / NEMA 23 stepper flange estimates.
 
 ## Loading rows in the chat
 
