@@ -45,9 +45,9 @@ export const ToolButton = memo(function ToolButton({ c, ok, reason, on, showLabe
     data-tip-focus={focusHelp || undefined}
     aria-disabled={focusHelp ? !ok : undefined} onClick={event => { if (!focusHelp || ok) onStart(c, event); }} onPointerDown={onPointerDown}
     {...(c.place && ok ? { draggable: true, onDragStart: (e: React.DragEvent) => onDragStart(c, e), onDragEnd: (e: React.DragEvent) => onDragEnd(c, e) } : {})}>
-    {stacked && prereq && <span className="ribbon-prereq-badge" aria-hidden="true">{prereq.badge}</span>}
     <Icon name={commandIconName(c.id, c.icon)} />
     {showText && <span className="tool-btn-label">{displayLabel ?? c.label}</span>}
+    {stacked && prereq && <span className="ribbon-prereq-badge" aria-hidden="true">{prereq.badge}</span>}
     {showShortcut && c.shortcut && <Kbd>{c.shortcut}</Kbd>}
   </ToolIconButton>;
 });

@@ -460,7 +460,7 @@ function StudioShell() {
         '--dock-strip-w': dockEdge + 'px',
         '--chat-col-w': '0px',
         '--topbar-h': '38px',
-        '--ribbon-h': rendering || drawing ? '0px' : workspace === 'Design' && !sketch ? '92px' : '42px',
+        '--ribbon-h': rendering || drawing ? '0px' : workspace === 'Design' && !sketch ? '104px' : '42px',
         '--chrome-top': rendering || drawing ? '38px' : workspace === 'Design' && !sketch ? '130px' : '80px',
         '--rail-w': '0px',
       } as CSSProperties}
@@ -571,7 +571,15 @@ function StudioShell() {
               onToggleConstruction={toggleSketchConstruction}
               clearSketchProfile={sketchSession.sketchActions.clearSketchProfile}
               sketchWorkspace={{ request: requestSketchWorkspace, rememberFocus: workspaceModeExit.rememberFocus }}
-              command={{ ctx, current: fresh && !busy && !variants.showing && !instanceSel.length, activeId: active && filletType(active.cmd.id) ? 'fillet' : active?.cmd.id ?? null, startTool, toolDragStart, toolDragEnd }}
+              command={{
+                ctx,
+                current: fresh && !busy && !variants.showing && !instanceSel.length,
+                activeId: active && filletType(active.cmd.id) ? 'fillet' : active?.cmd.id ?? null,
+                startTool,
+                toolDragStart,
+                toolDragEnd,
+                onClearPickNotice: () => setToast(current => (current?.inputPick ? null : current)),
+              }}
               panels={{ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen }}
               domainPacks={{ active: activeDomainPacks, toggle: toggleDomainPack }}
               openPalette={() => setPalette(true)}

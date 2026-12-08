@@ -11,6 +11,7 @@ import {
   formatSelectionContext,
   summarizeCommandHint,
 } from '../src/app/commandPrereq.ts';
+import { ribbonShortLabel } from '../src/app/designRibbonDomains.ts';
 import { launchStudioCommand } from '../src/app/studioCommandLaunch.ts';
 import type { StudioNotice } from '../src/app/studioNotice.ts';
 import { ModelTools } from '../src/ui/ModelTools.tsx';
@@ -46,6 +47,13 @@ test('#1941 classifyCommandPrereq covers all unavailable commands with clean rea
   assert.equal(classifyCommandPrereq('Load a bearing table in the Library panel first.').action, 'library');
   assert.equal(classifyCommandPrereq('Add another body so there are two bodies to combine.').badge, '2+B');
   assert.equal(classifyCommandPrereq('Pick an edge to chamfer.').badge, 'Edge');
+  assert.equal(classifyCommandPrereq('Select a closed loop of 2 or more edges (or a face loop) to patch.').badge, 'Loop');
+  assert.equal(classifyCommandPrereq('Select a sheet body to trim (optionally plus a cutting body).').badge, 'Surf');
+  assert.equal(classifyCommandPrereq('Select an open sheet body or its boundary edges.').badge, 'Surf');
+  assert.equal(classifyCommandPrereq('Select the flat face where the hole goes in.').badge, 'Flat');
+  const connectorCmd = commands.find(c => c.id === 'connector');
+  assert.ok(connectorCmd);
+  assert.equal(ribbonShortLabel(connectorCmd), 'Connector');
   assert.equal(summarizeCommandHint('Rounds edges. Not validated for manufacturing.'), 'Rounds edges.');
 });
 

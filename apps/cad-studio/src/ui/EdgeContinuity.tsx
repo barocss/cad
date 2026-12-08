@@ -78,39 +78,42 @@ function EdgeContinuityRead({ picked, selectedDisplayEdge = false, location, rea
       if (live.current) setPending(false);
     }
   }
-  return <section aria-label="Edge continuity" className="mt-2 space-y-1">
-    {selectedDisplayEdge && !picked && <div className="empty" data-continuity-scope>
-      This displayed edge has no unique native joint mapping. Browse the body's native joints instead; the list does not identify this selected edge.
-    </div>}
-    {edges && edges.length > 0 && <div className="empty" data-continuity-list-scope>
-      Measurement uses the native edge chosen below. Amber dots locate samples on that edge, including through geometry; they are not the viewport selection.
-    </div>}
-    {edges && edges.length > 0 && <NativeSelect ref={edgeSelect} aria-label="Native shared edge" value={chosen} disabled={pending}
-      onChange={event => { setChosen(event.target.value); location?.choose(event.target.value); setResult(null); setError(''); }}>
-      <option value="">Select native edge</option>
-      {edges.map(edge => <option key={edge.id} value={edge.id}>{edge.faces.join(' / ')} · {edge.name}</option>)}
-    </NativeSelect>}
-    {location?.error && <div className="empty" role="status">{location.error}</div>}
-    {edges?.length !== 0 && <Button ref={inspectButton} size="xs" variant="outline" disabled={pending || !!edges && !chosen || result?.status === 'unsupported'} onClick={event => void inspect(event.detail === 0)}>
-      {pending ? 'Measuring…' : edges ? 'Measure continuity' : picked ? 'Inspect edge continuity' : 'Inspect native joints'}
-    </Button>}
-    <div ref={resultStatus} tabIndex={-1} role="status" aria-label="Edge continuity result">
-      {error && <div className="empty">{error}</div>}
-      {result?.status === 'unsupported' && <div className="empty">
-        <div>{continuityRecovery(result.reason)}</div>
-        <details><summary>Measurement detail</summary>{refusalLabel[result.reason]}</details>
+  return <details className="body-inertia mt-2" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
+    <summary>Edge continuity</summary>
+    <section aria-label="Edge continuity" className="mt-1 space-y-1">
+      {selectedDisplayEdge && !picked && <div className="empty" data-continuity-scope>
+        This displayed edge has no unique native joint mapping. Browse the body's native joints instead; the list does not identify this selected edge.
       </div>}
-      {result?.status === 'measured' && <>
-        <div className="kv"><span>Sampled face-normal angle</span><b data-continuity-angle title="Rounded to 0.000001°. Sampled angles do not establish a continuity grade.">{continuityAngleLabel(result.minimumAngleDegrees, result.maximumAngleDegrees)}</b></div>
-        {result.curvature?.status === 'measured' && <div className="kv"><span>Max sampled cross-edge curvature difference</span>
-          <b data-continuity-curvature>{formatValue(result.curvature.maximumDifference)} mm⁻¹</b></div>}
-        {result.curvature?.status === 'unavailable' && <div className="empty" data-continuity-curvature-unavailable>
-          {result.curvature.reason === 'non-tangent' ? 'Cross-edge curvature comparison needs a tangent joint.' : 'Cross-edge curvature is unavailable at a sample.'}
+      {edges && edges.length > 0 && <div className="empty" data-continuity-list-scope>
+        Measurement uses the native edge chosen below. Amber dots locate samples on that edge, including through geometry; they are not the viewport selection.
+      </div>}
+      {edges && edges.length > 0 && <NativeSelect ref={edgeSelect} aria-label="Native shared edge" value={chosen} disabled={pending}
+        onChange={event => { setChosen(event.target.value); location?.choose(event.target.value); setResult(null); setError(''); }}>
+        <option value="">Select native edge</option>
+        {edges.map(edge => <option key={edge.id} value={edge.id}>{edge.faces.join(' / ')} · {edge.name}</option>)}
+      </NativeSelect>}
+      {location?.error && <div className="empty" role="status">{location.error}</div>}
+      {edges?.length !== 0 && <Button ref={inspectButton} size="xs" variant="outline" disabled={pending || !!edges && !chosen || result?.status === 'unsupported'} onClick={event => void inspect(event.detail === 0)}>
+        {pending ? 'Measuring…' : edges ? 'Measure continuity' : picked ? 'Inspect edge continuity' : 'Inspect native joints'}
+      </Button>}
+      <div ref={resultStatus} tabIndex={-1} role="status" aria-label="Edge continuity result">
+        {error && <div className="empty">{error}</div>}
+        {result?.status === 'unsupported' && <div className="empty">
+          <div>{continuityRecovery(result.reason)}</div>
+          <details><summary>Measurement detail</summary>{refusalLabel[result.reason]}</details>
         </div>}
-        <div className="kv"><span>Native samples</span><b>{result.sampleCount}</b></div>
-      </>}
-    </div>
-  </section>;
+        {result?.status === 'measured' && <>
+          <div className="kv"><span>Sampled face-normal angle</span><b data-continuity-angle title="Rounded to 0.000001°. Sampled angles do not establish a continuity grade.">{continuityAngleLabel(result.minimumAngleDegrees, result.maximumAngleDegrees)}</b></div>
+          {result.curvature?.status === 'measured' && <div className="kv"><span>Max sampled cross-edge curvature difference</span>
+            <b data-continuity-curvature>{formatValue(result.curvature.maximumDifference)} mm⁻¹</b></div>}
+          {result.curvature?.status === 'unavailable' && <div className="empty" data-continuity-curvature-unavailable>
+            {result.curvature.reason === 'non-tangent' ? 'Cross-edge curvature comparison needs a tangent joint.' : 'Cross-edge curvature is unavailable at a sample.'}
+          </div>}
+          <div className="kv"><span>Native samples</span><b>{result.sampleCount}</b></div>
+        </>}
+      </div>
+    </section>
+  </details>;
 }
 
 const formatValue = (value: number): string => String(Number(value.toPrecision(7)));

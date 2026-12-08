@@ -27,11 +27,9 @@ import {
 } from '../app/designRibbonDomains';
 import { SKETCH_TOOL_GROUPS, switchTool, TOOLS } from '../app/sketchControls';
 import { GROUP_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
-import {
-  DOMAIN_PACKS,
-  domainPackForCommand,
-  type DomainPackId,
-  type StudioWorkspace,
+import type {
+  DomainPackId,
+  StudioWorkspace,
 } from '../app/workspaceIa';
 import type { SketchState, SketchTool } from '../viewport/Viewport';
 import { Icon, Kbd } from './atoms';
@@ -57,6 +55,7 @@ interface ModelToolsProps {
   command: {
     ctx: Ctx; current: boolean; activeId: string | null; startTool(command: Command): void;
     toolDragStart(command: Command, event: DragEvent): void; toolDragEnd(command: Command, event: DragEvent): void;
+    onClearPickNotice?(): void;
   };
   panels: {
     bomOpen: boolean; setBomOpen: Dispatch<SetStateAction<boolean>>;
@@ -104,14 +103,6 @@ const SOLID_MODIFY_DIRECT_CMDS = resolveCommandsById(SOLID_MODIFY_DIRECT_IDS);
 const SOLID_THREAD_CMD = findCmd(SOLID_THREAD_ID);
 const PARTS_HARDWARE_CMDS = resolveCommandsById(PARTS_HARDWARE_IDS);
 const PARTS_MECHANISM_CMDS = resolveCommandsById(PARTS_MECHANISM_IDS);
-
-function filterByDomainPacks(list: readonly Command[], activePacks?: ReadonlySet<DomainPackId>): Command[] {
-  if (!activePacks) return [...list];
-  return list.filter(cmd => {
-    const owner = domainPackForCommand(cmd.id);
-    return !owner || activePacks.has(owner);
-  });
-}
 
 function resolveSplitCommands(spec: RibbonSplitSpec): { primary: Command | undefined; items: Command[] } {
   const primary = findCmd(spec.primaryId);
@@ -342,13 +333,13 @@ function ManufactureCommandRail({ command, openPalette, variantsLauncher }: Pick
   );
 }
 
-function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, openPalette, referenceCanvases, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'domainPacks' | 'openPalette' | 'referenceCanvases' | 'variantsLauncher'>) {
+function DesignCommandRail({ command, panels, sketchWorkspace, openPalette, referenceCanvases, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'openPalette' | 'referenceCanvases' | 'variantsLauncher'>) {
   const [activeDomain, setActiveDomain] = useState<DesignRibbonDomainId>('solid');
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const canvasInputRef = useRef<HTMLInputElement>(null);
 
-  const domains = visibleDesignDomains(domainPacks?.active);
+  const domains = visibleDesignDomains();
   const effectiveDomain: DesignRibbonDomainId = domains.some(d => d.id === activeDomain) ? activeDomain : 'solid';
 
   const toggleMenu = (id: string) => setOpenMenu(prev => (prev === id ? null : id));
@@ -379,15 +370,15 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
   const menuHandlers = { onStart: startFromMenu, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
 
-  const patternCmds = filterByDomainPacks(GROUP_BY_NAME.pattern, domainPacks?.active);
-  const extraCombineCmds = filterByDomainPacks(GROUP_BY_NAME.combine, domainPacks?.active).filter(c => !BOOLEAN_ID_SET.has(c.id));
+  const patternCmds = GROUP_BY_NAME.pattern;
+  const extraCombineCmds = GROUP_BY_NAME.combine.filter(c => !BOOLEAN_ID_SET.has(c.id));
   const assemblyCutCmd = findCmd('assembly-cut');
   const booleanAllCmds = [
     ...BOOLEAN_COMMANDS,
     ...extraCombineCmds,
     ...(assemblyCutCmd ? [assemblyCutCmd] : []),
   ];
-  const inspectCmds = filterByDomainPacks(GROUP_BY_NAME.inspect, domainPacks?.active);
+  const inspectCmds = GROUP_BY_NAME.inspect;
 
   const booleanAvail = BOOLEAN_COMMANDS[0].available(ctx);
   const booleanOpen = openMenu === 'boolean';
@@ -396,7 +387,6 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
   const isPrimitiveActive = SOLID_PRIMITIVE_CMDS.some(c => c.id === activeId);
   const isPatternActive = patternCmds.some(c => c.id === activeId);
   const isInspectActive = inspectCmds.some(c => c.id === activeId) || panels.bomOpen || panels.variantsOpen || panels.rebuildOpen;
-  const activePackCount = domainPacks?.active.size ?? 0;
 
   const sketchAvail = SKETCH_CMD.available(ctx);
   const booleanPrereq = !booleanAvail.ok ? classifyCommandPrereq(booleanAvail.reason) : null;
@@ -499,6 +489,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
               onClick={() => {
                 setActiveDomain(tab.id);
                 setOpenMenu(null);
+                command.onClearPickNotice?.();
               }}
             >
               {tab.label}
@@ -520,40 +511,6 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
       </div>
 
       <div className="model-command-groups ribbon-end">
-        {domainPacks && (
-          <div className="rail-flyout-anchor">
-            <ToolIconButton
-              className="model-group-trigger px-2"
-              state={openMenu === 'packs' ? 'on' : 'idle'}
-              aria-expanded={openMenu === 'packs'}
-              aria-label="Domain Packs"
-              onClick={() => toggleMenu('packs')}
-            >
-              <span>Packs{activePackCount > 0 ? ` (${activePackCount})` : ''}</span>
-              <Icon name="expand_more" small />
-            </ToolIconButton>
-            {openMenu === 'packs' && (
-              <div className="domain-packs-list ribbon-dropdown ribbon-dropdown-right" role="group" aria-label="Domain Packs">
-                <div className="ribbon-menu-section">Domain Packs</div>
-                {DOMAIN_PACKS.map(pack => {
-                  const enabled = domainPacks.active.has(pack.id);
-                  return (
-                    <label key={pack.id} className="domain-pack-row">
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        aria-label={pack.label}
-                        onChange={() => domainPacks.toggle(pack.id)}
-                      />
-                      <Icon name={pack.icon} small />
-                      <span>{pack.shortLabel}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
         {openPalette && (
           <ToolIconButton
@@ -729,9 +686,9 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                   data-tip-cta={booleanPrereq ? 'Add or select 2+ bodies to combine' : undefined}
                   onClick={() => toggleMenu('boolean')}
                 >
-                  {booleanPrereq && <span className="ribbon-prereq-badge" aria-hidden="true">{booleanPrereq.badge}</span>}
                   <Icon name="cad-union" />
                   <span className="tool-btn-label">Combine <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
+                  {booleanPrereq && <span className="ribbon-prereq-badge" aria-hidden="true">{booleanPrereq.badge}</span>}
                 </ToolIconButton>
                 {booleanOpen && (
                   <div className="rail-sublist ribbon-dropdown" role="group" aria-label="Boolean operations">
@@ -829,7 +786,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                       setRebuildOpen={v => { setOpenMenu(null); panels.setRebuildOpen(v); }}
                       variantsOpen={panels.variantsOpen}
                       setVariantsOpen={v => { setOpenMenu(null); panels.setVariantsOpen(v); }}
-                      showDev={!domainPacks || domainPacks.active.has('developer')}
+                      showDev
                     />
                   </div>
                 )}
@@ -908,7 +865,7 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
     if (workspace === 'Simulate') {
       return <SimulateCommandRail command={command} openPalette={openPalette} variantsLauncher={variantsLauncher} />;
     }
-    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} domainPacks={domainPacks} openPalette={openPalette} referenceCanvases={referenceCanvases} variantsLauncher={variantsLauncher} />;
+    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} openPalette={openPalette} referenceCanvases={referenceCanvases} variantsLauncher={variantsLauncher} />;
   }
   const toolById = new Map(TOOLS.map(t => [t.tool, t]));
   const renderSketchTool = (toolId: SketchTool) => {
