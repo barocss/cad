@@ -6,6 +6,13 @@ export function duplicatePointDistance(picked: readonly SketchPick[], dimension:
 }
 export const MAKE_CURVES_HELP = 'Each shape of the sketch as a curve in space (for lofts, sweeps and ruled surfaces); matching ellipses become exact ellipse curves. The sketch is kept.';
 
+/** Outlines above this segment count (e.g. exploded text glyphs, sampled curves) hide per-segment floating chips and collapse their point table. */
+export const DENSE_OUTLINE_SEGMENT_LIMIT = 24;
+
+export function isDenseSketchOutline(pointCount: number): boolean {
+  return pointCount > DENSE_OUTLINE_SEGMENT_LIMIT;
+}
+
 const BOUNDED_NONCONVERGENCE_RE = /^(.*?)\bXY numerical sketch:\s*Bounded local solve did not meet fixed residual tolerances;\s*this is not an inconsistency proof\.?\s*$/i;
 
 /** Translate raw numerical-solver nonconvergence jargon into clear CAD guidance while keeping technical detail expandable. */
