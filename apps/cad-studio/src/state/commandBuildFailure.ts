@@ -96,6 +96,22 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
       code: cause.code,
     };
   }
+  if (command === 'split-bed'
+    && isRefusal(cause, 'NOT_NEEDED', 'ONE_BODY', 'NO_PRINTER', 'DIRECTION_NOT_AXIS', 'TOO_BIG_TWO_WAYS', 'NO_ROOM', 'BAD_CONNECTOR')) {
+    const raw = cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+    const hint = raw ? raw[0].toUpperCase() + raw.slice(1) : raw;
+    const title = cause.code === 'NOT_NEEDED' ? 'Part already fits the printer bed' : 'Cannot split part for bed';
+    return { title, hint, detail: cause.message, code: cause.code };
+  }
+  if ((command === 'weld-bead' || command === 'gusset' || command === 'end-cap')
+    && isRefusal(cause, 'VALUE', 'GUSSET_PICK', 'CAP_PICK', 'BAD_REFERENCE')) {
+    return {
+      title: 'Invalid input',
+      hint: cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, ''),
+      detail: cause.message,
+      code: cause.code,
+    };
+  }
   if (isRefusal(cause, 'PRIMITIVE_SIZE')) {
     return {
       title: 'Invalid dimensions',
