@@ -144,6 +144,10 @@ export function sketchProfileSummary(
       constraintTone = 'ok';
     }
   }
+  if (openEnds > 0 && constraintLabel === 'Fully constrained') {
+    constraintLabel = 'Active shape constrained';
+    constraintTone = 'muted';
+  }
 
   return {
     closedProfiles,

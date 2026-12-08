@@ -658,9 +658,10 @@
 
 .studio.ia-3panel .toolbar.command-ribbon .sketch-tool-grid .tool.sketch-ribbon-tile .cad-icon,
 .studio.ia-3panel .toolbar.command-ribbon .sketch-tool-grid .tool.sketch-ribbon-tile .ui-icon {
-  width: 24px;
-  height: 24px;
-  font-size: 24px;
+  width: 24px !important;
+  height: 24px !important;
+  font-size: 24px !important;
+  flex: none;
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .sketch-tool-grid .tool.sketch-ribbon-tile .tool-btn-label {
@@ -675,7 +676,7 @@
 
 .studio.ia-3panel .corner-left {
   left: calc(14px + var(--strip-w, 0px));
-  max-width: min(195px, max(135px, calc(100% - 490px)));
+  max-width: min(270px, max(160px, calc(100% - 490px)));
 }
 
 .studio.ia-3panel .corner-left > .mono {

@@ -7,7 +7,7 @@ import { slotWidth } from '../sketch/slotWidth';
 import { slotCentre } from '../sketch/slotCentre';
 import { VertexPlaneSummary } from './VertexPlaneSummary';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
-import { SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
+import { formatSketchRefusalMessage, SKETCH_MODIFY_TOOL_HINTS, SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
 import { sketchProfileSummary, sketchStatus, type SketchBadgeTone } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
@@ -508,16 +508,34 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
       {referencePicker}
       {toolControls}
       {s && !finishError && <div className={'sk-status' + (status.warn ? ' open' : '')} role="status"><i />{status.text}</div>}
+      {!finishError && !error && !splineError && SKETCH_MODIFY_TOOL_HINTS[sketch.tool] && (
+        <div className="sk-status" role="status" data-sketch-tool-hint={sketch.tool}><i />{SKETCH_MODIFY_TOOL_HINTS[sketch.tool]}</div>
+      )}
       {!finishError && !error && !splineError && coordinateFeedback && <div className="sk-status open" role="status" aria-label="Coordinate input result">{coordinateFeedback}</div>}
-      {(finishError ?? error ?? splineError) && <div className="sk-status open" role="alert" data-refusal-kind={!finishError && !splineError ? errorClassification : undefined}><i />{finishError ?? error ?? splineError}
-        {!finishError && error && ell && onEditEllipseAxes && <button type="button" className="ghost" data-sketch-action
-          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-          onClick={event => {
-            if (!onEditEllipseAxes()) return;
-            const input = event.currentTarget.closest('aside')?.querySelector<HTMLInputElement>('[aria-label="Ellipse"] input[aria-label="Rx"]');
-            input?.focus(); input?.select();
-          }}>Edit ellipse axes</button>}
-      </div>}
+      {(finishError ?? error ?? splineError) && (() => {
+        const rawAlert = (finishError ?? error ?? splineError)!;
+        const formatted = formatSketchRefusalMessage(rawAlert);
+        return (
+          <div className="sk-status open" role="alert" data-refusal-kind={!finishError && !splineError ? errorClassification : undefined}>
+            <i />{formatted.summary}
+            {formatted.detail && (
+              <details className="sk-solver-diagnostics" style={{ marginTop: 4 }} onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+              }}>
+                <summary>Technical detail</summary>
+                <div className="mono">{formatted.detail}</div>
+              </details>
+            )}
+            {!finishError && error && ell && onEditEllipseAxes && <button type="button" className="ghost" data-sketch-action
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
+              onClick={event => {
+                if (!onEditEllipseAxes()) return;
+                const input = event.currentTarget.closest('aside')?.querySelector<HTMLInputElement>('[aria-label="Ellipse"] input[aria-label="Rx"]');
+                input?.focus(); input?.select();
+              }}>Edit ellipse axes</button>}
+          </div>
+        );
+      })()}
       {!sketch.band && onFinishOpenPath && s && ((s.kind === 'polygon' && !s.closed && !s.pending && s.points.length >= 2) || (s.kind === 'bezier' && wellFormedBezier(s))) && (
         <div className="cad-scope-row">
           <button type="button" className="ghost" data-sketch-action
