@@ -537,6 +537,21 @@ function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): 
       error = { ...error, title: 'Intersect could not form a solid',
         hint: 'The attempted intersection contains an edge with an invalid number of adjacent faces.' };
     }
+    if (error.feature && doc.nodes[nodeIndexOf(doc.nodes, error.feature)]?.kind === 'chamfer') {
+      if (error.code === 'CONTACT_LEAVES_FACE') {
+        error = {
+          ...error,
+          title: 'The chamfer runs off its faces',
+          hint: 'At this distance the bevel would run onto the next face. Use a smaller Distance, or finish that edge first.',
+        };
+      } else if (/does not fit inside a circle|full round/i.test(error.detail)) {
+        error = {
+          ...error,
+          title: 'The chamfer is as large as the circle',
+          hint: 'Use a Distance smaller than the circle’s radius.',
+        };
+      }
+    }
     error = sewGapLocation(doc, cause, holeMissLocation(doc, cause, error));
   }
   return { ok: false, revision, error, wallTime: (performance.now() - t0) / 1000 };
