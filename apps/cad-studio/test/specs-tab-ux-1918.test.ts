@@ -83,4 +83,9 @@ test('#1918 Specs tab prioritizes Requirements, cleans up AI assumptions prose, 
   assert.doesNotMatch(html, /0 ✗/);
   assert.doesNotMatch(html, /> · hard · stated</);
   assert.match(html, /title="[^"]*hard · stated/);
+
+  // #1924 Drafts and Reference bodies headers use crisp 16px vector add Icons (not tiny raw '＋')
+  assert.doesNotMatch(html, /＋/);
+  const addIcons = html.match(/data-ui-icon="add"/g) ?? [];
+  assert.equal(addIcons.length, 2, 'expected vector add icon on both Drafts and Reference bodies headers');
 });
