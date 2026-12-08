@@ -85,7 +85,8 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
   }
   if ((command === 'surface-emboss' || command === 'sew' || command === 'project-curve'
     || command === 'ruled-surface' || command === 'extend-surface' || command === 'trim-surface'
-    || command === 'surface-patch' || command === 'fillet' || command === 'chamfer')
+    || command === 'surface-patch' || command === 'chamfer'
+    || (command === 'fillet' && isRefusal(cause, 'VALUE') && cause.message.includes('open surface')))
     && isRefusal(cause, 'VALUE', 'BAD_REFERENCE')) {
     const mapped = friendlyCause(cause);
     if (mapped.title !== 'The kernel could not build this') return mapped;
@@ -108,6 +109,23 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
     return {
       title: 'Invalid input',
       hint: cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, ''),
+      detail: cause.message,
+      code: cause.code,
+    };
+  }
+  if (command === 'extrude' && isRefusal(cause, 'BAD_REFERENCE', 'VALUE')) {
+    const raw = cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+    const title = raw.startsWith('Extrude region:') ? 'Cannot extrude this region' : 'Invalid input';
+    const hint = raw.startsWith('Extrude region:')
+      ? raw.replace(/^Extrude region:\s*/, '').replace(/^([a-z])/, (_, c: string) => c.toUpperCase())
+      : raw;
+    return { title, hint, detail: cause.message, code: cause.code };
+  }
+  if (command === 'transform-face' && isRefusal(cause, 'BAD_REFERENCE', 'VALUE')) {
+    const hint = cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+    return {
+      title: cause.code === 'BAD_REFERENCE' ? 'Invalid face selection' : 'Invalid input',
+      hint,
       detail: cause.message,
       code: cause.code,
     };
