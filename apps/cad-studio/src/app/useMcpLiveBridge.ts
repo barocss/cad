@@ -5,7 +5,7 @@
 // 2. Streams Studio 3D viewport selections (faces, edges, bodies, instances, direct geometry)
 //    back to `/api/mcp-live-selection` so external Claude Code / Codex MCP agents can read what
 //    the user clicked via the `studio_selection` tool.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface McpLiveNotice {
   readonly title: string;
@@ -23,6 +23,22 @@ export interface McpLiveDocStatus {
   readonly mtimeMs?: number;
   readonly sizeBytes?: number;
   readonly selectionUpdatedAt?: string | null;
+}
+
+export interface McpLiveBridgeState {
+  readonly status: McpLiveDocStatus | null;
+  readonly active: boolean;
+  readonly ready: boolean;
+  readonly fileName: string | null;
+  readonly paused: boolean;
+  readonly syncing: boolean;
+  readonly pendingUpdate: boolean;
+  readonly lastSyncAt: number | null;
+  readonly bidirectional: boolean;
+  readonly sse: boolean;
+  togglePause(): void;
+  setPaused(next: boolean): void;
+  syncNow(): Promise<boolean>;
 }
 
 export interface McpLiveSelectionPayload {
@@ -53,9 +69,26 @@ export interface McpLiveBridgeOptions {
 export function shouldReloadMcpLiveDoc(
   prevStamp: string | null,
   status: McpLiveDocStatus,
+  paused = false,
 ): boolean {
+  if (paused) return false;
   if (!status.active || !status.ready || !status.stamp) return false;
   return status.stamp !== prevStamp;
+}
+
+export function formatMcpSyncTime(lastSyncAt: number | null, now = Date.now()): string {
+  if (lastSyncAt === null || !Number.isFinite(lastSyncAt)) return 'Waiting for sync';
+  const elapsedSec = Math.max(0, Math.floor((now - lastSyncAt) / 1000));
+  const d = new Date(lastSyncAt);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const clock = `${hh}:${mm}:${ss}`;
+  if (elapsedSec < 5) return `${clock} · Just now`;
+  if (elapsedSec < 60) return `${clock} · ${elapsedSec}s ago`;
+  const mins = Math.floor(elapsedSec / 60);
+  if (mins < 60) return `${clock} · ${mins}m ago`;
+  return clock;
 }
 
 export function buildMcpSelectionPayload(input: McpLiveSelectionInput): McpLiveSelectionPayload {
@@ -107,7 +140,7 @@ export function useMcpLiveBridge(
   openFile: (file: File) => Promise<boolean | void>,
   onNotice?: (notice: McpLiveNotice) => void,
   optionsOrPollMs: number | McpLiveBridgeOptions = 800,
-): McpLiveDocStatus | null {
+): McpLiveBridgeState {
   const pollIntervalMs =
     typeof optionsOrPollMs === 'number' ? optionsOrPollMs : (optionsOrPollMs.pollIntervalMs ?? 800);
   const selection = typeof optionsOrPollMs === 'number' ? null : (optionsOrPollMs.selection ?? null);
@@ -121,49 +154,119 @@ export function useMcpLiveBridge(
   statusChangeRef.current = onStatusChange;
 
   const [bridgeStatus, setBridgeStatus] = useState<McpLiveDocStatus | null>(null);
+  const [paused, setPausedState] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let es: EventSource | null = null;
-    let lastStamp: string | null = null;
-    let loading = false;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const lastStampRef = useRef<string | null>(null);
+  const loadingRef = useRef(false);
+  const cancelledRef = useRef(false);
 
-    const loadDocIfUpdated = async (status: McpLiveDocStatus) => {
-      if (cancelled) return;
+  const fetchAndLoadDoc = useCallback(async (status: McpLiveDocStatus, manual = false): Promise<boolean> => {
+    if (cancelledRef.current || loadingRef.current) return false;
+    if (!status.active || !status.ready) return false;
+    loadingRef.current = true;
+    setSyncing(true);
+    try {
+      const docRes = await fetch('/api/mcp-live-doc', { cache: 'no-store' });
+      if (docRes.ok && !cancelledRef.current) {
+        const bytes = await docRes.arrayBuffer();
+        const fileName = status.fileName || 'mcp-live.bcad';
+        lastStampRef.current = status.stamp ?? null;
+        setPendingUpdate(false);
+        const opened = await openRef.current(new File([bytes], fileName, { type: 'application/octet-stream' }));
+        if (opened !== false && !cancelledRef.current) {
+          setLastSyncAt(Date.now());
+          noticeRef.current?.({
+            title: 'MCP Live Sync',
+            hint: manual ? `Synced ${fileName}` : `Loaded live updates from ${fileName}`,
+            detail: '',
+          });
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      loadingRef.current = false;
+      if (!cancelledRef.current) setSyncing(false);
+    }
+  }, []);
+
+  const syncNow = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/mcp-live-doc/status', { cache: 'no-store' });
+      if (!res.ok || cancelledRef.current) return false;
+      const status = (await res.json()) as McpLiveDocStatus;
       setBridgeStatus(status);
       statusChangeRef.current?.(status);
-      if (!shouldReloadMcpLiveDoc(lastStamp, status) || loading) return;
-      loading = true;
-      try {
-        const docRes = await fetch('/api/mcp-live-doc', { cache: 'no-store' });
-        if (docRes.ok && !cancelled) {
-          const bytes = await docRes.arrayBuffer();
-          const fileName = status.fileName || 'mcp-live.bcad';
-          lastStamp = status.stamp ?? null;
-          const opened = await openRef.current(new File([bytes], fileName, { type: 'application/octet-stream' }));
-          if (opened !== false && !cancelled) {
-            noticeRef.current?.({
-              title: 'MCP Live Sync',
-              hint: `Loaded live updates from ${fileName}`,
-              detail: '',
-            });
+      if (!status.active || !status.ready) return false;
+      return await fetchAndLoadDoc(status, true);
+    } catch {
+      return false;
+    }
+  }, [fetchAndLoadDoc]);
+
+  const setPaused = useCallback((next: boolean) => {
+    pausedRef.current = next;
+    setPausedState(next);
+    if (!next) {
+      // On resume, pull any update that arrived while paused.
+      void (async () => {
+        try {
+          const res = await fetch('/api/mcp-live-doc/status', { cache: 'no-store' });
+          if (!res.ok || cancelledRef.current) return;
+          const status = (await res.json()) as McpLiveDocStatus;
+          setBridgeStatus(status);
+          statusChangeRef.current?.(status);
+          if (shouldReloadMcpLiveDoc(lastStampRef.current, status, false)) {
+            await fetchAndLoadDoc(status, false);
+          } else {
+            setPendingUpdate(false);
           }
+        } catch {
+          // Bridge unavailable; stay quiet.
         }
-      } finally {
-        loading = false;
+      })();
+    }
+  }, [fetchAndLoadDoc]);
+
+  const togglePause = useCallback(() => {
+    setPaused(!pausedRef.current);
+  }, [setPaused]);
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let es: EventSource | null = null;
+
+    const loadDocIfUpdated = async (status: McpLiveDocStatus) => {
+      if (cancelledRef.current) return;
+      setBridgeStatus(status);
+      statusChangeRef.current?.(status);
+      if (pausedRef.current) {
+        if (shouldReloadMcpLiveDoc(lastStampRef.current, status, false)) {
+          setPendingUpdate(true);
+        }
+        return;
       }
+      if (!shouldReloadMcpLiveDoc(lastStampRef.current, status, false)) return;
+      await fetchAndLoadDoc(status, false);
     };
 
     const startPolling = () => {
       const poll = async () => {
         try {
           const res = await fetch('/api/mcp-live-doc/status', { cache: 'no-store' });
-          if (!res.ok || cancelled) return;
+          if (!res.ok || cancelledRef.current) return;
           const status = (await res.json()) as McpLiveDocStatus;
-          if (!status.active || cancelled) return;
+          if (!status.active || cancelledRef.current) return;
           await loadDocIfUpdated(status);
-          if (!cancelled) {
+          if (!cancelledRef.current) {
             timer = setTimeout(() => { void poll(); }, pollIntervalMs);
           }
         } catch {
@@ -176,12 +279,12 @@ export function useMcpLiveBridge(
     const bootstrap = async () => {
       try {
         const res = await fetch('/api/mcp-live-doc/status', { cache: 'no-store' });
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelledRef.current) return;
         const status = (await res.json()) as McpLiveDocStatus;
-        if (!status.active || cancelled) return;
+        if (!status.active || cancelledRef.current) return;
 
         await loadDocIfUpdated(status);
-        if (cancelled) return;
+        if (cancelledRef.current) return;
 
         if (status.sse && typeof EventSource !== 'undefined') {
           es = new EventSource('/api/mcp-live-doc/stream');
@@ -198,7 +301,7 @@ export function useMcpLiveBridge(
           es.onerror = () => {
             es?.close();
             es = null;
-            if (!cancelled && !timer) startPolling();
+            if (!cancelledRef.current && !timer) startPolling();
           };
         } else {
           startPolling();
@@ -210,25 +313,25 @@ export function useMcpLiveBridge(
 
     void bootstrap();
     return () => {
-      cancelled = true;
+      cancelledRef.current = true;
       if (timer) clearTimeout(timer);
       if (es) es.close();
     };
-  }, [pollIntervalMs]);
+  }, [pollIntervalMs, fetchAndLoadDoc]);
 
-  // Bi-directional viewport selection sync: only active when bridge is online.
+  // Bi-directional viewport selection sync: only active when bridge is online and not paused.
   const selectionSig = selection ? serializeSelectionSignature(selection) : '';
   const lastSentSigRef = useRef<string>('');
   const selectionRef = useRef<McpLiveSelectionInput | null>(selection);
   selectionRef.current = selection;
 
   useEffect(() => {
-    if (!bridgeStatus?.active || !selectionRef.current || !selectionSig) return;
+    if (!bridgeStatus?.active || paused || !selectionRef.current || !selectionSig) return;
     if (selectionSig === lastSentSigRef.current) return;
 
     const timer = setTimeout(() => {
       const current = selectionRef.current;
-      if (!current) return;
+      if (!current || pausedRef.current) return;
       lastSentSigRef.current = selectionSig;
       const payload = buildMcpSelectionPayload(current);
       void fetch('/api/mcp-live-selection', {
@@ -241,7 +344,21 @@ export function useMcpLiveBridge(
     }, 120);
 
     return () => clearTimeout(timer);
-  }, [bridgeStatus?.active, selectionSig]);
+  }, [bridgeStatus?.active, paused, selectionSig]);
 
-  return bridgeStatus;
+  return {
+    status: bridgeStatus,
+    active: Boolean(bridgeStatus?.active),
+    ready: Boolean(bridgeStatus?.ready),
+    fileName: bridgeStatus?.fileName ?? null,
+    paused,
+    syncing,
+    pendingUpdate,
+    lastSyncAt,
+    bidirectional: Boolean(bridgeStatus?.bidirectional),
+    sse: Boolean(bridgeStatus?.sse),
+    togglePause,
+    setPaused,
+    syncNow,
+  };
 }

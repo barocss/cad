@@ -5,6 +5,7 @@ import { STUDIO_WORKSPACES, type LegacyWorkspaceMode, type StudioWorkspace } fro
 import { Icon, Kbd } from './atoms';
 import { DesignHealthPill, type DesignHealthPillProps } from './DesignHealthPill';
 import { ExportMenu, type ExportMenuExchange } from './ExportMenu';
+import { McpLiveBadge, type McpLiveBadgeProps } from './McpLiveBadge';
 import { TemplatePicker } from './TemplatePicker';
 import { ToolsTray } from './ToolsTray';
 
@@ -60,9 +61,10 @@ export interface StudioTopBarProps {
   template: TemplateActions;
   exchange: ExportMenuExchange;
   health?: DesignHealthPillProps;
+  mcpLive?: McpLiveBadgeProps;
 }
 
-export function StudioTopBar({ file, workspace, history, panels, template, exchange, health }: StudioTopBarProps) {
+export function StudioTopBar({ file, workspace, history, panels, template, exchange, health, mcpLive }: StudioTopBarProps) {
   const partInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileOpenFocus = useRef<HTMLElement | null>(null);
@@ -85,6 +87,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       {file.dirty && <span className="dot" role="status" aria-label="Unsaved changes" />}
     </div>
     {health && <DesignHealthPill {...health} />}
+    {mcpLive?.active && <McpLiveBadge {...mcpLive} />}
     <div className="grow" />
     <div className="mode" role="group" aria-label="Workspace" data-workspace-mode={activeWorkspace}>
       {STUDIO_WORKSPACES.map(ws => {
