@@ -1,6 +1,7 @@
 import { refOf, type Ctx } from '@barocss/cad-model/app/commands';
 import { faceProfile } from '@barocss/cad-model/app/faceProfile';
-import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc, type BodyResult } from '@barocss/cad-model/engine';
+import { prefixDoc, type BodyRef, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureId } from '@barocss/cad-model/engine/ids';
 import { toPartDocument } from '@barocss/cad-model/engine/part';
 import { bindPocketFloor, canBindPocketFloor, type PocketFloorBinding } from '@barocss/cad-model/engine/pocketFloor';
@@ -77,4 +78,49 @@ export function prepareSketchLaunch({ command, doc, ctx, hasPlacedSelection, ver
   const sketch: SketchState = { plane, anchor, tool: make && make !== 'loft' ? 'circle' : 'rectangle', shape: null, base, ...(make ? { make } : {}) };
   const bounds = sketchRegion(base && pick ? [bodies[pick.body]] : bodies, plane);
   return { ok: true as const, sketch, bounds };
+}
+
+function sameVec3(a: readonly [number, number, number], b: readonly [number, number, number], tol: number): boolean {
+  return Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol;
+}
+
+/** Recover a face-hosted sketch's host face outline when reopening via Edit sketch so FACE projection stays available. */
+export function resolveReopenedFaceOutline(
+  sourceDoc: StudioDoc,
+  sketchIndex: number,
+  hostRef: BodyRef,
+  plane: SketchPlane,
+  currentBodies: readonly BodyResult[],
+) {
+  const matchesHost = (body: BodyResult) => body.ref?.node === hostRef.node && body.ref?.side === hostRef.side;
+  let hostBody = currentBodies.find(matchesHost);
+  if (!hostBody && sketchIndex > 0) {
+    try {
+      const prior = evaluateDoc(prefixDoc(sourceDoc, sketchIndex), 0);
+      if (prior.ok) hostBody = prior.bodies.find(matchesHost);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!hostBody) return undefined;
+  let bestFace = -1;
+  let bestArea = -1;
+  for (let i = 0; i < hostBody.mesh.faces.length; i++) {
+    const face = hostBody.mesh.faces[i];
+    if (face.kind !== 'plane' && face.exact?.kind !== 'plane') continue;
+    const facePlane = planeOfDisplayFace(face);
+    if (!facePlane) continue;
+    if (!sameVec3(facePlane.normal, plane.normal, 1e-4)) continue;
+    if (!sameVec3(facePlane.xAxis, plane.xAxis, 1e-4)) continue;
+    if (!sameVec3(facePlane.origin, plane.origin, 1e-2)) continue;
+    if (face.area > bestArea) {
+      bestArea = face.area;
+      bestFace = i;
+    }
+  }
+  if (bestFace < 0) return undefined;
+  const profile = faceProfile(hostBody.mesh, bestFace);
+  if (!profile) return undefined;
+  const outline = (({ shape, done }) => [...(shape ? [shape] : []), ...done])(sketchShapes(profile));
+  return outline.length ? outline : undefined;
 }

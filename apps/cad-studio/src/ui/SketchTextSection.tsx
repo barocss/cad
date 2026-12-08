@@ -8,6 +8,7 @@ import {
 type FontSource = SketchTextShape['font'];
 import type { SketchShape, SketchState } from '../viewport/Viewport';
 import { FontUpload } from '../app/fontUpload';
+import { DEFAULT_SKETCH_FONT_NAME, loadDefaultSketchFont } from '../app/defaultSketchFont';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InfoTip } from './InfoTip';
@@ -99,6 +100,8 @@ export function SketchTextSection({
   const active = sketch.shape?.kind === 'text' ? sketch.shape : null;
   const fallbackFont = useMemo(() => firstDocumentFont(doc), [doc]);
   const [loadedFont, setLoadedFont] = useState<FontSource | null>(fallbackFont);
+  const [usingBuiltInFont, setUsingBuiltInFont] = useState<boolean>(false);
+  const [loadingDefaultFont, setLoadingDefaultFont] = useState<boolean>(false);
   const [fontError, setFontError] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState<string>(active?.text ?? 'CAD');
   const [size, setSize] = useState<number>(active?.size ?? 12);
@@ -117,11 +120,29 @@ export function SketchTextSection({
     uploadRef.current = uploader;
     const token = sessionTokenRef.current;
     uploader.sync(token);
+    let cancelled = false;
+    if (!active && !fallbackFont) {
+      setLoadingDefaultFont(true);
+      void loadDefaultSketchFont(uploader, token)
+        .then(defaultFont => {
+          if (cancelled || !defaultFont) return;
+          setLoadedFont(prev => {
+            if (prev) return prev;
+            setUsingBuiltInFont(true);
+            return defaultFont;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingDefaultFont(false);
+        });
+    }
     return () => {
+      cancelled = true;
       uploader.sync(null);
       uploadRef.current = null;
     };
-  }, []);
+  }, [active, fallbackFont]);
 
   useEffect(() => {
     if (!active) return;
@@ -190,6 +211,7 @@ export function SketchTextSection({
     try {
       const uploaded = await uploadRef.current.load(sessionTokenRef.current, file);
       if (!uploaded) return;
+      setUsingBuiltInFont(false);
       setLoadedFont(uploaded);
       emitShape({ font: uploaded }, true);
     } catch (error) {
@@ -238,7 +260,11 @@ export function SketchTextSection({
             onChange={handleFontFile}
           />
           <span className="muted small truncate">
-            {font ? font.filename : 'No TrueType font selected'}
+            {font
+              ? (usingBuiltInFont && font.filename === DEFAULT_SKETCH_FONT_NAME
+                ? `${font.filename} (Built-in default)`
+                : font.filename)
+              : loadingDefaultFont ? 'Loading default font…' : 'No TrueType font selected'}
           </span>
         </span>
       </label>
