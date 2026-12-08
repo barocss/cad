@@ -54,6 +54,25 @@ test('Path cut pattern and Surface/Finish HUD refusals format cleanly without ra
   assert.equal(weldErr.hint, 'Weld bead leg size must be a positive number.');
   assert.doesNotMatch(weldErr.hint, /BarocssError|\[VALUE\]/);
 
+  // Extrude region and Transform face HUD refusals format cleanly without raw BarocssError prefixes
+  const extrudeRegionErr = commandBuildFailure(
+    'extrude',
+    refusal('BAD_REFERENCE', 'Extrude region: the selected region needs four tagged straight sides.'),
+  );
+  assert.equal(extrudeRegionErr.title, 'Cannot extrude this region');
+  assert.equal(extrudeRegionErr.hint, 'The selected region needs four tagged straight sides.');
+  assert.equal(extrudeRegionErr.code, 'BAD_REFERENCE');
+  assert.doesNotMatch(extrudeRegionErr.hint, /BarocssError|\[BAD_REFERENCE\]/);
+
+  const transformFaceErr = commandBuildFailure(
+    'transform-face',
+    refusal('BAD_REFERENCE', 'Select two individually named planar faces on one solid.'),
+  );
+  assert.equal(transformFaceErr.title, 'Invalid face selection');
+  assert.equal(transformFaceErr.hint, 'Select two individually named planar faces on one solid.');
+  assert.equal(transformFaceErr.code, 'BAD_REFERENCE');
+  assert.doesNotMatch(transformFaceErr.hint, /BarocssError|\[BAD_REFERENCE\]/);
+
   // Legacy unowned commands keep existing behavior
   const legacyErr = refusal('DRAFT_PICK', 'Pick side faces.');
   assert.deepEqual(commandBuildFailure('draft', legacyErr), { title: 'Invalid input', hint: String(legacyErr), detail: '' });
