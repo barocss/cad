@@ -71,6 +71,7 @@ const SKETCH_CREATE_SHORT_LABEL: Record<(typeof SKETCH_LAUNCH_FEATURE_IDS)[numbe
 
 interface ModelToolsProps {
   workspace?: StudioWorkspace;
+  initialDomain?: DesignRibbonDomainId;
   sketch: SketchState | null;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
   onSelectSketchTool?(tool: SketchTool): void;
@@ -361,8 +362,8 @@ function ManufactureCommandRail({ command, openPalette, variantsLauncher }: Pick
   );
 }
 
-function DesignCommandRail({ command, panels, sketchWorkspace, openPalette, referenceCanvases, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'openPalette' | 'referenceCanvases' | 'variantsLauncher'>) {
-  const [activeDomain, setActiveDomain] = useState<DesignRibbonDomainId>('solid');
+function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWorkspace, openPalette, referenceCanvases, variantsLauncher }: Pick<ModelToolsProps, 'initialDomain' | 'command' | 'panels' | 'sketchWorkspace' | 'openPalette' | 'referenceCanvases' | 'variantsLauncher'>) {
+  const [activeDomain, setActiveDomain] = useState<DesignRibbonDomainId>(initialDomain);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const canvasInputRef = useRef<HTMLInputElement>(null);
@@ -419,26 +420,32 @@ function DesignCommandRail({ command, panels, sketchWorkspace, openPalette, refe
   const sketchAvail = SKETCH_CMD.available(ctx);
   const booleanPrereq = !booleanAvail.ok ? classifyCommandPrereq(booleanAvail.reason) : null;
 
-  const domainTileCommands: Command[] = effectiveDomain === 'solid'
-    ? [
-        SKETCH_CMD,
-        findCmd(SOLID_EXTRUDE_SPLIT.primaryId),
-        findCmd(SOLID_LOFT_SPLIT.primaryId),
-        ...SOLID_CREATE_DIRECT_CMDS,
-        findCmd(SOLID_FILLET_SPLIT.primaryId),
-        ...SOLID_MODIFY_DIRECT_CMDS,
-        findCmd(SOLID_FACE_SPLIT.primaryId),
-        SOLID_THREAD_CMD,
-        findCmd(SOLID_TRANSFORM_SPLIT.primaryId),
-        BOOLEAN_COMMANDS[0],
-      ].filter((c): c is Command => Boolean(c))
-    : effectiveDomain === 'parts'
+  const sharedRibbonCommands: Command[] = [
+    findCmd(SOLID_TRANSFORM_SPLIT.primaryId),
+    BOOLEAN_COMMANDS[0],
+  ].filter((c): c is Command => Boolean(c));
+
+  const domainTileCommands: Command[] = [
+    ...(effectiveDomain === 'solid'
       ? [
-          ...PARTS_SPLITS.map(spec => findCmd(spec.primaryId)),
-          ...PARTS_HARDWARE_CMDS,
-          ...PARTS_MECHANISM_CMDS,
+          SKETCH_CMD,
+          findCmd(SOLID_EXTRUDE_SPLIT.primaryId),
+          findCmd(SOLID_LOFT_SPLIT.primaryId),
+          ...SOLID_CREATE_DIRECT_CMDS,
+          findCmd(SOLID_FILLET_SPLIT.primaryId),
+          ...SOLID_MODIFY_DIRECT_CMDS,
+          findCmd(SOLID_FACE_SPLIT.primaryId),
+          SOLID_THREAD_CMD,
         ].filter((c): c is Command => Boolean(c))
-      : DOMAIN_RIBBON_GROUPS[effectiveDomain].flatMap(group => resolveCommandsById(group.ids));
+      : effectiveDomain === 'parts'
+        ? [
+            ...PARTS_SPLITS.map(spec => findCmd(spec.primaryId)),
+            ...PARTS_HARDWARE_CMDS,
+            ...PARTS_MECHANISM_CMDS,
+          ].filter((c): c is Command => Boolean(c))
+        : DOMAIN_RIBBON_GROUPS[effectiveDomain].flatMap(group => resolveCommandsById(group.ids))),
+    ...sharedRibbonCommands,
+  ];
 
   const readyDomainIds = domainTileCommands
     .filter(c => (c.id === 'extrude' ? extrudeRailHelp(ctx, current).ok : c.available(ctx).ok))
@@ -661,167 +668,6 @@ function DesignCommandRail({ command, panels, sketchWorkspace, openPalette, refe
             </div>
             <div className="ribbon-group-footer">Modify</div>
           </div>
-
-          <div className="ribbon-group" role="group" aria-label="Transform, Pattern, and Boolean">
-            <div className="ribbon-group-items">
-              <SplitToolButton
-                spec={SOLID_TRANSFORM_SPLIT}
-                ctx={ctx}
-                current={current}
-                activeId={activeId}
-                openMenu={openMenu}
-                stacked
-                unlocked={unlockedIds.has(SOLID_TRANSFORM_SPLIT.primaryId)}
-                onToggleMenu={toggleMenu}
-                onStartPrimary={startTool}
-                onStartFromMenu={startFromMenu}
-                toolDragStart={toolDragStart}
-                toolDragEnd={toolDragEnd}
-              />
-              {patternCmds.length > 0 && (
-                <div className="rail-flyout-anchor">
-                  <ToolIconButton
-                    state={isPatternActive || openMenu === 'pattern' ? 'on' : 'idle'}
-                    className="model-group-trigger ribbon-tile ribbon-menu-tile"
-                    aria-expanded={openMenu === 'pattern'}
-                    aria-label="Pattern tools"
-                    data-tip="Pattern & Mirror"
-                    data-tip-desc="Mirror, Linear, Circular, Curve, and Fill patterns"
-                    onClick={() => toggleMenu('pattern')}
-                  >
-                    <Icon name="cad-pattern-linear" />
-                    <span className="tool-btn-label">Pattern <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
-                  </ToolIconButton>
-                  {openMenu === 'pattern' && (
-                    <div className="rail-sublist ribbon-dropdown" role="group" aria-label="Pattern tools menu">
-                      <div className="ribbon-menu-section">Pattern &amp; Mirror</div>
-                      <CommandButtons list={patternCmds} {...commandStates(patternCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
-                    </div>
-                  )}
-                </div>
-              )}
-              <div className="rail-flyout-anchor">
-                <ToolIconButton
-                  state={isBoolActive || booleanOpen ? 'on' : booleanAvail.ok ? 'idle' : 'off'}
-                  className={'model-group-trigger ribbon-tile ribbon-menu-tile' + (unlockedIds.has(BOOLEAN_COMMANDS[0].id) ? ' ribbon-tile-unlocked' : '')}
-                  aria-expanded={booleanOpen}
-                  aria-label="Boolean"
-                  data-tip="Boolean"
-                  data-tip-desc="Union, Subtract, Intersect, Boundary fill, Assembly cut"
-                  data-tip-off={booleanPrereq ? booleanPrereq.reason : ''}
-                  data-tip-prereq={booleanPrereq ? booleanPrereq.pill : undefined}
-                  data-tip-ready={booleanAvail.ok ? '1' : undefined}
-                  data-tip-cta={booleanPrereq ? 'Add or select 2+ bodies to combine' : undefined}
-                  onClick={() => toggleMenu('boolean')}
-                >
-                  <Icon name="cad-union" />
-                  <span className="tool-btn-label">Combine <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
-                  {booleanPrereq && <span className="ribbon-prereq-badge" aria-hidden="true">{booleanPrereq.badge}</span>}
-                </ToolIconButton>
-                {booleanOpen && (
-                  <div className="rail-sublist ribbon-dropdown" role="group" aria-label="Boolean operations">
-                    <div className="ribbon-menu-section">Combine Bodies</div>
-                    <CommandButtons list={booleanAllCmds} {...commandStates(booleanAllCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="ribbon-group-footer">Transform &amp; Bool</div>
-          </div>
-
-          <div className="ribbon-group" role="group" aria-label="Construct and Inspect">
-            <div className="ribbon-group-items">
-              {referenceCanvases && (
-                <input
-                  ref={canvasInputRef}
-                  type="file"
-                  accept=".png,.jpg,.jpeg,.svg,image/png,image/jpeg,image/svg+xml"
-                  className="sr-only"
-                  aria-label="Import reference canvas file"
-                  onChange={e => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) referenceCanvases.addFromFile(file);
-                  }}
-                />
-              )}
-              <div className="rail-flyout-anchor">
-                <ToolIconButton
-                  className="model-group-trigger ribbon-tile ribbon-menu-tile"
-                  state={isPlaneActive || openMenu === 'construct' ? 'on' : 'idle'}
-                  aria-expanded={openMenu === 'construct'}
-                  aria-label="Construction plane"
-                  data-tip="Construct"
-                  data-tip-desc="Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes & Reference Canvas"
-                  onClick={() => toggleMenu('construct')}
-                >
-                  <Icon name="cad-sketch" />
-                  <span className="tool-btn-label">Planes <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
-                </ToolIconButton>
-                {openMenu === 'construct' && (
-                  <div className="rail-sublist ribbon-dropdown ribbon-dropdown-right" role="group" aria-label="Construction planes">
-                    <div className="ribbon-menu-section">Planes &amp; Datums</div>
-                    <CommandButtons list={CONSTRUCTION_PLANE_COMMANDS} {...commandStates(CONSTRUCTION_PLANE_COMMANDS, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
-                    {referenceCanvases && (
-                      <>
-                        <div className="ribbon-menu-section">Reference</div>
-                        <ToolIconButton
-                          className="model-command justify-start px-1.5"
-                          state={referenceCanvases.hasSelection ? 'on' : 'idle'}
-                          aria-label="Reference Canvas"
-                          data-tip="Reference Canvas"
-                          data-tip-desc="Place a PNG, JPEG, or SVG image on a plane, calibrate scale, and trace into sketch"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            canvasInputRef.current?.click();
-                          }}
-                        >
-                          <Icon name="image" small />
-                          <span className="tool-btn-label">Reference Canvas{referenceCanvases.count > 0 ? ` (${referenceCanvases.count})` : ''}</span>
-                        </ToolIconButton>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="rail-flyout-anchor">
-                <ToolIconButton
-                  className="model-group-trigger ribbon-tile ribbon-menu-tile"
-                  state={isInspectActive || openMenu === 'inspect' ? 'on' : 'idle'}
-                  aria-expanded={openMenu === 'inspect'}
-                  aria-label="Inspect tools"
-                  data-tip="Inspect"
-                  data-tip-desc="Measure, Interference, Fit class, Smart Selection, BOM"
-                  onClick={() => toggleMenu('inspect')}
-                >
-                  <Icon name="straighten" />
-                  <span className="tool-btn-label">Inspect <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
-                </ToolIconButton>
-                {openMenu === 'inspect' && (
-                  <div className="rail-sublist ribbon-dropdown ribbon-dropdown-right" role="group" aria-label="Inspect tools menu">
-                    {inspectCmds.length > 0 && (
-                      <>
-                        <div className="ribbon-menu-section">Measure &amp; Analyze</div>
-                        <CommandButtons list={inspectCmds} {...commandStates(inspectCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
-                      </>
-                    )}
-                    <div className="ribbon-menu-section">Part Panels</div>
-                    <InspectButtons
-                      bomOpen={panels.bomOpen}
-                      setBomOpen={v => { setOpenMenu(null); panels.setBomOpen(v); }}
-                      rebuildOpen={panels.rebuildOpen}
-                      setRebuildOpen={v => { setOpenMenu(null); panels.setRebuildOpen(v); }}
-                      variantsOpen={panels.variantsOpen}
-                      setVariantsOpen={v => { setOpenMenu(null); panels.setVariantsOpen(v); }}
-                      showDev
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="ribbon-group-footer">Construct</div>
-          </div>
         </>
       )}
 
@@ -878,11 +724,172 @@ function DesignCommandRail({ command, panels, sketchWorkspace, openPalette, refe
           ))}
         </>
       )}
+
+      <div className="ribbon-group" role="group" aria-label="Transform, Pattern, and Boolean" data-ribbon-shared="true">
+        <div className="ribbon-group-items">
+          <SplitToolButton
+            spec={SOLID_TRANSFORM_SPLIT}
+            ctx={ctx}
+            current={current}
+            activeId={activeId}
+            openMenu={openMenu}
+            stacked
+            unlocked={unlockedIds.has(SOLID_TRANSFORM_SPLIT.primaryId)}
+            onToggleMenu={toggleMenu}
+            onStartPrimary={startTool}
+            onStartFromMenu={startFromMenu}
+            toolDragStart={toolDragStart}
+            toolDragEnd={toolDragEnd}
+          />
+          {patternCmds.length > 0 && (
+            <div className="rail-flyout-anchor">
+              <ToolIconButton
+                state={isPatternActive || openMenu === 'pattern' ? 'on' : 'idle'}
+                className="model-group-trigger ribbon-tile ribbon-menu-tile"
+                aria-expanded={openMenu === 'pattern'}
+                aria-label="Pattern tools"
+                data-tip="Pattern & Mirror"
+                data-tip-desc="Mirror, Linear, Circular, Curve, and Fill patterns"
+                onClick={() => toggleMenu('pattern')}
+              >
+                <Icon name="cad-pattern-linear" />
+                <span className="tool-btn-label">Pattern <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
+              </ToolIconButton>
+              {openMenu === 'pattern' && (
+                <div className="rail-sublist ribbon-dropdown" role="group" aria-label="Pattern tools menu">
+                  <div className="ribbon-menu-section">Pattern &amp; Mirror</div>
+                  <CommandButtons list={patternCmds} {...commandStates(patternCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
+                </div>
+              )}
+            </div>
+          )}
+          <div className="rail-flyout-anchor">
+            <ToolIconButton
+              state={isBoolActive || booleanOpen ? 'on' : booleanAvail.ok ? 'idle' : 'off'}
+              className={'model-group-trigger ribbon-tile ribbon-menu-tile' + (unlockedIds.has(BOOLEAN_COMMANDS[0].id) ? ' ribbon-tile-unlocked' : '')}
+              aria-expanded={booleanOpen}
+              aria-label="Boolean"
+              data-tip="Boolean"
+              data-tip-desc="Union, Subtract, Intersect, Boundary fill, Assembly cut"
+              data-tip-off={booleanPrereq ? booleanPrereq.reason : ''}
+              data-tip-prereq={booleanPrereq ? booleanPrereq.pill : undefined}
+              data-tip-ready={booleanAvail.ok ? '1' : undefined}
+              data-tip-cta={booleanPrereq ? 'Add or select 2+ bodies to combine' : undefined}
+              onClick={() => toggleMenu('boolean')}
+            >
+              <Icon name="cad-union" />
+              <span className="tool-btn-label">Combine <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
+              {booleanPrereq && <span className="ribbon-prereq-badge" aria-hidden="true">{booleanPrereq.badge}</span>}
+            </ToolIconButton>
+            {booleanOpen && (
+              <div className="rail-sublist ribbon-dropdown" role="group" aria-label="Boolean operations">
+                <div className="ribbon-menu-section">Combine Bodies</div>
+                <CommandButtons list={booleanAllCmds} {...commandStates(booleanAllCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="ribbon-group-footer">Transform &amp; Bool</div>
+      </div>
+
+      <div className="ribbon-group" role="group" aria-label="Construct and Inspect" data-ribbon-shared="true">
+        <div className="ribbon-group-items">
+          {referenceCanvases && (
+            <input
+              ref={canvasInputRef}
+              type="file"
+              accept=".png,.jpg,.jpeg,.svg,image/png,image/jpeg,image/svg+xml"
+              className="sr-only"
+              aria-label="Import reference canvas file"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) referenceCanvases.addFromFile(file);
+              }}
+            />
+          )}
+          <div className="rail-flyout-anchor">
+            <ToolIconButton
+              className="model-group-trigger ribbon-tile ribbon-menu-tile"
+              state={isPlaneActive || openMenu === 'construct' ? 'on' : 'idle'}
+              aria-expanded={openMenu === 'construct'}
+              aria-label="Construction plane"
+              data-tip="Construct"
+              data-tip-desc="Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes & Reference Canvas"
+              onClick={() => toggleMenu('construct')}
+            >
+              <Icon name="cad-sketch" />
+              <span className="tool-btn-label">Planes <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
+            </ToolIconButton>
+            {openMenu === 'construct' && (
+              <div className="rail-sublist ribbon-dropdown ribbon-dropdown-right" role="group" aria-label="Construction planes">
+                <div className="ribbon-menu-section">Planes &amp; Datums</div>
+                <CommandButtons list={CONSTRUCTION_PLANE_COMMANDS} {...commandStates(CONSTRUCTION_PLANE_COMMANDS, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
+                {referenceCanvases && (
+                  <>
+                    <div className="ribbon-menu-section">Reference</div>
+                    <ToolIconButton
+                      className="model-command justify-start px-1.5"
+                      state={referenceCanvases.hasSelection ? 'on' : 'idle'}
+                      aria-label="Reference Canvas"
+                      data-tip="Reference Canvas"
+                      data-tip-desc="Place a PNG, JPEG, or SVG image on a plane, calibrate scale, and trace into sketch"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        canvasInputRef.current?.click();
+                      }}
+                    >
+                      <Icon name="image" small />
+                      <span className="tool-btn-label">Reference Canvas{referenceCanvases.count > 0 ? ` (${referenceCanvases.count})` : ''}</span>
+                    </ToolIconButton>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rail-flyout-anchor">
+            <ToolIconButton
+              className="model-group-trigger ribbon-tile ribbon-menu-tile"
+              state={isInspectActive || openMenu === 'inspect' ? 'on' : 'idle'}
+              aria-expanded={openMenu === 'inspect'}
+              aria-label="Inspect tools"
+              data-tip="Inspect"
+              data-tip-desc="Measure, Interference, Fit class, Smart Selection, BOM"
+              onClick={() => toggleMenu('inspect')}
+            >
+              <Icon name="straighten" />
+              <span className="tool-btn-label">Inspect <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
+            </ToolIconButton>
+            {openMenu === 'inspect' && (
+              <div className="rail-sublist ribbon-dropdown ribbon-dropdown-right" role="group" aria-label="Inspect tools menu">
+                {inspectCmds.length > 0 && (
+                  <>
+                    <div className="ribbon-menu-section">Measure &amp; Analyze</div>
+                    <CommandButtons list={inspectCmds} {...commandStates(inspectCmds, ctx)} activeId={activeId} showLabel showShortcut {...menuHandlers} />
+                  </>
+                )}
+                <div className="ribbon-menu-section">Part Panels</div>
+                <InspectButtons
+                  bomOpen={panels.bomOpen}
+                  setBomOpen={v => { setOpenMenu(null); panels.setBomOpen(v); }}
+                  rebuildOpen={panels.rebuildOpen}
+                  setRebuildOpen={v => { setOpenMenu(null); panels.setRebuildOpen(v); }}
+                  variantsOpen={panels.variantsOpen}
+                  setVariantsOpen={v => { setOpenMenu(null); panels.setVariantsOpen(v); }}
+                  showDev
+                />
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="ribbon-group-footer">Construct</div>
+      </div>
     </div>
   </div>;
 }
 
-export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions, referenceCanvases, variantsLauncher }: ModelToolsProps) {
+export function ModelTools({ workspace = 'Design', initialDomain, sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions, referenceCanvases, variantsLauncher }: ModelToolsProps) {
   if (!sketch) {
     if (workspace === 'Assemble') {
       return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} domainPacks={domainPacks} openPalette={openPalette} variantsLauncher={variantsLauncher} />;
@@ -893,7 +900,7 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
     if (workspace === 'Simulate') {
       return <SimulateCommandRail command={command} openPalette={openPalette} variantsLauncher={variantsLauncher} />;
     }
-    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} openPalette={openPalette} referenceCanvases={referenceCanvases} variantsLauncher={variantsLauncher} />;
+    return <DesignCommandRail initialDomain={initialDomain} command={command} panels={panels} sketchWorkspace={sketchWorkspace} openPalette={openPalette} referenceCanvases={referenceCanvases} variantsLauncher={variantsLauncher} />;
   }
   const toolById = new Map(TOOLS.map(t => [t.tool, t]));
   const renderSketchTool = (toolId: SketchTool) => {
