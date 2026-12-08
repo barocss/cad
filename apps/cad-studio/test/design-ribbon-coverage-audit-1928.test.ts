@@ -56,4 +56,7 @@ test('#1928 100% of registered cad-model commands are exposed in the Design Ribb
     if (!ok) unresolvedIcons.push(`${c.id}(${icon} -> ${resolved})`);
   }
   assert.deepEqual(unresolvedIcons, [], `commands with unresolved icons: ${unresolvedIcons.join(', ')}`);
+
+  // #1934 Variants launcher icon 'hub' must resolve cleanly in UI_ICONS
+  assert.ok(Object.hasOwn(UI_ICONS, 'hub'), 'UI_ICONS must define hub icon for Variants launcher');
 });
