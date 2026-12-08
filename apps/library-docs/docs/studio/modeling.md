@@ -4,10 +4,11 @@ Use this hub to pick the right modeling technique, see what you must select befo
 
 ## Choose a technique by shape
 
-Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**) and pick the playbook that matches your part:
+Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD** — all 8 directly visible) and pick the playbook that matches your part:
 
 | What you want to build | Primary tools | Playbook |
 |---|---|---|
+| 3-click first shapes & why a dimmed tile needs `Lib`, `Sk`, or a domain base body | **Load all starter samples**, 1-click starter notices, all 8 ribbon tabs | [Domain quick-start recipes (all 8 ribbon tabs)](/studio/modeling/domain-quickstarts) |
 | Understand Point, Edge, Face, Body & Multi-Pick selection rules | **Pick all** / **Faces** / **Edges** / **Bodies**, **Select** (`Box` / `Lasso`), prerequisite badges | [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system) |
 | Brackets, plates, bosses, pockets, turned shafts | **Box**, **Cylinder**, **Sketch**, **Extrude**, **Thin extrude**, **Revolve**, **Hole** | [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics) |
 | Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |

@@ -7779,21 +7779,16 @@ Studio organizes every CAD task into five focused workspaces in the top bar, pai
 
 | Workspace | Purpose | Start here |
 | --- | --- | --- |
-| **Design** | Sketch, extrude, fillet, parameters, Quick-Fit sliders & SubD | [Modeling](/studio/modeling) |
+| **Design** | 8-tab Design Ribbon (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD**), parameters & **Variants** (<kbd>⌥V</kbd>) | [Modeling](/studio/modeling) · [Domain quick-starts](/studio/modeling/domain-quickstarts) |
 | **Assemble** | Place parts, mates, interference clearance & kinematic robots | [Assemblies and robots](/studio/assembly-workflows) |
 | **Draw** | Exact 2D HLR sheets, 6-flyout tools, auto-dimensions & GD&T | [Drawings and manufacturing](/studio/drawing-workflows) |
-| **Manufacture** | Consolidated `Print`, `Sheet`, `Frame`, `Mould` & `CAM` (Beta) checks, BOM & Shop Rows | [Manufacturing](/studio/manufacturing) |
+| **Manufacture** | Consolidated `Print`, `Sheet`, `Frame`, `Mould`, `CAM` (Beta) & `Cost` checks, Slicer Handoff, BOM & Shop Rows | [Manufacturing](/studio/manufacturing) |
+| **Simulate** | Live 3D Structural FEA (Von Mises, Safety Factor, Displacement) & Digital Twin IoT binding | [Simulate: FEA & Digital Twin](/studio/simulate) |
 | **Render** | Real-time WebGPU PBR materials, lighting, cameras & turntable stills | [Display and rendering](/studio/display-workflows) |
 
-### Opt-in Domain Packs
+### All 8 modeling domains directly on the ribbon
 
-Specialized vertical toolsets stay out of the way until you enable them in **Domain Packs**:
-
-- **Robotics & URDF** — joint trees, gravity holding torques, path sweep checks, and URDF/MJCF/SDF/USD export.
-- **Structural Frames & Welds** — 3D sketches, structural members, gussets, end caps, and cut lists.
-- **Mould** — parting line, core/cavity halves, and draft checks (WebGPU).
-- **SubD** — subdivision cage editing lowered to exact B-splines.
-- **Developer** — kernel diagnostics, raw `.bcad` inspection, and agent trace tools.
+All specialized vertical toolsets (**Frames**, **SubD**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Surface**, **Solid**) appear directly in the Design ribbon with no hidden opt-in switches. Catalog-backed commands (**Pulley**, **Sprocket**, **Coupling**, **Bearing**, **Fastener**, **O-ring gland**, **Connector opening**) offer 1-click starter estimates in **Library** (**Load all starter samples**) or directly from their prerequisite notice.
 
 ## Companion workflows
 
@@ -7818,17 +7813,17 @@ Building your own 3D web configurator, CAD pipeline, or AI agent integration? Ex
 
 # Tour of the studio
 
-## 5-Workspace IA and 3-panel layout
+## 6-Workspace IA, 8-tab Design Ribbon & 3-panel layout
 
-![The Studio workspace layout showing the viewport, tool rail, feature history bar, and right inspector dock](/shots/studio/tour/layout.jpg)
+![CAD Studio 6-workspace top bar and 8-tab 2-tier Design Ribbon (Solid, Surface, Sheet, Plastic, Parts, Mesh, Frames, SubD) with in-flow prerequisite micro-badges, left Tree/Specs/Versions dock, and right inspector](/shots/studio/tour/layout.jpg)
 
-Studio uses a focused **3-panel layout** built around five task-intent workspaces:
+Studio uses a focused **3-panel layout** built around six task-intent workspaces (**Design**, **Assemble**, **Draw**, **Manufacture**, **Simulate**, and **Render**):
 
 - **Top bar:**
   - **Workspace switcher:** **Design**, **Assemble**, **Draw**, **Manufacture** (`Print`, `Sheet`, `Frame`, `Mould`, `CAM`, `Cost`), **Simulate**, and **Render**.
-  - **Design Health Pill:** Live status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
-  - **Document & Export menu:** **New part**, **Templates**, **Open**, **Save**, **Undo**/**Redo**, **Quick-Fit** toggle, and a consolidated **Export** menu (STEP, IGES, STL, 3MF, URDF/MJCF/SDF/USD).
-  - **Domain Packs:** Toggle specialized command groups (**Robotics & URDF**, **Structural Frames & Welds**, **Mould**, **SubD**, **Developer**) on demand without cluttering the core toolbar.
+  - **Design Health Pill:** Live `Checks` status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
+  - **Document & Export menu:** **New part**, **Templates**, **Library**, **Open**, **Save**, **Undo**/**Redo** (with live action toasts), **Quick-Fit** toggle, Live MCP sync badge (when connected), `?` Shortcut Guide, and consolidated exports (`STEP`, `IGES`, `STL`, `3MF`, `URDF`/`MJCF`/`SDF`/`USD`).
+  - **8-Tab 2-Tier Design Ribbon:** Switch directly across **Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, and **SubD** with stacked large icons, semantic group footers, live selection context chip (`1 face · 10/16 ready`), in-flow prerequisite badges (`Sk`, `Face`, `Edge`, `2+`, `Shaft`, `Lib`), **Variants** (<kbd>⌥V</kbd>), and **Search** (<kbd>⇧⌘K</kbd>). See [Domain quick-start recipes](/studio/modeling/domain-quickstarts).
 - **Left panel (3 collapsible tabs):**
   - **Tree:** Bodies, placed assembly instances, drafts, reference geometry, and feature hierarchy.
   - **Specs:** Parameters, configurations, design brief, hard/soft requirements, and Shop Rows.
@@ -7987,10 +7982,11 @@ Use this hub to pick the right modeling technique, see what you must select befo
 
 ## Choose a technique by shape
 
-Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**) and pick the playbook that matches your part:
+Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD** — all 8 directly visible) and pick the playbook that matches your part:
 
 | What you want to build | Primary tools | Playbook |
 |---|---|---|
+| 3-click first shapes & why a dimmed tile needs `Lib`, `Sk`, or a domain base body | **Load all starter samples**, 1-click starter notices, all 8 ribbon tabs | [Domain quick-start recipes (all 8 ribbon tabs)](/studio/modeling/domain-quickstarts) |
 | Understand Point, Edge, Face, Body & Multi-Pick selection rules | **Pick all** / **Faces** / **Edges** / **Bodies**, **Select** (`Box` / `Lasso`), prerequisite badges | [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system) |
 | Brackets, plates, bosses, pockets, turned shafts | **Box**, **Cylinder**, **Sketch**, **Extrude**, **Thin extrude**, **Revolve**, **Hole** | [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics) |
 | Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |
@@ -8143,6 +8139,55 @@ A frame creates separate solid bodies along a 3D skeleton with shared section pr
 - [Part features](/studio/features): complete feature reference.
 - [Parameters and configurations](/studio/parameters): bindings and accepted values.
 - [Frames and weldments](/studio/frames): sections, skeletons, joints, and cut lists.
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/domain-quickstarts -->
+
+# Domain quick-start recipes (all 8 ribbon tabs)
+
+Every specialized vertical in BaroCSS CAD sits directly on the 8-tab Design Ribbon (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD**). When a tile is dimmed with an amber prerequisite badge (`Sk`, `Face`, `Edge`, `2+`, `Shaft`, `Lib`, `Body`), it means the command expects either a specific selection, a starter catalog, or a matching domain base body.
+
+Use the recipes below to go from an empty or starter part to a working 3D result in *3 clicks or fewer* on every tab.
+
+## 1. Why a button is dimmed — 1-click fixes
+
+Clicking *any* dimmed ribbon command opens a calm guidance card with a 1-click action instead of leaving you stuck:
+
+| Badge on dimmed tile | What is missing | 1-click action inside the notice |
+|---|---|---|
+| `Lib` | No shop catalog rows loaded yet (**Pulley**, **Sprocket**, **Coupling**, **Bearing**, **Fastener**, **O-ring gland**, **Connector opening**) | Click `Load sample …` directly in the notice, or open **Library** and click **Load all starter samples** |
+| `Sk` / `Sk/F` | A closed 2D sketch (or flat face) is required before **Extrude**, **Revolve**, **Sweep**, **Pipe**, **Thin extrude**, **Sheet plate** | Click **Start Sketch**, draw a closed loop, and click **Finish sketch** |
+| `Face` / `Flat` / `Edge` / `2+` | Specific viewport geometry must be picked first | Click the target face, edge, or `Shift`-click two bodies — the ribbon context chip updates live (`1 face · 10/16 ready`) |
+| Cross-domain body missing | Clicked a **Sheet**, **SubD**, **Frames**, **Mesh**, or **Parts** modifier on a plain solid | Click the notice's starter button: `Create Sheet profile`, `Create SubD box`, `Hollow part first`, `Create Frame first`, or `Create Shaft first` |
+
+![Parts ribbon unlocked after clicking Load all starter samples in Library: Drives and Fastener turn ready immediately with starter Bearings, O-Rings, Mounts, and Fastener sizes loaded](/shots/studio/rows/library-starter-catalogs.jpg)
+
+## 2. Three-click first-shape recipes by ribbon tab
+
+| Ribbon tab | 3-click first shape from a fresh part | What unlocks immediately after |
+|---|---|---|
+| **Solid** | 1. Press <kbd>B</kbd> (**Box**) → **Apply** · 2. Click the top face · 3. Press <kbd>H</kbd> (**Hole**) → **Apply** | **Extrude**, **Fillet**, **Chamfer**, **Shell**, **Draft**, **Offset face**, **Linear pattern**, **Circular pattern** |
+| **Surface** | 1. Click **Sketch**, draw a rectangle, **Finish sketch** · 2. Switch to **Surface** and click **Patch** (**Surface patch**) → **Apply** · 3. Select the open surface body and click **Thicken** | **Trim**, **Extend**, **Sew** (2+ open surfaces), **Emboss**, **Boundary fill** |
+| **Sheet** | 1. Switch to **Sheet** and click **Profile** (**Sheet profile**, choose `U channel` or `L bracket`) → **Apply** · 2. Click a straight flange edge · 3. Click **Flange** → **Apply** | **Path Flange**, **Relief** (**Corner relief**), **Bead**, **Perforate**, and 1:1 flat-pattern DXF in **Draw** / **Manufacture** |
+| **Plastic** | 1. Pick the top face of a **Box** and run **Shell** (`3` mm) · 2. Switch to **Plastic**, pick the inner floor, click **Boss** (**Mounting boss**) or **Vent / Grill** · 3. For **O-Ring** or **Connector**, click the tile once and click `Load sample …` in the notice | **Lip & Groove** (open rim face), **Snap-fit**, **Rib**, **Text Relief**, **Wrap** (on a native **Cylinder** `+Y` wall), **Profile** |
+| **Parts** | 1. Switch to **Parts** · 2. Click **Gears** (**Spur gear**), **Shafts** (**Shaft**), **Spring**, or **Cam** → **Apply** · 3. Click **Drives** (**Pulley**) or **Fastener** → click `Load sample …` once to unlock | **Meshing gear**, **Gear rack**, **Belt or chain** (2 pulleys/sprockets), **Key**, **Bearing**, **Retaining ring**, **Pin** (on a **Shaft**) |
+| **Mesh** | 1. Select any solid body and click **Hollow** (**Hollow for printing**) → **Apply** · 2. Click **Lattice** (**Fill with a lattice**) → **Apply** · 3. Click the Ghost icon on the outer shell in **BODIES** to inspect the Gyroid infill | **Split Bed** (**Split to fit the bed**), **Cell Grid** (on any flat face); import `.stl`/`.obj` to unlock **To B-Rep**, **Fit Section**, and **Simplify** |
+| **Frames** | 1. Switch to **Frames** and click **Frame** → confirm the default 3D wireframe or pick a profile → **Apply** · 2. Pick a frame member · 3. Click **End Cap**, **Gusset** (2 meeting members), or **Weld Bead** | **Member**, **Gusset**, **End Cap**, **Weld Bead**, and automatic cut list nesting in **Manufacture** → **Frame** |
+| **SubD** | 1. Switch to **SubD** and click **Box** (**SubD box**), **Torus**, or **Tube** → **Apply** · 2. Select the SubD body · 3. Click **Edit Cage** to push/pull vertices, edges, faces, and creases | Exact B-spline solid downstream (**Hole**, **Split**, Booleans, **Draw** & STEP export) |
+
+## 3. Fast troubleshooting for common domain constraints
+
+- *Sheet tools stay dimmed on `Bracket-01`*: `Bracket-01` is an ordinary extruded solid, not a sheet-metal body. Start with **Sheet profile** (no sketch needed) or sketch a profile and run **Sheet plate**.
+- *Parts / Plastic catalog tools show `Lib`*: Every starter catalog row is flagged `estimate: true` so unverified numbers are never silently injected. Click **Load all starter samples** in **Library** (or the 1-click button inside any `Lib` notice) to test immediately, then swap in your supplier JSON before manufacturing. See [Shop rows](/studio/rows).
+- *Selecting faces vs edges vs bodies*: Check the bottom **Pick all** filter chip and the top-right context chip (`1 face · 10/16 ready`). See [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system).
+
+## Related guides
+
+- [Tour of the studio](/studio/tour)
+- [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system)
+- [Shop rows & Starter Catalogs](/studio/rows)
+- [Modeling workflow hub](/studio/modeling)
 
 ---
 
@@ -12243,6 +12288,16 @@ Switch to the **Cost** tab inside the **Manufacture** panel to get live geometry
 
 ![Manufacture Cost tab on the Planetary Gearbox showing live envelope metrics, unified Unit Cost / DFM Check / Batch KPI cards, log-log cost curve, DFM What-If Savings, and JSON/CSV export](/shots/studio/manufacturing/stage-01-cost-dfm-kpi.jpg)
 
+## Print prep & direct Send to Slicer (`Print · Sheet · Frame · Mould · CAM · Cost`)
+
+Switch across the six tabs inside the **Manufacture** panel to run fabrication checks and exports without leaving Studio:
+
+![Manufacture Print tab showing bed Z slice contours, 3MF multi-body packaging, embedded thumbnail toggle, Send to Slicer handoff for Bambu Studio, and Printer & Bed Placement](/shots/studio/manufacturing/manufacture-workspace-5tabs.jpg)
+
+- **Print**: Run **Hollow for printing**, **Fill with a lattice**, or **Split to fit the bed**; configure `3MF objects` (`Per body` / merged) and `3MF thumbnail`; export **Export 3MF** / **STL**; or click **Send to Slicer** (`Bambu Studio`, `OrcaSlicer`, `PrusaSlicer`, `Cura` URI handoff).
+- **Sheet** & **Frame**: Jump straight into 1:1 sheet flat-pattern DXF or mitered structural cut-list nesting.
+- **Mould** & **CAM**: Inspect WebGPU **Draft**, **Parting**, and **Halves** maps or preview multi-operation CNC roughing and finishing.
+
 ## Choosing the process
 
 Open **Library** and set **Process**:
@@ -12433,24 +12488,45 @@ where it came from, or saying it is an estimate.
 
 ## Loading rows in the studio
 
-![The library with the sample fastener sizes loaded](/shots/guide/getting-started/library-rows.jpg)
+![Library panel populated in one click via Load all starter samples, unlocking Drives and Fastener on the Parts ribbon immediately](/shots/studio/rows/library-starter-catalogs.jpg)
 
-**Library** lists each kind with what is loaded, for example **Fastener sizes** with the sizes it holds. Load your own file there.
-Two kinds ship with samples you can load in one click: **Load sample fastener sizes** and **Load sample casting rules**.
-Mount rows can't be loaded in the Library yet: attach them in the chat.
+**Library** lists every row kind with what is currently loaded. You can either upload your own shop JSON file (`Add a … file…`) or try any catalog-backed command immediately with one click:
 
-The samples are in `@barocss/cad-model` at `samples/rows/`:
+- **Load all starter samples** (top banner inside **Library**): loads all seven starter sample catalogs (**Fastener sizes**, **Mounts**, **Bearings**, **O-rings**, **Drives**, **Connectors**, and **Retaining rings**) at once.
+- *Per-section sample buttons*: click **Load sample fastener sizes**, **Load sample casting rules**, `Load sample mounts`, **Load sample bearings**, **Load sample O-rings**, **Load sample drives**, **Load sample connectors**, or **Load sample retaining rings**.
+- *1-click from any blocked command*: clicking a dimmed `Lib` command on the ribbon (for example **Pulley**, **Bearing**, **Fastener**, **O-ring gland**, or **Connector opening**) shows a notice with a 1-click `Load sample …` button so you can unlock and test immediately.
 
-- `fastener-sizes.json`: metric coarse M3 to M12, with the fields not cross-checked listed in `unchecked`;
-- `casting-rules.json`: die and sand casting rules, each with the page it was read from.
-- `mounts.json`: mounts.
-  - NSK's UCP204 pillow block and UCFL204 flange unit, from the maker's product pages.
-  - NEMA 17 and NEMA 23 stepper flanges, as estimates with every field `unchecked`: their makers' dimension drawings
-    are PDFs that haven't been read yet.
-  - There's no servo row, since no maker's dimensioned mounting drawing was found to cite.
+Every starter sample row is explicitly marked `estimate: true` (or cites its reference source in `samples/rows/`). Replace or verify starter estimates against your supplier datasheet before manufacturing.
 
-They are examples taken from the sources each row names, not a standard. Check them against your supplier before you
-use a part for manufacture.
+### Copy-paste minimal JSON templates for custom shop files
+
+Each row must specify **either** `"source": "…"` **or** `"estimate": true` (never both, and never neither):
+
+```json
+// Bearings (Add a bearing rows file…)
+[{ "id": "6204", "designation": "6204", "bore": 20, "outside": 47, "width": 14, "chamfer": 1.0, "daMin": 25, "daMax": 26.5, "raMax": 1.0, "source": "SKF 6204 datasheet" }]
+
+// O-Rings (Add an O-ring rows file…)
+[{ "id": "214", "dash": "AS568-214", "insideDiameter": 24.99, "crossSection": 3.53, "source": "Parker O-Ring Handbook" }]
+
+// Drives — chain, v-belt, flat-belt, coupling (Add a drive rows file…)
+[
+  { "kind": "v-belt", "id": "spz", "angle": 34, "datumWidth": 8.5, "aboveDatum": 2.0, "belowDatum": 9.0, "spacing": 12, "edge": 8, "thickness": 8, "source": "ISO 4184 SPZ" },
+  { "kind": "coupling", "id": "jaw-40", "type": "jaw coupling", "bore": [12, 16], "outside": 36, "length": 44, "source": "DIN 740" }
+]
+
+// Connectors — shape: "stadium" | "rect" | "round" (Add a connector rows file…)
+[{ "id": "usb-c", "name": "USB-C receptacle", "opening": { "shape": "stadium", "width": 8.34, "height": 2.56, "depth": 6.2 }, "body": { "shape": "stadium", "width": 8.25, "height": 2.4, "length": 6.51 }, "keepOut": { "margin": 1, "depth": 15 }, "source": "USB-C panel cutout spec" }]
+
+// Retaining rings (Add a ring rows file…)
+[{ "id": "din471-20", "designation": "DIN 471-20", "shaftDiameter": 20, "grooveDiameter": 19.0, "grooveWidth": 1.3, "source": "DIN 471" }]
+```
+
+The shipped sample files live in `@barocss/cad-model` at `samples/rows/`:
+
+- `fastener-sizes.json`: metric coarse M3 to M12, with fields not cross-checked listed in `unchecked`;
+- `casting-rules.json`: die and sand casting rules, each with the source page it was read from;
+- `mounts.json`: UCP204 pillow block, UCFL204 flange unit, and NEMA 17 / NEMA 23 stepper flange estimates.
 
 ## Loading rows in the chat
 
@@ -12657,6 +12733,16 @@ They show only in the Model workspace, and not while an edit is under way, such 
 ### Persistent named inspection views
 
 Named inspection views (including saved camera framing, display mode, named section views, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry. Surface shaders and analysis maps are decoupled so you can inspect Zebra/Curvature shading independently of thickness or draft overlays.
+
+## Reference canvases (image calibration & auto-trace to sketch)
+
+Import any PNG, JPEG, or SVG blueprint, product photo, or gasket scan directly onto a 3D modeling plane via `+` next to `CANVASES` in the left Browser tree:
+
+![Imported engineering blueprint SVG in CANVASES with the right REFERENCE CANVAS inspector showing Placement plane, Opacity, X/Y offset, Rotation, Scale, Flip H/V, Calibrate 2 points, and Canvas to Sketch](/shots/studio/display/reference-canvas-panel.jpg)
+
+- *Placement & transform*: Choose **Placement plane** (`XY Plane`, `XZ Plane`, `YZ Plane`, or any planar face / construction plane), tune **Opacity**, nudge `X offset (mm)` / `Y offset (mm)` and `Rotation (°)`, or mirror with **Flip H** / **Flip V**.
+- *Calibrate 2 points*: Click **Calibrate 2 points**, click two known landmarks on the reference image, and type the exact real-world distance in millimetres to set `Scale (mm/px)` accurately.
+- *Canvas to Sketch*: Click **Canvas to Sketch** to auto-trace outer and inner hole contours (`Transparency` or `Brightness` channel) directly into an editable 2D sketch ready for **Extrude** or **Sheet plate**.
 
 ## Frame cost
 

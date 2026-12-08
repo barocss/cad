@@ -113,10 +113,11 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 
 ### Studio
 - [Studio](/studio/): BaroCSS CAD Studio is the browser application for parametric B-Rep modeling, AI-assisted design, kinematic assemblies, 2D engineering drawings, DFM inspection, and WebGPU rendering.
-- [Tour of the studio](/studio/tour): Studio uses a focused **3-panel layout** built around five task-intent workspaces:
+- [Tour of the studio](/studio/tour): Studio uses a focused **3-panel layout** built around six task-intent workspaces (**Design**, **Assemble**, **Draw**, **Manufacture**, **Simulate**, and **Render**):
 - [Quick-Fit and Casual Studio](/studio/quick-fit): Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** i
 - [BaroCSS Review](/studio/review): **BaroCSS Review** is the standalone read-only review application for inspecting CAD designs and approval bundles in any browser. Share `.bcad` documents so teammates, mechanical leads, and manufactur
 - [Modeling](/studio/modeling): Use this hub to pick the right modeling technique, see what you must select before each command activates, and jump into step-by-step Studio playbooks with live viewport screenshots and matching MCP r
+- [Domain quick-starts (all 8 tabs)](/studio/modeling/domain-quickstarts): Every specialized vertical in BaroCSS CAD sits directly on the 8-tab Design Ribbon (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD**). When a tile is dimmed wi
 - [Selection system: Point, Edge, Face & Body](/studio/modeling/selection-system): BaroCSS CAD uses a *selection-first* modeling grammar: what you pick in the viewport or Browser tree (*Point / Vertex*, *Edge*, *Planar Face*, *Cylindrical / Curved Face*, *Body*, *Sketch / Profile Re
 - [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics): Master the four core operations that build 80% of mechanical parts: **Box** / **Cylinder** primitives, **Sketch** → **Extrude** (including direct face push/pull and **Thin extrude**), **Revolve**, and
 - [Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell): Turn raw prismatic blocks into manufacturable housings and industrial-design parts using **Fillet** (circular, variable-radius, conic `ρ`, G2 curvature-continuous, face, and full-round), **Chamfer**, 

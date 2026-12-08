@@ -12,21 +12,16 @@ Studio organizes every CAD task into five focused workspaces in the top bar, pai
 
 | Workspace | Purpose | Start here |
 | --- | --- | --- |
-| **Design** | Sketch, extrude, fillet, parameters, Quick-Fit sliders & SubD | [Modeling](/studio/modeling) |
+| **Design** | 8-tab Design Ribbon (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Frames**, **SubD**), parameters & **Variants** (<kbd>⌥V</kbd>) | [Modeling](/studio/modeling) · [Domain quick-starts](/studio/modeling/domain-quickstarts) |
 | **Assemble** | Place parts, mates, interference clearance & kinematic robots | [Assemblies and robots](/studio/assembly-workflows) |
 | **Draw** | Exact 2D HLR sheets, 6-flyout tools, auto-dimensions & GD&T | [Drawings and manufacturing](/studio/drawing-workflows) |
-| **Manufacture** | Consolidated `Print`, `Sheet`, `Frame`, `Mould` & `CAM` (Beta) checks, BOM & Shop Rows | [Manufacturing](/studio/manufacturing) |
+| **Manufacture** | Consolidated `Print`, `Sheet`, `Frame`, `Mould`, `CAM` (Beta) & `Cost` checks, Slicer Handoff, BOM & Shop Rows | [Manufacturing](/studio/manufacturing) |
+| **Simulate** | Live 3D Structural FEA (Von Mises, Safety Factor, Displacement) & Digital Twin IoT binding | [Simulate: FEA & Digital Twin](/studio/simulate) |
 | **Render** | Real-time WebGPU PBR materials, lighting, cameras & turntable stills | [Display and rendering](/studio/display-workflows) |
 
-### Opt-in Domain Packs
+### All 8 modeling domains directly on the ribbon
 
-Specialized vertical toolsets stay out of the way until you enable them in **Domain Packs**:
-
-- **Robotics & URDF** — joint trees, gravity holding torques, path sweep checks, and URDF/MJCF/SDF/USD export.
-- **Structural Frames & Welds** — 3D sketches, structural members, gussets, end caps, and cut lists.
-- **Mould** — parting line, core/cavity halves, and draft checks (WebGPU).
-- **SubD** — subdivision cage editing lowered to exact B-splines.
-- **Developer** — kernel diagnostics, raw `.bcad` inspection, and agent trace tools.
+All specialized vertical toolsets (**Frames**, **SubD**, **Sheet**, **Plastic**, **Parts**, **Mesh**, **Surface**, **Solid**) appear directly in the Design ribbon with no hidden opt-in switches. Catalog-backed commands (**Pulley**, **Sprocket**, **Coupling**, **Bearing**, **Fastener**, **O-ring gland**, **Connector opening**) offer 1-click starter estimates in **Library** (**Load all starter samples**) or directly from their prerequisite notice.
 
 ## Companion workflows
 

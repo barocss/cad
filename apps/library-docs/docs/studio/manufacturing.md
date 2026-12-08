@@ -20,6 +20,16 @@ Switch to the **Cost** tab inside the **Manufacture** panel to get live geometry
 
 ![Manufacture Cost tab on the Planetary Gearbox showing live envelope metrics, unified Unit Cost / DFM Check / Batch KPI cards, log-log cost curve, DFM What-If Savings, and JSON/CSV export](/shots/studio/manufacturing/stage-01-cost-dfm-kpi.jpg)
 
+## Print prep & direct Send to Slicer (`Print · Sheet · Frame · Mould · CAM · Cost`)
+
+Switch across the six tabs inside the **Manufacture** panel to run fabrication checks and exports without leaving Studio:
+
+![Manufacture Print tab showing bed Z slice contours, 3MF multi-body packaging, embedded thumbnail toggle, Send to Slicer handoff for Bambu Studio, and Printer & Bed Placement](/shots/studio/manufacturing/manufacture-workspace-5tabs.jpg)
+
+- **Print**: Run **Hollow for printing**, **Fill with a lattice**, or **Split to fit the bed**; configure `3MF objects` (`Per body` / merged) and `3MF thumbnail`; export **Export 3MF** / **STL**; or click **Send to Slicer** (`Bambu Studio`, `OrcaSlicer`, `PrusaSlicer`, `Cura` URI handoff).
+- **Sheet** & **Frame**: Jump straight into 1:1 sheet flat-pattern DXF or mitered structural cut-list nesting.
+- **Mould** & **CAM**: Inspect WebGPU **Draft**, **Parting**, and **Halves** maps or preview multi-operation CNC roughing and finishing.
+
 ## Choosing the process
 
 Open **Library** and set **Process**:
