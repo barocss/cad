@@ -12,6 +12,7 @@ import {
   SOLID_EXTRUDE_SPLIT,
   SOLID_FACE_SPLIT,
   SOLID_FILLET_SPLIT,
+  SOLID_LOFT_SPLIT,
   SOLID_MODIFY_DIRECT_IDS,
   SOLID_PRIMITIVE_IDS,
   SOLID_THREAD_ID,
@@ -460,6 +461,18 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
           />
           <SplitToolButton
             spec={SOLID_EXTRUDE_SPLIT}
+            ctx={ctx}
+            current={current}
+            activeId={activeId}
+            openMenu={openMenu}
+            onToggleMenu={toggleMenu}
+            onStartPrimary={startTool}
+            onStartFromMenu={startFromMenu}
+            toolDragStart={toolDragStart}
+            toolDragEnd={toolDragEnd}
+          />
+          <SplitToolButton
+            spec={SOLID_LOFT_SPLIT}
             ctx={ctx}
             current={current}
             activeId={activeId}
