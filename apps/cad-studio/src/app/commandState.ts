@@ -7,11 +7,18 @@ import type { FeatureFailure } from './failedFeature';
 export function missingCommandField(fields: readonly Field[], values: Values): Field | undefined {
   for (const field of fields) {
     const value = values[field.key];
-    if (field.kind === 'text' || field.kind === 'file') {
+    if (field.kind === 'text') {
+      if (typeof value !== 'string' || value.length > field.maxLength) return field;
+      if (!field.optional && !value.trim()) return field;
+    } else if (field.kind === 'file') {
       if (typeof value !== 'string' || !value.trim() || value.length > field.maxLength) return field;
     } else if (field.kind !== 'choice' && (value === '' || !Number.isFinite(Number(value)))) return field;
   }
   return undefined;
+}
+
+export function awaitingBandSurfaceSides(command: string, values: Values): boolean {
+  return command === 'band-surface' && (!values.a || !values.b);
 }
 
 export function awaitingMirrorPlane(command: string, values: Values): boolean {

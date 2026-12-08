@@ -149,8 +149,10 @@ export function planHollow(doc: StudioDoc, bodies: readonly BodyResult[], o: Hol
   let out: StudioDoc = doc, error = 0, ref: BodyRef = refOf(body), route: 'exact' | 'voxel' = 'voxel', why: string | undefined;
   if ((o.route ?? 'auto') === 'auto') {
     const shelled = withNode(doc, { kind: 'shell', parent: refOf(body), thickness: t, open: [] } as ModelNode), r = evaluatePart(shelled, 0);
-    if (r.ok && r.bodies.length === 1 && (r.bodies[0].innerShells ?? 0) >= 1) { out = shelled; ref = { node: shelled.nodes.length - 1, side: 'solid' }; route = 'exact'; }
-    else why = `the kernel's exact shell refused it: ${r.ok ? `it gave ${r.bodies.length} bod${r.bodies.length === 1 ? 'y' : 'ies'} with ${r.bodies[0]?.innerShells ?? 0} cavities` : refusalOf(r.error)}`;
+    const shelledNodeIdx = shelled.nodes.length - 1;
+    const shelledBody = r.ok ? r.bodies.find(x => x.ref?.node === shelledNodeIdx) : undefined;
+    if (r.ok && shelledBody && (shelledBody.innerShells ?? 0) >= 1) { out = shelled; ref = { node: shelledNodeIdx, side: 'solid' }; route = 'exact'; }
+    else why = `the kernel's exact shell refused it: ${r.ok ? `it gave ${shelledBody?.innerShells ?? 0} cavities` : refusalOf(r.error)}`;
   } else why = 'the voxel route was asked for';
   if (route === 'voxel') {
     curvedRefusal(body, why!);
