@@ -47,6 +47,8 @@ When a sketch or mirror needs a plane that does not exist on the world axes (`XY
 
 ## 2. Smart Selection Tools (Inspect / **Select**)
 
+For the complete entity-by-entity guide covering *Point*, *Edge*, *Planar / Cylindrical Face*, *Body*, *Multi-Pick*, **Pick all** filters, and property-based body selection, see [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system).
+
 Picking dozens of edges manually before **Fillet** (<kbd>Shift+F</kbd>) or **Chamfer** (<kbd>C</kbd>) is slow and error-prone. Studio provides four topological selection accelerators accessible by shortcut, the bottom viewport **Select** popover, or the Command Palette:
 
 | Tool | Shortcut | Select first | What it selects |
