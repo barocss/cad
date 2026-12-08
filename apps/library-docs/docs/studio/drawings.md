@@ -348,6 +348,16 @@ them all.
 - A tolerance from your fit or fastener rows cites the row.
 - One without a row is an estimate and says so.
 
+### Tolerance stack-up (`Tolerance stack`)
+
+Open the **Checks** tab in the right-hand Drawing inspector and expand **Tolerance stack** to compute an exact 1D worst-case stack-up directly from independent linear dimensions on the current sheet:
+
+1. Ensure each dimension you want to include has an explicit numeric tolerance (either accept a suggestion in **Tolerancing** or select the dimension in **Inspect** and set a symmetric `±` or upper/lower tolerance).
+2. Choose two or more linear dimensions that share the same view and orientation (horizontal or vertical), assigning `+` or `−` signs to define the loop direction, and click **Add term** for longer chains.
+3. The panel calculates **Nominal**, **Worst-case min**, and **Worst-case max** in millimetres immediately, updating whenever model geometry or tolerances change.
+
+![Drawing Checks tab with Tolerance stack expanded, combining d3 (32 ±0.2) minus d2 (16 ±0.07) on the top view to report Nominal 16 mm, Worst-case min 15.73 mm, and Worst-case max 16.27 mm](/shots/studio/drawings/drawing-tolerance-stack.jpg)
+
 ### Datum references and control frames
 
 A datum stores one edge reference or one face reference. A face reference keeps the exact face name, including its

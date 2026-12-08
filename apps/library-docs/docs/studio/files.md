@@ -50,7 +50,7 @@ isn't closed and clean goes through the **mesh repair** dialog before it opens:
 
 Keep the original exchange file before importing or repairing it. STEP opens as imported geometry, not the source
 system's feature history. Saving the imported result as `.bcad` keeps the edits made here; it does not recover that
-earlier history. A mesh import also requires the correct unit before its dimensions can be used.
+earlier history. Multi-part STEP assemblies (including ECAD PCB STEP exports) also unlock the automatic **STEP ASSEMBLY CHECK** inspector card for manifest completeness, enclosure fit verification, and PCB revision diffs—see [STEP assembly verification and PCB revision diff](/studio/assemblies#step-assembly-verification-and-pcb-revision-diff). A mesh import also requires the correct unit before its dimensions can be used.
 
 ![The mesh repair dialog for a cup with an open top: one hole, the repair steps and the checked repair's numbers](/shots/studio/files/mesh-repair.png)
 
