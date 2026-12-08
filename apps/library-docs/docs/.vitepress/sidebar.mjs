@@ -182,6 +182,7 @@ export const sidebar = [
     collapsed: true,
     items: [
       { text: 'Tour of the studio', link: '/studio/tour', lane: 'GPU' },
+      { text: '한국어 빠른 시작 (Korean Quick-Start)', link: '/studio/ko-quickstart', lane: 'outer' },
       { text: 'Navigation, gestures & history', link: '/studio/ergonomics', lane: 'outer' },
       { text: 'Verification labs (39 workbenches)', link: '/studio/verification-labs', lane: 'outer' },
       { text: 'Quick-Fit and Casual Studio', link: '/studio/quick-fit', lane: 'outer' },

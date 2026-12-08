@@ -53,7 +53,7 @@ Prepare thick solids for SLA resin, SLS nylon, or FFF printing while preserving 
 | **Hollow for printing** refuses `Voxel` size | Voxel resolution `h` exceeds half the wall thickness (`t / 2`) | Lower `Voxel` so `0 < Voxel ≤ Wall / 2` (for example `Wall = 3`, `Voxel = 1.2`) |
 | **Fill with a lattice** disabled | The body has not been hollowed yet, or multiple bodies are present | Run **Hollow for printing** on a single body first, then apply **Fill with a lattice** |
 | **Convert to B-Rep** or **Simplify mesh** disabled | Selected body is already a native B-rep solid rather than an imported mesh | Import an `.stl` or `.obj` mesh body first |
-| **Split to fit the bed** refuses | Part already fits inside the active printer build volume or has multiple bodies | Select a single oversized body and check the active printer profile in **Manufacture** |
+| **Split to fit the bed** refuses | Part already fits inside the selected printer build volume or multiple bodies are selected | Select one oversized solid body and pick a smaller bed directly from the **Printer** selector inside the **Split to fit the bed** HUD (Studio auto-selects a printer profile whose build volume the body exceeds when none is set) |
 
 ## Related guides
 
