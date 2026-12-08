@@ -22,6 +22,19 @@ Combine solids with **Union**, **Subtract**, and **Intersect**; multiply bodies 
 
 ![Stage 1: Six-fin heatsink built with Linear pattern (Total span = 48 mm) beside a live Circular pattern preview (6 bosses over 300°) showing the 3D center puck and spread arc handle](/shots/studio/modeling/part3-deep/stage-01-linear-circular-pattern.jpg)
 
+### Body Pattern vs. Feature Cut Pattern
+
+Choose a **Body Pattern** (`Linear pattern`, `Circular pattern`, `Curve pattern`) when multiplying solid bodies or bosses, and choose a **Feature Cut Pattern** when repeating an existing boolean cut or pocket across a host solid without rebuilding the seed solid:
+
+| Feature Cut Pattern | Axis / Guide input | Rules & capabilities |
+|---|---|---|
+| **Linear cut pattern** (`linear-feature-pattern`) | 1 axis (`X`, `Y`, `Z`), **Spacing**, **Count** | Repeats the picked cut feature cleanly along one global axis |
+| **Rectangular cut pattern** (`rectangular-feature-pattern`) | 2 global axes (`Axis 1` / `Axis 2`), **Spacing**, **Count** | Creates a 2D grid of cutouts (e.g. `4 × 2` mounting pockets or ventilation slots) in a single history step |
+| **Fill cut pattern** (`fill-feature-pattern`) | Straight world XY boundary mask (`≤ 16` vertices), **Spacing 1/2**, **Count 1/2** | Automatically populates cuts inside the captured polygon mask; original cut stays, reference points falling inside or on holes are skipped, and later sketch edits do not alter the captured mask |
+| **Path cut pattern** (`curve-feature-pattern`) | Open polyline or single planar quadratic span | Repeats the cut along a curve path with fixed orientation |
+
+![Rectangular Feature Cut Pattern (4 × 2) repeating a single pocket cutout across a 120 × 64 × 10 mm plate in one history feature](/shots/studio/modeling/part4-datums-direct/stage-04-feature-cut-patterns.jpg)
+
 ## 2. Transform & Alignment tools (**Move & Align**)
 
 Open the **Transform** split menu in the **Solid** ribbon to position bodies precisely without breaking feature history:
@@ -42,6 +55,10 @@ Use the **Face tools** split menu in the **Solid** ribbon to modify existing sol
 | **Transform face** | 1+ faces on a solid | **Mode** = **Translate** (**Offset X** / **Offset Y** / **Offset Z**), **Rotate** (**Pivot X** / **Pivot Y** / **Pivot Z**, **Axis X** / **Axis Y** / **Axis Z**, **Angle**), or **Normal offset** (**Normal distance**) |
 | **Replace face** | 1 source face + reference plane/face | Extends or trims the solid so the source face conforms cleanly to a new target plane |
 | **Delete face** | 1+ faces (for example a pocket, fillet, or boss face set) | Removes the picked faces and heals the surrounding faces back into a closed solid |
+| **Pivot face** | 1 planar stock face + <kbd>Shift</kbd>-click 1 straight hinge edge | Tilts a rectangular stock or convex polygon wall about its picked edge (`-45°..+45°`) |
+| **Remove History** | 1 solid body | Freezes the evaluated B-rep into a standalone `base-feature` for history-free direct edits |
+
+For a full guide to **Pivot face**, **Remove History**, **Boundary fill**, and the **Direct Geometry** NURBS panels, see [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling).
 
 ![Stage 2: Transform face live preview in Rotate mode tilting a flat top face by 18° around Pivot (-24, 0, 24) and Axis Y into a ramped wedge](/shots/studio/modeling/part3-deep/stage-02-direct-face-transform.jpg)
 

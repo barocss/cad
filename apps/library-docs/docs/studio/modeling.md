@@ -16,6 +16,8 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Double-curved canopies, aerodynamic fairings, organic SubD pods | **Surface patch**, **Ruled surface**, **Boundary fill**, **Thicken**, **SubD box**, **Edit cage** | [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd) |
 | Press-brake trays, flat-pattern DXF, involute gears, helical springs | **Sheet plate**, **Flange**, **Perforate**, **Spur gear**, internal gear, helical spring | [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears) |
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
+| Off-axis planes, tangent/midplane datums, smart edge selection & ISO 286 fits | **Midplane**, **Tangent plane**, **Plane at angle**, **Plane along path**, **Construct point/axis**, **Select Edge Loop / Sharp Edges**, **Fit class / Fit pair** | [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums) |
+| History-free direct edits, beveled stock ramps & multi-surface solid closure | **Pivot face**, **Remove History**, **Offset / Replace / Transform / Delete face**, **Boundary fill**, Direct NURBS poles | [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling) |
 | Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
@@ -145,6 +147,8 @@ A frame creates separate solid bodies along a 3D skeleton with shared section pr
 - [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe)
 - [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures)
 - [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns)
+- [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums)
+- [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling)
 - [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd)
 - [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)
 - [Sketches](/studio/sketches): planes, drawing tools, constraints, and profile limits.

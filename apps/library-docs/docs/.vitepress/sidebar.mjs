@@ -195,6 +195,8 @@ export const sidebar = [
           { text: 'Loft, Sweep & Pipe', link: '/studio/modeling/loft-sweep-pipe', lane: 'outer' },
           { text: 'Plastic enclosures & CNC joinery', link: '/studio/modeling/plastic-enclosures', lane: 'outer' },
           { text: 'Booleans, patterns & placement', link: '/studio/modeling/booleans-patterns', lane: 'outer' },
+          { text: 'Construction datums, selection & fits', link: '/studio/modeling/construction-datums', lane: 'outer' },
+          { text: 'Direct modeling & history-free edits', link: '/studio/modeling/direct-modeling', lane: 'outer' },
           { text: 'Freeform NURBS surfacing & SubD', link: '/studio/modeling/surfacing-subd', lane: 'outer' },
           { text: 'Sheet metal & machine elements', link: '/studio/modeling/sheet-metal-gears', lane: 'outer' },
           {
