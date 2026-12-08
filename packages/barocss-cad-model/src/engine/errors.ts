@@ -936,6 +936,38 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
   }
   const bossPattern = /^(?:\[VALUE\] )?Joined boss pattern: (.+)$/.exec(detail);
   if (bossPattern) return { title: 'Joined boss pattern not changed', hint: bossPattern[1] };
+  const faceEnd = /^(?:\[(?:VALUE|BAD_REFERENCE)\] )?Extrude to face: (.+)$/.exec(detail);
+  if (faceEnd) {
+    const reason = faceEnd[1];
+    if (/normal must oppose/i.test(reason)) {
+      return {
+        title: 'Target face faces the wrong way',
+        hint: 'Pick a parallel planar face whose outward normal faces back toward the sketch (for example, the underside of a body above it, or flip the sketch plane).',
+      };
+    }
+    if (/ahead of the source/i.test(reason)) {
+      return {
+        title: 'Target face is behind the sketch',
+        hint: 'Pick a planar face located ahead of the sketch along its positive extrusion normal.',
+      };
+    }
+    if (/contain the entire projected|strictly contain/i.test(reason)) {
+      return {
+        title: 'Profile extends past the target face',
+        hint: 'The picked end face must cover the whole projected sketch footprint (clear of any holes). Resize the sketch or pick a larger opposing face.',
+      };
+    }
+    if (/native plane parallel/i.test(reason)) {
+      return {
+        title: 'Target face is not parallel to the sketch',
+        hint: 'Pick a flat planar face parallel to the sketch plane.',
+      };
+    }
+    return {
+      title: 'Extrude to face cannot use this target',
+      hint: reason.charAt(0).toUpperCase() + reason.slice(1),
+    };
+  }
   if (code === 'GEOMETRY' && /^path feature pattern source cells must stay disjoint from the newer cuts? and every other cell$/.test(detail))
     return { title: 'Path cut pattern copies touch or overlap',
       hint: 'Choose a path or spacing that keeps each copy clear of the newer cuts and the other copies.' };
