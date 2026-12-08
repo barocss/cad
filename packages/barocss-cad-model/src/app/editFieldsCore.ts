@@ -1122,6 +1122,128 @@ export function editFieldsCore(
         }
       }
       break;
+    case 'surface-patch':
+      out.push({
+        kind: 'choice',
+        key: 'continuity',
+        label: 'Continuity',
+        options: [{ value: 'C0', label: 'C0 (position)' }, { value: 'G1', label: 'G1 (tangent)' }],
+        get: n => self<typeof node>(n).continuity ?? 'C0',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), continuity: v === 'G1' ? 'G1' : 'C0' }),
+      });
+      number('bulge', 'Bulge', undefined, n => (n as typeof node).bulge ?? 0, (n, bulge) => ({ ...(n as typeof node), bulge }));
+      break;
+    case 'ruled-surface':
+      if (node.directionMode !== 'direction') {
+        out.push({
+          kind: 'choice',
+          key: 'directionMode',
+          label: 'Direction',
+          options: [{ value: 'normal', label: 'Normal' }, { value: 'tangent', label: 'Tangent' }],
+          get: n => self<typeof node>(n).directionMode === 'tangent' ? 'tangent' : 'normal',
+          set: (n, v) => replace(n, i, { ...self<typeof node>(n), directionMode: v === 'tangent' ? 'tangent' : 'normal' }),
+        });
+      }
+      number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as typeof node).length), (n, length) => ({ ...(n as typeof node), length }));
+      number('draftAngle', 'Draft', '°', n => (n as typeof node).draftAngle ?? 0, (n, draftAngle) => ({ ...(n as typeof node), draftAngle }));
+      out.push({
+        kind: 'choice',
+        key: 'cornerMode',
+        label: 'Corners',
+        options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }],
+        get: n => self<typeof node>(n).cornerMode === 'split' ? 'split' : 'miter',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), cornerMode: v === 'split' ? 'split' : 'miter' }),
+      });
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Flip direction',
+        options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }],
+        get: n => self<typeof node>(n).flip ? 'yes' : 'no',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'yes') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    case 'trim-surface': {
+      if (typeof node.keep !== 'object') {
+        out.push({
+          kind: 'choice',
+          key: 'keep',
+          label: 'Keep side',
+          options: [
+            { value: 'positive', label: 'Positive (+normal)' },
+            { value: 'negative', label: 'Negative (-normal)' },
+            { value: 'outside', label: 'Outside tool' },
+            { value: 'inside', label: 'Inside tool' },
+            { value: 'both', label: 'Keep both split regions' },
+          ],
+          get: n => {
+            const k = self<typeof node>(n).keep;
+            return typeof k === 'string' ? k : 'positive';
+          },
+          set: (n, v) => replace(n, i, {
+            ...self<typeof node>(n),
+            keep: (v === 'negative' || v === 'inside' || v === 'outside' || v === 'both' ? v : 'positive'),
+          }),
+        });
+      }
+      if (node.tool.kind === 'plane') {
+        const axisIdx = node.tool.normal.findIndex(c => Math.abs(c) > 0.99);
+        if (axisIdx >= 0) {
+          number(
+            'offset',
+            'Plane offset',
+            'mm',
+            n => {
+              const cur = n as typeof node;
+              return cur.tool.kind === 'plane' ? cur.tool.origin[axisIdx] : 0;
+            },
+            (n, offset) => {
+              const cur = n as typeof node;
+              if (cur.tool.kind !== 'plane') return cur;
+              const origin: [number, number, number] = [...cur.tool.origin];
+              origin[axisIdx] = offset;
+              return { ...cur, tool: { ...cur.tool, origin } };
+            },
+          );
+        }
+      }
+      break;
+    }
+    case 'extend-surface':
+      out.push({
+        kind: 'choice',
+        key: 'mode',
+        label: 'Mode',
+        options: [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }],
+        get: n => self<typeof node>(n).mode === 'linear' ? 'linear' : 'natural',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'linear' ? 'linear' : 'natural' }),
+      });
+      number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
+      if (!node.edges?.length) {
+        out.push({
+          kind: 'choice',
+          key: 'side',
+          label: 'Boundary side',
+          options: [
+            { value: 'u-max', label: 'U max' },
+            { value: 'u-min', label: 'U min' },
+            { value: 'v-max', label: 'V max' },
+            { value: 'v-min', label: 'V min' },
+          ],
+          get: n => self<typeof node>(n).side ?? 'u-max',
+          set: (n, v) => replace(n, i, {
+            ...self<typeof node>(n),
+            side: (v === 'u-min' || v === 'v-min' || v === 'v-max' ? v : 'u-max'),
+          }),
+        });
+      }
+      break;
     case 'subd':
       out.push({
         kind: 'choice',
