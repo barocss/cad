@@ -69,11 +69,12 @@ export function extrudeProfile(ctx: Ctx): { index: number; node: SketchNode; fre
   if (face === null) return null;
   const p = oneProfile(ctx); return p && { ...p, fresh: false };
 }
-/** The body the sketch was drawn on, while it is still a body of the part. */
+/** The solid body the sketch was drawn on, while it is still a body of the part (open surface sheets cannot be solid-boolean targets). */
 function baseOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | null {
   if (!node.on) return null;
   const index = ctx.bodies.findIndex(b => { const r = refOf(b); return r.node === node.on!.node && r.side === node.on!.side; });
-  return index >= 0 ? { ref: node.on, index } : null;
+  if (index < 0 || ctx.bodies[index]?.topology?.kind === 'sheet') return null;
+  return { ref: node.on, index };
 }
 const opFields = (base: boolean): Field[] => base ? [{ key: 'op', label: 'Operation', kind: 'choice', options: [{ value: 'join', label: 'Join to body' }, { value: 'new', label: 'New body' }, { value: 'cut', label: 'Cut from body' }] }] : [];
 const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
@@ -279,7 +280,7 @@ export const extrudeCommand: Command = {
     }
     if (v.depth === 'to-face') {
       const target = extrudeEndFaceTarget(ctx, v);
-      steps.push({ label: 'End face', text: target?.face ?? 'Pick a planar end face', done: !!target });
+      steps.push({ label: 'End face', text: target?.face ?? 'Pick an opposing parallel planar face', done: !!target });
     }
     return steps;
   },
@@ -994,16 +995,22 @@ function thinDirectCurves(ctx: Ctx) {
   return out;
 }
 
+function isSolidThinTarget(body: BodyResult | undefined): body is BodyResult {
+  return !!body && body.topology?.kind !== 'sheet' && !body.band && !body.role;
+}
+
 function thinTargetRef(ctx: Ctx, p: ReturnType<typeof extrudeProfile>, v: Values): BodyRef | null {
   if (typeof v.target === 'string' && v.target) {
     const hit = ctx.bodies.find(b => b.key === v.target);
-    if (hit) return refOf(hit);
+    if (isSolidThinTarget(hit)) return refOf(hit);
   }
   const base = p ? baseOf(ctx, p.node)?.ref ?? null : null;
   if (base) return base;
-  const picked = ctx.selection.bodies[0] !== undefined ? ctx.bodies[ctx.selection.bodies[0]]
-    : ctx.selection.faces[0] !== undefined ? ctx.bodies[ctx.selection.faces[0].body]
-      : ctx.bodies.find(b => !b.band && !b.role);
+  const pickedBody = ctx.selection.bodies[0] !== undefined ? ctx.bodies[ctx.selection.bodies[0]] : undefined;
+  const pickedFaceBody = ctx.selection.faces[0] !== undefined ? ctx.bodies[ctx.selection.faces[0].body] : undefined;
+  const picked = isSolidThinTarget(pickedBody) ? pickedBody
+    : isSolidThinTarget(pickedFaceBody) ? pickedFaceBody
+      : ctx.bodies.find(isSolidThinTarget);
   return picked ? refOf(picked) : null;
 }
 
@@ -1029,7 +1036,7 @@ export const thinExtrudeCommand: Command = {
     const p = extrudeProfile(ctx);
     const direct = thinDirectCurves(ctx);
     const isOpen = !!direct?.length || (!!p && (isOpenSketch(p.node) || p.node.profile === 'curve'));
-    const hasBodies = ctx.bodies.length > 0;
+    const hasBodies = ctx.bodies.some(isSolidThinTarget);
     const fields: Field[] = [
       { key: 'wallThickness', label: 'Thickness', kind: 'mm', min: 0.05 },
       { key: 'wallSide', label: 'Side', kind: 'choice', options: [
