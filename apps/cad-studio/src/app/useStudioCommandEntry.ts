@@ -12,6 +12,7 @@ import { offsetFaceLaunchView } from '../viewport/offsetFaceLaunchView';
 import type { ViewportHandle } from '../viewport/Viewport';
 import { commandLaunchContext } from './commandLaunchContext';
 import type { Active } from './commandState';
+import { DEFAULT_HUD_TEXT } from './defaultSketchFont';
 import { newFilletActive, type FilletType } from './filletFamily';
 import { LINKED_INSET_EXTRUDE } from './roundedInsetCommand';
 
@@ -91,6 +92,9 @@ export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initi
   const ownsModel = cmd.id === 'extrude' && join.available && isIndependentExtrudeJoinProfile(startCtx)
     ? join.captureOwner() : undefined;
   const values = { ...(cmd.defaults?.(startCtx) ?? {}), ...initial };
+  if ((cmd.id === 'text' || cmd.id === 'text-relief') && initial?.text === undefined && values.text === '') {
+    values.text = DEFAULT_HUD_TEXT;
+  }
   if (cmd.id === 'offset-face' && viewport.current) {
     const view = offsetFaceLaunchView(cmd, startCtx, values, viewport.current.camera.basis().forward);
     if (view) viewport.current.setView(view);
