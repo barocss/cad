@@ -307,6 +307,12 @@
   min-width: 0;
 }
 
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-parts-tools {
+  overflow: visible;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-domain-tools::-webkit-scrollbar {
   display: none;
 }

@@ -691,7 +691,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
     )}
 
     {effectiveDomain === 'parts' && (
-      <div className="model-command-groups ribbon-domain-tools" role="group" aria-label="Parts & Mechanical commands">
+      <div className="model-command-groups ribbon-parts-tools" role="group" aria-label="Parts & Mechanical commands">
         {PARTS_SPLITS.map(spec => (
           <SplitToolButton
             key={spec.id}

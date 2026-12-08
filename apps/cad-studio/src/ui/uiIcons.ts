@@ -58,6 +58,7 @@ export const UI_ICONS: Readonly<Record<string, LucideIcon>> = {
   healing: Bandage,
   help: CircleHelp,
   history: History,
+  hub: Network,
   image: Image,
   info: Info,
   ink_eraser: Eraser,
