@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Values } from '@barocss/cad-model/app/commands';
 import { activeKey, type Active } from '../app/commandState';
+import { attachCommandDefaultFont } from '../app/defaultSketchFont';
 import { filletStationInputKey } from '../app/filletEndpoints';
 import type { FilletPickedEdgeRequest } from '../app/filletPickedEdgeHighlight';
 import { FontUpload } from '../app/fontUpload';
@@ -12,12 +13,7 @@ export function useStudioCommandSession() {
   const activeStore = useMemo(() => createValueStore<Active | null>(null), []);
   const commandApply = useMemo(createCommandApplyQueue, []);
   const fontUpload = useMemo(() => new FontUpload(), []);
-  useEffect(() => {
-    const sync = () => fontUpload.sync(activeStore.get()?.ctx ?? null);
-    sync();
-    const unsubscribe = activeStore.subscribe(sync);
-    return () => { unsubscribe(); fontUpload.sync(null); };
-  }, [activeStore, fontUpload]);
+  useEffect(() => attachCommandDefaultFont(activeStore, fontUpload), [activeStore, fontUpload]);
   const hudValues = useRef<Values | null>(null);
   useSyncExternalStore(activeStore.subscribe, () => activeKey(activeStore.get(), hudValues.current));
   useSyncExternalStore(activeStore.subscribe, () => filletStationInputKey(activeStore.get()));
