@@ -96,5 +96,13 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
       code: cause.code,
     };
   }
+  if (isRefusal(cause, 'PRIMITIVE_SIZE')) {
+    return {
+      title: 'Invalid dimensions',
+      hint: cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, ''),
+      detail: cause.message,
+      code: cause.code,
+    };
+  }
   return { title: 'Invalid input', hint: String(cause), detail: '' };
 }
