@@ -61,6 +61,9 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bframe member\b|\bgusset\b/.test(lower)) {
     return { kind: 'frame', badge: 'Frame', pill: 'Requires: Frame member', reason, action: 'pick' };
   }
+  if (/\bplanar face\b.*\bwall\b|\bouter wall\b.*\bthrough-bore\b/.test(lower)) {
+    return { kind: 'face', badge: 'Face', pill: 'Requires: Face', reason, action: 'pick' };
+  }
   if (/\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/.test(lower)) {
     return { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', reason, action: 'pick' };
   }
