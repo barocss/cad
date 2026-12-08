@@ -16,6 +16,7 @@ import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { hasActiveExpressionEditor } from '../app/expressionReferenceBridge';
 import { drivingKeys, sketchMarks, type MarkHandlers } from '../ui/SketchMarks';
+import { isDenseSketchOutline } from '../ui/sketchPresentation';
 import { InlineSketchDimension } from '../ui/InlineSketchDimension';
 import type { ScreenBox } from '../ui/sketchConstraintMarkLayout';
 import type { OrbitCamera } from './camera';
@@ -347,24 +348,25 @@ export function drawSketchOverlay({
     }
     const underIndex = items.length;
     const ell = isSettled(s) && !!s.ellipse && ellipseMatches(s); // (An ellipse's 96 tiny arcs get no radius labels or centre dots; its centre and axis ends are marked instead.)
+    const dense = !ell && isDenseSketchOutline(s.points.length);
     if (ell) [s.ellipse!.center, ...[0, 1, 2, 3].map(k => s.points[k * s.points.length / 4])].forEach((q, i) => { const p = P(q[0], q[1]); items.push(<circle key={'ep' + i} cx={p[0]} cy={p[1]} r={3.5} className="sk-point" />); });
-    else pts.forEach((p, i) => items.push(<circle key={'p' + i} cx={p[0]} cy={p[1]} r={3.5} className="sk-point" />));
+    else if (!dense) pts.forEach((p, i) => items.push(<circle key={'p' + i} cx={p[0]} cy={p[1]} r={3.5} className="sk-point" />));
     const csp = closedSplineOf(s); // (D353: handles only on a closed spline, whose radius chips are hidden so they do not cover them)
     if (csp) items.push(...splineHandleMarks(csp, P));
-    (s.tangents ?? []).forEach(j => { const p = pts[j]; if (p) items.push(<g key={'tg' + j}><rect x={p[0] + 6} y={p[1] - 22} width={16} height={15} rx={3} className="cons-chip" /><text x={p[0] + 14} y={p[1] - 11} textAnchor="middle" className="cons-text">T</text></g>); });
+    if (!dense) (s.tangents ?? []).forEach(j => { const p = pts[j]; if (p) items.push(<g key={'tg' + j}><rect x={p[0] + 6} y={p[1] - 22} width={16} height={15} rx={3} className="cons-chip" /><text x={p[0] + 14} y={p[1] - 11} textAnchor="middle" className="cons-text">T</text></g>); });
     const n = s.points.length;
     for (let i = 0; i < (s.closed ? n : n - 1); i++) {
       const a = s.points[i], b = s.points[(i + 1) % n], bulge = s.bulges?.[i] ?? 0;
       if (bulge) {
         const arc = arcOf(a, b, bulge), t = arc.start + arc.sweep / 2, m = P(arc.center[0] + arc.radius * Math.cos(t), arc.center[1] + arc.radius * Math.sin(t));
-        const cc = P(arc.center[0], arc.center[1]); if (!ell) items.push(<circle key={'ac' + i} cx={cc[0]} cy={cc[1]} r={2} className="sk-point" />);
-        if (s.closed && !s.pending && !csp && !ell && !driving.has('rad' + i)) items.push(label(m[0], m[1] - 18, 'R' + fmtLen(arc.radius), 'rad' + i));
-        if ((s.equalRadii ?? []).some(p => p.includes(i))) items.push(<g key={'eq' + i}><rect x={m[0] + 30} y={m[1] - 26} width={16} height={15} rx={3} className="cons-chip" /><text x={m[0] + 38} y={m[1] - 15} textAnchor="middle" className="cons-text">=</text></g>);
-        if ((s.concentric ?? []).some(p => p.includes(i))) items.push(<circle key={'oc' + i} cx={cc[0]} cy={cc[1]} r={6} className="sk-guide" fill="none" />);
+        const cc = P(arc.center[0], arc.center[1]); if (!ell && !dense) items.push(<circle key={'ac' + i} cx={cc[0]} cy={cc[1]} r={2} className="sk-point" />);
+        if (s.closed && !s.pending && !csp && !ell && !dense && !driving.has('rad' + i)) items.push(label(m[0], m[1] - 18, 'R' + fmtLen(arc.radius), 'rad' + i));
+        if (!dense && (s.equalRadii ?? []).some(p => p.includes(i))) items.push(<g key={'eq' + i}><rect x={m[0] + 30} y={m[1] - 26} width={16} height={15} rx={3} className="cons-chip" /><text x={m[0] + 38} y={m[1] - 15} textAnchor="middle" className="cons-text">=</text></g>);
+        if (!dense && (s.concentric ?? []).some(p => p.includes(i))) items.push(<circle key={'oc' + i} cx={cc[0]} cy={cc[1]} r={6} className="sk-guide" fill="none" />);
         continue;
       }
-      glyph(a, b, 'p' + i, i);
-      if (s.closed && !s.pending && !driving.has('len' + i)) {
+      if (!dense) glyph(a, b, 'p' + i, i);
+      if (s.closed && !s.pending && !dense && !driving.has('len' + i)) {
         const m = P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
         items.push(lengthLabel(m[0], m[1], fmtLen(Math.hypot(b[0] - a[0], b[1] - a[1])), 'len' + i, pts, s));
       }

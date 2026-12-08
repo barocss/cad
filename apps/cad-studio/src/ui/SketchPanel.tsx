@@ -7,7 +7,7 @@ import { slotWidth } from '../sketch/slotWidth';
 import { slotCentre } from '../sketch/slotCentre';
 import { VertexPlaneSummary } from './VertexPlaneSummary';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
-import { formatSketchRefusalMessage, SKETCH_MODIFY_TOOL_HINTS, SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
+import { formatSketchRefusalMessage, isDenseSketchOutline, SKETCH_MODIFY_TOOL_HINTS, SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
 import { sketchProfileSummary, sketchStatus, type SketchBadgeTone } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
@@ -609,7 +609,9 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
             },
           })}</>;
       })()}
-      {s?.kind === 'polygon' && !ell && <><div className="pts pts-4" role="group" aria-label="Outline points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr) minmax(112px, 1.1fr)' }}>
+      {s?.kind === 'polygon' && !ell && (() => {
+        const densePoints = isDenseSketchOutline(s.points.length);
+        const pointsTable = <div className="pts pts-4" role="group" aria-label="Outline points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr) minmax(112px, 1.1fr)' }}>
         <span /><span>X</span><span>Y</span><span>Edge</span>
         {s.points.map((p, i) => {
           const n = s.points.length, b = s.bulges?.[i] ?? 0, hasEdge = s.closed || i < n - 1;
@@ -699,7 +701,16 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
               )}</span> : <span key={'e' + i} />,
           ];
         })}
-      </div>
+      </div>;
+        return <>
+          {densePoints ? (
+            <details className="sk-solver-diagnostics" data-dense-outline-points onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            }}>
+              <summary>Outline points ({s.points.length})</summary>
+              {pointsTable}
+            </details>
+          ) : pointsTable}
       {exprField && exprField.owner === s && (exprField.id.startsWith('len') || exprField.id.startsWith('rad')) && (() => {
         const liveEval = evalExprText(exprField.text, exprField.boundParam);
         const msg = exprField.error ?? liveEval.previewText;
@@ -720,7 +731,8 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
             ))}
           </div>
         ) : null;
-      })()}</>}
+      })()}</>;
+      })()}
       {s?.kind === 'polygon' && !s.closed && !openLineEditable && s.points.some((_, i) => i < s.points.length - 1 && !(s.bulges?.[i] ?? 0)) && (
         <div className="cad-scope-row muted small">
           <span>Open polyline</span>
