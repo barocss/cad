@@ -199,6 +199,8 @@ export const sidebar = [
           { text: 'Direct modeling & history-free edits', link: '/studio/modeling/direct-modeling', lane: 'outer' },
           { text: 'Freeform NURBS surfacing & SubD', link: '/studio/modeling/surfacing-subd', lane: 'outer' },
           { text: 'Sheet metal & machine elements', link: '/studio/modeling/sheet-metal-gears', lane: 'outer' },
+          { text: 'Mechanical parts & power transmission', link: '/studio/modeling/mechanical-parts', lane: 'outer' },
+          { text: 'Mesh, reverse engineering & lattices', link: '/studio/modeling/mesh-reverse-engineering', lane: 'outer' },
           {
             text: 'Sketches',
             link: '/studio/sketches',

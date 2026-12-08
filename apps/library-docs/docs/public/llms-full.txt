@@ -7994,6 +7994,8 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Finned heatsinks, bolt-circle flanges, boolean cuts, symmetric halves | **Union**, **Subtract**, **Intersect**, **Linear pattern**, **Circular pattern**, **Mirror**, **Align** | [Booleans, patterns & precision placement](/studio/modeling/booleans-patterns) |
 | Double-curved canopies, aerodynamic fairings, organic SubD pods | **Surface patch**, **Ruled surface**, **Boundary fill**, **Thicken**, **SubD box**, **Edit cage** | [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd) |
 | Press-brake trays, flat-pattern DXF, involute gears, helical springs | **Sheet plate**, **Flange**, **Perforate**, **Spur gear**, internal gear, helical spring | [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears) |
+| Stepped shafts, keyways, bearings, pulleys, sprockets, belts, fasteners & threads | **Shaft**, **Key**, **Keyway**, **Coupling**, **Retaining ring**, **Bearing**, **Pulley**, **Sprocket**, **Belt or chain**, **Fastener**, **Dowel pin**, **Mount**, **Smooth screw**, **Thread** | [Mechanical parts & power transmission](/studio/modeling/mechanical-parts) |
+| Scan reverse engineering, mesh decimation, cell grids, hollow shells & Gyroid lattices | **Convert mesh to CAD**, **Fit section curves**, **Decimate**, **Cell grid**, **Hollow for printing**, **Fill with a lattice**, **Split to fit the bed** | [Mesh, reverse engineering & additive lattices](/studio/modeling/mesh-reverse-engineering) |
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
 | Off-axis planes, tangent/midplane datums, smart edge selection & ISO 286 fits | **Midplane**, **Tangent plane**, **Plane at angle**, **Plane along path**, **Construct point**, **Construct axis**, **Select Edge Loop**, **Select Sharp Edges**, **Fit class**, **Fit pair** | [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums) |
 | History-free direct edits, beveled stock ramps & multi-surface solid closure | **Pivot face**, **Remove History**, **Offset face**, **Replace face**, **Transform face**, **Delete face**, **Boundary fill**, Direct NURBS poles | [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling) |
@@ -9217,6 +9219,150 @@ Switch to the **Parts** tab in the Design ribbon for parametric mechanical compo
 - [Plastic enclosures, reliefs, wraps & additive mesh tools](/studio/modeling/plastic-enclosures)
 - [2D Drawings & flat-pattern DXF export](/studio/drawings)
 - [Assemblies & gear-ratio mates](/studio/assemblies)
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/mechanical-parts -->
+
+# Mechanical Parts, Shafts, Bearings & Drives
+
+Generate precision machine elements directly from the **Parts** ribbon without modeling teeth, grooves, or keyseats from scratch. BaroCSS CAD keeps every purchased or machined standard part traceable to explicit engineering rows (never silent hidden assumptions), and automatically couples mating gears, belts, shafts, bearings, and retaining rings.
+
+## 1. Shafts, Keys, Bearings & Retaining Rings (**Parts**)
+
+Build complete coaxial drivetrain stacks with concentric shoulders, keyseats, circlip grooves, and rolling bearings:
+
+| Command | Ribbon location | Key inputs & behavior |
+|---|---|---|
+| **Shaft** (`shaft`) | **Parts** → **Shafts & Keys** | Multi-stepped concentric shaft along Z with diameter/length per step, shoulder chamfers/fillets, optional keyseats, retaining-ring grooves, and cross-holes |
+| **Key** (`key`) | **Parts** → **Shafts & Keys** | Parallel or feather key sized to a shaft keyseat (supports ISO 286 width **Fit class**) |
+| **Keyway** (`keyway`) | **Parts** → **Shafts & Keys** | Cuts a matching broached hub keyway on a bore face sized to the shaft/key width |
+| **Coupling** (`coupling`) | **Parts** → **Shafts & Keys** | Shaft coupling generated from a loaded coupling row (`bore` pair, `outside` Ø, `length`, `rotation`) |
+| **Retaining ring** (`retaining-ring`) | **Parts** → **Shafts & Keys** | External or internal circlip / snap ring seated directly into a shaft or housing groove |
+| **Bearing** (`bearing`) | **Parts** (direct) | Deep-groove ball or roller bearing mounted cleanly onto a chosen shaft step (`against` shoulder start or end) using rows loaded in **Library** |
+
+![Coaxial Shaft–Bearing Stack with stepped shaft, dual 6204 bearings, bore housing, and retaining ring in the Parts ribbon](/shots/studio/modeling/part5-mesh-parts/stage-03-shaft-bearing-stack.jpg)
+
+## 2. Belt & Chain Drives (**Parts** → **Belt & Chain**)
+
+Load your shop's chain, timing-belt, V-belt, or flat-belt profile rows in **Library** (see [Shop rows](/studio/rows)), then drop wheels and automatically wrap the coupled belt or chain around them:
+
+| Command | Supported drive row kinds | Key inputs & behavior |
+|---|---|---|
+| **Pulley** (`pulley`) | `timing-belt`, `v-belt`, `flat-belt` | Generates toothed timing pulleys (`teeth`), multi-groove V-belt sheaves (`diameter`, `grooves`), or crowned flat-belt pulleys (`diameter`, `width`, `crown`, `bore`) |
+| **Sprocket** (`sprocket`) | `chain` | Roller-chain sprocket (`teeth`, `tip`, `width`, optional hub `seat` and `bore`) |
+| **Belt or chain** (`belt-drive`) | `timing-belt`, `v-belt`, `flat-belt`, `chain` | Select 2 matching **Pulley** or **Sprocket** bodies — automatically computes center distance, tangent wrap geometry, and chain link rounding (`whole` / `even`) |
+
+![Two multi-groove SPZ V-belt pulleys connected by an automatic tangent Belt or chain wrap beside a DIN 740 jaw Coupling](/shots/studio/modeling/part5-mesh-parts/stage-04-pulley-belt-drive.jpg)
+
+### Same V-belt pulley drive & coupling via Shop Rows + features
+
+Every drive row cites its standard or datasheet explicitly (`source` or `estimate: true`) — no hidden catalogue guesses:
+
+```json
+{
+  "drives": {
+    "version": 1,
+    "rows": [
+      { "kind": "v-belt", "id": "spz", "angle": 34, "datumWidth": 8.5, "aboveDatum": 2.0, "belowDatum": 9.0, "spacing": 12, "edge": 8, "thickness": 8, "source": "ISO 4184 SPZ" },
+      { "kind": "coupling", "id": "jaw-40", "bore": [12, 16], "outside": 36, "length": 44, "source": "DIN 740 Jaw" }
+    ]
+  },
+  "nodes": [
+    { "kind": "pulley", "row": "spz", "diameter": 56, "grooves": 2, "bore": 14, "center": [-55, 0], "generator": "pulley@0" },
+    { "kind": "pulley", "row": "spz", "diameter": 86, "grooves": 2, "bore": 20, "center": [55, 0], "generator": "pulley@0" },
+    { "kind": "belt", "row": "spz", "wheels": [0, 1], "generator": "belt@0" },
+    { "kind": "coupling", "row": "jaw-40", "center": [-55, -72], "generator": "coupling@0" }
+  ]
+}
+```
+
+## 3. Standard Hardware, Mounts, Springs, Cams & Helical Threads
+
+| Command | Ribbon location | What it creates |
+|---|---|---|
+| **Fastener** (`fastener`) | **Parts** | Standard hex/socket head bolts, nuts, and washers tracked automatically as purchased items in [BOM and quotes](/studio/bom) |
+| **Dowel pin** (`pin`) | **Parts** | Precision alignment dowel pin for locating mating plates or shaft collars |
+| **Mount** (`mount`) | **Parts** | Parametric motor/sensor mounting pattern or bracket interface (e.g. NEMA bolt circles & pilot bosses) |
+| **Spring** (`spring`) & **Cam** (`cam`) | **Parts** | Exact helical coil spring and dwell/lift cam profiles (see [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)) |
+| **Gears** (`gear`, `gear-mesh`, `gear-rack`, `internal-gear`, `bevel-gear`, `worm-pair`) | **Parts** → **Gears** | Full involute gear family with automatic pitch-circle meshing and coupled racks (see [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)) |
+| **Smooth screw** (`smooth-screw`) | **Solid** primitives | Single-sketch helical screw / auger solid swept with smooth twist |
+| **Thread** (`face-thread`) | **Solid** | Exact ISO 68-1 helical B-spline thread on external shafts (with `Relief groove`) or internal holes (with `Clearance on a bolt`) |
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Bearing** / **Pulley** / **Sprocket** reports missing row | No matching row is loaded in the document's shop rows | Open **Library** in the top bar and load your bearing or drive rows (see [Shop rows](/studio/rows)) |
+| **Belt or chain** disabled | Fewer than 2 compatible wheels selected, or wheels use different drive rows | <kbd>Shift</kbd>-click 2 **Pulley** or 2 **Sprocket** bodies sharing the same drive row ID |
+| **Keyway** disabled | Selected face is not a cylindrical bore | Pick the inner cylindrical bore face of the mating hub first |
+
+## Related guides
+
+- [Sheet metal, CNC joinery & gears](/studio/modeling/sheet-metal-gears)
+- [Construction datums, smart selection & ISO fits](/studio/modeling/construction-datums)
+- [Shop rows](/studio/rows) and [BOM and quotes](/studio/bom)
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/mesh-reverse-engineering -->
+
+# Mesh, Reverse Engineering & Additive Printing
+
+Turn imported STL, OBJ, or 3D scan meshes back into exact editable B-rep solids; slice mesh sections directly into constrained 2D sketches; simplify and repair faceted scans; and prepare parts for resin or powder 3D printing with **Hollow for printing**, **Fill with a lattice**, **Split to fit the bed**, and **Cell Grid**.
+
+## 1. Mesh ribbon command reference (**Mesh**)
+
+Switch to the **Mesh** tab in the **Design** workspace ribbon to access all seven mesh, reverse-engineering, and additive tools:
+
+| Command | Selection precondition | Key HUD options & behavior |
+|---|---|---|
+| **Convert to B-Rep** (`convert-mesh-to-cad`) | 1 imported mesh body (STL / OBJ / scan) | Recognizes planar, cylindrical, conical, and spherical faces into a watertight editable B-rep solid exportable to STEP (`Planar angle`, `Smooth angle`, `Unrecognized regions`: `Preserve facets` or `Triangulate planar`) |
+| **Fit section curves** (`fit-mesh-section`) | 1 mesh or solid body (not a point cloud) | Slices the body with an `XY`, `XZ`, or `YZ` plane at `Offset` (mm) and fits closed 2D lines, circular arcs, and circles ready for **Extrude** or **Revolve** |
+| **Simplify mesh** (`decimate`) | 1 mesh body | Quadric edge-collapse decimation that preserves region boundaries and open edges (`Keep %`, `Max error`, `Crease angle`) |
+| **Hollow for printing** (`hollow`) | 1 solid body | Hollows a solid part to uniform `Wall` thickness while keeping its outer surface exact and adding a `Drain Ø` hole into each internal cavity (requires `0 < Voxel ≤ Wall / 2`) |
+| **Fill with a lattice** (`lattice`) | 1 hollowed body | Fills a hollowed part with a Gyroid TPMS lattice mesh body inside the exact outer wall (`Cell` mm, `Band k`, `Voxel` mm) with drainage into each empty region |
+| **Split to fit the bed** (`split-bed`) | 1 solid body | Cuts an oversized part into printable pieces joined by `Dowel` (separate pin) or `Plug` (integrated pin) connectors (`Pin Ø`, `Pin length`, `Per cut`, `Fit (radial)`, `Wall round a bore`) |
+| **Cell Grid** (`cell-grid`) | 1 planar, cylindrical, or curved face | Creates a raised knurl/grip pad (`emboss`) or blind/through perforation array (`diamond`, `hex`, `square`, `circle`) with configurable cell size, wall width, depth, and border margin |
+
+![Mesh ribbon active with an embossed hexagonal Cell Grid grip pad applied directly to the top face of a 72 × 48 × 14 mm housing](/shots/studio/modeling/part5-mesh-parts/stage-01-mesh-cell-grid.jpg)
+
+## 2. Reverse-engineering workflow (STL / OBJ / Point Cloud → Exact STEP)
+
+When starting from a 3D scan (`.ply`, `.xyz`, `.pts`, `.e57`) or triangle mesh (`.stl`, `.obj`):
+
+1. *Inspect & repair*: Open the imported mesh and use the Mesh Repair & Circle Inspector tools to close open boundaries, remove degenerate facets, or measure cylindrical scan bosses.
+2. *Simplify if needed*: Run **Simplify mesh** (`Keep %` or `Max error`) on dense multi-million-triangle scans so downstream operations stay responsive.
+3. *Choose your B-rep conversion path*:
+   - Use **Convert to B-Rep** when the mesh is a prismatic or mechanical part with clean planes, cylinders, cones, and spheres. Once converted, you can run native **Fillet**, **Chamfer**, **Hole**, **Offset face**, and exact STEP export.
+   - Use **Fit section curves** when you want clean parametric sketches extracted from cross-sections (`XY`, `XZ`, `YZ` at typed `Offset` mm) to rebuild the part with editable **Extrude**, **Revolve**, or **Loft** features.
+4. *Reference datums on scans*: Use **Construct point**, **Construct axis**, and **3-point plane** to establish clean datum frames directly from snapped scan points.
+
+## 3. Additive printing: Hollow, Gyroid TPMS Lattice & Bed Split
+
+Prepare thick solids for SLA resin, SLS nylon, or FFF printing while preserving exact CAD outer tolerances:
+
+1. Start with a single watertight solid body.
+2. Run **Hollow for printing** and set `Wall` (e.g. `3` mm), `Voxel` (`≤ Wall / 2`, e.g. `1.2` mm), and `Drain Ø` (`5` mm) so uncured resin or loose powder escapes cleanly.
+3. With the hollowed part selected, run **Fill with a lattice** (`Cell`: `9` mm, `Band k`: `0.65`, `Voxel`: `1.2` mm) to generate a separate Gyroid TPMS infill mesh body seated cleanly inside the hollowed shell.
+4. Toggle **Ghost** on the outer shell in the Browser tree to inspect the internal Gyroid lattice structure before exporting **3MF** or sending to a slicer.
+
+![Hollow for printing (3 mm wall, Ø5 mm drain) paired with a Gyroid TPMS Fill with a lattice infill body inside the ghosted outer shell](/shots/studio/modeling/part5-mesh-parts/stage-02-hollow-lattice.jpg)
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Hollow for printing** refuses `Voxel` size | Voxel resolution `h` exceeds half the wall thickness (`t / 2`) | Lower `Voxel` so `0 < Voxel ≤ Wall / 2` (for example `Wall = 3`, `Voxel = 1.2`) |
+| **Fill with a lattice** disabled | The body has not been hollowed yet, or multiple bodies are present | Run **Hollow for printing** on a single body first, then apply **Fill with a lattice** |
+| **Convert to B-Rep** or **Simplify mesh** disabled | Selected body is already a native B-rep solid rather than an imported mesh | Import an `.stl` or `.obj` mesh body first |
+| **Split to fit the bed** refuses | Part already fits inside the active printer build volume or has multiple bodies | Select a single oversized body and check the active printer profile in **Manufacture** |
+
+## Related guides
+
+- [Plastic enclosures, reliefs & wraps](/studio/modeling/plastic-enclosures)
+- [Mechanical parts, shafts & belt drives](/studio/modeling/mechanical-parts)
+- [Manufacturing](/studio/manufacturing)
 
 ---
 
