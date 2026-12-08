@@ -67,6 +67,12 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/.test(lower)) {
     return { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', reason, action: 'pick' };
   }
+  if (/\bplanar skin face\b/.test(lower)) {
+    return { kind: 'face', badge: 'Face', pill: 'Requires: Sheet face', reason, action: 'pick' };
+  }
+  if (/\bconnected edges\b.*\bsketch\b/.test(lower)) {
+    return { kind: 'edge', badge: 'Ed/Sk', pill: 'Requires: Edge or Sketch', reason, action: 'pick' };
+  }
   if (/\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/.test(lower)) {
     return { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', reason, action: 'sketch' };
   }
