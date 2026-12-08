@@ -8,6 +8,7 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 
 | What you want to build | Primary tools | Playbook |
 |---|---|---|
+| Understand Point, Edge, Face, Body & Multi-Pick selection rules | **Pick all** / **Faces** / **Edges** / **Bodies**, **Select** (`Box` / `Lasso`), prerequisite badges | [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system) |
 | Brackets, plates, bosses, pockets, turned shafts | **Box**, **Cylinder**, **Sketch**, **Extrude**, **Thin extrude**, **Revolve**, **Hole** | [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics) |
 | Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |
 | Multi-section nozzles, ducts, curved tubes, twisted/tapered 3D rails | **Loft**, **Sweep**, **Pipe**, exact NURBS sweep | [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe) |
@@ -59,7 +60,7 @@ Studio tracks the geometric kind of every body in your model tree. Which **Creat
 
 ## Selection preconditions cheat sheet
 
-The most common reason a modeling command appears disabled in the ribbon is its selection precondition. Select the required geometry in the viewport or Browser tree *first*, then click the tool (or press its shortcut):
+The most common reason a modeling command appears disabled in the ribbon is its selection precondition (shown directly by its amber micro-badge and `Requires: …` tooltip). Select the required geometry in the viewport or Browser tree *first*, then click the tool (or press its shortcut). For the complete entity-first matrix (*Point · Edge · Planar Face · Cylindrical Face · Body · Multi-Pick*) plus **Pick filter**, **Box** / **Lasso**, and saved body selections, see [Selection system: Point, Edge, Face, Body & Multi-Pick](/studio/modeling/selection-system):
 
 | Command | Shortcut | Select first (activation rule) | Result |
 |---|---|---|---|

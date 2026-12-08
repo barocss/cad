@@ -190,6 +190,7 @@ export const sidebar = [
         lane: 'outer',
         collapsed: true,
         items: [
+          { text: 'Selection system: Point, Edge, Face & Body', link: '/studio/modeling/selection-system', lane: 'outer' },
           { text: 'Solid basics: Sketch, Extrude, Revolve & Hole', link: '/studio/modeling/solid-basics', lane: 'outer' },
           { text: 'Fillet, Chamfer, Shell & Draft', link: '/studio/modeling/fillet-chamfer-shell', lane: 'outer' },
           { text: 'Loft, Sweep & Pipe', link: '/studio/modeling/loft-sweep-pipe', lane: 'outer' },
