@@ -10,6 +10,16 @@ Switch runtimes directly from the Chat header without restarting Studio:
 2. **Local CLI bridge.** Connect Studio to your signed-in local CLI session without exposing credentials to the browser.
 3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [Headless CLI & MCP Server](/agent/cli) for 1-command setup.
 
+## Instant CAD (0 ms offline local parametric copilot)
+
+Even without connecting an external API key or cloud runtime, click **Instant CAD** in the AI Chat header to switch into the zero-latency offline parametric copilot (click **Agent Chat** to switch back):
+
+- *Prompt-to-B-Rep in 0 ms*: Describe a bracket, flange, housing, or plate (in English or Korean) to synthesize a watertight parametric `.bcad` solid with automatic DFM checks and a visual **Feature DAG**.
+- *Incremental follow-ups & bidirectional Specs sync*: Send follow-up edits (such as height/wall adjustments or bolt-size changes) or drag sliders in the left **Specs** tab — both stay synchronized so subsequent prompts build on top of your latest slider values.
+- *Per-turn restore & undo*: Restore any earlier turn snapshot or step back with **Undo** without losing your chat history, or start fresh with **Clear chat**.
+
+![Instant CAD offline parametric copilot generating a 60 x 60 x 8 mm NEMA-17 bracket with four M4 holes, synchronized Specs parameters, DFM pass readout, and interactive Feature DAG](/shots/agent/instant-parametric-copilot.jpg)
+
 ## ⌘K 3D Spatial Pin & Floating Proposal Bar
 
 You do not need to type coordinates or feature IDs in a sidebar chat:
@@ -34,6 +44,7 @@ Need multiple design directions at once? Open the [Generative Variant Explorer](
 - **People own shop standards:** The agent cannot fabricate or load its own fastener/casting tables (`[ROWS_NOT_FROM_PERSON]`).
 - **Explicit approval for high-impact edits:** At default autonomy (`L2`), single-feature parameter tweaks and initial empty-part builds apply directly (with instant **Undo**). Structural edits, assemblies, mates, drawings, robot settings, and locked parts always wait in a reviewable proposal. See [Proposals and autonomy](/agent/proposals).
 - **Concurrent editing:** Keep modeling while a turn runs — non-colliding changes merge automatically, while colliding edits surface cleanly as proposals.
+- **Task Run approval history & repair:** For multi-step task runs, expand **Approval history** inside the chat panel to inspect previously approved checkpoints, click **Check working model** to re-verify your current geometry against approved requirements, and click **Prepare repair** if subsequent manual edits caused a regression.
 
 ## Example turn flow
 
