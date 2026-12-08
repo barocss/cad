@@ -461,7 +461,7 @@ function StudioShell() {
         '--chat-col-w': '0px',
         '--topbar-h': '38px',
         '--ribbon-h': rendering || drawing ? '0px' : workspace === 'Design' && !sketch ? '112px' : '42px',
-        '--chrome-top': rendering || drawing ? '38px' : workspace === 'Design' && !sketch ? '130px' : '80px',
+        '--chrome-top': rendering || drawing ? '38px' : workspace === 'Design' && !sketch ? '150px' : '80px',
         '--rail-w': '0px',
       } as CSSProperties}
     >
