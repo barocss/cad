@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server.browser';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
 import { Dock } from '../src/layout/Dock.tsx';
+
+test('#1988 StudioTopBar inspector toggle stays neutral (no permanent yellow accent) when dock is open', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/ui/StudioTopBar.tsx'), 'utf8');
+  const idx = src.indexOf('className="inspector-nav-btn"');
+  assert.ok(idx >= 0, 'inspector-nav-btn must exist in StudioTopBar.tsx');
+  const snippet = src.slice(idx, idx + 320);
+  assert.match(snippet, /state="idle"/, 'inspector toggle must use neutral idle state instead of permanent yellow accent');
+  assert.match(snippet, /aria-pressed=\{inspector\.open\}/, 'inspector toggle keeps aria-pressed state');
+  assert.match(snippet, /aria-label=\{inspector\.open \? 'Close the dock' : 'Open the dock'\}/);
+});
 
 test('#1849 Dock with hideStrip eliminates the wasted 44px .dock-strip column and anchors sheet flush to chat edge', () => {
   const closedHtml = renderToStaticMarkup(
