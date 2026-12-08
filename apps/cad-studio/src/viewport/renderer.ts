@@ -210,33 +210,70 @@ const BG_FS = `#version 300 es
 precision highp float; in vec2 vUV; uniform vec3 uTop; uniform vec3 uBottom; out vec4 o;
 void main(){ vec3 c=mix(uBottom,uTop,vUV.y); float v=length(vUV-vec2(0.5,0.6)); c*=1.0-0.14*v*v; o=vec4(c,1.0); }`;
 
-// Depth-only SSAO: samples a spiral around each pixel and darkens where nearby geometry is in front.
-const AO_FS = `#version 300 es
+// Depth-only SSAO pass 1: per-pixel Interleaved Gradient Noise rotated spiral with radial falloff.
+export const AO_FS = `#version 300 es
 precision highp float; in vec2 vUV;
-uniform sampler2D uColor; uniform sampler2D uDepth; uniform vec2 uTexel; uniform float uNear; uniform float uFar; uniform float uOrtho;
+uniform sampler2D uDepth; uniform vec2 uTexel; uniform float uNear; uniform float uFar; uniform float uOrtho;
 uniform float uRadius; uniform float uFocal; uniform float uStrength; uniform float uOrthoPixel; out vec4 o;
 float lin(float d){ if(uOrtho>0.5) return uNear+d*(uFar-uNear); float z=d*2.0-1.0; return 2.0*uNear*uFar/(uFar+uNear-z*(uFar-uNear)); }
 void main(){
-  vec4 c=texture(uColor,vUV); float d0=texture(uDepth,vUV).r;
-  if(d0>=0.99999){ o=c; return; }
-  float z0=lin(d0); float px=clamp(uRadius*uFocal/max(z0,1e-3), 2.0, 48.0);
+  float d0=texture(uDepth,vUV).r;
+  if(d0>=0.99999||uStrength<=0.0){ o=vec4(1.0); return; }
+  float z0=lin(d0); float px=clamp(uRadius*uFocal/max(z0,1e-3), 2.0, 28.0);
   // Local plane from the smaller one-sided depth difference, so flat surfaces do not self-occlude.
   float zr=lin(texture(uDepth,vUV+vec2(uTexel.x,0.0)).r), zl=lin(texture(uDepth,vUV-vec2(uTexel.x,0.0)).r);
   float zu=lin(texture(uDepth,vUV+vec2(0.0,uTexel.y)).r), zd=lin(texture(uDepth,vUV-vec2(0.0,uTexel.y)).r);
   float gx=abs(zr-z0)<abs(z0-zl)? zr-z0 : z0-zl; float gy=abs(zu-z0)<abs(z0-zd)? zu-z0 : z0-zd;
-  float occ=0.0; const int N=16;
+  // Interleaved gradient noise rotates and stratifies the spiral per pixel to prevent discrete ghost rings.
+  float ign=fract(52.9829189*fract(0.06711056*gl_FragCoord.x+0.00583715*gl_FragCoord.y));
+  float turn=ign*6.2831853;
+  float occ=0.0; float wSum=0.0; const int N=16;
   for(int i=0;i<N;i++){
-    float t=(float(i)+0.5)/float(N); float ang=float(i)*2.39996; float r=sqrt(t)*px;
+    float t=(float(i)+ign)/float(N); float rn=sqrt(t); float ang=float(i)*2.39996+turn; float r=rn*px;
+    float falloff=1.0-smoothstep(0.20,1.0,rn);
+    wSum+=falloff;
     vec2 off=vec2(cos(ang),sin(ang))*r; vec2 uv=vUV+off*uTexel;
     float ds=texture(uDepth,uv).r; if(ds>=0.99999) continue;
     float zs=lin(ds); float expected=z0+gx*off.x+gy*off.y; float diff=expected-zs;
-    occ+=smoothstep(0.10*uRadius,0.55*uRadius,diff)*(1.0-smoothstep(1.5*uRadius,3.0*uRadius,diff));
+    occ+=falloff*smoothstep(0.08*uRadius,0.50*uRadius,diff)*(1.0-smoothstep(1.2*uRadius,2.6*uRadius,diff));
   }
   // At grazing angles a one-pixel depth change can exceed the world pixel width.
   // Fade the screen-space estimate where a local plane cannot predict neighbouring depth reliably.
   float confidence=1.0;
   if(uOrtho>0.5) confidence=1.0-smoothstep(1.5,4.0,length(vec2(gx,gy))/uOrthoPixel);
-  float ao=1.0-uStrength*confidence*occ/float(N);
+  float ao=clamp(1.0-uStrength*confidence*(occ/max(wSum,1e-4)), 0.0, 1.0);
+  o=vec4(ao,ao,ao,1.0);
+}`;
+
+// Depth-aware bilateral blur + colour composite pass 2: denoises IGN without bleeding across sharp CAD edges.
+export const AO_COMPOSITE_FS = `#version 300 es
+precision highp float; in vec2 vUV;
+uniform sampler2D uColor; uniform sampler2D uAo; uniform sampler2D uDepth;
+uniform vec2 uTexel; uniform float uNear; uniform float uFar; uniform float uOrtho;
+uniform float uRadius; uniform float uApplyAo; out vec4 o;
+float lin(float d){ if(uOrtho>0.5) return uNear+d*(uFar-uNear); float z=d*2.0-1.0; return 2.0*uNear*uFar/(uFar+uNear-z*(uFar-uNear)); }
+void main(){
+  vec4 c=texture(uColor,vUV);
+  if(uApplyAo<0.5){ o=c; return; }
+  float d0=texture(uDepth,vUV).r;
+  if(d0>=0.99999){ o=c; return; }
+  float z0=lin(d0);
+  float depthScale=max(0.06*uRadius, 1e-3);
+  float sum=0.0; float wSum=0.0;
+  for(int dy=-2;dy<=2;dy++){
+    for(int dx=-2;dx<=2;dx++){
+      vec2 uv=vUV+vec2(float(dx),float(dy))*uTexel;
+      float dn=texture(uDepth,uv).r;
+      if(dn>=0.99999) continue;
+      float zn=lin(dn);
+      float sw=exp(-0.18*float(dx*dx+dy*dy));
+      float dw=exp(-abs(zn-z0)/depthScale);
+      float w=sw*dw;
+      sum+=texture(uAo,uv).r*w;
+      wSum+=w;
+    }
+  }
+  float ao=wSum>0.0? sum/wSum : 1.0;
   o=vec4(c.rgb*ao,1.0);
 }`;
 
@@ -273,7 +310,7 @@ const HIDDEN_TRIES = 16;
 
 export class Renderer implements ViewRenderer {
   readonly gl: WebGL2RenderingContext;
-  private mesh!: WebGLProgram; private pick!: WebGLProgram; private line!: WebGLProgram; private grid!: WebGLProgram; private shadow!: WebGLProgram; private bg!: WebGLProgram; private ao!: WebGLProgram; private pointCloud!: WebGLProgram;
+  private mesh!: WebGLProgram; private pick!: WebGLProgram; private line!: WebGLProgram; private grid!: WebGLProgram; private shadow!: WebGLProgram; private bg!: WebGLProgram; private ao!: WebGLProgram; private aoComposite!: WebGLProgram; private pointCloud!: WebGLProgram;
   private bodies: GpuBody[] = [];
   private retainedBodies: BodyResult[] = [];
   private instances: InstanceShown[] = [];
@@ -324,6 +361,7 @@ export class Renderer implements ViewRenderer {
   private serial = 0; private pickSerial = -1; private pickVP = new Float32Array(16);
   private msFbo: WebGLFramebuffer | null = null; private msColor: WebGLRenderbuffer | null = null; private msDepth: WebGLRenderbuffer | null = null;
   private rsFbo: WebGLFramebuffer | null = null; private rsColor: WebGLTexture | null = null; private rsDepth: WebGLTexture | null = null;
+  private aoFbo: WebGLFramebuffer | null = null; private aoTex: WebGLTexture | null = null;
   private targetSize = [0, 0]; private samples: number;
   private uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
   private theme: GlViewportTheme = GL_THEMES.dark;
@@ -372,7 +410,7 @@ export class Renderer implements ViewRenderer {
     this.uniforms.clear();
     this.mesh = this.program(MESH_VS, MESH_FS); this.pick = this.program(MESH_VS, PICK_FS); this.line = this.program(LINE_VS, LINE_FS);
     this.grid = this.program(GRID_VS, GRID_FS); this.shadow = this.program(QUAD_VS, SHADOW_FS);
-    this.bg = this.program(FULL_VS, BG_FS); this.ao = this.program(FULL_VS, AO_FS);
+    this.bg = this.program(FULL_VS, BG_FS); this.ao = this.program(FULL_VS, AO_FS); this.aoComposite = this.program(FULL_VS, AO_COMPOSITE_FS);
     this.pointCloud = this.program(POINT_VS, POINT_FS);
     this.gridVao = this.buildGrid(); this.quadVao = this.buildQuad();
     this.corner = this.buffer(new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]));
@@ -408,6 +446,7 @@ export class Renderer implements ViewRenderer {
     this.pickFbo = null; this.pickTex = null; this.pickDepthTex = null; this.pickDepth = null; this.pickSize = [0, 0];
     this.msFbo = null; this.msColor = null; this.msDepth = null;
     this.rsFbo = null; this.rsColor = null; this.rsDepth = null;
+    this.aoFbo = null; this.aoTex = null;
     this.targetSize = [0, 0];
     this.serial++;
     try {
@@ -801,7 +840,7 @@ export class Renderer implements ViewRenderer {
   private ensureTargets(w: number, h: number) {
     const gl = this.gl;
     if (this.msFbo && this.targetSize[0] === w && this.targetSize[1] === h) return;
-    if (this.msFbo) { gl.deleteFramebuffer(this.msFbo); gl.deleteRenderbuffer(this.msColor); gl.deleteRenderbuffer(this.msDepth); gl.deleteFramebuffer(this.rsFbo); gl.deleteTexture(this.rsColor); gl.deleteTexture(this.rsDepth); }
+    if (this.msFbo) { gl.deleteFramebuffer(this.msFbo); gl.deleteRenderbuffer(this.msColor); gl.deleteRenderbuffer(this.msDepth); gl.deleteFramebuffer(this.rsFbo); gl.deleteTexture(this.rsColor); gl.deleteTexture(this.rsDepth); if (this.aoFbo) { gl.deleteFramebuffer(this.aoFbo); gl.deleteTexture(this.aoTex); } }
     this.msColor = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, this.msColor); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, gl.RGBA8, w, h);
     this.msDepth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, this.msDepth); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, gl.DEPTH_COMPONENT24, w, h);
     this.msFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.msFbo);
@@ -816,6 +855,9 @@ export class Renderer implements ViewRenderer {
     this.rsFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.rsFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.rsColor, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.rsDepth, 0);
+    this.aoTex = tex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+    this.aoFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.aoFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.aoTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); this.targetSize = [w, h];
   }
 
@@ -1153,22 +1195,38 @@ export class Renderer implements ViewRenderer {
     this.pmi?.render(vp, w, h, dpr);
     this.pcbOverlay?.render(vp, w, h, dpr);
     gl.disable(gl.BLEND);
-    // Resolve MSAA colour + depth, then composite with ambient occlusion.
+    // Resolve MSAA colour + depth, compute IGN-rotated SSAO, then depth-aware bilateral composite.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.msFbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.rsFbo);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST);
-    gl.useProgram(this.ao);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.rsColor); gl.uniform1i(this.u(this.ao, 'uColor'), 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.rsDepth); gl.uniform1i(this.u(this.ao, 'uDepth'), 1);
-    gl.uniform2f(this.u(this.ao, 'uTexel'), 1 / w, 1 / h);
-    gl.uniform1f(this.u(this.ao, 'uNear'), camera.near()); gl.uniform1f(this.u(this.ao, 'uFar'), camera.far()); gl.uniform1f(this.u(this.ao, 'uOrtho'), camera.ortho ? 1 : 0);
-    gl.uniform1f(this.u(this.ao, 'uRadius'), aoRadiusOfBounds(bounds).radius);
+    gl.disable(gl.DEPTH_TEST);
+    const aoStrength = this.aoEnabled && !this.interacting && !lineOnly ? t.ao : 0;
+    const aoRadius = aoRadiusOfBounds(bounds).radius;
+    const near = camera.near(), far = camera.far(), orthoFlag = camera.ortho ? 1 : 0;
     const focal = h / (2 * Math.tan(camera.fovY / 2));
-    gl.uniform1f(this.u(this.ao, 'uFocal'), focal);
-    gl.uniform1f(this.u(this.ao, 'uOrthoPixel'), camera.ortho ? camera.distance / focal : 1);
-    gl.uniform1f(this.u(this.ao, 'uStrength'), this.aoEnabled && !this.interacting && !lineOnly ? t.ao : 0);
-    gl.bindVertexArray(this.emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(this.emptyVao);
+    if (aoStrength > 0) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.aoFbo); gl.viewport(0, 0, w, h);
+      gl.useProgram(this.ao);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.rsDepth); gl.uniform1i(this.u(this.ao, 'uDepth'), 0);
+      gl.uniform2f(this.u(this.ao, 'uTexel'), 1 / w, 1 / h);
+      gl.uniform1f(this.u(this.ao, 'uNear'), near); gl.uniform1f(this.u(this.ao, 'uFar'), far); gl.uniform1f(this.u(this.ao, 'uOrtho'), orthoFlag);
+      gl.uniform1f(this.u(this.ao, 'uRadius'), aoRadius);
+      gl.uniform1f(this.u(this.ao, 'uFocal'), focal);
+      gl.uniform1f(this.u(this.ao, 'uOrthoPixel'), camera.ortho ? camera.distance / focal : 1);
+      gl.uniform1f(this.u(this.ao, 'uStrength'), aoStrength);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+    gl.useProgram(this.aoComposite);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.rsColor); gl.uniform1i(this.u(this.aoComposite, 'uColor'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.aoTex); gl.uniform1i(this.u(this.aoComposite, 'uAo'), 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.rsDepth); gl.uniform1i(this.u(this.aoComposite, 'uDepth'), 2);
+    gl.uniform2f(this.u(this.aoComposite, 'uTexel'), 1 / w, 1 / h);
+    gl.uniform1f(this.u(this.aoComposite, 'uNear'), near); gl.uniform1f(this.u(this.aoComposite, 'uFar'), far); gl.uniform1f(this.u(this.aoComposite, 'uOrtho'), orthoFlag);
+    gl.uniform1f(this.u(this.aoComposite, 'uRadius'), aoRadius);
+    gl.uniform1f(this.u(this.aoComposite, 'uApplyAo'), aoStrength > 0 ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
     if (T) { T.add(null, 'surface', 1, 0, 0); T.end(performance.now() - t0); }
   }
