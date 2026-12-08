@@ -59,7 +59,7 @@ import { HOLE_PLANE, type Axis, type BodyRef, type FilletSection, type HolePatte
 import { leafBodies, withNode } from '../doc/graph';
 import { planeText } from '../doc/labels';
 import { isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem } from '../doc/validate';
-import type { BodyResult, ProjectedCurveResult } from '../engine/evaluate';
+import { evaluateDoc, type BodyResult, type ProjectedCurveResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
 import { shellCommand } from './shellCommand';
@@ -637,6 +637,13 @@ export function buildFaceThread(ctx: Ctx, v: Values): StudioDoc {
     ...(toleranceClass !== undefined ? { toleranceClass } : {}),
     ...(startOffset !== undefined && startOffset > 0 ? { startOffset } : {}),
   });
+}
+
+function boundsOverlap3D(a: BodyResult['mesh']['bounds'], b: BodyResult['mesh']['bounds']): boolean {
+  for (let k = 0; k < 3; k++) {
+    if (a.max[k] <= b.min[k] + 1e-6 || b.max[k] <= a.min[k] + 1e-6) return false;
+  }
+  return true;
 }
 
 function oneModelBody(ctx: Ctx) {
@@ -1401,6 +1408,12 @@ const allCommands: Command[] = [
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
         return no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
       }
+      if (kind === 'intersect') {
+        const a = ctx.bodies[picked[0]], b = ctx.bodies[picked[1]];
+        if (a && b && !boundsOverlap3D(a.mesh.bounds, b.mesh.bounds)) {
+          return no('Move the two bodies so they overlap in 3D before running Intersect.');
+        }
+      }
       return ok;
     },
     build: ctx => {
@@ -1419,9 +1432,23 @@ const allCommands: Command[] = [
         }
         return doc;
       }
+      if (kind === 'intersect') {
+        const bodyA = ctx.bodies[picked[0]], bodyB = ctx.bodies[picked[1]];
+        if (bodyA && bodyB && !boundsOverlap3D(bodyA.mesh.bounds, bodyB.mesh.bounds)) {
+          throw refusal('VALUE', 'The two bodies do not overlap in 3D: Intersect would delete both bodies. Move them so their volumes overlap first.');
+        }
+      }
       const [a, b] = refs;
       const node: ModelNode = kind === 'difference' ? { kind, parent: a, tool: b } : { kind, left: a, right: b };
-      return withNode(ctx.doc, node);
+      const nextIndex = ctx.doc.nodes.length;
+      const nextDoc = withNode(ctx.doc, node);
+      if (kind === 'intersect') {
+        const evaluated = evaluateDoc(nextDoc, 0);
+        if (evaluated.ok && !evaluated.bodies.some(body => refOf(body).node === nextIndex)) {
+          throw refusal('VALUE', 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.');
+        }
+      }
+      return nextDoc;
     },
   })),
   { id: 'interference', label: 'Interference', icon: 'cad-interference', hint: 'Where bodies overlap, and by how much (the picked bodies, or all of them)', group: 'inspect', keywords: 'clash collision overlap check',
