@@ -18,7 +18,7 @@ import { awaitingAlignTarget, awaitingSnapTarget } from '@barocss/cad-model/app/
 import { awaitingPlaceOnFaceTarget, PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { currentExtrudeJoin, prepareExtrudeJoin, resolveExtrudeJoin } from '@barocss/cad-model/app/profileCommands';
-import { awaitingMirrorPlane, extrudeJoinContext, historyHandleIsCurrent, historyPreviewNeedsOwner, missingCommandField, selectedExtrudeJoin, type Active, type ExtrudeJoinReceipt } from '../app/commandState';
+import { awaitingBandSurfaceSides, awaitingMirrorPlane, extrudeJoinContext, historyHandleIsCurrent, historyPreviewNeedsOwner, missingCommandField, selectedExtrudeJoin, type Active, type ExtrudeJoinReceipt } from '../app/commandState';
 import { commandNumberRule, featureNumberInvalid, featureNumberRange, filletSectionNumberProblem } from '../app/featureNumberInput';
 import { edgeFinishFailure, failedFeatureText } from '../app/failedFeature';
 import type { EngineClient } from '../engine/client';
@@ -84,7 +84,8 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
         || awaitingMirrorPlane(active.cmd.id, active.values) || (active.cmd.id === 'align' && awaitingAlignTarget(active.values))
         || (active.cmd.id === 'center-between-faces' && awaitingCenterTarget(active.values))
         || (active.cmd.id === 'snap-move' && awaitingSnapTarget(active.values))
-        || (active.cmd.id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(active.values))) {
+        || (active.cmd.id === PLACE_ON_FACE && awaitingPlaceOnFaceTarget(active.values))
+        || awaitingBandSurfaceSides(active.cmd.id, active.values)) {
         previewFor.current = null;
         setPreviewBodies(null);
         setActive(a => a === active ? { ...a, preview: 'input', error: undefined } : a);

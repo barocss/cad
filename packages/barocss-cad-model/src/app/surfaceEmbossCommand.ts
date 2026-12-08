@@ -73,7 +73,7 @@ function fields(_ctx: Ctx): Field[] {
     { key: 'dx', label: 'Dir X (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
     { key: 'dy', label: 'Dir Y (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
     { key: 'dz', label: 'Dir Z (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
-    { key: 'name', label: 'Name', kind: 'text', maxLength: 64 },
+    { key: 'name', label: 'Name (optional)', kind: 'text', maxLength: 64, optional: true },
   ];
 }
 

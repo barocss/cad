@@ -109,7 +109,7 @@ export type Values = Record<string, number | string>;
 /** `when`: shown (and required) only for these values. */
 export type Field = (
   | { key: string; label: string; kind: 'mm' | 'count' | 'deg' | 'ratio' | 'number'; min?: number; max?: number; step?: number }
-  | { key: string; label: string; kind: 'text'; maxLength: number }
+  | { key: string; label: string; kind: 'text'; maxLength: number; optional?: boolean }
   | { key: string; label: string; kind: 'file'; accept: string; maxLength: number; filename(value: number | string): string | null }
   | { key: string; label: string; kind: 'choice'; options: { value: string; label: string }[]; /** Why there is nothing to choose, when the options are none (O7: no rows loaded). */ empty?: string;
       /** Why a value is none of them, when that has a typed refusal of its own (O14: no such row). */ unknown?: (value: string) => string }
@@ -210,6 +210,12 @@ export function carrySelection(sel: Selection, from: readonly BodyResult[], to: 
 
 
 const ok = { ok: true } as const;
+
+function singlePrintTargetBody(ctx: Ctx): BodyResult | null {
+  if (ctx.bodies.length === 1) return ctx.bodies[0];
+  const picked = selectedBodies(ctx.selection);
+  return picked.length === 1 ? ctx.bodies[picked[0]] ?? null : null;
+}
 const no = (reason: string) => ({ ok: false as const, reason });
 const r1 = (v: number) => Math.round(v);
 
@@ -1292,15 +1298,20 @@ const allCommands: Command[] = [
   {
     // AM7a (O53, O56): a part hollowed for printing — the kernel's exact closed shell, else an SDF voxel cavity — drained from the bottom.
     id: 'hollow', label: 'Hollow for printing', icon: 'cad-shell', hint: 'Hollow a solid part to a wall thickness, its outside kept exact, with a drain hole into each cavity', group: 'modify', keywords: 'print hollow shell wall cavity drain resin save material voxel sdf',
-    available: ctx => ctx.bodies.length === 1 ? ok : no(ctx.bodies.length ? 'The part has several bodies: hollowing takes one.' : 'There is no body to hollow.'),
+    available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to hollow for printing.' : 'There is no body to hollow.'),
     fields: () => [{ key: 't', label: 'Wall', kind: 'mm' }, { key: 'h', label: 'Voxel', kind: 'mm' }, { key: 'drain', label: 'Drain Ø', kind: 'mm' }],
     defaults: () => ({ t: 2, h: 0.5, drain: 4 }),
     handles: ctx => {
-      if (ctx.bodies.length !== 1) return [];
-      const { min, max } = ctx.bodies[0].mesh.bounds;
+      const target = singlePrintTargetBody(ctx);
+      if (!target) return [];
+      const { min, max } = target.mesh.bounds;
       return [{ key: 't', at: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]], dir: [0, 0, -1], min: 0.2, step: 0.5 }];
     },
-    build: (ctx, v) => planHollow(ctx.doc, ctx.bodies, { t: Number(v.t), h: Number(v.h), drain: Number(v.drain) }).doc,
+    build: (ctx, v) => {
+      const target = singlePrintTargetBody(ctx);
+      if (!target) throw refusal('ONE_BODY', 'Select one solid body to hollow for printing.');
+      return planHollow(ctx.doc, [target], { t: Number(v.t), h: Number(v.h), drain: Number(v.drain) }).doc;
+    },
   },
   {
     // AM7b (O57): a gyroid lattice inside a part hollowed for printing — a separate mesh body, the shell's B-rep exact, drains for each empty region.
@@ -1313,12 +1324,16 @@ const allCommands: Command[] = [
   {
     // AM6 (O51): a part too big for the printer's bed, cut into the fewest even pieces that fit, with dowels or plugs.
     id: 'split-bed', label: 'Split to fit the bed', icon: 'cad-split', hint: 'Cut a part too big for the printer into pieces that fit, joined by dowels or plugs at the printing fit', group: 'modify', keywords: 'print bed build volume too big pieces dowel plug pin connector join large',
-    available: ctx => ctx.bodies.length === 1 ? ok : no(ctx.bodies.length ? 'The part has several bodies: split for the bed takes one.' : 'There is no body to split.'),
+    available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to split for the print bed.' : 'There is no body to split.'),
     fields: () => [{ key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
       { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
       { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' }],
     defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer, ctx.printers)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
-    build: (ctx, v) => planBedSplit(ctx.doc, ctx.bodies, { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc,
+    build: (ctx, v) => {
+      const target = singlePrintTargetBody(ctx);
+      if (!target) throw refusal('ONE_BODY', 'Select one solid body to split for the print bed.');
+      return planBedSplit(ctx.doc, [target], { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc;
+    },
   },
   ...(['union', 'difference', 'intersect'] as const).map((kind): Command => ({
     id: kind, label: kind === 'union' ? 'Union' : kind === 'difference' ? 'Subtract' : 'Intersect',
