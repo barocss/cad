@@ -18,8 +18,10 @@ export function SpecifyPanel({ doc, onAnswer, onAcceptAll }: { doc: StudioDoc; o
   if (!open && !checks.length) return null;
   const n = open?.questions.length ?? 0;
   const answers = () => Object.fromEntries((open?.questions ?? []).map(q => { const v = (values[q.id] ?? '').trim(); return [q.id, !v ? null : q.kind === 'number' ? Number(v) : v]; }));
+  const title = n > 0 ? 'Questions & assumptions' : 'AI assumptions';
+  const countLabel = n > 0 ? `${n} to answer · ${checks.length} to check` : `${checks.length} to check`;
   return <div className="specify" role="region" aria-label="Specify">
-    <div className="ol-head specify-head">Specify <span className="muted" aria-label="Specify counts">{n} to answer · {checks.length} to check</span></div>
+    <div className="ol-head specify-head">{title} <span className="muted" aria-label="Specify counts">{countLabel}</span></div>
     {open && <>
       {open.questions.map(q => <label key={q.id} className="kv specify-q" aria-label={`Question ${q.id}`}>
         <span>{q.text}{q.unit ? <span className="muted"> ({q.unit})</span> : null}</span>
@@ -31,10 +33,14 @@ export function SpecifyPanel({ doc, onAnswer, onAcceptAll }: { doc: StudioDoc; o
         <Button variant="ghost" aria-label="Skip questions" onClick={() => { onAnswer(Object.fromEntries(open.questions.map(q => [q.id, null]))); setValues({}); }}>Skip</Button></div>
     </>}
     {!!checks.length && <>
-      <div className="muted specify-sub">Worth a check (the agent's assumptions; each can be changed)</div>
-      {checks.map(x => { const key = 'field' in x ? x.field : x.requirement; return <div key={key} className="kv" aria-label={`Assumption ${key}`}><span>{key}</span><span>{shown(x.value)}{x.why ? <span className="muted"> · {x.why}</span> : null}</span></div>; })}
-      <Button variant="ghost" aria-label="Accept all assumptions" onClick={onAcceptAll}>Accept {checks.length} as they are</Button>
+      {checks.map(x => {
+        const key = 'field' in x ? x.field : x.requirement;
+        return <div key={key} className="kv specify-assumption" aria-label={`Assumption ${key}`} title={x.why ?? undefined}>
+          <span className="specify-assumption-key">{key}</span>
+          <span className="specify-assumption-val">{shown(x.value)}</span>
+        </div>;
+      })}
+      <Button variant="outline" size="sm" className="specify-accept-btn" aria-label="Accept all assumptions" onClick={onAcceptAll}>Accept {checks.length} as they are</Button>
     </>}
-    <div className="muted">Nothing is blocked: the agent goes on with its assumptions.</div>
   </div>;
 }
