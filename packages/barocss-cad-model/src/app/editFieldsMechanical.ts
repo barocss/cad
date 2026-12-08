@@ -399,6 +399,48 @@ export function editFieldsMechanical(
       })));
       return out;
     }
+    case 'gusset': {
+      type G = Extract<ModelNode, { kind: 'gusset' }>;
+      number('l1', 'Leg along first member', 'mm', n => (n as G).legs[0], (n, v) => {
+        const g = n as G; return { ...g, legs: [v, g.legs[1]] };
+      });
+      number('l2', 'Leg along second member', 'mm', n => (n as G).legs[1], (n, v) => {
+        const g = n as G; return { ...g, legs: [g.legs[0], v] };
+      });
+      number('thickness', 'Thickness', 'mm', n => (n as G).thickness, (n, thickness) => ({ ...(n as G), thickness }));
+      number('clip', 'Corner clip', 'mm', n => (n as G).clip ?? 0, (n, v) => {
+        const g = { ...(n as G) }; if (v) g.clip = v; else delete g.clip; return g;
+      });
+      number('offset', 'Plane offset', 'mm', n => (n as G).offset ?? 0, (n, v) => {
+        const g = { ...(n as G) }; if (v) g.offset = v; else delete g.offset; return g;
+      });
+      if (node.along !== undefined) {
+        out.push({
+          kind: 'choice', key: 'along', label: 'Along through member',
+          options: [{ value: '1', label: 'Its own direction' }, { value: '-1', label: 'The other way' }],
+          get: n => String(self<G>(n).along ?? 1),
+          set: (n, v) => replace(n, i, { ...self<G>(n), along: v === '-1' ? -1 : 1 }),
+        });
+      }
+      return out;
+    }
+    case 'end-cap': {
+      type C = Extract<ModelNode, { kind: 'end-cap' }>;
+      out.push({
+        kind: 'choice', key: 'end', label: 'Member end',
+        options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }],
+        get: n => self<C>(n).end,
+        set: (n, v) => replace(n, i, { ...self<C>(n), end: v === 'start' ? 'start' : 'end' }),
+      });
+      out.push({
+        kind: 'choice', key: 'fit', label: 'Fit',
+        options: [{ value: 'over', label: 'Over the end' }, { value: 'inset', label: 'In the bore (a plug)' }],
+        get: n => self<C>(n).fit,
+        set: (n, v) => replace(n, i, { ...self<C>(n), fit: v === 'inset' ? 'inset' : 'over' }),
+      });
+      number('thickness', 'Thickness', 'mm', n => (n as C).thickness, (n, thickness) => ({ ...(n as C), thickness }));
+      return out;
+    }
     case 'weld-bead': {
       type W = Extract<ModelNode, { kind: 'weld-bead' }>;
       number('leg', 'Leg size', 'mm', (n, ctx) => ctx.num((n as W).leg), (n, leg) => ({ ...(n as W), leg }));
