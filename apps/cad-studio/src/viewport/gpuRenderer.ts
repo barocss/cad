@@ -8,7 +8,7 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 // With render settings (the Render workspace) bodies take their appearances, and the lights, environment
 // and ground come from the settings instead of the theme's modelling look.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { ACCENT, BODY_HOVER_MIX, BODY_SELECTION_MIX, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type SurfaceAnalysisOptions, type Viewer } from '@barocss/gpu/viewer';
 import { TECHNICAL_GOOCH_SURFACE_SHADER, selectPartIsoHatch } from '@barocss/gpu';
 import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from './analysis';
@@ -855,16 +855,22 @@ export class GpuRenderer implements ViewRenderer {
     return compiled.ok ? compiled.shader : null;
   }
 
-  /** Face colours: the theme's base, mixed with the accent for hovered (1) and selected (2) faces. */
-  private paint(b: Body, faceState: Map<number, number>, own?: Vec3, faces?: Map<number, Vec3>): void {
+  /** Face colours: the theme's base, mixed with selection/hover wash for picked bodies and stronger tint for picked faces. */
+  private paint(b: Body, faceState: Map<number, number>, own?: Vec3, faces?: Map<number, Vec3>, bodyState: 0 | 1 | 2 = 0): void {
     if (b.result.family === 'point-cloud') return;
     // (Rendering: the appearance is the material colour, so faces are white unless picked — a face's
     // own colour tints it; modelling: the body's own colour when it has one, a face's own over it.)
-    const base: Vec3 = this.settings ? [1, 1, 1] : own ?? this.theme.base;
-    const shade = [base, mixColor(base, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(base, this.theme.selection, SELECTION_MIX)], shades = new Map<number, Vec3[]>();
-    for (const [f, c] of faces ?? []) shades.set(f, [c, mixColor(c, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(c, this.theme.selection, SELECTION_MIX)]);
+    const rawBase: Vec3 = this.settings ? [1, 1, 1] : own ?? this.theme.base;
+    const tintBody = (c: Vec3): Vec3 => bodyState === 2
+      ? mixColor(c, this.theme.selection, BODY_SELECTION_MIX)
+      : bodyState === 1
+        ? mixColor(c, this.theme.selectionHover, BODY_HOVER_MIX)
+        : c;
+    const base = tintBody(rawBase);
+    const shade = [base, mixColor(rawBase, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(rawBase, this.theme.selection, SELECTION_MIX)], shades = new Map<number, Vec3[]>();
+    for (const [f, c] of faces ?? []) shades.set(f, [tintBody(c), mixColor(c, this.theme.selectionHover, SELECTION_HOVER_MIX), mixColor(c, this.theme.selection, SELECTION_MIX)]);
     // (The same colours as last time: only the faces whose hover or selection changed are written.)
-    const key = paintPaletteKey(base, faces, this.theme.selection, this.theme.selectionHover);
+    const key = `${paintPaletteKey(rawBase, faces, this.theme.selection, this.theme.selectionHover)}|b${bodyState}`;
     b.painted = paintFaces(b.surface.geometry, b.runs, b.painted, key, faceState, shade, shades);
   }
 
@@ -885,9 +891,10 @@ export class GpuRenderer implements ViewRenderer {
     const peek = view.peekTarget;
     let anyBodyChanged = false;
     this.bodies.forEach((b, bi) => {
+      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
       const faceState = faceStateOf(view, bi);
-      // A closed smooth body can have no native edge lines. Tint its faces so a body pick remains visible.
-      const bodyFaceState = !b.edges ? bodyHighlightLevel(view, bi, this.contactLinks) : 0;
+      // A closed smooth body can have no native edge lines. Tint its faces at full face-pick strength.
+      const bodyFaceState = !b.edges ? bodyState : 0;
       if (bodyFaceState) for (const face of b.result.mesh.faceOfVertex) faceState.set(face, Math.max(bodyFaceState, faceState.get(face) ?? 0));
       // Hovered and selected edges: their segments again, wider and in the accent colour.
       const edgeState = edgeStateOf(view, bi);
@@ -902,7 +909,7 @@ export class GpuRenderer implements ViewRenderer {
       if (typeof b.state === 'object' && b.state !== null && sameBodyState(b.state, mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset, customOpacity ?? 1, isolationMode, peeking)) return;
       b.state = captureBodyState(mode, faceState, edgeState, bodyColor, faces, ghost, isolated, hidden, bodyPick, contactBase, t, offset, customOpacity ?? 1, isolationMode, peeking);
       anyBodyChanged = true;
-      this.paint(b, faceState, bodyColor, faces);
+      this.paint(b, faceState, bodyColor, faces, b.edges ? bodyState : 0);
       // (Its cap as the CPU's section painted its cut face: selected, the body's own colour or the base mixed with the accent; G2b.)
       b.surface.capColor = mixColor(this.settings ? WHITE : bodyColor ?? this.theme.base, ACCENT, SELECT_MIX);
       this.updateBodyEdgeHighlights(b, edgeState);
@@ -931,7 +938,6 @@ export class GpuRenderer implements ViewRenderer {
       b.surfaceVisible = visible;
       b.surfacePickable = pickable;
       const isPointCloud = b.result.family === 'point-cloud';
-      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
       b.surface.pickable = isPointCloud || b.analysisSurface ? false : pickable;
       b.surface.visible = isPointCloud || b.analysisSurface ? false : visible;
       if (b.points) {

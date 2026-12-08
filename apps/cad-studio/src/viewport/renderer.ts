@@ -4,7 +4,7 @@
 // An ID pass serves face picking. Resources persist: camera moves only write uniforms and
 // selection changes only rewrite small state buffers.
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
-import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
+import { ACCENT, BODY_SELECTION_MIX, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import type { ProposalOverlay } from '../engine/client';
@@ -123,7 +123,7 @@ void main(){
   float rim=pow(1.0-max(n.z,0.0),3.0);
   vec3 h=normalize(key+vec3(0.0,0.0,1.0)); float spec=pow(max(dot(n,h),0.0),48.0);
   vec3 c=uBase*(uAmb+0.26*hemi+0.58*k+0.10*f)+vec3(0.08)*rim+vec3(0.10)*spec;
-  c=mix(c, uSelection, max(uBodySel*0.32, step(1.5,vState)*${SELECTION_MIX}));
+  c=mix(c, uSelection, max(uBodySel*${BODY_SELECTION_MIX}, step(1.5,vState)*${SELECTION_MIX}));
   c=mix(c, vec3(${CONTACT_COLOR[0]},${CONTACT_COLOR[1]},${CONTACT_COLOR[2]}), uContact*0.55);
   c=mix(c, uSelectionHover, step(0.5,vState)*(1.0-step(1.5,vState))*${SELECTION_HOVER_MIX});
   o=vec4(c, uOpacity*(1.0-uGhost*0.65));
