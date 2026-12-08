@@ -141,6 +141,16 @@ Combining all three path/section families in one part lets you compare a 4-secti
 }
 ```
 
+## Linked cable & tube bundles (`Route bundle`)
+
+When routing two parallel hoses, wire looms, or coolant tubes that must stay clipped together at an intermediate clamp or grommet, you can tie one interior control point on each of two direct curves into a **Route bundle**:
+
+1. *Prerequisites*: Create two open clamped cubic direct curves in millimetres (for example, draw two Bézier curves in sketches and promote each with **Make curves of the sketch**) and build a copied circular **Sweep** along each curve. As soon as a document contains two or more direct curves (or an existing route bundle), the **Route bundle** button appears in the top toolbar.
+2. *Link members*: Click **Route bundle** to open the **ROUTE BUNDLE** dock panel, name the bundle, pick **Member A** and **Member B** (curve, interior control point, and copied sweep), enter the **Tie anchor** (`X`, `Y`, `Z` in mm), and click **Create**.
+3. *Move together with live preview*: Select an **Active bundle**, drag its 3D gizmo or type a **Total translation** (`X`, `Y`, `Z` in mm), click **Preview** to validate both sweeps simultaneously, and click **Apply** to commit both paths in one step. Click **Detach** at any time to unlink the curves while preserving both current sweeps.
+
+![Route bundle panel linking two parallel swept tubes (Member A and Member B) with an interactive 3D translation gizmo at the tied interior anchor point](/shots/studio/modeling/route-bundle-panel.jpg)
+
 ## Common refusals & quick fixes
 
 | Symptom / refusal | Why it happened | How to fix |

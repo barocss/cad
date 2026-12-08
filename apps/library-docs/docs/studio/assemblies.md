@@ -29,6 +29,16 @@ Copies of a part share one definition. The instance panel says so, for example `
   click **Accept Rev B**. Then every copy takes the new revision where it stands. **Keep Rev A** keeps the current one.
 - **Make independent** gives one copy a definition of its own, so later revisions of the shared one leave it as it is.
 
+### Editing parts in place (`Edit part`)
+
+Select any placed instance in the **Assemble** workspace and click **Edit part** in its inspector panel to edit the underlying part definition *directly in assembly context*:
+
+- Surrounding parts and sibling instances stay visible as *see-through ghost geometry* in their exact assembled positions so you can align holes, clearances, or feature depths visually against mating hardware.
+- A floating status bar (`Editing <part> · shared by N`) appears at the top of the viewport with **Finish**, **Cancel**, and **Details** (saving and opening other files are temporarily paused until you exit in-place editing).
+- Clicking **Finish** commits your feature edits to the shared definition and updates every linked instance in one undoable step; clicking **Cancel** prompts **Discard** or **Keep editing** so accidental clicks never lose work.
+
+![In-place editing Cube 1 (shared by 2) in the Assemble workspace with translucent surrounding assembly parts and the top Editing status bar showing Finish, Cancel, and Details](/shots/studio/assemblies/in-place-edit-bar.jpg)
+
 ## Mates
 
 A mate ties a face of one part to a face of another. The **Mates** panel lists them; pick one to edit or delete it.
@@ -221,5 +231,13 @@ Use **Assembly cut** (from the **Assemble** workspace or Command Palette <kbd>Sp
 - *Preserves part definitions*: The cut lives on the assembly rather than modifying the source `.bcad` part file — ideal for match-drilled plates, pinned shaft-and-collar assemblies, or post-weld machining.
 - *Scope & selection*: Select the target placed instances in the viewport or assembly tree, run **Assembly cut**, and set the profile position, diameter/size, and depth in the Assembly Cut HUD.
 - *Downstream outputs*: Assembly cuts appear automatically in assembly drawings, interference checks, mass totals, and STEP / 3MF exports.
+
+## STEP assembly verification and PCB revision diff {#step-assembly-verification-and-pcb-revision-diff}
+
+Whenever you open a multi-part STEP assembly (such as an ECAD PCB assembly exported from KiCad or Altium), the right-hand inspector automatically shows the **STEP ASSEMBLY CHECK** card:
+
+- *Completeness & bounds check*: Reports declared units (flagging unit mismatches), total occurrence count, world bounding box, total volume, and a status pill (`VERIFIED`, `INCOMPLETE`, or missing-model count).
+- *Manifest & enclosure fit checks*: Click **Load manifest…** to compare imported STEP occurrences against a PCB manifest JSON (mounting holes and component refdes presence), or load an enclosure fit spec to verify mounting-hole alignment and connector port clearances with a live 3D fit overlay.
+- *PCB revision diff*: Load a newer PCB STEP revision and manifest directly inside the card to inspect added, removed, or moved components, resolve origin offsets or component identities, and apply the updated revision onto the target assembly instance without breaking downstream mates.
 
 

@@ -8779,6 +8779,16 @@ Combining all three path/section families in one part lets you compare a 4-secti
 }
 ```
 
+## Linked cable & tube bundles (`Route bundle`)
+
+When routing two parallel hoses, wire looms, or coolant tubes that must stay clipped together at an intermediate clamp or grommet, you can tie one interior control point on each of two direct curves into a **Route bundle**:
+
+1. *Prerequisites*: Create two open clamped cubic direct curves in millimetres (for example, draw two Bézier curves in sketches and promote each with **Make curves of the sketch**) and build a copied circular **Sweep** along each curve. As soon as a document contains two or more direct curves (or an existing route bundle), the **Route bundle** button appears in the top toolbar.
+2. *Link members*: Click **Route bundle** to open the **ROUTE BUNDLE** dock panel, name the bundle, pick **Member A** and **Member B** (curve, interior control point, and copied sweep), enter the **Tie anchor** (`X`, `Y`, `Z` in mm), and click **Create**.
+3. *Move together with live preview*: Select an **Active bundle**, drag its 3D gizmo or type a **Total translation** (`X`, `Y`, `Z` in mm), click **Preview** to validate both sweeps simultaneously, and click **Apply** to commit both paths in one step. Click **Detach** at any time to unlink the curves while preserving both current sweeps.
+
+![Route bundle panel linking two parallel swept tubes (Member A and Member B) with an interactive 3D translation gizmo at the tied interior anchor point](/shots/studio/modeling/route-bundle-panel.jpg)
+
 ## Common refusals & quick fixes
 
 | Symptom / refusal | Why it happened | How to fix |
@@ -10801,6 +10811,16 @@ Copies of a part share one definition. The instance panel says so, for example `
   click **Accept Rev B**. Then every copy takes the new revision where it stands. **Keep Rev A** keeps the current one.
 - **Make independent** gives one copy a definition of its own, so later revisions of the shared one leave it as it is.
 
+### Editing parts in place (`Edit part`)
+
+Select any placed instance in the **Assemble** workspace and click **Edit part** in its inspector panel to edit the underlying part definition *directly in assembly context*:
+
+- Surrounding parts and sibling instances stay visible as *see-through ghost geometry* in their exact assembled positions so you can align holes, clearances, or feature depths visually against mating hardware.
+- A floating status bar (`Editing <part> · shared by N`) appears at the top of the viewport with **Finish**, **Cancel**, and **Details** (saving and opening other files are temporarily paused until you exit in-place editing).
+- Clicking **Finish** commits your feature edits to the shared definition and updates every linked instance in one undoable step; clicking **Cancel** prompts **Discard** or **Keep editing** so accidental clicks never lose work.
+
+![In-place editing Cube 1 (shared by 2) in the Assemble workspace with translucent surrounding assembly parts and the top Editing status bar showing Finish, Cancel, and Details](/shots/studio/assemblies/in-place-edit-bar.jpg)
+
 ## Mates
 
 A mate ties a face of one part to a face of another. The **Mates** panel lists them; pick one to edit or delete it.
@@ -10993,6 +11013,14 @@ Use **Assembly cut** (from the **Assemble** workspace or Command Palette <kbd>Sp
 - *Preserves part definitions*: The cut lives on the assembly rather than modifying the source `.bcad` part file — ideal for match-drilled plates, pinned shaft-and-collar assemblies, or post-weld machining.
 - *Scope & selection*: Select the target placed instances in the viewport or assembly tree, run **Assembly cut**, and set the profile position, diameter/size, and depth in the Assembly Cut HUD.
 - *Downstream outputs*: Assembly cuts appear automatically in assembly drawings, interference checks, mass totals, and STEP / 3MF exports.
+
+## STEP assembly verification and PCB revision diff {#step-assembly-verification-and-pcb-revision-diff}
+
+Whenever you open a multi-part STEP assembly (such as an ECAD PCB assembly exported from KiCad or Altium), the right-hand inspector automatically shows the **STEP ASSEMBLY CHECK** card:
+
+- *Completeness & bounds check*: Reports declared units (flagging unit mismatches), total occurrence count, world bounding box, total volume, and a status pill (`VERIFIED`, `INCOMPLETE`, or missing-model count).
+- *Manifest & enclosure fit checks*: Click **Load manifest…** to compare imported STEP occurrences against a PCB manifest JSON (mounting holes and component refdes presence), or load an enclosure fit spec to verify mounting-hole alignment and connector port clearances with a live 3D fit overlay.
+- *PCB revision diff*: Load a newer PCB STEP revision and manifest directly inside the card to inspect added, removed, or moved components, resolve origin offsets or component identities, and apply the updated revision onto the target assembly instance without breaking downstream mates.
 
 ---
 
@@ -12099,6 +12127,16 @@ them all.
 - A tolerance from your fit or fastener rows cites the row.
 - One without a row is an estimate and says so.
 
+### Tolerance stack-up (`Tolerance stack`)
+
+Open the **Checks** tab in the right-hand Drawing inspector and expand **Tolerance stack** to compute an exact 1D worst-case stack-up directly from independent linear dimensions on the current sheet:
+
+1. Ensure each dimension you want to include has an explicit numeric tolerance (either accept a suggestion in **Tolerancing** or select the dimension in **Inspect** and set a symmetric `±` or upper/lower tolerance).
+2. Choose two or more linear dimensions that share the same view and orientation (horizontal or vertical), assigning `+` or `−` signs to define the loop direction, and click **Add term** for longer chains.
+3. The panel calculates **Nominal**, **Worst-case min**, and **Worst-case max** in millimetres immediately, updating whenever model geometry or tolerances change.
+
+![Drawing Checks tab with Tolerance stack expanded, combining d3 (32 ±0.2) minus d2 (16 ±0.07) on the top view to report Nominal 16 mm, Worst-case min 15.73 mm, and Worst-case max 16.27 mm](/shots/studio/drawings/drawing-tolerance-stack.jpg)
+
 ### Datum references and control frames
 
 A datum stores one edge reference or one face reference. A face reference keeps the exact face name, including its
@@ -13187,7 +13225,7 @@ isn't closed and clean goes through the **mesh repair** dialog before it opens:
 
 Keep the original exchange file before importing or repairing it. STEP opens as imported geometry, not the source
 system's feature history. Saving the imported result as `.bcad` keeps the edits made here; it does not recover that
-earlier history. A mesh import also requires the correct unit before its dimensions can be used.
+earlier history. Multi-part STEP assemblies (including ECAD PCB STEP exports) also unlock the automatic **STEP ASSEMBLY CHECK** inspector card for manifest completeness, enclosure fit verification, and PCB revision diffs—see [STEP assembly verification and PCB revision diff](/studio/assemblies#step-assembly-verification-and-pcb-revision-diff). A mesh import also requires the correct unit before its dimensions can be used.
 
 ![The mesh repair dialog for a cup with an open top: one hole, the repair steps and the checked repair's numbers](/shots/studio/files/mesh-repair.png)
 
