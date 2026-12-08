@@ -24,13 +24,13 @@ Combine solids with **Union**, **Subtract**, and **Intersect**; multiply bodies 
 
 ### Body Pattern vs. Feature Cut Pattern
 
-Choose a **Body Pattern** (`Linear pattern`, `Circular pattern`, `Curve pattern`) when multiplying solid bodies or bosses, and choose a **Feature Cut Pattern** when repeating an existing boolean cut or pocket across a host solid without rebuilding the seed solid:
+Choose a **Body Pattern** (`Linear pattern`, `Circular pattern`, `Curve pattern`) when multiplying solid bodies or bosses, and choose a Feature Cut Pattern when repeating an existing boolean cut or pocket across a host solid without rebuilding the seed solid:
 
 | Feature Cut Pattern | Axis / Guide input | Rules & capabilities |
 |---|---|---|
 | **Linear cut pattern** (`linear-feature-pattern`) | 1 axis (`X`, `Y`, `Z`), **Spacing**, **Count** | Repeats the picked cut feature cleanly along one global axis |
 | **Rectangular cut pattern** (`rectangular-feature-pattern`) | 2 global axes (`Axis 1` / `Axis 2`), **Spacing**, **Count** | Creates a 2D grid of cutouts (e.g. `4 × 2` mounting pockets or ventilation slots) in a single history step |
-| **Fill cut pattern** (`fill-feature-pattern`) | Straight world XY boundary mask (`≤ 16` vertices), **Spacing 1/2**, **Count 1/2** | Automatically populates cuts inside the captured polygon mask; original cut stays, reference points falling inside or on holes are skipped, and later sketch edits do not alter the captured mask |
+| **Fill cut pattern** (`fill-feature-pattern`) | Straight world XY boundary mask (`≤ 16` vertices), `Spacing 1/2`, `Count 1/2` | Automatically populates cuts inside the captured polygon mask; original cut stays, reference points falling inside or on holes are skipped, and later sketch edits do not alter the captured mask |
 | **Path cut pattern** (`curve-feature-pattern`) | Open polyline or single planar quadratic span | Repeats the cut along a curve path with fixed orientation |
 
 ![Rectangular Feature Cut Pattern (4 × 2) repeating a single pocket cutout across a 120 × 64 × 10 mm plate in one history feature](/shots/studio/modeling/part4-datums-direct/stage-04-feature-cut-patterns.jpg)

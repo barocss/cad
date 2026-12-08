@@ -211,8 +211,8 @@ A part's own configurations stay in **Parameters** (see [Parameters and configur
 
 Use **Assembly cut** (from the **Assemble** workspace or Command Palette <kbd>Space</kbd>) to machine a through-hole, dowel bore, or pocket directly across one or more placed part instances *in assembly context*:
 
-- **Preserves part definitions**: The cut lives on the assembly rather than modifying the source `.bcad` part file — ideal for match-drilled plates, pinned shaft-and-collar assemblies, or post-weld machining.
-- **Scope & selection**: Select the target placed instances in the viewport or assembly tree, run **Assembly cut**, and set the profile position, diameter/size, and depth in the Assembly Cut HUD.
-- **Downstream outputs**: Assembly cuts appear automatically in assembly drawings, interference checks, mass totals, and STEP / 3MF exports.
+- *Preserves part definitions*: The cut lives on the assembly rather than modifying the source `.bcad` part file — ideal for match-drilled plates, pinned shaft-and-collar assemblies, or post-weld machining.
+- *Scope & selection*: Select the target placed instances in the viewport or assembly tree, run **Assembly cut**, and set the profile position, diameter/size, and depth in the Assembly Cut HUD.
+- *Downstream outputs*: Assembly cuts appear automatically in assembly drawings, interference checks, mass totals, and STEP / 3MF exports.
 
 

@@ -1,6 +1,6 @@
 # Construction Datums, Smart Selection & ISO Fits
 
-Build accurate off-axis features on **Construction Planes, Axes, and Points**; speed up complex fillet and shell workflows with **Smart Selection**; and verify clearances directly during modeling using **Measure**, **Interference**, and **ISO 286 Fit classes**.
+Build accurate off-axis features on Construction Planes, Axes, and Points; speed up complex fillet and shell workflows with **Smart Selection**; and verify clearances directly during modeling using **Measure**, **Interference**, and ISO 286 Fit classes.
 
 <ModelingVideo
   src="/videos/studio/modeling/datums-direct-modeling-deep-dive.mp4"
@@ -17,8 +17,8 @@ When a sketch or mirror needs a plane that does not exist on the world axes (`XY
 | **Midplane** | `midplane` | 2 planar faces or planes | Bisects two parallel faces halfway between them, or bisects the dihedral angle between two non-parallel planes (**Alternate** switches to the perpendicular bisector; **Flip** reverses normal) |
 | **Plane at angle** | `plane-at-angle` | 1 linear edge, datum axis (`X`/`Y`/`Z`), or sketch/skeleton segment | Rotates a reference plane around the chosen axis by **Angle (°)** (`Flip` reverses normal) |
 | **3-point plane** | `three-point-plane` | 3 non-collinear vertices, edge endpoints, sketch/skeleton points, or scan points | Passes cleanly through all three 3D points (refuses if points are collinear) |
-| **Tangent plane** | `tangent-plane` | 1 cylindrical, conical, or spherical face | Places a plane tangent to the curved face at **Angle (°)** (plus **Elevation (°)** on spheres, or aligned parallel to a reference plane / passing through a reference point) |
-| **Plane along path** | `plane-along-path` | 1 2D/3D curve, sketch chain, or skeleton path | Creates a plane normal to the path tangent using a rotation-minimizing frame at normalized **Parameter `t`** (`0..1`) or exact **Distance (mm)** (**From end**, **Flip**) |
+| **Tangent plane** | `tangent-plane` | 1 cylindrical, conical, or spherical face | Places a plane tangent to the curved face at **Angle (°)** (plus `Elevation (°)` on spheres, or aligned parallel to a reference plane / passing through a reference point) |
+| **Plane along path** | `plane-along-path` | 1 2D/3D curve, sketch chain, or skeleton path | Creates a plane normal to the path tangent using a rotation-minimizing frame at normalized `Parameter t` (`0..1`) or exact **Distance (mm)** (**From end**, **Flip**) |
 | **Construct point** | `construct-point` | Vertex, scan point, or typed `[X, Y, Z]` coordinates | Creates a persistent 3D reference point for 3-point planes, measurements, and reverse-engineering alignments |
 | **Construct axis** | `construct-axis` | 2 vertices / scan points, or a cylindrical/conical face | Creates a persistent 3D reference axis for **Revolve**, **Circular pattern**, and **Plane at angle** |
 
@@ -45,7 +45,7 @@ When a sketch or mirror needs a plane that does not exist on the world axes (`XY
 }
 ```
 
-## 2. Smart Selection Tools (**Inspect / Select**)
+## 2. Smart Selection Tools (Inspect / **Select**)
 
 Picking dozens of edges manually before **Fillet** (<kbd>Shift+F</kbd>) or **Chamfer** (<kbd>C</kbd>) is slow and error-prone. Studio provides four topological selection accelerators accessible by shortcut, the bottom viewport **Select** popover, or the Command Palette:
 
@@ -77,7 +77,7 @@ Check clearances, distances, and mechanical tolerances directly inside the **Des
 1. Open **Library → FITS** in the top bar and load your ISO 286 fit table (Studio ships with no hard-coded hidden assumptions — every limit traces back to the loaded table).
 2. Click the cylindrical bearing bore face, run **Fit class**, and choose a hole tolerance class such as **`H7`**.
 3. Click the mating shaft cylindrical face, run **Fit class**, and choose a shaft tolerance class such as **`g6`**.
-4. <kbd>Shift</kbd>-click both cylindrical faces and run **Fit pair → Declare it**. Studio computes the exact clearance range and attaches the fit note for downstream 2D engineering drawings and inspection sheets.
+4. <kbd>Shift</kbd>-click both cylindrical faces and run **Fit pair** → **Declare it**. Studio computes the exact clearance range and attaches the fit note for downstream 2D engineering drawings and inspection sheets.
 
 ## Common refusals & quick fixes
 

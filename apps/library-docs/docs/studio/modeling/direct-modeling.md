@@ -2,7 +2,7 @@
 
 Modify existing B-rep solids and imported STEP parts directly by pushing, rotating, pivoting, replacing, or deleting faces — without digging back through upstream sketches. When you want to freeze a complex parametric tree into a lightweight standalone body, use **Remove History**, or combine open freeform patches into solids with **Boundary fill** and the **Direct Geometry** panel.
 
-## 1. Direct Face Editing (**Solid → Face tools**)
+## 1. Direct Face Editing (**Solid** → **Face tools**)
 
 All six direct face and history tools live inside the **Face tools** split menu on the **Solid** ribbon:
 
@@ -20,13 +20,13 @@ All six direct face and history tools live inside the **Face tools** split menu 
 ### Pivot face vs. Transform face (Rotate) vs. Draft
 
 - Use **Pivot face** when you have rectangular stock (or an original convex polygon wall) and want to tilt a planar face around one of its own straight edges — simply pick the face, <kbd>Shift</kbd>-click the hinge edge, and drag the live angle handle (`-45°..+45°`).
-- Use **Transform face → Rotate** when you need an arbitrary 3D pivot point (`Pivot X/Y/Z`) or custom rotation axis (`Axis X/Y/Z`) that does not lie on an existing stock edge.
+- Use **Transform face** → **Rotate** when you need an arbitrary 3D pivot point (`Pivot X/Y/Z`) or custom rotation axis (`Axis X/Y/Z`) that does not lie on an existing stock edge.
 - Use **Draft** when tapering multiple vertical mold walls simultaneously relative to a single pull axis and neutral plane.
 
 ### When to use Remove History (`base-feature`)
 
-- **Defeaturing / clean handoff**: Freeze a deep 40-feature tree into a single exact B-rep `base-feature` while keeping downstream direct edits (`Delete face`, `Offset face`, `Hole`, `Fillet`) lightweight.
-- **Reversible via Undo**: **Remove History** is a regular history commit — pressing <kbd>⌘Z</kbd> restores your full upstream feature tree in one step.
+- *Defeaturing / clean handoff*: Freeze a deep 40-feature tree into a single exact B-rep `base-feature` while keeping downstream direct edits (`Delete face`, `Offset face`, `Hole`, `Fillet`) lightweight.
+- *Reversible via Undo*: **Remove History** is a regular history commit — pressing <kbd>⌘Z</kbd> restores your full upstream feature tree in one step.
 
 ### Recommended feature order for Direct Face edits
 
@@ -39,9 +39,9 @@ For imported IGES/STEP curves, sculptural surfaces, or custom 3D rails outside t
 
 | Direct panel / tool | What it does | How it connects back to solids |
 |---|---|---|
-| **Direct Pole Editor** | Move individual 3D NURBS control points (poles) and adjust rational weights live on curves and surfaces | Changes update live; promote surfaces into feature history via **Thicken** or **Sew** |
-| **Bridge Curve** | Creates a smooth **G1** (tangent) or **G2** (curvature-continuous) 3D connecting curve between two open curve endpoints or surface edges | Use the bridged curve as a **Sweep** rail, **Loft** guide, or **Direct Fill** boundary |
-| **Direct Fill (4-curve patch)** | Fits a smooth Coons/Gordon NURBS surface across 3 or 4 boundary curves with optional tangent/curvature continuity along adjacent surfaces | Close a multi-patch quilt with **Sew** or **Boundary fill** |
+| Direct Pole Editor | Move individual 3D NURBS control points (poles) and adjust rational weights live on curves and surfaces | Changes update live; promote surfaces into feature history via **Thicken** or **Sew** |
+| **Bridge Curve** | Creates a smooth **G1** (tangent) or **G2** (curvature-continuous) 3D connecting curve between two open curve endpoints or surface edges | Use the bridged curve as a **Sweep** rail, **Loft** guide, or **Fill** boundary |
+| 4-curve **Fill** patch | Fits a smooth Coons/Gordon NURBS surface across 3 or 4 boundary curves with optional tangent/curvature continuity along adjacent surfaces | Close a multi-patch quilt with **Sew** or **Boundary fill** |
 | **NURBS Surface Join** | Stitches adjacent NURBS patches along matching boundaries and inspects edge continuity (`G0` gap, `G1` tangent angle, `G2` curvature ratio) | Convert joined watertight quilts into an editable solid via **Sew into a body** |
 
 ## 3. Boundary Fill (`boundary-fill`)
@@ -58,7 +58,7 @@ When a shape is easiest to define by intersecting **open surfaces**, **construct
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
 | **Pivot face** refuses selection | Only a face was selected without its straight hinge edge, or the face is curved | Pick 1 planar stock face and <kbd>Shift</kbd>-click 1 of its straight edges on the same body |
-| **Offset face** refuses after **Transform face** | **Offset face** requires a box, drafted extrusion, straight polygon extrusion, through-hole plate, or prior offset | Apply **Offset face** before **Transform face**, or use **Transform face → Normal offset** instead |
+| **Offset face** refuses after **Transform face** | **Offset face** requires a box, drafted extrusion, straight polygon extrusion, through-hole plate, or prior offset | Apply **Offset face** before **Transform face**, or use **Transform face** → **Normal offset** instead |
 | **Delete face** cannot close the solid | Adjacent surfaces cannot extend to intersect cleanly around the removed region | Select the entire feature face set together (e.g., all walls of a pocket or all faces in a fillet chain) |
 | **Boundary fill** finds 0 closed cells | Bounding sheets/planes have a tiny gap and do not fully enclose a volume | Extend open sheets past each other with **Extend surface** before running **Boundary fill** |
 
