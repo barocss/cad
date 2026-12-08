@@ -466,7 +466,7 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 /* (Above the panels under it, z 2–5: its menus — More shapes, More tools, Templates — drop over them; the palette's backdrop, z 10, still covers it.) */
 .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 /* (The file name gives way first when the bar is tight: the centre column is the window less the chat column, G12a.) */
-.doc-tab { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 8px; border-radius: 5px; background: #2a2c30; flex: 0 1 auto; min-width: 72px; }
+.doc-tab { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 8px; border-radius: 5px; background: #2a2c30; flex: 0 1 auto; min-width: 112px; }
 .doc-tab-label { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 .doc-tab input { background: transparent; border: 0; color: var(--text); font: 400 12px var(--sans); outline: none; flex: 1 1 auto; min-width: 0; width: 18ch; text-overflow: ellipsis; }
 .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--accent); margin-right: 4px; }
