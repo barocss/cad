@@ -923,6 +923,15 @@ export function useStudioSessionController() {
           setPalette(false); setRendering(false); setPlaying(false); setDrawing(false);
         },
         clearInputNotice: c => setToast(current => (current?.inputPick === c ? null : current)),
+        onStartSketch: () => {
+          setToast(null);
+          const sketchCmd = commands.find(command => command.id === 'sketch');
+          if (sketchCmd) startRef.current(sketchCmd);
+        },
+        onOpenLibrary: () => {
+          setToast(null);
+          setLibraryOpen(true);
+        },
       },
       entry: {
         derived: request => ({
@@ -1564,6 +1573,28 @@ export function useStudioSessionController() {
   const startRef = useRef(start); startRef.current = start;
   const startTool = useCallback((c: Command) => startRef.current(c), []);
   activeRef.current = active;
+
+  // Pick-to-Start: when an unavailable tool armed an input-pick notice, auto-launch it as soon as
+  // the user selects a matching target in the viewport.
+  const armedPickNoticeRef = useRef<{ notice: StudioNotice; selection: Selection } | null>(null);
+  useEffect(() => {
+    const pending = notice?.inputPick;
+    if (!pending) {
+      armedPickNoticeRef.current = null;
+      return;
+    }
+    if (armedPickNoticeRef.current?.notice !== notice) {
+      armedPickNoticeRef.current = { notice, selection };
+      return;
+    }
+    if (selection === armedPickNoticeRef.current.selection) return;
+    if (active || sketch || busy || !fresh || modelUnavailable || variants.showing) return;
+    const family = filletType(pending.id);
+    const avail = family ? filletLaunchAvailability(ctx, family) : pending.available(ctx);
+    if (!avail.ok) return;
+    armedPickNoticeRef.current = null;
+    startRef.current(pending);
+  }, [notice, selection, ctx, active, sketch, busy, fresh, modelUnavailable, variants.showing]);
   const selectManufactureTab = useCallback((nextTab: ManufactureTab) => {
     setManufactureTab(nextTab);
     if (nextTab === 'print') setPreviewMode('print');

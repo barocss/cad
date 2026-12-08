@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type DragEvent, type MouseEvent, type PointerEvent, type SetStateAction } from 'react';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { classifyCommandPrereq, formatSelectionContext } from '../app/commandPrereq';
 import { extrudeRailHelp } from '../app/extrudeRailHelp';
 import { FILLET_LAUNCHER } from '../app/filletFamily';
 import { BOOLEAN_COMMANDS, CONSTRUCTION_PLANE_COMMANDS } from '../app/modelRail';
@@ -127,6 +128,7 @@ interface SplitToolButtonProps {
   activeId: string | null;
   openMenu: string | null;
   showPrimaryLabel?: boolean;
+  unlocked?: boolean;
   onToggleMenu(id: string): void;
   onStartPrimary(cmd: Command): void;
   onStartFromMenu(cmd: Command): void;
@@ -142,6 +144,7 @@ function SplitToolButton({
   openMenu,
   showPrimaryLabel = false,
   stacked = false,
+  unlocked = false,
   onToggleMenu,
   onStartPrimary,
   onStartFromMenu,
@@ -165,6 +168,7 @@ function SplitToolButton({
         on={activeId === primary.id}
         showLabel={showPrimaryLabel}
         stacked={stacked}
+        unlocked={unlocked}
         displayLabel={stacked ? ribbonShortLabel(primary) : undefined}
         focusHelp={!!help}
         helpText={help?.description}
@@ -395,6 +399,55 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
   const activePackCount = domainPacks?.active.size ?? 0;
 
   const sketchAvail = SKETCH_CMD.available(ctx);
+  const booleanPrereq = !booleanAvail.ok ? classifyCommandPrereq(booleanAvail.reason) : null;
+
+  const domainTileCommands: Command[] = effectiveDomain === 'solid'
+    ? [
+        SKETCH_CMD,
+        findCmd(SOLID_EXTRUDE_SPLIT.primaryId),
+        findCmd(SOLID_LOFT_SPLIT.primaryId),
+        ...SOLID_CREATE_DIRECT_CMDS,
+        findCmd(SOLID_FILLET_SPLIT.primaryId),
+        ...SOLID_MODIFY_DIRECT_CMDS,
+        findCmd(SOLID_FACE_SPLIT.primaryId),
+        SOLID_THREAD_CMD,
+        findCmd(SOLID_TRANSFORM_SPLIT.primaryId),
+        BOOLEAN_COMMANDS[0],
+      ].filter((c): c is Command => Boolean(c))
+    : effectiveDomain === 'parts'
+      ? [
+          ...PARTS_SPLITS.map(spec => findCmd(spec.primaryId)),
+          ...PARTS_HARDWARE_CMDS,
+          ...PARTS_MECHANISM_CMDS,
+        ].filter((c): c is Command => Boolean(c))
+      : DOMAIN_RIBBON_GROUPS[effectiveDomain].flatMap(group => resolveCommandsById(group.ids));
+
+  const readyDomainIds = domainTileCommands
+    .filter(c => (c.id === 'extrude' ? extrudeRailHelp(ctx, current).ok : c.available(ctx).ok))
+    .map(c => c.id);
+  const readySig = readyDomainIds.join(',');
+  const selectionContext = formatSelectionContext(ctx.selection, readyDomainIds.length, domainTileCommands.length);
+
+  const prevReadyRef = useRef<{ domain: DesignRibbonDomainId; ready: Set<string> }>({
+    domain: effectiveDomain,
+    ready: new Set(readyDomainIds),
+  });
+  const [unlockedIds, setUnlockedIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    const currentReady = new Set(readySig ? readySig.split(',') : []);
+    if (prevReadyRef.current.domain !== effectiveDomain) {
+      prevReadyRef.current = { domain: effectiveDomain, ready: currentReady };
+      setUnlockedIds(prev => (prev.size > 0 ? new Set() : prev));
+      return;
+    }
+    const newlyUnlocked = [...currentReady].filter(id => !prevReadyRef.current.ready.has(id));
+    prevReadyRef.current = { domain: effectiveDomain, ready: currentReady };
+    if (newlyUnlocked.length === 0) return;
+    setUnlockedIds(new Set(newlyUnlocked));
+    const timer = globalThis.setTimeout(() => setUnlockedIds(new Set()), 900);
+    return () => globalThis.clearTimeout(timer);
+  }, [effectiveDomain, readySig]);
 
   const renderStackedTile = (c: Command) => {
     const available = c.available(ctx);
@@ -406,6 +459,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
         reason={available.ok ? '' : available.reason}
         on={activeId === c.id}
         stacked
+        unlocked={unlockedIds.has(c.id)}
         displayLabel={ribbonShortLabel(c)}
         {...handlers}
       />
@@ -454,6 +508,16 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
       </div>
 
       <div className="ribbon-spacer" />
+
+      <div
+        className={'ribbon-selection-chip' + (selectionContext.active ? ' active' : '')}
+        data-selection-active={selectionContext.active ? '1' : '0'}
+        data-tip="Selection context"
+        data-tip-desc="Dimmed tools show the prerequisite badge they need (Sk, Face, Edge, 2+B, Lib) and unlock automatically when selected."
+      >
+        <span className="ribbon-selection-dot" aria-hidden="true" />
+        <span>{selectionContext.label}</span>
+      </div>
 
       <div className="model-command-groups ribbon-end">
         {domainPacks && (
@@ -516,6 +580,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 reason={sketchAvail.ok ? '' : sketchAvail.reason}
                 on={activeId === SKETCH_CMD.id}
                 stacked
+                unlocked={unlockedIds.has(SKETCH_CMD.id)}
                 displayLabel="Sketch"
                 {...handlers}
                 onStart={(_, event) => sketchWorkspace.request(event)}
@@ -528,6 +593,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 activeId={activeId}
                 openMenu={openMenu}
                 stacked
+                unlocked={unlockedIds.has(SOLID_EXTRUDE_SPLIT.primaryId)}
                 onToggleMenu={toggleMenu}
                 onStartPrimary={startTool}
                 onStartFromMenu={startFromMenu}
@@ -541,6 +607,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 activeId={activeId}
                 openMenu={openMenu}
                 stacked
+                unlocked={unlockedIds.has(SOLID_LOFT_SPLIT.primaryId)}
                 onToggleMenu={toggleMenu}
                 onStartPrimary={startTool}
                 onStartFromMenu={startFromMenu}
@@ -583,6 +650,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 activeId={activeId}
                 openMenu={openMenu}
                 stacked
+                unlocked={unlockedIds.has(SOLID_FILLET_SPLIT.primaryId)}
                 onToggleMenu={toggleMenu}
                 onStartPrimary={startTool}
                 onStartFromMenu={startFromMenu}
@@ -597,6 +665,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 activeId={activeId}
                 openMenu={openMenu}
                 stacked
+                unlocked={unlockedIds.has(SOLID_FACE_SPLIT.primaryId)}
                 onToggleMenu={toggleMenu}
                 onStartPrimary={startTool}
                 onStartFromMenu={startFromMenu}
@@ -617,6 +686,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                 activeId={activeId}
                 openMenu={openMenu}
                 stacked
+                unlocked={unlockedIds.has(SOLID_TRANSFORM_SPLIT.primaryId)}
                 onToggleMenu={toggleMenu}
                 onStartPrimary={startTool}
                 onStartFromMenu={startFromMenu}
@@ -648,13 +718,18 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
               <div className="rail-flyout-anchor">
                 <ToolIconButton
                   state={isBoolActive || booleanOpen ? 'on' : booleanAvail.ok ? 'idle' : 'off'}
-                  className="model-group-trigger ribbon-tile ribbon-menu-tile"
+                  className={'model-group-trigger ribbon-tile ribbon-menu-tile' + (unlockedIds.has(BOOLEAN_COMMANDS[0].id) ? ' ribbon-tile-unlocked' : '')}
                   aria-expanded={booleanOpen}
                   aria-label="Boolean"
                   data-tip="Boolean"
-                  data-tip-desc={booleanAvail.ok ? 'Union, Subtract, Intersect, Boundary fill' : booleanAvail.reason}
+                  data-tip-desc="Union, Subtract, Intersect, Boundary fill, Assembly cut"
+                  data-tip-off={booleanPrereq ? booleanPrereq.reason : ''}
+                  data-tip-prereq={booleanPrereq ? booleanPrereq.pill : undefined}
+                  data-tip-ready={booleanAvail.ok ? '1' : undefined}
+                  data-tip-cta={booleanPrereq ? 'Add or select 2+ bodies to combine' : undefined}
                   onClick={() => toggleMenu('boolean')}
                 >
+                  {booleanPrereq && <span className="ribbon-prereq-badge" aria-hidden="true">{booleanPrereq.badge}</span>}
                   <Icon name="cad-union" />
                   <span className="tool-btn-label">Combine <Icon name="expand_more" small className="ribbon-tile-caret" /></span>
                 </ToolIconButton>
@@ -778,6 +853,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
                   activeId={activeId}
                   openMenu={openMenu}
                   stacked
+                  unlocked={unlockedIds.has(spec.primaryId)}
                   onToggleMenu={toggleMenu}
                   onStartPrimary={startTool}
                   onStartFromMenu={startFromMenu}

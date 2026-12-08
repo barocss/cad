@@ -8,7 +8,17 @@ import { flushSync } from 'react-dom';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Kbd } from './atoms';
 
-interface Tip { title: string; key?: string; desc?: string; off?: string; box: DOMRect; side: 'right' | 'bottom' }
+interface Tip {
+  title: string;
+  key?: string;
+  desc?: string;
+  off?: string;
+  prereq?: string;
+  ready?: boolean;
+  cta?: string;
+  box: DOMRect;
+  side: 'right' | 'bottom';
+}
 
 export function TooltipLayer() {
   const descriptionId = useId();
@@ -24,8 +34,18 @@ export function TooltipLayer() {
     };
     const show = (el: HTMLElement) => {
       const box = el.getBoundingClientRect();
-      setTip({ title: el.dataset.tip ?? '', key: el.dataset.tipKey || undefined, desc: el.dataset.tipDesc || undefined, off: el.dataset.tipOff || undefined,
-        box, side: box.left < 80 ? 'right' : 'bottom' });
+      const inRibbon = Boolean(el.closest('.command-ribbon'));
+      setTip({
+        title: el.dataset.tip ?? '',
+        key: el.dataset.tipKey || undefined,
+        desc: el.dataset.tipDesc || undefined,
+        off: el.dataset.tipOff || undefined,
+        prereq: el.dataset.tipPrereq || undefined,
+        ready: el.dataset.tipReady === '1',
+        cta: el.dataset.tipCta || undefined,
+        box,
+        side: inRibbon ? 'bottom' : box.left < 80 ? 'right' : 'bottom',
+      });
     };
     const focusIn = (event: FocusEvent) => {
       if (described) hide();
@@ -76,10 +96,17 @@ export function TooltipLayer() {
       {/* (The anchor: the hovered element's box, taking no pointer events.) */}
       <TooltipTrigger asChild><span className="tooltip-anchor" style={{ left: box.left, top: box.top, width: box.width, height: box.height }} /></TooltipTrigger>
       <TooltipContent side={tip.side} className="tooltip pointer-events-none">
-        <div id={descriptionId}>
-          <div className="tooltip-head"><b>{tip.title}</b>{tip.key && <Kbd>{tip.key}</Kbd>}</div>
+        <div id={descriptionId} className="tooltip-card">
+          <div className="tooltip-head">
+            <b>{tip.title}</b>
+            {tip.key && <Kbd>{tip.key}</Kbd>}
+            {tip.prereq
+              ? <span className="tooltip-pill tooltip-pill-prereq">{tip.prereq}</span>
+              : tip.ready ? <span className="tooltip-pill tooltip-pill-ready">Ready</span> : null}
+          </div>
           {tip.desc && <div className="tooltip-desc">{tip.desc}</div>}
           {tip.off && <div className="tooltip-off">{tip.off}</div>}
+          {tip.cta && <div className="tooltip-cta">{tip.cta}</div>}
         </div>
       </TooltipContent>
     </Tooltip>

@@ -279,6 +279,43 @@
   font-size: 11px;
 }
 
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-selection-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font: 500 10.5px/1 var(--sans);
+  white-space: nowrap;
+  flex: none;
+  user-select: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-selection-chip.active {
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(16, 185, 129, 0.13);
+  color: #6ee7b7;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-selection-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.55;
+  flex: none;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-selection-chip.active .ribbon-selection-dot {
+  background: #34d399;
+  opacity: 1;
+}
+
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-command-row {
   display: flex;
   flex-direction: row;
@@ -329,6 +366,7 @@
 
 /* Vertical stacked command tiles: 22px crisp CAD icon on top + readable label underneath */
 .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile {
+  position: relative;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -354,12 +392,67 @@
 
 .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off'],
 .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off {
-  opacity: 0.52;
+  opacity: 1;
 }
 
-.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off']:hover,
-.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off:hover {
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off'] .cad-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off'] .ui-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off'] .tool-btn-label,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off .cad-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off .ui-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off .tool-btn-label {
+  opacity: 0.46;
+  transition: opacity 120ms ease;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off']:hover .cad-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off']:hover .ui-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile[data-state='off']:hover .tool-btn-label,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off:hover .cad-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off:hover .ui-icon,
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.off:hover .tool-btn-label {
   opacity: 0.88;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile .ribbon-prereq-badge {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  padding: 1px 3.5px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #f5c542;
+  font: 600 8px/1.1 var(--sans);
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.86;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile:hover .ribbon-prereq-badge {
+  opacity: 1;
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.ribbon-tile-unlocked {
+  animation: ribbon-unlock-pulse 900ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes ribbon-unlock-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.52);
+    background: rgba(16, 185, 129, 0.22);
+  }
+  65% {
+    box-shadow: 0 0 0 4px rgba(52, 211, 153, 0);
+    background: rgba(16, 185, 129, 0.1);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+    background: transparent;
+  }
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile .cad-icon,

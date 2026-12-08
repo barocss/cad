@@ -2,6 +2,7 @@ import { memo } from 'react';
 import type { Command, Ctx } from '@barocss/cad-model/app/commands';
 import { ShapesStrip } from './ShapesStrip';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { classifyCommandPrereq, summarizeCommandHint } from '../app/commandPrereq';
 import { Icon, Kbd } from './atoms';
 import { commandIconName } from './commandIcons';
 
@@ -9,10 +10,11 @@ import { commandIconName } from './commandIcons';
  * A command's button on the rail or the shapes strip (R1c: memoised — the App's render went through every button and its
  * icon, 20 ms on a pick, G8). `reason` is why it is off ('' when it is not); a placing command's button drags.
  */
-export const ToolButton = memo(function ToolButton({ c, ok, reason, on, showLabel, stacked, displayLabel, showShortcut, focusHelp, helpText, onStart, onPointerDown, onDragStart, onDragEnd }: {
+export const ToolButton = memo(function ToolButton({ c, ok, reason, on, showLabel, stacked, unlocked, displayLabel, showShortcut, focusHelp, helpText, onStart, onPointerDown, onDragStart, onDragEnd }: {
   c: Command; ok: boolean; reason: string; on: boolean;
   showLabel?: boolean;
   stacked?: boolean;
+  unlocked?: boolean;
   displayLabel?: string;
   showShortcut?: boolean;
   focusHelp?: boolean;
@@ -23,11 +25,27 @@ export const ToolButton = memo(function ToolButton({ c, ok, reason, on, showLabe
   onDragEnd(c: Command, e: React.DragEvent): void;
 }) {
   const showText = showLabel || stacked;
-  const cls = stacked ? 'model-command ribbon-tile' : showLabel ? 'model-command justify-start px-1.5' : undefined;
+  const prereq = !ok && reason ? classifyCommandPrereq(reason) : null;
+  const desc = helpText ?? summarizeCommandHint(c.hint);
+  const cta = prereq
+    ? prereq.action === 'library'
+      ? 'Click to open Library'
+      : prereq.action === 'sketch'
+        ? 'Click to pick target or start Sketch'
+        : 'Click, then pick in viewport to auto-start'
+    : '';
+  const cls = stacked
+    ? `model-command ribbon-tile${unlocked ? ' ribbon-tile-unlocked' : ''}`
+    : showLabel
+      ? 'model-command justify-start px-1.5'
+      : undefined;
   return <ToolIconButton className={cls} state={on ? 'on' : ok ? 'idle' : 'off'} aria-label={c.label}
-    data-tip={c.label} data-tip-key={c.shortcut ?? ''} data-tip-off={reason} data-tip-desc={helpText} data-tip-focus={focusHelp || undefined}
+    data-tip={c.label} data-tip-key={c.shortcut ?? ''} data-tip-off={prereq ? prereq.reason : reason} data-tip-desc={desc}
+    data-tip-prereq={prereq ? prereq.pill : undefined} data-tip-ready={ok ? '1' : undefined} data-tip-cta={cta || undefined}
+    data-tip-focus={focusHelp || undefined}
     aria-disabled={focusHelp ? !ok : undefined} onClick={event => { if (!focusHelp || ok) onStart(c, event); }} onPointerDown={onPointerDown}
     {...(c.place && ok ? { draggable: true, onDragStart: (e: React.DragEvent) => onDragStart(c, e), onDragEnd: (e: React.DragEvent) => onDragEnd(c, e) } : {})}>
+    {stacked && prereq && <span className="ribbon-prereq-badge" aria-hidden="true">{prereq.badge}</span>}
     <Icon name={commandIconName(c.id, c.icon)} />
     {showText && <span className="tool-btn-label">{displayLabel ?? c.label}</span>}
     {showShortcut && c.shortcut && <Kbd>{c.shortcut}</Kbd>}

@@ -1,0 +1,116 @@
+import type { Selection } from '@barocss/cad-model/app';
+
+export type PrereqKind =
+  | 'library'
+  | 'sketch-or-face'
+  | 'sketch'
+  | 'multi'
+  | 'bodies'
+  | 'edge'
+  | 'shaft'
+  | 'surface'
+  | 'frame'
+  | 'face'
+  | 'body'
+  | 'selection';
+
+export type PrereqAction = 'sketch' | 'library' | 'pick';
+
+export interface CommandPrereq {
+  readonly kind: PrereqKind;
+  /** Compact micro-badge shown on dimmed ribbon tiles (e.g., Sk, Face, Edge, 2+, Lib). */
+  readonly badge: string;
+  /** Structured prerequisite pill shown in tooltips and notices (e.g., "Requires: Edge"). */
+  readonly pill: string;
+  /** Cleaned human-readable reason (strips internal `[TAG] Command:` prefixes). */
+  readonly reason: string;
+  /** Actionable click guidance mode when user clicks the dimmed command. */
+  readonly action: PrereqAction;
+}
+
+/** Strip internal refusal tags like `[VALUE] Thicken: ` for cleaner user-facing tooltips and notices. */
+export function cleanPrereqReason(raw: string): string {
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(/^\[[A-Z0-9_]+\]\s*(?:[^:]{1,32}:\s*)?/, '').trim();
+  if (!stripped) return trimmed;
+  return stripped[0].toUpperCase() + stripped.slice(1);
+}
+
+/** Classify any command's unavailable reason into structured prerequisite metadata. */
+export function classifyCommandPrereq(rawReason: string): CommandPrereq {
+  const reason = cleanPrereqReason(rawReason);
+  const lower = reason.toLowerCase();
+
+  if (/\blibrary panel\b|\bload (?:a |your )?.*(?:table|rows)\b/.test(lower)) {
+    return { kind: 'library', badge: 'Lib', pill: 'Requires: Library table', reason, action: 'library' };
+  }
+  if (/\bflat face or a finished sketch\b|\bsketch or .*face\b|\bface or .*sketch\b/.test(lower)) {
+    return { kind: 'sketch-or-face', badge: 'Sk/F', pill: 'Requires: Sketch or Face', reason, action: 'sketch' };
+  }
+  if (/\btwo or more\b|\btwo crossing\b|\btwo sprockets\b|\btwo members\b|\btwo cylindrical\b|\bboth distinct\b/.test(lower)) {
+    return { kind: 'multi', badge: '2+', pill: 'Requires: 2+ Targets', reason, action: 'pick' };
+  }
+  if (/\btwo bodies\b|\b2\+ bodies\b|\banother body\b|\bmultiple bodies\b|\btwo solids\b/.test(lower)) {
+    return { kind: 'bodies', badge: '2+B', pill: 'Requires: 2+ Bodies', reason, action: 'pick' };
+  }
+  if (/\bframe member\b|\bgusset\b/.test(lower)) {
+    return { kind: 'frame', badge: 'Frame', pill: 'Requires: Frame member', reason, action: 'pick' };
+  }
+  if (/\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/.test(lower)) {
+    return { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', reason, action: 'pick' };
+  }
+  if (/\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/.test(lower)) {
+    return { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', reason, action: 'sketch' };
+  }
+  if (/\bedges?\b|\bcorners?\b/.test(lower)) {
+    return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
+  }
+  if (/\bsurfaces?\b|\bopen sheets?\b/.test(lower)) {
+    return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
+  }
+  if (/\bfaces?\b|\bwalls?\b|\bcaps?\b|\bplanar\b|\bflat\b/.test(lower)) {
+    return { kind: 'face', badge: 'Face', pill: 'Requires: Face', reason, action: 'pick' };
+  }
+  if (/\bbod(?:y|ies)\b|\bsolids?\b|\bmesh(?:es)?\b|\bparts?\b|\btext feature\b|\bhistory\b/.test(lower)) {
+    return { kind: 'body', badge: 'Body', pill: 'Requires: Body', reason, action: 'pick' };
+  }
+  return { kind: 'selection', badge: 'Sel', pill: 'Requires: Selection', reason, action: 'pick' };
+}
+
+/** Extract a concise single-sentence description from a command's `hint` for rich tooltips. */
+export function summarizeCommandHint(hint?: string): string | undefined {
+  if (!hint) return undefined;
+  const cleaned = hint.replace(/\.\s*Not validated for manufacturing\.?$/i, '').trim();
+  if (!cleaned) return undefined;
+  const firstSentence = cleaned.split(/\.\s+/)[0]?.trim() ?? cleaned;
+  const normalized = firstSentence.endsWith('.') ? firstSentence : `${firstSentence}.`;
+  return normalized.length <= 130 ? normalized : `${normalized.slice(0, 127).trimEnd()}…`;
+}
+
+export interface SelectionContextSummary {
+  readonly label: string;
+  readonly active: boolean;
+}
+
+/** Summarize the current viewport selection & domain readiness for the ribbon context chip. */
+export function formatSelectionContext(selection: Selection, readyCount: number, totalCount: number): SelectionContextSummary {
+  const parts: string[] = [];
+  const faces = selection.faces.length;
+  const edges = selection.edges.length;
+  const bodies = selection.bodies.length;
+  const vertices = selection.vertices?.length ?? 0;
+  if (faces > 0) parts.push(`${faces} ${faces === 1 ? 'face' : 'faces'}`);
+  if (edges > 0) parts.push(`${edges} ${edges === 1 ? 'edge' : 'edges'}`);
+  if (bodies > 0) parts.push(`${bodies} ${bodies === 1 ? 'body' : 'bodies'}`);
+  if (vertices > 0) parts.push(`${vertices} ${vertices === 1 ? 'vertex' : 'vertices'}`);
+  if (parts.length === 0) {
+    return {
+      label: `No selection · ${readyCount}/${totalCount} ready`,
+      active: false,
+    };
+  }
+  return {
+    label: `${parts.join(', ')} · ${readyCount}/${totalCount} ready`,
+    active: true,
+  };
+}
