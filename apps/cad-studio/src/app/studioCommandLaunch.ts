@@ -7,6 +7,7 @@ import { prepareSketchLaunch, resolveSketchLaunchVertices } from '../sketch/sket
 import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import { STEPS_COMMAND } from './assemblySteps';
 import { prepareCutPatternLaunch } from './commandLaunchContext';
+import { classifyCommandPrereq } from './commandPrereq';
 import type { Active } from './commandState';
 import { filletLaunchAvailability, filletType } from './filletFamily';
 import { launchDerivedSketch } from './launchDerivedSketch';
@@ -47,6 +48,8 @@ interface StudioCommandLaunch {
     closeWorkspaceDrafts(cmd: Command): void;
     notice(message: StudioNotice): void;
     clearInputNotice(cmd: Command): void;
+    onStartSketch?(): void;
+    onOpenLibrary?(): void;
     sharpEdgeAngle?: number;
   };
   entry: {
@@ -99,7 +102,27 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   const cut = prepareCutPatternLaunch({ command: cmd, ctx, doc, selection, intent: owner.cutIntent(), canUseEarlier: owner.canUseEarlierCut() });
   if ('notice' in cut) { view.notice(cut.notice); return false; }
   const avail = family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
-  if (!avail.ok) { view.notice({ title: `${cmd.label} can’t run here`, hint: avail.reason, detail: '', inputPick: cmd }); return false; }
+  if (!avail.ok) {
+    const prereq = classifyCommandPrereq(avail.reason);
+    const action = prereq.action === 'sketch' && view.onStartSketch
+      ? { label: 'Start Sketch', run: view.onStartSketch }
+      : prereq.action === 'library' && view.onOpenLibrary
+        ? { label: 'Open Library', run: view.onOpenLibrary }
+        : undefined;
+    const hint = prereq.action === 'pick'
+      ? `${prereq.reason} Select it in the viewport to start automatically.`
+      : prereq.action === 'sketch'
+        ? `${prereq.reason} Pick an existing target or start a sketch below.`
+        : prereq.reason;
+    view.notice({
+      title: `${cmd.label} — ${prereq.pill}`,
+      hint,
+      detail: '',
+      inputPick: cmd,
+      action,
+    });
+    return false;
+  }
   if (model.variant) { view.notice({ title: `${cmd.label} can’t run here`, hint: `Showing ${model.variant}: show the master to edit.`, detail: '' }); return false; }
   if (cmd === LINKED_INSET_EXTRUDE && !owner.canStartLinkedInset()) {
     view.notice({ title: 'Linked inset not started', hint: 'Show the latest History of a standalone part.', detail: '' });

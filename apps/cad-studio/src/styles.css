@@ -965,7 +965,7 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .ol.direct { color: #8fc9e0; }
 .ol.hidden-obj { opacity: 0.5; }
 .ghost.tiny { height: 20px; padding: 0 8px; font-size: 11px; }
-.toast.recovery .row-actions { display: flex; gap: 6px; margin-top: 8px; }
+.toast .row-actions { display: flex; gap: 6px; margin-top: 8px; }
 /* A sheet's flat pattern (R12.2): its own window in the middle, above toasts, wide enough to read the flat. */
 .toast.flat-pattern { left: 50%; top: 50%; bottom: auto; transform: translate(-50%, -50%); width: min(760px, calc(100% - 160px)); max-width: none; z-index: 8; border-color: var(--line, #3a3d44); }
 /* The cut list (FR4a): a table of rows over the viewport, centred like the flat pattern. */
@@ -1013,12 +1013,17 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .tool.on .cad-icon { --icon-ac: currentColor; }
 .tool .cad-icon { width: 20px; height: 20px; }
 /* (G12f: the tooltip is shadcn's — its box and placement from components/ui/tooltip; its inner rows here.) */
-.tooltip { display: flex; flex-direction: column; gap: 3px; }
+.tooltip { display: flex; flex-direction: column; gap: 3px; max-width: 280px; }
+.tooltip-card { display: flex; flex-direction: column; gap: 4px; }
 .tooltip-anchor { position: fixed; pointer-events: none; }
-.tooltip-head { display: flex; align-items: center; gap: 8px; }
+.tooltip-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tooltip-head b { font-weight: 600; }
+.tooltip-pill { margin-left: auto; font: 600 9.5px/1 var(--sans); padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
+.tooltip-pill-ready { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.35); }
+.tooltip-pill-prereq { color: #fbbf24; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); }
 .tooltip-desc { color: var(--text-2); line-height: 1.4; }
 .tooltip-off { color: var(--warn); line-height: 1.4; }
+.tooltip-cta { color: var(--muted); font-size: 10.5px; padding-top: 2px; border-top: 1px solid var(--line-soft); }
 
 /* Finished sketches waiting for a feature (viewport): outlines, the picked ones filled. */
 .vp-overlay .profile-line { fill: none; stroke: #8fb8ff; stroke-width: 1.6; stroke-linejoin: round; }
