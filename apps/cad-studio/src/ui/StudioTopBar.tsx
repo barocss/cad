@@ -180,7 +180,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
     {inspector && (
       <ToolIconButton
         className="inspector-nav-btn"
-        state={inspector.open ? 'on' : 'idle'}
+        state="idle"
         aria-label={inspector.open ? 'Close the dock' : 'Open the dock'}
         aria-pressed={inspector.open}
         data-tip="Inspector"
