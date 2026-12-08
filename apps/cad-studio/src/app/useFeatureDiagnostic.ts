@@ -38,19 +38,117 @@ interface CapturedHudError {
   readonly owner: Active;
 }
 
-export function awaitingSelectionHint(commandId: string, selection: Selection): string | null {
-  const hasAny = selection.edges.length > 0 || selection.faces.length > 0 || selection.bodies.length > 0;
-  if (hasAny) return null;
-  if (commandId === 'fillet' || commandId === 'face-fillet' || commandId === 'full-round-fillet') {
-    return 'Select one or more edges or a face in the 3D viewport to fillet.';
+export interface AwaitingSelectionGuidance {
+  readonly badge: string;
+  readonly hint: string;
+}
+
+export function awaitingSelectionGuidance(
+  commandId: string,
+  selection: Selection,
+  directCount?: number,
+): AwaitingSelectionGuidance | null {
+  const edgeCount = selection.edges.length;
+  const faceCount = selection.faces.length;
+  const bodyCount = selection.bodies.length;
+  const sketchCount = selection.sketches?.length ?? 0;
+
+  if (commandId === 'fillet') {
+    if (edgeCount === 0 && faceCount === 0) {
+      return { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to fillet.' };
+    }
+    return null;
+  }
+  if (commandId === 'face-fillet') {
+    if (faceCount < 2) {
+      return { badge: 'pick faces', hint: 'Shift-click two faces in the 3D viewport to create a face fillet.' };
+    }
+    return null;
+  }
+  if (commandId === 'full-round' || commandId === 'full-round-fillet') {
+    if (faceCount === 0) {
+      return { badge: 'pick face', hint: 'Select the flat top face of a rib or wall to round side-to-side.' };
+    }
+    return null;
   }
   if (commandId === 'chamfer') {
-    return 'Select one or more edges or a face in the 3D viewport to chamfer.';
+    if (edgeCount === 0 && faceCount === 0) {
+      return { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to chamfer.' };
+    }
+    return null;
   }
   if (commandId === 'shell') {
-    return 'Select one or more open faces on the solid to shell.';
+    if (faceCount === 0 && bodyCount === 0) {
+      return { badge: 'pick face', hint: 'Select one or more open faces on the solid to shell.' };
+    }
+    return null;
+  }
+  if (commandId === 'draft') {
+    if (faceCount === 0) {
+      return { badge: 'pick faces', hint: 'Select one or more side faces to taper along the pull direction.' };
+    }
+    return null;
+  }
+  if (commandId === 'hole') {
+    if (faceCount === 0) {
+      return { badge: 'pick face', hint: 'Select a flat face (±X, ±Y, or ±Z) where the hole enters.' };
+    }
+    return null;
+  }
+  if (commandId === 'loft') {
+    if (sketchCount + faceCount < 2) {
+      return { badge: 'pick profiles', hint: 'Shift-click two or more finished sketches or flat faces to loft.' };
+    }
+    return null;
+  }
+  if (commandId === 'sweep-curve' || commandId === 'sweep') {
+    if (sketchCount === 0) {
+      return { badge: 'pick profile', hint: 'Select a finished sketch profile and a 3D curve path to sweep.' };
+    }
+    if (directCount === 0) {
+      return { badge: 'pick path', hint: 'Select a 3D curve (under Curves & Surfaces) as the sweep path.' };
+    }
+    return null;
+  }
+  if (commandId === 'pipe') {
+    if (sketchCount === 0) {
+      return { badge: 'pick profile', hint: 'Select a finished closed sketch to sweep into a bent pipe.' };
+    }
+    return null;
+  }
+  if (commandId === 'revolve') {
+    if (sketchCount === 0) {
+      return { badge: 'pick profile', hint: 'Select a finished closed sketch to revolve around an axis.' };
+    }
+    return null;
+  }
+  if (commandId === 'subtract') {
+    if (bodyCount < 2) {
+      return { badge: 'pick bodies', hint: 'Select the target body first, then Shift-click the cutting body.' };
+    }
+    return null;
+  }
+  if (commandId === 'union' || commandId === 'intersect' || commandId === 'boolean') {
+    if (bodyCount < 2) {
+      return { badge: 'pick bodies', hint: 'Shift-click two overlapping solid bodies to combine.' };
+    }
+    return null;
+  }
+  if (commandId === 'mirror') {
+    if (bodyCount === 0 && faceCount === 0) {
+      return { badge: 'pick body', hint: 'Select a solid body in the viewport or Browser tree to mirror.' };
+    }
+    return null;
   }
   return null;
+}
+
+export function awaitingSelectionHint(
+  commandId: string,
+  selection: Selection,
+  directCount?: number,
+): string | null {
+  return awaitingSelectionGuidance(commandId, selection, directCount)?.hint ?? null;
 }
 
 export function useFeatureDiagnostic({
@@ -100,7 +198,7 @@ export function useFeatureDiagnostic({
 
   const inlineDiagnostic = useMemo<ResolvedFeatureDiagnostic | null>(() => {
     if (!hudError) return null;
-    if (awaitingSelectionHint(hudError.commandId, hudError.selection)) return null;
+    if (awaitingSelectionHint(hudError.commandId, hudError.selection, hudError.owner.ctx.direct?.length)) return null;
     return resolveFeatureDiagnostic({
       error: hudError.error,
       bodies,
