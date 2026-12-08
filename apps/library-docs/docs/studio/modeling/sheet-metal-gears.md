@@ -29,6 +29,22 @@ Select any sheet-metal body in the Browser tree to inspect its **K** factor in t
 
 ![Stage 1: Sheet profile U-channel with a partial-width Flange preview (6 mm start/end offsets, Obround bend relief) showing live 3D bend-angle arc and flange-length arrow handles](/shots/studio/modeling/part3-deep/stage-03-sheet-profile-flange.jpg)
 
+### Sheet forming (`Path flange`, `Bead`, `Perforate`, `Corner relief`) & CNC joinery
+
+Beyond straight edge flanges, the **Sheet** ribbon's *Bend*, *Form*, and *Joinery* groups cover curved rims, stiffeners, cooling perforations, and flat-pack CNC / laser-cut plate joints:
+
+| Command | Selection precondition | Exact HUD controls & fabrication rules |
+|---|---|---|
+| **Path flange** | Connected straight + tangent-arc sheet edges (or a finished sketch path for a standalone rim) | **Flange height**, **Bend angle** (`1°–179°`), **Position (attached)**, **Length to**, **Direction** (`Up (normal)`, `Down (reverse)`), plus standalone **Base width (standalone)**, **Thickness (standalone)**, **Bend radius (0: sheet default)**, **K-factor (standalone)**, **Side (standalone)** |
+| **Bead** | 1 planar sheet skin face (+ optional sketch path; defaults to a centered stiffener) | **Width**, **Depth**, **Draft angle** (`0°–45°`), **Fillet radius**, **End condition** (`Rounded`, `Lance`, `Flat`), **Direction** (`Up (outward)`, `Down (inward)`) |
+| **Perforate** | 1 planar sheet skin face (+ optional closed boundary sketch) | **Pattern** (`Hexagonal`, `Round`, `Square`, `Slotted`), **Hole size**, **Slot length** (slotted), **Pitch**, **Margin**, **Bend clearance**, **Angle** (`-180°..180°`) |
+| **Corner relief** | Corner edge where two bend flanges meet | **Shape** (`Square`, `Round`), **Size (default R + T)** |
+| **Tab & Slot** | 1 straight edge on plate A + 1 planar mating face on plate B (different bodies) | **Tab length**, **Tab height**, **Spacing by** (`Count` / `Pitch`), **Tab count** or **Pitch**, **Edge offset**, **Slot clearance** (default `0.1` mm), **Slot type** (`Through` / `Blind`), **Slot depth** |
+| **Finger Joint** | 2 intersecting planar plates | **Sizing** (`Finger count` / `Finger width`), **Finger count** or **Finger width**, **Kerf clearance** (default `0.1` mm), **Plate A starts** (`Tab` / `Slot`) |
+| **CNC Dogbone** | Concave pocket/slot corner edges or pocket faces on one body | **Bit diameter** (router endmill Ø), **Style** (`Classic dogbone`, `T-bone`, `Minimal`), **Flush wall** (`Longer wall` / `Adjacent wall` when `T-bone`) |
+
+![Sheet forming and CNC joinery in the Sheet ribbon: a Sheet plate with a 90° Flange, rounded stiffening Bead, and hexagonal Perforate row alongside interlocking Finger Joint plates and a rectangular pocket with Classic dogbone CNC corner reliefs](/shots/studio/modeling/part6-joinery-sealing/stage-01-sheet-cnc-joinery.jpg)
+
 ## 2. Parts ribbon command reference (Machine Elements & Drives)
 
 Switch to the **Parts** tab in the Design ribbon for parametric mechanical components organized into three split menus plus four direct tools:

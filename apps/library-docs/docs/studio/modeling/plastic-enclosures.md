@@ -45,9 +45,34 @@ To wrap a raised pad onto a curved cylindrical wall:
 
 ![Stage 2: Cylindrical wrap green preview in the Plastic tab wrapping a raised radial sector onto the +Y first quarter of a Ø24 mm Cylinder primitive](/shots/studio/modeling/part3-deep/stage-06-cylindrical-wrap.jpg)
 
-## 3. Mesh & Additive Printing tools (**Mesh** ribbon)
+## 3. O-ring glands, connector openings, reliefs & KiCad PCB fit
 
-Switch to the **Mesh** tab in the Design ribbon for 3D-printing optimization and reverse engineering imported `.stl` / `.obj` scans:
+### O-ring glands & connector openings
+
+Both **O-ring gland** and **Connector opening** work from your own shop or datasheet rows loaded into **Library** (no proprietary dimensions are hard-coded) and automatically attach real engineering diagnostics to the evaluated bodies:
+
+| Command | Pick first | Automatic geometry & engineering checks |
+|---|---|---|
+| **O-ring gland** | 1 outer shaft cylinder (*piston*), 1 bore cylinder (*rod*), or 1 planar face (*face seal*) | Cuts the groove and inserts the seated O-ring body; prefills **Groove bottom Ø (from 20 % squeeze, an estimate)** (radial) or **Groove depth (from 25 % squeeze, an estimate)** (face) and **Groove width (from 80 % fill, an estimate)**; reports exact *stretch %*, *squeeze %*, *fill %*, and warning flags when outside target guidance ranges |
+| **Connector opening** | 1 flat panel face | Cuts the panel cutout from your connector row (e.g., stadium USB-C or rectangular RJ45), seats the mating connector envelope body (`connector-body`), reports side clearances and protrusion, and writes a front plug *keep-out* box into the part's references so colliding enclosure walls are flagged automatically |
+| **Profile relief** | 1 flat `+Z` top face + 1+ closed line-only sketches | Embosses or engraves custom sketch silhouettes (**Operation**: `Emboss` / `Engrave`, **Depth**, **Edge clearance**) with a live 3D depth handle |
+| **Explode text** | 1 text feature or sketch containing text | Converts TrueType glyph text into editable closed contours (**Output curves**: `Arcs & lines (smooth G1)` or `Lines only`, plus **Tolerance override (0 = keep)**) for custom CNC engraving or extrusion |
+
+![Plastic ribbon sealing and openings showcase: radial piston AS568-214 O-ring gland with seated orange O-ring, enclosure wall USB-C Connector opening with cyan seated body and translucent plug keep-out envelope, and circular flange axial face O-ring gland](/shots/studio/modeling/part6-joinery-sealing/stage-02-oring-connector-sealing.jpg)
+
+### KiCad PCB import (`.kicad_pcb`) & enclosure fit checks
+
+Open any `.kicad_pcb` board directly via **Open** (or place it inside an enclosure assembly) to inspect real copper layers, mounting drills, and enclosure clearances without manually re-sketching board outlines:
+
+- *Copper Stackup & X-Ray*: Toggle `F.Cu`, `B.Cu`, `F.Mask`, `B.Mask`, and `Edge.Cuts` visibility, or click `X-Ray Inner Cu` in the right-hand KiCad PCB inspector to see internal copper routing through the translucent FR-4 substrate.
+- *Selectable 3D Drills*: Include or exclude `Plated Thru-Hole Pads`, `Mounting Holes (NPTH)`, `Castellated Edge Half-Holes`, and `Stitching Vias` directly in the 3D board solid.
+- *Linked Reload & Enclosure Fit Check*: Click `Reload .kicad_pcb…` when ECAD updates the board revision; Studio reports added/moved holes and preserved references, invalidates stale enclosure fit results with an amber banner, and lets you click `Re-run fit check` to re-verify clearance against the housing.
+
+![Imported 50 × 35 × 1.6 mm KiCad PCB in Studio showing plated mounting drills and the right-hand KiCad PCB inspector with X-Ray Inner Cu, Reload .kicad_pcb…, Copper Stackup Layers, and Selectable 3D Drills](/shots/studio/modeling/part6-joinery-sealing/stage-03-kicad-pcb-enclosure.jpg)
+
+## 4. Mesh & Additive Printing tools (**Mesh** ribbon)
+
+For the full walkthrough with live screenshots and H.264 video, see [Mesh, reverse engineering & additive lattices](/studio/modeling/mesh-reverse-engineering). Switch to the **Mesh** tab in the Design ribbon for 3D-printing optimization and reverse engineering imported `.stl` / `.obj` scans:
 
 | Command | What it does |
 |---|---|

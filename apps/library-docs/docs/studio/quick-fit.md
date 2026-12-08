@@ -6,6 +6,8 @@ Not every hardware change requires opening a full feature tree or sketch solver.
 
 Quick-Fit switches Studio into a distraction-free parameter configurator powered by background workers. Teammates, fabricators, or customers can open a shareable link, scrub exposed numeric sliders, inspect updated mass and bounds, and download STEP, STL, 3MF, or `.bcad` immediately.
 
+![Quick-Fit mode in Studio displaying the parametric NEMA-17 Bracket preset with five live dimension sliders, bounding-box readout, Share link button, Open Studio handoff, and instant STEP / 3MF / STL / .bcad export bar](/shots/studio/quick-fit/quick-fit-studio.jpg)
+
 ### Built-in hardware presets
 
 <StudioEmbed preset="nema17" chrome="minimal" />

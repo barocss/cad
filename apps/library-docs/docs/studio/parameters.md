@@ -118,5 +118,13 @@ change suppression separately in the history when needed.
   [Drawings](/studio/drawings).
 - **Exports.** Parameters are part of the document's revision, so exports made with other values name another source
   revision. See [Revisions and sources](/guide/concepts#revisions-and-sources).
+
+## Generative Variants (`⌥V`)
+
+Once your part exposes named parameters, click **Variants** in the Design ribbon (or press <kbd>⌥V</kbd>) to explore multi-candidate trade-offs in parallel background workers:
+
+- *Geometric clearance guard*: Candidate parameter sets are automatically clamped so holes and cutouts stay safely clear of outer flange or plate edges instead of failing DFM checks.
+- *At-a-glance comparison*: Each variant card shows mass, bounding box, DFM pass/fail status, and the top two parameter deltas against the active baseline.
+- *1-step Undo*: Promoting any variant updates the document's parameters atomically so a single <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> restores the previous baseline cleanly. See [Variant Explorer & Self-Verification](/agent/variants).
 - **The kernel's own parameters.** A part document's dimensions can be `{ "parameter": "name" }` in code too. See the
   [Modeling API](/packages/cad/modeling).

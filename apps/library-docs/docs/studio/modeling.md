@@ -20,7 +20,9 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
 | Off-axis planes, tangent/midplane datums, smart edge selection & ISO 286 fits | **Midplane**, **Tangent plane**, **Plane at angle**, **Plane along path**, **Construct point**, **Construct axis**, **Select Edge Loop**, **Select Sharp Edges**, **Fit class**, **Fit pair** | [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums) |
 | History-free direct edits, beveled stock ramps & multi-surface solid closure | **Pivot face**, **Remove History**, **Offset face**, **Replace face**, **Transform face**, **Delete face**, **Boundary fill**, Direct NURBS poles | [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling) |
-| Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
+| Shared dimensions, family variants & rapid exploration | **Parameters**, **Variants** (<kbd>⌥V</kbd>), configurations, inline math expressions | [Parameters and configurations](/studio/parameters) · [Variant Explorer](/agent/variants) |
+| ECAD board-to-enclosure co-design | KiCad `.kicad_pcb` import, `X-Ray Inner Cu`, linked reload & enclosure fit check | [Plastic enclosures, sealing & KiCad PCB fit](/studio/modeling/plastic-enclosures#kicad-pcb-import-kicad-pcb-enclosure-fit-checks) |
+| CNC flat-pack joinery & sheet forming | **Path flange**, **Bead**, **Perforate**, **Tab & Slot**, **Finger Joint**, **CNC Dogbone** | [Sheet metal, CNC joinery & machine elements](/studio/modeling/sheet-metal-gears#sheet-forming-path-flange-bead-perforate-corner-relief-cnc-joinery) |
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
 
