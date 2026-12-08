@@ -492,7 +492,12 @@ export function pickedRevolveAxisReference(doc: StudioDoc, sketch: number, value
 export const revolveCommand: Command = {
   id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring',
   hint: 'Turn a finished sketch about an axis: a sketch axis or a straight edge you click',
-  available: needProfile,
+  available: ctx => {
+    const p = oneProfile(ctx);
+    if (!p) return needProfile(ctx);
+    if (isOpenSketch(p.node)) return no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
+    return ok;
+  },
   fields: (ctx, v?: Values) => { const p = oneProfile(ctx); return [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }, ...(v?.dx !== undefined ? [{ value: 'edge', label: 'Picked edge' }] : [])] },
     { key: 'deg', label: 'Angle', kind: 'deg', min: 1, max: 360, step: 15 }, ...opFields(!!(p && baseOf(ctx, p.node)))]; },
   defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', deg: 360, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
@@ -545,7 +550,12 @@ export const revolveCommand: Command = {
 export const pipeCommand: Command = {
   id: 'pipe', label: 'Pipe', icon: 'cad-sweep', group: 'create', keywords: 'sweep tube bend path rail handle',
   hint: 'Carry a finished sketch along a run, a bend and a run',
-  available: needProfile,
+  available: ctx => {
+    const p = oneProfile(ctx);
+    if (!p) return needProfile(ctx);
+    if (isOpenSketch(p.node)) return no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
+    return ok;
+  },
   fields: ctx => { const p = oneProfile(ctx); return [{ key: 'h', label: 'Run', kind: 'mm', min: 0.1 }, { key: 'bend', label: 'Bend radius', kind: 'mm', min: 0.1 },
     { key: 'bendAngle', label: 'Bend angle', kind: 'deg', min: 0, max: 180, step: 15 },
     { key: 'toward', label: 'Bends toward', kind: 'choice', options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }] },

@@ -977,6 +977,12 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
       hint: "Adjust Baseline X/Y or Em size so all text fits inside the face." };
   if (code === 'INPUT' && detail === 'angle must be a number of degrees, not 0, below 45 in size')
     return DRAFT_ANGLE_HELP;
+  if (code === 'INPUT' && detail === 'angle must be in (0, 360]')
+    return { title: 'Revolve angle must be between 0° and 360°', hint: 'Enter an Angle greater than 0° and at most 360°.' };
+  if (code === 'INPUT' && /^path\[\d+\]\.angle must be in \(0, 180\]$/.test(detail))
+    return { title: 'Bend angle must be between 0° and 180°', hint: 'Enter a Bend angle greater than 0° and at most 180°.' };
+  if (code === 'INPUT' && /^(revolve|sweep|extrude) requires a closed sketch loop/i.test(detail))
+    return { title: 'Profile sketch must be closed', hint: 'Close the sketch loop to build a solid, or use Thin extrude for open chains and curves.' };
   if (code === 'INPUT' && detail === 'Annular Extrude Draft must be below 45 degrees in size.')
     return { title: 'Tube Draft angle is out of range',
       hint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.' };
