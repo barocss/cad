@@ -3,6 +3,7 @@
 import { validateCurve } from '../core/math.js';
 import { projectCurvesOntoFaces, ProjectCurveError, type ProjectCurveMode } from '../features/project-curve.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ThinChainSegmentInput } from '../features/thin-extrude.js';
 import { normalizeNurbs2Knots, nurbs2Weights } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import type { CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.js';
@@ -58,6 +59,9 @@ function arcSpans3D(
 }
 
 function fromQuadraticSpans(spans: readonly { p0: Point; p1: Point; p2: Point; w: number }[], id: string): Curve {
+  if (spans.length === 0) {
+    throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_CURVE', 'sketch has no curve segments to project');
+  }
   const controlPoints: Point[] = [[...spans[0].p0]];
   const weights: number[] = [1];
   const knots: number[] = [0, 0, 0];
@@ -161,6 +165,9 @@ function mixedLoopToCubicNurbsCurve(loop: readonly ProfileSegmentInput[], frame:
       }
     }
   }
+  if (pieces.length === 0) {
+    throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_CURVE', 'sketch has no curve segments to project');
+  }
   const controlPoints: Point[] = [[...pieces[0].controlPoints[0]]];
   const weights: number[] = [pieces[0].weights[0]];
   const knots: number[] = [0, 0, 0, 0];
@@ -207,6 +214,35 @@ function mixedLoopToCubicNurbsCurve(loop: readonly ProfileSegmentInput[], frame:
     controlPoints: sampled,
     weights: new Array<number>(m).fill(1),
   };
+}
+
+export function openChainToCurve(chain: readonly ThinChainSegmentInput[], frame: Frame | undefined, id: string): Curve {
+  const spans: { p0: Point; p1: Point; p2: Point; w: number }[] = [];
+  for (let i = 0; i < chain.length; i++) {
+    const seg = chain[i];
+    if (seg.kind !== 'line' && seg.kind !== 'arc') continue;
+    const next = chain[i + 1];
+    const segEnd = seg.end ?? (next && 'start' in next ? next.start : undefined);
+    if (!segEnd) continue;
+    if (seg.kind === 'line') {
+      const a = mapPoint2To3(seg.start, frame);
+      const b = mapPoint2To3(segEnd, frame);
+      const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      spans.push({ p0: a, p1: mid, p2: b, w: 1 });
+    } else {
+      const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);
+      const a0 = Math.atan2(seg.start[1] - seg.center[1], seg.start[0] - seg.center[0]);
+      const a1 = Math.atan2(segEnd[1] - seg.center[1], segEnd[0] - seg.center[0]);
+      let sweep = a1 - a0;
+      if (seg.direction === 'ccw') {
+        while (sweep <= 1e-12) sweep += 2 * Math.PI;
+      } else {
+        while (sweep >= -1e-12) sweep -= 2 * Math.PI;
+      }
+      spans.push(...arcSpans3D(seg.center, r, a0, sweep, frame));
+    }
+  }
+  return fromQuadraticSpans(spans, id);
 }
 
 export function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: Frame | undefined, id: string): Curve {
@@ -291,12 +327,35 @@ export function projectCurveOperation(f: CadPartFeature & Record<string, unknown
     }
     const sk = skRef.result as Extract<Result, { kind: 'sketch' }>;
     sketchNormal = frameNormal(sk.frame);
-    inputCurves.push(profileLoopToCurve(sk.outer, sk.frame, `${at}_sk_outer`));
-    for (let i = 0; i < (sk.regions?.length ?? 0); i++) {
-      inputCurves.push(profileLoopToCurve(sk.regions![i], sk.frame, `${at}_sk_region${i}`));
-    }
-    for (let i = 0; i < (sk.holes?.length ?? 0); i++) {
-      inputCurves.push(profileLoopToCurve(sk.holes![i], sk.frame, `${at}_sk_hole${i}`));
+    try {
+      if (sk.openCurves?.length) {
+        for (let i = 0; i < sk.openCurves.length; i++) {
+          const c = sk.openCurves[i];
+          inputCurves.push({
+            kind: 'curve',
+            id: `${at}_sk_open${i}`,
+            degree: c.degree,
+            knots: [...c.knots],
+            controlPoints: c.controlPoints.map(p => [...p] as Point),
+            weights: [...c.weights],
+          });
+        }
+      } else if (sk.openChain?.length) {
+        inputCurves.push(openChainToCurve(sk.openChain, sk.frame, `${at}_sk_open`));
+      } else if (sk.outer.length > 0) {
+        inputCurves.push(profileLoopToCurve(sk.outer, sk.frame, `${at}_sk_outer`));
+      } else {
+        return fail('INPUT', '[PROJECT_CURVE_CURVE] sketch has no curve segments to project');
+      }
+      for (let i = 0; i < (sk.regions?.length ?? 0); i++) {
+        inputCurves.push(profileLoopToCurve(sk.regions![i], sk.frame, `${at}_sk_region${i}`));
+      }
+      for (let i = 0; i < (sk.holes?.length ?? 0); i++) {
+        inputCurves.push(profileLoopToCurve(sk.holes![i], sk.frame, `${at}_sk_hole${i}`));
+      }
+    } catch (cause) {
+      if (cause instanceof ProjectCurveError) return fail(cause.refusal, cause.message);
+      throw cause;
     }
   }
 
