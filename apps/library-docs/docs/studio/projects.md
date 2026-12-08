@@ -76,6 +76,16 @@ The folder can be copied or synced: a version's files never change once they're 
 
 - **3D merge conflict viewer:** When two branches diverge on geometry or parameters, Studio renders both candidate states directly in the 3D viewport (`mergeConflictPreview.ts`) with color-coded delta highlights so you can visually verify `ours` vs. `theirs` before clicking **Merge with these answers**.
 
+## Live CRDT Room & PLM Vault / ECO
+
+Connecting a Cloud `ProjectStore` via **Connect cloud…** (or trying **Local sandbox** for a local demo) in the **Versions** tab unlocks real-time team collaboration and PLM release controls directly beside your version tree:
+
+- *Live CRDT Room*: Enter a display name and click **Join live** to connect to the project's multiplayer room, view online peer presence, synchronize parameter changes via CRDT operations, and drop or resolve review pins on named faces (`n1.top`).
+- *PLM Vault & ECO*: Enter a part ID and revision letter and click **Check-in** to register a `WIP` revision. Advance revisions through lifecycle gates with **Review** (`WIP` → `IN_REVIEW`) and **Release** (`IN_REVIEW` → `RELEASED` with B-Rep validity, DFM critical count, and assembly interference gate checks).
+- *Where-Used impact & ERP MBOM CSV*: Click **Used** on any vault revision to inspect affected top assemblies and linked drawings in milliseconds, or click **ERP CSV** on the rollup BOM header to export the aggregated mass, cost, and part-count MBOM spreadsheet.
+
+![Versions panel connected to a Cloud ProjectStore displaying Live CRDT Room, PLM Vault and ECO lifecycle badges (WIP, IN_REVIEW, RELEASED), Where-Used impact report, and Export Release Evidence Pack](/shots/studio/projects/plm-vault-live-collab.jpg)
+
 ## Release Evidence Pack (1-click manufacturing bundle)
 
 From the consolidated **Export** menu, generate a cryptographically verifiable **Release Evidence Pack** (`.zip`, `releaseEvidenceBundle.ts`) pinned to the active revision:
@@ -149,4 +159,4 @@ See [Refusal codes](/reference/refusals).
 ## Not yet
 
 - Renaming a document doesn't update the links to it.
-- Sharing, comments and several people editing one project.
+- Real-time multiplayer editing on plain local folders without a connected Cloud `ProjectStore` server.
