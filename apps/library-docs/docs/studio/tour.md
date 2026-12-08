@@ -95,3 +95,7 @@ Power-user navigation, selection, and quick inspection controls:
 ## WebGPU and WebGL2
 
 The viewport uses WebGPU automatically when available and falls back cleanly to WebGL2 (force via `?renderer=webgl2`). Both backends render all 5 display modes, sections, overlays, and assemblies. WebGPU unlocks GPU compute analysis maps (wall thickness, draft, 3-axis access, mould parting/halves) and the **Render** workspace.
+
+## Verification Labs drawer
+
+At the bottom of the right-hand **Design** inspector, **VERIFICATION LABS** keeps 39 specialized qualification workbenches (Mold & Die Split, Piping & HVAC ISO, CFRP Ply, Tolerance & Cpk, STEP Heal & Stress, and Kernel/AI benchmarks) one click away without cluttering normal modeling. See [Verification Labs (39 Interactive Workbenches)](/studio/verification-labs).
