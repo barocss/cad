@@ -46,7 +46,9 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || (node?.kind === 'snap-fit' && (f.key === 'entryAngle' || f.key === 'retentionAngle' || f.key === 'direction'))
     || (node?.kind === 'vent' && (f.key === 'spokeCount' || f.key === 'angle'))
     || (node?.kind === 'cell-grid' && (f.key === 'draft' || f.key === 'angle' || f.key === 'maxCells'))
-    || (node?.kind === 'profile-relief' && f.key === 'clearance');
+    || (node?.kind === 'profile-relief' && f.key === 'clearance')
+    || node?.kind === 'gusset'
+    || node?.kind === 'end-cap';
 }
 
 function samePath(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {
