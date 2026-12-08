@@ -52,6 +52,12 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bclosed loop\b|\b2 or more edges\b/.test(lower)) {
     return { kind: 'loop', badge: 'Loop', pill: 'Requires: Edge loop / Face', reason, action: 'pick' };
   }
+  if (/\bthree or more\b/.test(lower)) {
+    return { kind: 'multi', badge: '3+', pill: 'Requires: 3+ Bodies', reason, action: 'pick' };
+  }
+  if (/\bplaced parts?\b/.test(lower)) {
+    return { kind: 'body', badge: 'Part', pill: 'Requires: Placed part', reason, action: 'pick' };
+  }
   if (/\btwo or more\b|\btwo crossing\b|\btwo sprockets\b|\btwo members\b|\btwo cylindrical\b|\bboth distinct\b/.test(lower)) {
     return { kind: 'multi', badge: '2+', pill: 'Requires: 2+ Targets', reason, action: 'pick' };
   }

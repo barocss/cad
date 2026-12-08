@@ -689,7 +689,7 @@
 
 .studio.ia-3panel .corner-right {
   gap: 2px;
-  max-width: calc(100% - 224px - var(--strip-w, 0px) - var(--dock-strip-w, 0px));
+  max-width: calc(100% - 292px - var(--strip-w, 0px) - var(--dock-strip-w, 0px));
 }
 
 .studio.ia-3panel .corner-right .card.views {

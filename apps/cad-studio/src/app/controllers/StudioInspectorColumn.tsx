@@ -8,6 +8,8 @@ import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
 import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
 import { onBlockRender } from '../../devRenders';
+import { ToolIconButton } from '@/components/ui/tool-button';
+import { Icon } from '../../ui/atoms';
 import { BomPanel } from '../../ui/BomPanel';
 import { HistoryFeatureEditor } from '../../ui/HistoryFeatureEditor';
 import { InstanceInspector } from '../../ui/InstanceInspector';
@@ -81,7 +83,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     nodeEditorDraft, bearingEditScope, ownsEvaluatedSource,
     constraintInspection, sketchGeneration, objectSnapKinds, setObjectSnapKinds,
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
-    activeDomainPacks, manufactureTab, selectManufactureTab,
+    activeDomainPacks, toggleDomainPack, manufactureTab, selectManufactureTab,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
     applyPrintFace, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camOptions, patchCam, camState, camReason,
@@ -563,7 +565,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           </aside>
         )}
 
-        {surface === 'robot' && robotMotion.jointTree && (
+        {surface === 'robot' && (robotMotion.jointTree ? (
           <>
             <RobotInspector
               controller={robotMotion.robotExports}
@@ -576,7 +578,19 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             />
             <GravityExperimentPanel doc={doc} joints={robotMotion.jointTree.joints} />
           </>
-        )}
+        ) : (
+          <aside className="card props" aria-label="Joints">
+            <div className="card-title">
+              JOINTS
+              <ToolIconButton size="tiny" aria-label="Close joints" onClick={() => toggleDomainPack('robotics')}>
+                <Icon name="close" small />
+              </ToolIconButton>
+            </div>
+            <div className="empty">
+              No assembly joints yet. Place parts as instances and add mates (Concentric, Coincident, Distance) to build a kinematic joint tree, or open a Robot sample from Templates.
+            </div>
+          </aside>
+        ))}
 
         {surface === 'selection' && (
           <>

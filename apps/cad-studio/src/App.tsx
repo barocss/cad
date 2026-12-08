@@ -580,8 +580,30 @@ function StudioShell() {
                 toolDragEnd,
                 onClearPickNotice: () => setToast(current => (current?.inputPick ? null : current)),
               }}
-              panels={{ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen }}
-              domainPacks={{ active: activeDomainPacks, toggle: toggleDomainPack }}
+              panels={{
+                bomOpen,
+                setBomOpen: next => {
+                  const willOpen = typeof next === 'function' ? next(bomOpen) : next;
+                  if (willOpen) c.interference.close();
+                  setBomOpen(next);
+                },
+                rebuildOpen,
+                setRebuildOpen,
+                variantsOpen,
+                setVariantsOpen,
+              }}
+              domainPacks={{
+                active: activeDomainPacks,
+                toggle: id => {
+                  if (id === 'robotics' && !activeDomainPacks.has('robotics')) {
+                    c.interference.close();
+                    setBomOpen(false);
+                    if (c.stepsShown) c.stepsPanel.onClose();
+                    if (previewMode === 'clearance') choosePreview('none');
+                  }
+                  toggleDomainPack(id);
+                },
+              }}
               openPalette={() => setPalette(true)}
               referenceCanvases={{
                 count: referenceCanvases.canvases.length,
@@ -589,9 +611,25 @@ function StudioShell() {
                 addFromFile: file => void referenceCanvases.addFromFile(file),
               }}
               assembleActions={{
-                openSteps,
+                stepsActive: c.stepsShown,
+                openSteps: () => {
+                  c.interference.close();
+                  setBomOpen(false);
+                  setRebuildOpen(false);
+                  setVariantsOpen(false);
+                  c.setLibraryOpen(false);
+                  openSteps();
+                },
                 clearanceActive: previewMode === 'clearance',
-                toggleClearance: () => choosePreview(previewMode === 'clearance' ? 'none' : 'clearance'),
+                toggleClearance: () => {
+                  const nextClearance = previewMode !== 'clearance';
+                  if (nextClearance) {
+                    c.interference.close();
+                    setBomOpen(false);
+                    if (c.stepsShown) c.stepsPanel.onClose();
+                  }
+                  choosePreview(nextClearance ? 'clearance' : 'none');
+                },
               }}
               variantsLauncher={{
                 open: variantExplorer.open,
