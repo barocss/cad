@@ -202,6 +202,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'lip-groove': 'Lip & Groove',
   'snap-fit': 'Snap-fit',
   'mounting-boss': 'Boss',
+  connector: 'Connector',
   'oring-gland': 'O-Ring',
   'text-relief': 'Text Relief',
   'cylindrical-wrap': 'Wrap',
@@ -242,6 +243,6 @@ export function resolveCommandsById(ids: readonly string[]): Command[] {
   return out;
 }
 
-export function visibleDesignDomains(activePacks?: ReadonlySet<DomainPackId>): DesignRibbonDomainMeta[] {
-  return DESIGN_RIBBON_DOMAINS.filter(d => !d.pack || Boolean(activePacks?.has(d.pack)));
+export function visibleDesignDomains(_activePacks?: ReadonlySet<DomainPackId>): DesignRibbonDomainMeta[] {
+  return [...DESIGN_RIBBON_DOMAINS];
 }

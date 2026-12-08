@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server.browser';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
 import { starterDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 import type { Ctx } from '@barocss/cad-model/app';
@@ -21,10 +21,10 @@ import {
 } from '../src/app/designRibbonDomains.ts';
 import { ModelTools } from '../src/ui/ModelTools.tsx';
 
-test('#1858 Design ribbon domain switcher exposes Solid, Surface, Sheet, Plastic, Parts, Mesh and expands pack tabs', () => {
+test('#1858 Design ribbon domain switcher exposes all 8 modeling domains directly without hidden packs', () => {
   assert.deepEqual(
     visibleDesignDomains().map(d => d.id),
-    ['solid', 'surface', 'sheet', 'plastic', 'parts', 'mesh'],
+    ['solid', 'surface', 'sheet', 'plastic', 'parts', 'mesh', 'frames', 'subd'],
   );
   assert.deepEqual(
     visibleDesignDomains(new Set(['frames', 'subd'])).map(d => d.id),
@@ -77,11 +77,12 @@ test('#1858 Solid ribbon renders domain tabs and Onshape-style direct icon butto
     }),
   );
 
-  // Domain switcher tabs rendered
+  // Domain switcher tabs rendered — all 8 domains directly on Row 1, no separate Packs menu
   assert.match(html, /role="tablist" aria-label="Design domains"/);
-  for (const id of ['solid', 'surface', 'sheet', 'plastic', 'parts', 'mesh']) {
+  for (const id of ['solid', 'surface', 'sheet', 'plastic', 'parts', 'mesh', 'frames', 'subd']) {
     assert.match(html, new RegExp(`data-domain-tab="${id}"`));
   }
+  assert.doesNotMatch(html, /aria-label="Domain Packs"/);
 
   // Core Create, Modify, and Transform tools directly on the bar (no hidden scrolling Modify dropdown)
   for (const label of ['Sketch', 'Extrude', 'Revolve', 'Loft', 'Sweep', 'Hole', 'Fillet', 'Chamfer', 'Shell', 'Draft', 'Split', 'Offset face', 'Thread', 'Move']) {

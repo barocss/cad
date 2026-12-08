@@ -4,12 +4,14 @@ export type PrereqKind =
   | 'library'
   | 'sketch-or-face'
   | 'sketch'
+  | 'loop'
   | 'multi'
   | 'bodies'
+  | 'surface'
   | 'edge'
   | 'shaft'
-  | 'surface'
   | 'frame'
+  | 'flat-face'
   | 'face'
   | 'body'
   | 'selection';
@@ -47,6 +49,9 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bflat face or a finished sketch\b|\bsketch or .*face\b|\bface or .*sketch\b/.test(lower)) {
     return { kind: 'sketch-or-face', badge: 'Sk/F', pill: 'Requires: Sketch or Face', reason, action: 'sketch' };
   }
+  if (/\bclosed loop\b|\b2 or more edges\b/.test(lower)) {
+    return { kind: 'loop', badge: 'Loop', pill: 'Requires: Edge loop / Face', reason, action: 'pick' };
+  }
   if (/\btwo or more\b|\btwo crossing\b|\btwo sprockets\b|\btwo members\b|\btwo cylindrical\b|\bboth distinct\b/.test(lower)) {
     return { kind: 'multi', badge: '2+', pill: 'Requires: 2+ Targets', reason, action: 'pick' };
   }
@@ -62,11 +67,14 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/.test(lower)) {
     return { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', reason, action: 'sketch' };
   }
+  if (/\bsurfaces?\b|\bopen sheets?\b|\bsheet bod(?:y|ies)\b|\bsheet boundar(?:y|ies)\b/.test(lower)) {
+    return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
+  }
   if (/\bedges?\b|\bcorners?\b/.test(lower)) {
     return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
   }
-  if (/\bsurfaces?\b|\bopen sheets?\b/.test(lower)) {
-    return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
+  if (/\bflat faces?\b|\bplanar faces?\b/.test(lower)) {
+    return { kind: 'flat-face', badge: 'Flat', pill: 'Requires: Flat face', reason, action: 'pick' };
   }
   if (/\bfaces?\b|\bwalls?\b|\bcaps?\b|\bplanar\b|\bflat\b/.test(lower)) {
     return { kind: 'face', badge: 'Face', pill: 'Requires: Face', reason, action: 'pick' };

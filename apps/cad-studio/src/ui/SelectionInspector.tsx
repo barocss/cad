@@ -311,9 +311,6 @@ export function SelectionInspector({ model, selection, materialSettings, display
             })()}
             <label className="kv" title={bb.basis === 'native' ? 'Exact native B-rep enclosing bounds (mm)' : 'Display mesh bounding box (mm)'}><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])} mm{bb.basis === 'display mesh' ? ' (mesh)' : ''}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
             <div className="kv" aria-label="Body topology">Type <b>{bodyTopologyLabel(b)}</b></div>
-            <div className="kv" aria-label="Body identity" title={`Body key ${idProv.bodyKey}, feature ref ${idProv.featureRef}, look key ${idProv.lookKey}`}>Identity <b>{idProv.bodyKey} · {idProv.featureRef}</b></div>
-            <div className="kv" aria-label="Body units" title={`Applied system: ${idProv.units.appliedSystem}; source unit: ${idProv.units.sourceUnit}`}>Units <b>{idProv.units.summary}</b></div>
-            <div className="kv muted" aria-label="Native boundaries">{nativeBoundaryLabel(b)}</div>
             {b.sweepFit && <div className="kv" aria-label="Sweep sampled deviation">Sweep fit · sampled <b>{sig3(b.sweepFit.sampledDeviationMM)} / {sig3(b.sweepFit.fitTargetMM)} mm</b></div>}
             {b.filletFit && <div className="kv" aria-label="Fillet setback G1 fit" title={`Corner patches (${b.filletFit.poleGrid[0]}×${b.filletFit.poleGrid[1]} poles), boundary gap ${sig3(b.filletFit.maxEdgeGapMM)} mm`}>Fillet setback · G1 <b>{sig3(b.filletFit.maxNormalDevDeg)}° / {sig3(b.filletFit.angularBoundDeg)}°</b> ({b.filletFit.cornerCount})</div>}
             {/* (O18: a mass still being worked out reads "…", never 0 or the last revision's.) */}
@@ -357,7 +354,6 @@ export function SelectionInspector({ model, selection, materialSettings, display
               </details>; })()}
             {/* (The kernel's area over the exact surfaces, as mass properties; the display mesh's only where it cannot, said.) */}
             <div className="kv" title={b.areaBasis === 'display mesh' ? 'From the display mesh: the kernel could not integrate this body' : 'Over the exact surfaces'}>Surface area <b>{quantityText(area, fmt(Math.round(area)))} mm²{b.areaBasis === 'display mesh' ? ' (mesh)' : ''}</b></div>
-            <div className="kv">Mesh faces <b>{b.mesh.faces.length}</b></div>
             {(() => {
               const bodyPf = bodyPrintFace(doc, b);
               if (!bodyPf) return null;
@@ -380,7 +376,14 @@ export function SelectionInspector({ model, selection, materialSettings, display
             {b.sheet && <div className="kv"><span>K <b>{b.sheet.bendTable ? `bend table ${b.sheet.bendTable}` : b.sheet.kFactor}</b></span><label className="ghost small" data-tip="Bend table" data-tip-desc="Load shop bend table (JSON) for sheet bends">Bend table…<input type="file" accept=".json,application/json" aria-label="Bend table file" style={{ display: 'none' }} onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; void loadBendTable(b, file); }} /></label></div>}
             {b.flat && <div className="kv"><span>Flat pattern <b>{fmt(Math.round(b.flat.box.max[0] * 100) / 100)} × {fmt(Math.round(b.flat.box.max[1] * 100) / 100)}</b></span><button className="ghost small" aria-label="Show the flat pattern" data-tip="Flat pattern" data-tip-desc="Unfolded sheet with bend lines; export DXF" onClick={() => setFlatView(b.key)}>Flat</button></div>}
             {b.cutPiece && <div className="kv"><span>Cut list <b>{fmt(Math.round(b.cutPiece.axisLength * 100) / 100)} mm</b></span><button className="ghost small" aria-label="Show the cut list" data-tip="Cut list" data-tip-desc="Grouped frame lengths, cuts, and CSV export" onClick={() => setCutListView(true)}>Cut list</button></div>}
-            <PointTest mesh={b.mesh} />
+            <details className="body-inertia" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
+              <summary>Diagnostics</summary>
+              <div className="kv" aria-label="Body identity" title={`Body key ${idProv.bodyKey}, feature ref ${idProv.featureRef}, look key ${idProv.lookKey}`}>Identity <b>{idProv.bodyKey} · {idProv.featureRef}</b></div>
+              <div className="kv" aria-label="Body units" title={`Applied system: ${idProv.units.appliedSystem}; source unit: ${idProv.units.sourceUnit}`}>Units <b>{idProv.units.summary}</b></div>
+              <div className="kv muted" aria-label="Native boundaries">{nativeBoundaryLabel(b)}</div>
+              <div className="kv">Mesh faces <b>{b.mesh.faces.length}</b></div>
+              <PointTest mesh={b.mesh} />
+            </details>
             {b.pieces && <div className="kv"><span>Pieces <b>{b.pieces}</b></span><button className="ghost small" aria-label="Separate the pieces" data-tip="Separate" data-tip-desc="Split disconnected pieces into own bodies" onClick={() => separate(b)}>Separate</button></div>}
           </div>; })}
         </>}
