@@ -191,7 +191,7 @@ import { sectionSketchAction } from '../sectionSketch';
 import { TOOLS, sketchRegion, switchTool } from '../sketchControls';
 import { createStudioAssemblyCommits, createStudioAssemblyFeatureActions } from '../studioAssemblyChanges';
 import { launchStudioCommand } from '../studioCommandLaunch';
-import { loadStarterCatalogKind, STARTER_CATALOG_LABELS } from '../starterCatalogs';
+import { loadStarterCatalogKind, STARTER_CATALOG_LABELS, studioCommandAvailability } from '../starterCatalogs';
 import { BROWSER_PLACEMENT, PALETTE_EXTRA, emptySel } from '../studioConstants';
 import { createStudioDocumentEntryActions } from '../studioDocumentEntryActions';
 import { createStudioFilletPicking } from '../studioFilletPicking';
@@ -1264,7 +1264,7 @@ export function useStudioSessionController() {
     if (!cmd) return { ok: true };
     if (modelUnavailable) return { ok: false, reason: 'Model unavailable' };
     const family = filletType(cmd.id);
-    return family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
+    return family ? filletLaunchAvailability(ctx, family) : studioCommandAvailability(cmd, ctx);
   }, [lastRepeatableTarget, findStudioCommandById, modelUnavailable, ctx, sketch]);
 
   const referenceCanvases = useReferenceCanvases({
@@ -1610,7 +1610,7 @@ export function useStudioSessionController() {
     if (selection === armedPickNoticeRef.current.selection) return;
     if (active || sketch || busy || !fresh || modelUnavailable || variants.showing) return;
     const family = filletType(pending.id);
-    const avail = family ? filletLaunchAvailability(ctx, family) : pending.available(ctx);
+    const avail = family ? filletLaunchAvailability(ctx, family) : studioCommandAvailability(pending, ctx);
     if (!avail.ok) return;
     armedPickNoticeRef.current = null;
     startRef.current(pending);

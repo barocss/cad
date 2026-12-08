@@ -5,6 +5,7 @@
  * so documents stay honest and never claim vendor-certified dimensions without user review.
  * Loading happens only on an explicit user click (in the Library panel or a prerequisite notice).
  */
+import type { Command, Ctx } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editBearingRows } from '@barocss/cad-model/engine/bearings';
 import { editConnectorRows } from '@barocss/cad-model/engine/connectors';
@@ -147,8 +148,16 @@ export interface DomainStarterAction {
   readonly label: string;
 }
 
+/** Studio-level command availability, adding library gating for Mount so the ribbon and 1-click starter catalog match Bearing/Drives/Fastener. */
+export function studioCommandAvailability(cmd: Command, ctx: Ctx): { ok: true } | { ok: false; reason: string } {
+  if (cmd.id === 'mount' && !(ctx.doc.mounts?.rows?.length)) {
+    return { ok: false, reason: 'Load your mount rows first (Library panel, MOUNTS): none is built in.' };
+  }
+  return cmd.available(ctx);
+}
+
 /** Map a blocked cross-domain command to a 1-click starter command that creates its required base body. */
-export function starterCommandForPrereq(commandId: string, rawReason: string): DomainStarterAction | null {
+export function starterCommandForPrereq(commandId: string, rawReason: string, doc?: StudioDoc): DomainStarterAction | null {
   const lower = rawReason.toLowerCase();
   if (
     (commandId === 'sheet-flange' || commandId === 'sheet-path-flange' || commandId === 'sheet-corner-relief'
@@ -166,7 +175,12 @@ export function starterCommandForPrereq(commandId: string, rawReason: string): D
   if ((commandId === 'gusset' || commandId === 'end-cap' || commandId === 'weld-bead') && /\bframe\b/.test(lower)) {
     return { commandId: 'frame', label: 'Create Frame first' };
   }
-  if ((commandId === 'key' || commandId === 'retaining-ring' || commandId === 'pin') && /\bshaft\b/.test(lower)) {
+  if (
+    (commandId === 'key' || commandId === 'retaining-ring' || commandId === 'pin')
+    && /\bshaft\b/.test(lower)
+    && !/\bhas no\b/.test(lower)
+    && !(doc?.nodes.some(n => n.kind === 'shaft' && !n.suppressed))
+  ) {
     return { commandId: 'shaft', label: 'Create Shaft first' };
   }
   return null;

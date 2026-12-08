@@ -122,7 +122,7 @@ const ringCommand: Command = {
 const pinCommand: Command = {
   id: 'pin', label: 'Dowel pin', icon: 'cad-key', group: 'create', keywords: 'dowel pin',
   hint: 'A pin in a cross hole of the selected shaft — the hole\'s diameter and the step\'s diameter as its length unless given; flat ends are not trimmed to the shaft surface; its fit on the hole by fit classes (Fit class, Fit pair) from your tables',
-  available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : s.node.holes?.length ? ok : no('The shaft has no cross hole: give it one.'); },
+  available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : s.node.holes?.length ? ok : no('The shaft has no cross hole: give it one (edit the shaft).'); },
   fields: ctx => [{ key: 'hole', label: 'Cross hole', kind: 'count', min: 1, max: Math.max(1, pickedShaft(ctx)?.node.holes?.length ?? 1) }, { key: 'd', label: 'Ø (0: the hole\'s)', kind: 'mm', min: 0 }, { key: 'L', label: 'Length (0: shaft step diameter)', kind: 'mm', min: 0 }],
   defaults: () => ({ hole: 1, d: 0, L: 0 }),
   build: (ctx, v) => { const d = n(v, 'd'), L = n(v, 'L'); return withNode(ctx.doc, { kind: 'pin', shaft: pickedShaft(ctx)!.index, hole: Math.round(n(v, 'hole')), ...(d > 0 ? { diameter: d } : {}), ...(L > 0 ? { length: L } : {}) }); },
@@ -171,11 +171,25 @@ const bearingCommand: Command = {
       { key: 'hc', label: 'Housing seat class', kind: 'choice', options: [{ value: 'none', label: 'None' }, ...classes.filter(c => /^[A-Z]/.test(c)).map(c => ({ value: c, label: c }))] }];
   },
   defaults: ctx => {
-    // (The first step and side whose shoulder holds the first row's bore: else step 1 against its end.)
-    const s = pickedShaft(ctx)?.node, row = ctx.doc.bearings?.rows[0], d = (x: { diameter: unknown }) => Number(x.diameter);
-    let step = 1, against: 'start' | 'end' = 'end';
-    if (s && row) for (let k = 0; k < s.steps.length; k++) if (Math.abs(d(s.steps[k]) - row.bore) < 1e-6) { if (k > 0 && d(s.steps[k - 1]) > row.bore) { step = k + 1; against = 'start'; break; } if (k + 1 < s.steps.length && d(s.steps[k + 1]) > row.bore) { step = k + 1; against = 'end'; break; } }
-    return { row: row?.id ?? '', step, against, housing: 'none', sc: 'none', hc: 'none' };
+    // (The first row and step whose shoulder holds its bore — preferring shoulders within daMin..daMax — else the first row on step 1 against its end.)
+    const s = pickedShaft(ctx)?.node, rows = ctx.doc.bearings?.rows ?? [], d = (x: { diameter: unknown }) => Number(x.diameter);
+    let chosen = rows[0], step = 1, against: 'start' | 'end' = 'end';
+    const match = (checkShoulderBounds: boolean): boolean => {
+      if (!s) return false;
+      for (const candidate of rows) {
+        for (let k = 0; k < s.steps.length; k++) {
+          if (Math.abs(d(s.steps[k]) - candidate.bore) >= 1e-6) continue;
+          const fitsShoulder = (shoulder: number) =>
+            shoulder > candidate.bore
+            && (!checkShoulderBounds || ((candidate.daMin === undefined || shoulder >= candidate.daMin - 1e-6) && (candidate.daMax === undefined || shoulder <= candidate.daMax + 1e-6)));
+          if (k > 0 && fitsShoulder(d(s.steps[k - 1]))) { chosen = candidate; step = k + 1; against = 'start'; return true; }
+          if (k + 1 < s.steps.length && fitsShoulder(d(s.steps[k + 1]))) { chosen = candidate; step = k + 1; against = 'end'; return true; }
+        }
+      }
+      return false;
+    };
+    if (!match(true)) match(false);
+    return { row: chosen?.id ?? '', step, against, housing: 'none', sc: 'none', hc: 'none' };
   },
   build: (ctx, v) => withNode(ctx.doc, { kind: 'bearing', row: String(v.row), shaft: pickedShaft(ctx)!.index, step: Math.round(n(v, 'step')), against: v.against === 'start' ? 'start' : 'end', ...bearingHousingPatch(String(v.housing ?? 'none')), ...(v.sc !== 'none' && v.sc ? { shaftClass: String(v.sc) } : {}), ...(v.hc !== 'none' && v.hc ? { housingClass: String(v.hc) } : {}) }),
 };

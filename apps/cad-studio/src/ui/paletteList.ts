@@ -2,6 +2,7 @@
 // ui/paletteRank.ts (O134): a command's own label before any keyword or id match, those available here first only
 // within a rank.
 import { commands as all, type Command, type Ctx } from '@barocss/cad-model/app/commands';
+import { studioCommandAvailability } from '../app/starterCatalogs';
 import { paletteOrder } from './paletteRank';
 
 const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
@@ -13,7 +14,7 @@ export function paletteList(
   autoFinishSketch?: { hasGeometry: boolean; hasText?: boolean },
 ): { c: Command; a: ReturnType<Command['available']> }[] {
   const av = new Map(commands.map(c => {
-    const base = c.available(ctx);
+    const base = studioCommandAvailability(c, ctx);
     if (c.id === 'explode-text' && autoFinishSketch) {
       return [c, autoFinishSketch.hasText ? { ok: true as const } : { ok: false as const, reason: 'Add sketch text first.' }] as const;
     }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type DragEvent, type MouseE
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { classifyCommandPrereq, formatSelectionContext } from '../app/commandPrereq';
+import { studioCommandAvailability } from '../app/starterCatalogs';
 import { extrudeRailHelp } from '../app/extrudeRailHelp';
 import { FILLET_LAUNCHER } from '../app/filletFamily';
 import { BOOLEAN_COMMANDS, CONSTRUCTION_PLANE_COMMANDS } from '../app/modelRail';
@@ -175,7 +176,7 @@ function SplitToolButton({
   if (!primary) return null;
   const isOpen = openMenu === spec.id;
   const help = primary.id === 'extrude' ? extrudeRailHelp(ctx, current) : undefined;
-  const available = help ?? primary.available(ctx);
+  const available = help ?? studioCommandAvailability(primary, ctx);
   const anyMenuActive = items.some(item => item.id === activeId);
   const menuHandlers = { onStart: onStartFromMenu, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
 
@@ -448,7 +449,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
   ];
 
   const readyDomainIds = domainTileCommands
-    .filter(c => (c.id === 'extrude' ? extrudeRailHelp(ctx, current).ok : c.available(ctx).ok))
+    .filter(c => (c.id === 'extrude' ? extrudeRailHelp(ctx, current).ok : studioCommandAvailability(c, ctx).ok))
     .map(c => c.id);
   const readySig = readyDomainIds.join(',');
   const selectionContext = formatSelectionContext(ctx.selection, readyDomainIds.length, domainTileCommands.length);
@@ -475,7 +476,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
   }, [effectiveDomain, readySig]);
 
   const renderStackedTile = (c: Command) => {
-    const available = c.available(ctx);
+    const available = studioCommandAvailability(c, ctx);
     return (
       <ToolButton
         key={c.id}
