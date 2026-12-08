@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import type { SurfaceAnalysisAxis, SurfaceAnalysisPullAxis } from '@barocss/gpu/viewer';
 import type { SurfaceAnalysisSettings } from './analysis';
@@ -118,15 +119,17 @@ export function AnalysisPanel({ analysis, onAnalysis, settings, onSettings, map,
     {(analysis === 'zebra' || analysis === 'curvature') && (
       <div className="analysis-row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <span className="muted">Class-A</span>
-        <button
+        <Button
           type="button"
-          className="tool tiny"
+          size="xs"
+          variant="secondary"
           aria-label="Run Class-A G2 continuity and comb check"
           disabled={classABusy}
+          style={{ whiteSpace: 'nowrap' }}
           onClick={triggerClassA}
         >
           {classABusy ? 'Checking…' : classA ? 'Re-check G2 & Comb' : 'Check G2 & Comb'}
-        </button>
+        </Button>
         {classA && (
           <div style={{ width: '100%', fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span className="mono">
