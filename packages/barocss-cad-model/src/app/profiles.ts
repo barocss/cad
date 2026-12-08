@@ -8,6 +8,7 @@ import { dimParameterNames, isDimObject, NODE_EXTRA_FIELDS, type LoopSegment, ty
 import { parentsOf } from '../doc/graph';
 import { toLocal, toWorld, xyPlane, yAxisOf, type SketchPlane } from '../sketch/plane';
 import { loopOf } from '../sketch/loops';
+import { sketchTextsToShapes, textShapePreviewOutlines } from '../sketch/explodeText';
 import { resolveSketchDims } from '../sketch/reopen';
 import { bandProfile } from '../sketch/band';
 import { isRefusal, refusal } from '../engine/refusal';
@@ -134,6 +135,17 @@ function sampleWorldCurves(n: Extract<SketchNode, { profile: 'curve' }>): Vec3[]
 export function profileRings(stored: SketchNode | DrivenSketchNode, params: Params = {}): Vec3[][] {
   const n = valued(stored, params), plane = planeOf(n);
   if (n.profile === 'curve') return sampleWorldCurves(n);
+  if (n.profile === 'text') {
+    const rings: Vec3[][] = [];
+    for (const shape of sketchTextsToShapes(n.texts, params)) {
+      const preview = textShapePreviewOutlines(shape);
+      if (!preview) continue;
+      for (const loop of [...preview.outer, ...preview.holes]) {
+        if (loop.length >= 2) rings.push(loop.map(p => toWorld(plane, p)));
+      }
+    }
+    return rings;
+  }
   if (n.profile === 'polygon' && n.closed === false) {
     return [n.points.map(p => toWorld(plane, [num(p[0]), num(p[1])]))];
   }
@@ -152,6 +164,19 @@ export function profileMiddle(stored: SketchNode | DrivenSketchNode, params: Par
   if (n.profile === 'curve') {
     const plane = planeOf(n);
     pts = sampleWorldCurves(n).flat().map(p => toLocal(plane, p));
+  } else if (n.profile === 'text') {
+    pts = [];
+    for (const shape of sketchTextsToShapes(n.texts, params)) {
+      const preview = textShapePreviewOutlines(shape);
+      if (preview) {
+        pts.push([
+          (preview.bounds.min[0] + preview.bounds.max[0]) / 2,
+          (preview.bounds.min[1] + preview.bounds.max[1]) / 2,
+        ]);
+      } else {
+        pts.push([shape.at[0], shape.at[1]]);
+      }
+    }
   } else if (n.profile === 'polygon' && n.closed === false) {
     pts = n.points.map(p => [num(p[0]), num(p[1])] as XY);
   } else if (n.profile === 'loop' && n.closed === false) {
@@ -171,6 +196,7 @@ export function copyLoftSection(node: SketchNode | DrivenSketchNode, source: num
 }
 
 function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlane, exact = false, allowHoles = false, params: Params = {}): { segments: LoopSegment[]; holes?: LoopSegment[][]; z: number } | { error: string } {
+  if (sketch.profile === 'text') return { error: `Sketch ${source + 1} contains unexploded text: run Explode text first.` };
   const p = planeOf(sketch);
   if (sketch.regions?.length || (!allowHoles && sketch.holes?.length)) return { error: `Sketch ${source + 1} has holes or several shapes: a loft section is one closed shape.` };
   const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
