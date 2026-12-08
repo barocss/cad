@@ -2,6 +2,7 @@
 // their sizes and sources, removed (a row a gland uses stays).
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editORingRows } from '@barocss/cad-model/engine/orings';
+import { STARTER_ORING_ROWS } from '../app/starterCatalogs';
 import { Icon } from './atoms';
 import { ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ export function ORingRows({ doc, onCommit, onError }: { doc: StudioDoc; onCommit
       <Button variant="ghost" aria-label={`Remove O-ring row ${r.id}`} title="Remove the row" onClick={() => apply([], [r.id])}><Icon name="delete" small /></Button>
     </div>)}
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Load sample O-rings" title="Load starter AS568 O-ring estimates (-012, -112, -214) — verify before manufacture" onClick={() => apply([...STARTER_ORING_ROWS])}>Load sample O-rings</Button>
       <Button variant="ghost" asChild><label className="file-button">Add an O-ring rows file…<input type="file" accept="application/json,.json" aria-label="O-ring rows file" hidden onChange={ev => { const f = ev.currentTarget.files?.[0]; if (f) void addFile(f); ev.currentTarget.value = ''; }} /></label></Button>
     </div>
   </section>;

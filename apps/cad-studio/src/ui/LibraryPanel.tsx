@@ -25,6 +25,7 @@ import { ConnectorRows } from './ConnectorRows';
 import { FitTables } from './FitTables';
 import { FrameSections } from './FrameSections';
 import { FastenerSizes } from './FastenerSizes';
+import { loadAllStarterCatalogs, missingStarterCatalogKinds } from '../app/starterCatalogs';
 import { CONTROL, FIELD, ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -87,8 +88,29 @@ export function LibraryPanel({ doc, documentSession, customPrinters = [], onComm
     finally { setBusy(null); }
   };
   const all = libraries();
+  const missingStarter = missingStarterCatalogKinds(doc);
+  const handleLoadAllStarter = () => {
+    const res = loadAllStarterCatalogs(doc);
+    if ('error' in res) onError('Starter catalogs refused', res.error);
+    else if (res.loaded.length) onCommit(res.doc);
+  };
   return <aside className="card props library-panel" aria-label="Library panel">
     <div className="card-title">LIBRARY <Button variant="ghost" size="xs" aria-label="Close library" onClick={onClose}><Icon name="close" small /></Button></div>
+    {missingStarter.length > 0 && (
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/60 bg-muted/30 px-2 py-1.5 mb-1.5">
+        <span className="muted small">{missingStarter.length} starter catalog{missingStarter.length === 1 ? '' : 's'} empty</span>
+        <Button
+          variant="secondary"
+          size="xs"
+          data-testid="load-all-starter-catalogs"
+          aria-label="Load all starter samples"
+          title="Load starter estimate rows for fasteners, mounts, bearings, O-rings, drives, connectors, and retaining rings"
+          onClick={handleLoadAllStarter}
+        >
+          Load all starter samples
+        </Button>
+      </div>
+    )}
     {/* The process the part is made by: its rules' thresholds for the parts' checks (R6b.7). */}
     <label className={FIELD}><span>Process</span><NativeSelect className={CONTROL} aria-label="Process" value={doc.process ?? ''} onChange={ev => { const next = { ...doc }; if (ev.target.value) next.process = ev.target.value; else delete next.process; if (next.printer && printerProfile(next.printer, customPrinters)?.process !== next.process) delete next.printer; onCommit(next); }}>
       <option value="">Not chosen (rules unknown)</option>{MATERIALS_DATA.profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</NativeSelect></label>

@@ -3,6 +3,7 @@
 import type { DriveRow } from '@barocss/cad';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editDriveRows } from '@barocss/cad-model/engine/drives';
+import { STARTER_DRIVE_ROWS } from '../app/starterCatalogs';
 import { Icon } from './atoms';
 import { ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -25,6 +26,7 @@ export function DriveRows({ doc, onCommit, onError }: { doc: StudioDoc; onCommit
       <Button variant="ghost" aria-label={`Remove drive row ${r.id}`} title="Remove the row" onClick={() => apply([], [r.id])}><Icon name="delete" small /></Button>
     </div>)}
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Load sample drives" title="Load starter drive estimates (ANSI 40 chain, SPZ V-belt, flat belt, DIN 740 jaw coupling) — verify before manufacture" onClick={() => apply([...STARTER_DRIVE_ROWS])}>Load sample drives</Button>
       <Button variant="ghost" asChild><label className="file-button">Add a drive rows file…<input type="file" accept="application/json,.json" aria-label="Drive rows file" hidden onChange={ev => { const f = ev.currentTarget.files?.[0]; if (f) void addFile(f); ev.currentTarget.value = ''; }} /></label></Button>
     </div>
   </section>;

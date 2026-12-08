@@ -43,7 +43,7 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   const reason = cleanPrereqReason(rawReason);
   const lower = reason.toLowerCase();
 
-  if (/\blibrary panel\b|\bload (?:a |your )?.*(?:table|rows)\b/.test(lower)) {
+  if (/\blibrary panel\b|\bload (?:a |your )?.*(?:table|rows|sizes)\b/.test(lower)) {
     return { kind: 'library', badge: 'Lib', pill: 'Requires: Library table', reason, action: 'library' };
   }
   if (/\bflat face or a finished sketch\b|\bsketch or .*face\b|\bface or .*sketch\b/.test(lower)) {

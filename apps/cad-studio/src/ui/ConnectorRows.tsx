@@ -2,6 +2,7 @@
 // in — loaded from a file, listed with their sizes and sources, removed (a row an opening uses stays).
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { editConnectorRows } from '@barocss/cad-model/engine/connectors';
+import { STARTER_CONNECTOR_ROWS } from '../app/starterCatalogs';
 import { Icon } from './atoms';
 import { ROW } from './panelStyles';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ export function ConnectorRows({ doc, onCommit, onError }: { doc: StudioDoc; onCo
       <Button variant="ghost" aria-label={`Remove connector row ${r.id}`} title="Remove the row" onClick={() => apply([], [r.id])}><Icon name="delete" small /></Button>
     </div>)}
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Load sample connectors" title="Load starter connector estimates (USB-C, RJ45) — verify before manufacture" onClick={() => apply([...STARTER_CONNECTOR_ROWS])}>Load sample connectors</Button>
       <Button variant="ghost" asChild><label className="file-button">Add a connector rows file…<input type="file" accept="application/json,.json" aria-label="Connector rows file" hidden onChange={ev => { const f = ev.currentTarget.files?.[0]; if (f) void addFile(f); ev.currentTarget.value = ''; }} /></label></Button>
     </div>
   </section>;

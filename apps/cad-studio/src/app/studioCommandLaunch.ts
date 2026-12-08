@@ -8,6 +8,12 @@ import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import { STEPS_COMMAND } from './assemblySteps';
 import { prepareCutPatternLaunch } from './commandLaunchContext';
 import { classifyCommandPrereq } from './commandPrereq';
+import {
+  catalogKindForCommand,
+  STARTER_CATALOG_LABELS,
+  starterCommandForPrereq,
+  type StarterCatalogKind,
+} from './starterCatalogs';
 import type { Active } from './commandState';
 import { filletLaunchAvailability, filletType } from './filletFamily';
 import { launchDerivedSketch } from './launchDerivedSketch';
@@ -50,6 +56,8 @@ interface StudioCommandLaunch {
     clearInputNotice(cmd: Command): void;
     onStartSketch?(): void;
     onOpenLibrary?(): void;
+    onLoadStarterCatalog?(kind: StarterCatalogKind, retryCommand: Command): void;
+    onStartCommandId?(commandId: string): void;
     sharpEdgeAngle?: number;
   };
   entry: {
@@ -104,16 +112,26 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   const avail = family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
   if (!avail.ok) {
     const prereq = classifyCommandPrereq(avail.reason);
-    const action = prereq.action === 'sketch' && view.onStartSketch
-      ? { label: 'Start Sketch', run: view.onStartSketch }
+    const catalogKind = prereq.action === 'library' ? catalogKindForCommand(cmd.id) : null;
+    const starter = starterCommandForPrereq(cmd.id, avail.reason);
+    const action = prereq.action === 'library' && catalogKind && view.onLoadStarterCatalog
+      ? { label: `Load ${STARTER_CATALOG_LABELS[catalogKind]}`, run: () => view.onLoadStarterCatalog!(catalogKind, cmd) }
       : prereq.action === 'library' && view.onOpenLibrary
         ? { label: 'Open Library', run: view.onOpenLibrary }
-        : undefined;
-    const hint = prereq.action === 'pick'
-      ? `${prereq.reason} Select it in the viewport to start automatically.`
-      : prereq.action === 'sketch'
-        ? `${prereq.reason} Pick an existing target or start a sketch below.`
-        : prereq.reason;
+        : starter && view.onStartCommandId
+          ? { label: starter.label, run: () => view.onStartCommandId!(starter.commandId) }
+          : prereq.action === 'sketch' && view.onStartSketch
+            ? { label: 'Start Sketch', run: view.onStartSketch }
+            : undefined;
+    const hint = prereq.action === 'library' && catalogKind && view.onLoadStarterCatalog
+      ? `${prereq.reason} Load starter estimate rows below to try it immediately, or upload your own file in Library.`
+      : starter && view.onStartCommandId
+        ? `${prereq.reason} Click "${starter.label}" to create the required base geometry first.`
+        : prereq.action === 'pick'
+          ? `${prereq.reason} Select it in the viewport to start automatically.`
+          : prereq.action === 'sketch'
+            ? `${prereq.reason} Pick an existing target or start a sketch below.`
+            : prereq.reason;
     view.notice({
       title: `${cmd.label} — ${prereq.pill}`,
       hint,
