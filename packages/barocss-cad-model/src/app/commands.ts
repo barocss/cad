@@ -73,7 +73,7 @@ import { roundFaceAxis } from './measure';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
 import { isHollowed, planLattice } from '../print/lattice';
-import { printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
+import { allPrinterProfiles, printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
 import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
 import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
@@ -1325,14 +1325,46 @@ const allCommands: Command[] = [
     // AM6 (O51): a part too big for the printer's bed, cut into the fewest even pieces that fit, with dowels or plugs.
     id: 'split-bed', label: 'Split to fit the bed', icon: 'cad-split', hint: 'Cut a part too big for the printer into pieces that fit, joined by dowels or plugs at the printing fit', group: 'modify', keywords: 'print bed build volume too big pieces dowel plug pin connector join large',
     available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to split for the print bed.' : 'There is no body to split.'),
-    fields: () => [{ key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
-      { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
-      { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' }],
-    defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer, ctx.printers)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
+    fields: ctx => {
+      const printers = allPrinterProfiles(ctx.printers);
+      return [
+        { key: 'printer', label: 'Printer', kind: 'choice', options: printers.map(p => ({ value: p.id, label: `${p.label} (${p.buildVolume.join('×')})` })) },
+        { key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
+        { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
+        { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' },
+      ];
+    },
+    defaults: ctx => {
+      const printers = allPrinterProfiles(ctx.printers);
+      let chosen = printerProfile(ctx.doc.printer, ctx.printers);
+      if (!chosen) {
+        const target = singlePrintTargetBody(ctx);
+        if (target) {
+          const { min, max } = target.mesh.bounds;
+          const ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+          chosen = printers.find(p => ext[0] > p.buildVolume[0] + 1e-6 || ext[1] > p.buildVolume[1] + 1e-6 || ext[2] > p.buildVolume[2] + 1e-6);
+        }
+        chosen ??= printers[0];
+      }
+      return {
+        printer: chosen?.id ?? '',
+        connector: 'dowel',
+        d: 6,
+        length: 20,
+        count: 2,
+        fit: processProfile(ctx.doc.process ?? chosen?.process)?.thresholds.fitGap?.value ?? 0.3,
+        wall: 2,
+      };
+    },
     build: (ctx, v) => {
       const target = singlePrintTargetBody(ctx);
       if (!target) throw refusal('ONE_BODY', 'Select one solid body to split for the print bed.');
-      return planBedSplit(ctx.doc, [target], { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc;
+      const printerId = typeof v.printer === 'string' && v.printer.trim() ? v.printer.trim() : ctx.doc.printer;
+      const profile = printerProfile(printerId, ctx.printers);
+      const docForSplit = printerId && printerId !== ctx.doc.printer
+        ? { ...ctx.doc, printer: printerId, ...(profile?.process && !ctx.doc.process ? { process: profile.process } : {}) }
+        : ctx.doc;
+      return planBedSplit(docForSplit, [target], { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc;
     },
   },
   ...(['union', 'difference', 'intersect'] as const).map((kind): Command => ({

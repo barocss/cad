@@ -28,6 +28,14 @@ function selectedCellGridFace(ctx: Ctx): SelectedCellGridFace | null {
   return { body, face, faceName };
 }
 
+/** Only bind a sketch outline when the user explicitly selected one sketch (never hijack unrelated document sketches). */
+function explicitSelectedSketch(ctx: Ctx): number | null {
+  const picked = ctx.selection.sketches;
+  if (!picked || picked.length !== 1) return null;
+  const resolved = pickedSketches(ctx.doc.nodes, picked);
+  return resolved.length === 1 ? resolved[0] : null;
+}
+
 export const cellGridCommand: Command = {
   id: 'cell-grid',
   label: 'Cell Grid',
@@ -38,27 +46,32 @@ export const cellGridCommand: Command = {
   available: ctx => selectedCellGridFace(ctx)
     ? ok
     : no('Select one planar, cylindrical, or smooth curved face on a solid body for Cell Grid.'),
-  defaults: (): Values => ({
-    mode: 'raised',
-    cellShape: 'diamond',
-    cellSize: 3.5,
-    wallWidth: 1.5,
-    depth: 1.2,
-    through: 'no',
-    draft: 0,
-    margin: 2,
-    angle: 0,
-    boundary: 'face',
-    width: 30,
-    height: 30,
-  }),
+  defaults: (ctx): Values => {
+    const picked = selectedCellGridFace(ctx);
+    const hasSketch = explicitSelectedSketch(ctx) !== null && picked?.face.kind === 'plane';
+    return {
+      mode: 'raised',
+      cellShape: 'diamond',
+      cellSize: 3.5,
+      wallWidth: 1.5,
+      depth: 1.2,
+      through: 'no',
+      draft: 0,
+      margin: 2,
+      angle: 0,
+      boundary: hasSketch ? 'sketch' : 'face',
+      width: 30,
+      height: 30,
+    };
+  },
   fields: (ctx, values): Field[] => {
     const picked = selectedCellGridFace(ctx);
-    const hasSketch = pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length === 1;
+    const sketchIdx = explicitSelectedSketch(ctx);
     const isPlanar = picked?.face.kind === 'plane';
+    const hasSketch = sketchIdx !== null && isPlanar;
     const mode = String(values?.mode ?? 'raised');
     const through = String(values?.through ?? 'no') === 'yes';
-    const boundary = String(values?.boundary ?? 'face');
+    const boundary = String(values?.boundary ?? (hasSketch ? 'sketch' : 'face'));
 
     return [
       {
@@ -106,11 +119,11 @@ export const cellGridCommand: Command = {
         label: 'Region',
         kind: 'choice',
         options: [
+          ...(hasSketch ? [{ value: 'sketch', label: `Sketch ${sketchIdx! + 1} (selected)` }] : []),
           { value: 'face', label: 'Whole face (inset by margin)' },
           { value: 'rectangle', label: 'Rectangle' },
           { value: 'circle', label: 'Circle' },
         ],
-        when: () => !hasSketch || !isPlanar,
       },
       {
         key: 'width',
@@ -118,7 +131,7 @@ export const cellGridCommand: Command = {
         kind: 'mm',
         min: 1,
         step: 1,
-        when: () => (!hasSketch || !isPlanar) && boundary !== 'face',
+        when: () => boundary === 'rectangle' || boundary === 'circle',
       },
       {
         key: 'height',
@@ -126,17 +139,18 @@ export const cellGridCommand: Command = {
         kind: 'mm',
         min: 1,
         step: 1,
-        when: () => (!hasSketch || !isPlanar) && boundary === 'rectangle',
+        when: () => boundary === 'rectangle',
       },
     ];
   },
-  steps: ctx => {
+  steps: (ctx, values) => {
     const picked = selectedCellGridFace(ctx);
-    const sketches = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
+    const sketchIdx = explicitSelectedSketch(ctx);
+    const boundaryChoice = String(values?.boundary ?? (sketchIdx !== null && picked?.face.kind === 'plane' ? 'sketch' : 'face'));
     return [
       ...(picked ? [{ label: 'Face', text: picked.faceName, done: true }] : []),
-      ...(sketches.length === 1 && picked?.face.kind === 'plane'
-        ? [{ label: 'Outline', text: `Sketch ${sketches[0] + 1}`, done: true }]
+      ...(sketchIdx !== null && picked?.face.kind === 'plane' && boundaryChoice === 'sketch'
+        ? [{ label: 'Outline', text: `Sketch ${sketchIdx + 1}`, done: true }]
         : []),
     ];
   },
@@ -156,9 +170,9 @@ export const cellGridCommand: Command = {
     const margin = Number(values.margin ?? 2);
     const angle = Number(values.angle ?? 0);
 
-    const sketches = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
-    const useSketch = sketches.length === 1 && picked.face.kind === 'plane';
-    const boundaryChoice = String(values.boundary ?? 'face');
+    const sketchIdx = explicitSelectedSketch(ctx);
+    const boundaryChoice = String(values.boundary ?? (sketchIdx !== null && picked.face.kind === 'plane' ? 'sketch' : 'face'));
+    const useSketch = sketchIdx !== null && picked.face.kind === 'plane' && boundaryChoice === 'sketch';
 
     const node: CellGridNode = {
       kind: 'cell-grid',
@@ -173,7 +187,7 @@ export const cellGridCommand: Command = {
       ...(draft !== 0 ? { draft } : {}),
       ...(margin !== 0 ? { margin } : {}),
       ...(angle !== 0 ? { angle } : {}),
-      ...(useSketch ? { sketch: sketches[0] } : {}),
+      ...(useSketch ? { sketch: sketchIdx } : {}),
       ...(!useSketch && (boundaryChoice === 'rectangle' || boundaryChoice === 'circle')
         ? {
             boundary: boundaryChoice,

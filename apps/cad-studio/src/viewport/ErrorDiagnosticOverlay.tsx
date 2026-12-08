@@ -111,26 +111,42 @@ export function ErrorDiagnosticSvgOverlay({
   );
 }
 
+export interface CalloutSafeInsets {
+  readonly top?: number;
+  readonly left?: number;
+  readonly right?: number;
+  readonly bottom?: number;
+}
+
 /** Computes a viewport-clamped anchor position for the floating diagnostic callout card. */
 export function computeCalloutPosition(
   projectedAnchor: readonly [number, number] | null,
   viewportWidth: number,
   viewportHeight: number,
+  insets?: CalloutSafeInsets,
 ): { left: number; top: number; leaderTarget: readonly [number, number] } {
   const cardW = 310;
   const cardH = 148;
   const pad = 16;
+  const minLeft = Math.max(pad, Math.ceil(insets?.left ?? pad));
+  const maxRight = Math.min(viewportWidth - pad, Math.floor(insets?.right ?? viewportWidth - pad));
+  const maxLeft = Math.max(minLeft, maxRight - cardW);
+  const minTop = Math.max(56, Math.ceil(insets?.top ?? 56));
+  const maxBottom = Math.min(viewportHeight - pad, Math.floor(insets?.bottom ?? viewportHeight - pad));
+  const maxTop = Math.max(minTop, maxBottom - cardH);
 
   if (!projectedAnchor || !projectedAnchor.every(Number.isFinite)) {
-    const left = Math.max(pad, Math.min(viewportWidth - cardW - pad, viewportWidth / 2 - cardW / 2));
-    const top = Math.max(64, Math.min(viewportHeight - cardH - pad, 84));
+    const centerLeft = (minLeft + maxRight) / 2 - cardW / 2;
+    const left = Math.max(minLeft, Math.min(maxLeft, centerLeft));
+    const defaultTop = insets?.top !== undefined ? minTop : 84;
+    const top = Math.max(minTop, Math.min(maxTop, defaultTop));
     return { left, top, leaderTarget: [left + cardW / 2, top + cardH / 2] };
   }
 
-  const preferRight = projectedAnchor[0] + 28 + cardW + pad <= viewportWidth;
+  const preferRight = projectedAnchor[0] + 28 + cardW <= maxRight;
   const rawLeft = preferRight ? projectedAnchor[0] + 28 : projectedAnchor[0] - 28 - cardW;
-  const left = Math.max(pad, Math.min(Math.max(pad, viewportWidth - cardW - pad), rawLeft));
-  const top = Math.max(56, Math.min(Math.max(56, viewportHeight - cardH - pad), projectedAnchor[1] - 24));
+  const left = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+  const top = Math.max(minTop, Math.min(maxTop, projectedAnchor[1] - 24));
   const leaderTarget: readonly [number, number] = [
     preferRight ? left : left + cardW,
     Math.max(top + 18, Math.min(top + cardH - 18, projectedAnchor[1])),
