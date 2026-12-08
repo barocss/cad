@@ -36,6 +36,24 @@ test('Path cut pattern and Surface/Finish HUD refusals format cleanly without ra
   assert.equal(subdTubeErr.code, 'PRIMITIVE_SIZE');
   assert.doesNotMatch(subdTubeErr.hint, /BarocssError|\[PRIMITIVE_SIZE\]/);
 
+  // Split Bed and Weldment HUD refusals format cleanly without raw BarocssError prefixes
+  const splitErr = commandBuildFailure(
+    'split-bed',
+    refusal('NOT_NEEDED', 'the part (60 × 40 × 30 mm) fits Generic FDM 256³ as it is'),
+  );
+  assert.equal(splitErr.title, 'Part already fits the printer bed');
+  assert.equal(splitErr.hint, 'The part (60 × 40 × 30 mm) fits Generic FDM 256³ as it is');
+  assert.equal(splitErr.code, 'NOT_NEEDED');
+  assert.doesNotMatch(splitErr.hint, /BarocssError|\[NOT_NEEDED\]/);
+
+  const weldErr = commandBuildFailure(
+    'weld-bead',
+    refusal('VALUE', 'Weld bead leg size must be a positive number.'),
+  );
+  assert.equal(weldErr.title, 'Invalid input');
+  assert.equal(weldErr.hint, 'Weld bead leg size must be a positive number.');
+  assert.doesNotMatch(weldErr.hint, /BarocssError|\[VALUE\]/);
+
   // Legacy unowned commands keep existing behavior
   const legacyErr = refusal('DRAFT_PICK', 'Pick side faces.');
   assert.deepEqual(commandBuildFailure('draft', legacyErr), { title: 'Invalid input', hint: String(legacyErr), detail: '' });
