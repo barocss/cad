@@ -680,6 +680,12 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /angleDegrees must be in/i,
     title: 'The angle must be between 1° and 360°',
     hint: 'Enter an angle greater than 0°; 360° makes a full turn.' },
+  { code: 'BOOLEAN_EMPTY_INTERSECT',
+    title: 'The two bodies do not overlap',
+    hint: 'Intersect keeps only shared 3D volume. Move the bodies so they overlap before running Intersect.' },
+  { text: /result's boundary touches itself/i,
+    title: 'The cut leaves a zero-thickness tangent wall',
+    hint: 'A curved face of one body grazes a face of the other at a zero-thickness contact. Offset one body slightly (e.g. ±1–2 mm) so it clears or cuts cleanly through.' },
   // The curved-face Boolean only suspects a touch: two crossing rings fail the same way.
   { text: /analytic Boolean: the result is not a manifold solid/i,
     title: 'These bodies could not be joined into one solid',
