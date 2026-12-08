@@ -26,6 +26,39 @@ const unit = (a: readonly number[]): Point => { const l = Math.hypot(a[0], a[1],
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
 const area = (r: readonly XY[]) => r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
 
+/**
+ * Rejects sweeps whose outer profile folds back through itself on a tight bend (`κ · r >= 1`),
+ * detected when any outer-profile vertex advances backward along the midpoint spine tangent.
+ */
+export function assertSweepNoFoldOver(
+  outerLoop: readonly XY[],
+  P: readonly Point[],
+  T: readonly Point[],
+  X: readonly Point[],
+): void {
+  const N = P.length - 1;
+  for (let k = 0; k < N; k++) {
+    const dp = sub(P[k + 1], P[k]);
+    const ds = Math.hypot(dp[0], dp[1], dp[2]);
+    if (!(ds > 1e-12)) continue;
+    const tSum: Point = [T[k][0] + T[k + 1][0], T[k][1] + T[k + 1][1], T[k][2] + T[k + 1][2]];
+    const tLen = Math.hypot(tSum[0], tSum[1], tSum[2]);
+    const tMid: Point = tLen > 1e-12 ? [tSum[0] / tLen, tSum[1] / tLen, tSum[2] / tLen] : [dp[0] / ds, dp[1] / ds, dp[2] / ds];
+    const y0 = cross(T[k], X[k]);
+    const y1 = cross(T[k + 1], X[k + 1]);
+    for (const [u, v] of outerLoop) {
+      const dq: Point = [
+        dp[0] + u * (X[k + 1][0] - X[k][0]) + v * (y1[0] - y0[0]),
+        dp[1] + u * (X[k + 1][1] - X[k][1]) + v * (y1[1] - y0[1]),
+        dp[2] + u * (X[k + 1][2] - X[k][2]) + v * (y1[2] - y0[2]),
+      ];
+      if (dot(dq, tMid) <= 1e-9 * ds) {
+        throw new RangeError('the path bends too tightly for this profile: reduce profile size or increase the path bend radius');
+      }
+    }
+  }
+}
+
 export function sweepSolid(req: SweepSolidRequest): Brep {
   if (req.outer.length < 3) throw new RangeError('the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
@@ -53,6 +86,7 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
     const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1), tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1), v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
     X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
   }
+  assertSweepNoFoldOver(loops[0], P, T, X);
   // Rings: every loop's points placed in each frame (Y = T × X).
   const pos: number[] = [], idx: number[] = [];
   const rings = P.map((p, k) => { const x = X[k], y = cross(T[k], x); return loops.map(l => l.map(([u, v]) => { pos.push(p[0] + u * x[0] + v * y[0], p[1] + u * x[1] + v * y[1], p[2] + u * x[2] + v * y[2]); return pos.length / 3 - 1; })); });

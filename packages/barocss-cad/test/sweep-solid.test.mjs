@@ -27,3 +27,18 @@ test('a ring swept straight is a tube: its hole runs through; a closed path or a
   assert.throws(() => evaluateCadPart(D([ring, { id: 'w', kind: 'sweep-curve', sketch: 's', path: closed }])), e => e instanceof CadPartError && /closed/.test(e.message));
   assert.throws(() => evaluateCadPart(D([ring, { id: 'w', kind: 'sweep-curve', sketch: 's', path: { degree: 1, knots: [0, 1], controlPoints: [[0, 0, 0]], weights: [1] } }])), e => e instanceof CadPartError && e.code === 'INPUT');
 });
+
+test('a tight bend whose profile exceeds the path radius of curvature is refused instead of folding through itself', () => {
+  // Circle radius 25 > arc radius 20 -> inner wall folds backward
+  const bigCircle = { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 25 };
+  assert.throws(
+    () => evaluateCadPart(D([bigCircle, { id: 'w', kind: 'sweep-curve', sketch: 's', path: QUARTER }])),
+    e => e instanceof CadPartError && e.code === 'GEOMETRY' && /bends too tightly/i.test(e.message),
+  );
+  // Rectangle 50x50 (half-diagonal ~35 > 20) along QUARTER arc is also refused
+  const bigRect = { id: 'r', kind: 'sketch', profile: 'rectangle', min: [-25, -25], max: [25, 25] };
+  assert.throws(
+    () => evaluateCadPart(D([bigRect, { id: 'w', kind: 'sweep-curve', sketch: 'r', path: QUARTER }])),
+    e => e instanceof CadPartError && e.code === 'GEOMETRY' && /bends too tightly/i.test(e.message),
+  );
+});
