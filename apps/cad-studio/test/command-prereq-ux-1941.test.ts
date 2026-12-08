@@ -50,6 +50,9 @@ test('#1941 classifyCommandPrereq covers all unavailable commands with clean rea
   assert.equal(classifyCommandPrereq('Select a closed loop of 2 or more edges (or a face loop) to patch.').badge, 'Loop');
   assert.equal(classifyCommandPrereq('Select a sheet body to trim (optionally plus a cutting body).').badge, 'Surf');
   assert.equal(classifyCommandPrereq('Select an open sheet body or its boundary edges.').badge, 'Surf');
+  assert.equal(classifyCommandPrereq('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).').badge, 'Solid');
+  assert.equal(classifyCommandPrereq('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).').pill, 'Requires: Solid body');
+  assert.equal(classifyCommandPrereq('Select a solid or mesh body to split: use Trim for open surfaces.').badge, 'Solid');
   assert.equal(classifyCommandPrereq('Select the flat face where the hole goes in.').badge, 'Flat');
   const connectorCmd = commands.find(c => c.id === 'connector');
   assert.ok(connectorCmd);

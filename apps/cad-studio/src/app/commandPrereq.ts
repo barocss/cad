@@ -85,6 +85,9 @@ export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   if (/\b1 or more edges\b|\bedge chain\b/.test(lower)) {
     return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
   }
+  if (/\bopen surfaces?\b.*\bcannot\b|\buse trim for open surfaces\b/.test(lower)) {
+    return { kind: 'body', badge: 'Solid', pill: 'Requires: Solid body', reason, action: 'pick' };
+  }
   if (/\bsurfaces?\b|\bopen sheets?\b|\bsheet bod(?:y|ies)\b|\bsheet boundar(?:y|ies)\b/.test(lower)) {
     return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
   }

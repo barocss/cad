@@ -80,5 +80,21 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
         : 'Cannot distribute selection';
     return { title, hint, detail: cause.message, code: cause.code };
   }
+  if (command === 'curve-feature-pattern' && isRefusal(cause, 'VALUE')) {
+    return friendlyCause(cause);
+  }
+  if ((command === 'surface-emboss' || command === 'sew' || command === 'project-curve'
+    || command === 'ruled-surface' || command === 'extend-surface' || command === 'trim-surface'
+    || command === 'surface-patch' || command === 'fillet' || command === 'chamfer')
+    && isRefusal(cause, 'VALUE', 'BAD_REFERENCE')) {
+    const mapped = friendlyCause(cause);
+    if (mapped.title !== 'The kernel could not build this') return mapped;
+    return {
+      title: 'Invalid input',
+      hint: cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, ''),
+      detail: cause.message,
+      code: cause.code,
+    };
+  }
   return { title: 'Invalid input', hint: String(cause), detail: '' };
 }
