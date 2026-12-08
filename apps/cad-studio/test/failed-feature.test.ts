@@ -102,3 +102,23 @@ test('a new exact Shell has no missing History step, while accepted and unknown 
   assert.equal(failedFeatureText('n50',[{...sketch},...accepted.slice(1),shell],accepted),'n50 · no matching history step');
   assert.equal(failedFeatureText('n41',next,accepted),'Fillet R8 (n41)');
 });
+
+test('#1959 new Thread preview omits missing-history attribution and FACE_THREAD_NOT_CLEAR yields clear titles', () => {
+  const thread: ModelNode = {
+    kind: 'face-thread', id: 'n51', parent: { node: 1, side: 'solid' }, face: 'n23.side0', pitch: 1, diameter: 10,
+  };
+  const next = [...accepted, thread];
+  assert.equal(failedFeatureText('n51', next, accepted), undefined);
+  assert.equal(failedFeatureText('n51', next, next), 'Thread M10×1 (n51)');
+  assert.equal(failedFeatureText('n51_unknown', next, accepted), 'n51_unknown · no matching history step');
+  assert.equal(failedFeatureText('n41', next, accepted), 'Fillet R8 (n41)');
+
+  const thinHoleWall = friendly('[FACE_THREAD_NOT_CLEAR] the wall round n8.side0 is thinner than the thread needs (1.5 mm past the hole)', 'GEOMETRY');
+  assert.equal(thinHoleWall.title, 'Wall around hole is too thin for this thread');
+  const blockedEnds = friendly('[FACE_THREAD_NOT_CLEAR] the thread in n8.side0 would take 10 mm³, not the 12 its length holds: something stands past the hole\'s ends', 'GEOMETRY');
+  assert.equal(blockedEnds.title, 'Geometry blocks the thread past the hole ends');
+  const noRoom = friendly('[FACE_THREAD_NOT_CLEAR] material stands round n4.side0 within 1 mm of it: the thread has no room', 'GEOMETRY');
+  assert.equal(noRoom.title, 'Not enough clearance around this shaft');
+  const thinShaft = friendly('[FACE_THREAD_NOT_CLEAR] the thread on n4.side0 did not join the shaft\'s core as one body', 'GEOMETRY');
+  assert.equal(thinShaft.title, 'Shaft wall is too thin for this thread');
+});

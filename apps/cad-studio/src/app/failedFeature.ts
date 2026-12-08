@@ -41,9 +41,9 @@ export function failedFeatureText(id: string | undefined, evaluated: readonly Mo
   const node = history[historyIndex];
   // An exact newly previewed Hole is not a missing History step. Keep unknown/generated IDs visible.
   if (historyIndex < 0 && evaluated[evaluatedIndex]?.kind === 'hole' && featureId(evaluated, evaluatedIndex) === id) return;
-  // An exact appended Shell or Replace face belongs to the preview.
+  // An exact appended Shell, Replace face, or Thread belongs to the preview.
   if (historyIndex < 0 && evaluatedIndex === history.length && evaluated.length === history.length + 1
-    && (isShellKind(evaluated[evaluatedIndex]?.kind) || evaluated[evaluatedIndex]?.kind === 'replace-face')
+    && (isShellKind(evaluated[evaluatedIndex]?.kind) || evaluated[evaluatedIndex]?.kind === 'replace-face' || evaluated[evaluatedIndex]?.kind === 'face-thread')
     && featureId(evaluated, evaluatedIndex) === id
     && history.every((node, i) => node === evaluated[i])) return;
   // A newly previewed Sew has copied source surfaces, but no accepted History step yet.
