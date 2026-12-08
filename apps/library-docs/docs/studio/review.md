@@ -6,7 +6,9 @@
 
 Launch the live interactive sample below or open BaroCSS Review in a dedicated tab:
 
-<ReviewEmbed />
+<ReviewEmbed poster="/shots/studio/review/barocss-review-app.jpg" />
+
+![BaroCSS Review read-only application displaying mounting-plate-review.bcad in interactive 2D HLR mode with Iso/Front/Top/Right/4-View controls, Proposals diff cards, Evidence status, Quick-Fit sliders, and Open in Studio handoff](/shots/studio/review/barocss-review-app.jpg)
 
 On browsers without WebGPU (such as Firefox, Safari, or remote workstations), BaroCSS Review automatically renders an interactive 2D hidden-line projection (`Iso`, `Front`, `Top`, `Right`, and `4-View`) so proposal diffs, specification checks, and Quick-Fit previews stay fully functional.
 

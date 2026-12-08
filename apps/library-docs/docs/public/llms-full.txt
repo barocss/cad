@@ -7919,6 +7919,8 @@ Not every hardware change requires opening a full feature tree or sketch solver.
 
 Quick-Fit switches Studio into a distraction-free parameter configurator powered by background workers. Teammates, fabricators, or customers can open a shareable link, scrub exposed numeric sliders, inspect updated mass and bounds, and download STEP, STL, 3MF, or `.bcad` immediately.
 
+![Quick-Fit mode in Studio displaying the parametric NEMA-17 Bracket preset with five live dimension sliders, bounding-box readout, Share link button, Open Studio handoff, and instant STEP / 3MF / STL / .bcad export bar](/shots/studio/quick-fit/quick-fit-studio.jpg)
+
 ### Built-in hardware presets
 
 | Preset | Name | Exposed fit workflow |
@@ -7957,6 +7959,8 @@ For lightweight, guided parametric customization outside full Studio, Casual Stu
 ## Try BaroCSS Review
 
 Launch the live interactive sample below or open BaroCSS Review in a dedicated tab:
+
+![BaroCSS Review read-only application displaying mounting-plate-review.bcad in interactive 2D HLR mode with Iso/Front/Top/Right/4-View controls, Proposals diff cards, Evidence status, Quick-Fit sliders, and Open in Studio handoff](/shots/studio/review/barocss-review-app.jpg)
 
 On browsers without WebGPU (such as Firefox, Safari, or remote workstations), BaroCSS Review automatically renders an interactive 2D hidden-line projection (`Iso`, `Front`, `Top`, `Right`, and `4-View`) so proposal diffs, specification checks, and Quick-Fit previews stay fully functional.
 
@@ -7999,7 +8003,9 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 | Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
 | Off-axis planes, tangent/midplane datums, smart edge selection & ISO 286 fits | **Midplane**, **Tangent plane**, **Plane at angle**, **Plane along path**, **Construct point**, **Construct axis**, **Select Edge Loop**, **Select Sharp Edges**, **Fit class**, **Fit pair** | [Construction Datums, Smart Selection & ISO Fits](/studio/modeling/construction-datums) |
 | History-free direct edits, beveled stock ramps & multi-surface solid closure | **Pivot face**, **Remove History**, **Offset face**, **Replace face**, **Transform face**, **Delete face**, **Boundary fill**, Direct NURBS poles | [Direct Modeling, Pivot Face & History-Free Editing](/studio/modeling/direct-modeling) |
-| Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
+| Shared dimensions, family variants & rapid exploration | **Parameters**, **Variants** (<kbd>⌥V</kbd>), configurations, inline math expressions | [Parameters and configurations](/studio/parameters) · [Variant Explorer](/agent/variants) |
+| ECAD board-to-enclosure co-design | KiCad `.kicad_pcb` import, `X-Ray Inner Cu`, linked reload & enclosure fit check | [Plastic enclosures, sealing & KiCad PCB fit](/studio/modeling/plastic-enclosures#kicad-pcb-import-kicad-pcb-enclosure-fit-checks) |
+| CNC flat-pack joinery & sheet forming | **Path flange**, **Bead**, **Perforate**, **Tab & Slot**, **Finger Joint**, **CNC Dogbone** | [Sheet metal, CNC joinery & machine elements](/studio/modeling/sheet-metal-gears#sheet-forming-path-flange-bead-perforate-corner-relief-cnc-joinery) |
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
 
@@ -8624,9 +8630,34 @@ To wrap a raised pad onto a curved cylindrical wall:
 
 ![Stage 2: Cylindrical wrap green preview in the Plastic tab wrapping a raised radial sector onto the +Y first quarter of a Ø24 mm Cylinder primitive](/shots/studio/modeling/part3-deep/stage-06-cylindrical-wrap.jpg)
 
-## 3. Mesh & Additive Printing tools (**Mesh** ribbon)
+## 3. O-ring glands, connector openings, reliefs & KiCad PCB fit
 
-Switch to the **Mesh** tab in the Design ribbon for 3D-printing optimization and reverse engineering imported `.stl` / `.obj` scans:
+### O-ring glands & connector openings
+
+Both **O-ring gland** and **Connector opening** work from your own shop or datasheet rows loaded into **Library** (no proprietary dimensions are hard-coded) and automatically attach real engineering diagnostics to the evaluated bodies:
+
+| Command | Pick first | Automatic geometry & engineering checks |
+|---|---|---|
+| **O-ring gland** | 1 outer shaft cylinder (*piston*), 1 bore cylinder (*rod*), or 1 planar face (*face seal*) | Cuts the groove and inserts the seated O-ring body; prefills **Groove bottom Ø (from 20 % squeeze, an estimate)** (radial) or **Groove depth (from 25 % squeeze, an estimate)** (face) and **Groove width (from 80 % fill, an estimate)**; reports exact *stretch %*, *squeeze %*, *fill %*, and warning flags when outside target guidance ranges |
+| **Connector opening** | 1 flat panel face | Cuts the panel cutout from your connector row (e.g., stadium USB-C or rectangular RJ45), seats the mating connector envelope body (`connector-body`), reports side clearances and protrusion, and writes a front plug *keep-out* box into the part's references so colliding enclosure walls are flagged automatically |
+| **Profile relief** | 1 flat `+Z` top face + 1+ closed line-only sketches | Embosses or engraves custom sketch silhouettes (**Operation**: `Emboss` / `Engrave`, **Depth**, **Edge clearance**) with a live 3D depth handle |
+| **Explode text** | 1 text feature or sketch containing text | Converts TrueType glyph text into editable closed contours (**Output curves**: `Arcs & lines (smooth G1)` or `Lines only`, plus **Tolerance override (0 = keep)**) for custom CNC engraving or extrusion |
+
+![Plastic ribbon sealing and openings showcase: radial piston AS568-214 O-ring gland with seated orange O-ring, enclosure wall USB-C Connector opening with cyan seated body and translucent plug keep-out envelope, and circular flange axial face O-ring gland](/shots/studio/modeling/part6-joinery-sealing/stage-02-oring-connector-sealing.jpg)
+
+### KiCad PCB import (`.kicad_pcb`) & enclosure fit checks
+
+Open any `.kicad_pcb` board directly via **Open** (or place it inside an enclosure assembly) to inspect real copper layers, mounting drills, and enclosure clearances without manually re-sketching board outlines:
+
+- *Copper Stackup & X-Ray*: Toggle `F.Cu`, `B.Cu`, `F.Mask`, `B.Mask`, and `Edge.Cuts` visibility, or click `X-Ray Inner Cu` in the right-hand KiCad PCB inspector to see internal copper routing through the translucent FR-4 substrate.
+- *Selectable 3D Drills*: Include or exclude `Plated Thru-Hole Pads`, `Mounting Holes (NPTH)`, `Castellated Edge Half-Holes`, and `Stitching Vias` directly in the 3D board solid.
+- *Linked Reload & Enclosure Fit Check*: Click `Reload .kicad_pcb…` when ECAD updates the board revision; Studio reports added/moved holes and preserved references, invalidates stale enclosure fit results with an amber banner, and lets you click `Re-run fit check` to re-verify clearance against the housing.
+
+![Imported 50 × 35 × 1.6 mm KiCad PCB in Studio showing plated mounting drills and the right-hand KiCad PCB inspector with X-Ray Inner Cu, Reload .kicad_pcb…, Copper Stackup Layers, and Selectable 3D Drills](/shots/studio/modeling/part6-joinery-sealing/stage-03-kicad-pcb-enclosure.jpg)
+
+## 4. Mesh & Additive Printing tools (**Mesh** ribbon)
+
+For the full walkthrough with live screenshots and H.264 video, see [Mesh, reverse engineering & additive lattices](/studio/modeling/mesh-reverse-engineering). Switch to the **Mesh** tab in the Design ribbon for 3D-printing optimization and reverse engineering imported `.stl` / `.obj` scans:
 
 | Command | What it does |
 |---|---|
@@ -9139,6 +9170,22 @@ Select any sheet-metal body in the Browser tree to inspect its **K** factor in t
 :::
 
 ![Stage 1: Sheet profile U-channel with a partial-width Flange preview (6 mm start/end offsets, Obround bend relief) showing live 3D bend-angle arc and flange-length arrow handles](/shots/studio/modeling/part3-deep/stage-03-sheet-profile-flange.jpg)
+
+### Sheet forming (`Path flange`, `Bead`, `Perforate`, `Corner relief`) & CNC joinery
+
+Beyond straight edge flanges, the **Sheet** ribbon's *Bend*, *Form*, and *Joinery* groups cover curved rims, stiffeners, cooling perforations, and flat-pack CNC / laser-cut plate joints:
+
+| Command | Selection precondition | Exact HUD controls & fabrication rules |
+|---|---|---|
+| **Path flange** | Connected straight + tangent-arc sheet edges (or a finished sketch path for a standalone rim) | **Flange height**, **Bend angle** (`1°–179°`), **Position (attached)**, **Length to**, **Direction** (`Up (normal)`, `Down (reverse)`), plus standalone **Base width (standalone)**, **Thickness (standalone)**, **Bend radius (0: sheet default)**, **K-factor (standalone)**, **Side (standalone)** |
+| **Bead** | 1 planar sheet skin face (+ optional sketch path; defaults to a centered stiffener) | **Width**, **Depth**, **Draft angle** (`0°–45°`), **Fillet radius**, **End condition** (`Rounded`, `Lance`, `Flat`), **Direction** (`Up (outward)`, `Down (inward)`) |
+| **Perforate** | 1 planar sheet skin face (+ optional closed boundary sketch) | **Pattern** (`Hexagonal`, `Round`, `Square`, `Slotted`), **Hole size**, **Slot length** (slotted), **Pitch**, **Margin**, **Bend clearance**, **Angle** (`-180°..180°`) |
+| **Corner relief** | Corner edge where two bend flanges meet | **Shape** (`Square`, `Round`), **Size (default R + T)** |
+| **Tab & Slot** | 1 straight edge on plate A + 1 planar mating face on plate B (different bodies) | **Tab length**, **Tab height**, **Spacing by** (`Count` / `Pitch`), **Tab count** or **Pitch**, **Edge offset**, **Slot clearance** (default `0.1` mm), **Slot type** (`Through` / `Blind`), **Slot depth** |
+| **Finger Joint** | 2 intersecting planar plates | **Sizing** (`Finger count` / `Finger width`), **Finger count** or **Finger width**, **Kerf clearance** (default `0.1` mm), **Plate A starts** (`Tab` / `Slot`) |
+| **CNC Dogbone** | Concave pocket/slot corner edges or pocket faces on one body | **Bit diameter** (router endmill Ø), **Style** (`Classic dogbone`, `T-bone`, `Minimal`), **Flush wall** (`Longer wall` / `Adjacent wall` when `T-bone`) |
+
+![Sheet forming and CNC joinery in the Sheet ribbon: a Sheet plate with a 90° Flange, rounded stiffening Bead, and hexagonal Perforate row alongside interlocking Finger Joint plates and a rectangular pocket with Classic dogbone CNC corner reliefs](/shots/studio/modeling/part6-joinery-sealing/stage-01-sheet-cnc-joinery.jpg)
 
 ## 2. Parts ribbon command reference (Machine Elements & Drives)
 
@@ -10309,6 +10356,14 @@ change suppression separately in the history when needed.
   [Drawings](/studio/drawings).
 - **Exports.** Parameters are part of the document's revision, so exports made with other values name another source
   revision. See [Revisions and sources](/guide/concepts#revisions-and-sources).
+
+## Generative Variants (`⌥V`)
+
+Once your part exposes named parameters, click **Variants** in the Design ribbon (or press <kbd>⌥V</kbd>) to explore multi-candidate trade-offs in parallel background workers:
+
+- *Geometric clearance guard*: Candidate parameter sets are automatically clamped so holes and cutouts stay safely clear of outer flange or plate edges instead of failing DFM checks.
+- *At-a-glance comparison*: Each variant card shows mass, bounding box, DFM pass/fail status, and the top two parameter deltas against the active baseline.
+- *1-step Undo*: Promoting any variant updates the document's parameters atomically so a single <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> restores the previous baseline cleanly. See [Variant Explorer & Self-Verification](/agent/variants).
 - **The kernel's own parameters.** A part document's dimensions can be `{ "parameter": "name" }` in code too. See the
   [Modeling API](/packages/cad/modeling).
 
