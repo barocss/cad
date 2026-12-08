@@ -19,7 +19,7 @@ Build complete coaxial drivetrain stacks with concentric shoulders, keyseats, ci
 | **Keyway** (`keyway`) | **Parts** → **Shafts & Keys** | Cuts a matching broached hub keyway on a bore face sized to the shaft/key width |
 | **Coupling** (`coupling`) | **Parts** → **Shafts & Keys** | Shaft coupling generated from a loaded coupling row (`bore` pair, `outside` Ø, `length`, `rotation`) |
 | **Retaining ring** (`retaining-ring`) | **Parts** → **Shafts & Keys** | External or internal circlip / snap ring seated directly into a shaft or housing groove |
-| **Bearing** (`bearing`) | **Parts** (direct) | Deep-groove ball or roller bearing mounted cleanly onto a chosen shaft step (`against` shoulder start or end) using rows loaded in **Library** |
+| **Bearing** (`bearing`) | **Parts** (direct) | Deep-groove ball or roller bearing mounted cleanly onto a chosen shaft step (`against` shoulder start or end) using rows loaded in **Library** — automatically matches the first loaded bearing row and shaft step whose bore and shoulder limits (`daMin..daMax`) fit |
 
 ![Coaxial Shaft–Bearing Stack with stepped shaft, dual 6204 bearings, bore housing, and retaining ring in the Parts ribbon](/shots/studio/modeling/part5-mesh-parts/stage-03-shaft-bearing-stack.jpg)
 
@@ -62,8 +62,8 @@ Every drive row cites its standard or datasheet explicitly (`source` or `estimat
 | Command | Ribbon location | What it creates |
 |---|---|---|
 | **Fastener** (`fastener`) | **Parts** | Standard hex/socket head bolts, nuts, and washers tracked automatically as purchased items in [BOM and quotes](/studio/bom) |
-| **Dowel pin** (`pin`) | **Parts** | Precision alignment dowel pin for locating mating plates or shaft collars |
-| **Mount** (`mount`) | **Parts** | Parametric motor/sensor mounting pattern or bracket interface (e.g. NEMA bolt circles & pilot bosses) |
+| **Dowel pin** (`pin`) | **Parts** | Precision alignment dowel pin seated in a cross hole of a selected **Shaft** (edit the shaft to add a cross hole first if dimmed) |
+| **Mount** (`mount`) | **Parts** | Parametric motor/sensor mounting pattern or bracket interface (e.g. NEMA bolt circles & pilot bosses); supports 1-click `Load sample mounts` from the `Lib` notice or **Library** |
 | **Spring** (`spring`) & **Cam** (`cam`) | **Parts** | Exact helical coil spring and dwell/lift cam profiles (see [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)) |
 | **Gears** (`gear`, `gear-mesh`, `gear-rack`, `internal-gear`, `bevel-gear`, `worm-pair`) | **Parts** → **Gears** | Full involute gear family with automatic pitch-circle meshing and coupled racks (see [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)) |
 | **Smooth screw** (`smooth-screw`) | **Solid** primitives | Single-sketch helical screw / auger solid swept with smooth twist |
