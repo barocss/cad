@@ -12,6 +12,7 @@ import {
   catalogKindForCommand,
   STARTER_CATALOG_LABELS,
   starterCommandForPrereq,
+  studioCommandAvailability,
   type StarterCatalogKind,
 } from './starterCatalogs';
 import type { Active } from './commandState';
@@ -109,11 +110,11 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   }
   const cut = prepareCutPatternLaunch({ command: cmd, ctx, doc, selection, intent: owner.cutIntent(), canUseEarlier: owner.canUseEarlierCut() });
   if ('notice' in cut) { view.notice(cut.notice); return false; }
-  const avail = family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
+  const avail = family ? filletLaunchAvailability(ctx, family) : studioCommandAvailability(cmd, ctx);
   if (!avail.ok) {
     const prereq = classifyCommandPrereq(avail.reason);
     const catalogKind = prereq.action === 'library' ? catalogKindForCommand(cmd.id) : null;
-    const starter = starterCommandForPrereq(cmd.id, avail.reason);
+    const starter = starterCommandForPrereq(cmd.id, avail.reason, doc);
     const action = prereq.action === 'library' && catalogKind && view.onLoadStarterCatalog
       ? { label: `Load ${STARTER_CATALOG_LABELS[catalogKind]}`, run: () => view.onLoadStarterCatalog!(catalogKind, cmd) }
       : prereq.action === 'library' && view.onOpenLibrary

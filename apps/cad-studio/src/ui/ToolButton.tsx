@@ -3,6 +3,7 @@ import type { Command, Ctx } from '@barocss/cad-model/app/commands';
 import { ShapesStrip } from './ShapesStrip';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { classifyCommandPrereq, summarizeCommandHint } from '../app/commandPrereq';
+import { studioCommandAvailability } from '../app/starterCatalogs';
 import { Icon, Kbd } from './atoms';
 import { commandIconName } from './commandIcons';
 
@@ -82,6 +83,6 @@ export const CommandStrip = memo(function CommandStrip(p: ListProps) { return <S
 
 /** The availability of each of a list of commands in a context, and its signature. */
 export function commandStates(list: readonly Command[], ctx: Ctx): { states: CommandState[]; sig: string } {
-  const states = list.map(c => { const a = c.available(ctx); return { ok: a.ok, reason: a.ok ? '' : a.reason }; });
+  const states = list.map(c => { const a = studioCommandAvailability(c, ctx); return { ok: a.ok, reason: a.ok ? '' : a.reason }; });
   return { states, sig: states.map(s => (s.ok ? '1' : '0') + s.reason).join('\u0001') };
 }
