@@ -96,6 +96,13 @@ function ViewCubeView({ right, up, forward, onLook, onOrbit }: ViewCubeProps) {
         onPointerMove={e => { const d = drag.current; if (!d || !(e.buttons & 1)) return; const dx = e.clientX - d.x, dy = e.clientY - d.y; if (!d.moved && Math.hypot(dx, dy) < 3) return; d.moved = true; d.x = e.clientX; d.y = e.clientY; onOrbit(dx, dy); }}
         onPointerUp={() => { setTimeout(() => { drag.current = null; }, 0); }}
         onPointerLeave={() => setHot(null)}>
+        <defs>
+          {parts.filter(p => p.face).map(p => (
+            <clipPath key={'cp' + p.face} id={`vc-clip-${p.face}`}>
+              <polygon points={p.pts.map(q => q.map(x => x.toFixed(1)).join(',')).join(' ')} />
+            </clipPath>
+          ))}
+        </defs>
         {parts.map(p => {
           const on = hot === p.id, face = !!p.face;
           // (Keyed by its face and cell: a turn updates its points rather than making it again.)
@@ -105,7 +112,10 @@ function ViewCubeView({ right, up, forward, onLook, onOrbit }: ViewCubeProps) {
         })}
         {parts.filter(p => p.face).map(p => {
           const m = p.pts.reduce((s, q) => [s[0] + q[0] / 4, s[1] + q[1] / 4], [0, 0]);
-          return <text key={'l' + p.face} x={m[0]} y={m[1] + 3} textAnchor="middle" className="vc-label" style={{ opacity: Math.min(1, p.depth * 1.6) }}>{p.face}</text>;
+          // Fade out labels on grazing foreshortened faces and clip to the face polygon so text never overflows.
+          const labelOpacity = p.depth <= 0.34 ? 0 : Math.min(1, (p.depth - 0.34) / 0.32);
+          return <text key={'l' + p.face} x={m[0]} y={m[1] + 3} textAnchor="middle" className="vc-label"
+            clipPath={`url(#vc-clip-${p.face})`} style={{ opacity: labelOpacity }}>{p.face}</text>;
         })}
       </svg>
       <ViewCubeDirections onLook={onLook} />
