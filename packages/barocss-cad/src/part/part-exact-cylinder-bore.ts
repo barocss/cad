@@ -22,7 +22,7 @@ export function exactCylinderBorePlan(t: Tools, target: string, invalidSketch: s
   const replace = last.kind === 'replace-face' ? last : first?.kind === 'replace-face' ? first : undefined;
   if (!first || !offset || !replace || (first.kind !== 'offset-face' && first.kind !== 'replace-face')) return;
   const { author: source, result: originResult } = t.ref(first.target, 'original stock');
-  if (source?.kind !== 'thicken' || source.mode !== 'exact-cylinder') return;
+  if (source?.kind !== 'thicken' || source.mode !== 'exact-cylinder' || !source.surface) return;
   const stock = singleBrep(stockResult), original = singleBrep(originResult), firstStock = singleBrep(firstResult);
   if (!stock || stock.source.id !== source.id || !original || !firstStock) return;
   const { author: extrude, result: toolResult } = t.ref(difference.tool, 'difference tool');

@@ -26,7 +26,7 @@ import { meshInnerOffset } from '../mesh/mesh-offset.js';
 import { type MassProperties } from '../brep/solid-mass.js';
 import { cross, dot, len, sub, unit } from '../core/vec3.js';
 import { type Point } from '../types.js';
-import { thickenSolid } from '../brep/thicken-solid.js';
+import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
 import { validateSurface } from '../core/math.js';
@@ -42,15 +42,29 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
   const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
   switch (f.kind) {
     case 'thicken': {
-      const g = f.surface as Record<string, unknown>, t = dim(f.thickness as CadPartDim, 'thickness', true), side = f.side ?? 'normal', mode = f.mode === undefined ? 'sampled' : f.mode;
-      if (!isRecord(g)) fail('INPUT', 'surface must be a NURBS surface { degreeU, degreeV, knotsU, knotsV, controlPoints, weights }');
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true), side = f.side ?? 'normal', mode = f.mode === undefined ? 'sampled' : f.mode;
       if (side !== 'normal' && side !== 'reverse' && side !== 'both') fail('INPUT', 'side must be normal, reverse or both');
+      if (typeof f.target === 'string' && f.surface === undefined) {
+        const picked = solids(f.target, 'target');
+        if (picked.length !== 1) fail('REFERENCE', 'thicken one sheet body at a time (name it as id/k)');
+        const targetBrep = brepOf(picked[0], at);
+        return () => {
+          try {
+            return one({ kind: 'brep', brep: thickenSheetBrep({ id: at, brep: targetBrep, thickness, side: side as 'normal' | 'reverse' | 'both' }) });
+          } catch (cause) {
+            if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
+            throw cause;
+          }
+        };
+      }
+      const g = f.surface as Record<string, unknown>;
+      if (!isRecord(g)) fail('INPUT', 'surface must be a NURBS surface { degreeU, degreeV, knotsU, knotsV, controlPoints, weights }');
       if (mode !== 'sampled' && mode !== 'exact-planar' && mode !== 'exact-cylinder') fail('INPUT', 'Thicken mode must be sampled, exact-planar or exact-cylinder');
       const surface = { kind: 'surface' as const, id: 'surface', degreeU: g.degreeU as number, degreeV: g.degreeV as number, knotsU: g.knotsU as number[], knotsV: g.knotsV as number[], controlPoints: g.controlPoints as Point[][], weights: g.weights as number[][] };
       try { validateSurface(surface); } catch (cause) { fail('INPUT', `surface: ${cause instanceof Error ? cause.message : String(cause)}`); }
       return () => {
         try {
-          const request = { id: at, surface, thickness: t, side: side as 'normal' | 'reverse' | 'both' };
+          const request = { id: at, surface, thickness, side: side as 'normal' | 'reverse' | 'both' };
           const brep = mode === 'exact-cylinder' ? thickenCylinderSolid(request) : mode === 'exact-planar' ? thickenPlanarSolid(request) : thickenSolid(request);
           return one({ kind: 'brep', brep });
         }

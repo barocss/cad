@@ -4,7 +4,7 @@ import { SEW_TOLERANCE_LABEL, sewNode, sewSnapshot } from '../engine/sew';
 
 export const sewCommand: Command = {
   id: 'sew', label: 'Sew', icon: 'cad-shell', group: 'create', keywords: 'surfaces join solid snapshot',
-  hint: 'Copy whole surfaces into an independent body; later source edits do not update it',
+  hint: 'Stitch two or more touching open surfaces into a single joined body or solid',
   available(ctx) {
     try { sewSnapshot(ctx); return { ok: true }; }
     catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
