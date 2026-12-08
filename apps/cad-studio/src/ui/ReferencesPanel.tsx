@@ -9,6 +9,7 @@ import type { KeepoutResult, Placement, ReferenceSet } from '@barocss/cad-model/
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { Icon } from './atoms';
 import { ReferencePlacementFields } from './ReferencePlacementFields';
 
 export interface ReferencesPanelProps {
@@ -36,7 +37,7 @@ export function ReferencesPanel(p: ReferencesPanelProps) {
   const counts = p.verdicts ? { violated: p.verdicts.filter(v => v.verdict === 'violated').length, undecided: p.verdicts.filter(v => v.verdict === 'undecided').length } : null;
   return <div className="references" role="region" aria-label="Reference bodies">
     <div className="ol-head specify-head">Reference bodies {(p.set.references.length > 0 || p.set.datums.length > 0 || p.set.keepouts.length > 0) && <span className="muted" aria-label="Reference bodies summary">{p.set.references.length} · {p.set.datums.length} datums · {p.set.keepouts.length} keep-outs{counts && (counts.violated || counts.undecided) ? ` · ${counts.violated} violated, ${counts.undecided} undecided` : ''}</span>}
-      <label className="tool tiny" data-tip="Add a reference (STEP, STL or OBJ, mm)"><input type="file" aria-label="Add reference" accept=".step,.stp,.stl,.obj" hidden onChange={e => { const f = e.target.files?.[0]; if (f) p.onAddFile(f); e.target.value = ''; }} />＋</label></div>
+      <label className="tool tiny" data-tip="Add a reference (STEP, STL or OBJ, mm)"><input type="file" aria-label="Add reference" accept=".step,.stp,.stl,.obj" hidden onChange={e => { const f = e.target.files?.[0]; if (f) p.onAddFile(f); e.target.value = ''; }} /><Icon name="add" small /></label></div>
     {p.set.references.map(r => {
       const faces = (p.local.get(r.id) ?? []).flatMap(b => b.mesh.faces), at = r.at, refUnits = referenceUnitProvenance(r);
       return <div key={r.id} className="req" role="listitem" aria-label={`Reference ${r.id}`}>
