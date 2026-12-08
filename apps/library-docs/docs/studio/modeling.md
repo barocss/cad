@@ -20,6 +20,37 @@ Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, 
 
 For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
 
+## Body type & selection-context matrix (Create & Modify)
+
+Studio tracks the geometric kind of every body in your model tree. Which **Create** and **Modify** commands appear enabled — and which HUD fields they expose — depends on **both** the body type and the exact face, edge, or sketch you selected first.
+
+### A. Available Create & Modify tools by body type
+
+| Body / geometry type | Native Create & Modify tools | Notes & conversion path |
+|---|---|---|
+| Analytic / Native B-rep Solid (**Box**, **Cylinder**, **Extrude**, **Revolve**, **Loft**, **Sweep**, **Pipe**, **Parts**) | **Extrude**, **Thin extrude**, **Revolve**, **Hole**, **Fillet**, **Face fillet**, **Full round**, **Chamfer**, **Shell**, **Draft**, **Split**, **Thread**, **Offset face**, **Transform face**, **Replace face**, **Delete face**, **Union** / **Subtract** / **Intersect**, **Linear pattern** / **Circular pattern** / **Curve pattern**, **Mirror**, **Plastic** features | Full parametric history & exact STEP export |
+| Sheet Metal body (**Sheet plate**, **Sheet profile**) | **Flange**, **Path flange**, **Corner relief**, **Bead**, **Perforate**, **Tab & slot**, **Finger joint**, **Dogbone**, **Bend table…**, 1:1 flat-pattern DXF | Carries sheet **Thickness**, **Bend radius (inner)**, and **K-factor (0.5: estimate)**; use **Sheet** tools instead of **Shell** |
+| Open Surface / Sheet body (**Surface patch**, **Ruled surface**, **Band surface**) | **Trim surface**, **Extend surface**, **Boundary fill**, **Sew**, **Thicken**, **Surface emboss**, **Project curve** | Open sheets cannot run solid **Shell** or solid Booleans until closed into a solid via **Thicken**, **Sew**, or **Boundary fill** |
+| **SubD** body (**SubD box**, **SubD torus**, **SubD tube**) | **Edit cage** (`Vertex` / `Edge` / `Face`, **Crease**, **Insert loop**, **Slide loop**, **Mirror**); once committed, downstream **Hole**, **Split**, and Booleans | Commits to an exact B-spline B-rep solid when **Cage checks** pass |
+| Imported Mesh body (`.stl` / `.obj`) | **Convert mesh to CAD**, **Fit section curves**, **Decimate**, **Hollow for printing**, **Fill with a lattice**, **Split to fit the bed**, **Cell grid** | Use **Convert mesh to CAD** or **Fit section curves** before running analytic **Fillet**, **Draft**, or **Offset face** |
+| Structural Frame body (**Frame**, **Structural member**) | **Gusset**, **End cap**, **Weld bead**, **Cut list**, drawing **Cut list table** & **Weld symbols** | Trimmed member solids grouped by profile section & end cuts |
+| Direct NURBS (**CURVES AND SURFACES**) | **Direct geometry** inspector (pole & weight editing, **Join**, **Ruled surface**, **Sweep**, **Loft**, 4-curve **Fill**, **Trim by the curve**, **Intersection curves**, **Thicken into a body**, **Sew into a body**) | Independent direct geometry copied into feature history when thickened, sewn, or swept |
+
+### B. How the same command adapts to your selected solid or face
+
+| Command | Context 1 | Context 2 | What changes in HUD / geometry |
+|---|---|---|---|
+| **Box** (<kbd>B</kbd>) | Nothing selected | Horizontal top face (`+Z`) selected | Blank: `32 × 32 × 16` beside existing bodies; top face: `16 × 16 × 16` auto-seated centered on that face |
+| **Extrude** / **Revolve** / **Pipe** | Sketch on XY or construction plane | Sketch on an existing solid face | Face-hosted sketches unlock **Operation** (**Join**, **Cut**, **New body**) and face-aware **End** (**To face**, **Through all**) |
+| **Fillet** / **Face fillet** / **Full round** | 1+ edges (or 1 face) vs 2 non-touching faces vs 1 flat rib top | Edge fillet exposes **Constant** / **Varying**, **Conic**, **G2**; **Face fillet** bridges across chamfers/steps between two faces; **Full round** turns 1 flat rib top into a full half-cylinder |
+| **Hole** (<kbd>H</kbd>) | Flat face facing `±X`, `±Y`, or `±Z` | Curved or tilted face | Axis-aligned flat faces open all 6 hole types + **Copies**; tilted or curved faces refuse cleanly |
+| **Thread** | External cylindrical shaft face | Internal cylindrical hole face | External shaft shows **Relief groove** and uses shaft Ø; internal hole replaces **Relief groove** with **Nominal Ø** and **Clearance on a bolt** (`0.04` mm) |
+| **Cylindrical wrap** | Original `+Y` wall of a **Cylinder** primitive (`Height = radius`) | Sketch-extruded cylinder or `-Y` half | Native **Cylinder** `+Y` first quarter succeeds; extruded cylinders refuse with `CAPABILITY` |
+| **Linear pattern** | Standalone body | Boss seated on a plate | Plate-hosted boss adds **Join to plate** under **Result** alongside **One body** / **Separate bodies** |
+| **Meshing gear** / **Gear rack** | No gear selected (or **Spur gear** vs **Internal gear** vs **Bevel gear**) | Selecting an existing gear drops **Module** / placement fields and automatically meshes beside, inside (pinion), on the same bevel apex, or beneath as a coupled rack |
+
+![Context-adaptive Modify: Thread on an external Ø12 mm shaft automatically detects the shaft diameter and exposes Relief groove for an ISO 68-1 helical B-spline thread](/shots/studio/modeling/primitives-deep/stage-02-context-thread-fullround.jpg)
+
 ## Selection preconditions cheat sheet
 
 The most common reason a modeling command appears disabled in the ribbon is its selection precondition. Select the required geometry in the viewport or Browser tree *first*, then click the tool (or press its shortcut):

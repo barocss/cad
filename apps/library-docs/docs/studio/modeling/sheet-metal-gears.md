@@ -43,6 +43,26 @@ Switch to the **Parts** tab in the Design ribbon for parametric mechanical compo
 
 ![Stage 2: Spur gear (m=2, z=20) alongside a live Bevel gear preview in the Parts tab showing Module (heel), Teeth, Mate's teeth, Shaft angle Σ, Face width, Bore, and Spiral angle β](/shots/studio/modeling/part3-deep/stage-04-parts-bevel-spur-gear.jpg)
 
+### Advanced mechanical primitives & context-adaptive gear meshing
+
+<ModelingVideo
+  src="/videos/studio/modeling/mechanical-primitives-deep-dive.mp4"
+  poster="/shots/studio/modeling/primitives-deep/stage-04-context-gear-mesh-rack.jpg"
+  caption="Mechanical primitives & context-adaptive Parts walkthrough: Worm gear pair → Compression Spring → Cycloidal Roller Cam → Spur gear auto-coupled to Meshing gear and Gear rack."
+/>
+
+| Command | Key HUD fields & context behavior |
+|---|---|
+| **Worm gear pair** | **Axial module**, **Starts** (`1–4`), **Worm reference Ø**, **Hand** (`Right`, `Left`), **Wheel** (`Cylindrical (helical gear)`, `Throated (enveloping; ZA worm)`), **Worm form** (`ZI (involute helicoid)`, `ZA (straight axial sides)`), **Wheel teeth**, **Wheel face width**, **Wheel bore**, **Worm bore** |
+| **Spring** | **Type** (`Compression`, `Extension`, `Torsion`), **Wire Ø**, **Mean coil Ø**, **Active coils**, **Pitch**, **Ends** (`Closed and ground`, `Closed`, `Open`), **Hooks** (`Machine loops`, `Crossover`), **Initial tension (N, yours)**, **Start leg** / **End leg** (torsion), **Hand**, **Shear modulus G (MPa)** / **Young's modulus E (MPa)**, **Working load (N)** / **Working moment (N·mm)** |
+| **Cam** | **Follower** (`Roller`, `Flat face`), **Motion** (`Translating`, `Oscillating`), **Base circle radius**, **Roller radius**, **Offset** / **Pivot distance** / **Arm length**, **Lift (mm; swing ° when oscillating)**, **Rise angle**, **Rise law** (`Cycloidal`, `3-4-5 polynomial`, `Modified trapezoid`, `Harmonic`), **Dwell after the rise**, **Return angle**, **Return law**, **Thickness**, **Bore Ø (0: none)** |
+| **Meshing gear** | Adapts automatically to the selected gear: next to a **Spur gear** at exact center distance, inside an **Internal gear** as a pinion, or sharing the apex and shaft angle of a **Bevel gear** (with **Direction** and **Bore**) |
+| **Gear rack** | Standalone: asks for **Module**, **Teeth**, **Face width**, **Height**, and position; with a gear selected: drops **Module** and position and asks only for **Teeth**, **Height**, and **Direction**, meshing directly beneath the selected gear |
+
+![Live Cam preview in the Parts tab showing Roller follower, Translating motion, Cycloidal rise/return laws, and live 3D drag puck and radius handle](/shots/studio/modeling/primitives-deep/stage-03-mech-worm-spring-cam.jpg)
+
+![Context-adaptive Gear rack preview coupled directly under a selected Spur gear (m=2, z=18) alongside its Meshing gear (z=24), showing reduced Teeth / Height / Direction HUD](/shots/studio/modeling/primitives-deep/stage-04-context-gear-mesh-rack.jpg)
+
 ## Step-by-step showcase: perforated U-tray + meshing gears + spring
 
 ### 1. Start a sheet-metal base plate

@@ -66,6 +66,24 @@ Master the four core operations that build 80% of mechanical parts: **Box** / **
 
 ![Step 4: Final two-body assembly showing the L-bracket alongside the 360° revolved stepped collar](/shots/studio/modeling/solid-basics.jpg)
 
+## Individual Solid Primitives (Box through Polygon prism & Text)
+
+Start solid parts directly without sketching using the **Solid** primitives menu (or <kbd>Space</kbd> palette). Every primitive shows live 3D drag handles (a base translation puck plus size arrows) and lets you click the ground or a flat face to place it:
+
+| Primitive | Shortcut / anchor | HUD fields & limits | Behavior & tips |
+|---|---|---|---|
+| **Box** | <kbd>B</kbd> · corner (`At X`, `At Y`, `At Z`) | **Width X**, **Depth Y**, **Height Z**, **At X**, **At Y**, **At Z** | Selecting a horizontal `+Z` top face before pressing <kbd>B</kbd> auto-seats a `16 × 16 × 16` mm block centered on that face |
+| **Cylinder** | <kbd>Y</kbd> · base center (`Centre X`, `Centre Y`, `At Z`) | **Radius**, **Height**, **Centre X**, **Centre Y**, **At Z** | Required native primitive if you plan to run **Cylindrical wrap** on its `+Y` wall |
+| **Sphere** | Base standing on **At Z** | **Radius**, **Centre X**, **Centre Y**, **At Z** | Stands on **At Z** (sphere center is at `At Z + Radius`) |
+| **Cone** | Base center on **At Z** | **Base radius**, **Top radius** (`≥ 0`), **Height**, **Centre X**, **Centre Y**, **At Z** | Set **Top radius** = `0` for a pointed cone, or `> 0` for a flat-topped frustum |
+| **Torus** | Base standing on **At Z** | **Ring radius**, **Tube radius**, **Centre X**, **Centre Y**, **At Z** | **Tube radius** must stay strictly smaller than **Ring radius** |
+| **Tube** | Base center on **At Z** | **Outer radius**, **Inner radius**, **Length**, **Centre X**, **Centre Y**, **At Z** | Hollow round sleeve (`Inner radius < Outer radius`) |
+| **Wedge** | Corner (`At X`, `At Y`, `At Z`) | **Width X**, **Depth Y**, **Height Z**, **At X**, **At Y**, **At Z** | Right-triangular ramp sloping down along `+X` |
+| **Polygon prism** | Base center on **At Z** | **Sides** (`3–12`, default `6`), **Across flats**, **Height**, **Centre X**, **Centre Y**, **At Z** | Regular hex nut / bolt head / polygonal boss sized directly across opposite flats |
+| **Text** | `.ttf` outline solid | **Text**, **Font file**, **Em size**, **Height**, **Curve tolerance**, **Tracking** | Creates independent editable B-rep bodies from original static TrueType font outlines |
+
+![All eight Solid primitives side by side: Box, Cylinder, Sphere, Cone frustum, Torus, Tube, Wedge, and live Polygon prism HUD preview](/shots/studio/modeling/primitives-deep/stage-01-solid-primitives-gallery.jpg)
+
 ## Feature-by-feature option reference
 
 <ModelingVideo
