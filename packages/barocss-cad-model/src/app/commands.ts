@@ -1332,11 +1332,18 @@ const allCommands: Command[] = [
     available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to hollow for printing.' : 'There is no body to hollow.'),
     fields: () => [{ key: 't', label: 'Wall', kind: 'mm' }, { key: 'h', label: 'Voxel', kind: 'mm' }, { key: 'drain', label: 'Drain Ø', kind: 'mm' }],
     defaults: () => ({ t: 2, h: 0.5, drain: 4 }),
-    handles: ctx => {
+    handles: (ctx, v) => {
       const target = singlePrintTargetBody(ctx);
       if (!target) return [];
       const { min, max } = target.mesh.bounds;
-      return [{ key: 't', at: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]], dir: [0, 0, -1], min: 0.2, step: 0.5 }];
+      const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+      const drain = Number(v.drain ?? 0);
+      return [
+        { key: 't', at: [cx, cy, max[2]], dir: [0, 0, -1], min: 0.2, step: 0.5 },
+        ...(Number.isFinite(drain) && drain >= 0
+          ? [{ key: 'drain', at: [cx + drain / 2, cy, min[2]] as V3, dir: [1, 0, 0] as V3, scale: 2, min: 0, step: 0.5 }]
+          : []),
+      ];
     },
     build: (ctx, v) => {
       const target = singlePrintTargetBody(ctx);
@@ -1350,6 +1357,14 @@ const allCommands: Command[] = [
     available: ctx => ctx.bodies.length !== 1 ? no(ctx.bodies.length ? 'The part has several bodies: the lattice fills one hollowed body.' : 'There is no body to fill.') : isHollowed(ctx.doc) ? ok : no('Hollow the part for printing first: the lattice fills its closed shell.'),
     fields: () => [{ key: 'cell', label: 'Cell', kind: 'mm' }, { key: 'thickness', label: 'Band k', kind: 'number' }, { key: 'h', label: 'Voxel', kind: 'mm' }],
     defaults: () => ({ cell: 8, thickness: 0.6, h: 0.5 }),
+    handles: (ctx, v) => {
+      const target = ctx.bodies[0];
+      const cell = Number(v.cell);
+      if (!target || !Number.isFinite(cell)) return [];
+      const { min, max } = target.mesh.bounds;
+      const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+      return [{ key: 'cell', at: [cx + cell, cy, max[2]], dir: [1, 0, 0], min: 2, step: 1 }];
+    },
     build: (ctx, v) => planLattice(ctx.doc, ctx.bodies, { cell: Number(v.cell), k: Number(v.thickness), h: Number(v.h) }).doc,
   },
   {
@@ -1386,6 +1401,17 @@ const allCommands: Command[] = [
         fit: processProfile(ctx.doc.process ?? chosen?.process)?.thresholds.fitGap?.value ?? 0.3,
         wall: 2,
       };
+    },
+    handles: (ctx, v) => {
+      const target = singlePrintTargetBody(ctx);
+      if (!target) return [];
+      const { min, max } = target.mesh.bounds;
+      const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+      const length = Number(v.length), d = Number(v.d);
+      return [
+        ...(Number.isFinite(length) ? [{ key: 'length', at: [cx, cy, max[2] + length] as V3, dir: [0, 0, 1] as V3, min: 2, step: 1 }] : []),
+        ...(Number.isFinite(d) ? [{ key: 'd', at: [cx + d / 2, cy, max[2]] as V3, dir: [1, 0, 0] as V3, scale: 2, min: 1, step: 0.5 }] : []),
+      ];
     },
     build: (ctx, v) => {
       const target = singlePrintTargetBody(ctx);
