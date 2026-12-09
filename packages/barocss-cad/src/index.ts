@@ -2085,3 +2085,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  planSCurveSegment1D,
+  sampleSCurveState,
+  planLookAheadFeedProfile,
+  type SCurveSegmentSpec,
+  type SCurveRegime,
+  type SCurvePhaseInterval,
+  type SCurveSegmentProfile,
+  type SCurveKinematicState,
+  type MotionPoint3D,
+  type LookAheadFeedOptions,
+  type LookAheadJunction,
+  type LookAheadSegmentTiming,
+  type LookAheadFeedResult,
+} from './cam/scurve-motion-planner.js';
