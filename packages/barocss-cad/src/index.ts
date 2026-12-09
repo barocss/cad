@@ -2085,3 +2085,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeEccentricColumnSecant,
+  analyzeLateralTorsionalBuckling,
+  type EccentricColumnSecantSpec,
+  type EccentricColumnSecantResult,
+  type LateralTorsionalBucklingSpec,
+  type LateralTorsionalBucklingResult,
+} from './analysis/column-buckling-secant.js';
