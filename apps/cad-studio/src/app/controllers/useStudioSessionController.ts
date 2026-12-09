@@ -992,7 +992,24 @@ export function useStudioSessionController() {
         showHiddenUnderCursor: () => viewActionsRef.current.restoreHiddenUnderCursor(),
         peekHiddenUnderCursor: () => viewActionsRef.current.togglePeekHidden(),
         isolateSelection: () => viewActionsRef.current.toggleIsolateSelection(),
-        cut: () => { cancel(); openCut(null); }, interference: checkInterference,
+        cut: () => { cancel(); openCut(null); },
+        interference: () => {
+          const pickedBaseBodies = selectedBodies(selection);
+          const hasPlacedInstances = (doc.instances?.length ?? 0) > 0;
+          if (hasPlacedInstances && pickedBaseBodies.length < 2 && (bodies.length < 2 || workspace === 'Assemble')) {
+            interference.close();
+            setBomOpen(false);
+            setRebuildOpen(false);
+            setVariantsOpen(false);
+            setLibraryOpen(false);
+            if (stepsShown) stepsPanel.onClose();
+            if (instanceSel.length > 0) setInstanceSel([]);
+            setEditNode(null);
+            choosePreview('clearance');
+            return;
+          }
+          checkInterference();
+        },
         cage: n => { if (cageEdRef.current.begin(n)) { setSelection(emptySel); setEditNode(null); } },
         measureReady: () => measureNativeReady.current,
         measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
