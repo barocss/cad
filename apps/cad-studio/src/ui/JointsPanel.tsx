@@ -89,8 +89,17 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
         const r = sliderRange(j), turn = j.type !== 'prismatic', v = values[j.key] ?? 0, shown = turn ? v * DEG : v;
         return (
           <div key={j.key} aria-label={`Joint ${j.key}`} title={`mates ${j.mates.join(', ') || 'none'}`}>
-            <div className="kv">{name(j.parent)} → {name(j.child)} <b>{TYPE_LABEL[j.type]}{j.type !== 'fixed' ? ` ${axisText(j.axis)}` : ''}{j.mimic ? (j.cam ? ` · follows ${j.mimic.joint} on its cam (${j.cam.mate})` : ` · follows ${j.mimic.joint} ×${j.mimic.multiplier.toFixed(4)}`) : ''}</b>
-              {j.limit && <span className="muted"> {limitText(j.limit, j.type)}</span>}</div>
+            <div className="kv gap-2">
+              <span className="min-w-0 truncate">{name(j.parent)} → {name(j.child)}</span>
+              <b className="shrink-0 whitespace-nowrap">{TYPE_LABEL[j.type]}{j.type !== 'fixed' ? ` ${axisText(j.axis)}` : ''}</b>
+            </div>
+            {(j.mimic || j.limit) && (
+              <div className="muted text-[11px] leading-snug">
+                {j.mimic ? (j.cam ? `follows ${j.mimic.joint} on its cam (${j.cam.mate})` : `follows ${j.mimic.joint} ×${j.mimic.multiplier.toFixed(4)}`) : null}
+                {j.mimic && j.limit ? ' · ' : null}
+                {j.limit ? limitText(j.limit, j.type) : null}
+              </div>
+            )}
             {holding && j.type !== 'fixed' && <div className="kv muted" aria-label={`Joint ${j.key} holding`}>holds {fmtTorque((holding[j.key] ?? 0) * (turn ? 1000 : 1))} {turn ? 'N·mm' : 'N'} against gravity</div>}
             {j.type !== 'fixed' && !j.mimic && <div className={FIELD} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="range" aria-label={`Joint ${j.key} value`} min={r.min} max={r.max} step="any" value={v} style={{ flex: 1 }}
