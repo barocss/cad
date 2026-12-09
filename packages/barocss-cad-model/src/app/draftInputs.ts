@@ -105,21 +105,42 @@ export function originalCylinderDraftSelection(ctx: Ctx, pull: DraftPull): { fac
   return { faces: faces.sort(), end: draftEnd(pull, bottom.at, top.at) };
 }
 
+export type DraftSidesMode = 'one' | 'symmetric' | 'two';
+
 export const draftInputs = (customPull?: DraftPullVector): Field[] => [
+  { key: 'sides', label: 'Sides', kind: 'choice', options: [
+    { value: 'one', label: 'One side' },
+    { value: 'symmetric', label: 'Symmetric (parting plane)' },
+    { value: 'two', label: 'Two sides (parting plane)' },
+  ] },
   { key: 'deg', label: 'Angle', kind: 'deg', min: -45, max: 45, step: 1 },
+  { key: 'deg2', label: 'Angle 2 (−pull side)', kind: 'deg', min: -45, max: 45, step: 1, when: values => values.sides === 'two' },
   { key: 'pull', label: 'Pull', kind: 'choice', options: [
     ...(customPull ? [{ value: encodeDraftPullVector(customPull), label: `Axis ${formatDraftPullVector(customPull)}` }] : []),
     ...pulls.map(pull => ({ value: pull, label: draftLabel(pull) })),
   ] },
   { key: 'neutralMode', label: 'Neutral plane', kind: 'choice', options: [
     { value: 'auto', label: 'Body end' }, { value: 'fixed', label: 'Fixed coordinate' },
-  ] },
-  { key: 'neutral', label: 'Neutral coordinate', kind: 'mm', min: -10000, max: 10000, when: values => values.neutralMode === 'fixed' },
+  ], when: values => (values.sides ?? 'one') === 'one' },
+  { key: 'neutral', label: 'Neutral / parting coordinate', kind: 'mm', min: -10000, max: 10000, when: values => values.neutralMode === 'fixed' || values.sides === 'symmetric' || values.sides === 'two' },
 ];
 
+export function draftAngle2(values: Values): number | undefined {
+  const sides = values.sides ?? 'one';
+  if (sides === 'one') return undefined;
+  const raw = sides === 'symmetric' ? values.deg : values.deg2;
+  const deg2 = Number(raw);
+  if (!(Number.isFinite(deg2) && deg2 !== 0 && Math.abs(deg2) < 45)) {
+    throw refusal('DRAFT_ANGLE', 'Second draft angle must be nonzero and below 45° in size.');
+  }
+  return deg2;
+}
+
 export function draftNeutral(values: Values): number | undefined {
+  const sides = values.sides ?? 'one';
   const value = values.neutral;
-  if (values.neutralMode === 'auto' || values.neutralMode === undefined && value === undefined) return undefined;
+  if (sides === 'one' && (values.neutralMode === 'auto' || values.neutralMode === undefined && value === undefined)) return undefined;
+  if (sides !== 'one' && (value === undefined || value === '')) return undefined;
   const neutral = Number(value);
   if (value === '' || !Number.isFinite(neutral) || Math.abs(neutral) > 10000)
     throw refusal('VALUE', 'Draft neutral must be a finite coordinate within ±10000 mm.');
@@ -129,8 +150,16 @@ export function draftNeutral(values: Values): number | undefined {
 export function draftNeutralStep(values: Values, automatic: (pull: DraftPullValue) => number | undefined) {
   const pull = decodeDraftPullValue(values.pull) ?? 'z';
   const axis = typeof pull === 'string' ? pull.slice(-1).toUpperCase() : 'Pull';
+  const sides = values.sides ?? 'one';
   let neutral: number | undefined;
   try { neutral = draftNeutral(values); } catch { /* The input is still being edited. */ }
+  if (sides !== 'one') {
+    return {
+      label: 'Parting plane',
+      text: neutral === undefined ? `${axis} midplane of body` : `${axis} = ${neutral} mm`,
+      done: true,
+    };
+  }
   const fromBody = values.neutralMode !== 'fixed';
   if (fromBody) neutral = automatic(pull);
   return { label: 'Neutral', text: neutral === undefined ? axis + (fromBody
@@ -138,9 +167,24 @@ export function draftNeutralStep(values: Values, automatic: (pull: DraftPullValu
     : ' world coordinate') : `${axis} = ${neutral} mm`, done: neutral !== undefined || fromBody };
 }
 
-export function draftNeutralDefault(values: Values, changed: readonly string[], automatic: (pull: DraftPullValue) => number | undefined): Values {
+export function draftNeutralDefault(
+  values: Values,
+  changed: readonly string[],
+  automatic: (pull: DraftPullValue) => number | undefined,
+  midpoint?: (pull: DraftPullValue) => number | undefined,
+): Values {
+  const pull = decodeDraftPullValue(values.pull) ?? 'z';
+  const sides = values.sides ?? 'one';
+  if (sides !== 'one' && (changed.includes('sides') || changed.includes('pull'))) {
+    const mid = midpoint?.(pull);
+    return {
+      ...values,
+      ...(values.deg2 === undefined ? { deg2: values.deg ?? 5 } : {}),
+      ...(mid !== undefined ? { neutral: mid } : {}),
+    };
+  }
   if (values.neutralMode !== 'fixed' || !changed.includes('neutralMode')) return values;
-  return { ...values, neutral: automatic(decodeDraftPullValue(values.pull) ?? 'z') ?? '' };
+  return { ...values, neutral: automatic(pull) ?? '' };
 }
 
 interface SavedDraftWall { parent: BodyRef; faces: readonly string[] }

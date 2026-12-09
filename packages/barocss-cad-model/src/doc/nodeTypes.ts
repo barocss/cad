@@ -790,7 +790,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'gear'; module: Dim; helixAngle?: number; hand?: 'right' | 'left'; teeth: number; faceWidth: Dim; profileShift?: number; bore?: Dim; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; mesh?: GearMesh; generator: 'spur-gear@0' | 'spur-gear@1'; toolTipRadius?: Dim }
   | { kind: 'subd'; name: string; cage: { positions: number[]; faces: number[][]; creases?: [number, number][]; weightedCreases?: { edge: [number, number]; sharpness: number }[] }; steps?: 1 | 2; mirror?: 'x' | 'y' | 'z'; made?: Made }
   | { kind: 'sew'; names: string[]; surfaces: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }[]; tolerance?: number }
-  | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; pull?: Axis | '-x' | '-y' | '-z' | [number, number, number]; neutral?: Dim; hingeEdge?: string }
+  | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; angle2?: number; pull?: Axis | '-x' | '-y' | '-z' | [number, number, number]; neutral?: Dim; hingeEdge?: string }
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }

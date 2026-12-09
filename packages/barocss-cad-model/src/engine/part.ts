@@ -942,6 +942,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     }
     case 'sew': return { ...at, kind: 'sew', surfaces: node.surfaces, ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) };
     case 'draft': return { ...at, kind: 'draft', target: ref(node.parent), faces: node.faces, angle: node.angle,
+      ...(node.angle2 !== undefined ? { angle2: node.angle2 } : {}),
       ...(Object.hasOwn(node, 'pull') ? { pull: structuredClone(node.pull) } : {}),
       ...(Object.hasOwn(node, 'hingeEdge') ? { hingeEdge: node.hingeEdge } : {}),
       ...(Object.hasOwn(node, 'neutral') ? { neutral: structuredClone(node.neutral) } : {}),

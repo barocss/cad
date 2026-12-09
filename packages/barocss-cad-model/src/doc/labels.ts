@@ -182,7 +182,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}${node.pointAngle !== undefined && node.pointAngle !== 118 ? ` · ${node.pointAngle}°` : ''}`;
     case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;
-    case 'draft': return node.hingeEdge === undefined ? `Draft ${fmt(node.angle)}° × ${node.faces.length}` : `Pivot face ${fmt(node.angle)}°`;
+    case 'draft': return node.hingeEdge === undefined
+      ? (node.angle2 !== undefined
+          ? (node.angle2 === node.angle ? `Draft ±${fmt(node.angle)}° × ${node.faces.length}` : `Draft ${fmt(node.angle)}°/${fmt(node.angle2)}° × ${node.faces.length}`)
+          : `Draft ${fmt(node.angle)}° × ${node.faces.length}`)
+      : `Pivot face ${fmt(node.angle)}°`;
     case 'full-round': return `Full round × ${node.faces.length}`;
     case 'face-fillet': return `Face fillet ${n(node.radius)}`;
     case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');

@@ -90,6 +90,7 @@ import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
 import {
   decodeDraftPullValue,
   draftBodyEnd,
+  draftAngle2,
   draftInputs,
   draftNeutral,
   draftNeutralDefault,
@@ -532,18 +533,38 @@ function selectedDraftEnd(ctx: Ctx, pull: DraftPullValue): number | undefined {
   return entries.get(key);
 }
 
+function selectedDraftMid(ctx: Ctx, pull: DraftPullValue): number | undefined {
+  const body = ctx.bodies[ctx.selection.faces[0]?.body];
+  if (!body) return undefined;
+  const { min, max } = body.mesh.bounds;
+  if (typeof pull === 'string') {
+    const axis = 'xyz'.indexOf(pull.slice(-1));
+    if (axis < 0) return undefined;
+    return Math.round(((min[axis] + max[axis]) / 2) * 1000) / 1000;
+  }
+  const u = draftPullUnit(pull);
+  const c = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  return Math.round((c[0] * u[0] + c[1] * u[1] + c[2] * u[2]) * 1000) / 1000;
+}
+
 /** The real draft builder shared by the legacy Z command and explicit public draft options. */
 export function buildDraft(ctx: Ctx, v: Values): StudioDoc {
   const pull = v.pull === undefined ? 'z' : decodeDraftPullValue(v.pull);
   if (!pull) throw refusal('VALUE', 'Draft pull is x, y, z, -x, -y, -z, or a nonzero [dx, dy, dz] vector.');
   const hasNeutral = v.neutral !== undefined, neutral = hasNeutral ? Number(v.neutral) : undefined;
   if (hasNeutral && (!Number.isFinite(neutral) || Math.abs(neutral!) > 10000)) throw refusal('VALUE', 'Draft neutral must be a finite coordinate within ±10000 mm.');
-  const d = draftOf(ctx, pull, v.pull === undefined && !hasNeutral); if (typeof d === 'string') throw refusal('DRAFT_PICK', d);
+  const hasAngle2 = v.angle2 !== undefined;
+  const angle2 = hasAngle2 ? Number(v.angle2) : undefined;
+  if (hasAngle2 && !(Number.isFinite(angle2) && angle2 !== 0 && Math.abs(angle2!) < 45)) {
+    throw refusal('DRAFT_ANGLE', 'Second draft angle is not 0 and below 45° in size.');
+  }
+  const d = draftOf(ctx, pull, v.pull === undefined && !hasNeutral && !hasAngle2); if (typeof d === 'string') throw refusal('DRAFT_PICK', d);
   const deg = Number(v.deg); if (!(Number.isFinite(deg) && deg !== 0 && Math.abs(deg) < 45)) throw refusal('DRAFT_ANGLE', 'A draft angle is not 0 and below 45° in size.');
-  if (d.extrude !== null) return { ...ctx.doc, nodes: ctx.doc.nodes.map((n, i) => i === d.extrude && n.kind === 'extrude' ? { ...n, draft: deg } : n) };
+  if (d.extrude !== null && !hasAngle2) return { ...ctx.doc, nodes: ctx.doc.nodes.map((n, i) => i === d.extrude && n.kind === 'extrude' ? { ...n, draft: deg } : n) };
   const storedPull: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' | [number, number, number] =
     typeof pull === 'string' ? pull : [pull[0], pull[1], pull[2]];
   return withNode(ctx.doc, { kind: 'draft', parent: refOf(d.body), faces: d.faces, angle: deg,
+    ...(hasAngle2 ? { angle2: angle2! } : {}),
     ...(v.pull !== undefined ? { pull: storedPull } : {}), ...(hasNeutral ? { neutral: neutral! } : {}) });
 }
 
@@ -886,20 +907,22 @@ const allCommands: Command[] = [
     },
     defaults: ctx => {
       const cardinal = draftPulls.find(p => typeof draftOf(ctx, p, false) !== 'string');
-      if (cardinal) return { deg: 5, pull: cardinal, neutralMode: 'auto' };
+      if (cardinal) return { sides: 'one', deg: 5, deg2: 5, pull: cardinal, neutralMode: 'auto' };
       const tilted = inferredTiltedPull(ctx);
-      return { deg: 5, pull: tilted ? encodeDraftPullVector(tilted) : 'z', neutralMode: 'auto' };
+      return { sides: 'one', deg: 5, deg2: 5, pull: tilted ? encodeDraftPullVector(tilted) : 'z', neutralMode: 'auto' };
     },
-    derive: (ctx, values, changed) => draftNeutralDefault(values, changed, pull => selectedDraftEnd(ctx, pull)),
+    derive: (ctx, values, changed) => draftNeutralDefault(values, changed, pull => selectedDraftEnd(ctx, pull), pull => selectedDraftMid(ctx, pull)),
     steps: (ctx, v) => {
       const pull = decodeDraftPullValue(v.pull) ?? 'z';
-      const d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
+      const twoSided = (v.sides ?? 'one') !== 'one';
+      const d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed' && !twoSided);
       if (typeof d === 'string') return [{ label: 'Faces', text: d, done: false }];
-      if (d.extrude !== null) return [{ label: 'Faces', text: "Every side of the extrusion", done: true }];
+      if (d.extrude !== null && !twoSided) return [{ label: 'Faces', text: "Every side of the extrusion", done: true }];
       return [{ label: 'Faces', text: d.faces.join(', '), done: true }, draftNeutralStep(v, axis => selectedDraftEnd(ctx, axis))];
     },
     handles: (ctx, v) => {
-      const pull = decodeDraftPullValue(v.pull) ?? 'z', d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
+      const pull = decodeDraftPullValue(v.pull) ?? 'z', twoSided = (v.sides ?? 'one') !== 'one';
+      const d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed' && !twoSided);
       if (typeof d === 'string') return [];
       const pick = ctx.selection.faces[0], face = pick ? d.body.mesh.faces[pick.face] : undefined;
       if (!face) return [];
@@ -908,9 +931,14 @@ const allCommands: Command[] = [
       return [{ key: 'deg', at, dir: [n[0], n[1], n[2]], scale: 0.5, step: 1, min: -45, max: 45, unit: '°' }];
     },
     build: (ctx, v) => {
-      const pull = decodeDraftPullValue(v.pull) ?? 'z', neutral = draftNeutral(v);
+      const pull = decodeDraftPullValue(v.pull) ?? 'z', neutral = draftNeutral(v), angle2 = draftAngle2(v);
       const pullValue: string = typeof pull === 'string' ? pull : encodeDraftPullVector(pull);
-      return buildDraft(ctx, { deg: v.deg, ...(pull !== 'z' ? { pull: pullValue } : {}), ...(neutral !== undefined ? { neutral } : {}) });
+      return buildDraft(ctx, {
+        deg: v.deg,
+        ...(angle2 !== undefined ? { angle2 } : {}),
+        ...(pull !== 'z' ? { pull: pullValue } : {}),
+        ...(neutral !== undefined ? { neutral } : {}),
+      });
     },
   },
   {

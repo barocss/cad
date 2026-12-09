@@ -1489,7 +1489,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[DIRECT_RANGE]` | `engine` | Original domain endpoint bits must agree, including every clamp slot. |
 | `[DIRECT_SOURCE]` | `engine` | This CAD source has no curves or surfaces. |
 | `[DIRECT_VALUE]` | `engine` | Bridge: continuity must be G0 or G1. |
-| `[DRAFT_ANGLE]` | `app` | A draft angle is not 0 and below 45° in size. |
+| `[DRAFT_ANGLE]` | `app` | Second draft angle is not 0 and below 45° in size. |
 | `[DRAFT_PICK]` | `app` | … |
 | `[DRAIN_NO_ROOM]` | `print` | a drain of Ø… at (…) does not fit inside the part's bottom |
 | `[DRAWING_DETAIL_LETTER]` | `drawing` | Detail … has a section's letter: letters are unique among sections and details. |

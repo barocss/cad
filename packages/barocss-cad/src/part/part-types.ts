@@ -474,6 +474,8 @@ export type CadPartFeature = Base & (
    * The faces are selected by name.
    */
   | { readonly kind: 'draft'; readonly target: string; readonly faces: readonly string[]; readonly angle: number;
+    /** Optional second draft angle (degrees) for two-sided / symmetric parting-plane draft along `-pull` from `neutral`. */
+    readonly angle2?: number;
     readonly pull?: CadPartAxis | '-x' | '-y' | '-z' | CadPartPoint3; readonly neutral?: CadPartDim;
     /** Original edge shared by the moving face and pull-start face. Explicit pull stays a world axis.
      * An original upright convex polygon extrusion admits one side and an original cap edge with z/-z pull.
