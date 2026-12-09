@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAnticlasticMembrane,
+  analyzePneumaticCushion,
+  type AnticlasticMembraneInput,
+  type AnticlasticMembraneResult,
+  type PneumaticCushionInput,
+  type PneumaticCushionResult,
+} from './analysis/tensile-fabric-membrane.js';
