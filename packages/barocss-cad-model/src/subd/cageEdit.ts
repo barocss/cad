@@ -6,7 +6,7 @@ import { normalizedCageDirection } from './cageLocalDirection';
 // session's undo; Done writes the node once (one step of the document's undo, the same timeline feature).
 import {
   bevelEdges, boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
-  mirrorCage, moveVertices, planarizeVertices, relaxVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage,
+  mirrorCage, moveVertices, planarizeVertices, relaxVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, thickenCage, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage, type ThickenCageDirection,
 } from '@barocss/cad';
 
 import { planCageEdgeSlide, slideEdgeLoop, type CageEdgeSlideDirections } from './cageEdgeSlide';
@@ -14,7 +14,7 @@ import { insetPlanarRegion } from './cageInset';
 
 import { emptyCageSel, type CageMode, type CageSelection, type CageSession, type StudioCage, type WeightedCageCrease } from './cageTypes';
 export { emptyCageSel };
-export type { CageMode, CageSelection, CageSession, StudioCage, WeightedCageCrease };
+export type { CageMode, CageSelection, CageSession, StudioCage, ThickenCageDirection, WeightedCageCrease };
 export type CageHit = { kind: 'vertex'; v: number } | { kind: 'edge'; a: number; b: number } | { kind: 'face'; f: number };
 
 const MAX_SEMI_SHARP = 2;
@@ -472,6 +472,38 @@ export function bevelCageSelection(s: CageSession, ratio: number): CageSession {
   }
   const { cage } = bevelEdges(s.cage, s.sel.edges, ratio);
   return step(s, plain(cage), { ...emptyCageSel });
+}
+
+/** Thicken an open SubD shell into a closed solid wall cage with optional direction and rim creasing. */
+export function thickenCageSession(
+  s: CageSession,
+  thickness: number,
+  direction: ThickenCageDirection = 'outward',
+  creaseRim = false,
+): CageSession {
+  if (!Number.isFinite(thickness) || thickness <= 1e-4 || thickness > 5000) {
+    throw new SubdError('INPUT', 'thicken: enter a thickness greater than 0 mm');
+  }
+  const c = s.cage;
+  const nv = Math.floor(c.positions.length / 3);
+  const mirrorAxisIdx: 0 | 1 | 2 | null = s.mirror === 'x' ? 0 : s.mirror === 'y' ? 1 : s.mirror === 'z' ? 2 : null;
+  const tol = 1e-6;
+  const onMirror = (v: number) => mirrorAxisIdx !== null && Math.abs(c.positions[3 * v + mirrorAxisIdx]) <= tol;
+  const { cage } = thickenCage(c, thickness, {
+    direction,
+    creaseRim,
+    ...(mirrorAxisIdx !== null ? {
+      pinAxis: { axis: mirrorAxisIdx, tolerance: tol },
+      noWall: (a: number, b: number) => onMirror(a) && onMirror(b),
+    } : {}),
+  });
+  const nextWeighted: WeightedCageCrease[] | undefined = c.weightedCreases?.length
+    ? [
+        ...c.weightedCreases.map(wc => ({ edge: [wc.edge[0], wc.edge[1]] as [number, number], sharpness: wc.sharpness })),
+        ...c.weightedCreases.map(wc => ({ edge: [nv + wc.edge[0], nv + wc.edge[1]] as [number, number], sharpness: wc.sharpness })),
+      ]
+    : undefined;
+  return step(s, plain(cage, nextWeighted), { ...emptyCageSel });
 }
 
 export type CageSelectionTransform =

@@ -782,6 +782,178 @@ export function planarizeVertices(c: Cage, vertices: readonly number[]): Planari
   };
 }
 
+export type ThickenCageDirection = 'outward' | 'inward' | 'symmetric';
+
+export interface ThickenCageOptions {
+  /** Offset direction relative to the open shell's outward normals. Defaults to `'outward'`. */
+  readonly direction?: ThickenCageDirection;
+  /** When true, marks both outer and inner rim boundary loops as sharp creases. Defaults to `false`. */
+  readonly creaseRim?: boolean;
+  /** Optional predicate suppressing rim wall quads on specific boundary edges (e.g. mirror seam edges). */
+  readonly noWall?: (a: number, b: number) => boolean;
+  /** Optional symmetry plane whose vertices keep zero offset along that axis. */
+  readonly pinAxis?: { readonly axis: 0 | 1 | 2; readonly tolerance?: number };
+}
+
+export interface ThickenCageResult {
+  readonly cage: Cage;
+  readonly outerFaceCount: number;
+  readonly innerFaceCount: number;
+  readonly rimFaceCount: number;
+}
+
+/**
+ * Gives an open manifold SubD shell uniform closed wall thickness (Rhino `OffsetSubD` / Blender `Solidify`).
+ * Duplicates vertices along miter-compensated vertex normals into outer and reversed-winding inner shells
+ * and bridges every open boundary loop with manifold quad rim walls.
+ */
+export function thickenCage(
+  c: Cage,
+  thickness: number,
+  options: ThickenCageOptions = {},
+): ThickenCageResult {
+  if (!Number.isFinite(thickness) || thickness <= 1e-4 || thickness > 5000) {
+    throw new SubdError('INPUT', 'thicken: thickness must be a finite number between 0.001 and 5000 mm');
+  }
+  const direction = options.direction ?? 'outward';
+  if (direction !== 'outward' && direction !== 'inward' && direction !== 'symmetric') {
+    throw new SubdError('INPUT', 'thicken: direction must be outward, inward, or symmetric');
+  }
+  const nv = c.positions.length / 3;
+  if (!Number.isInteger(nv) || nv < 3 || !c.faces.length) {
+    throw new SubdError('INPUT', 'thicken: cage has no faces to thicken');
+  }
+  const val = validateCage(c);
+  if (!val.valid) {
+    throw new SubdError('INPUT', 'thicken: cage must be a valid manifold before thickening');
+  }
+
+  const topo = cageTopology(c);
+  const rimEdges: [number, number][] = [];
+  let totalBoundaryEdges = 0;
+  for (let fi = 0; fi < c.faces.length; fi++) {
+    const f = c.faces[fi];
+    for (let si = 0; si < f.length; si++) {
+      const a = f[si];
+      const b = f[(si + 1) % f.length];
+      const e = topo.edges.get(ek(a, b));
+      if (e && e.faces.length === 1) {
+        totalBoundaryEdges++;
+        if (!options.noWall?.(a, b)) {
+          rimEdges.push([a, b]);
+        }
+      }
+    }
+  }
+  if (totalBoundaryEdges === 0 || rimEdges.length === 0) {
+    throw new SubdError('INPUT', 'thicken: requires an open SubD shell with boundary edges (delete a face or start with SubD Tube)');
+  }
+
+  // Per-face unit Newell normals
+  const faceNormals: V3[] = c.faces.map(f => {
+    const n: V3 = [0, 0, 0];
+    for (let i = 0; i < f.length; i++) {
+      const p = pt(c, f[i]);
+      const q = pt(c, f[(i + 1) % f.length]);
+      n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+      n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+      n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    }
+    const l = Math.hypot(n[0], n[1], n[2]);
+    return l > 1e-12 ? [n[0] / l, n[1] / l, n[2] / l] : [0, 0, 1];
+  });
+
+  const pinAxis = options.pinAxis;
+  const pinTol = pinAxis?.tolerance ?? 1e-6;
+
+  // Smooth vertex normals with clamped miter compensation for even wall thickness around corners
+  const vertexNormals: V3[] = new Array(nv);
+  const miterScale = new Float64Array(nv);
+  for (let v = 0; v < nv; v++) {
+    const inc = topo.vertexFaces[v];
+    let nx = 0, ny = 0, nz = 0;
+    for (const fi of inc) {
+      nx += faceNormals[fi][0];
+      ny += faceNormals[fi][1];
+      nz += faceNormals[fi][2];
+    }
+    if (pinAxis && Math.abs(c.positions[3 * v + pinAxis.axis]) <= pinTol) {
+      if (pinAxis.axis === 0) nx = 0;
+      else if (pinAxis.axis === 1) ny = 0;
+      else nz = 0;
+    }
+    const l = Math.hypot(nx, ny, nz);
+    const n: V3 = l > 1e-12 ? [nx / l, ny / l, nz / l] : [0, 0, 1];
+    vertexNormals[v] = n;
+
+    let cosSum = 0;
+    for (const fi of inc) {
+      const fn = faceNormals[fi];
+      cosSum += fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2];
+    }
+    const meanCos = inc.length ? cosSum / inc.length : 1;
+    miterScale[v] = 1 / Math.max(0.45, Math.min(1, meanCos));
+  }
+
+  const outerShift = direction === 'outward' ? thickness : direction === 'symmetric' ? thickness * 0.5 : 0;
+  const innerShift = direction === 'inward' ? -thickness : direction === 'symmetric' ? -thickness * 0.5 : 0;
+
+  const positions = new Array<number>(nv * 6);
+  for (let v = 0; v < nv; v++) {
+    const p = pt(c, v);
+    const n = vertexNormals[v];
+    const m = miterScale[v];
+    const outDist = outerShift * m;
+    const inDist = innerShift * m;
+    positions[3 * v] = p[0] + outDist * n[0];
+    positions[3 * v + 1] = p[1] + outDist * n[1];
+    positions[3 * v + 2] = p[2] + outDist * n[2];
+    const iv = nv + v;
+    positions[3 * iv] = p[0] + inDist * n[0];
+    positions[3 * iv + 1] = p[1] + inDist * n[1];
+    positions[3 * iv + 2] = p[2] + inDist * n[2];
+    if (pinAxis && Math.abs(p[pinAxis.axis]) <= pinTol) {
+      positions[3 * v + pinAxis.axis] = 0;
+      positions[3 * iv + pinAxis.axis] = 0;
+    }
+  }
+
+  const faces: number[][] = [];
+  for (const f of c.faces) faces.push([...f]);
+  for (const f of c.faces) faces.push([...f].reverse().map(v => nv + v));
+  for (const [a, b] of rimEdges) {
+    faces.push([b, a, nv + a, nv + b]);
+  }
+
+  const creaseMap = new Map<string, [number, number]>();
+  const addCrease = (a: number, b: number) => {
+    const key = ek(a, b);
+    if (!creaseMap.has(key)) creaseMap.set(key, [Math.min(a, b), Math.max(a, b)]);
+  };
+  for (const [a, b] of c.creases ?? []) {
+    addCrease(a, b);
+    addCrease(nv + a, nv + b);
+  }
+  if (options.creaseRim) {
+    for (const [a, b] of rimEdges) {
+      addCrease(a, b);
+      addCrease(nv + a, nv + b);
+    }
+  }
+
+  const out = withCreases(c, faces, positions, [...creaseMap.values()]);
+  const outVal = validateCage(out);
+  if (!outVal.valid) {
+    throw new SubdError('INPUT', 'thicken: resulting shell failed manifold validation');
+  }
+  return {
+    cage: out,
+    outerFaceCount: c.faces.length,
+    innerFaceCount: c.faces.length,
+    rimFaceCount: rimEdges.length,
+  };
+}
+
 // ---- Mirror ------------------------------------------------------------------------------------------------------------
 
 export type MirrorAxis = 'x' | 'y' | 'z';
