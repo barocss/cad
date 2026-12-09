@@ -2112,3 +2112,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  NDT_ACOUSTIC_MATERIALS,
+  evaluateUltrasonicNdtProbe,
+  type NdtAcousticMaterial,
+  type NdtMaterialSpec,
+  type UltrasonicNdtInput,
+  type FlawLocationResult,
+  type UltrasonicNdtResult,
+} from './analysis/ultrasonic-ndt-inspection.js';
