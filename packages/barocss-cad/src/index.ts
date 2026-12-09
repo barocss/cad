@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeMillCriticalSpeedRpm,
+  analyzeBondBallMill,
+  type MillCircuitMode,
+  type BondBallMillInput,
+  type BondBallMillResult,
+} from './analysis/ball-mill-comminution.js';
