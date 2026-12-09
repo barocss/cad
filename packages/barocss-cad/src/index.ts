@@ -2081,3 +2081,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePowerScrew,
+  analyzeBeltDrive,
+  type PowerScrewProfileKind,
+  type ColumnEndCondition,
+  type PowerScrewSpec,
+  type PowerScrewResult,
+  type BeltDriveKind,
+  type BeltDriveSpec,
+  type BeltDriveResult,
+} from './machine/power-transmission.js';
