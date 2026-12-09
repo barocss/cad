@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
@@ -18,7 +18,11 @@ import { PrintPanel } from '../viewport/PrintPanel';
 import type { MapKind } from '../viewport/scalarMaps';
 import { Icon } from './atoms';
 import { commandIconName } from './commandIcons';
-import { ManufactureCostDfmPanel } from './ManufactureCostDfmPanel';
+import {
+  DEFAULT_MANUFACTURE_COST_QUOTE,
+  ManufactureCostDfmPanel,
+  type ManufactureCostQuoteState,
+} from './ManufactureCostDfmPanel';
 import { ManufactureCamAdvancedPanel } from './ManufactureCamAdvancedPanel';
 
 export interface ManufactureWorkspacePanelProps {
@@ -115,6 +119,7 @@ export function ManufactureWorkspacePanel({
   frame,
   mould,
 }: ManufactureWorkspacePanelProps) {
+  const [costQuote, setCostQuote] = useState<ManufactureCostQuoteState>(DEFAULT_MANUFACTURE_COST_QUOTE);
   return (
     <aside className="card props mfg-panel" aria-label="Manufacture" data-manufacture-panel>
       <div className="card-title">
@@ -258,7 +263,13 @@ export function ManufactureWorkspacePanel({
         </div>
       )}
 
-      {tab === 'cost' && <ManufactureCostDfmPanel bodies={bodies} />}
+      {tab === 'cost' && (
+        <ManufactureCostDfmPanel
+          bodies={bodies}
+          quote={costQuote}
+          onQuoteChange={patch => setCostQuote(prev => ({ ...prev, ...patch }))}
+        />
+      )}
 
       {tab === 'sheet' && (
         <div className="mfg-section" role="tabpanel" aria-label="Sheet Metal">

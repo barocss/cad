@@ -14,8 +14,22 @@ import {
   WorkspaceReportExportBar,
 } from './WorkspaceKpiCard';
 
+export interface ManufactureCostQuoteState {
+  material: DfmMaterialId;
+  quantity: number;
+  toleranceTier: StudioToleranceTier;
+}
+
+export const DEFAULT_MANUFACTURE_COST_QUOTE: ManufactureCostQuoteState = {
+  material: 'aluminum-6061',
+  quantity: 50,
+  toleranceTier: 'precision',
+};
+
 export interface ManufactureCostDfmPanelProps {
   bodies: readonly BodyResult[];
+  quote?: ManufactureCostQuoteState;
+  onQuoteChange?(patch: Partial<ManufactureCostQuoteState>): void;
 }
 
 const MATERIALS: readonly { id: DfmMaterialId; label: string }[] = [
@@ -39,10 +53,14 @@ const PROCESS_LABELS: Record<ManufacturingProcessKind, string> = {
   'additive-dmls': 'Metal DMLS',
 };
 
-export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps) {
-  const [material, setMaterial] = useState<DfmMaterialId>('aluminum-6061');
-  const [quantity, setQuantity] = useState<number>(50);
-  const [toleranceTier, setToleranceTier] = useState<StudioToleranceTier>('precision');
+export function ManufactureCostDfmPanel({ bodies, quote, onQuoteChange }: ManufactureCostDfmPanelProps) {
+  const [localQuote, setLocalQuote] = useState<ManufactureCostQuoteState>(DEFAULT_MANUFACTURE_COST_QUOTE);
+  const current = quote ?? localQuote;
+  const { material, quantity, toleranceTier } = current;
+  const updateQuote = (patch: Partial<ManufactureCostQuoteState>) => {
+    if (onQuoteChange) onQuoteChange(patch);
+    else setLocalQuote(prev => ({ ...prev, ...patch }));
+  };
 
   const report = useMemo(
     () => evaluateStudioDfmCost(bodies, { material, quantity, toleranceTier }),
@@ -97,7 +115,7 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
             className={CONTROL}
             aria-label="DFM cost material"
             value={material}
-            onChange={e => setMaterial(e.target.value as DfmMaterialId)}
+            onChange={e => updateQuote({ material: e.target.value as DfmMaterialId })}
           >
             {MATERIALS.map(m => (
               <option key={m.id} value={m.id}>{m.label}</option>
@@ -110,7 +128,7 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
             className={CONTROL}
             aria-label="DFM tolerance tier"
             value={toleranceTier}
-            onChange={e => setToleranceTier(e.target.value as StudioToleranceTier)}
+            onChange={e => updateQuote({ toleranceTier: e.target.value as StudioToleranceTier })}
           >
             <option value="standard">Standard (±0.10 mm)</option>
             <option value="precision">Precision (±0.025 mm)</option>
@@ -125,7 +143,7 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
               size="xs"
               variant={quantity === q ? 'secondary' : 'outline'}
               data-mfg-cost-qty={q}
-              onClick={() => setQuantity(q)}
+              onClick={() => updateQuote({ quantity: q })}
             >
               {q >= 1000 ? `${q / 1000}k` : String(q)} u
             </Button>
