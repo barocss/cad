@@ -2090,3 +2090,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBandBrakeCapstan,
+  analyzeInternalDrumBrake,
+  type BandBrakeCapstanInput,
+  type BandBrakeCapstanResult,
+  type InternalDrumBrakeInput,
+  type InternalDrumBrakeResult,
+} from './machine/brake-capstan-mechanics.js';
