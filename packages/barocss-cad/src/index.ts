@@ -2081,3 +2081,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeFlatPlateBending,
+  analyzeCurvedBeamWinklerBach,
+  type PlateSupportKind,
+  type CircularPlateSpec,
+  type RectangularPlateSpec,
+  type FlatPlateSpec,
+  type FlatPlateResult,
+  type CurvedBeamSectionSpec,
+  type CurvedBeamWinklerBachSpec,
+  type CurvedBeamWinklerBachResult,
+} from './analysis/plates-curved-beams.js';
