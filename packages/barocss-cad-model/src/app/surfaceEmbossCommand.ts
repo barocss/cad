@@ -1,5 +1,5 @@
 import { withNode } from '../doc/graph';
-import type { Dim, ModelNode, StudioDoc, SurfaceEmbossNode } from '../doc/types';
+import type { Dim, DocPlane, ModelNode, StudioDoc, SurfaceEmbossNode } from '../doc/types';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
@@ -11,6 +11,43 @@ import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 type SurfaceEmbossModelNode = Extract<ModelNode, { kind: 'surface-emboss' }>;
 
 const OK = { ok: true as const };
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+function embossTextPlane(face: { normal: readonly [number, number, number]; centroid: readonly [number, number, number] }): DocPlane | undefined {
+  const nLen = Math.hypot(face.normal[0], face.normal[1], face.normal[2]);
+  if (nLen < 1e-6) return undefined;
+  const n: [number, number, number] = [face.normal[0] / nLen, face.normal[1] / nLen, face.normal[2] / nLen];
+  if (Math.abs(n[2]) >= 0.7) return undefined;
+  // Horizontal right axis along face when viewed from outside: cross([0, 0, 1], n) = [-ny, nx, 0]
+  const hx = -n[1], hy = n[0];
+  const hLen = Math.hypot(hx, hy);
+  if (hLen < 1e-6) return undefined;
+  const xAxis: [number, number, number] = [hx / hLen, hy / hLen, 0];
+  return { origin: [face.centroid[0], face.centroid[1], face.centroid[2]], normal: n, xAxis };
+}
+
+function defaultEmbossTextPlacement(ctx: Ctx): { size: number; textX: number; textY: number } {
+  const pick = ctx.selection.faces[0];
+  const body = pick ? ctx.bodies[pick.body] : undefined;
+  const face = pick ? body?.mesh.faces[pick.face] : undefined;
+  if (!body || !face) return { size: 6, textX: 0, textY: 0 };
+  const { min, max } = body.mesh.bounds;
+  const plane = embossTextPlane(face);
+  if (plane) {
+    const spanH = Math.max(1, Math.abs(plane.xAxis[0]) * (max[0] - min[0]) + Math.abs(plane.xAxis[1]) * (max[1] - min[1]));
+    const spanV = Math.max(1, max[2] - min[2]);
+    const size = r1(Math.max(2, Math.min(6, (spanH * 0.7) / 4.6, spanV * 0.45)));
+    const estW = size * 4.6;
+    return { size, textX: r1(-estW / 2), textY: r1(-size * 0.35) };
+  }
+  const spanX = Math.max(1, max[0] - min[0]);
+  const spanY = Math.max(1, max[1] - min[1]);
+  const size = r1(Math.max(2, Math.min(6, (spanX * 0.7) / 4.6, spanY * 0.35)));
+  const estW = size * 4.6;
+  const textX = r1(min[0] + Math.max(1, (spanX - estW) / 2));
+  const textY = r1(min[1] + (spanY >= size + 4 ? Math.max(2, (spanY - size) * 0.18) : Math.max(0.5, (spanY - size) / 2)));
+  return { size, textX, textY };
+}
 
 function parseNum(v: unknown, label: string): number {
   const n = Number(v);
@@ -132,56 +169,96 @@ export const surfaceEmbossCommand: Command = {
     return OK;
   },
   fields: ctx => fields(ctx, true),
-  defaults: ctx => ({
-    source: pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length > 0 ? 'sketch' : 'text',
-    text: 'BAROCSS',
-    font: '',
-    size: 8,
-    tracking: 0,
-    textX: 0,
-    textY: 0,
-    tolerance: 0.05,
-    mode: 'emboss',
-    depth: 2,
-    projection: 'along-direction',
-    dx: 0,
-    dy: 0,
-    dz: 0,
-    name: '',
-  }),
+  defaults: ctx => {
+    const placed = defaultEmbossTextPlacement(ctx);
+    return {
+      source: pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length > 0 ? 'sketch' : 'text',
+      text: 'BAROCSS',
+      font: '',
+      size: placed.size,
+      tracking: 0,
+      textX: placed.textX,
+      textY: placed.textY,
+      tolerance: 0.05,
+      mode: 'emboss',
+      depth: 2,
+      projection: 'along-direction',
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      name: '',
+    };
+  },
   handles(ctx: Ctx, values: Values): HandleSpec[] {
-    if (values.mode === 'split-face') return [];
     const pick = ctx.selection.faces[0];
     const face = pick ? ctx.bodies[pick.body]?.mesh.faces[pick.face] : undefined;
     if (!face) return [];
-    const depth = Number(values.depth ?? 2);
-    if (!Number.isFinite(depth)) return [];
-    const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 0);
-    const customLen = Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz) ? Math.hypot(dx, dy, dz) : 0;
-    const rawDir: [number, number, number] = customLen > 1e-6
-      ? [dx / customLen, dy / customLen, dz / customLen]
-      : [face.normal[0], face.normal[1], face.normal[2]];
-    const nLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
-    if (nLen < 1e-6) return [];
-    const sign = values.mode === 'deboss' ? -1 : 1;
-    const dir: [number, number, number] = [
-      (rawDir[0] / nLen) * sign,
-      (rawDir[1] / nLen) * sign,
-      (rawDir[2] / nLen) * sign,
-    ];
-    return [{
-      key: 'depth',
-      at: [
-        face.centroid[0] + dir[0] * depth,
-        face.centroid[1] + dir[1] * depth,
-        face.centroid[2] + dir[2] * depth,
-      ],
-      dir,
-      min: 0.05,
-      max: 10000,
-      step: 0.5,
-      flipOnZero: { key: 'mode', normal: 'emboss', flipped: 'deboss', minAbs: 0.05 },
-    }];
+    const out: HandleSpec[] = [];
+    if (values.mode !== 'split-face') {
+      const depth = Number(values.depth ?? 2);
+      if (Number.isFinite(depth)) {
+        const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 0);
+        const customLen = Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz) ? Math.hypot(dx, dy, dz) : 0;
+        const rawDir: [number, number, number] = customLen > 1e-6
+          ? [dx / customLen, dy / customLen, dz / customLen]
+          : [face.normal[0], face.normal[1], face.normal[2]];
+        const nLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+        if (nLen >= 1e-6) {
+          const sign = values.mode === 'deboss' ? -1 : 1;
+          const dir: [number, number, number] = [
+            (rawDir[0] / nLen) * sign,
+            (rawDir[1] / nLen) * sign,
+            (rawDir[2] / nLen) * sign,
+          ];
+          out.push({
+            key: 'depth',
+            at: [
+              face.centroid[0] + dir[0] * depth,
+              face.centroid[1] + dir[1] * depth,
+              face.centroid[2] + dir[2] * depth,
+            ],
+            dir,
+            min: 0.05,
+            max: 10000,
+            step: 0.5,
+            flipOnZero: { key: 'mode', normal: 'emboss', flipped: 'deboss', minAbs: 0.05 },
+          });
+        }
+      }
+    }
+    if (values.source === 'text') {
+      const tx = Number(values.textX ?? 0), ty = Number(values.textY ?? 0);
+      if (Number.isFinite(tx) && Number.isFinite(ty)) {
+        const plane = embossTextPlane(face);
+        if (plane) {
+          const xAx = plane.xAxis;
+          const n = plane.normal;
+          const yAx: [number, number, number] = [
+            n[1] * xAx[2] - n[2] * xAx[1],
+            n[2] * xAx[0] - n[0] * xAx[2],
+            n[0] * xAx[1] - n[1] * xAx[0],
+          ];
+          out.push({
+            key: 'textX',
+            at: [
+              plane.origin[0] + xAx[0] * tx + yAx[0] * ty,
+              plane.origin[1] + xAx[1] * tx + yAx[1] * ty,
+              plane.origin[2] + xAx[2] * tx + yAx[2] * ty,
+            ],
+            dir: xAx,
+            pair: { key: 'textY', dir: yAx },
+          });
+        } else {
+          out.push({
+            key: 'textX',
+            at: [tx, ty, face.centroid[2]],
+            dir: [1, 0, 0],
+            pair: { key: 'textY', dir: [0, 1, 0] },
+          });
+        }
+      }
+    }
+    return out;
   },
   build(ctx: Ctx, values: Values): StudioDoc {
     const tgt = pickedTargets(ctx);
@@ -207,6 +284,8 @@ export const surfaceEmbossCommand: Command = {
         parseNum(values.textX ?? 0, 'Origin X'),
         parseNum(values.textY ?? 0, 'Origin Y'),
       ];
+      const primaryFace = ctx.selection.faces[0] ? body.mesh.faces[ctx.selection.faces[0].face] : undefined;
+      const textPlane = primaryFace ? embossTextPlane(primaryFace) : undefined;
       node = {
         kind: 'surface-emboss',
         parent: refOf(body),
@@ -216,6 +295,7 @@ export const surfaceEmbossCommand: Command = {
           font,
           size,
           at,
+          ...(textPlane ? { plane: textPlane } : {}),
           ...(tracking !== 0 ? { tracking } : {}),
           tolerance,
         },
