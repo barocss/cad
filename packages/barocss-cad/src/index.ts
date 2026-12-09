@@ -2104,3 +2104,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  getHeatPipeFluidProperties,
+  evaluateHeatPipeThermal,
+  type HeatPipeFluid,
+  type HeatPipeWickType,
+  type HeatPipeLimitName,
+  type HeatPipeFluidProperties,
+  type HeatPipeInput,
+  type HeatPipeAnalysisResult,
+} from './analysis/heat-pipe-thermal.js';
