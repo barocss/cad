@@ -2116,3 +2116,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ndsLoadDurationFactor,
+  computeNdsBeamStabilityCL,
+  computeNdsColumnStabilityCP,
+  analyzeTimberMemberNds,
+  type TimberProductKind,
+  type LoadDurationClass,
+  type TimberSpeciesGrade,
+  type TimberMemberInput,
+  type TimberMemberResult,
+} from './analysis/timber-beam-nds.js';
