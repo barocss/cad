@@ -539,7 +539,7 @@ export function transformCageSelection(s: CageSession, transform: CageSelectionT
   return step(s, result, s.sel);
 }
 
-export type CageOp = 'extrude' | 'insert-loop' | 'bridge' | 'fill' | 'weld' | 'weld-near' | 'crease' | 'uncrease' | 'delete' | 'select-loop' | 'select-ring' | 'select-grow' | 'select-shrink' | 'select-linked' | 'select-linked-within-creases' | 'select-path' | 'mirror-x' | 'mirror-y' | 'mirror-z' | 'mirror-off';
+export type CageOp = 'extrude' | 'insert-loop' | 'subdivide' | 'bridge' | 'fill' | 'weld' | 'weld-near' | 'crease' | 'uncrease' | 'delete' | 'select-loop' | 'select-ring' | 'select-grow' | 'select-shrink' | 'select-linked' | 'select-linked-within-creases' | 'select-path' | 'mirror-x' | 'mirror-y' | 'mirror-z' | 'mirror-off';
 /** Two boundary edge sets from one selection: its edges split into connected chains. */
 function twoBoundaries(c: StudioCage, edges: readonly (readonly [number, number])[]): [(readonly [number, number])[], (readonly [number, number])[]] {
   const groups: (readonly [number, number])[][] = [];
@@ -605,6 +605,31 @@ export function runOp(s: CageSession, op: CageOp, tolerance = 0.01, t = 0.5): Ca
       const r = insertEdgeLoop(c, e[0], e[1], t), topo = cageTopology(r.cage);
       const edges = [...topo.edges.values()].filter(x => r.vertices.includes(x.a) && r.vertices.includes(x.b)).map(x => [x.a, x.b] as [number, number]);
       return step(s, plain(r.cage), { ...emptyCageSel, edges });
+    }
+    case 'subdivide': {
+      const nextFaces = c.faces.reduce((sum, f) => sum + f.length, 0);
+      if (nextFaces > 2048) {
+        throw new SubdError('INPUT', `subdivide: refined cage would exceed 2048 faces (${nextFaces})`);
+      }
+      const res = subdivideSemiSharpCage(c);
+      const baseRefined: Cage = {
+        positions: Array.from(res.cage.positions),
+        faces: res.cage.faces,
+        ...(res.cage.creases ? { creases: res.cage.creases } : {}),
+      };
+      const refined = s.mirror
+        ? keepOnPlane(
+          baseRefined,
+          s.mirror,
+          Array.from({ length: baseRefined.positions.length / 3 }, (_, idx) => idx)
+            .filter(idx => Math.abs(baseRefined.positions[idx * 3 + (s.mirror === 'x' ? 0 : s.mirror === 'y' ? 1 : 2)]) <= 1e-6),
+        )
+        : baseRefined;
+      const nextWeighted: WeightedCageCrease[] | undefined = res.cage.weightedCreases?.map(wc => ({
+        edge: [wc.edge[0], wc.edge[1]],
+        sharpness: wc.sharpness,
+      }));
+      return step(s, plain(refined, nextWeighted), emptyCageSel);
     }
     case 'bridge': { const [a, b] = twoBoundaries(c, sel.edges); return step(s, plain(bridge(c, a, b)), emptyCageSel); }
     case 'fill': { const out = fillHole(c, sel.edges); return step(s, plain(out), { ...emptyCageSel, faces: [out.faces.length - 1] }); }

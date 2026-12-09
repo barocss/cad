@@ -128,6 +128,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
         onClick={() => { if (!blocked) editor.op(o.op); }} disabled={!readiness && blocked}>{o.label}</Button>;
     })}</div>
     <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" disabled={s.cage.faces.reduce((sum, f) => sum + f.length, 0) > 2048} data-tip="Subdivide cage" data-tip-desc="Refine the control cage by one Catmull-Clark step (4× quads), preserving creases" onClick={() => editor.op('subdivide')}>Subdivide</Button>
       <Button variant="ghost" disabled={s.mode !== 'edge' || !s.sel.edges.length} data-tip="Slide loop" data-tip-desc="Move a selected edge loop along its adjacent edges" onClick={editor.beginSlide}>Slide loop</Button>
       <Button variant="ghost" disabled={s.mode !== 'edge' || !s.sel.edges.length} data-tip="Bevel edge" data-tip-desc="Split picked interior edges into a controlled-width quad bevel strip" onClick={() => editor.previewBevel('0.25')}>{s.sel.edges.length > 1 ? 'Bevel edges' : 'Bevel edge'}</Button>
       <Button variant="ghost" disabled={s.mode !== 'face' || !s.sel.faces.length} data-tip={insetLabel} data-tip-desc="Inset the outer boundary of a convex, planar quad region" onClick={() => editor.previewInset('1')}>{insetLabel}</Button>
