@@ -10,7 +10,24 @@ import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import type { BodyResult } from '../engine/evaluate';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, HandleSpec, Values } from './commands';
+
+function sheetBounds(sheet: BodyResult): { min: [number, number, number]; max: [number, number, number]; center: [number, number, number] } | null {
+  const pos = sheet.mesh.positions;
+  if (!pos || pos.length < 3) return null;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  return {
+    min: [minX, minY, minZ],
+    max: [maxX, maxY, maxZ],
+    center: [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2],
+  };
+}
 
 function collectSidesFromSelection(ctx: Ctx): SurfacePatchSide[] {
   const byBody = new Map<number, Set<string>>();
@@ -191,6 +208,24 @@ export const trimSurfaceCommand: Command = {
     }
     return { keep: 'positive', axis: 'z', offset: 0 };
   },
+  handles(ctx, values: Values): HandleSpec[] {
+    const bodies = selectedBodyList(ctx);
+    const sheet = bodies.find(isSheetBody);
+    const toolBody = sheet ? bodies.find(b => b.key !== sheet.key) : undefined;
+    if (!sheet || toolBody) return [];
+    const bounds = sheetBounds(sheet);
+    const center = bounds?.center ?? [0, 0, 0];
+    const off = Number(values.offset ?? 0);
+    if (!Number.isFinite(off)) return [];
+    const ax = values.axis === 'x' ? 'x' : values.axis === 'y' ? 'y' : 'z';
+    const dir: [number, number, number] = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+    const at: [number, number, number] = ax === 'x'
+      ? [off, center[1], center[2]]
+      : ax === 'y'
+        ? [center[0], off, center[2]]
+        : [center[0], center[1], off];
+    return [{ key: 'offset', at, dir, step: 1 }];
+  },
   build(ctx, values: Values) {
     const bodies = selectedBodyList(ctx);
     const sheet = bodies.find(isSheetBody);
@@ -239,6 +274,65 @@ export const extendSurfaceCommand: Command = {
     ] },
   ],
   defaults: () => ({ mode: 'linear', distance: 10, side: 'u-max' }),
+  handles(ctx, values: Values): HandleSpec[] {
+    const bodies = selectedBodyList(ctx);
+    const sheet = bodies.find(isSheetBody);
+    if (!sheet) return [];
+    const bounds = sheetBounds(sheet);
+    if (!bounds) return [];
+    const dist = Number(values.distance ?? 10);
+    if (!Number.isFinite(dist)) return [];
+
+    let base: [number, number, number];
+    let dir: [number, number, number];
+    const pickedEdge = ctx.selection.edges.find(e => ctx.bodies[e.body]?.key === sheet.key);
+    const edge = pickedEdge ? ctx.bodies[pickedEdge.body].mesh.edges[pickedEdge.edge] : undefined;
+    if (edge) {
+      base = [
+        (edge.a[0] + edge.b[0]) / 2,
+        (edge.a[1] + edge.b[1]) / 2,
+        (edge.a[2] + edge.b[2]) / 2,
+      ];
+      const rx = base[0] - bounds.center[0];
+      const ry = base[1] - bounds.center[1];
+      const rz = base[2] - bounds.center[2];
+      const ex = edge.b[0] - edge.a[0];
+      const ey = edge.b[1] - edge.a[1];
+      const ez = edge.b[2] - edge.a[2];
+      const eLen2 = ex * ex + ey * ey + ez * ez;
+      let ox = rx, oy = ry, oz = rz;
+      if (eLen2 > 1e-12) {
+        const proj = (rx * ex + ry * ey + rz * ez) / eLen2;
+        ox -= proj * ex;
+        oy -= proj * ey;
+        oz -= proj * ez;
+      }
+      const oLen = Math.hypot(ox, oy, oz);
+      dir = oLen > 1e-6 ? [ox / oLen, oy / oLen, oz / oLen] : [1, 0, 0];
+    } else {
+      const side = values.side ?? 'u-max';
+      if (side === 'u-min') {
+        base = [bounds.min[0], bounds.center[1], bounds.center[2]];
+        dir = [-1, 0, 0];
+      } else if (side === 'v-max') {
+        base = [bounds.center[0], bounds.max[1], bounds.center[2]];
+        dir = [0, 1, 0];
+      } else if (side === 'v-min') {
+        base = [bounds.center[0], bounds.min[1], bounds.center[2]];
+        dir = [0, -1, 0];
+      } else {
+        base = [bounds.max[0], bounds.center[1], bounds.center[2]];
+        dir = [1, 0, 0];
+      }
+    }
+    return [{
+      key: 'distance',
+      at: [base[0] + dir[0] * dist, base[1] + dir[1] * dist, base[2] + dir[2] * dist],
+      dir,
+      min: 0.1,
+      step: 1,
+    }];
+  },
   build(ctx, values: Values) {
     const bodies = selectedBodyList(ctx);
     const sheet = bodies.find(isSheetBody);

@@ -5,7 +5,7 @@ import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
 import { pickedSketches } from './profiles';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type SurfaceEmbossModelNode = Extract<ModelNode, { kind: 'surface-emboss' }>;
 
@@ -112,6 +112,40 @@ export const surfaceEmbossCommand: Command = {
   },
   fields,
   defaults: () => ({ mode: 'emboss', depth: 2, projection: 'along-direction', dx: 0, dy: 0, dz: 0, name: '' }),
+  handles(ctx: Ctx, values: Values): HandleSpec[] {
+    if (values.mode === 'split-face') return [];
+    const pick = ctx.selection.faces[0];
+    const face = pick ? ctx.bodies[pick.body]?.mesh.faces[pick.face] : undefined;
+    if (!face) return [];
+    const depth = Number(values.depth ?? 2);
+    if (!Number.isFinite(depth)) return [];
+    const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 0);
+    const customLen = Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz) ? Math.hypot(dx, dy, dz) : 0;
+    const rawDir: [number, number, number] = customLen > 1e-6
+      ? [dx / customLen, dy / customLen, dz / customLen]
+      : [face.normal[0], face.normal[1], face.normal[2]];
+    const nLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+    if (nLen < 1e-6) return [];
+    const sign = values.mode === 'deboss' ? -1 : 1;
+    const dir: [number, number, number] = [
+      (rawDir[0] / nLen) * sign,
+      (rawDir[1] / nLen) * sign,
+      (rawDir[2] / nLen) * sign,
+    ];
+    return [{
+      key: 'depth',
+      at: [
+        face.centroid[0] + dir[0] * depth,
+        face.centroid[1] + dir[1] * depth,
+        face.centroid[2] + dir[2] * depth,
+      ],
+      dir,
+      min: 0.05,
+      max: 10000,
+      step: 0.5,
+      flipOnZero: { key: 'mode', normal: 'emboss', flipped: 'deboss', minAbs: 0.05 },
+    }];
+  },
   build(ctx: Ctx, values: Values): StudioDoc {
     const tgt = pickedTargets(ctx);
     if (typeof tgt === 'string') throw refusal('VALUE', tgt);
