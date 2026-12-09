@@ -1136,6 +1136,41 @@ export function editFieldsCore(
       }
       number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       break;
+    case 'web':
+      out.push({
+        kind: 'choice', key: 'pattern', label: 'Pattern',
+        options: [
+          { value: 'grid', label: 'Grid' },
+          { value: 'cross', label: 'Cross (+)' },
+          { value: 'diagonal', label: 'Diagonal (×)' },
+          { value: 'radial', label: 'Radial spokes' },
+        ],
+        get: n => self<typeof node>(n).pattern,
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'cross' || v === 'diagonal' || v === 'radial' ? v : 'grid' }),
+      });
+      if (node.pattern === 'grid') {
+        number('rows', 'Rows', undefined, n => (n as typeof node).rows ?? 2, (n, rows) => ({ ...(n as typeof node), rows: Math.round(rows) }), { min: 0, max: 12 });
+        number('columns', 'Columns', undefined, n => (n as typeof node).columns ?? 2, (n, columns) => ({ ...(n as typeof node), columns: Math.round(columns) }), { min: 0, max: 12 });
+      }
+      if (node.pattern === 'radial') {
+        number('spokeCount', 'Spokes', undefined, n => (n as typeof node).spokeCount ?? 6, (n, spokeCount) => ({ ...(n as typeof node), spokeCount: Math.round(spokeCount) }), { min: 3, max: 16 });
+      }
+      number('ribThickness', 'Rib thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).ribThickness), (n, ribThickness) => ({ ...(n as typeof node), ribThickness }));
+      number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
+      number('draft', 'Draft angle', '°', n => (n as typeof node).draft ?? 0, (n, draft) => {
+        const next = { ...(n as typeof node) };
+        if (draft > 0) next.draft = draft;
+        else delete next.draft;
+        return next;
+      }, { min: 0, max: 15 });
+      number('margin', 'Wall inset', 'mm', (n, ctx) => (n as typeof node).margin !== undefined ? ctx.num((n as typeof node).margin!) : 0, (n, margin) => {
+        const next = { ...(n as typeof node) };
+        if (margin > 0) next.margin = margin;
+        else delete next.margin;
+        return next;
+      });
+      number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      break;
     case 'cell-grid':
       out.push({
         kind: 'choice', key: 'mode', label: 'Mode',

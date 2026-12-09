@@ -42,6 +42,7 @@ import {
 import { erodeSection, growSection } from './section-offset.js';
 
 export type VentPattern = 'linear' | 'honeycomb' | 'radial';
+export type WebPattern = 'grid' | 'cross' | 'diagonal' | 'radial';
 export type LipGrooveSide = 'outer' | 'inner';
 export type LipGrooveMode = 'lip' | 'groove';
 
@@ -1228,4 +1229,214 @@ export function buildVentCutoutTools(
     return transformBrep(localBrep, placement);
   });
   return { general: cutters };
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 5. Internal Stiffening Web (Rib Network)
+// ----------------------------------------------------------------------------------------------------
+
+export interface EnclosureWebParams {
+  readonly pattern: WebPattern;
+  readonly rows: number;
+  readonly columns: number;
+  readonly spokeCount: number;
+  readonly ribThickness: number;
+  readonly height: number;
+  readonly draftDeg: number;
+  readonly margin: number;
+  readonly angleDeg: number;
+}
+
+export interface EnclosureWebBuildResult {
+  readonly upright?: PrismaticSolid;
+  readonly general?: readonly Brep[];
+}
+
+function curveRingToProfileSegments(ring: readonly CurveSegment2[]): ProfileSegmentInput[] {
+  const out: ProfileSegmentInput[] = [];
+  for (const s of ring) {
+    if (s.kind === 'line') {
+      out.push({ kind: 'line', start: s.a, ...(s.tag ? { tag: s.tag } : {}) });
+    } else if (s.kind === 'arc') {
+      const start: XY = [s.c[0] + s.r * Math.cos(s.t0), s.c[1] + s.r * Math.sin(s.t0)];
+      out.push({
+        kind: 'arc',
+        start,
+        center: s.c,
+        direction: s.sweep >= 0 ? 'ccw' : 'cw',
+        ...(s.tag ? { tag: s.tag } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export function buildEnclosureWebTools(
+  brep: Brep,
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  params: EnclosureWebParams,
+  at: string,
+  fail: EnclosureFail,
+): EnclosureWebBuildResult {
+  const { pattern, rows, columns, spokeCount, ribThickness, height, draftDeg, margin, angleDeg } = params;
+  if (!(ribThickness >= 0.2)) fail('PARAMETER', 'web ribThickness must be at least 0.2 mm');
+  if (!(height >= 0.1)) fail('PARAMETER', 'web height must be at least 0.1 mm');
+  if (!(draftDeg >= 0 && draftDeg <= 15)) fail('PARAMETER', 'web draft must be in [0, 15] degrees');
+  if (!(margin >= 0)) fail('PARAMETER', 'web margin must be non-negative');
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'web angle must be a finite number');
+  if (pattern === 'grid') {
+    if (!Number.isInteger(rows) || rows < 0 || rows > 12 || !Number.isInteger(columns) || columns < 0 || columns > 12) {
+      fail('PARAMETER', 'grid web rows and columns must be integers between 0 and 12');
+    }
+    if (rows + columns < 1) {
+      fail('PARAMETER', 'grid web requires at least 1 row or 1 column');
+    }
+  }
+  if (pattern === 'radial' && (!Number.isInteger(spokeCount) || spokeCount < 3 || spokeCount > 16)) {
+    fail('PARAMETER', 'radial web spokeCount must be an integer between 3 and 16');
+  }
+
+  const draftRad = (draftDeg * Math.PI) / 180;
+  if (draftDeg > 0 && ribThickness - 2 * height * Math.tan(draftRad) < 0.1) {
+    fail('PARAMETER', `web ribThickness (${ribThickness} mm) tapers below 0.1 mm at top for height ${height} mm and ${draftDeg}° draft`);
+  }
+
+  const loops = extractFaceLoops2D(brep, frame);
+  if (!loops.outer.length) fail('GEOMETRY', 'web host face has no outer boundary loop');
+  const outerCCW = loops.outer.map(ensureCCW);
+  const innerCCW = loops.inner.map(ensureCCW);
+  const tol = curveTolerance([...outerCCW, ...innerCCW]);
+  const faceRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', tol);
+  if (!faceRegions.length) fail('GEOMETRY', 'web host face has zero area');
+
+  let clipRegions: CurveRegion2[] = faceRegions;
+  if (margin > 1e-6) {
+    clipRegions = erodeSection(faceRegions, margin, () => false, () => `${at}.margin`, tol);
+    if (!clipRegions.length || clipRegions.reduce((a, r) => a + regionArea(r), 0) < 0.1) {
+      fail('PARAMETER', `web margin (${margin} mm) is too large for the selected face`);
+    }
+  }
+
+  const bbox = regionsBounds2D(clipRegions);
+  const cx = (bbox.minX + bbox.maxX) / 2;
+  const cy = (bbox.minY + bbox.maxY) / 2;
+  const spanX = bbox.maxX - bbox.minX;
+  const spanY = bbox.maxY - bbox.minY;
+  const diag = Math.hypot(spanX, spanY) + 4;
+  const center: XY = [cx, cy];
+  const angleRad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(angleRad), sinA = Math.sin(angleRad);
+
+  const buildStripRings = (halfThick: number): CurveSegment2[][] => {
+    const out: CurveSegment2[][] = [];
+    const rotatedStrip = (ptCenter: XY, stripAngle: number, halfLen: number, startOff = -halfLen): CurveSegment2[] => {
+      const ca = Math.cos(stripAngle), sa = Math.sin(stripAngle);
+      const px = -sa, py = ca;
+      const p = (s: number, t: number): XY => [
+        ptCenter[0] + ca * s + px * t,
+        ptCenter[1] + sa * s + py * t,
+      ];
+      return polyRing([
+        p(startOff, -halfThick),
+        p(halfLen, -halfThick),
+        p(halfLen, halfThick),
+        p(startOff, halfThick),
+      ]);
+    };
+
+    if (pattern === 'grid') {
+      const halfSpan = diag / 2;
+      for (let i = 0; i < rows; i++) {
+        const v = bbox.minY + (spanY * (i + 1)) / (rows + 1);
+        const cPt = rotatePoint2D([cx, v], center, cosA, sinA);
+        out.push(rotatedStrip(cPt, angleRad, halfSpan));
+      }
+      for (let j = 0; j < columns; j++) {
+        const u = bbox.minX + (spanX * (j + 1)) / (columns + 1);
+        const cPt = rotatePoint2D([u, cy], center, cosA, sinA);
+        out.push(rotatedStrip(cPt, angleRad + Math.PI / 2, halfSpan));
+      }
+    } else if (pattern === 'cross') {
+      const halfSpan = diag / 2;
+      out.push(rotatedStrip(center, angleRad, halfSpan));
+      out.push(rotatedStrip(center, angleRad + Math.PI / 2, halfSpan));
+    } else if (pattern === 'diagonal') {
+      const halfSpan = diag / 2;
+      out.push(rotatedStrip(center, angleRad + Math.PI / 4, halfSpan));
+      out.push(rotatedStrip(center, angleRad - Math.PI / 4, halfSpan));
+    } else {
+      for (let k = 0; k < spokeCount; k++) {
+        const a = angleRad + (TAU * k) / spokeCount;
+        out.push(rotatedStrip(center, a, diag / 2, -halfThick));
+      }
+    }
+    return out;
+  };
+
+  const minArea = Math.max(1e-3, 0.05 * ribThickness * ribThickness);
+
+  if (draftDeg === 0) {
+    const stripRings = buildStripRings(ribThickness / 2);
+    const unified = booleanCurveRegions(stripRings, [], 'union', tol);
+    let webRegions = unified.length
+      ? booleanCurveRegions(ringsOf(unified), ringsOf(clipRegions), 'intersection', tol)
+      : [];
+    webRegions = retagRegions(webRegions.filter(r => regionArea(r) >= minArea), `${at}.web`);
+    if (!webRegions.length) {
+      fail('PARAMETER', 'web produced no ribs inside the selected face boundary');
+    }
+
+    if (targetIsUpright && frame.cardinalAxis === 'z') {
+      const zFace = frame.origin[2];
+      const sign = frame.cardinalSign;
+      const z0 = sign > 0 ? zFace : zFace - height;
+      const z1 = sign > 0 ? zFace + height : zFace;
+      return { upright: prismaticFromRegions(webRegions, z0, z1, `${at}.web`) };
+    }
+
+    const wallT = measureWallThickness(brep, frameToWorld(frame, cx, cy, 0), frame.normal);
+    const embed = Number.isFinite(wallT) && wallT > 0.15 ? Math.min(0.4, wallT * 0.35, height * 0.5) : Math.min(0.25, height * 0.5);
+    const localRegions = regionsToLocalFrame(webRegions, frame.vSign);
+    const placement = frameAffine(frame, 0, 0, 0);
+    const general: Brep[] = localRegions.map((region, idx) => {
+      const prism = prismaticFromRegions([region], -embed, height, `${at}.web${idx}`);
+      const localBrep = brepFromPrismatic(prism, { id: `${at}_web_${idx}` });
+      return transformBrep(localBrep, placement);
+    });
+    return { general };
+  }
+
+  // Drafted ribs: extrude each clipped strip individually with exact mold draft and union onto the target body.
+  const wallT = measureWallThickness(brep, frameToWorld(frame, cx, cy, 0), frame.normal);
+  const embed = Number.isFinite(wallT) && wallT > 0.15 ? Math.min(0.4, wallT * 0.35, height * 0.5) : Math.min(0.25, height * 0.5);
+  const baseHalfThick = ribThickness / 2 + embed * Math.tan(draftRad);
+  const stripRings = buildStripRings(baseHalfThick);
+  const placement = frameAffine(frame, 0, 0, 0);
+  const general: Brep[] = [];
+  let ribIdx = 0;
+
+  for (const sr of stripRings) {
+    const clipped = booleanCurveRegions([sr], ringsOf(clipRegions), 'intersection', tol)
+      .filter(r => regionArea(r) >= minArea && r.holes.length === 0);
+    const localRegs = regionsToLocalFrame(clipped, frame.vSign);
+    for (const reg of localRegs) {
+      const profile = curveRingToProfileSegments(reg.outer);
+      if (profile.length < 3) continue;
+      const localBrep = draftedExtrusion({
+        profile,
+        z0: -embed,
+        z1: height,
+        draft: draftDeg,
+        tag: `${at}.web${ribIdx}`,
+        id: `${at}_web_${ribIdx}`,
+      });
+      general.push(transformBrep(localBrep, placement));
+      ribIdx++;
+    }
+  }
+  if (!general.length) {
+    fail('PARAMETER', 'drafted web produced no valid ribs inside the selected face boundary');
+  }
+  return { general };
 }

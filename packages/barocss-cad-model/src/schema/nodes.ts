@@ -848,6 +848,21 @@ export const VentNodeSchema = NodeExtrasSchema.extend({
   spokeCount: NonNegativeIntSchema.optional(),
 });
 
+export const WebNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('web'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  pattern: z.enum(['grid', 'cross', 'diagonal', 'radial']),
+  rows: NonNegativeIntSchema.optional(),
+  columns: NonNegativeIntSchema.optional(),
+  spokeCount: NonNegativeIntSchema.optional(),
+  ribThickness: DimSchema,
+  height: DimSchema,
+  draft: FiniteNumberSchema.optional(),
+  margin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -923,6 +938,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   LipGrooveNodeSchema,
   SnapFitNodeSchema,
   VentNodeSchema,
+  WebNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

@@ -172,6 +172,10 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     selection: 'faces: [one planar wall face on a solid body] (optionally with one boundary sketch)',
     values: { pattern: 'linear | honeycomb | radial', boundary: 'rectangle | circle', width: 'boundary width or circle diameter in mm', height: 'boundary height in mm', rimWidth: 'solid outer rim width in mm', sparWidth: 'solid rib/spar width in mm', slotWidth: 'opening slot/cell width in mm', depth: 'recessed blind cut depth in mm (0 or omitted for through-wall)', spokeCount: 'radial spoke count (3–16, radial only)', angle: 'pattern rotation angle in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
   },
+  web: {
+    selection: 'faces: [one planar face on a solid body (e.g. inside floor of a shelled enclosure or plate top)]',
+    values: { pattern: 'grid (default) | cross | diagonal | radial', rows: 'row rib count (0–12, grid only)', columns: 'column rib count (0–12, grid only)', spokeCount: 'radial spoke count (3–16, radial only)', ribThickness: 'rib wall thickness in mm', height: 'rib height along face normal in mm', draft: 'mold draft angle in degrees (0–15)', margin: 'optional inset clearance from face boundary in mm (0 reaches walls)', angle: 'pattern rotation angle in degrees' },
+  },
   'cell-grid': {
     selection: 'faces: [one planar, cylindrical, or smooth curved face on a solid body] (optionally with one planar boundary sketch)',
     values: { mode: 'raised (default: knurl/grip bumps) | cut (pocket or through perforations)', cellShape: 'diamond | hex | square | circle', cellSize: 'cell aperture/island width in mm', wallWidth: 'rib/wall width between cells in mm', pitch: 'optional center-to-center pitch in mm', depth: 'raised bump height or blind cut depth in mm', through: 'yes | no (cut mode only)', draft: 'optional taper angle in degrees [0, 45)', margin: 'boundary inset margin in mm', angle: 'pattern rotation angle in degrees', boundary: 'face | rectangle | circle', width: 'optional region width or circle diameter in mm', height: 'optional region height in mm' },
