@@ -238,6 +238,43 @@ export function surfaceLoftNodeProblem(
   return null;
 }
 
+const SURFACE_SWEEP_ALLOWED = new Set([
+  'kind', 'version', 'profile', 'path', 'orientation', 'twistAngle', 'endScale', ...NODE_EXTRA_FIELDS,
+]);
+
+export function surfaceSweepNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'surface-sweep') return 'Surface sweep: a surface-sweep node is required.';
+  const u = unknownFieldsProblem(input, SURFACE_SWEEP_ALLOWED, 'Surface sweep');
+  if (u) return u;
+  if (input.version !== 1) return 'Surface sweep: version must be 1.';
+  for (const [field, label] of [['profile', 'profile'], ['path', 'path']] as const) {
+    const idx = input[field];
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= nodes.length) {
+      return `Surface sweep: ${label} must reference an existing sketch node.`;
+    }
+    const sk = nodes[idx];
+    if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
+      return `Surface sweep: ${label} must reference a sketch.`;
+    }
+  }
+  if (input.profile === input.path) {
+    return 'Surface sweep: profile and path must be two different sketches.';
+  }
+  if (input.orientation !== undefined && input.orientation !== 'perpendicular' && input.orientation !== 'parallel') {
+    return 'Surface sweep: orientation must be "perpendicular" or "parallel".';
+  }
+  if (input.twistAngle !== undefined && (typeof input.twistAngle !== 'number' || !Number.isFinite(input.twistAngle) || Math.abs(input.twistAngle) > 720)) {
+    return 'Surface sweep: twistAngle must be a finite angle in [-720°, 720°].';
+  }
+  if (input.endScale !== undefined && (typeof input.endScale !== 'number' || !Number.isFinite(input.endScale) || input.endScale < 0.05 || input.endScale > 20)) {
+    return 'Surface sweep: endScale must be a finite ratio in [0.05, 20].';
+  }
+  return null;
+}
+
 const RULED_ALLOWED = new Set([
   'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
   'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,

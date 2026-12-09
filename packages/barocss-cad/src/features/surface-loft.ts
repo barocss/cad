@@ -21,6 +21,8 @@ export interface LoftSurfaceSheetOptions {
   readonly smooth?: boolean;
   /** Connect the last section smoothly back to the first section (requires >= 3 sections). */
   readonly closed?: boolean;
+  /** Skip cyclic seam re-alignment between sections (used by sweep where stations already carry exact RMF/twist phase). */
+  readonly preserveAlignment?: boolean;
   readonly tolerance?: number;
 }
 
@@ -214,7 +216,12 @@ function isoCurveFromGrid(
 
 // ---- Section alignment (zero-twist orientation & seam phase matching) -----------------------------------
 
-function alignSectionSamples(samplers: readonly ChainSampler[], closed: boolean, sampleCount: number): Point[][] {
+function alignSectionSamples(
+  samplers: readonly ChainSampler[],
+  closed: boolean,
+  sampleCount: number,
+  preserveAlignment = false,
+): Point[][] {
   const result: Point[][] = [];
   const sampleOne = (s: ChainSampler, shift: number, reverse: boolean): Point[] => {
     const out: Point[] = [];
@@ -228,6 +235,10 @@ function alignSectionSamples(samplers: readonly ChainSampler[], closed: boolean,
 
   result.push(sampleOne(samplers[0], 0, false));
   for (let k = 1; k < samplers.length; k++) {
+    if (preserveAlignment) {
+      result.push(sampleOne(samplers[k], 0, false));
+      continue;
+    }
     const prev = result[k - 1];
     let bestPts: Point[] = [];
     let bestCost = Infinity;
@@ -279,7 +290,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const uStripCount = closedSections ? 4 : 1;
   const ptsPerStrip = closedSections ? 7 : 13;
   const totalUSamples = uStripCount * (ptsPerStrip - 1) + 1;
-  const alignedSections = alignSectionSamples(samplers, closedSections, totalUSamples);
+  const alignedSections = alignSectionSamples(samplers, closedSections, totalUSamples, options.preserveAlignment === true);
 
   // Build V-sectors: 1 sector for open loft, 2 sectors for closed periodic loft (avoiding V self-seam)
   const vSections: Point[][][] = [];

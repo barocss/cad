@@ -105,6 +105,10 @@ function goneNodeIndices(nodes: readonly ModelNode[]): Set<number> {
       if (node.suppressed || node.sections.some(s => gone.has(s))) gone.add(i);
       continue;
     }
+    if (node.kind === 'surface-sweep') {
+      if (node.suppressed || gone.has(node.profile) || gone.has(node.path)) gone.add(i);
+      continue;
+    }
     if (node.kind === 'offset-surface') {
       if (node.suppressed || gone.has(node.parent.node)) gone.add(i);
       continue;

@@ -509,6 +509,11 @@ export {
   type LoftSurfaceSheetOptions, type LoftSurfaceSheetReport, type LoftSurfaceSheetResult,
 } from './features/surface-loft.js';
 export {
+  sweepSurfaceSheet, SurfaceSweepError,
+  type SurfaceSweepOrientation, type SurfaceSweepProfileFrame,
+  type SweepSurfaceSheetOptions, type SweepSurfaceSheetReport, type SweepSurfaceSheetResult,
+} from './features/surface-sweep.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';
