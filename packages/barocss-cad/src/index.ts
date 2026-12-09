@@ -2085,3 +2085,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeTriangleMeshQuality,
+  smoothMeshTaubin,
+  type TriangleMeshQualityReport,
+  type TaubinSmoothingOptions,
+  type TaubinSmoothingResult,
+} from './mesh/mesh-smoothing-quality.js';

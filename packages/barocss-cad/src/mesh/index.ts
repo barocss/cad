@@ -48,3 +48,10 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+export {
+  analyzeTriangleMeshQuality,
+  smoothMeshTaubin,
+  type TriangleMeshQualityReport,
+  type TaubinSmoothingOptions,
+  type TaubinSmoothingResult,
+} from './mesh-smoothing-quality.js';
