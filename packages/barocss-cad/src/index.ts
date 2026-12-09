@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  SOLAR_COLLECTOR_PRESETS,
+  computeCollectorStagnationTempC,
+  analyzeSolarThermalCollector,
+  type SolarCollectorType,
+  type SolarCollectorPreset,
+  type SolarThermalInput,
+  type SolarThermalResult,
+} from './analysis/solar-thermal-collector.js';
