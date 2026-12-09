@@ -164,38 +164,38 @@ export const primitives: Command[] = [
   {
     id: 'internal-gear', label: 'Internal gear', icon: 'cad-gear', hint: 'An involute internal (ring) gear by module, teeth, face width and rim diameter (20°; helical: normal module, helix angle and hand). Shifted x2 0.5 by default, so a rack-cut pinion inside clears its tips. Its root is the one a pinion-type cutter cuts (24 teeth by default: an estimate, the shop\'s to give); a helical ring\'s is schematic. Not validated for manufacturing. Select it and add a Meshing gear to put a pinion inside', group: 'create', keywords: 'internal gear ring annulus planetary epicyclic inner teeth',
     available: () => ok,
-    fields: () => [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 8, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'rim', label: 'Rim Ø', kind: 'mm', min: 1 }, { key: 'shift', label: 'Profile shift x (default 0.5: clears rack-cut pinions, D132)', kind: 'number', min: -0.5, max: 0.75, step: 0.05 },
+    fields: () => [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 8, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'rim', label: 'Rim Ø', kind: 'mm', min: 1 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, { key: 'shift', label: 'Profile shift x (default 0.5: clears rack-cut pinions, D132)', kind: 'number', min: -0.5, max: 0.75, step: 0.05 },
       { key: 'helix', label: 'Helix angle β', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], when: v => Number(v.helix) > 0 },
       // (R12b.2b, D133: the cutter that cuts its root — the shop's; 24 teeth an estimate. 0: the schematic root. A helical ring's root is schematic.)
       { key: 'cutter', label: 'Cutter teeth (estimate: the shop\'s; 0 schematic)', kind: 'count', min: 0, max: 196, when: v => !(Number(v.helix) > 0) }, ...at],
     // (x2 0.5 by default: unshifted, the ring's tip corners run into a rack-cut pinion's root fillet at no backlash — D132.)
-    defaults: ctx => ({ m: 2, teeth: 60, b: 10, rim: 140, shift: RING_SHIFT, helix: 0, hand: 'right', cutter: 24, ...beside(ctx, 75) }),
+    defaults: ctx => ({ m: 2, teeth: 60, b: 10, rim: 140, backlash: 0, shift: RING_SHIFT, helix: 0, hand: 'right', cutter: 24, ...beside(ctx, 75) }),
     place: centred,
     handles: (_, v) => { const [m, z, b, x, y, zz] = n(v, 'm', 'teeth', 'b', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z / 2, y, zz + b], Z)]; },
     build: (ctx, v) => {
-      const [m, z, b, rim, x, y, zz, shift, helix, cutter] = n(v, 'm', 'teeth', 'b', 'rim', 'x', 'y', 'z', 'shift', 'helix', 'cutter');
+      const [m, z, b, rim, backlash, x, y, zz, shift, helix, cutter] = n(v, 'm', 'teeth', 'b', 'rim', 'backlash', 'x', 'y', 'z', 'shift', 'helix', 'cutter');
       const shaped = !helix && cutter > 0;
-      return withNode(ctx.doc, { kind: 'internal-gear', module: m, teeth: Math.round(z), faceWidth: b, rim, ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: shaped ? 'internal-gear@1' : 'internal-gear@0', ...(shaped ? { cutter: { teeth: Math.round(cutter) } } : {}), ...(shift === RING_SHIFT ? { shiftDefault: true } : {}) });
+      return withNode(ctx.doc, { kind: 'internal-gear', module: m, teeth: Math.round(z), faceWidth: b, rim, ...(backlash > 0 ? { thicknessReduction: backlash } : {}), ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: shaped ? 'internal-gear@1' : 'internal-gear@0', ...(shaped ? { cutter: { teeth: Math.round(cutter) } } : {}), ...(shift === RING_SHIFT ? { shiftDefault: true } : {}) });
     },
   },
   {
     id: 'bevel-gear', label: 'Bevel gear', icon: 'cad-gear', hint: 'A straight or spiral bevel gear by module (at the heel), teeth, its mate\'s teeth, shaft angle and face width: the exact spherical involute, standard proportions (the cones through the apex), spherical ends (20°). A spiral one (a spiral angle above 0) is the ideal conjugate — line contact, not a face-milled or face-hobbed tooth: an ideal model. Its root is schematic. Not validated for manufacturing. Select it and add a Meshing gear for its mate', group: 'create', keywords: 'bevel gear conical miter mitre right angle crown pinion spherical involute spiral',
     available: () => ok,
     fields: () => [{ key: 'm', label: 'Module (heel)', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 5, max: 200 }, { key: 'mate', label: 'Mate\'s teeth', kind: 'count', min: 5, max: 200 }, { key: 'sigma', label: 'Shaft angle Σ', kind: 'deg', min: 1, max: 179 },
-      { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 },
+      { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 },
       // (R12b.4, D135: a spiral one, the ideal conjugate; its cutter radius the shop's — 0 takes the mean cone distance, an estimate.)
       { key: 'spiral', label: 'Spiral angle β (0 straight; above 0: an ideal model)', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }], when: v => Number(v.spiral) > 0 },
       { key: 'rc', label: 'Cutter radius (0: the mean cone distance, an estimate)', kind: 'mm', min: 0, when: v => Number(v.spiral) > 0 }, ...at],
-    defaults: ctx => ({ m: 2, teeth: 20, mate: 40, sigma: 90, b: 10, bore: 8, spiral: 0, hand: 'left', rc: 0, ...beside(ctx, 30) }),
+    defaults: ctx => ({ m: 2, teeth: 20, mate: 40, sigma: 90, b: 10, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, ...beside(ctx, 30) }),
     place: centred,
     handles: (_, v) => { const [m, z, x, y, zz] = n(v, 'm', 'teeth', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z / 2, y, zz], X)]; },
     build: (ctx, v) => {
-      const [m, z, zm, sigma, b, bore, x, y, zz, beta, rc] = n(v, 'm', 'teeth', 'mate', 'sigma', 'b', 'bore', 'x', 'y', 'z', 'spiral', 'rc');
+      const [m, z, zm, sigma, b, bore, backlash, x, y, zz, beta, rc] = n(v, 'm', 'teeth', 'mate', 'sigma', 'b', 'bore', 'backlash', 'x', 'y', 'z', 'spiral', 'rc');
       // (Standing on At Z: its apex below by the toe's lowest point, Ri cos(δ + θa), the teeth above it.)
       const spec = { module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), shaftAngle: sigma, faceWidth: b }, g = bevelGearDimensions(spec), low = g.Ri * Math.cos(g.tipPolar);
       // (A spiral one's cutter radius left 0: the mean cone distance, said to be an estimate.)
       const spiral = beta > 0 ? { angle: beta, hand: v.hand === 'right' ? 'right' as const : 'left' as const, cutterRadius: rc > 0 ? rc : +((g.Re + g.Ri) / 2).toFixed(3), ...(rc > 0 ? {} : { cutterEstimate: true }) } : undefined;
-      return withNode(ctx.doc, { kind: 'bevel-gear', module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), ...(sigma !== 90 ? { shaftAngle: sigma } : {}), faceWidth: b, ...(bore > 0 ? { bore } : {}), center: [x, y], from: zz - low, generator: 'bevel-gear@0', ...(spiral ? { spiral } : {}) });
+      return withNode(ctx.doc, { kind: 'bevel-gear', module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), ...(sigma !== 90 ? { shaftAngle: sigma } : {}), faceWidth: b, ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], from: zz - low, generator: 'bevel-gear@0', ...(spiral ? { spiral } : {}) });
     },
   },
   {
@@ -206,13 +206,13 @@ export const primitives: Command[] = [
       // (R12b.6, D137: the wheel cylindrical — a helical gear — or throated, enveloping its worm, which is then ZA.)
       { key: 'wheel', label: 'Wheel', kind: 'choice', options: [{ value: 'cylindrical', label: 'Cylindrical (helical gear)' }, { value: 'throated', label: 'Throated (enveloping; ZA worm)' }] },
       { key: 'form', label: 'Worm form', kind: 'choice', options: [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }], when: v => v.wheel !== 'throated' },
-      { key: 'z2', label: 'Wheel teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Wheel face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Wheel bore', kind: 'mm', min: 0 }, { key: 'wbore', label: 'Worm bore', kind: 'mm', min: 0 }, ...at],
-    defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', wheel: 'cylindrical', form: 'ZI', z2: 30, b: 20, bore: 20, wbore: 12, ...beside(ctx, 60) }),
+      { key: 'z2', label: 'Wheel teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Wheel face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Wheel bore', kind: 'mm', min: 0 }, { key: 'wbore', label: 'Worm bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at],
+    defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', wheel: 'cylindrical', form: 'ZI', z2: 30, b: 20, bore: 20, wbore: 12, backlash: 0, ...beside(ctx, 60) }),
     // (Not placed at the pointer: placed commands fill the top bar's shapes strip, which is full at 1440 px — one more
     // pushes the page sideways. It sits in the side toolbar, which scrolls; its position by its fields.)
     handles: (_, v) => { const [m, z2, x, y, zz] = n(v, 'm', 'z2', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz], X)]; },
     build: (ctx, v) => {
-      const [m, z1, d1, z2, b, bore, wbore, x, y, zz] = n(v, 'm', 'starts', 'd1', 'z2', 'b', 'bore', 'wbore', 'x', 'y', 'z'), hand = v.hand === 'left' ? 'left' as const : 'right' as const, throated = v.wheel === 'throated', form = throated || v.form === 'ZA' ? 'ZA' as const : 'ZI' as const;
+      const [m, z1, d1, z2, b, bore, wbore, backlash, x, y, zz] = n(v, 'm', 'starts', 'd1', 'z2', 'b', 'bore', 'wbore', 'backlash', 'x', 'y', 'z'), hand = v.hand === 'left' ? 'left' as const : 'right' as const, throated = v.wheel === 'throated', form = throated || v.form === 'ZA' ? 'ZA' as const : 'ZI' as const;
       // (The wheel: a helical gear at β = γ of the worm's hand, its normal module m_x cos γ. The worm long enough for the
       // mesh zone — where the wheel's tips reach its thread — and an axial pitch on either side.)
       const worm = { axialModule: m, starts: Math.round(z1), diameter: d1, hand, length: 1, form }, g = wormDimensions(worm), wh = wormWheelSpec(worm, { teeth: Math.round(z2), faceWidth: b });
@@ -220,8 +220,8 @@ export const primitives: Command[] = [
       // (The wheel's root schematic, spur-gear@0: a worm wheel is hobbed by a hob of the worm's own form, not cut by the
       // basic rack — whose generated root, at m_n, puts its fillet where an axial-module worm's crest reaches: a ZA worm
       // cuts it at no backlash, D136.)
-      const wheel = throated ? withNode(ctx.doc, { kind: 'worm-wheel', module: m, starts: Math.round(z1), diameter: d1, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'worm-wheel@0' })
-        : withNode(ctx.doc, { kind: 'gear', module: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-gear@0' });
+      const wheel = throated ? withNode(ctx.doc, { kind: 'worm-wheel', module: m, starts: Math.round(z1), diameter: d1, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'worm-wheel@0' })
+        : withNode(ctx.doc, { kind: 'gear', module: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-gear@0' });
       return withNode(wheel, { kind: 'worm', starts: Math.round(z1), form, length: L, ...(wbore > 0 ? { bore: wbore } : {}), mesh: { gear: wheel.nodes.length - 1 }, generator: 'worm@0' });
     },
   },
@@ -313,8 +313,8 @@ export const primitives: Command[] = [
     available: () => ok,
     // (Meshing with a selected gear: its module and face width; where it stands, from the gear.)
     fields: ctx => gearPicked(ctx) ? [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'dir', label: 'Direction', kind: 'deg' }]
-      : [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at],
-    defaults: (ctx): Values => { const g = gearPicked(ctx); return g ? { teeth: Math.max(4, Math.round(g.node.teeth * 0.8)), h: 4 * Number(g.node.module), dir: -90 } : { m: 2, teeth: 15, b: 10, h: 8, ...beside(ctx, 10) }; },
+      : [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at],
+    defaults: (ctx): Values => { const g = gearPicked(ctx); return g ? { teeth: Math.max(4, Math.round(g.node.teeth * 0.8)), h: 4 * Number(g.node.module), dir: -90 } : { m: 2, teeth: 15, b: 10, h: 8, backlash: 0, ...beside(ctx, 10) }; },
     place: centred,
     handles: (ctx, v): HandleSpec[] => {
       const g = gearPicked(ctx);
@@ -337,8 +337,8 @@ export const primitives: Command[] = [
         const dir = Number(v.dir);
         return withNode(ctx.doc, { kind: 'rack', module: g.node.module, teeth: Math.round(z), faceWidth: g.node.faceWidth, height: h, ...(g.node.thicknessReduction !== undefined ? { thicknessReduction: g.node.thicknessReduction } : {}), origin: [0, 0], mesh: { gear: g.index, ...(dir !== -90 ? { direction: dir } : {}) }, generator: 'spur-rack@1' });
       }
-      const [m, b, x, y, zz] = n(v, 'm', 'b', 'x', 'y', 'z');
-      return withNode(ctx.doc, { kind: 'rack', module: m, teeth: Math.round(z), faceWidth: b, height: h, origin: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-rack@1' });
+      const [m, b, backlash, x, y, zz] = n(v, 'm', 'b', 'backlash', 'x', 'y', 'z');
+      return withNode(ctx.doc, { kind: 'rack', module: m, teeth: Math.round(z), faceWidth: b, height: h, ...(backlash > 0 ? { thicknessReduction: backlash } : {}), origin: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-rack@1' });
     },
   },
   {
