@@ -607,6 +607,18 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   overlapRatio: FiniteNumberSchema.optional(),
 });
 
+export const SheetHemNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-hem'),
+  parent: BodyRefSchema,
+  edges: z.tuple([z.string().min(1)]),
+  hemType: z.enum(['open', 'closed', 'teardrop', 'rolled']).optional(),
+  length: DimSchema.optional(),
+  gap: DimSchema.optional(),
+  radius: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  offsets: Dim2Schema.optional(),
+});
+
 export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-path-flange'),
   parent: BodyRefSchema.optional(),
@@ -897,6 +909,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
+  SheetHemNodeSchema,
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
   SheetPerforateNodeSchema,

@@ -165,6 +165,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
     case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°${node.cornerOverlap ? ` · ${node.cornerOverlap}` : ''}`;
+    case 'sheet-hem': {
+      const kind = node.hemType ?? 'open';
+      return kind === 'rolled'
+        ? `Hem · rolled R${n(node.radius ?? 2.5)} · ${fmt(node.angle ?? 250)}°`
+        : kind === 'teardrop'
+          ? `Hem · teardrop R${n(node.radius ?? 2)} · ${fmt(node.angle ?? 220)}°`
+          : `Hem · ${kind} ${n(node.length ?? 8)}`;
+    }
     case 'sheet-path-flange': {
       const span = node.height ?? node.length;
       const deg = node.angle ?? node.angleDegrees;

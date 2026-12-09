@@ -555,6 +555,57 @@ export function editFieldsMechanical(
       }
       return out;
     }
+    case 'sheet-hem': {
+      type H = Extract<ModelNode, { kind: 'sheet-hem' }>;
+      out.push({
+        kind: 'choice', key: 'hemType', label: 'Hem type',
+        options: [
+          { value: 'open', label: 'Open (180° + gap)' },
+          { value: 'closed', label: 'Closed (flat 180°)' },
+          { value: 'teardrop', label: 'Teardrop' },
+          { value: 'rolled', label: 'Rolled' },
+        ],
+        get: n => self<H>(n).hemType ?? 'open',
+        set: (n, v) => {
+          const cur = self<H>(n);
+          const hemType = v as NonNullable<H['hemType']>;
+          if (hemType === 'rolled') {
+            const next: H = { ...cur, hemType, radius: cur.radius ?? 2.5, angle: cur.angle ?? 250 };
+            delete next.length;
+            delete next.gap;
+            return replace(n, i, next);
+          }
+          if (hemType === 'teardrop') {
+            const next: H = { ...cur, hemType, length: 2, radius: cur.radius ?? 2, angle: Math.min(250, cur.angle ?? 220) };
+            delete next.gap;
+            return replace(n, i, next);
+          }
+          if (hemType === 'closed') {
+            const next: H = { ...cur, hemType, length: cur.length ?? 8 };
+            delete next.gap;
+            delete next.radius;
+            delete next.angle;
+            return replace(n, i, next);
+          }
+          const next: H = { ...cur, hemType: 'open', length: cur.length ?? 8, gap: cur.gap ?? 2 };
+          delete next.radius;
+          delete next.angle;
+          return replace(n, i, next);
+        },
+      });
+      const kind = node.hemType ?? 'open';
+      if (kind !== 'rolled') {
+        number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as H).length ?? 8), (n, v) => ({ ...(n as H), length: v }));
+      }
+      if (kind === 'open') {
+        number('gap', 'Gap', 'mm', (n, ctx) => ctx.num((n as H).gap ?? 2), (n, v) => ({ ...(n as H), gap: v }));
+      }
+      if (kind === 'teardrop' || kind === 'rolled') {
+        number('radius', 'Roll radius', 'mm', (n, ctx) => ctx.num((n as H).radius ?? (kind === 'rolled' ? 2.5 : 2)), (n, v) => ({ ...(n as H), radius: v }));
+        number('angle', 'Roll angle', '°', n => (n as H).angle ?? (kind === 'rolled' ? 250 : 220), (n, v) => ({ ...(n as H), angle: v }));
+      }
+      return out;
+    }
     case 'sheet-path-flange': {
       type PF = Extract<ModelNode, { kind: 'sheet-path-flange' }>;
       if (node.height !== undefined) number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as PF).height ?? 20), (n, v) => ({ ...(n as PF), height: v }));
