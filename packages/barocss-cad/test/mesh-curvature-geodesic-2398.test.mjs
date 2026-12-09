@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  computeMeshDiscreteCurvature,
+  computeMeshGeodesicField,
+} from '../dist/index.js';
+import {
+  computeMeshDiscreteCurvature as computeCurvatureFromMesh,
+} from '../dist/mesh/index.js';
+
+function buildIcosphere(radius, subdivisions) {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const raw = [
+    [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+    [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+    [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+  ];
+  const vertices = raw.map(([x, y, z]) => {
+    const l = Math.hypot(x, y, z);
+    return [(x / l) * radius, (y / l) * radius, (z / l) * radius];
+  });
+  let triangles = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+  ];
+  for (let s = 0; s < subdivisions; s++) {
+    const midCache = new Map();
+    const getMid = (a, b) => {
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (midCache.has(key)) return midCache.get(key);
+      const va = vertices[a];
+      const vb = vertices[b];
+      const mx = 0.5 * (va[0] + vb[0]);
+      const my = 0.5 * (va[1] + vb[1]);
+      const mz = 0.5 * (va[2] + vb[2]);
+      const l = Math.hypot(mx, my, mz);
+      const idx = vertices.length;
+      vertices.push([(mx / l) * radius, (my / l) * radius, (mz / l) * radius]);
+      midCache.set(key, idx);
+      return idx;
+    };
+    const next = [];
+    for (const [a, b, c] of triangles) {
+      const ab = getMid(a, b);
+      const bc = getMid(b, c);
+      const ca = getMid(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    triangles = next;
+  }
+  return { vertices, triangles };
+}
+
+test('Wave 24 Item 4 (#2398) — Discrete Mesh Curvature (Meyer et al.) & Geodesic Field', async (t) => {
+  await t.test('recovers analytical H=1/R, K=1/R^2, and Gauss-Bonnet 4*pi on subdivided sphere', () => {
+    assert.equal(computeCurvatureFromMesh, computeMeshDiscreteCurvature);
+
+    const R = 5.0;
+    const sphere = buildIcosphere(R, 2); // 162 vertices, 320 triangles
+    const curv = computeMeshDiscreteCurvature(sphere);
+
+    // Exact Gauss-Bonnet theorem for closed genus-0 sphere: sum(angle deficits) = 4*pi
+    assert.ok(Math.abs(curv.totalGaussianCurvature - 4 * Math.PI) < 1e-9);
+    // Analytical mean curvature H = 1/R = 0.2, Gaussian curvature K = 1/R^2 = 0.04
+    assert.ok(Math.abs(curv.meanAbsH - 1 / R) < 0.01);
+    assert.ok(Math.abs(curv.meanK - 1 / (R * R)) < 0.004);
+    // Convex spherical cap has shapeIndex near +1
+    assert.ok(curv.vertices[0].shapeIndex > 0.85);
+  });
+
+  await t.test('computes shortest geodesic distance field and antipodal path on subdivided sphere', () => {
+    const R = 10.0;
+    const sphere = buildIcosphere(R, 2);
+    // Vertex 0 is at (-1, phi, 0)/norm * R, vertex 3 is exact antipode (1, -phi, 0)/norm * R
+    const geo = computeMeshGeodesicField(sphere, [0], 3);
+
+    // True great-circle distance is pi * R = 31.4159; edge-graph Dijkstra is slightly above (~1.01..1.08x)
+    assert.ok(geo.targetDistance !== null);
+    assert.ok(geo.targetDistance > Math.PI * R * 0.99 && geo.targetDistance < Math.PI * R * 1.12);
+    assert.ok(geo.targetPathIndices !== null);
+    assert.equal(geo.targetPathIndices[0], 0);
+    assert.equal(geo.targetPathIndices[geo.targetPathIndices.length - 1], 3);
+  });
+});

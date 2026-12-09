@@ -2099,3 +2099,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeMeshDiscreteCurvature,
+  computeMeshGeodesicField,
+  type CurvatureMeshVec3,
+  type CurvatureTriangleMesh,
+  type MeshCurvatureVertex,
+  type MeshDiscreteCurvatureResult,
+  type MeshGeodesicFieldResult,
+} from './mesh/mesh-curvature-geodesic.js';

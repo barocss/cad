@@ -48,3 +48,12 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+export {
+  computeMeshDiscreteCurvature,
+  computeMeshGeodesicField,
+  type CurvatureMeshVec3,
+  type CurvatureTriangleMesh,
+  type MeshCurvatureVertex,
+  type MeshDiscreteCurvatureResult,
+  type MeshGeodesicFieldResult,
+} from './mesh-curvature-geodesic.js';
