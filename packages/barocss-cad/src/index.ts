@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHeatExchangerLmtd,
+  analyzeHeatExchangerNtu,
+  type HeatExchangerArrangement,
+  type HeatExchangerLmtdSpec,
+  type HeatExchangerLmtdResult,
+  type HeatExchangerNtuSpec,
+  type HeatExchangerNtuResult,
+} from './analysis/heat-exchanger-ntu.js';
