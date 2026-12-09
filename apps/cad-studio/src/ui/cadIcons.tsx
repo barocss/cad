@@ -249,6 +249,12 @@ export const CAD_ICONS: Record<string, ReactNode> = {
     const pts: XY[] = [[0, 0], ...arc(c, r + t, 270, 360, 6), [1, 0.95], [1 - t, 0.95], ...arc(c, r, 0, -90, 6), [0, t]];
     return prism(pts, 0, 1, { accent: i => i >= 1 && i < 10 });
   })()}</>,
+  // A plate with a 180° folded safety hem curled back over its edge in the accent colour.
+  'cad-sheet-hem': <>{(() => {
+    const t = 0.12, r = 0.13, c: XY = [0.76, t + r];
+    const pts: XY[] = [[0, 0], ...arc(c, r + t, 270, 450, 8), [0.34, t + 2 * r + t], [0.34, t + 2 * r], ...arc(c, r, 90, -90, 8), [0, t]];
+    return prism(pts, 0, 1, { accent: i => i >= 1 && i < 13 });
+  })()}</>,
   // Swept path flange along connected line and tangent arc edges.
   'cad-sheet-path-flange': <>{face(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]), TONE.top)}{line(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]))}{face(isoPath([[0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.45, 0.72], [0.65, 0.1, 0.72]]), 0, true)}{face(isoPath([[0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.95, 0.95, 0.72], [0.95, 0.45, 0.72]]), 0, true)}{ac(isoPath([[0.65, 0.1, 0.15], [0.65, 0.1, 0.72], [0.95, 0.45, 0.72], [0.95, 0.95, 0.72], [0.95, 0.95, 0.15]], false))}</>,
   // Formed stiffening bead raised on a sheet metal plate.

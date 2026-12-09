@@ -109,7 +109,9 @@ function develop(m: DevMap, p: V): XY {
 function angleOf(m: Extract<DevMap, { kind: 'cyl' }>, p: V): number {
   const d = sub(p, m.c), r = sub(d, scl(m.a, dot(d, m.a))), l = len(r);
   if (!(l > 0)) return 0;
-  return Math.atan2(m.sgn * dot(cross(m.d0, r), m.a) / l, dot(m.d0, r) / l);
+  let a = Math.atan2(m.sgn * dot(cross(m.d0, r), m.a) / l, dot(m.d0, r) / l);
+  if (a < -1e-6) a += 2 * Math.PI;
+  return Math.abs(a) <= 1e-12 ? 0 : a;
 }
 /** The image of a tangent vector v at p (the development's derivative), not normalised. */
 function developTangent(m: DevMap, p: V, v: V): XY {

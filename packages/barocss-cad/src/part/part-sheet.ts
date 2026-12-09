@@ -1,7 +1,7 @@
 // R5.3 (D226): the part model's sheet-metal features — base and contour flanges, corner reliefs and edge flanges — moved
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
-import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
+import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, hemSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
 import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from '../frame-sheet/sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
@@ -115,6 +115,51 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         ? { ...(cornerOverlap !== undefined ? { mode: cornerOverlap } : {}), ...(cornerGap !== undefined ? { cornerGap } : {}), ...(overlapRatio !== undefined ? { overlapRatio } : {}) }
         : undefined;
       return () => sheetFlange({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, trim, straight, off, relief, overlap, fail });
+    }
+    case 'sheet-hem': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a hem takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
+      const hemType = (f.hemType ?? 'open') as 'open' | 'closed' | 'teardrop' | 'rolled';
+      if (hemType !== 'open' && hemType !== 'closed' && hemType !== 'teardrop' && hemType !== 'rolled') {
+        fail('INPUT', 'hemType must be open, closed, teardrop, or rolled');
+      }
+      const T = sheet.thickness;
+      const offs = f.offsets === undefined ? [0, 0] : f.offsets as unknown;
+      if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
+      const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
+      let R: number;
+      let deg: number;
+      let straight: number;
+      if (hemType === 'open') {
+        const gap = f.gap === undefined ? 2 : dim(f.gap as CadPartDim, 'gap', true);
+        R = gap / 2;
+        deg = 180;
+        straight = f.length === undefined ? 8 : dim(f.length as CadPartDim, 'length', true);
+      } else if (hemType === 'closed') {
+        const minGap = Math.max(0.1, 0.1 * T);
+        R = minGap / 2;
+        deg = 180;
+        straight = f.length === undefined ? 8 : dim(f.length as CadPartDim, 'length', true);
+      } else if (hemType === 'teardrop') {
+        deg = f.angle === undefined ? 220 : Number(f.angle);
+        if (!Number.isFinite(deg) || deg < 185 || deg > 250) fail('PARAMETER', `[BEND_ANGLE] a teardrop hem bends between 185° and 250° (got ${deg}°)`);
+        R = f.radius === undefined ? 2 : dim(f.radius as CadPartDim, 'radius', true);
+        straight = f.length === undefined ? 2 : dim(f.length as CadPartDim, 'length', true);
+        const thCheck = deg * Math.PI / 180;
+        const tipY = R * (1 - Math.cos(thCheck)) + straight * Math.sin(thCheck);
+        if (!(tipY > 0.05)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] teardrop hem return leg (${straight} mm at ${deg}°) reaches the plate skin; reduce length or increase radius`);
+      } else {
+        deg = f.angle === undefined ? 250 : Number(f.angle);
+        if (!Number.isFinite(deg) || deg < 185 || deg > 270) fail('PARAMETER', `[BEND_ANGLE] a rolled hem bends between 185° and 270° (got ${deg}°)`);
+        R = f.radius === undefined ? 2.5 : dim(f.radius as CadPartDim, 'radius', true);
+        straight = 0;
+      }
+      const th = deg * Math.PI / 180;
+      const k = sheet.bendTable ? { kFactor: sheet.kFactor ?? 0.5 } : bendK(sheet, T, R, Math.min(th, Math.PI - 1e-3), 'the hem', fail);
+      return () => sheetHem({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, straight, off, fail });
     }
     case 'sheet-path-flange': {
       const resolvePathFromSegments = (rawSegs: unknown, closed: boolean, requireTangent: boolean): ConnectedPath2D => {
@@ -598,6 +643,61 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
     ...(overlap?.mode !== undefined ? { cornerOverlap: overlap.mode } : {}),
     ...(overlap?.cornerGap !== undefined ? { cornerGap: overlap.cornerGap } : {}),
     ...(overlap?.overlapRatio !== undefined ? { overlapRatio: overlap.overlapRatio } : {}),
+  };
+  return { kind: 'solid', parts: [{ solid: out!, sheet: { ...sheet, bends: [...sheet.bends, bend] } }] };
+}
+export function sheetHem(o: { part: Part; sheet: SheetReport; at: string; edge: string; T: number; K: { kFactor: number; use?: BendTableUse }; R: number; th: number; straight: number; off: [number, number]; fail: Tools['fail'] }): Result {
+  const { part, sheet, at, T, K, R, th, straight, off, fail } = o, brep = brepOf(part, 'target');
+  const e = edgeNamed(brep, o.edge, fail);
+  const ends = e.curve.controlPoints, A = ends[0], B = ends[ends.length - 1], Le = len(sub(B, A));
+  const tol = 1e-9 * Math.max(1, ...A.map(Math.abs), ...B.map(Math.abs));
+  if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a hem goes on a straight edge`);
+  const u = scale(sub(B, A), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
+  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
+  let frame: { n: Point; m: Point; S: number } | null = null;
+  for (const [s, k] of [[0, 1], [1, 0]] as const) {
+    const gs = geos[s], ge = geos[k];
+    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
+    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, A), ge.n));
+    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, A, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
+  }
+  if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
+  const { n, m } = frame, w = cross(m, n), zB = dot(sub(B, A), w), zlo = Math.min(0, zB), zhi = Math.max(0, zB);
+  const z0 = zlo + (zB > 0 ? off[0] : off[1]), z1 = zhi - (zB > 0 ? off[1] : off[0]);
+  if (!(z1 - z0 > 1e-6)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] offsets ${off[0]} and ${off[1]} leave nothing of the ${+Le.toFixed(6)} mm edge`);
+  const F: BrepAffine['matrix'] = [m[0], n[0], w[0], m[1], n[1], w[1], m[2], n[2], w[2]];
+  const sec = hemSection(at, T, R, th, straight);
+  const piece: Solid = affine(
+    { kind: 'upright', solid: prismaticFromProfile({ outer: [...sec.segments], height: z1 - z0, from: z0, tag: at, names: { outer: [...sec.names], bottom: `${at}.start`, top: `${at}.end` } }) },
+    F,
+    A,
+  );
+  let out: Solid;
+  try { out = boolean(part.solid, piece, 'union', at); }
+  catch (cause) {
+    if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) {
+      fail('GEOMETRY', `[FLANGES_COLLIDE] the hem on ${e.name} collides with another bend or wall of the sheet`);
+    }
+    throw cause;
+  }
+  const pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
+  if (pieces > 1) fail('GEOMETRY', `[SHEET_IN_PIECES] the hem on ${e.name} left the sheet in ${pieces} pieces`);
+  const vp = exactVolume(part.solid), vf = exactVolume(piece), vu = exactVolume(out!);
+  if (vp + vf - vu > 1e-8 * (vp + vf)) fail('GEOMETRY', `[FLANGES_COLLIDE] the hem on ${e.name} overlaps the sheet by ${+(vp + vf - vu).toPrecision(6)} mm³`);
+  const c = add(A, add(scale(m, sec.center[0]), scale(n, sec.center[1])));
+  const bend = {
+    authoredFlange: { featureId: at },
+    name: `${at}.bend`,
+    inner: `${at}.bend.inner`,
+    outer: `${at}.bend.outer`,
+    radius: R,
+    angle: th * 180 / Math.PI,
+    axis: { origin: c, direction: w },
+    allowance: bendAllowance(th, R, T, K.kFactor),
+    setback: 0,
+    deduction: 0,
+    kFactor: K.kFactor,
+    ...(K.use ? { table: K.use } : {}),
   };
   return { kind: 'solid', parts: [{ solid: out!, sheet: { ...sheet, bends: [...sheet.bends, bend] } }] };
 }

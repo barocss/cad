@@ -595,6 +595,18 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...(node.overlapRatio !== undefined ? { overlapRatio: node.overlapRatio } : {}),
       };
     }
+    case 'sheet-hem': return {
+      ...at,
+      kind: 'sheet-hem',
+      target: ref(node.parent),
+      edge: node.edges[0],
+      ...(node.hemType ? { hemType: node.hemType } : {}),
+      ...(node.length !== undefined ? { length: node.length } : {}),
+      ...(node.gap !== undefined ? { gap: node.gap } : {}),
+      ...(node.radius !== undefined ? { radius: node.radius } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.offsets ? { offsets: node.offsets } : {}),
+    };
     case 'sheet-path-flange': {
       const angle = node.angle ?? node.angleDegrees;
       return {

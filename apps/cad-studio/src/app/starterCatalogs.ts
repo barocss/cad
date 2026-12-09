@@ -160,7 +160,7 @@ export function studioCommandAvailability(cmd: Command, ctx: Ctx): { ok: true } 
 export function starterCommandForPrereq(commandId: string, rawReason: string, doc?: StudioDoc): DomainStarterAction | null {
   const lower = rawReason.toLowerCase();
   if (
-    (commandId === 'sheet-flange' || commandId === 'sheet-path-flange' || commandId === 'sheet-corner-relief'
+    (commandId === 'sheet-flange' || commandId === 'sheet-hem' || commandId === 'sheet-path-flange' || commandId === 'sheet-corner-relief'
       || commandId === 'sheet-bead' || commandId === 'sheet-perforate')
     && /\bsheet\b/.test(lower)
   ) {

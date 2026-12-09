@@ -729,4 +729,112 @@ export const sheetPerforateCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function sheetHemHandles(body: BodyResult, edge: DisplayEdge, v: Values): HandleSpec[] {
+  const frame = sheetFlangeFrame(body, edge);
+  if (!frame || !body.sheet) return [];
+  const T = body.sheet.thickness;
+  const hemType = String(v.hemType ?? 'open');
+  const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+  if (!Number.isFinite(o0) || !Number.isFinite(o1)) return [];
+  const mid = scale(add(frame.a, frame.b), 0.5);
+  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const out: HandleSpec[] = [];
+  if (hemType === 'open' || hemType === 'closed') {
+    const length = Number(v.length ?? 8);
+    const gap = hemType === 'open' ? Number(v.gap ?? 2) : Math.max(0.1, 0.1 * T);
+    if (!Number.isFinite(length) || !Number.isFinite(gap)) return [];
+    const R = gap / 2;
+    const retDir = cleanZero(scale(frame.m, -1));
+    const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, -length), scale(frame.n, 2 * R + T / 2))));
+    if (finite3(tipAt) && finite3(retDir)) out.push({ key: 'length', at: tipAt, dir: retDir, min: 0.5, step: 0.5 });
+    if (hemType === 'open') {
+      const gapAt = cleanZero(add(hingeMid, add(scale(frame.m, -length / 2), scale(frame.n, 2 * R + T))));
+      if (finite3(gapAt) && finite3(frame.n)) out.push({ key: 'gap', at: gapAt, dir: frame.n, min: 0.2, step: 0.5 });
+    }
+  } else {
+    const radius = Number(v.radius ?? (hemType === 'rolled' ? 2.5 : 2));
+    const angle = Number(v.angle ?? (hemType === 'rolled' ? 250 : 220));
+    if (!Number.isFinite(radius) || !Number.isFinite(angle)) return [];
+    const radAt = cleanZero(add(hingeMid, add(scale(frame.m, radius + T), scale(frame.n, radius))));
+    if (finite3(radAt) && finite3(frame.m)) out.push({ key: 'radius', at: radAt, dir: frame.m, min: 0.5, step: 0.5 });
+    if (hemType === 'teardrop') {
+      const length = Number(v.length ?? 2);
+      const th = angle * Math.PI / 180;
+      const cos = Math.cos(th), sin = Math.sin(th);
+      const legDir = cleanZero(add(scale(frame.m, cos), scale(frame.n, sin)));
+      const xTip = (radius + T / 2) * sin + length * cos;
+      const yTip = radius - (radius + T / 2) * cos + length * sin;
+      const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(frame.n, yTip))));
+      if (Number.isFinite(length) && finite3(tipAt) && finite3(legDir)) {
+        out.push({ key: 'length', at: tipAt, dir: legDir, min: 0.2, step: 0.5 });
+      }
+    }
+  }
+  return out;
+}
+
+const HEM_PICK = 'Pick one straight edge on the skin of a sheet-metal body.';
+export const sheetHemCommand: Command = {
+  id: 'sheet-hem', label: 'Hem', icon: 'cad-sheet-hem', group: 'modify', keywords: 'sheet metal hem fold rolled teardrop open closed safety edge',
+  hint: 'Fold a straight sheet-metal edge back onto itself (Open, Closed, Teardrop, or Rolled) with exact flat-pattern unfolding',
+  available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
+  fields: () => [
+    { key: 'hemType', label: 'Hem type', kind: 'choice', options: [
+      { value: 'open', label: 'Open (180° + gap)' },
+      { value: 'closed', label: 'Closed (flat 180°)' },
+      { value: 'teardrop', label: 'Teardrop' },
+      { value: 'rolled', label: 'Rolled' },
+    ] },
+    { key: 'length', label: 'Length', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => v.hemType !== 'rolled' },
+    { key: 'gap', label: 'Gap', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => (v.hemType ?? 'open') === 'open' },
+    { key: 'radius', label: 'Roll radius', kind: 'mm', min: 0.5, step: 0.5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
+    { key: 'angle', label: 'Roll angle', kind: 'deg', min: 185, max: 270, step: 5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
+    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+  ],
+  defaults: () => ({ hemType: 'open', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 }),
+  derive: (_ctx, v, changed) => {
+    if (!changed.includes('hemType')) return v;
+    if (v.hemType === 'teardrop') return { ...v, length: 2, radius: 2, angle: 220 };
+    if (v.hemType === 'rolled') return { ...v, radius: 2.5, angle: 250 };
+    if (v.hemType === 'open' || v.hemType === 'closed') {
+      return { ...v, length: Number(v.length) < 3 ? 8 : v.length };
+    }
+    return v;
+  },
+  steps: ctx => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? HEM_PICK, done: !problem }];
+  },
+  handles: (ctx, v) => {
+    const p = sheetEdge(ctx);
+    if (!p || flangeEdgeProblem(p)) return [];
+    return sheetHemHandles(p.body, p.edge, v);
+  },
+  build: (ctx, v) => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    if (!p || problem) throw refusal('SHEET_PICK', problem ?? HEM_PICK);
+    const hemType = (v.hemType === 'closed' || v.hemType === 'teardrop' || v.hemType === 'rolled' ? v.hemType : 'open') as 'open' | 'closed' | 'teardrop' | 'rolled';
+    const length = Number(v.length ?? 8), gap = Number(v.gap ?? 2), radius = Number(v.radius ?? 2), angle = Number(v.angle ?? 220);
+    const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+    if (hemType !== 'rolled' && !(length > 0)) throw refusal('SHEET_VALUE', 'Give the hem a length above 0 mm.');
+    if (hemType === 'open' && !(gap > 0)) throw refusal('SHEET_VALUE', 'Give an open hem a gap above 0 mm.');
+    if ((hemType === 'teardrop' || hemType === 'rolled') && !(radius > 0)) throw refusal('SHEET_VALUE', 'Give the hem a roll radius above 0 mm.');
+    if (hemType === 'teardrop' && !(angle >= 185 && angle <= 250)) throw refusal('SHEET_VALUE', 'A teardrop hem bends between 185° and 250°.');
+    if (hemType === 'rolled' && !(angle >= 185 && angle <= 270)) throw refusal('SHEET_VALUE', 'A rolled hem bends between 185° and 270°.');
+    const partWidth = o0 > 0 || o1 > 0;
+    const node: ModelNode = {
+      kind: 'sheet-hem',
+      parent: refOf(p.body),
+      edges: [p.edge.names[0]],
+      hemType,
+      ...(hemType !== 'rolled' ? { length } : {}),
+      ...(hemType === 'open' ? { gap } : {}),
+      ...(hemType === 'teardrop' || hemType === 'rolled' ? { radius, angle } : {}),
+      ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetHemCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];

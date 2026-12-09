@@ -295,6 +295,42 @@ export function flangeSection(id: string, thickness: number, radius: number, ang
   };
 }
 
+/**
+ * The section of a sheet-metal hem (180°–270° return fold) in its edge frame:
+ * plate lies at x ≤ 0 between y = −T and picked skin y = 0; bend starts at x = 0 with inner radius R,
+ * sweeps `angle` radians CCW (split into ≤ 90° arcs for exact rational geometry), and adds an optional
+ * straight return leg `straight` mm long (0 for a rolled hem).
+ */
+export function hemSection(id: string, thickness: number, radius: number, angle: number, straight: number): FlangeSection {
+  const T = thickness, c: XY = [0, radius];
+  const spans = Math.max(2, Math.ceil(angle / (Math.PI / 2)));
+  const ptAt = (r: number, phi: number): XY => [r * Math.sin(phi), radius - r * Math.cos(phi)];
+  const d: XY = [Math.cos(angle), Math.sin(angle)];
+  const piEnd = ptAt(radius, angle), poEnd = ptAt(radius + T, angle);
+  const segments: ProfileSegmentInput[] = [{ kind: 'line', start: [0, -T] }];
+  const names: string[] = [`${id}.root`];
+  for (let i = 0; i < spans; i++) {
+    segments.push({ kind: 'arc', start: ptAt(radius, (angle * i) / spans), center: c, direction: 'ccw' });
+    names.push(spans > 1 ? `${id}.bend.inner#${i + 1}` : `${id}.bend.inner`);
+  }
+  if (straight > 0) {
+    segments.push(
+      { kind: 'line', start: piEnd },
+      { kind: 'line', start: [piEnd[0] + straight * d[0], piEnd[1] + straight * d[1]] },
+      { kind: 'line', start: [poEnd[0] + straight * d[0], poEnd[1] + straight * d[1]] },
+    );
+    names.push(`${id}.leg.inner`, `${id}.tip`, `${id}.leg.outer`);
+  } else {
+    segments.push({ kind: 'line', start: piEnd });
+    names.push(`${id}.tip`);
+  }
+  for (let i = spans; i > 0; i--) {
+    segments.push({ kind: 'arc', start: ptAt(radius + T, (angle * i) / spans), center: c, direction: 'cw' });
+    names.push(spans > 1 ? `${id}.bend.outer#${spans - i + 1}` : `${id}.bend.outer`);
+  }
+  return { segments, names, center: c };
+}
+
 // ---- bend tables (R12.4, D120) ------------------------------------------------------------------------------------------
 /** Where a table's values come from: a named source (its page, the date it was read), cited by id from its rows. */
 export interface BendTableSource { readonly id: string; readonly label: string; readonly url?: string; readonly read?: string; readonly note?: string }
