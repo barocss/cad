@@ -1467,24 +1467,43 @@ const allCommands: Command[] = [
     },
     defaults: ctx => {
       const printers = allPrinterProfiles(ctx.printers);
+      const target = singlePrintTargetBody(ctx);
+      let ext: [number, number, number] | null = null;
+      if (target) {
+        const { min, max } = target.mesh.bounds;
+        ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+      }
       let chosen = printerProfile(ctx.doc.printer, ctx.printers);
       if (!chosen) {
-        const target = singlePrintTargetBody(ctx);
-        if (target) {
-          const { min, max } = target.mesh.bounds;
-          const ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        if (ext) {
           chosen = printers.find(p => ext[0] > p.buildVolume[0] + 1e-6 || ext[1] > p.buildVolume[1] + 1e-6 || ext[2] > p.buildVolume[2] + 1e-6);
         }
         chosen ??= printers[0];
       }
+      const fit = processProfile(ctx.doc.process ?? chosen?.process)?.thresholds.fitGap?.value ?? 0.3;
+      let d = 6;
+      let wall = 2;
+      let length = 20;
+      if (ext) {
+        const minDim = Math.min(ext[0], ext[1], ext[2]);
+        const maxDim = Math.max(ext[0], ext[1], ext[2]);
+        if (minDim > 0 && minDim < 12) {
+          wall = Math.max(0.8, Math.min(2, Math.floor((minDim * 0.14) * 2) / 2));
+          const maxD = minDim - 2 * (wall + fit) - 1;
+          d = Math.max(1.5, Math.min(6, Math.floor(maxD * 2) / 2));
+        }
+        if (maxDim > 0 && maxDim < 50) {
+          length = Math.max(4, Math.min(20, Math.floor(maxDim * 0.4)));
+        }
+      }
       return {
         printer: chosen?.id ?? '',
         connector: 'dowel',
-        d: 6,
-        length: 20,
+        d,
+        length,
         count: 2,
-        fit: processProfile(ctx.doc.process ?? chosen?.process)?.thresholds.fitGap?.value ?? 0.3,
-        wall: 2,
+        fit,
+        wall,
       };
     },
     handles: (ctx, v) => {

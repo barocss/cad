@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commandById, type Ctx } from '../src/app/commands';
-import { rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
+import { rectanglePart, starterDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 
 test('#1982 split-bed exposes Printer selector and auto-selects a printer whose bed the part exceeds when doc.printer is unset', () => {
@@ -70,4 +70,25 @@ test('#1982 cell-grid ignores unrelated document sketches when selection.sketche
   const overriddenNode = overridden.nodes.at(-1);
   assert.equal(overriddenNode?.kind, 'cell-grid');
   assert.equal('sketch' in overriddenNode! ? overriddenNode.sketch : undefined, undefined);
+});
+
+test('#2170 split-bed defaults auto-fit thin 8 mm starter Bracket-01 without NO_ROOM refusal', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok && ev.bodies.length === 1);
+  const cmd = commandById('split-bed')!;
+  const ctx: Ctx = {
+    doc,
+    bodies: ev.bodies,
+    selection: { faces: [], edges: [], bodies: [0] },
+    printers: [{ id: 'tiny-60', label: 'Tiny 60', process: 'fdm-pla', buildVolume: [60, 60, 60] }],
+  };
+  const defaults = cmd.defaults!(ctx);
+  assert.equal(defaults.printer, 'tiny-60');
+  assert.ok(Number(defaults.d) < 6, `expected thin-part Pin Ø < 6 mm, got ${defaults.d}`);
+  assert.ok(Number(defaults.wall) < 2, `expected thin-part Wall < 2 mm, got ${defaults.wall}`);
+  const built = cmd.build!(ctx, defaults);
+  const splitEv = evaluateDoc(built, 2);
+  assert.ok(splitEv.ok, splitEv.ok ? '' : `${splitEv.error.title}: ${splitEv.error.hint}`);
+  assert.ok(splitEv.bodies.length >= 2, `expected split pieces + pins, got ${splitEv.bodies.length}`);
 });
