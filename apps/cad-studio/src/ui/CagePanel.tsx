@@ -47,7 +47,8 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
   const slide = loopDraft?.kind === 'slide' ? loopDraft : null;
   const ratioLabel = slide ? 'Slide ratio' : 'Loop ratio';
   const insetLabel = s.sel.faces.length > 1 ? 'Inset region' : 'Inset face';
-  const pickedEdges = selectedCageEdges(s), sharpCount = pickedEdges.filter(edge => edge.sharp).length;
+  const pickedEdges = selectedCageEdges(s), sharpCount = pickedEdges.filter(edge => edge.sharp).length, semiSharpCount = pickedEdges.filter(edge => !edge.sharp && edge.weight > 0).length;
+  const avgCreaseWeight = pickedEdges.length ? Math.round(pickedEdges.reduce((sum, edge) => sum + edge.weight, 0) / pickedEdges.length) : 0;
   const localFrames = s.mode === 'edge' ? EDGE_DRAG_FRAMES : FACE_DRAG_FRAMES;
   const chosenFrame = localFrames.find(frame => frame.value === dragSettings.dragFrame);
   const pivot = dragSettings.pivot;
@@ -103,10 +104,19 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
     <div className={FIELD}><span>Picked</span> <b aria-label="Picked">{what}</b></div>
     {centre && <div className="muted small" aria-label="Picked cage centre">Picked centre: ({centre.map(value => Number(value.toFixed(3))).join(', ')}) mm</div>}
     {pickedEdges.length > 0 && <details className="small" aria-label="Picked edge creases">
-      <summary className={focusClass}>Picked edges: {sharpCount} sharp · {pickedEdges.length - sharpCount} smooth</summary>
-      <ul className="max-h-24 overflow-y-auto" aria-label="Individual picked edges">{pickedEdges.map(({ edge, centre: midpoint, sharp }) =>
-        <li key={edge.join(':')}>Edge {edge.join('–')}: <b>{sharp ? 'Sharp' : 'Smooth'}</b> · ({midpoint.map(value => Number(value.toFixed(3))).join(', ')}) mm</li>)}</ul>
+      <summary className={focusClass}>Picked edges: {sharpCount} sharp{semiSharpCount ? ` · ${semiSharpCount} semi-sharp` : ''} · {pickedEdges.length - sharpCount - semiSharpCount} smooth</summary>
+      <ul className="max-h-24 overflow-y-auto" aria-label="Individual picked edges">{pickedEdges.map(({ edge, centre: midpoint, sharp, weight }) =>
+        <li key={edge.join(':')}>Edge {edge.join('–')}: <b>{sharp ? 'Sharp' : weight > 0 ? `Semi-sharp (${weight}%)` : 'Smooth'}</b> · ({midpoint.map(value => Number(value.toFixed(3))).join(', ')}) mm</li>)}</ul>
     </details>}
+    {pickedEdges.length > 0 && <div className="space-y-1" role="group" aria-label="Crease weight">
+      <label className={FIELD}><span>Crease weight</span><span className="muted small">{avgCreaseWeight}%</span></label>
+      <input type="range" min={0} max={100} step={5} aria-label="Crease weight percentage" value={avgCreaseWeight} disabled={dragging}
+        onChange={e => editor.setCreaseWeight(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
+      <div className="flex flex-wrap gap-1">{([0, 25, 50, 75, 100] as const).map(pct =>
+        <Button key={pct} variant="ghost" aria-label={`Set crease weight ${pct}%`} disabled={dragging}
+          style={avgCreaseWeight === pct ? activeStyle : undefined}
+          onClick={() => editor.setCreaseWeight(pct)}>{pct === 0 ? '0%' : pct === 100 ? '100%' : `${pct}%`}</Button>)}</div>
+    </div>}
     <div className="cage-ops">{OPS.map(o => {
       if (o.op === 'select-linked-within-creases' && s.mode !== 'face') return null;
       const readiness = o.op === 'select-path' ? { ok: s.mode === 'vertex' && s.sel.vertices.length === 2, reason: 'Pick exactly two vertices (Shift-click the second). Select the fewest-edge path, not the shortest distance.' } : o.op === 'fill' || o.op === 'bridge' ? cageBoundaryReadiness(s, o.op) : o.op === 'weld-near' ? { ok: selectedVertices(s).length >= 2, reason: selectedVertices(s).length < 2 ? 'Pick at least two vertices (or edges/faces containing them) before Weld near.' : 'Merge picked vertices within 0.01 mm.' } : null;

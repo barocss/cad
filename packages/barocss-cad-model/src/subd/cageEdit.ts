@@ -6,21 +6,95 @@ import { normalizedCageDirection } from './cageLocalDirection';
 // session's undo; Done writes the node once (one step of the document's undo, the same timeline feature).
 import {
   boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
-  mirrorCage, moveVertices, selectionVertices, setCreases, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis,
+  mirrorCage, moveVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage,
 } from '@barocss/cad';
 
 import { planCageEdgeSlide, slideEdgeLoop, type CageEdgeSlideDirections } from './cageEdgeSlide';
 import { insetPlanarRegion } from './cageInset';
 
-import { emptyCageSel, type CageMode, type CageSelection, type CageSession, type StudioCage } from './cageTypes';
+import { emptyCageSel, type CageMode, type CageSelection, type CageSession, type StudioCage, type WeightedCageCrease } from './cageTypes';
 export { emptyCageSel };
-export type { CageMode, CageSelection, CageSession, StudioCage };
+export type { CageMode, CageSelection, CageSession, StudioCage, WeightedCageCrease };
 export type CageHit = { kind: 'vertex'; v: number } | { kind: 'edge'; a: number; b: number } | { kind: 'face'; f: number };
+
+const MAX_SEMI_SHARP = 2;
+const ek = (a: number, b: number) => a < b ? `${a}_${b}` : `${b}_${a}`;
+
+/** Convert Rhino-style crease weight percentage (0..100) to DeRose–Kass–Truong sharpness (0..2, Infinity at 100%). */
+export function creasePercentToSharpness(percent: number): number {
+  const pct = Math.max(0, Math.min(100, Math.round(percent)));
+  if (pct <= 0) return 0;
+  if (pct >= 100) return Infinity;
+  return Number(((pct / 100) * MAX_SEMI_SHARP).toFixed(2));
+}
+
+/** Convert DeRose–Kass–Truong sharpness back to integer crease weight percentage (0..100). */
+export function sharpnessToCreasePercent(sharpness: number): number {
+  if (!Number.isFinite(sharpness) || sharpness >= 10) return 100;
+  if (sharpness <= 0) return 0;
+  return Math.max(1, Math.min(99, Math.round((sharpness / MAX_SEMI_SHARP) * 100)));
+}
 
 /** The session without its mirror (so a step can set or drop it). */
 const unmirrored = (s: CageSession): Omit<CageSession, 'mirror'> => { const out: { mirror?: MirrorAxis } & Omit<CageSession, 'mirror'> = { ...s }; delete out.mirror; return out; };
-const plain = (c: Cage): StudioCage => ({ positions: [...c.positions], faces: c.faces.map(f => [...f]), ...(c.creases?.length ? { creases: c.creases.map(([a, b]) => [a, b] as [number, number]) } : {}) });
-const ek = (a: number, b: number) => a < b ? `${a}_${b}` : `${b}_${a}`;
+const plain = (c: Cage | StudioCage, carryWeighted?: readonly WeightedCageCrease[]): StudioCage => {
+  const creases = c.creases?.length ? c.creases.map(([a, b]) => [a, b] as [number, number]) : undefined;
+  const rawWeighted = carryWeighted ?? (c as StudioCage).weightedCreases;
+  let weightedCreases: WeightedCageCrease[] | undefined;
+  if (rawWeighted?.length) {
+    const sharpSet = new Set((creases ?? []).map(([a, b]) => ek(a, b)));
+    const nv = Math.floor(c.positions.length / 3);
+    let edgeSet: Set<string> | null = null;
+    try {
+      const topo = cageTopology(c);
+      edgeSet = new Set(topo.edges.keys());
+    } catch {
+      edgeSet = null;
+    }
+    const kept: WeightedCageCrease[] = [];
+    const seen = new Set<string>();
+    for (const wc of rawWeighted) {
+      const [a, b] = wc.edge;
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a >= nv || b >= nv || a === b) continue;
+      if (!Number.isFinite(wc.sharpness) || wc.sharpness <= 0) continue;
+      const key = ek(a, b);
+      if (sharpSet.has(key) || seen.has(key)) continue;
+      if (edgeSet && !edgeSet.has(key)) continue;
+      seen.add(key);
+      kept.push({ edge: [Math.min(a, b), Math.max(a, b)], sharpness: wc.sharpness });
+    }
+    if (kept.length) weightedCreases = kept;
+  }
+  return {
+    positions: [...c.positions],
+    faces: c.faces.map(f => [...f]),
+    ...(creases ? { creases } : {}),
+    ...(weightedCreases ? { weightedCreases } : {}),
+  };
+};
+
+/** Mirror a StudioCage including both binary infinite creases and weighted semi-sharp creases. */
+export function mirrorStudioCage(half: StudioCage, axis: MirrorAxis, tolerance = 1e-9): StudioCage {
+  const mirrored = mirrorCage(half, axis, tolerance);
+  if (!half.weightedCreases?.length) return plain(mirrored);
+  const k = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const nv = Math.floor(half.positions.length / 3);
+  const copy = new Int32Array(nv);
+  let next = nv;
+  for (let v = 0; v < nv; v++) {
+    if (Math.abs(half.positions[3 * v + k]) <= tolerance) copy[v] = v;
+    else copy[v] = next++;
+  }
+  const weighted: WeightedCageCrease[] = [];
+  for (const wc of half.weightedCreases) {
+    const [a, b] = wc.edge;
+    weighted.push({ edge: [a, b], sharpness: wc.sharpness });
+    if (copy[a] !== a || copy[b] !== b) {
+      weighted.push({ edge: [copy[a], copy[b]], sharpness: wc.sharpness });
+    }
+  }
+  return plain(mirrored, weighted);
+}
 
 export function startSession(node: number, cage: StudioCage, mirror?: MirrorAxis): CageSession {
   return { node, cage: plain(cage), ...(mirror ? { mirror } : {}), start: { cage: plain(cage), ...(mirror ? { mirror } : {}) }, mode: 'vertex', sel: emptyCageSel, smooth: true, undo: [], redo: [] };
@@ -30,6 +104,8 @@ export interface SelectedCageEdge {
   readonly edge: readonly [number, number];
   readonly centre: readonly [number, number, number];
   readonly sharp: boolean;
+  /** Rhino-style crease weight percentage: 0 (smooth), 1..99 (semi-sharp), 100 (infinitely sharp). */
+  readonly weight: number;
 }
 /** Inspection only. Invalid references/coordinates return no details rather than a misleading partial list. */
 export function selectedCageEdges(s: CageSession): readonly SelectedCageEdge[] {
@@ -40,6 +116,7 @@ export function selectedCageEdges(s: CageSession): readonly SelectedCageEdge[] {
   if (!s.sel.edges.length && s.sel.faces.some(f => !Number.isInteger(f) || f < 0 || f >= c.faces.length)) return [];
   const edges = s.sel.edges.length ? s.sel.edges : s.sel.faces.flatMap(f => c.faces[f].map((v, i, F) => [v, F[(i + 1) % F.length]] as [number, number]));
   const topology = cageTopology(c), creases = new Set((c.creases ?? []).map(([a, b]) => ek(a, b)));
+  const weighted = new Map((c.weightedCreases ?? []).map(wc => [ek(wc.edge[0], wc.edge[1]), wc.sharpness]));
   const seen = new Set<string>(), details: SelectedCageEdge[] = [];
   for (const [a, b] of edges) {
     if (!vertex(a) || !vertex(b) || a === b) return [];
@@ -50,12 +127,14 @@ export function selectedCageEdges(s: CageSession): readonly SelectedCageEdge[] {
     if (ends.some(v => [0, 1, 2].some(axis => !Number.isFinite(c.positions[3 * v + axis])))) return [];
     // Halving first avoids overflow for finite endpoints with large coordinates.
     const centre: [number, number, number] = [0, 1, 2].map(axis => c.positions[3 * e.a + axis] / 2 + c.positions[3 * e.b + axis] / 2) as [number, number, number];
-    details.push({ edge: [e.a, e.b], centre, sharp: creases.has(key) }); seen.add(key);
+    const sharp = creases.has(key);
+    const weight = sharp ? 100 : weighted.has(key) ? sharpnessToCreasePercent(weighted.get(key)!) : 0;
+    details.push({ edge: [e.a, e.b], centre, sharp, weight }); seen.add(key);
   }
   return details;
 }
 /** The cage the kernel builds: the half mirrored, else as edited. */
-export const fullCage = (s: Pick<CageSession, 'cage' | 'mirror'>): StudioCage => s.mirror ? plain(mirrorCage(s.cage, s.mirror)) : s.cage;
+export const fullCage = (s: Pick<CageSession, 'cage' | 'mirror'>): StudioCage => s.mirror ? mirrorStudioCage(s.cage, s.mirror) : s.cage;
 /** Selection-changing operations follow their actual result; an empty selection preserves the active mode. */
 const selectionMode = (sel: CageSelection, fallback: CageMode): CageMode => sel.faces.length ? 'face' : sel.edges.length ? 'edge' : sel.vertices.length ? 'vertex' : fallback;
 /** A step: the new cage (and mirror and selection) with the old one on the undo stack. */
@@ -270,16 +349,16 @@ export function dragged(s: CageSession, delta: readonly number[], extrude: boole
     // (Mirrored: no wall along the open side on the plane, and what is on the plane stays there.)
     const plane = new Set(onPlane(s)), e = extrudeFaces(s.cage, s.sel.faces, 0, s.mirror ? (a, b) => plane.has(a) && plane.has(b) : undefined);
     const moved = moveVertices(e.cage, e.vertices, delta);
-    return { cage: plain(s.mirror ? keepOnPlane(moved, s.mirror, onPlane({ cage: plain(e.cage), mirror: s.mirror })) : moved), sel: { ...emptyCageSel, faces: e.faces } };
+    return { cage: plain(s.mirror ? keepOnPlane(moved, s.mirror, onPlane({ cage: plain(e.cage, s.cage.weightedCreases), mirror: s.mirror })) : moved, s.cage.weightedCreases), sel: { ...emptyCageSel, faces: e.faces } };
   }
   if (extrude && s.sel.edges.length) {
-    const e = extrudeEdges(s.cage, s.sel.edges, delta), c = plain(e.cage), t = cageTopology(c);
+    const e = extrudeEdges(s.cage, s.sel.edges, delta), c = plain(e.cage, s.cage.weightedCreases), t = cageTopology(c);
     // (The new edges: those between the new vertices, the extrusion's open end.)
     const edges = [...t.edges.values()].filter(x => e.vertices.includes(x.a) && e.vertices.includes(x.b)).map(x => [x.a, x.b] as [number, number]);
     return { cage: c, sel: { ...emptyCageSel, edges } };
   }
   const plane = onPlane(s);
-  return { cage: plain(keepOnPlane(moveVertices(s.cage, selectedVertices(s), delta), s.mirror ?? 'x', plane)), sel: s.sel };
+  return { cage: plain(keepOnPlane(moveVertices(s.cage, selectedVertices(s), delta), s.mirror ?? 'x', plane), s.cage.weightedCreases), sel: s.sel };
 }
 /** A drag let go: one step. */
 export function commitDrag(s: CageSession, delta: readonly number[], extrude: boolean): CageSession {
@@ -432,7 +511,7 @@ export function transformCageSelection(s: CageSession, transform: CageSelectionT
     }
     for (let k = 0; k < 3; k++) positions[3 * v + k] = q[k] + transform.pivot[k];
   }
-  const result = plain(keepOnPlane({ ...c, positions }, s.mirror ?? 'x', onPlane(s)));
+  const result = plain(keepOnPlane({ ...c, positions }, s.mirror ?? 'x', onPlane(s)), c.weightedCreases);
   if (result.positions.some(v => !Number.isFinite(v))) throw new SubdError('INPUT', 'transform: coordinates overflow; reduce the value or change pivot');
   if (result.positions.every((v, i) => v === c.positions[i])) return s;
   return step(s, result, s.sel);
@@ -518,10 +597,13 @@ export function runOp(s: CageSession, op: CageOp, tolerance = 0.01, t = 0.5): Ca
       if (!edges.length) throw new SubdError('INPUT', 'crease: pick edges (or faces: their sides)');
       // Always ask the kernel first: even an apparent no-op must reject invalid picked edges.
       const out = setCreases(c, edges, op === 'crease');
+      const targetKeys = new Set(edges.map(([a, b]) => ek(a, b)));
+      const nextWeighted = (c.weightedCreases ?? []).filter(wc => !targetKeys.has(ek(wc.edge[0], wc.edge[1])));
       const before = new Set((c.creases ?? []).map(([a, b]) => ek(a, b)));
       const after = new Set((out.creases ?? []).map(([a, b]) => ek(a, b)));
-      if (before.size === after.size && [...before].every(key => after.has(key))) return s;
-      return step(s, plain(out), s.sel);
+      const weightedChanged = nextWeighted.length !== (c.weightedCreases?.length ?? 0);
+      if (!weightedChanged && before.size === after.size && [...before].every(key => after.has(key))) return s;
+      return step(s, plain(out, nextWeighted), s.sel);
     }
     case 'delete': {
       if (!sel.faces.length) throw new SubdError('INPUT', 'delete: pick faces');
@@ -535,6 +617,40 @@ export function runOp(s: CageSession, op: CageOp, tolerance = 0.01, t = 0.5): Ca
     }
   }
 }
+/** Set Rhino-style crease weight (0% smooth, 1..99% semi-sharp, 100% infinitely sharp) on selected edges or faces' sides. */
+export function setCreaseWeight(s: CageSession, percent: number): CageSession {
+  if (!Number.isFinite(percent)) throw new SubdError('INPUT', 'crease weight: enter a number between 0 and 100');
+  const pct = Math.max(0, Math.min(100, Math.round(percent)));
+  if (pct <= 0) return runOp(s, 'uncrease');
+  if (pct >= 100) return runOp(s, 'crease');
+  const c = s.cage, sel = s.sel;
+  const edges = sel.edges.length ? sel.edges : sel.faces.flatMap(f => c.faces[f].map((v, i, F) => [v, F[(i + 1) % F.length]] as [number, number]));
+  if (!edges.length) throw new SubdError('INPUT', 'crease weight: pick edges (or faces: their sides)');
+  // Validate picked edges with the kernel and remove any binary infinite crease on them.
+  const out = setCreases(c, edges, false);
+  const sharpness = creasePercentToSharpness(pct);
+  const targetKeys = new Set(edges.map(([a, b]) => ek(a, b)));
+  const prevMap = new Map((c.weightedCreases ?? []).map(wc => [ek(wc.edge[0], wc.edge[1]), wc.sharpness]));
+  const prevSharp = new Set((c.creases ?? []).map(([a, b]) => ek(a, b)));
+  let changed = false;
+  for (const key of targetKeys) {
+    if (prevSharp.has(key) || prevMap.get(key) !== sharpness) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return s;
+  const nextWeighted: WeightedCageCrease[] = (c.weightedCreases ?? []).filter(wc => !targetKeys.has(ek(wc.edge[0], wc.edge[1])));
+  const seen = new Set<string>();
+  for (const [a, b] of edges) {
+    const key = ek(a, b);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    nextWeighted.push({ edge: [Math.min(a, b), Math.max(a, b)], sharpness });
+  }
+  return step(s, plain(out, nextWeighted), s.sel);
+}
+
 /** The boundary loop (or chain) through the selected boundary edges, for the panel to say what Fill / Bridge would take. */
 export const boundaryOf = (s: CageSession) => boundaryLoop(s.cage, s.sel.edges);
 
@@ -565,7 +681,22 @@ function sameLists(a: readonly (readonly number[])[], b: readonly (readonly numb
 export function previewLevels(c: StudioCage): number { let l = 1; while (l < 3 && 2 * c.faces.length * 4 ** (l + 1) <= 20000) l++; return l; }
 /** The limit surface's quick preview (Smooth), or the cage itself (Box), as triangles. */
 export function previewTriangles(c: StudioCage, smooth: boolean): { positions: ArrayLike<number>; indices: ArrayLike<number>; normals: ArrayLike<number> | null } {
-  if (smooth) return subdPreviewMesh(c, previewLevels(c));
+  if (smooth) {
+    const levels = previewLevels(c);
+    if (c.weightedCreases?.length) {
+      let current: SemiSharpSubdCage = c;
+      const finite = c.weightedCreases.filter(wc => wc.sharpness > 0 && wc.sharpness < 10).map(wc => wc.sharpness);
+      const semiSteps = finite.length ? Math.min(2, Math.ceil(Math.max(...finite))) : 0;
+      for (let stepIdx = 0; stepIdx < semiSteps; stepIdx++) {
+        current = subdivideSemiSharpCage(current).cage;
+      }
+      return subdPreviewMesh(
+        { positions: Array.from(current.positions), faces: current.faces, ...(current.creases ? { creases: current.creases } : {}) },
+        Math.max(1, levels - semiSteps),
+      );
+    }
+    return subdPreviewMesh(c, levels);
+  }
   const idx: number[] = []; for (const f of c.faces) for (let i = 1; i + 1 < f.length; i++) idx.push(f[0], f[i], f[i + 1]);
   return { positions: c.positions, indices: idx, normals: null };
 }
