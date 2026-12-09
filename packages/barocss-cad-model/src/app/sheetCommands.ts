@@ -392,6 +392,26 @@ export const sheetCornerReliefCommand: Command = {
   fields: () => [{ key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }] }, { key: 'size', label: 'Size (default R + T)', kind: 'mm', min: 0.1 }],
   defaults: ctx => { const p = sheetEdge(ctx), b = p?.body.sheet; return { shape: 'square', size: b ? +(b.bendRadius + b.thickness).toFixed(6) : 3 }; },
   steps: ctx => { const p = sheetEdge(ctx); return [{ label: 'Corner', text: p ? p.edge.names[0] : 'pick a corner edge of a sheet', done: !!p }]; },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetEdge(ctx);
+    const size = Number(v.size);
+    if (!p || !Number.isFinite(size) || !(size > 0)) return [];
+    const mid = scale(add(p.edge.a, p.edge.b), 0.5);
+    const b = p.body.mesh.bounds;
+    const center: Vec3 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+    const eAxis = unitVec(sub(p.edge.b, p.edge.a));
+    const toCenter = sub(center, mid);
+    const radial = sub(toCenter, scale(eAxis, dot(toCenter, eAxis)));
+    const rLen = len(radial);
+    const dir: Vec3 = rLen > 1e-6 ? [radial[0] / rLen, radial[1] / rLen, radial[2] / rLen] : [1, 0, 0];
+    return [{
+      key: 'size',
+      at: cleanZero(add(mid, scale(dir, size))),
+      dir: cleanZero(dir),
+      min: 0.1,
+      step: 0.5,
+    }];
+  },
   build: (ctx, v) => {
     const p = sheetEdge(ctx); if (!p) throw refusal('SHEET_PICK', 'Pick a corner edge of a sheet.');
     const size = Number(v.size); if (!(size > 0)) throw refusal('SHEET_VALUE', 'Give the relief a size above 0.');
@@ -483,6 +503,38 @@ export const sheetPathFlangeCommand: Command = {
     if (ep) return [{ label: 'Edges', text: `${ep.names.length} connected edge${ep.names.length === 1 ? '' : 's'}`, done: true }];
     const sk = oneProfile(ctx);
     return [{ label: 'Path', text: sk ? `Sketch ${sk.index + 1}` : 'pick connected sheet edges or a sketch', done: !!sk }];
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const height = Number(v.height);
+    if (!Number.isFinite(height) || !(height > 0)) return [];
+    const sign = v.direction === 'down' ? -1 : 1;
+    const ep = pathFlangeEdges(ctx);
+    if (ep && ep.edges[0]) {
+      const edge = ep.edges[0];
+      const mid = scale(add(edge.a, edge.b), 0.5);
+      const skin = ep.body.mesh.faces[edge.faces[0]];
+      const rawN = skin?.normal ? unitVec(skin.normal) : ([0, 0, 1] as Vec3);
+      const dir: Vec3 = cleanZero([rawN[0] * sign, rawN[1] * sign, rawN[2] * sign]);
+      return [{
+        key: 'height',
+        at: cleanZero(add(mid, scale(dir, height))),
+        dir,
+        min: 0.1,
+        step: 1,
+      }];
+    }
+    const sk = oneProfile(ctx);
+    if (sk) {
+      const dir: Vec3 = [0, 0, sign];
+      return [{
+        key: 'height',
+        at: [0, 0, height * sign],
+        dir,
+        min: 0.1,
+        step: 1,
+      }];
+    }
+    return [];
   },
   build: (ctx, v) => {
     const height = Number(v.height), angle = Number(v.angle), r = Number(v.r);

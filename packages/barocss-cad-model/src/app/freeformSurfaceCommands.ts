@@ -352,8 +352,12 @@ export const extendSurfaceCommand: Command = {
       const oLen = Math.hypot(ox, oy, oz);
       dir = oLen > 1e-6 ? [ox / oLen, oy / oLen, oz / oLen] : [1, 0, 0];
     } else {
-      const side = values.side ?? 'u-max';
-      if (side === 'u-min') {
+      const side = (values.side === 'u-min' || values.side === 'v-min' || values.side === 'v-max' ? values.side : 'u-max') as 'u-min' | 'u-max' | 'v-min' | 'v-max';
+      const exactSide = sheet.mesh.sheetBoundaries?.[side];
+      if (exactSide) {
+        base = [...exactSide.point];
+        dir = [...exactSide.outDir];
+      } else if (side === 'u-min') {
         base = [bounds.min[0], bounds.center[1], bounds.center[2]];
         dir = [-1, 0, 0];
       } else if (side === 'v-max') {
