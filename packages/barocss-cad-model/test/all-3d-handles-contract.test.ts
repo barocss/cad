@@ -201,12 +201,12 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
     for (const h of hs) assertValidHandle(id, h);
   }
 
-  // Pipe on a standalone closed sketch exposes h, bend (outer elbow), and bendAngle rotational arc
+  // Pipe on a standalone closed sketch exposes h, h2, bend (outer elbow), and bendAngle rotational arc
   const pipeCmd = commands.find(c => c.id === 'pipe')!;
   assert.ok(pipeCmd.available(rectCtx).ok, 'pipe should be available on standalone closed rectangle sketch');
   const pipeHandles = pipeCmd.handles!(rectCtx, pipeCmd.defaults!(rectCtx));
-  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend', 'bendAngle']);
-  assert.ok(pipeHandles[2].arc, 'pipe bendAngle must expose an arc handle');
+  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'h2', 'bend', 'bendAngle']);
+  assert.ok(pipeHandles[3].arc, 'pipe bendAngle must expose an arc handle');
   for (const h of pipeHandles) assertValidHandle('pipe', h);
 
   // #2122 Frame, Structural member, and Gusset expose valid 3D handles and click-to-place
@@ -398,4 +398,71 @@ test('#2154 ruled-surface emits valid 3D handle on circular hole edge and surfac
   assert.equal(patchHandles.length, 1, 'Surface patch must emit bulge handle');
   assert.equal(patchHandles[0].key, 'bulge');
   assertValidHandle('surface-patch', patchHandles[0]);
+});
+
+test('#2328 Wave 11-13 features emit valid 3D handles (subd-cylinder, non-uniform scale, two-sided extrude/revolve, emboss puck, sheet-hem)', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok && ev.bodies.length === 1);
+  const body = ev.bodies[0];
+  const topFace = body.mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.9)!;
+  const emptyCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [], sketches: [] } };
+  const bodyCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [0], faces: [], edges: [], sketches: [] } };
+  const faceCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: topFace.index }], edges: [], sketches: [] } };
+
+  // SubD Cylinder: x/y placement + r radius + h height
+  const subdCylCmd = commands.find(c => c.id === 'subd-cylinder')!;
+  const subdCylHandles = subdCylCmd.handles!(emptyCtx, subdCylCmd.defaults!(emptyCtx));
+  assert.deepEqual(subdCylHandles.map(h => h.key), ['x', 'r', 'h']);
+  assert.equal(subdCylHandles[0].pair?.key, 'y');
+  for (const h of subdCylHandles) assertValidHandle('subd-cylinder', h);
+
+  // Scale non-uniform: sx, sy, sz independent axis handles
+  const scaleCmd = commands.find(c => c.id === 'scale')!;
+  const scaleNonUniform = scaleCmd.handles!(bodyCtx, { ...scaleCmd.defaults!(bodyCtx), mode: 'non-uniform', sx: 1.5, sy: 1.2, sz: 0.8 });
+  assert.deepEqual(scaleNonUniform.map(h => h.key), ['sx', 'sy', 'sz']);
+  for (const h of scaleNonUniform) assertValidHandle('scale', h);
+
+  // Extrude Two-sided: h + h2 opposing handles
+  const rectDoc = { ...doc, nodes: [{ kind: 'sketch' as const, profile: 'rectangle' as const, min: [10, 10] as [number, number], max: [30, 20] as [number, number] }] };
+  const rectCtx: Ctx = { doc: rectDoc, bodies: [], selection: { bodies: [], faces: [], edges: [], sketches: [0] } };
+  const extCmd = commands.find(c => c.id === 'extrude')!;
+  const extTwoSided = extCmd.handles!(rectCtx, { ...extCmd.defaults!(rectCtx), direction: 'two-sided', h: 12, h2: 6 });
+  assert.deepEqual(extTwoSided.map(h => h.key), ['h', 'h2']);
+  for (const h of extTwoSided) assertValidHandle('extrude', h);
+
+  // Revolve Symmetric (scale: 2) & Two-sided (deg + deg2 opposing arc handles)
+  const revCmd = commands.find(c => c.id === 'revolve')!;
+  const revSym = revCmd.handles!(rectCtx, { ...revCmd.defaults!(rectCtx), direction: 'symmetric', deg: 180 });
+  assert.ok(revSym.some(h => h.key === 'deg' && h.arc && h.scale === 2));
+  for (const h of revSym) assertValidHandle('revolve', h);
+  const revTwo = revCmd.handles!(rectCtx, { ...revCmd.defaults!(rectCtx), direction: 'two-sided', deg: 90, deg2: 45 });
+  assert.ok(revTwo.some(h => h.key === 'deg' && h.arc) && revTwo.some(h => h.key === 'deg2' && h.arc));
+  for (const h of revTwo) assertValidHandle('revolve', h);
+
+  // Surface Emboss: depth arrow + textX/textY 2D origin puck
+  const embCmd = commands.find(c => c.id === 'surface-emboss')!;
+  const embHandles = embCmd.handles!(faceCtx, embCmd.defaults!(faceCtx));
+  assert.ok(embHandles.some(h => h.key === 'depth') && embHandles.some(h => h.key === 'textX' && h.pair?.key === 'textY'));
+  for (const h of embHandles) assertValidHandle('surface-emboss', h);
+
+  // Sheet Metal Hem: Open, Closed, Teardrop, Rolled 3D handles on a sheet-base edge
+  const sheetDoc = {
+    ...doc,
+    nodes: [
+      { kind: 'sketch' as const, profile: 'rectangle' as const, min: [0, 0] as [number, number], max: [80, 50] as [number, number] },
+      { kind: 'sheet-base' as const, sketch: 0, thickness: 1.5, bendRadius: 2, kFactor: 0.5 },
+    ],
+  };
+  const sheetEv = evaluateDoc(sheetDoc, 1);
+  assert.ok(sheetEv.ok && sheetEv.bodies.length === 1);
+  const sheetEdgeIdx = sheetEv.bodies[0].mesh.edges.findIndex(e => e.straight && e.names.some(n => n.includes('.top')));
+  assert.ok(sheetEdgeIdx >= 0);
+  const hemCtx: Ctx = { doc: sheetDoc, bodies: sheetEv.bodies, selection: { bodies: [], faces: [], edges: [{ body: 0, edge: sheetEdgeIdx }], sketches: [] } };
+  const hemCmd = commands.find(c => c.id === 'sheet-hem')!;
+  for (const hemType of ['open', 'closed', 'teardrop', 'rolled'] as const) {
+    const hs = hemCmd.handles!(hemCtx, { ...hemCmd.defaults!(hemCtx), hemType });
+    assert.ok(hs.length >= 1, `sheet-hem ${hemType} must emit at least one 3D handle`);
+    for (const h of hs) assertValidHandle(`sheet-hem:${hemType}`, h);
+  }
 });
