@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAciBeta1,
+  computeAciPhiFactor,
+  evaluateColumnSectionAtNeutralAxis,
+  analyzeRcColumnPmInteraction,
+  type ColumnConfinementType,
+  type RcColumnPmInput,
+  type PmEnvelopePoint,
+  type RcColumnPmResult,
+} from './analysis/concrete-column-pm-interaction.js';
