@@ -14,6 +14,7 @@
 // If the path has C0 kinks, zero-tangent cusps, or the resulting B-rep fails strict validation,
 // returns `null` so callers can fall back to the faceted `sweepSolid` builder.
 import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
 import { buildProfileLoop, type ProfileLoop, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { chordParameters, plainBasis, plainFindSpan } from './fit-plain.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -605,6 +606,15 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     M = Math.min(64, M * 2);
   }
   if (!frames) return null;
+
+  // Reject local curvature fold-over (profile radius >= path radius of curvature) before skinning NURBS walls.
+  const outerSamplePts: XY[] = loopsPieces[0].flatMap(pc => pc.p);
+  assertSweepNoFoldOver(
+    outerSamplePts,
+    frames.map(f => f.p),
+    frames.map(f => f.t),
+    frames.map(f => f.x),
+  );
 
   // Split long paths into C2-joined longitudinal chunks each within Surface V pole limit (2..16).
   const chunks = splitFrameTrajectory(degV, knotsV, CP, CX, CY);
