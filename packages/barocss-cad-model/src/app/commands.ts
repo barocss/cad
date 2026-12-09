@@ -41,6 +41,7 @@ import { cellGridCommand } from './cellGridCommand';
 import {
   surfacePatchCommand,
   surfaceExtrudeCommand,
+  surfaceRevolveCommand,
   offsetSurfaceCommand,
   ruledSurfaceCommand,
   trimSurfaceCommand,
@@ -687,6 +688,7 @@ const allCommands: Command[] = [
   surfaceEmbossCommand,
   surfacePatchCommand,
   surfaceExtrudeCommand,
+  surfaceRevolveCommand,
   offsetSurfaceCommand,
   ruledSurfaceCommand,
   trimSurfaceCommand,

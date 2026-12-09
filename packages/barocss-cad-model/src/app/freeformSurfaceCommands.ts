@@ -2,7 +2,7 @@
 // surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
 import { withNode } from '../doc/graph';
 import {
-  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
@@ -304,6 +304,191 @@ export const surfaceExtrudeCommand: Command = {
       ...(flip ? { flip: true } : {}),
     };
     const problem = surfaceExtrudeNodeProblem(node, docWithSketch.nodes, docWithSketch.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(docWithSketch, node);
+  },
+};
+
+export const surfaceRevolveCommand: Command = {
+  id: 'surface-revolve',
+  label: 'Revolve surface',
+  icon: 'cad-surface-revolve',
+  group: 'create',
+  hint: 'Revolve an open or closed sketch about a sketch axis into a zero-thickness revolved sheet surface.',
+  keywords: 'revolve surface lathe turn vase funnel dome shell open hollow torus symmetric',
+  available: ctx => {
+    const p = extrudeProfile(ctx);
+    if (p) return { ok: true };
+    if ((ctx.selection.sketches?.length ?? 0) > 1) {
+      return { ok: false, reason: 'Select one open or closed sketch for Revolve surface.' };
+    }
+    return { ok: false, reason: 'Finish an open or closed sketch (or pick a planar face) first.' };
+  },
+  steps(ctx) {
+    const p = extrudeProfile(ctx);
+    return [{
+      label: 'Profile',
+      text: p ? (p.fresh ? '1 planar face boundary' : `Sketch ${p.index + 1}`) : 'Pick a sketch or planar face',
+      done: !!p,
+    }];
+  },
+  fields: (_ctx, values?: Values) => {
+    const dir = String(values?.direction ?? 'one');
+    const a2 = Number(values?.angle2 ?? 90);
+    return [
+      { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }] },
+      { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1 },
+      {
+        key: 'direction',
+        label: 'Extent',
+        kind: 'choice',
+        options: [
+          { value: 'one', label: 'One side' },
+          { value: 'symmetric', label: 'Symmetric' },
+          { value: 'two', label: 'Two sides' },
+        ],
+      },
+      {
+        key: 'angle',
+        label: dir === 'symmetric' ? 'Total angle' : dir === 'two' ? 'Angle 1' : 'Angle',
+        kind: 'deg',
+        min: 1,
+        max: dir === 'two' ? Math.max(1, 360 - (Number.isFinite(a2) ? a2 : 0)) : 360,
+        step: 15,
+      },
+      {
+        key: 'angle2',
+        label: 'Angle 2',
+        kind: 'deg',
+        min: 1,
+        max: 359,
+        step: 15,
+        when: (v: Values) => v.direction === 'two',
+      },
+      {
+        key: 'flip',
+        label: 'Direction',
+        kind: 'choice',
+        options: [
+          { value: 'normal', label: 'Counter-clockwise' },
+          { value: 'flip', label: 'Clockwise (flipped)' },
+        ],
+        when: (v: Values) => (v.direction ?? 'one') === 'one',
+      },
+    ];
+  },
+  defaults: () => ({ axis: 'y', axisOffset: 0, direction: 'one', angle: 360, angle2: 90, flip: 'normal' }),
+  derive: (_ctx, v, changed) => {
+    if (!changed.includes('direction')) return v;
+    if (v.direction === 'two' && Number(v.angle) + Number(v.angle2 ?? 90) > 360) {
+      return { ...v, angle: 180, angle2: 90 };
+    }
+    return v;
+  },
+  handles(ctx, values: Values): HandleSpec[] {
+    const p = extrudeProfile(ctx);
+    if (!p) return [];
+    const plane = planeOf(p.node);
+    const axisKey = values.axis === 'x' ? 'x' : 'y';
+    const offset = Number(values.axisOffset ?? 0);
+    if (!Number.isFinite(offset)) return [];
+    const origin2: [number, number] = axisKey === 'y' ? [offset, 0] : [0, offset];
+    const dir2: [number, number] = axisKey === 'y' ? [0, 1] : [1, 0];
+    const mid2 = profileMiddle(p.node);
+    // Project profile midpoint onto the 2D revolve axis to get the arc centre and radial arm
+    const dx = mid2[0] - origin2[0], dy = mid2[1] - origin2[1];
+    const along = dx * dir2[0] + dy * dir2[1];
+    const centre2: [number, number] = [origin2[0] + along * dir2[0], origin2[1] + along * dir2[1]];
+    const rx = mid2[0] - centre2[0], ry = mid2[1] - centre2[1];
+    const rLen = Math.hypot(rx, ry);
+    const armLen = Math.max(8, rLen > 1e-4 ? rLen : 15);
+    const perp2: [number, number] = rLen > 1e-4 ? [rx / rLen, ry / rLen] : (axisKey === 'y' ? [1, 0] : [0, 1]);
+    const from2: [number, number] = [centre2[0] + perp2[0] * armLen, centre2[1] + perp2[1] * armLen];
+
+    const centre = toWorld(plane, centre2);
+    const from = toWorld(plane, from2);
+    const axisTip = toWorld(plane, [origin2[0] + dir2[0], origin2[1] + dir2[1]]);
+    const axisOriginW = toWorld(plane, origin2);
+    const rawAxis: [number, number, number] = [
+      axisTip[0] - axisOriginW[0],
+      axisTip[1] - axisOriginW[1],
+      axisTip[2] - axisOriginW[2],
+    ];
+    const aLen = Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2]);
+    if (aLen <= 1e-6) return [];
+    const axisDir: [number, number, number] = [rawAxis[0] / aLen, rawAxis[1] / aLen, rawAxis[2] / aLen];
+
+    const mode = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
+    if (mode === 'one') {
+      const sign = values.flip === 'flip' ? -1 : 1;
+      const ax: [number, number, number] = [axisDir[0] * sign, axisDir[1] * sign, axisDir[2] * sign];
+      return [{
+        key: 'angle',
+        at: from,
+        dir: ax,
+        min: 1,
+        max: 360,
+        step: 15,
+        arc: { centre, axis: ax, from, worldPlane: true },
+      }];
+    }
+    if (mode === 'symmetric') {
+      return [{
+        key: 'angle',
+        at: from,
+        dir: axisDir,
+        scale: 2,
+        min: 1,
+        max: 360,
+        step: 15,
+        arc: { centre, axis: axisDir, from, worldPlane: true },
+      }];
+    }
+    const negAx: [number, number, number] = [-axisDir[0], -axisDir[1], -axisDir[2]];
+    return [
+      {
+        key: 'angle',
+        at: from,
+        dir: axisDir,
+        min: 1,
+        max: 359,
+        step: 15,
+        arc: { centre, axis: axisDir, from, worldPlane: true },
+      },
+      {
+        key: 'angle2',
+        at: from,
+        dir: negAx,
+        min: 1,
+        max: 359,
+        step: 15,
+        arc: { centre, axis: negAx, from, worldPlane: true },
+      },
+    ];
+  },
+  build(ctx, values: Values) {
+    const p = extrudeProfile(ctx);
+    if (!p) throw refusal('VALUE', 'Revolve surface: finish a sketch or select a planar face first.');
+    const docWithSketch = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+    const sketchIndex = p.fresh ? docWithSketch.nodes.length - 1 : p.index;
+    const axisKey: 'x' | 'y' = values.axis === 'x' ? 'x' : 'y';
+    const offset = Number(values.axisOffset ?? 0);
+    const origin: [number, number] = axisKey === 'y' ? [offset, 0] : [0, offset];
+    const angle = Number(values.angle ?? 360);
+    const direction = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
+    const angle2 = Number(values.angle2 ?? 90);
+    const flip = direction === 'one' && values.flip === 'flip';
+    const node: Extract<ModelNode, { kind: 'surface-revolve' }> = {
+      kind: 'surface-revolve',
+      version: 1,
+      sketch: sketchIndex,
+      axis: { origin, direction: axisKey },
+      angle,
+      ...(direction !== 'one' ? { direction } : {}),
+      ...(direction === 'two' ? { angle2 } : {}),
+      ...(flip ? { flip: true } : {}),
+    };
+    const problem = surfaceRevolveNodeProblem(node, docWithSketch.nodes, docWithSketch.parameters);
     if (problem) throw refusal('VALUE', problem);
     return withNode(docWithSketch, node);
   },

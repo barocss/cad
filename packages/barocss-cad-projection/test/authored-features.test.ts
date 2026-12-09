@@ -315,3 +315,16 @@ test('authored surface-extrude projects cleanly to SVG and PNG', async () => {
     { id: 'shroud', kind: 'surface-extrude', sketch: 'sk', distance: 25, direction: 'symmetric' },
   ]), 1);
 });
+
+test('authored surface-revolve projects cleanly to SVG and PNG', async () => {
+  await assertProjected('surface-revolve', doc([
+    {
+      id: 'sk',
+      kind: 'sketch',
+      profile: 'polygon',
+      closed: false,
+      points: [[10, 0], [18, 12], [14, 28]],
+    },
+    { id: 'vase', kind: 'surface-revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ]), 1);
+});

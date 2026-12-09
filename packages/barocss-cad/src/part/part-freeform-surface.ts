@@ -24,6 +24,10 @@ import {
   extrudeSurfaceSheet, frameNormalOf, sketchToWorldCurves, SurfaceExtrudeError,
   type ExtrudeSurfaceSheetReport, type SurfaceExtrudeDirection,
 } from '../features/surface-extrude.js';
+import {
+  revolveSurfaceSheet, SurfaceRevolveError,
+  type RevolveSurfaceSheetReport, type SurfaceRevolveDirection,
+} from '../features/surface-revolve.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -43,10 +47,12 @@ export type {
   ExtrudeSurfaceSheetReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
+  RevolveSurfaceSheetReport,
   RuledDirectionMode,
   RuledSurfaceReport,
   SurfaceExtrudeDirection,
   SurfacePatchReport,
+  SurfaceRevolveDirection,
   TrimKeepSide,
   TrimSurfaceReport,
 };
@@ -436,6 +442,88 @@ export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unkno
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceExtrude: out.report }] };
     } catch (cause) {
       if (cause instanceof SurfaceExtrudeError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const SURFACE_REVOLVE_KEYS = new Set(['id', 'kind', 'sketch', 'axis', 'angle', 'direction', 'angle2', 'flip', 'suppressed']);
+
+export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, xy, ref } = t;
+  for (const key of Object.keys(f)) {
+    if (!SURFACE_REVOLVE_KEYS.has(key)) fail('INPUT', `surface-revolve has no field ${key}`);
+  }
+  if (typeof f.sketch !== 'string' || !f.sketch.length) {
+    fail('INPUT', 'surface-revolve requires sketch reference');
+  }
+  const sketchRes = ref(f.sketch, 'sketch').result;
+  if (sketchRes.kind !== 'sketch') {
+    return fail('REFERENCE', `${f.sketch} is not a sketch`);
+  }
+  const rawAxis = f.axis as { origin?: unknown; direction?: unknown } | undefined;
+  let origin2: [number, number] = [0, 0];
+  let dir2: [number, number] = [0, 1];
+  if (rawAxis !== undefined) {
+    if (!isRecord(rawAxis)) fail('INPUT', 'surface-revolve axis must be { origin, direction }');
+    if (rawAxis.origin !== undefined) origin2 = xy(rawAxis.origin as [CadPartDim, CadPartDim], 'axis.origin');
+    const rd = rawAxis.direction;
+    if (rd === 'x') dir2 = [1, 0];
+    else if (rd === 'y' || rd === undefined) dir2 = [0, 1];
+    else if (Array.isArray(rd) && rd.length === 2 && rd.every(n => typeof n === 'number' && Number.isFinite(n))) {
+      dir2 = [rd[0] as number, rd[1] as number];
+    } else {
+      fail('INPUT', 'surface-revolve axis.direction must be "x", "y", or [dx, dy]');
+    }
+  }
+  const angle = f.angle === undefined ? 360 : Number(f.angle);
+  if (!Number.isFinite(angle) || angle <= 1e-3 || angle > 360 + 1e-6) {
+    fail('PARAMETER', `surface-revolve angle must be in (0°, 360°] (got ${angle}°)`);
+  }
+  const direction = (f.direction ?? 'one') as SurfaceRevolveDirection;
+  if (direction !== 'one' && direction !== 'symmetric' && direction !== 'two') {
+    fail('INPUT', 'surface-revolve direction must be one, symmetric, or two');
+  }
+  const angle2 = direction === 'two' ? (f.angle2 === undefined ? 90 : Number(f.angle2)) : undefined;
+  if (direction === 'two' && (!Number.isFinite(angle2!) || angle2! <= 1e-3 || angle + angle2! > 360 + 1e-6)) {
+    fail('PARAMETER', `surface-revolve angle + angle2 must be in (0°, 360°] (got ${angle}° + ${angle2}°)`);
+  }
+  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
+    fail('INPUT', 'surface-revolve flip must be true or false');
+  }
+  const flip = f.flip === true;
+
+  return () => {
+    try {
+      const curves = sketchToWorldCurves(at, sketchRes);
+      const fr = sketchRes.frame;
+      const mapPt = (p: [number, number]): Point => fr
+        ? [
+            fr.o[0] + p[0] * fr.m[0] + p[1] * fr.m[1],
+            fr.o[1] + p[0] * fr.m[3] + p[1] * fr.m[4],
+            fr.o[2] + p[0] * fr.m[6] + p[1] * fr.m[7],
+          ]
+        : [p[0], p[1], 0];
+      const mapDir = (d: [number, number]): Point => fr
+        ? [
+            d[0] * fr.m[0] + d[1] * fr.m[1],
+            d[0] * fr.m[3] + d[1] * fr.m[4],
+            d[0] * fr.m[6] + d[1] * fr.m[7],
+          ]
+        : [d[0], d[1], 0];
+      const out = revolveSurfaceSheet({
+        id: at,
+        curves,
+        axisOrigin: mapPt(origin2),
+        axisDirection: mapDir(dir2),
+        angle,
+        direction,
+        ...(angle2 !== undefined ? { angle2 } : {}),
+        flip,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceRevolve: out.report }] };
+    } catch (cause) {
+      if (cause instanceof SurfaceRevolveError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

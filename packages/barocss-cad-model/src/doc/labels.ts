@@ -124,6 +124,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${n(node.distance2 ?? node.distance)}` : '';
       return `Extrude surface ${n(node.distance)}${dirTag}`;
     }
+    case 'surface-revolve': {
+      const a = node.angle ?? 360;
+      const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${fmt(node.angle2 ?? 90)}°` : '';
+      return `Revolve surface ${fmt(a)}°${dirTag}`;
+    }
     case 'offset-surface': {
       const dist = typeof node.distance === 'number' ? node.distance : Number(node.distance);
       return dist === 0 ? `Copy surface (${node.faces.length} ${node.faces.length === 1 ? 'face' : 'faces'})` : `Offset surface ${n(node.distance)}${node.flip ? ' (flipped)' : ''}`;
