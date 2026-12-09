@@ -2085,3 +2085,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBallScrewAxis,
+  type BallScrewEndSupport,
+  type BallScrewAxisSpec,
+  type BallScrewAxisResult,
+} from './machine/ball-screw-linear-axis.js';
