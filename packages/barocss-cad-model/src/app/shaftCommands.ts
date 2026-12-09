@@ -49,10 +49,13 @@ const shaftCommand: Command = {
       { key: 'kr', label: 'Disc cutter radius', kind: 'mm', min: 0.1, when: v => on('ks')(v) && v.ke === 'disc' },
       { key: 'gs', label: 'Ring groove on step (0: none)', kind: 'count', min: 0, max: MAX },
       { key: 'gd', label: 'Groove Ø (estimate)', kind: 'mm', min: 0.1, when: on('gs') }, { key: 'gw', label: 'Groove width (estimate)', kind: 'mm', min: 0.1, when: on('gs') }, { key: 'ga', label: 'Groove from the step\'s start', kind: 'mm', min: 0, when: on('gs') },
+      { key: 'hd', label: 'Cross hole Ø (0: none)', kind: 'mm', min: 0 },
+      { key: 'hz', label: 'Cross hole at Z', kind: 'mm', min: 0.1, when: on('hd') },
+      { key: 'ha', label: 'Cross hole angle', kind: 'deg', min: -360, max: 360, when: on('hd') },
       { key: 'x', label: 'Axis X', kind: 'mm' }, { key: 'y', label: 'Axis Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }];
   },
   // (An output shaft: a keyed Ø20 seat for a hub, a Ø25 bearing journal shouldered both ways, a Ø20 end with a ring groove.)
-  defaults: ctx => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, ...beside(ctx, 25) }),
+  defaults: ctx => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, hd: 0, hz: 50, ha: 0, ...beside(ctx, 25) }),
   place: (v, [x, y, z]) => ({ ...v, x, y, z }),
   handles: (_, v): HandleSpec[] => {
     const k = count(v), x = n(v, 'x') || 0, y = n(v, 'y') || 0, z0 = n(v, 'z') || 0;
@@ -70,6 +73,7 @@ const shaftCommand: Command = {
   },
   build: (ctx, v) => {
     const k = count(v), r = n(v, 'r'), c = n(v, 'c'), ks = Math.round(n(v, 'ks')), gs = Math.round(n(v, 'gs'));
+    const hd = n(v, 'hd'), hz = n(v, 'hz'), ha = n(v, 'ha');
     const steps = Array.from({ length: k }, (_, i) => {
       const s: { diameter: number; length: number; fillet?: number; grooves?: { diameter: number; width: number; at: number }[]; keyseats?: { width: number; depth: number; length: number; offset: number; ends: 'square' | 'end-mill' | 'disc'; cutterRadius?: number }[] } = { diameter: n(v, `d${i + 1}`), length: n(v, `l${i + 1}`) };
       if (r > 0 && i < k - 1) s.fillet = r;
@@ -77,7 +81,8 @@ const shaftCommand: Command = {
       if (gs === i + 1) s.grooves = [{ diameter: n(v, 'gd'), width: n(v, 'gw'), at: n(v, 'ga') }];
       return s;
     });
-    return withNode(ctx.doc, { kind: 'shaft', steps, ...(c > 0 ? { chamfers: [c, c] as [number, number] } : {}), center: [n(v, 'x'), n(v, 'y')], ...(n(v, 'z') ? { from: n(v, 'z') } : {}), generator: 'shaft@0' });
+    const holes = hd > 0 ? [{ diameter: hd, at: hz, ...(ha ? { angle: ha } : {}) }] : undefined;
+    return withNode(ctx.doc, { kind: 'shaft', steps, ...(c > 0 ? { chamfers: [c, c] as [number, number] } : {}), ...(holes ? { holes } : {}), center: [n(v, 'x'), n(v, 'y')], ...(n(v, 'z') ? { from: n(v, 'z') } : {}), generator: 'shaft@0' });
   },
 };
 
