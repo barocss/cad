@@ -2085,3 +2085,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  triangulateDelaunay2D,
+  computeClippedVoronoi2D,
+  relaxVoronoiLloyd2D,
+  type VoronoiPoint2D,
+  type DelaunayTriangle2D,
+  type DelaunayTriangulation2DResult,
+  type VoronoiBounds2D,
+  type ClippedVoronoiCell2D,
+  type ClippedVoronoi2DResult,
+  type LloydVoronoiRelaxationResult,
+} from './sketch/delaunay-voronoi-2d.js';
