@@ -2095,3 +2095,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSolenoidActuator,
+  analyzeVoiceCoilActuator,
+  type SolenoidActuatorInput,
+  type SolenoidActuatorResult,
+  type VoiceCoilActuatorInput,
+  type VoiceCoilActuatorResult,
+} from './analysis/electromagnetic-actuator.js';
