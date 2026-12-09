@@ -248,10 +248,10 @@ export function resolveInspectorSurface(input: InspectorSurfaceInput): Inspector
   if (input.hasInsetReview) return 'inset-review';
   if (input.hasMidpointReview) return 'midpoint-review';
   if (input.sketching) return 'sketch';
+  if (input.libraryOpen) return 'library';
   if (input.workspace === 'Render') return 'render';
   if (input.workspace === 'Manufacture') return 'manufacture';
   if (input.workspace === 'Simulate') return 'simulate';
-  if (input.libraryOpen) return 'library';
   if (input.bomOpen) return 'bom';
   if (input.rebuildOpen) return 'rebuild';
   if (input.variantsOpen) return 'variants';
