@@ -2116,3 +2116,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBatteryDcFault,
+  computeCapacitorDcFault,
+  analyzeDcShortCircuit,
+  type DcBatteryBranchInput,
+  type DcCapacitorBankInput,
+  type DcRectifierBranchInput,
+  type DcShortCircuitInput,
+  type DcBranchFaultResult,
+  type DcShortCircuitResult,
+} from './analysis/dc-microgrid-short-circuit.js';
