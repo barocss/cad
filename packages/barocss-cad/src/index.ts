@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRizkSaltationVelocity,
+  analyzeDilutePneumaticConveying,
+  type PneumaticConveyingInput,
+  type PneumaticConveyingResult,
+} from './analysis/pneumatic-conveying-dilute.js';
