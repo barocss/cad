@@ -1,10 +1,11 @@
 import { withNode } from '../doc/graph';
-import type { ModelNode, StudioDoc, SurfaceEmbossNode } from '../doc/types';
+import type { Dim, ModelNode, StudioDoc, SurfaceEmbossNode } from '../doc/types';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
 import { pickedSketches } from './profiles';
+import { readTextFontValue, textCommand } from './textCommand';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type SurfaceEmbossModelNode = Extract<ModelNode, { kind: 'surface-emboss' }>;
@@ -48,8 +49,30 @@ function resolveSketchPick(ctx: Ctx, values: Values): number | string {
   return 'Finish a closed 2D sketch first or select one in the History / viewport.';
 }
 
-function fields(_ctx: Ctx): Field[] {
+function fields(ctx: Ctx, includeSource = true): Field[] {
+  const isText = (v: Values) => v.source === 'text';
+  const fontField = textCommand.fields?.(ctx)?.find(f => f.key === 'font');
   return [
+    ...(includeSource
+      ? [
+          {
+            key: 'source',
+            label: 'Source',
+            kind: 'choice' as const,
+            options: [
+              { value: 'sketch', label: 'Sketch' },
+              { value: 'text', label: 'Text' },
+            ],
+          },
+          { key: 'text', label: 'Text', kind: 'text' as const, maxLength: 64, when: isText },
+          ...(fontField ? [{ ...fontField, when: isText }] : []),
+          { key: 'size', label: 'Text size', kind: 'mm' as const, min: 0.5, max: 1000, when: isText },
+          { key: 'tracking', label: 'Tracking', kind: 'mm' as const, min: -50, max: 50, when: isText },
+          { key: 'textX', label: 'Origin X', kind: 'mm' as const, min: -10000, max: 10000, when: isText },
+          { key: 'textY', label: 'Origin Y', kind: 'mm' as const, min: -10000, max: 10000, when: isText },
+          { key: 'tolerance', label: 'Curve tolerance', kind: 'mm' as const, min: 0.001, max: 5, step: 0.01, when: isText },
+        ]
+      : []),
     {
       key: 'mode',
       label: 'Mode',
@@ -60,7 +83,7 @@ function fields(_ctx: Ctx): Field[] {
         { value: 'split-face', label: 'Split face' },
       ],
     },
-    { key: 'depth', label: 'Depth', kind: 'mm', min: 0.05, max: 10000 },
+    { key: 'depth', label: 'Depth', kind: 'mm', min: 0.05, max: 10000, when: v => v.mode !== 'split-face' },
     {
       key: 'projection',
       label: 'Projection',
@@ -101,17 +124,31 @@ export const surfaceEmbossCommand: Command = {
   label: 'Surface emboss',
   icon: 'cad-surface-emboss',
   group: 'modify',
-  hint: 'Conformally emboss, deboss, or split curved faces with a closed sketch or outline',
-  keywords: 'surface emboss deboss split face conformal curve sphere loft subd nurbs',
+  hint: 'Conformally emboss, deboss, or split curved faces with a closed sketch or text',
+  keywords: 'surface emboss deboss split face conformal text letters curve sphere loft subd nurbs',
   available(ctx) {
     const tgt = pickedTargets(ctx);
     if (typeof tgt === 'string') return { ok: false, reason: tgt };
-    const sk = resolveSketchPick(ctx, {});
-    if (typeof sk === 'string') return { ok: false, reason: sk };
     return OK;
   },
-  fields,
-  defaults: () => ({ mode: 'emboss', depth: 2, projection: 'along-direction', dx: 0, dy: 0, dz: 0, name: '' }),
+  fields: ctx => fields(ctx, true),
+  defaults: ctx => ({
+    source: typeof resolveSketchPick(ctx, {}) === 'number' ? 'sketch' : 'text',
+    text: '',
+    font: '',
+    size: 8,
+    tracking: 0,
+    textX: 0,
+    textY: 0,
+    tolerance: 0.05,
+    mode: 'emboss',
+    depth: 2,
+    projection: 'along-direction',
+    dx: 0,
+    dy: 0,
+    dz: 0,
+    name: '',
+  }),
   handles(ctx: Ctx, values: Values): HandleSpec[] {
     if (values.mode === 'split-face') return [];
     const pick = ctx.selection.faces[0];
@@ -149,8 +186,6 @@ export const surfaceEmbossCommand: Command = {
   build(ctx: Ctx, values: Values): StudioDoc {
     const tgt = pickedTargets(ctx);
     if (typeof tgt === 'string') throw refusal('VALUE', tgt);
-    const sk = resolveSketchPick(ctx, values);
-    if (typeof sk === 'string') throw refusal('VALUE', sk);
 
     const body = ctx.bodies[tgt.bodyIndex];
     const mode = modeFromValue(values.mode ?? 'emboss');
@@ -158,18 +193,53 @@ export const surfaceEmbossCommand: Command = {
     const depth = mode !== 'split-face' ? parseNum(values.depth ?? 2, 'Depth') : undefined;
     const direction = directionFromValues(values);
     const name = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : undefined;
+    const sourceMode = values.source ?? (typeof values.text === 'string' && values.text.trim() ? 'text' : 'sketch');
 
-    const node: SurfaceEmbossModelNode = {
-      kind: 'surface-emboss',
-      parent: refOf(body),
-      faces: tgt.faces,
-      sketch: sk,
-      mode,
-      ...(depth !== undefined ? { depth } : {}),
-      projection,
-      ...(direction ? { direction } : {}),
-      ...(name ? { name } : {}),
-    };
+    let node: SurfaceEmbossModelNode;
+    if (sourceMode === 'text') {
+      const rawText = typeof values.text === 'string' ? values.text : '';
+      if (!rawText.trim()) throw refusal('VALUE', 'Enter text to emboss on the selected face.');
+      const font = readTextFontValue(values.font, true);
+      const size = parseNum(values.size ?? 8, 'Text size');
+      const tracking = parseNum(values.tracking ?? 0, 'Tracking');
+      const tolerance = parseNum(values.tolerance ?? 0.05, 'Curve tolerance');
+      const at: [number, number] = [
+        parseNum(values.textX ?? 0, 'Origin X'),
+        parseNum(values.textY ?? 0, 'Origin Y'),
+      ];
+      node = {
+        kind: 'surface-emboss',
+        parent: refOf(body),
+        faces: tgt.faces,
+        text: {
+          text: rawText,
+          font,
+          size,
+          at,
+          ...(tracking !== 0 ? { tracking } : {}),
+          tolerance,
+        },
+        mode,
+        ...(depth !== undefined ? { depth } : {}),
+        projection,
+        ...(direction ? { direction } : {}),
+        ...(name ? { name } : {}),
+      };
+    } else {
+      const sk = resolveSketchPick(ctx, values);
+      if (typeof sk === 'string') throw refusal('VALUE', sk);
+      node = {
+        kind: 'surface-emboss',
+        parent: refOf(body),
+        faces: tgt.faces,
+        sketch: sk,
+        mode,
+        ...(depth !== undefined ? { depth } : {}),
+        projection,
+        ...(direction ? { direction } : {}),
+        ...(name ? { name } : {}),
+      };
+    }
     const why = surfaceEmbossNodeProblem(node, ctx.doc.parameters);
     if (why) throw refusal('VALUE', why);
     return captureSignatures(withNode(ctx.doc, node), [body]);
@@ -185,13 +255,32 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
     hint: 'Modify surface emboss mode, depth, or projection settings',
     available: () => OK,
     fields: () => {
-      const base = fields({} as Ctx);
+      const base = fields({} as Ctx, false);
+      const textFields: Field[] = node.text
+        ? [
+            { key: 'text', label: 'Text', kind: 'text', maxLength: 64 },
+            { key: 'size', label: 'Text size', kind: 'mm', min: 0.5, max: 1000 },
+            { key: 'tracking', label: 'Tracking', kind: 'mm', min: -50, max: 50 },
+            { key: 'textX', label: 'Origin X', kind: 'mm', min: -10000, max: 10000 },
+            { key: 'textY', label: 'Origin Y', kind: 'mm', min: -10000, max: 10000 },
+          ]
+        : [];
+      const combined = [...textFields, ...base];
       if (node.mode === 'split-face' || typeof node.depth === 'object') {
-        return base.filter(f => f.key !== 'depth' || node.mode === 'split-face');
+        return combined.filter(f => f.key !== 'depth' || node.mode === 'split-face');
       }
-      return base;
+      return combined;
     },
     defaults: () => ({
+      ...(node.text
+        ? {
+            text: node.text.text,
+            size: typeof node.text.size === 'number' ? node.text.size : 8,
+            tracking: typeof node.text.tracking === 'number' ? node.text.tracking : 0,
+            textX: typeof node.text.at?.[0] === 'number' ? node.text.at[0] : 0,
+            textY: typeof node.text.at?.[1] === 'number' ? node.text.at[1] : 0,
+          }
+        : {}),
       mode: node.mode,
       depth: typeof node.depth === 'number' ? node.depth : 2,
       projection: node.projection ?? 'along-direction',
@@ -216,8 +305,25 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
         ? directionFromValues(values)
         : before.direction;
       const name = typeof values.name === 'string' ? (values.name.trim() || undefined) : before.name;
+      const updatedText = before.text
+        ? {
+            ...before.text,
+            ...(typeof values.text === 'string' ? { text: values.text } : {}),
+            ...(values.size !== undefined ? { size: parseNum(values.size, 'Text size') } : {}),
+            ...(values.tracking !== undefined ? { tracking: parseNum(values.tracking, 'Tracking') } : {}),
+            ...(values.textX !== undefined || values.textY !== undefined
+              ? {
+                  at: [
+                    values.textX !== undefined ? parseNum(values.textX, 'Origin X') : (before.text.at?.[0] ?? 0),
+                    values.textY !== undefined ? parseNum(values.textY, 'Origin Y') : (before.text.at?.[1] ?? 0),
+                  ] as [Dim, Dim],
+                }
+              : {}),
+          }
+        : undefined;
       const updated: SurfaceEmbossModelNode = {
         ...before,
+        ...(updatedText ? { text: updatedText } : {}),
         mode,
         projection,
         ...(depth !== undefined ? { depth } : {}),
