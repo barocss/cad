@@ -211,4 +211,10 @@ test('#1093: Creation HUD keeps invalid formula visible with aria-invalid, inlin
   assert.match(recoveredHtml, /type="number"[^>]*value="6"/);
   assert.match(recoveredHtml, /data-cad-status="ready">preview<\/span>/);
   assert.doesNotMatch(recoveredHtml, /<button[^>]*disabled=""[^>]*>Apply<\/button>/);
+
+  // #2130 Wrapper shape around numeric controls stays identical (<span class="min-w-0">) across valid and cleared values so Input never unmounts mid-typing.
+  const validShape = /<label class="field"><span>Distance<\/span><span class="min-w-0"><span class="num">/;
+  assert.match(baselineHtml, validShape);
+  const clearedHtml = renderHud(extrudeActive({ values: { h: '', op: 'new', depth: 'distance', draft: 0 }, preview: 'error' }));
+  assert.match(clearedHtml, validShape);
 });
