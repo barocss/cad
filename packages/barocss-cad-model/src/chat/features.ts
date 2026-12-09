@@ -141,7 +141,7 @@ const SPECS: Record<string, Spec> = {
   chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
   fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool' },
-  'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },
+  'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text', 'pointAngle?': 'num' },
   hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'thread?': 'text', 'pattern?': 'any', 'face?': 'text', 'countersink?': 'num', 'csk?': 'num', 'plane?': 'plane', 'planeRef?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },

@@ -117,7 +117,7 @@ Start solid parts directly without sketching using the **Solid** primitives menu
 - Six hole types under **Type**:
   - **Through**: straight clearance bore through the entire body.
   - **To a depth**: flat-bottom blind bore to exact **Depth**.
-  - **Blind with 118° drill point**: standard twist-drill conical tip on `+Z` top faces, showing live total depth including the `118°` cone height.
+  - **Blind with drill point**: conical twist-drill tip on `+Z` top faces with configurable **Drill point angle** (`60°–170°`, defaulting to `118°` standard HSS or `90°`/`135°`/`140°`), showing live total depth including the cone height.
   - **Counterbored**: socket-head cap screw seat (**Counterbore Ø** + **Counterbore depth**), **Through** or **To a depth**.
   - **Countersunk**: `90°` flat-head seat (**Countersink Ø**), **Through** or **To a depth**.
   - **Tapped**: ISO metric threads (`M3`–`M20`, auto-sizing the tap-drill diameter and carrying cosmetic thread callouts into 2D Drawings—load fastener sizes in **Library** first when starting from a blank part).

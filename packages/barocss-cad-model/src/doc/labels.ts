@@ -151,7 +151,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       ? `Resize cylinder R${n(node.radius ?? 0)} mm` : node.mode === 'translate'
       ? `Move face × ${node.faces.length}`
       : `Rotate face ${node.angle !== undefined ? n(node.angle) + '° ' : ''}× ${node.faces.length}`;
-    case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}`;
+    case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}${node.pointAngle !== undefined && node.pointAngle !== 118 ? ` · ${node.pointAngle}°` : ''}`;
     case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;
     case 'draft': return node.hingeEdge === undefined ? `Draft ${fmt(node.angle)}° × ${node.faces.length}` : `Pivot face ${fmt(node.angle)}°`;

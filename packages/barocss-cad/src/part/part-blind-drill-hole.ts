@@ -13,10 +13,13 @@ import type { CadPartDim, CadPartFeature, CadPartPoint2, Part, Result, Solid } f
 const OBSTRUCTION_MM = 1e-3;
 const PHI_INV = (Math.sqrt(5) - 1) / 2;
 
-/** Axial height below the full-diameter depth of the fixed 118° drill point. */
-export function blindDrillPointHeight(radius: number): number {
+/** Axial height below the full-diameter depth of a conical drill point (default 118° HSS; 60°–170° supported). */
+export function blindDrillPointHeight(radius: number, pointAngle = 118): number {
   if (!Number.isFinite(radius) || !(radius > 0)) throw new RangeError('Blind drill radius must be positive and finite.');
-  return radius / Math.tan(59 * Math.PI / 180);
+  if (!Number.isFinite(pointAngle) || !(pointAngle > 0 && pointAngle < 180)) {
+    throw new RangeError('Blind drill pointAngle must be strictly between 0° and 180°.');
+  }
+  return radius / Math.tan((pointAngle / 2) * Math.PI / 180);
 }
 
 interface Helpers {
@@ -133,8 +136,8 @@ function circleStrictlyInsidePlanarZFace(brep: Brep, face: BrepFace, center: XY,
 /** One closed solid, one named +Z planar face, and one complete native cylinder/cone 118° cutter. */
 export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: Helpers): () => Result {
   const { at, dim, xy, fail } = t;
-  const fields = new Set(['id', 'kind', 'target', 'center', 'radius', 'depth', 'face', 'suppressed']);
-  if (Object.keys(f).some(key => !fields.has(key))) return fail('INPUT', 'Blind drill hole contains an unsupported field; only the fixed 118° blind point is supported.');
+  const fields = new Set(['id', 'kind', 'target', 'center', 'radius', 'depth', 'face', 'pointAngle', 'suppressed']);
+  if (Object.keys(f).some(key => !fields.has(key))) return fail('INPUT', 'Blind drill hole contains an unsupported field.');
   const target = t.solids(f.target, 'blind drill target');
   const unsupported = () => fail('CAPABILITY', 'Blind drill hole needs one closed solid with a named +Z planar face.');
   if (target.length !== 1) return unsupported();
@@ -156,11 +159,15 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
   const center = xy(f.center as CadPartPoint2, 'center'), radius = dim(f.radius as CadPartDim, 'radius', true), depth = dim(f.depth as CadPartDim, 'depth', true);
   if (radius < ExtrudedProfileLimits.minimumRadiusMM || depth < ExtrudedProfileLimits.minimumLengthMM)
     return fail('PARAMETER', 'Blind drill hole needs radius at least 0.01 mm and full-diameter depth at least 0.0001 mm.');
-  const tipHeight = blindDrillPointHeight(radius), reach = depth + tipHeight, margin = 10 * CadNumericPolicy.linearTolerance;
+  const pointAngle = f.pointAngle === undefined ? 118 : Number(f.pointAngle);
+  if (typeof f.pointAngle !== 'undefined' && (typeof f.pointAngle !== 'number' || !Number.isFinite(pointAngle) || pointAngle < 60 || pointAngle > 170)) {
+    return fail('PARAMETER', 'Blind drill pointAngle must be a finite number between 60° and 170°.');
+  }
+  const tipHeight = blindDrillPointHeight(radius, pointAngle), reach = depth + tipHeight, margin = 10 * CadNumericPolicy.linearTolerance;
   if (!circleStrictlyInsidePlanarZFace(parent, faces[0], center, radius, margin))
     return fail('GEOMETRY', 'Blind drill hole needs its complete circular rim strictly inside the target top face.');
   if (!(zTop - zMin - reach > margin))
-    return fail('GEOMETRY', `Blind drill hole would reach the bottom: full-diameter depth ${depth} mm plus the 118° point ${tipHeight} mm needs more stock thickness.`);
+    return fail('GEOMETRY', `Blind drill hole would reach the bottom: full-diameter depth ${depth} mm plus the ${pointAngle}° point ${tipHeight} mm needs more stock thickness.`);
   const free = zMax > zTop + 1e-9 ? k.clearanceAbove(parent, 2, 1, zTop, center, radius) : Infinity;
   if (free < OBSTRUCTION_MM)
     return fail('GEOMETRY', `[OBSTRUCTED_ABOVE] material ${+free.toPrecision(3)} mm above ${f.face} over the blind drill hole at (${center[0]}, ${center[1]}): a blind drill hole from that face would cut it`);
@@ -189,7 +196,7 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
     const apexZ = zTop - reach;
     const hasApex = brep.vertices.some(vertex => Math.hypot(vertex.point[0] - center[0], vertex.point[1] - center[1], vertex.point[2] - apexZ) <= margin);
     if (!hasApex)
-      return fail('GEOMETRY', `Blind drill hole would reach the bottom: full-diameter depth ${depth} mm plus the 118° point ${tipHeight} mm needs more stock thickness.`);
+      return fail('GEOMETRY', `Blind drill hole would reach the bottom: full-diameter depth ${depth} mm plus the ${pointAngle}° point ${tipHeight} mm needs more stock thickness.`);
     const wallFaces = brep.faces.filter(face => face.name?.startsWith(`${at}.wall`));
     const pointFaces = brep.faces.filter(face => face.name?.startsWith(`${at}.point`));
     if (check.topology[0].genus !== parentGenus || wallFaces.length !== 2 || pointFaces.length !== 2)

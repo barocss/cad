@@ -410,7 +410,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'blind-drill-hole': {
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);
-      return { ...at, kind: 'blind-drill-hole', target: ref(node.parent), center: node.center, radius: node.radius, depth: node.depth, face: node.face };
+      return { ...at, kind: 'blind-drill-hole', target: ref(node.parent), center: node.center, radius: node.radius, depth: node.depth, face: node.face, ...(node.pointAngle !== undefined && node.pointAngle !== 118 ? { pointAngle: node.pointAngle } : {}) };
     }
     case 'hole': return { ...at, kind: 'hole', target: ref(node.parent), center: node.center, radius: node.radius,
       ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.countersinkAngle !== undefined ? { countersinkAngle: node.countersinkAngle } : {}), ...(node.face ? { face: node.face } : {}), ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}) };

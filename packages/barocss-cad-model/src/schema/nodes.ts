@@ -345,6 +345,7 @@ export const BlindDrillHoleNodeSchema = NodeExtrasSchema.extend({
   radius: DimSchema,
   depth: DimSchema,
   face: z.string().min(1),
+  pointAngle: FiniteNumberSchema.optional(),
 });
 
 export const FilletNodeSchema = NodeExtrasSchema.extend({

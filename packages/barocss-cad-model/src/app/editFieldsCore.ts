@@ -541,6 +541,7 @@ export function editFieldsCore(
         return { ...(n as typeof node), center };
       }));
       number('depth', 'Cylindrical depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
+      number('pointAngle', 'Drill point angle', '°', n => (n as typeof node).pointAngle ?? 118, (n, v) => ({ ...(n as typeof node), pointAngle: v }));
       break;
     case 'hole':
       if (editableHoleEnd(nodes, i)) out.push(holeEndField(i));
