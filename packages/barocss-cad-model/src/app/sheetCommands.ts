@@ -837,4 +837,83 @@ export const sheetHemCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetHemCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function sheetJogHandles(body: BodyResult, edge: DisplayEdge, v: Values): HandleSpec[] {
+  const frame = sheetFlangeFrame(body, edge);
+  if (!frame || !body.sheet) return [];
+  const T = body.sheet.thickness;
+  const R = body.sheet.bendRadius;
+  const offset = Number(v.offset ?? 10);
+  const length = Number(v.length ?? 15);
+  const angle = Number(v.angle ?? 90);
+  const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+  if (!Number.isFinite(offset) || !Number.isFinite(length) || !Number.isFinite(angle) || !Number.isFinite(o0) || !Number.isFinite(o1)) return [];
+  const th = Math.max(15, Math.min(90, angle)) * Math.PI / 180;
+  const s = Math.sin(th), k = Math.cos(th);
+  const minOffset = (2 * R + T) * (1 - k);
+  const riser = Math.max(0, (offset - minOffset) / s);
+  const xStepEnd = (2 * R + T) * s + riser * k;
+  const mid = scale(add(frame.a, frame.b), 0.5);
+  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const out: HandleSpec[] = [];
+  const offsetAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length * 0.5), scale(frame.n, offset))));
+  if (finite3(offsetAt) && finite3(frame.n)) {
+    out.push({ key: 'offset', at: offsetAt, dir: frame.n, min: +(minOffset + 0.2).toFixed(2), step: 0.5 });
+  }
+  const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length), scale(frame.n, offset - T * 0.5))));
+  if (finite3(tipAt) && finite3(frame.m)) {
+    out.push({ key: 'length', at: tipAt, dir: frame.m, min: 0.5, step: 0.5 });
+  }
+  return out;
+}
+
+const JOG_PICK = 'Pick one straight edge on the skin of a sheet-metal body.';
+export const sheetJogCommand: Command = {
+  id: 'sheet-jog', label: 'Jog', icon: 'cad-sheet-jog', group: 'modify', keywords: 'sheet metal jog z-bend offset flange step double bend',
+  hint: 'Add a two-bend offset step (Z-bend / jog) along a straight sheet-metal edge with exact flat-pattern unfolding',
+  available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
+  fields: () => [
+    { key: 'offset', label: 'Step offset', kind: 'mm', min: 1, step: 0.5 },
+    { key: 'length', label: 'Return length', kind: 'mm', min: 0.5, step: 0.5 },
+    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 15, max: 90, step: 5 },
+    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+  ],
+  defaults: ctx => {
+    const p = sheetEdge(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    const R = p?.body.sheet?.bendRadius ?? 2;
+    const defaultOffset = Math.max(10, Math.ceil(2 * R + T + 4));
+    return { offset: defaultOffset, length: 15, angle: 90, o0: 0, o1: 0 };
+  },
+  steps: ctx => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? JOG_PICK, done: !problem }];
+  },
+  handles: (ctx, v) => {
+    const p = sheetEdge(ctx);
+    if (!p || flangeEdgeProblem(p)) return [];
+    return sheetJogHandles(p.body, p.edge, v);
+  },
+  build: (ctx, v) => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    if (!p || problem) throw refusal('SHEET_PICK', problem ?? JOG_PICK);
+    const offset = Number(v.offset ?? 10), length = Number(v.length ?? 15), angle = Number(v.angle ?? 90);
+    const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+    if (!(offset > 0)) throw refusal('SHEET_VALUE', 'Give the jog a step offset above 0 mm.');
+    if (!(length > 0)) throw refusal('SHEET_VALUE', 'Give the jog a return flange length above 0 mm.');
+    if (!(angle >= 15 && angle <= 90)) throw refusal('SHEET_VALUE', 'A jog bends between 15° and 90°.');
+    const partWidth = o0 > 0 || o1 > 0;
+    const node: ModelNode = {
+      kind: 'sheet-jog',
+      parent: refOf(p.body),
+      edges: [p.edge.names[0]],
+      offset,
+      length,
+      ...(angle !== 90 ? { angle } : {}),
+      ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];

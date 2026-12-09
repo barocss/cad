@@ -126,3 +126,19 @@ test('sheet-hem projects cleanly in 2D HLR and four views', async () => {
     },
   ]));
 });
+
+test('sheet-jog projects cleanly in 2D HLR and four views', async () => {
+  await assertProjected('attached sheet-jog on sheet-base', doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'plate', kind: 'sheet-base', sketch: 'sk', thickness: 1.5, bendRadius: 2, kFactor: 0.44 },
+    {
+      id: 'jog1',
+      kind: 'sheet-jog',
+      target: 'plate',
+      edge: 'plate.side0|plate.top',
+      offset: 10,
+      length: 15,
+      angle: 90,
+    },
+  ]));
+});

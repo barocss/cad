@@ -1,7 +1,7 @@
 // R5.3 (D226): the part model's sheet-metal features — base and contour flanges, corner reliefs and edge flanges — moved
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
-import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, hemSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
+import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, hemSection, jogSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
 import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from '../frame-sheet/sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
@@ -160,6 +160,29 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const th = deg * Math.PI / 180;
       const k = sheet.bendTable ? { kFactor: sheet.kFactor ?? 0.5 } : bendK(sheet, T, R, Math.min(th, Math.PI - 1e-3), 'the hem', fail);
       return () => sheetHem({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, straight, off, fail });
+    }
+    case 'sheet-jog': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a jog takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
+      const T = sheet.thickness;
+      const R = f.bendRadius === undefined ? sheet.bendRadius : dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const deg = f.angle === undefined ? 90 : Number(f.angle);
+      if (!Number.isFinite(deg) || deg < 15 || deg > 90) fail('PARAMETER', `[BEND_ANGLE] a jog bends between 15° and 90° (got ${deg}°)`);
+      const th = deg * Math.PI / 180;
+      const offset = f.offset === undefined ? 10 : dim(f.offset as CadPartDim, 'offset', true);
+      const length = f.length === undefined ? 15 : dim(f.length as CadPartDim, 'length', true);
+      const minOffset = (2 * R + T) * (1 - Math.cos(th));
+      if (!(offset > minOffset + 0.05)) {
+        fail('PARAMETER', `[BEND_DOES_NOT_FIT] jog offset ${offset} mm is too small for T=${T} mm, R=${R} mm at ${deg}° (minimum > ${+(minOffset + 0.05).toFixed(2)} mm)`);
+      }
+      const offs = f.offsets === undefined ? [0, 0] : f.offsets as unknown;
+      if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
+      const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
+      const k = bendK(sheet, T, R, th, 'the jog', fail);
+      return () => sheetJog({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, offset, length, off, fail });
     }
     case 'sheet-path-flange': {
       const resolvePathFromSegments = (rawSegs: unknown, closed: boolean, requireTangent: boolean): ConnectedPath2D => {
@@ -700,6 +723,80 @@ export function sheetHem(o: { part: Part; sheet: SheetReport; at: string; edge: 
     ...(K.use ? { table: K.use } : {}),
   };
   return { kind: 'solid', parts: [{ solid: out!, sheet: { ...sheet, bends: [...sheet.bends, bend] } }] };
+}
+export function sheetJog(o: { part: Part; sheet: SheetReport; at: string; edge: string; T: number; K: { kFactor: number; use?: BendTableUse }; R: number; th: number; offset: number; length: number; off: [number, number]; fail: Tools['fail'] }): Result {
+  const { part, sheet, at, T, K, R, th, offset, length, off, fail } = o, brep = brepOf(part, 'target');
+  const e = edgeNamed(brep, o.edge, fail);
+  const ends = e.curve.controlPoints, A = ends[0], B = ends[ends.length - 1], Le = len(sub(B, A));
+  const tol = 1e-9 * Math.max(1, ...A.map(Math.abs), ...B.map(Math.abs));
+  if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a jog goes on a straight edge`);
+  const u = scale(sub(B, A), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
+  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
+  let frame: { n: Point; m: Point; S: number } | null = null;
+  for (const [s, k] of [[0, 1], [1, 0]] as const) {
+    const gs = geos[s], ge = geos[k];
+    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
+    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, A), ge.n));
+    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, A, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
+  }
+  if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
+  const { n, m } = frame, w = cross(m, n), zB = dot(sub(B, A), w), zlo = Math.min(0, zB), zhi = Math.max(0, zB);
+  const z0 = zlo + (zB > 0 ? off[0] : off[1]), z1 = zhi - (zB > 0 ? off[1] : off[0]);
+  if (!(z1 - z0 > 1e-6)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] offsets ${off[0]} and ${off[1]} leave nothing of the ${+Le.toFixed(6)} mm edge`);
+  const F: BrepAffine['matrix'] = [m[0], n[0], w[0], m[1], n[1], w[1], m[2], n[2], w[2]];
+  const sec = jogSection(at, T, R, th, offset, length);
+  const piece: Solid = affine(
+    { kind: 'upright', solid: prismaticFromProfile({ outer: [...sec.segments], height: z1 - z0, from: z0, tag: at, names: { outer: [...sec.names], bottom: `${at}.start`, top: `${at}.end` } }) },
+    F,
+    A,
+  );
+  let out: Solid;
+  try { out = boolean(part.solid, piece, 'union', at); }
+  catch (cause) {
+    if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) {
+      fail('GEOMETRY', `[FLANGES_COLLIDE] the jog on ${e.name} collides with another bend or wall of the sheet`);
+    }
+    throw cause;
+  }
+  const pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
+  if (pieces > 1) fail('GEOMETRY', `[SHEET_IN_PIECES] the jog on ${e.name} left the sheet in ${pieces} pieces`);
+  const vp = exactVolume(part.solid), vf = exactVolume(piece), vu = exactVolume(out!);
+  if (vp + vf - vu > 1e-8 * (vp + vf)) fail('GEOMETRY', `[FLANGES_COLLIDE] the jog on ${e.name} overlaps the sheet by ${+(vp + vf - vu).toPrecision(6)} mm³`);
+  const c1 = add(A, add(scale(m, sec.center1[0]), scale(n, sec.center1[1])));
+  const c2 = add(A, add(scale(m, sec.center2[0]), scale(n, sec.center2[1])));
+  const deg = th * 180 / Math.PI;
+  const allowance = bendAllowance(th, R, T, K.kFactor);
+  const setback = outsideSetback(th, R, T);
+  const deduction = bendDeduction(th, R, T, K.kFactor);
+  const bend1 = {
+    authoredFlange: { featureId: at },
+    name: `${at}.bend1`,
+    inner: `${at}.bend1.inner`,
+    outer: `${at}.bend1.outer`,
+    radius: R,
+    angle: deg,
+    axis: { origin: c1, direction: w },
+    allowance,
+    setback,
+    deduction,
+    kFactor: K.kFactor,
+    ...(K.use ? { table: K.use } : {}),
+  };
+  const bend2 = {
+    authoredFlange: { featureId: at },
+    name: `${at}.bend2`,
+    inner: `${at}.bend2.inner`,
+    outer: `${at}.bend2.outer`,
+    radius: R,
+    angle: deg,
+    axis: { origin: c2, direction: scale(w, -1) },
+    allowance,
+    setback,
+    deduction,
+    kFactor: K.kFactor,
+    ...(K.use ? { table: K.use } : {}),
+  };
+  return { kind: 'solid', parts: [{ solid: out!, sheet: { ...sheet, bends: [...sheet.bends, bend1, bend2] } }] };
 }
 /** An edge of a B-rep by its name, else by its faces' names without their piece numbers (one such edge). */
 export function edgeNamed(brep: Brep, name: string, fail: Tools['fail']): Brep['edges'][number] {

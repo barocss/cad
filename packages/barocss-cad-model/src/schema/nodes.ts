@@ -619,6 +619,17 @@ export const SheetHemNodeSchema = NodeExtrasSchema.extend({
   offsets: Dim2Schema.optional(),
 });
 
+export const SheetJogNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-jog'),
+  parent: BodyRefSchema,
+  edges: z.tuple([z.string().min(1)]),
+  offset: DimSchema.optional(),
+  length: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  bendRadius: DimSchema.optional(),
+  offsets: Dim2Schema.optional(),
+});
+
 export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-path-flange'),
   parent: BodyRefSchema.optional(),
@@ -910,6 +921,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
   SheetHemNodeSchema,
+  SheetJogNodeSchema,
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
   SheetPerforateNodeSchema,
