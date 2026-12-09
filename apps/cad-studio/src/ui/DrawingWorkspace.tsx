@@ -55,7 +55,7 @@ import { MIN_CENTER_MARK_GROUP_MEMBERS, newCenterMarkGroupId, pickCenterMarkGrou
 import { newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
 import { newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
 import { newCenterOfMassId } from '@barocss/cad-model/drawing/centerOfMass';
-import { baselineAxisFor, breakPreviewBandsOnSheet, newBaselineGroupId, newBaselineMemberId, type FeatureSafeBreakProposal } from '@barocss/cad-model/drawing';
+import { baselineAxisFor, breakPreviewBandsOnSheet, newBaselineGroupId, newBaselineMemberId, type FeatureSafeBreakProposal, type SheetViewId } from '@barocss/cad-model/drawing';
 import { revisionOf } from '@barocss/cad-model/engine';
 import { newOrdinateGroupId, newOrdinateMemberId, ordinateAxisFor } from '@barocss/cad-model/drawing/ordinate';
 import { HOLE_TABLE_MAX_MEMBERS, holeTagOk, newHoleTableId, newHoleTableMemberId, nextHoleTableTag, qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
