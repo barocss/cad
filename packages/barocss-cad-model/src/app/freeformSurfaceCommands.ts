@@ -183,13 +183,20 @@ export const ruledSurfaceCommand: Command = {
       : { ok: false, reason: 'Select 1 or more edges on a single body for the ruled surface.' };
   },
   fields: () => [
-    { key: 'directionMode', label: 'Direction', kind: 'choice', options: [{ value: 'normal', label: 'Normal' }, { value: 'tangent', label: 'Tangent' }] },
+    { key: 'directionMode', label: 'Direction', kind: 'choice', options: [
+      { value: 'normal', label: 'Normal' },
+      { value: 'tangent', label: 'Tangent' },
+      { value: 'direction', label: 'Direction vector' },
+    ] },
+    { key: 'dx', label: 'Dir X', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
+    { key: 'dy', label: 'Dir Y', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
+    { key: 'dz', label: 'Dir Z', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
     { key: 'length', label: 'Length', kind: 'mm', min: 0.1 },
     { key: 'draftAngle', label: 'Draft', kind: 'deg', min: -85, max: 85, step: 1 },
     { key: 'cornerMode', label: 'Corners', kind: 'choice', options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }] },
     { key: 'flip', label: 'Flip direction', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
   ],
-  defaults: () => ({ directionMode: 'normal', length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' }),
+  defaults: () => ({ directionMode: 'normal', dx: 0, dy: 0, dz: 1, length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' }),
   handles(ctx, values: Values): HandleSpec[] {
     const length = Number(values.length ?? 12);
     if (!Number.isFinite(length)) return [];
@@ -217,7 +224,12 @@ export const ruledSurfaceCommand: Command = {
       : edge.nativeCircle
         ? [...edge.nativeCircle.normal]
         : [0, 0, 1];
-    if (values.directionMode === 'tangent') {
+    if (values.directionMode === 'direction') {
+      const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 1);
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz) && Math.hypot(dx, dy, dz) > 1e-6) {
+        rawDir = [dx, dy, dz];
+      }
+    } else if (values.directionMode === 'tangent') {
       const ex = edge.b[0] - edge.a[0], ey = edge.b[1] - edge.a[1], ez = edge.b[2] - edge.a[2];
       if (face && Math.hypot(ex, ey, ez) > 1e-6) {
         const cx = face.normal[1] * ez - face.normal[2] * ey;
@@ -256,13 +268,27 @@ export const ruledSurfaceCommand: Command = {
     const faceSel = ctx.selection.faces.length === 1 && ctx.selection.faces[0].body === ctx.selection.edges[0]?.body
       ? ctx.bodies[ctx.selection.faces[0].body]?.mesh.faces[ctx.selection.faces[0].face]?.name
       : undefined;
+    const mode = values.directionMode === 'direction'
+      ? 'direction' as const
+      : values.directionMode === 'tangent'
+        ? 'tangent' as const
+        : 'normal' as const;
+    let direction: [number, number, number] | undefined;
+    if (mode === 'direction') {
+      const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 1);
+      if (![dx, dy, dz].every(Number.isFinite) || Math.hypot(dx, dy, dz) <= 1e-9) {
+        throw refusal('VALUE', 'Ruled surface: enter a non-zero 3D direction vector.');
+      }
+      direction = [dx, dy, dz];
+    }
     const node: Extract<ModelNode, { kind: 'ruled-surface' }> = {
       kind: 'ruled-surface',
       version: 1,
       parent: sides[0].parent,
       edges: sides[0].edges,
       ...(faceSel ? { referenceFace: faceSel } : {}),
-      directionMode: values.directionMode === 'tangent' ? 'tangent' : 'normal',
+      directionMode: mode,
+      ...(direction ? { direction } : {}),
       length: Number(values.length),
       draftAngle: Number(values.draftAngle ?? 0),
       cornerMode: values.cornerMode === 'split' ? 'split' : 'miter',
