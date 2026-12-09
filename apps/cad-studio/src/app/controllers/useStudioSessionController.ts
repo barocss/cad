@@ -58,6 +58,7 @@ import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/ne
 import { useAssembly } from '../../assembly/useAssembly';
 import { useInstanceGizmo } from '../../assembly/useInstanceGizmo';
 import { useContactStopController } from '../../viewport/useContactStopController';
+import { patternAutoFrameBounds } from '../../viewport/patternAutoFrame';
 import { isLocalTaskRunHost, retiresTaskRunReview } from '../../chat/taskRunOffer';
 import { useAiRuntime } from '../../chat/useAiRuntime';
 import { useApprovalEvidenceAttachment } from '../../chat/useApprovalEvidenceAttachment';
@@ -2277,6 +2278,20 @@ export function useStudioSessionController() {
     lifecycle: { previewBodies, retirePreview: commandPreview.retire, clearApply: commandApply.clearApply },
   });
   sectionBoxRef.current = sectionBox;
+  const framedPatternSession = useRef<object | null>(null);
+  useEffect(() => {
+    if (!active) { framedPatternSession.current = null; return; }
+    if (framedPatternSession.current === active.ctx || !previewBodies?.length) return;
+    const box = patternAutoFrameBounds(
+      active.cmd.id,
+      bodies.map(b => b.mesh.bounds),
+      previewBodies.map(b => b.mesh.bounds),
+      handles.map(h => h.at),
+    );
+    if (!box) return;
+    framedPatternSession.current = active.ctx;
+    viewport.current?.fit(box);
+  }, [active, bodies, previewBodies, handles]);
   const cameraEye = (): Vec3 | null => {
     const c = viewport.current?.getCamera(); if (!c) return null;
     const cp = Math.cos(c.pitch);
