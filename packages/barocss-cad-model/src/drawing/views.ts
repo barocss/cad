@@ -200,10 +200,18 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
   const hasAutoBom = !!settings.tables?.some(t => !t.at && t.from === 'bom');
   const slackX = Math.max(0, area[2] - area[0] - totalW);
   const slackY = Math.max(0, area[3] - area[1] - totalH);
-  // When an auto-placed BOM table is active, bias standard views toward the lower-left of the drawing area
-  // so an uninterrupted right / top-right band stays open for the full table instead of splitting it into blocks.
-  const x0 = area[0] + (hasAutoBom ? Math.min(8, slackX / 4) : slackX / 2) + outer.left + (side === 'left' ? sideW(scale) : 0),
-    y0 = area[1] + (hasAutoBom ? slackY : slackY / 2) + outer.top;
+  // When an auto-placed BOM table is active, bias standard views toward the lower-left of the sheet:
+  // tighten the left margin and, when the entire view grid clears the title block horizontally, extend
+  // vertically into the unused lower-left band beside the title block so a wide top-right area stays
+  // open for an intact multi-row BOM table instead of splitting it into blocks.
+  const centeredX0 = area[0] + slackX / 2 + outer.left + (side === 'left' ? sideW(scale) : 0);
+  const leftPad = room && outer.left > 0 ? PAD : 10;
+  const autoBomX0 = frame[0] + leftPad + outer.left + (side === 'left' ? sideW(scale) : 0);
+  const viewsClearTitle = hasAutoBom && (frame[0] + leftPad + totalW <= title[0] - ROOM_CLEAR);
+  const lowerLeftBottom = viewsClearTitle ? frame[3] - PAD : area[3];
+  const autoBomSlackY = Math.max(0, lowerLeftBottom - area[1] - totalH);
+  const x0 = hasAutoBom ? Math.min(centeredX0, autoBomX0) : centeredX0,
+    y0 = area[1] + (hasAutoBom ? autoBomSlackY : slackY / 2) + outer.top;
   const colX = [x0, x0 + scale * colW[0] + colGap, ...(numCols > 2 ? [x0 + scale * (colW[0] + colW[1]) + colGap + col2Gap] : [])];
   const rowY = [y0, y0 + scale * rowH[0] + rowGap];
   const placed = {} as SheetLayout['views'];
