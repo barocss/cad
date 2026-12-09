@@ -312,3 +312,36 @@ export function shouldShowCompactPreview(
 export function shouldShow3dStageChrome(drawing: boolean): boolean {
   return !drawing;
 }
+
+/**
+ * Floating bottom-center Selection actions bar belongs only to idle Design/Assemble viewports
+ * and stays hidden while Section view (whose floating bar shares the bottom viewport edge) is active.
+ */
+export function shouldShowContextualActionChips(flags: {
+  workspace: StudioWorkspace;
+  rendering: boolean;
+  drawing: boolean;
+  sketching: boolean;
+  hasActiveCommand: boolean;
+  proposalsGhost: boolean;
+  variantExplorerOpen: boolean;
+  sectionActive: boolean;
+}): boolean {
+  if (flags.workspace !== 'Design' && flags.workspace !== 'Assemble') return false;
+  return !flags.rendering
+    && !flags.drawing
+    && !flags.sketching
+    && !flags.hasActiveCommand
+    && !flags.proposalsGhost
+    && !flags.variantExplorerOpen
+    && !flags.sectionActive;
+}
+
+/** Entering a dedicated inspector workspace expands a collapsed right dock so its controls appear immediately. */
+export function shouldAutoExpandDockForWorkspace(
+  previousWorkspace: StudioWorkspace,
+  nextWorkspace: StudioWorkspace,
+): boolean {
+  if (previousWorkspace === nextWorkspace) return false;
+  return nextWorkspace === 'Render' || nextWorkspace === 'Manufacture' || nextWorkspace === 'Simulate';
+}

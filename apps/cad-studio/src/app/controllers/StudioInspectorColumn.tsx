@@ -263,7 +263,6 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             }
           }
           return (
-          <Suspense fallback={null}>
             <RenderPanel
               key={docGeneration}
               render={render}
@@ -296,7 +295,6 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onSaveCamera={() => { const cam = viewport.current?.getCamera(); if (cam) commitRender({ ...render, camera: cam }); }}
               onUseCamera={() => { if (render.camera) { viewport.current?.setCamera(render.camera); setFov(Math.round(render.camera.fovY * 180 / Math.PI)); } }}
             />
-          </Suspense>
           );
         })()}
 
@@ -360,24 +358,22 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         )}
 
         {surface === 'simulate' && (
-          <Suspense fallback={null}>
-            <SimulateWorkspacePanel
-              doc={doc}
-              bodies={bodies}
-              selectedFaces={selection.faces}
-              mode={simulationMode}
-              onMode={setSimulationMode}
-              outcome={simulationOutcome}
-              digitalTwinSession={digitalTwinSession}
-              twinReplayIndex={twinReplayIndex}
-              onTwinReplayIndex={setTwinReplayIndex}
-              overlayEnabled={simulationOverlayEnabled}
-              onOverlayEnabled={setSimulationOverlayEnabled}
-              onCommitStudy={commitSimulationStudy}
-              onSolve={runSimulationSolve}
-              onClearResults={clearSimulationResults}
-            />
-          </Suspense>
+          <SimulateWorkspacePanel
+            doc={doc}
+            bodies={bodies}
+            selectedFaces={selection.faces}
+            mode={simulationMode}
+            onMode={setSimulationMode}
+            outcome={simulationOutcome}
+            digitalTwinSession={digitalTwinSession}
+            twinReplayIndex={twinReplayIndex}
+            onTwinReplayIndex={setTwinReplayIndex}
+            overlayEnabled={simulationOverlayEnabled}
+            onOverlayEnabled={setSimulationOverlayEnabled}
+            onCommitStudy={commitSimulationStudy}
+            onSolve={runSimulationSolve}
+            onClearResults={clearSimulationResults}
+          />
         )}
 
         {surface === 'library' && (
