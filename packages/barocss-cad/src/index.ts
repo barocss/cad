@@ -2081,3 +2081,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  weldGeodesicMesh,
+  computeMeshGeodesicField,
+  computeBrepGeodesicField,
+  traceSurfaceGeodesicPath,
+  traceBrepGeodesicPath,
+  extractGeodesicIsolines,
+  type GeodesicPoint3,
+  type GeodesicMeshInput,
+  type WeldedGeodesicMesh,
+  type GeodesicFieldOptions,
+  type GeodesicDistanceField,
+  type GeodesicPathResult,
+  type GeodesicIsolineCurve,
+} from './mesh/geodesic-mesh.js';
