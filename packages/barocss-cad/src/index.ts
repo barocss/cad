@@ -2099,3 +2099,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCastingSolidificationAndRiser,
+  analyzeCastingGatingFill,
+  type CastingAlloyPreset,
+  type RiserConfiguration,
+  type GatingMode,
+  type CastingSolidificationRiserInput,
+  type CastingSolidificationRiserResult,
+  type CastingGatingFillInput,
+  type CastingGatingFillResult,
+} from './cam/casting-solidification.js';
