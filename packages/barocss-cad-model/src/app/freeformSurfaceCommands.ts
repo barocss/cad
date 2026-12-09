@@ -5,7 +5,7 @@ import {
   surfacePatchNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
-import type { BoundaryFillToolNode, ModelNode, SurfacePatchSide } from '../doc/types';
+import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import type { BodyResult } from '../engine/evaluate';
@@ -534,5 +534,110 @@ export const boundaryFillCommand: Command = {
     const problem = boundaryFillNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
     if (problem) throw refusal('VALUE', problem);
     return withNode(ctx.doc, node);
+  },
+};
+
+function latestProjectCurveNode(doc: StudioDoc): number | null {
+  for (let i = doc.nodes.length - 1; i >= 0; i--) {
+    if (doc.nodes[i]?.kind === 'project-curve' && !doc.nodes[i].suppressed) return i;
+  }
+  return null;
+}
+
+function pullVectorFromValues(values: Values): [number, number, number] {
+  if (values.pullAxis === 'x') return [1, 0, 0];
+  if (values.pullAxis === 'y') return [0, 1, 0];
+  if (values.pullAxis === 'z') return [0, 0, 1];
+  const dx = Number(values.dx ?? 0), dy = Number(values.dy ?? 0), dz = Number(values.dz ?? 1);
+  const mag = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(mag) || mag < 1e-9) throw refusal('VALUE', 'Custom pull vector must be non-zero.');
+  return [dx / mag, dy / mag, dz / mag];
+}
+
+export const splitFaceCommand: Command = {
+  id: 'split-face',
+  label: 'Split face',
+  icon: 'cad-split',
+  group: 'modify',
+  hint: 'Split a selected face along a projected curve or a silhouette/parting pull direction.',
+  keywords: 'split face parting line silhouette curve divide surface',
+  available: ctx => {
+    if (ctx.selection.faces.length !== 1) return { ok: false, reason: 'Select one face to split.' };
+    const pick = ctx.selection.faces[0];
+    const body = ctx.bodies[pick.body];
+    const face = body?.mesh.faces[pick.face];
+    if (!body || !face?.name || face.name.includes('+')) return { ok: false, reason: 'Select one single face with a stable name.' };
+    return { ok: true };
+  },
+  fields: ctx => {
+    const hasCurve = latestProjectCurveNode(ctx.doc) !== null;
+    const methodOptions = hasCurve
+      ? [{ value: 'curve', label: 'Projected curve' }, { value: 'pull', label: 'Parting / pull direction' }]
+      : [{ value: 'pull', label: 'Parting / pull direction' }, { value: 'curve', label: 'Projected curve' }];
+    return [
+      { key: 'method', label: 'Split by', kind: 'choice', options: methodOptions },
+      {
+        key: 'pullAxis',
+        label: 'Pull axis',
+        kind: 'choice',
+        options: [
+          { value: 'z', label: 'Z axis' },
+          { value: 'x', label: 'X axis' },
+          { value: 'y', label: 'Y axis' },
+          { value: 'custom', label: 'Custom vector' },
+        ],
+        when: v => v.method !== 'curve',
+      },
+      { key: 'dx', label: 'Pull X', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+      { key: 'dy', label: 'Pull Y', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+      { key: 'dz', label: 'Pull Z', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+    ];
+  },
+  defaults: ctx => ({
+    method: latestProjectCurveNode(ctx.doc) !== null ? 'curve' : 'pull',
+    pullAxis: 'z',
+    dx: 0,
+    dy: 0,
+    dz: 1,
+  }),
+  build(ctx, values: Values) {
+    if (ctx.selection.faces.length !== 1) throw refusal('BAD_REFERENCE', 'Select one face to split.');
+    const pick = ctx.selection.faces[0];
+    const body = ctx.bodies[pick.body];
+    const face = body?.mesh.faces[pick.face];
+    if (!body || !face?.name || face.name.includes('+')) throw refusal('BAD_REFERENCE', 'Select one single face with a stable name.');
+    const targetFaces = face.nativeFaces?.length
+      ? face.nativeFaces.map(member => member.name).filter(name => Boolean(name) && !name.includes('+'))
+      : [face.name];
+    if (!targetFaces.length) throw refusal('BAD_REFERENCE', 'Select one single face with a stable name.');
+    let doc = ctx.doc;
+    let parent = refOf(body);
+    if (values.method === 'curve') {
+      const curveNode = latestProjectCurveNode(ctx.doc);
+      if (curveNode === null) throw refusal('BAD_REFERENCE', 'Create a Project curve feature on this face first, or switch Split by to Parting / pull direction.');
+      for (const faceName of targetFaces) {
+        const node: Extract<ModelNode, { kind: 'split-face' }> = {
+          kind: 'split-face',
+          parent,
+          face: faceName,
+          curveNode,
+        };
+        doc = withNode(doc, node);
+        parent = { node: doc.nodes.length - 1, side: 'solid' };
+      }
+      return captureSignatures(doc, [body]);
+    }
+    const pull = pullVectorFromValues(values);
+    for (const faceName of targetFaces) {
+      const node: Extract<ModelNode, { kind: 'split-face' }> = {
+        kind: 'split-face',
+        parent,
+        face: faceName,
+        pull,
+      };
+      doc = withNode(doc, node);
+      parent = { node: doc.nodes.length - 1, side: 'solid' };
+    }
+    return captureSignatures(doc, [body]);
   },
 };

@@ -83,7 +83,7 @@ export const SOLID_FACE_SPLIT: RibbonSplitSpec = {
   primaryId: 'offset-face',
   label: 'Face tools',
   sectionTitle: 'Direct Face Edit',
-  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face', 'pivot-face', 'remove-history'],
+  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face', 'pivot-face', 'split-face', 'remove-history'],
 };
 
 export const SOLID_THREAD_ID = 'face-thread';
@@ -113,7 +113,7 @@ export interface DomainRibbonGroup {
 export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly DomainRibbonGroup[]> = {
   surface: [
     { label: 'Create', ids: ['surface-patch', 'ruled-surface', 'band-surface'] },
-    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'sew', 'thicken', 'boundary-fill'] },
+    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'split-face', 'sew', 'thicken', 'boundary-fill'] },
     { label: 'Detail', ids: ['surface-emboss', 'project-curve'] },
   ],
   sheet: [
@@ -193,6 +193,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'project-curve': 'Project',
   'boundary-fill': 'Boundary Fill',
   sketch3d: '3D Sketch',
+  'split-face': 'Split Face',
   'sheet-plate': 'Plate',
   'sheet-profile': 'Profile',
   'sheet-flange': 'Flange',
