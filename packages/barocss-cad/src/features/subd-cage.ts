@@ -570,6 +570,218 @@ export function bevelEdges(
   return { cage: out, bevelFaces, cornerFaces };
 }
 
+// ---- Relax (Taubin volume-preserving fairing) & Planarize (PCA best-fit plane) ------------------------------------
+
+export interface RelaxVerticesOptions {
+  /** Smoothing strength in (0, 1] (default 0.65). Taubin uses λ = 0.5*strength, μ = -0.53*strength. */
+  readonly strength?: number;
+  /** Number of Taubin λ/μ pairs (default 2). */
+  readonly iterations?: number;
+  /** Keep open boundary vertices pinned so rims do not shrink (default true). */
+  readonly pinBoundary?: boolean;
+}
+
+/**
+ * Volume-preserving Taubin (λ/μ) Laplacian fairing on the selected vertices (or the entire cage when
+ * `vertices` is omitted or empty). Preserves topology, creases, and optionally pins open boundary vertices.
+ */
+export function relaxVertices(
+  c: Cage,
+  vertices?: readonly number[],
+  options: RelaxVerticesOptions = {},
+): Cage {
+  const nv = c.positions.length / 3;
+  if (nv === 0) return c;
+  const strength = options.strength ?? 0.65;
+  if (!Number.isFinite(strength) || strength <= 0 || strength > 1) {
+    throw new SubdError('INPUT', `relax: strength must be in (0, 1] (got ${strength})`);
+  }
+  const iterations = Math.max(1, Math.min(20, Math.round(options.iterations ?? 2)));
+  const pinBoundary = options.pinBoundary !== false;
+
+  const t = cageTopology(c);
+  const neighbors: number[][] = Array.from({ length: nv }, () => []);
+  const boundaryVerts = new Set<number>();
+  for (const e of t.edges.values()) {
+    neighbors[e.a].push(e.b);
+    neighbors[e.b].push(e.a);
+    if (e.faces.length < 2) {
+      boundaryVerts.add(e.a);
+      boundaryVerts.add(e.b);
+    }
+  }
+
+  let targets: number[];
+  if (vertices && vertices.length > 0) {
+    const uniq = new Set<number>();
+    for (const v of vertices) {
+      if (!Number.isInteger(v) || v < 0 || v >= nv) {
+        throw new SubdError('INPUT', `relax: vertex ${v} is out of range`);
+      }
+      uniq.add(v);
+    }
+    targets = [...uniq];
+  } else {
+    targets = Array.from({ length: nv }, (_, i) => i);
+  }
+  if (pinBoundary) {
+    targets = targets.filter(v => !boundaryVerts.has(v));
+  }
+  if (!targets.length) return c;
+
+  const pos = [...c.positions];
+  const lam = 0.5 * strength;
+  const mu = -0.53 * strength;
+
+  const pass = (factor: number) => {
+    const next = [...pos];
+    for (const v of targets) {
+      const nb = neighbors[v];
+      if (!nb.length) continue;
+      let sx = 0, sy = 0, sz = 0;
+      for (const u of nb) {
+        sx += pos[3 * u];
+        sy += pos[3 * u + 1];
+        sz += pos[3 * u + 2];
+      }
+      const inv = 1 / nb.length;
+      const dx = sx * inv - pos[3 * v];
+      const dy = sy * inv - pos[3 * v + 1];
+      const dz = sz * inv - pos[3 * v + 2];
+      next[3 * v] = pos[3 * v] + factor * dx;
+      next[3 * v + 1] = pos[3 * v + 1] + factor * dy;
+      next[3 * v + 2] = pos[3 * v + 2] + factor * dz;
+    }
+    for (let i = 0; i < pos.length; i++) pos[i] = next[i];
+  };
+
+  const isGlobal = !vertices || vertices.length === 0 || targets.length === nv;
+  for (let it = 0; it < iterations; it++) {
+    pass(lam);
+    if (isGlobal) pass(mu);
+  }
+
+  return {
+    ...c,
+    positions: pos,
+  };
+}
+
+/** Deterministic 3×3 symmetric Jacobi eigendecomposition returning the unit eigenvector of the smallest eigenvalue. */
+function smallestEigenvector3x3(
+  a00: number, a01: number, a02: number,
+  a11: number, a12: number, a22: number,
+): V3 {
+  const A = [
+    [a00, a01, a02],
+    [a01, a11, a12],
+    [a02, a12, a22],
+  ];
+  const V = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let sweep = 0; sweep < 32; sweep++) {
+    let p = 0, q = 1, maxOff = Math.abs(A[0][1]);
+    if (Math.abs(A[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(A[0][2]); }
+    if (Math.abs(A[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(A[1][2]); }
+    if (maxOff < 1e-15) break;
+    const app = A[p][p], aqq = A[q][q], apq = A[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0
+      ? 1 / (tau + Math.sqrt(1 + tau * tau))
+      : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+    A[p][p] = app - t * apq;
+    A[q][q] = aqq + t * apq;
+    A[p][q] = 0;
+    A[q][p] = 0;
+    const r = 3 - p - q;
+    const arp = A[r][p], arq = A[r][q];
+    A[r][p] = A[p][r] = c * arp - s * arq;
+    A[r][q] = A[q][r] = s * arp + c * arq;
+    for (let i = 0; i < 3; i++) {
+      const vip = V[i][p], viq = V[i][q];
+      V[i][p] = c * vip - s * viq;
+      V[i][q] = s * vip + c * viq;
+    }
+  }
+  let minIdx = 0;
+  if (A[1][1] < A[minIdx][minIdx]) minIdx = 1;
+  if (A[2][2] < A[minIdx][minIdx]) minIdx = 2;
+  const nx = V[0][minIdx], ny = V[1][minIdx], nz = V[2][minIdx];
+  const l = Math.hypot(nx, ny, nz);
+  return l > 1e-12 ? [nx / l, ny / l, nz / l] : [0, 0, 1];
+}
+
+export interface PlanarizeVerticesResult {
+  readonly cage: Cage;
+  readonly planeOrigin: V3;
+  readonly planeNormal: V3;
+  readonly maxDeviation: number;
+}
+
+/**
+ * Projects `vertices` (at least 4 distinct vertex indices, e.g. one quad face or a multi-vertex selection)
+ * onto their least-squares PCA best-fit plane.
+ */
+export function planarizeVertices(c: Cage, vertices: readonly number[]): PlanarizeVerticesResult {
+  const nv = c.positions.length / 3;
+  const uniq = [...new Set(vertices)];
+  if (uniq.length < 4) {
+    throw new SubdError('INPUT', 'planarize: select at least 4 vertices (or 1 quad face) to flatten to a plane');
+  }
+  for (const v of uniq) {
+    if (!Number.isInteger(v) || v < 0 || v >= nv) {
+      throw new SubdError('INPUT', `planarize: vertex ${v} is out of range`);
+    }
+  }
+
+  let cx = 0, cy = 0, cz = 0;
+  for (const v of uniq) {
+    cx += c.positions[3 * v];
+    cy += c.positions[3 * v + 1];
+    cz += c.positions[3 * v + 2];
+  }
+  const inv = 1 / uniq.length;
+  const origin: V3 = [cx * inv, cy * inv, cz * inv];
+
+  let a00 = 0, a01 = 0, a02 = 0, a11 = 0, a12 = 0, a22 = 0;
+  for (const v of uniq) {
+    const dx = c.positions[3 * v] - origin[0];
+    const dy = c.positions[3 * v + 1] - origin[1];
+    const dz = c.positions[3 * v + 2] - origin[2];
+    a00 += dx * dx; a01 += dx * dy; a02 += dx * dz;
+    a11 += dy * dy; a12 += dy * dz; a22 += dz * dz;
+  }
+  if (a00 + a11 + a22 < 1e-14) {
+    throw new SubdError('INPUT', 'planarize: selected vertices are coincident');
+  }
+  const normal = smallestEigenvector3x3(a00, a01, a02, a11, a12, a22);
+
+  const pos = [...c.positions];
+  let maxDeviation = 0;
+  for (const v of uniq) {
+    const dx = pos[3 * v] - origin[0];
+    const dy = pos[3 * v + 1] - origin[1];
+    const dz = pos[3 * v + 2] - origin[2];
+    const dist = dx * normal[0] + dy * normal[1] + dz * normal[2];
+    if (Math.abs(dist) > maxDeviation) maxDeviation = Math.abs(dist);
+    pos[3 * v] -= dist * normal[0];
+    pos[3 * v + 1] -= dist * normal[1];
+    pos[3 * v + 2] -= dist * normal[2];
+  }
+
+  return {
+    cage: { ...c, positions: pos },
+    planeOrigin: origin,
+    planeNormal: normal,
+    maxDeviation,
+  };
+}
+
 // ---- Mirror ------------------------------------------------------------------------------------------------------------
 
 export type MirrorAxis = 'x' | 'y' | 'z';
