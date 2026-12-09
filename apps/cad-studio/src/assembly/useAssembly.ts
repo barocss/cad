@@ -13,7 +13,7 @@ import { bodyDocOf } from '@barocss/cad-model/assembly/flexible';
 import { isFlexibleChildPart } from '@barocss/cad-model/assembly';
 import { drivenRefusal, seedMateRefusal, unsettledRefusal } from '@barocss/cad-model/assembly/patterns';
 import { resolved } from '@barocss/cad-model/assembly/edit';
-import { BASE, captureLinkHome, mateKindsOf, lockRel, mateRefusal, prepareCouplingEdit, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem, type ScrewHand } from '@barocss/cad-model/assembly/mates';
+import { BASE, captureLinkHome, mateKindsOf, lockRel, mateRefusal, prepareCouplingEdit, solveAssembly, type FaceTable, type Freedom, type FreedomAxes, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem, type ScrewHand } from '@barocss/cad-model/assembly/mates';
 
 /** A face clicked while adding a mate: on the base part (a body and face to highlight) or on an instance. */
 export interface MatePick { ref: MateRef; body?: number; face?: number }
@@ -36,6 +36,7 @@ export interface MateDraft {
 const EMPTY_TABLES = new Map<string, FaceTable>();
 const EMPTY_PROBLEMS: Problem[] = [];
 const EMPTY_FREEDOM: Record<string, Freedom> = {};
+const EMPTY_FREEDOM_AXES: Record<string, FreedomAxes> = {};
 const FACES_PENDING = 'The current parts’ faces are unavailable. Wait for their evaluation or fix the current part error.';
 type Hit = { face: { body: number; face: number } | null; instance?: string; instanceFace?: { body: number; face: number } };
 
@@ -45,6 +46,8 @@ export interface Assembly {
   tableFor(part: string): FaceTable | undefined;
   /** What each mated instance can still do (see Solved.freedom). */
   freedom: Record<string, Freedom>;
+  /** Free slide basis vectors and hinge rotation axis per mated instance (see Solved.freedomAxes). */
+  freedomAxes: Record<string, FreedomAxes>;
   draft: MateDraft | null; selected: string | null;
   currentDraft(): MateDraft | null;
   start(): void; cancel(): void; setDraft(patch: Partial<MateDraft>): void; select(id: string | null): void;
@@ -101,6 +104,7 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
   const facesPending = useCallback(() => facesUnavailable || currentSource.current !== sourceKey, [facesUnavailable, sourceKey]);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [freedom, setFreedom] = useState<Record<string, Freedom>>({});
+  const [freedomAxes, setFreedomAxes] = useState<Record<string, FreedomAxes>>({});
   const [draft, setDraftView] = useState<MateDraft | null>(null);
   // The draft as of the last pick, ahead of React's re-render (two picks can come before it).
   const draftRef = useRef<MateDraft | null>(null);
@@ -150,14 +154,14 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
   const lastSolved = useRef<readonly PartInstance[] | undefined>(undefined);
   useEffect(() => {
     // Variant geometry has its own solved placements. Use only current master faces for authored writeback.
-    if (variantPreview || !currentTables || facesPending()) { setProblems(EMPTY_PROBLEMS); setFreedom(EMPTY_FREEDOM); return; }
-    if (!mates.length) { setProblems([]); setFreedom({}); lastSolved.current = instances; return; }
+    if (variantPreview || !currentTables || facesPending()) { setProblems(EMPTY_PROBLEMS); setFreedom(EMPTY_FREEDOM); setFreedomAxes(EMPTY_FREEDOM_AXES); return; }
+    if (!mates.length) { setProblems([]); setFreedom({}); setFreedomAxes({}); lastSolved.current = instances; return; }
     // (One settled solve through the patterns: written back only when it differs, never when a pattern does not settle —
     // that is shown as a problem — so the placements it writes are its own fixed point and the effect stops.)
     const out = resolved({ ...doc, instances, mates: [...mates] }, d => solveAssembly(d.instances!, d.mates!, tableFor, lastSolved.current));
     if (!out.last || out.last.pending) return;
     lastSolved.current = out.instances ?? instances;
-    setProblems(out.problems); setFreedom(out.last.freedom);
+    setProblems(out.problems); setFreedom(out.last.freedom); setFreedomAxes(out.last.freedomAxes ?? EMPTY_FREEDOM_AXES);
     if (out.instances) setDoc(d => d.instances === doc.instances ? { ...d, instances: out.instances! } : d);
   }, [solve, instances, mates, facesPending, variantPreview, currentTables]);
 
@@ -350,7 +354,7 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
   };
 
   return {
-    mates, problems: facesUnavailable ? EMPTY_PROBLEMS : problems, tables, tableFor, freedom: facesUnavailable ? EMPTY_FREEDOM : freedom, draft, selected, currentDraft: () => draftRef.current,
+    mates, problems: facesUnavailable ? EMPTY_PROBLEMS : problems, tables, tableFor, freedom: facesUnavailable ? EMPTY_FREEDOM : freedom, freedomAxes: facesUnavailable ? EMPTY_FREEDOM_AXES : freedomAxes, draft, selected, currentDraft: () => draftRef.current,
     start: () => { setDraftState({ kind: 'auto', distance: 10, angle: 90, flip: false, orientation: 'tangent', ratio: 1, reverse: false, pitchRadius: 20, pitchMmPerRev: 2, hand: 'right', picks: [] }); setSelected(null); },
     cancel: () => setDraftState(null),
     setDraft: patch => { if (draftRef.current) setDraftState({ ...draftRef.current, ...patch }); },

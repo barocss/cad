@@ -41,6 +41,30 @@ test('instance drag: fixed, hidden and fully mated parts get no gizmo; a part th
   assert.equal(gizmoAxes(block, { turns: 0, slides: 0 }), null);
   assert.deepEqual(gizmoAxes(block, { turns: 0, slides: 2 }), { move: [0, 1, 2], turn: [] });
   assert.deepEqual(gizmoAxes(block, undefined), { move: [0, 1, 2], turn: [0, 1, 2] });
+  // Mated DOF axis filtering: Distance on Z leaves XY slide + Z turn; Concentric + Distance leaves Z turn; Concentric alone leaves Z slide + Z turn.
+  assert.deepEqual(
+    gizmoAxes(block, { turns: 1, slides: 2 }, { slideAxes: [[1, 0, 0], [0, 1, 0]], turnAxis: [0, 0, 1] }),
+    { move: [0, 1], turn: [2] },
+  );
+  assert.deepEqual(
+    gizmoAxes(block, { turns: 1, slides: 0 }, { slideAxes: [], turnAxis: [0, 0, 1] }),
+    { move: [], turn: [2] },
+  );
+  assert.deepEqual(
+    gizmoAxes(block, { turns: 1, slides: 1 }, { slideAxes: [[0, 0, 1]], turnAxis: [0, 0, 1] }),
+    { move: [2], turn: [2] },
+  );
+  // Tilted off-axis slide/hinge keeps every world axis with a component in the free subspace.
+  const s = Math.SQRT1_2;
+  assert.deepEqual(
+    gizmoAxes(block, { turns: 1, slides: 1 }, { slideAxes: [[s, s, 0]], turnAxis: [0, s, s] }),
+    { move: [0, 1], turn: [1, 2] },
+  );
+  // Incomplete slideAxes (e.g. coupled screw slide not in basis) falls back to all move axes safely.
+  assert.deepEqual(
+    gizmoAxes(block, { turns: 1, slides: 1 }, { slideAxes: [], turnAxis: [0, 0, 1] }),
+    { move: [0, 1, 2], turn: [2] },
+  );
 });
 
 test('a dragged move lines up with other bodies’ sides and middles within the tolerance', async () => {

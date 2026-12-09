@@ -267,8 +267,11 @@ export interface Solved {
    * 2 or 3) and free slides (directions of travel, a slide round a round face included).
    */
   freedom: Record<string, Freedom>;
+  /** Free slide basis vectors and single-DOF hinge rotation axis per mated instance, for filtering 3D gizmos. */
+  freedomAxes?: Record<string, FreedomAxes>;
 }
 export interface Freedom { turns: number; slides: number }
+export interface FreedomAxes { slideAxes: Vec3[]; turnAxis: Vec3 | null }
 
 const DIR_TOL = 1e-9, POS_TOL = 1e-6;
 const fmtNum = (v: number) => String(Math.round(v * 1000) / 1000);
@@ -633,6 +636,9 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
           if (!r.problems.length) {
             placed.set(id, { R: r.R, t: r.t });
             freedom[id] = r.freedom;
+            if (r.hinge) hinges.set(id, r.hinge);
+            else hinges.delete(id);
+            freeSlides.set(id, r.freeSlides);
             out.set(id, { ...seedInst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
             dirty.add(id);
           } else {
@@ -645,7 +651,14 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       }
     }
   }
-  return { instances: instances.map(i => out.get(i.id)!), problems, pending: false, freedom };
+  const freedomAxes: Record<string, FreedomAxes> = {};
+  for (const [id, f] of Object.entries(freedom)) {
+    freedomAxes[id] = {
+      slideAxes: freeSlides.get(id) ?? [],
+      turnAxis: f.turns === 1 ? (hinges.get(id) ?? null) : null,
+    };
+  }
+  return { instances: instances.map(i => out.get(i.id)!), problems, pending: false, freedom, freedomAxes };
 }
 
 /** Capture immutable initial `{ a, b }` home offsets for Gear, Rack-and-Pinion, or Screw mates. */

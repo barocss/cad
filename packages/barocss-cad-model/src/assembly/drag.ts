@@ -2,7 +2,7 @@
 // the centre of its box, as a new placement (position, rotation X then Y then Z in degrees). The
 // matrices are what the renderer shows while dragging, before the instance is evaluated there.
 import type { PartInstance } from '../doc/types';
-import { type Freedom } from './mates';
+import { type Freedom, type FreedomAxes } from './mates';
 import { eulerOf, rotationMatrix } from '../engine/placement';
 import { type Axis3, matTranspose as transpose } from '../engine/vec3';
 import type { Vec3 } from '../doc/refTypes';
@@ -35,11 +35,23 @@ export function turnedInstance(inst: PartInstance, axis: Axis3, degrees: number,
 }
 
 /** What the gizmo offers for an instance: none when it is fixed, hidden or fully placed by its mates. */
-export function gizmoAxes(inst: PartInstance, freedom: Freedom | undefined): { move: Axis3[]; turn: Axis3[] } | null {
+export function gizmoAxes(inst: PartInstance, freedom: Freedom | undefined, freedomAxes?: FreedomAxes): { move: Axis3[]; turn: Axis3[] } | null {
   if (inst.grounded || inst.hidden) return null;
   const slides = freedom ? freedom.slides > 0 : true, turns = freedom ? freedom.turns > 0 : true;
   if (!slides && !turns) return null;
-  return { move: slides ? [0, 1, 2] : [], turn: turns ? [0, 1, 2] : [] };
+  const AXIS_EPS = 1e-3;
+  let move: Axis3[] = slides ? [0, 1, 2] : [];
+  if (slides && freedom && freedomAxes && freedomAxes.slideAxes.length >= freedom.slides) {
+    const filtered = ([0, 1, 2] as Axis3[]).filter(k => freedomAxes.slideAxes.some(u => Math.abs(u[k]) > AXIS_EPS));
+    if (filtered.length) move = filtered;
+  }
+  let turn: Axis3[] = turns ? [0, 1, 2] : [];
+  if (turns && freedom?.turns === 1 && freedomAxes?.turnAxis) {
+    const axis = freedomAxes.turnAxis;
+    const filtered = ([0, 1, 2] as Axis3[]).filter(k => Math.abs(axis[k]) > AXIS_EPS);
+    if (filtered.length) turn = filtered;
+  }
+  return { move, turn };
 }
 
 export type InstanceDrag =

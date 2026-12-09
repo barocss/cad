@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { alignMove, gizmoAxes, movedInstance, previewMatrix, turnedInstance, type InstanceDrag } from '@barocss/cad-model/assembly/drag';
-import { BASE, projectInstanceOnPathOrSlot, solveAssembly, solveMechanicalLinkDrag, type FaceTable, type Freedom, type Mate } from '@barocss/cad-model/assembly/mates';
+import { BASE, projectInstanceOnPathOrSlot, solveAssembly, solveMechanicalLinkDrag, type FaceTable, type Freedom, type FreedomAxes, type Mate } from '@barocss/cad-model/assembly/mates';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -19,6 +19,7 @@ interface Options {
   bodies: readonly BodyResult[];
   instanceBodies: ReadonlyMap<string, { key: string; bodies: readonly BodyResult[] }>;
   freedom: Readonly<Record<string, Freedom>>;
+  freedomAxes?: Readonly<Record<string, FreedomAxes>>;
   tableFor?: (part: string) => FaceTable | undefined;
   documentSession: object;
   open: object;
@@ -32,14 +33,14 @@ let instanceGizmoSession = 0;
 
 // Preview a selected occurrence in world axes (or smoothly along its Path/Slot mate). A release commits through the normal assembly edit.
 export function useInstanceGizmo({
-  doc, selectedId, enabled, bodies, instanceBodies, freedom, tableFor, documentSession, open, sourceCurrent, commit, commitAssembly, contactStop,
+  doc, selectedId, enabled, bodies, instanceBodies, freedom, freedomAxes, tableFor, documentSession, open, sourceCurrent, commit, commitAssembly, contactStop,
 }: Options) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const gestureNow = useRef<Gesture | null>(null);
 
   const selected = enabled && selectedId ? doc.instances?.find(instance => instance.id === selectedId) : undefined;
   // A generated occurrence follows its pattern seed.
-  const axes = selected && !selected.pattern ? gizmoAxes(selected, freedom[selected.id]) : null;
+  const axes = selected && !selected.pattern ? gizmoAxes(selected, freedom[selected.id], freedomAxes?.[selected.id]) : null;
   const entry = selected && instanceBodies.get(selected.id);
   const key = entry?.bodies.length ? entry.key : undefined;
   const canMove = !!axes?.move.length;
