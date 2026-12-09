@@ -2104,3 +2104,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  extractTecParameters,
+  evaluateTecOperatingPoint,
+  solveCoupledTecHeatsink,
+  type TecDatasheetSpec,
+  type TecModuleParameters,
+  type TecOperatingInput,
+  type TecOperatingResult,
+  type CoupledTecHeatsinkInput,
+  type CoupledTecHeatsinkResult,
+} from './analysis/thermoelectric-peltier.js';
