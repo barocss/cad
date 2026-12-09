@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeWinterEffectiveWidth,
+  computeEdgeStiffenedFlangeK,
+  analyzeColdFormedSteelCSection,
+  type ColdFormedSteelGrade,
+  type ColdFormedCSectionInput,
+  type WinterEffectiveWidthResult,
+  type ColdFormedCSectionResult,
+} from './analysis/steel-cold-formed-aisis100.js';
