@@ -2085,3 +2085,19 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSingleCellBredtTorsion,
+  analyzeMultiCellBredtTorsion,
+  analyzeOpenSectionShearCenter,
+  type ThinWallPoint2D,
+  type SingleCellBredtSpec,
+  type SingleCellWallResult,
+  type SingleCellBredtResult,
+  type MultiCellDefinition,
+  type MultiCellWallDefinition,
+  type MultiCellBredtSpec,
+  type MultiCellWallStressResult,
+  type MultiCellBredtResult,
+  type OpenThinSectionSpec,
+  type OpenThinSectionResult,
+} from './analysis/thin-walled-torsion.js';
