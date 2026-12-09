@@ -197,7 +197,13 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
   const scale = settings.scale ?? SCALES.find(fitsAt) ?? SCALES[SCALES.length - 1];
   const { colU, colW, rowV, rowH } = spans(scale);
   const totalW = viewsW(scale) + sideW(scale) + outer.left + outer.right, totalH = scale * (rowH[0] + rowH[1]) + rowGap + outer.top + outer.bottom + extraH(scale);
-  const x0 = area[0] + Math.max(0, (area[2] - area[0] - totalW) / 2) + outer.left + (side === 'left' ? sideW(scale) : 0), y0 = area[1] + Math.max(0, (area[3] - area[1] - totalH) / 2) + outer.top;
+  const hasAutoBom = !!settings.tables?.some(t => !t.at && t.from === 'bom');
+  const slackX = Math.max(0, area[2] - area[0] - totalW);
+  const slackY = Math.max(0, area[3] - area[1] - totalH);
+  // When an auto-placed BOM table is active, bias standard views toward the lower-left of the drawing area
+  // so an uninterrupted right / top-right band stays open for the full table instead of splitting it into blocks.
+  const x0 = area[0] + (hasAutoBom ? Math.min(8, slackX / 4) : slackX / 2) + outer.left + (side === 'left' ? sideW(scale) : 0),
+    y0 = area[1] + (hasAutoBom ? slackY : slackY / 2) + outer.top;
   const colX = [x0, x0 + scale * colW[0] + colGap, ...(numCols > 2 ? [x0 + scale * (colW[0] + colW[1]) + colGap + col2Gap] : [])];
   const rowY = [y0, y0 + scale * rowH[0] + rowGap];
   const placed = {} as SheetLayout['views'];

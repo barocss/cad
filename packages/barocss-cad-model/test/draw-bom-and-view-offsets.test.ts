@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultDrawing, readDrawing } from '../src/drawing/types';
 import { layoutSheet, type DrawingViews, type SheetLayout } from '../src/drawing/views';
-import { roomIn } from '../src/drawing/sheetPacking';
+import { roomIn, tableGroups } from '../src/drawing/sheetPacking';
+import type { TableContent } from '../src/drawing/tables';
 
 function sampleViews(): DrawingViews {
   const proj = {
@@ -57,4 +58,46 @@ test('layoutSheet applies viewOffsets and readDrawingSettings validates and roun
   assert.ok(Math.abs(movedLayout.views.iso.origin[0] - (baseLayout.views.iso.origin[0] + 18.5)) < 1e-6);
   assert.ok(Math.abs(movedLayout.views.iso.origin[1] - (baseLayout.views.iso.origin[1] - 12)) < 1e-6);
   assert.deepEqual(movedLayout.views.top.origin, baseLayout.views.top.origin);
+});
+
+test('layoutSheet shifts standard views lower-left when auto-placed BOM is active so a 9-row BOM fits intact without splitting', () => {
+  // Compact 1:20 robot-arm-like views (about 40x32 mm each on A4)
+  const proj = { min: [0, 0] as [number, number], max: [700, 560] as [number, number], edges: [], faces: [] };
+  const views = { top: proj, front: proj, right: proj, iso: proj } as unknown as DrawingViews;
+  const settings = {
+    ...defaultDrawing(),
+    scale: 0.05,
+    tables: [{ id: 'bom', from: 'bom' as const, title: 'BILL OF MATERIALS' }],
+  };
+  const layout = layoutSheet(views, settings);
+  // Views are left-biased (not dead-centered), leaving an uninterrupted right column for the BOM table
+  assert.ok(layout.views.top.box[0] < 40, `expected left-biased top view, got x0=${layout.views.top.box[0]}`);
+
+  const bomContent: TableContent = {
+    title: 'BILL OF MATERIALS',
+    columns: [
+      { key: 'no', label: 'NO.' },
+      { key: 'item', label: 'ITEM' },
+      { key: 'qty', label: 'QTY' },
+      { key: 'source', label: 'SOURCE' },
+      { key: 'bought', label: 'BOUGHT' },
+      { key: 'mass', label: 'MASS [g]' },
+    ],
+    rows: [
+      ['1', 'T-slot profile 20 20x20', 1, 'tslot-20@0.1.0/profile-2020', 'bought (library part)', 57.2],
+      ['2', 'Angle bracket 20', 1, 'tslot-20@0.1.0/angle-bracket', 'bought (library part)', 4.4],
+      ['3', 'b0', 1, null, 'made', 12723.5],
+      ['4', 'b1', 1, null, 'made', 6376.0],
+      ['5', 'b2', 1, null, 'made', 5122.1],
+      ['6', 'b3', 1, null, 'made', 3513.7],
+      ['7', 'b4', 1, null, 'made', 618.5],
+      ['8', 'b5', 1, null, 'made', 758.9],
+      ['9', 'b6', 1, null, 'made', 254.1],
+    ],
+    notes: ['2 parts; the mass is each line\'s whole'],
+  };
+
+  const { placed } = tableGroups(layout, settings, [], () => bomContent);
+  assert.equal(placed.length, 1, `expected 1 intact BOM table (not split blocks), got ${placed.length}`);
+  assert.equal(placed[0].part, undefined, 'BOM table should not be split into parts');
 });
