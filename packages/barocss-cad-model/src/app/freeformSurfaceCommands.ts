@@ -99,6 +99,59 @@ export const surfacePatchCommand: Command = {
     { key: 'bulge', label: 'Bulge', kind: 'number', min: -2, max: 2, step: 0.05 },
   ],
   defaults: () => ({ continuity: 'G1', bulge: 0 }),
+  handles(ctx, values: Values): HandleSpec[] {
+    const bulge = Number(values.bulge ?? 0);
+    if (!Number.isFinite(bulge)) return [];
+    let cx = 0, cy = 0, cz = 0, count = 0;
+    let rawDir: [number, number, number] | null = null;
+    for (const eSel of ctx.selection.edges) {
+      const body = ctx.bodies[eSel.body];
+      const edge = body?.mesh.edges[eSel.edge];
+      if (!body || !edge) continue;
+      cx += (edge.a[0] + edge.b[0]) * 0.5;
+      cy += (edge.a[1] + edge.b[1]) * 0.5;
+      cz += (edge.a[2] + edge.b[2]) * 0.5;
+      count++;
+      if (!rawDir) {
+        const adj = edge.faces
+          .map(fi => (fi >= 0 ? body.mesh.faces[fi] : undefined))
+          .filter((f): f is NonNullable<typeof f> => !!f && Math.hypot(f.normal[0], f.normal[1], f.normal[2]) > 1e-6);
+        const bestFace = adj.find(f => f.kind === 'plane') ?? adj[0];
+        if (bestFace) rawDir = [bestFace.normal[0], bestFace.normal[1], bestFace.normal[2]];
+        else if (edge.nativeCircle) rawDir = [...edge.nativeCircle.normal];
+      }
+    }
+    if (count === 0 && ctx.selection.faces.length) {
+      const fSel = ctx.selection.faces[0];
+      const face = ctx.bodies[fSel.body]?.mesh.faces[fSel.face];
+      if (face) {
+        cx = face.centroid[0]; cy = face.centroid[1]; cz = face.centroid[2];
+        count = 1;
+        if (Math.hypot(face.normal[0], face.normal[1], face.normal[2]) > 1e-6) {
+          rawDir = [face.normal[0], face.normal[1], face.normal[2]];
+        }
+      }
+    }
+    if (count === 0) return [];
+    const c: [number, number, number] = [cx / count, cy / count, cz / count];
+    const dirVec = rawDir ?? [0, 0, 1];
+    const nLen = Math.hypot(dirVec[0], dirVec[1], dirVec[2]);
+    const dir: [number, number, number] = nLen > 1e-6
+      ? [dirVec[0] / nLen, dirVec[1] / nLen, dirVec[2] / nLen]
+      : [0, 0, 1];
+    // 10 mm of mouse drag along the patch normal corresponds to +1.0 bulge.
+    const offset = bulge * 10;
+    return [{
+      key: 'bulge',
+      at: [c[0] + dir[0] * offset, c[1] + dir[1] * offset, c[2] + dir[2] * offset],
+      dir,
+      scale: 0.1,
+      min: -2,
+      max: 2,
+      step: 0.05,
+      unit: '',
+    }];
+  },
   build(ctx, values: Values) {
     const sides = collectSidesFromSelection(ctx);
     const continuity = values.continuity === 'C0' ? 'C0' : 'G1';
@@ -150,25 +203,43 @@ export const ruledSurfaceCommand: Command = {
       (edge.a[1] + edge.b[1]) / 2,
       (edge.a[2] + edge.b[2]) / 2,
     ];
-    const refFaceIdx = ctx.selection.faces.length === 1 && ctx.selection.faces[0].body === eSel?.body
-      ? ctx.selection.faces[0].face
-      : edge.faces[0];
-    const face = refFaceIdx !== undefined && refFaceIdx >= 0 ? body.mesh.faces[refFaceIdx] : undefined;
-    let rawDir: [number, number, number] = face ? [face.normal[0], face.normal[1], face.normal[2]] : [0, 0, 1];
-    if (values.directionMode === 'tangent' && face) {
+    const explicitFace = ctx.selection.faces.length === 1 && ctx.selection.faces[0].body === eSel?.body
+      ? body.mesh.faces[ctx.selection.faces[0].face]
+      : undefined;
+    const validAdjFaces = edge.faces
+      .map(fi => (fi >= 0 ? body.mesh.faces[fi] : undefined))
+      .filter((f): f is NonNullable<typeof f> => !!f && Math.hypot(f.normal[0], f.normal[1], f.normal[2]) > 1e-6);
+    const face = (explicitFace && Math.hypot(explicitFace.normal[0], explicitFace.normal[1], explicitFace.normal[2]) > 1e-6)
+      ? explicitFace
+      : (validAdjFaces.find(f => f.kind === 'plane') ?? validAdjFaces[0]);
+    let rawDir: [number, number, number] = face
+      ? [face.normal[0], face.normal[1], face.normal[2]]
+      : edge.nativeCircle
+        ? [...edge.nativeCircle.normal]
+        : [0, 0, 1];
+    if (values.directionMode === 'tangent') {
       const ex = edge.b[0] - edge.a[0], ey = edge.b[1] - edge.a[1], ez = edge.b[2] - edge.a[2];
-      const cx = face.normal[1] * ez - face.normal[2] * ey;
-      const cy = face.normal[2] * ex - face.normal[0] * ez;
-      const cz = face.normal[0] * ey - face.normal[1] * ex;
-      if (Math.hypot(cx, cy, cz) > 1e-6) rawDir = [cx, cy, cz];
+      if (face && Math.hypot(ex, ey, ez) > 1e-6) {
+        const cx = face.normal[1] * ez - face.normal[2] * ey;
+        const cy = face.normal[2] * ex - face.normal[0] * ez;
+        const cz = face.normal[0] * ey - face.normal[1] * ex;
+        if (Math.hypot(cx, cy, cz) > 1e-6) rawDir = [cx, cy, cz];
+      } else if (edge.nativeCircle) {
+        const rx = mid[0] - edge.nativeCircle.centre[0];
+        const ry = mid[1] - edge.nativeCircle.centre[1];
+        const rz = mid[2] - edge.nativeCircle.centre[2];
+        if (Math.hypot(rx, ry, rz) > 1e-6) rawDir = [rx, ry, rz];
+      }
     }
     const nLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
-    if (nLen < 1e-6) return [];
+    const unitDir: [number, number, number] = nLen > 1e-6
+      ? [rawDir[0] / nLen, rawDir[1] / nLen, rawDir[2] / nLen]
+      : [0, 0, 1];
     const sign = values.flip === 'yes' ? -1 : 1;
     const dir: [number, number, number] = [
-      (rawDir[0] / nLen) * sign,
-      (rawDir[1] / nLen) * sign,
-      (rawDir[2] / nLen) * sign,
+      unitDir[0] * sign,
+      unitDir[1] * sign,
+      unitDir[2] * sign,
     ];
     return [{
       key: 'length',
