@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCunninghamSlipFactor,
+  computeEspMigrationVelocity,
+  computeDeutschEfficiency,
+  computeMattsOhnfeldtEfficiency,
+  analyzeElectrostaticPrecipitator,
+  type EspPrecipitatorInput,
+  type EspPrecipitatorResult,
+} from './analysis/electrostatic-precipitator-esp.js';
