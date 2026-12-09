@@ -24,7 +24,7 @@ import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
 import { ViewDisplayControls } from '../../ui/ViewDisplayControls';
 import { emptySel, PALETTE_EXTRA } from '../studioConstants';
-import { shouldShow3dStageChrome } from '../workspaceIa';
+import { shouldShow3dStageChrome, shouldShowContextualActionChips } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
@@ -338,7 +338,16 @@ export function StudioStageOverlays({
         );
       })()}
 
-      {!rendering && !drawing && !sketch && !active && !proposals.ghost && !variantExplorerOpen && (workspace === 'Design' || workspace === 'Assemble') && (
+      {shouldShowContextualActionChips({
+        workspace,
+        rendering,
+        drawing,
+        sketching: !!sketch,
+        hasActiveCommand: !!active,
+        proposalsGhost: !!proposals.ghost,
+        variantExplorerOpen,
+        sectionActive: !!section,
+      }) && (
         <ContextualActionChips
           ctx={ctx}
           current={fresh && !busy && !variants.showing && !instanceSel.length}

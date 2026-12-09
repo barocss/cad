@@ -245,6 +245,7 @@ import {
   domainPackForCommand,
   resolveActiveDomainPacks,
   resolvePreviewModeForWorkspace,
+  shouldAutoExpandDockForWorkspace,
   type DomainPackId,
   type LeftPanelTab,
   type ManufactureTab,
@@ -2738,6 +2739,15 @@ export function useStudioSessionController() {
     if (!dockDocked) layout.setDockSheet(true);
     else if (layout.dockCollapsed) layout.setDockCollapsed(false);
   }, [dockDocked, bomOpen, libraryOpen, paramsOpen, routePanelOpen, stepAsk, midpointReview, insetReview, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
+
+  const prevWorkspaceForDockRef = useRef<StudioWorkspace>(workspace);
+  useEffect(() => {
+    const prev = prevWorkspaceForDockRef.current;
+    prevWorkspaceForDockRef.current = workspace;
+    if (!shouldAutoExpandDockForWorkspace(prev, workspace)) return;
+    if (!dockDocked) layout.setDockSheet(true);
+    else if (layout.dockCollapsed) layout.setDockCollapsed(false);
+  }, [workspace, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
 
   const bodyRevealOpenIntent = openIntent.current;
   const browserActions = useBrowserActions({

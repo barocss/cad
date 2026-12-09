@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolvePreviewModeForWorkspace,
+  shouldAutoExpandDockForWorkspace,
   shouldShow3dStageChrome,
   shouldShowCompactPreview,
+  shouldShowContextualActionChips,
 } from '../src/app/workspaceIa.ts';
 
 test('Workspace state isolation clears Manufacture print/CNC preview on Simulate/Draw/Render/Design/Assemble transitions', () => {
@@ -41,4 +43,32 @@ test('Compact Preview & Analysis dock panel never leaks into Manufacture, Simula
 test('3D stage chrome (status bar, view controls, feature history) hides completely in 2D Draw workspace', () => {
   assert.equal(shouldShow3dStageChrome(false), true);
   assert.equal(shouldShow3dStageChrome(true), false);
+});
+
+test('Selection actions bar stays hidden while Section view is active so Section toolbar is never occluded', () => {
+  const idleDesign = {
+    workspace: 'Design' as const,
+    rendering: false,
+    drawing: false,
+    sketching: false,
+    hasActiveCommand: false,
+    proposalsGhost: false,
+    variantExplorerOpen: false,
+    sectionActive: false,
+  };
+  assert.equal(shouldShowContextualActionChips(idleDesign), true);
+  assert.equal(shouldShowContextualActionChips({ ...idleDesign, workspace: 'Assemble' }), true);
+  assert.equal(shouldShowContextualActionChips({ ...idleDesign, sectionActive: true }), false);
+  assert.equal(shouldShowContextualActionChips({ ...idleDesign, workspace: 'Assemble', sectionActive: true }), false);
+  assert.equal(shouldShowContextualActionChips({ ...idleDesign, workspace: 'Simulate' }), false);
+  assert.equal(shouldShowContextualActionChips({ ...idleDesign, workspace: 'Render' }), false);
+});
+
+test('Entering dedicated inspector workspaces expands a collapsed dock without locking it open', () => {
+  assert.equal(shouldAutoExpandDockForWorkspace('Design', 'Render'), true);
+  assert.equal(shouldAutoExpandDockForWorkspace('Design', 'Manufacture'), true);
+  assert.equal(shouldAutoExpandDockForWorkspace('Design', 'Simulate'), true);
+  assert.equal(shouldAutoExpandDockForWorkspace('Render', 'Render'), false);
+  assert.equal(shouldAutoExpandDockForWorkspace('Design', 'Assemble'), false);
+  assert.equal(shouldAutoExpandDockForWorkspace('Render', 'Design'), false);
 });
