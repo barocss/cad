@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeVacuumTubeConductance,
+  analyzeVacuumChamberPumpdown,
+  type VacuumFlowRegime,
+  type VacuumTubeConductanceInput,
+  type VacuumTubeConductanceResult,
+  type VacuumChamberPumpdownInput,
+  type VacuumChamberPumpdownResult,
+} from './analysis/vacuum-conductance.js';
