@@ -2085,3 +2085,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  LPBF_METAL_ALLOYS,
+  analyzeLpbfProcessWindow,
+  analyzeMeshOverhangAndSupports,
+  rankBuildOrientations,
+  type LpbfMetalAlloyId,
+  type LpbfMetalAlloySpec,
+  type LpbfProcessWindowSpec,
+  type LpbfProcessWindowResult,
+  type BuildVec3,
+  type MeshOverhangOptions,
+  type MeshOverhangResult,
+  type RankedBuildOrientation,
+} from './cam/additive-lpbf-dfam.js';
