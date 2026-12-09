@@ -2112,3 +2112,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  CELESTIAL_BODIES,
+  evaluateCircularOrbit,
+  evaluateOrbitalTransfer,
+  type CelestialBody,
+  type BodyConstants,
+  type CircularOrbitInput,
+  type CircularOrbitResult,
+  type OrbitalTransferInput,
+  type OrbitalTransferResult,
+} from './analysis/orbital-kepler-maneuver.js';
