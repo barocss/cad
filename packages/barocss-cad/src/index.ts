@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeSullivanResidenceTimeMin,
+  analyzeRotaryKiln,
+  type KilnBedRegime,
+  type RotaryKilnInput,
+  type RotaryKilnResult,
+} from './analysis/rotary-kiln-calciner.js';
