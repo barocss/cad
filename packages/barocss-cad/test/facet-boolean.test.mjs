@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeBreps, facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput } from '../dist/index.js';
+import { mergeBreps, facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput, tessellateBrep } from '../dist/index.js';
 
 // F2 (R6, D52): a mesh body with an exact one — the mesh near the tool through the exact Boolean, the tool's faces
 // kept exact (their rims polylines on them), the far mesh untouched; mixed bodies go on through F1 and F2.
@@ -170,4 +170,36 @@ test('a buried cutter belongs to the enclosing mesh solid when a disjoint solid 
   const faces = cut.faces.filter(f => f.shell === owner.shells[0]);
   assert.ok(faces.length && faces.every(f => f.name.startsWith('local.')));
   assert.ok(Math.abs(vol(cut) - (16000 - 90 * Math.PI)) < 1e-7);
+});
+
+test('drilling a hole on a hybrid convert-mesh-to-cad solid with finely tessellated existing holes preserves outer loop winding', () => {
+  const base = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'e1', kind: 'extrude', sketch: 's0', height: 20 },
+      { id: 'f2', kind: 'fillet', target: 'e1', edges: ['e1.side0|e1.top', 'e1.side2|e1.top'], radius: 4 },
+      { id: 'h3', kind: 'hole', target: 'f2', center: [30, 20], radius: 4 },
+    ],
+  });
+  const mesh = tessellateBrep(base.outputs[0].brep);
+  const converted = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'm0', kind: 'mesh', positions: Array.from(mesh.positions), indices: Array.from(mesh.indices) },
+      { id: 'c1', kind: 'convert-mesh-to-cad', target: 'm0' },
+    ],
+  }).outputs[0];
+  const drilled = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'm0', kind: 'mesh', positions: Array.from(mesh.positions), indices: Array.from(mesh.indices) },
+      { id: 'c1', kind: 'convert-mesh-to-cad', target: 'm0' },
+      { id: 'h2', kind: 'hole', target: 'c1', face: 'plane0', center: [15, 20], radius: 4 },
+    ],
+  }).outputs[0];
+  assert.deepEqual(checkBrep(drilled.brep).issues, []);
+  const removed = massPropertiesOf(converted).volume - massPropertiesOf(drilled).volume;
+  const expected = Math.PI * 16 * 20;
+  assert.ok(Math.abs(removed - expected) < 2, `removed ${removed} vs expected ${expected}`);
 });
