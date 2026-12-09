@@ -2112,3 +2112,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateRcBeamAci318,
+  type RcSectionBehavior,
+  type RcBeamAciInput,
+  type RcBeamAciResult,
+} from './analysis/reinforced-concrete-aci.js';
