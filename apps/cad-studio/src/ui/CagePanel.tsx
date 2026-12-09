@@ -1,5 +1,6 @@
 import { CageInsetControls } from './CageInsetControls';
 import { CageBevelControls } from './CageBevelControls';
+import { CageThickenControls } from './CageThickenControls';
 import { CageTransformControls } from './CageTransformControls';
 // R8.2 (D81): the cage editor's panel — mode, Box/Smooth, the operations on the selection, the mirror, what the
 // validation flags, the session's undo, and Done / Cancel. O16: its operations, fields and actions on shadcn (Button,
@@ -133,6 +134,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
     })}</div>
     <div className="flex flex-wrap gap-1">
       <Button variant="ghost" disabled={s.cage.faces.reduce((sum, f) => sum + f.length, 0) > 2048} data-tip="Subdivide cage" data-tip-desc="Refine the control cage by one Catmull-Clark step (4× quads), preserving creases" onClick={() => editor.op('subdivide')}>Subdivide</Button>
+      <Button variant="ghost" disabled={v.boundaryEdges.length === 0} data-tip="Thicken shell" data-tip-desc="Give an open SubD shell closed wall thickness with stitched quad rims (delete a face or start with SubD Tube)" onClick={() => editor.previewThicken({ thickness: '2', direction: 'outward', creaseRim: false })}>Thicken</Button>
       <Button variant="ghost" disabled={s.cage.positions.length === 0} data-tip="Relax vertices" data-tip-desc="Volume-preserving Taubin smoothing of picked vertices (or entire cage if nothing picked)" onClick={() => editor.op('relax')}>Relax</Button>
       <Button variant="ghost" disabled={pickedVertexCount < 4} data-tip="Planarize selection" data-tip-desc="Flatten picked vertices/edges/faces (4+ vertices) onto their best-fit plane" onClick={() => editor.op('planarize')}>Planarize</Button>
       <Button variant="ghost" disabled={s.mode !== 'edge' || !s.sel.edges.length} data-tip="Slide loop" data-tip-desc="Move a selected edge loop along its adjacent edges" onClick={editor.beginSlide}>Slide loop</Button>
@@ -157,6 +159,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
     </div>}
     <CageInsetControls editor={editor} />
     <CageBevelControls editor={editor} />
+    <CageThickenControls editor={editor} />
     <CageTransformControls editor={editor} />
     <CageChecks validation={v} faces={s.cage.faces.length} previewMs={editor.previewMs} />
     {!editor.doneReadiness.ok && !previewActive && (
