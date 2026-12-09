@@ -141,4 +141,21 @@ test('#2120 uncommitted preview features omit missing-history attribution while 
   assert.equal(failedFeatureText('n53', nextWeld, accepted), undefined);
   assert.equal(failedFeatureText('n53_extra', nextWeld, accepted), 'n53_extra · no matching history step');
   assert.match(failedFeatureText('n53', nextWeld, nextWeld) ?? '', /\(n53\)$/);
+
+  // #2124 blind-drill-hole and draft preview nodes also omit missing-history attribution
+  const blindDrill: ModelNode = {
+    kind: 'blind-drill-hole', id: 'n54', parent: { node: 1, side: 'solid' },
+    face: 'n23.top', center: [15, 10], radius: 4, depth: 6,
+  };
+  const nextBlindDrill = [...accepted, blindDrill];
+  assert.equal(failedFeatureText('n54', nextBlindDrill, accepted), undefined);
+  assert.match(failedFeatureText('n54', nextBlindDrill, nextBlindDrill) ?? '', /\(n54\)$/);
+
+  const draft: ModelNode = {
+    kind: 'draft', id: 'n55', parent: { node: 1, side: 'solid' },
+    faces: ['n23.top'], pull: 'x', angle: 5, neutral: 0,
+  };
+  const nextDraft = [...accepted, draft];
+  assert.equal(failedFeatureText('n55', nextDraft, accepted), undefined);
+  assert.match(failedFeatureText('n55', nextDraft, nextDraft) ?? '', /\(n55\)$/);
 });

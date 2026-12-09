@@ -696,6 +696,12 @@
   top: calc(var(--chrome-top, 80px) + 10px);
 }
 
+/* Keep floating command HUD cleanly below the top-right ViewCube when the right Dock is collapsed. */
+.studio.ia-3panel .stage > .hud {
+  top: calc(var(--chrome-top, 80px) + 106px);
+  max-height: calc(100vh - var(--chrome-top, 80px) - 180px);
+}
+
 .studio.ia-3panel .corner-left {
   left: calc(14px + var(--strip-w, 0px));
   max-width: min(320px, max(180px, calc(100% - 470px)));

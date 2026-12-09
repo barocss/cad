@@ -21,23 +21,42 @@ function stageRoom() {
   const dock = parseFloat(getComputedStyle(stage.closest<HTMLElement>('.studio') ?? stage).getPropertyValue('--dock-strip-w')) || 0;
   return { boundary: stage, padding: { top: top + 6, right: dock + 8, bottom: 8, left: 8 } };
 }
+/** Return commands that genuinely apply to the clicked selection, excluding standalone create generators. */
+export function contextMenuCommands(ctx: Ctx): Command[] {
+  const priority = contextualCommandPriority(ctx);
+  const prioritySet = new Set(priority);
+  const hasSelection = ctx.selection.faces.length > 0
+    || ctx.selection.edges.length > 0
+    || ctx.selection.bodies.length > 0
+    || (ctx.selection.sketches?.length ?? 0) > 0
+    || (ctx.selection.vertices?.length ?? 0) > 0
+    || (ctx.direct?.length ?? 0) > 0;
+  const emptyCtx: Ctx = {
+    ...ctx,
+    selection: { faces: [], edges: [], bodies: [], sketches: [], vertices: [] },
+    direct: [],
+  };
+  return commands
+    .filter(c => {
+      if (c.id === 'measure' || c.place || !c.available(ctx).ok) return false;
+      if (hasSelection && c.group === 'create' && !prioritySet.has(c.id) && c.available(emptyCtx).ok) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ia = priority.indexOf(a.id);
+      const ib = priority.indexOf(b.id);
+      if (ia === -1 && ib === -1) return 0;
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    });
+}
+
 export function ContextMenu({ at, ctx, title, actions, onRun, onClose, commands: withCommands = true }: {
   at: { x: number; y: number }; ctx: Ctx; title: string; actions: MenuAction[]; onRun(c: Command): void; onClose(): void; commands?: boolean;
 }) {
-  // (Shapes are made from the shapes bar, not on what was clicked.)
-  const priority = withCommands ? contextualCommandPriority(ctx) : [];
-  const usable = withCommands
-    ? commands
-        .filter(c => c.id !== 'measure' && !c.place && c.available(ctx).ok)
-        .sort((a, b) => {
-          const ia = priority.indexOf(a.id);
-          const ib = priority.indexOf(b.id);
-          if (ia === -1 && ib === -1) return 0;
-          if (ia === -1) return 1;
-          if (ib === -1) return -1;
-          return ia - ib;
-        })
-    : [];
+  // (Shapes and standalone generators are made from the ribbon/palette, not a face/edge right-click menu.)
+  const usable = withCommands ? contextMenuCommands(ctx) : [];
   // (Measured as it opens, at each new click.)
   const room = useMemo(() => stageRoom(), [at]);
   return <DropdownMenu open modal={false} onOpenChange={open => { if (!open) onClose(); }}>
