@@ -232,8 +232,8 @@ export type CadPartFeature = Base & (
       readonly target?: string;
       readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
     }
-  /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360). */
-  | { readonly kind: 'revolve'; readonly sketch: string; readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number }
+  /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360) and optional startAngle (degrees). */
+  | { readonly kind: 'revolve'; readonly sketch: string; readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly startAngle?: number }
   | { readonly kind: 'union' | 'difference' | 'intersect'; readonly target: string; readonly tool: string }
   /** Add a world-axis-aligned rectangular rib to one straight-sided upright solid; actual overlap and added material must both have positive volume. */
   | { readonly kind: 'rib'; readonly target: string; readonly min: CadPartPoint3; readonly max: CadPartPoint3 }

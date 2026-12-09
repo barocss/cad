@@ -138,7 +138,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const kind = s && s.kind === 'sketch' && s.profile === 'circle' ? 'Cylinder' : 'Extrude';
       return `${kind} ${n(node.height)}${node.draft ? ` · ${node.draft}°` : ''}`;
     }
-    case 'revolve': return `Revolve ${node.angle}°`;
+    case 'revolve': return node.direction === 'symmetric'
+      ? `Revolve ${node.angle}° sym`
+      : node.direction === 'two-sided'
+        ? `Revolve ${node.angle}° / ${node.angle2 ?? 0}°`
+        : `Revolve ${node.angle}°`;
     case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';

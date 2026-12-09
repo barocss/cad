@@ -558,9 +558,32 @@ export function pickedRevolveAxisReference(doc: StudioDoc, sketch: number, value
   return source >= 0 && source < before ? revolveAxisReference(doc, source, sketch, values.edgeName) : undefined;
 }
 
+function revolveSweepAxis(centre: Vec3, from: Vec3, axis: Vec3, planeNormal: Vec3): Vec3 {
+  const rx = from[0] - centre[0], ry = from[1] - centre[1], rz = from[2] - centre[2];
+  const cx = axis[1] * rz - axis[2] * ry;
+  const cy = axis[2] * rx - axis[0] * rz;
+  const cz = axis[0] * ry - axis[1] * rx;
+  return cx * planeNormal[0] + cy * planeNormal[1] + cz * planeNormal[2] >= 0
+    ? axis
+    : [-axis[0], -axis[1], -axis[2]];
+}
+
+function rotatePointAboutAxis(point: Vec3, centre: Vec3, axis: Vec3, deg: number): Vec3 {
+  const l = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+  const kx = axis[0] / l, ky = axis[1] / l, kz = axis[2] / l;
+  const vx = point[0] - centre[0], vy = point[1] - centre[1], vz = point[2] - centre[2];
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const d = vx * kx + vy * ky + vz * kz;
+  return [
+    centre[0] + vx * c + (ky * vz - kz * vy) * s + kx * d * (1 - c),
+    centre[1] + vy * c + (kz * vx - kx * vz) * s + ky * d * (1 - c),
+    centre[2] + vz * c + (kx * vy - ky * vx) * s + kz * d * (1 - c),
+  ];
+}
+
 export const revolveCommand: Command = {
-  id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring',
-  hint: 'Turn a finished sketch about an axis: a sketch axis or a straight edge you click',
+  id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring symmetric two-sided',
+  hint: 'Turn a finished sketch about an axis (one side, symmetric, or two-sided): a sketch axis or a straight edge you click',
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
@@ -568,10 +591,52 @@ export const revolveCommand: Command = {
     if (isOpenSketch(p.node)) return no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
     return ok;
   },
-  fields: (ctx, v?: Values) => { const p = oneProfile(ctx); return [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }, ...(v?.dx !== undefined ? [{ value: 'edge', label: 'Picked edge' }] : [])] },
-    { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1, when: vals => vals.axis !== 'edge' },
-    { key: 'deg', label: 'Angle', kind: 'deg', min: 1, max: 360, step: 15 }, ...opFields(!!(p && baseOf(ctx, p.node)))]; },
-  defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', axisOffset: 0, deg: 360, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
+  fields: (ctx, v?: Values) => {
+    const p = oneProfile(ctx);
+    const dir = String(v?.direction ?? 'one-side');
+    const deg1 = Number(v?.deg ?? 360), deg2 = Number(v?.deg2 ?? 90);
+    return [
+      { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }, ...(v?.dx !== undefined ? [{ value: 'edge', label: 'Picked edge' }] : [])] },
+      { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1, when: vals => vals.axis !== 'edge' },
+      { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'one-side', label: 'One side' }, { value: 'symmetric', label: 'Symmetric' }, { value: 'two-sided', label: 'Two-sided' }] },
+      {
+        key: 'deg',
+        label: dir === 'symmetric' ? 'Total angle' : dir === 'two-sided' ? 'Angle 1' : 'Angle',
+        kind: 'deg',
+        min: 1,
+        max: dir === 'two-sided' ? Math.max(1, 360 - (Number.isFinite(deg2) ? deg2 : 0)) : 360,
+        step: 15,
+      },
+      {
+        key: 'deg2',
+        label: 'Angle 2',
+        kind: 'deg',
+        min: 1,
+        max: Math.max(1, 360 - (Number.isFinite(deg1) ? deg1 : 0)),
+        step: 15,
+        when: vals => vals.direction === 'two-sided',
+      },
+      ...opFields(!!(p && baseOf(ctx, p.node))),
+    ];
+  },
+  defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', axisOffset: 0, direction: 'one-side', deg: 360, deg2: 90, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
+  derive: (_ctx, v, changed) => {
+    if (!changed.includes('direction')) return v;
+    const dir = String(v.direction ?? 'one-side');
+    const deg = Number(v.deg ?? 360);
+    const deg2 = Number(v.deg2 ?? 90);
+    if (dir === 'symmetric' && deg >= 360) {
+      return { ...v, deg: 180 };
+    }
+    if (dir === 'two-sided') {
+      if (deg >= 360) return { ...v, deg: 120, deg2: 60 };
+      if (deg + deg2 > 360) {
+        const nextDeg2 = Math.max(1, Math.min(deg2, 360 - deg));
+        return { ...v, deg2: nextDeg2 };
+      }
+    }
+    return v;
+  },
   steps: (ctx, v) => {
     const p = oneProfile(ctx);
     return [{ label: 'Profile', text: p ? `Sketch ${p.index + 1}` : 'pick a finished sketch', done: !!p },
@@ -598,9 +663,19 @@ export const revolveCommand: Command = {
   build: (ctx, v) => {
     const p = oneProfile(ctx)!, ax = revolveAxis(v);
     const hasOffset = v.axis !== 'edge' && (ax.o[0] !== 0 || ax.o[1] !== 0);
+    const dir = v.direction === 'symmetric' || v.direction === 'two-sided' ? v.direction : undefined;
+    const deg = Number(v.deg), deg2 = Number(v.deg2 ?? 0);
+    if (dir === 'two-sided' && !(deg > 0 && deg2 > 0 && deg + deg2 <= 360)) {
+      throw refusal('VALUE', 'Two-sided Revolve angles must each be > 0° and total at most 360°.');
+    }
+    const dirFields = dir === 'symmetric'
+      ? { direction: 'symmetric' as const }
+      : dir === 'two-sided'
+        ? { direction: 'two-sided' as const, angle2: deg2 }
+        : {};
     const node: ModelNode = v.axis === 'edge'
-      ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: Number(v.deg) }
-      : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: Number(v.deg) };
+      ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
+      : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
     if (node.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
       const link = pickedRevolveAxisReference(ctx.doc, p.index, v);
       if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
@@ -624,7 +699,21 @@ export const revolveCommand: Command = {
       out.push({ key: 'axisOffset', at: centre, dir: offsetDir, step: 1 });
     }
     if (Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]) >= 1e-6) {
-      out.push({ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } });
+      const dir = String(v.direction ?? 'one-side');
+      if (dir === 'symmetric') {
+        const sweepAxis = revolveSweepAxis(centre, from, axis, plane.normal);
+        const deg = Number(v.deg ?? 180);
+        const symFrom = rotatePointAboutAxis(from, centre, sweepAxis, -deg / 2);
+        out.push({ key: 'deg', at: symFrom, dir: sweepAxis, scale: 2, min: 1, max: 360, step: 15, arc: { centre, axis: sweepAxis, from: symFrom } });
+      } else if (dir === 'two-sided') {
+        const sweepAxis = revolveSweepAxis(centre, from, axis, plane.normal);
+        const oppAxis: Vec3 = [-sweepAxis[0], -sweepAxis[1], -sweepAxis[2]];
+        const deg = Number(v.deg ?? 120), deg2 = Number(v.deg2 ?? 60);
+        out.push({ key: 'deg', at: from, dir: sweepAxis, min: 1, max: Math.max(1, 360 - (Number.isFinite(deg2) ? deg2 : 0)), step: 15, arc: { centre, axis: sweepAxis, from } });
+        out.push({ key: 'deg2', at: from, dir: oppAxis, min: 1, max: Math.max(1, 360 - (Number.isFinite(deg) ? deg : 0)), step: 15, arc: { centre, axis: oppAxis, from } });
+      } else {
+        out.push({ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } });
+      }
     }
     return out;
   },

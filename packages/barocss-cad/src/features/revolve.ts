@@ -36,6 +36,8 @@ export interface RevolveInput {
   readonly axis: { readonly origin: XY; readonly direction: XY };
   /** 0 < angle ≤ 360; positive turns the profile from the sketch plane towards +Z. */
   readonly angle: number;
+  /** Optional start angle in degrees (-360 < startAngle < 360, default 0) for symmetric or two-sided revolves. */
+  readonly startAngle?: number;
   /** The sketch's segment tags (R10a, D86): sides named `${id}.side[t]` instead of by position. */
   readonly sideTags?: readonly string[];
 }
@@ -139,7 +141,11 @@ export function revolveSweepProfile(input: RevolveInput, clearance: SweepClearan
 function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): Brep {
   const id = input.id ?? 'revolve', deg = input.angle;
   if (!(typeof deg === 'number' && deg > 0 && deg <= 360)) throw new BrepError('INPUT', 'revolve: the angle must be in (0, 360] degrees');
-  const alpha = deg * Math.PI / 180, full = deg === 360;
+  const startDeg = input.startAngle ?? 0;
+  if (!(typeof startDeg === 'number' && Number.isFinite(startDeg) && Math.abs(startDeg) < 360)) {
+    throw new BrepError('INPUT', 'revolve: startAngle must be in (-360, 360) degrees');
+  }
+  const alpha = deg * Math.PI / 180, startPhi = startDeg * Math.PI / 180, full = deg === 360;
   const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
   if (!(dl > 0)) throw new BrepError('INPUT', 'revolve: the axis needs a direction');
   const d: Point = [dx / dl, dy / dl, 0], s: Point = [-d[1], d[0], 0], z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
@@ -236,7 +242,12 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
   const S: Point = side > 0 ? s : scale(s, -1), D: Point = side > 0 ? d : scale(d, -1);
   const toHR = (p: readonly number[]): XY => { const q = sub(p3(p), A0); return [dot(q, D), dot(q, S)]; };
   const at = (h: number, rho: number, phi: number): Point => add(add(A0, scale(D, h)), add(scale(S, rho * Math.cos(phi)), scale(z, rho * Math.sin(phi))));
-  const stations = full ? [0, Math.PI, 2 * Math.PI] : alpha <= Math.PI ? [0, alpha] : [0, alpha / 2, alpha], parts = stations.length - 1;
+  const stations = full
+    ? [startPhi, startPhi + Math.PI, startPhi + 2 * Math.PI]
+    : alpha <= Math.PI
+      ? [startPhi, startPhi + alpha]
+      : [startPhi, startPhi + alpha / 2, startPhi + alpha];
+  const parts = stations.length - 1;
   const station = (k: number) => full && k === parts ? 0 : k;
   // A pole is one vertex at every station; an axis segment is one edge (a cap edge of a partial turn).
 
@@ -407,8 +418,13 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
     }
     return acc;
   };
-  // φ integrals over [0, α].
-  const c1 = Math.sin(alpha), s1 = 1 - Math.cos(alpha), cc = alpha / 2 + Math.sin(2 * alpha) / 4, ss = alpha / 2 - Math.sin(2 * alpha) / 4, sc = Math.sin(alpha) ** 2 / 2;
+  // φ integrals over [φ₀, φ₀ + α].
+  const phi0 = ((input.startAngle ?? 0) * Math.PI) / 180, phi1 = phi0 + alpha;
+  const c1 = phi0 === 0 ? Math.sin(alpha) : Math.sin(phi1) - Math.sin(phi0);
+  const s1 = phi0 === 0 ? 1 - Math.cos(alpha) : Math.cos(phi0) - Math.cos(phi1);
+  const cc = phi0 === 0 ? alpha / 2 + Math.sin(2 * alpha) / 4 : alpha / 2 + (Math.sin(2 * phi1) - Math.sin(2 * phi0)) / 4;
+  const ss = phi0 === 0 ? alpha / 2 - Math.sin(2 * alpha) / 4 : alpha / 2 - (Math.sin(2 * phi1) - Math.sin(2 * phi0)) / 4;
+  const sc = phi0 === 0 ? Math.sin(alpha) ** 2 / 2 : (Math.cos(2 * phi0) - Math.cos(2 * phi1)) / 4;
   // In the local frame (h along D, a = ρ cos φ along S, b = ρ sin φ along Z), dV = ρ dφ dA.
   const V = alpha * moment(0, 1), Ih = alpha * moment(1, 1), Ia = c1 * moment(0, 2), Ib = s1 * moment(0, 2);
   const Ihh = alpha * moment(2, 1), Iaa = cc * moment(0, 3), Ibb = ss * moment(0, 3), Iha = c1 * moment(1, 2), Ihb = s1 * moment(1, 2), Iab = sc * moment(0, 3);
