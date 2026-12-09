@@ -2104,3 +2104,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeFourBarLinkage,
+  analyzeOffsetSliderCrank,
+  type GrashofClass,
+  type LinkageAssemblyMode,
+  type FourBarLinkageInput,
+  type FourBarLinkageResult,
+  type OffsetSliderCrankInput,
+  type OffsetSliderCrankResult,
+} from './machine/planar-linkage-kinematics.js';
