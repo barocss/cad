@@ -2095,3 +2095,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeIso6358PneumaticFlow,
+  analyzePneumaticTankBlowdown,
+  analyzeGasSpringCurve,
+  type PneumaticFlowRegime,
+  type Iso6358FlowInput,
+  type Iso6358FlowResult,
+  type PneumaticTankBlowdownInput,
+  type PneumaticTankBlowdownResult,
+  type GasSpringInput,
+  type GasSpringStrokePoint,
+  type GasSpringResult,
+} from './analysis/pneumatic-gas-spring.js';
