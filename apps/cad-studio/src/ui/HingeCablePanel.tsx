@@ -5,6 +5,7 @@ import {
   hasDocHingeCableRoute,
   setDocHingePoseAngle,
 } from '@barocss/cad-model/assembly';
+import { buildHingeCableDemoDoc } from '../app/kernelLabDemos';
 
 export interface HingeCablePanelProps {
   readonly doc: StudioDoc;
@@ -19,7 +20,19 @@ export function HingeCablePanel({ doc, onCommit }: HingeCablePanelProps) {
     [doc, hasRoute, guideRadiusMM],
   );
 
-  if (!hasRoute || !report) return null;
+  if (!hasRoute || !report) {
+    return (
+      <div className="part-summary" data-testid="hinge-cable-panel">
+        <div className="card-title"><span>HINGE CABLE QUALIFICATION</span></div>
+        <div className="muted small">Load the hinged enclosure cable-routing fixture to sweep lid poses and check pinch clearance and bend radius.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildHingeCableDemoDoc())}>
+            Load Hinge Cable demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const activeAngle = doc.parameters.hingeActivePoseDeg ?? 0;
   const activePose = report.poses.find(p => Math.abs(p.angleDeg - activeAngle) < 0.5) ?? report.poses[0];

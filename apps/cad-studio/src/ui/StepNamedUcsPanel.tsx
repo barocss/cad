@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import {
   adoptStepNamedUcsIntoDoc,
+  makeStepNamedUcsFixtureDoc,
   runStepNamedUcsExchangeCheck,
   stepNamedUcsDocRevision,
   type StepNamedUcsRoundTripResult,
@@ -24,7 +25,19 @@ export function StepNamedUcsPanel({ doc, onCommit }: StepNamedUcsPanelProps) {
   const [result, setResult] = useState<{ rev: string; data: StepNamedUcsRoundTripResult } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
-  if (doc.parameters.stepNamedUcsDemo !== 1 || planeDatums.length === 0) return null;
+  if (doc.parameters.stepNamedUcsDemo !== 1 || planeDatums.length === 0) {
+    return (
+      <div className="part-summary" data-step-named-ucs-panel="true">
+        <div className="card-title"><span>STEP NAMED UCS</span></div>
+        <div className="muted small">Load the STEP Named Coordinate Systems fixture to test selective export, readback, and additive datum adoption.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(makeStepNamedUcsFixtureDoc())}>
+            Load STEP Named UCS demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const currentRev = stepNamedUcsDocRevision(doc);
   const isStale = result !== null && result.rev !== currentRev;

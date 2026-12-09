@@ -13,6 +13,7 @@ import {
   applyFitDiameterProposalToDoc,
   extractDocSleeveMating,
 } from '@barocss/cad-model/mfg';
+import { buildFitCouponDemoDoc } from '../app/kernelLabDemos';
 
 export interface FitCouponPanelProps {
   readonly doc: StudioDoc;
@@ -30,7 +31,19 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
   const [confirmed, setConfirmed] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  if (!mating || !extracted) return null;
+  if (!mating || !extracted) {
+    return (
+      <div className="part-summary" data-testid="fit-coupon-panel">
+        <div className="card-title"><span>FIT COUPON CALIBRATION</span></div>
+        <div className="muted small">Load the revolved sleeve housing fixture to extract standalone tolerance test coupons and calibrate bore fit.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildFitCouponDemoDoc())}>
+            Load Fit Coupon demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const printContext: FitCouponPrintContext = {
     printer,

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import {
   PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
+  buildActiveBracketSimilarityDoc,
   buildBuiltInProfileSimilarityCorpus,
   insertSimilarPartCopy,
   listStudioDocProfiles,
@@ -57,7 +58,19 @@ export function ProfileSimilarityPanel({ doc, onCommit }: ProfileSimilarityPanel
     });
   }, [corpus, doc, enabled, mode, selectedProfileId, simulateStale, threshold]);
 
-  if (!enabled || !search) return null;
+  if (!enabled || !search) {
+    return (
+      <div className="part-summary" data-profile-similarity-panel="true">
+        <div className="card-title"><span>PROFILE SIMILARITY</span></div>
+        <div className="muted small">Load the active bracket similarity fixture to run closed 2D profile retrieval and provenance-preserving part reuse.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildActiveBracketSimilarityDoc())}>
+            Load Profile Similarity demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const { result, activeProfileId, activeDocRevision } = search;
   const allCandidates: readonly ProfileSimilarityCandidate[] = [

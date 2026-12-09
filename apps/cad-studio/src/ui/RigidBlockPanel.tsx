@@ -8,6 +8,7 @@ import {
   ungroupSketchRigidBlock,
   type SketchRigidBlockPreviewResult,
 } from '@barocss/cad-model/sketch';
+import { buildRigidBlockDemoDoc } from '../app/kernelLabDemos';
 
 export interface RigidBlockPanelProps {
   readonly doc: StudioDoc;
@@ -22,7 +23,19 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
   const [preview, setPreview] = useState<{ readonly blockId: string; readonly result: SketchRigidBlockPreviewResult } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
-  if (blocks.length === 0) return null;
+  if (blocks.length === 0) {
+    return (
+      <div className="part-summary" data-testid="rigid-block-panel">
+        <div className="card-title"><span>RIGID SKETCH BLOCKS</span></div>
+        <div className="muted small">Load the 3-hole bolt-triad plate fixture to preview and apply rigid-body sketch block transforms.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildRigidBlockDemoDoc())}>
+            Load Rigid Block demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const parseReq = () => ({
     deltaX: Number(deltaX),
