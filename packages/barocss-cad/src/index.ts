@@ -2081,3 +2081,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  solveSpaceFrame3D,
+  beamSectionRectangle,
+  beamSectionHollowTube,
+  beamSectionHollowBox,
+  type BeamSectionProperties,
+  type FrameMaterialSpec,
+  type FrameSupportConstraint,
+  type FrameNodeInput,
+  type FrameMemberInput,
+  type SpaceFrameInput,
+  type SolvedFrameNode,
+  type SolvedFrameMember,
+  type SpaceFrameSolution,
+} from './analysis/space-frame-dsm.js';
