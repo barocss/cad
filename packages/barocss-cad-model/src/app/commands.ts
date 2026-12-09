@@ -36,6 +36,7 @@ import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { surfaceEmbossCommand } from './surfaceEmbossCommand';
+import { convertToSubdCommand } from './subdConvertCommand';
 import { cellGridCommand } from './cellGridCommand';
 import {
   surfacePatchCommand,
@@ -686,6 +687,7 @@ const allCommands: Command[] = [
   trimSurfaceCommand,
   extendSurfaceCommand,
   boundaryFillCommand,
+  convertToSubdCommand,
   {
     id: 'box', label: 'Box', icon: 'cad-box', hint: 'A block by width, depth and height', shortcut: 'B', group: 'create', keywords: 'cube block plate',
     available: () => ok,
