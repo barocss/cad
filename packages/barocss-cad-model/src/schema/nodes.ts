@@ -549,15 +549,22 @@ export const TransformFaceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('transform-face'),
   parent: BodyRefSchema,
   faces: z.array(z.string().min(1)).min(1),
-  mode: z.enum(['translate', 'rotate', 'normal-offset']),
+  mode: z.enum(['translate', 'rotate', 'normal-offset', 'resize-cylinder']),
   distance: DimSchema.optional(),
   offset: Dim3Schema.optional(),
   pivot: Dim3Schema.optional(),
   axis: z.union([Dim3Schema, AxisSchema]).optional(),
   angle: DimSchema.optional(),
+  radius: DimSchema.optional(),
 }).refine(
-  node => node.mode === 'normal-offset' ? node.distance !== undefined && node.faces.length === 2 : node.mode === 'translate' ? node.offset !== undefined : (node.axis !== undefined && node.angle !== undefined),
-  { message: 'Transform face needs a translation vector, a rotation axis and angle, or two faces and a normal distance.' },
+  node => node.mode === 'normal-offset'
+    ? node.distance !== undefined && node.faces.length === 2
+    : node.mode === 'resize-cylinder'
+      ? node.radius !== undefined
+      : node.mode === 'translate'
+        ? node.offset !== undefined
+        : (node.axis !== undefined && node.angle !== undefined),
+  { message: 'Transform face needs a translation vector, a rotation axis and angle, two faces and a normal distance, or a positive cylinder radius.' },
 );
 
 export const SheetBaseNodeSchema = NodeExtrasSchema.extend({

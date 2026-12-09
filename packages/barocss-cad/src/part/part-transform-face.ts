@@ -1,5 +1,6 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { resizeCylindricalFeature } from '../features/direct-modeling.js';
 import { transformFaceBrep, type TransformFaceSpec } from '../features/transform-face.js';
 import type { Point } from '../types.js';
 import type { Tools } from './part-model.js';
@@ -39,6 +40,34 @@ export function transformFaceOperation(
     return fail('INPUT', 'transform-face faces must be distinct');
   }
 
+  if (f.mode === 'resize-cylinder') {
+    if (f.radius === undefined) {
+      return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode="resize-cylinder" requires radius in mm');
+    }
+    const radius = dim(f.radius, 'radius');
+    if (!(Number.isFinite(radius) && radius > 1e-4)) {
+      return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode="resize-cylinder" requires a positive finite radius in mm');
+    }
+    const [part] = target;
+    return () => {
+      const brep = namedFaceTargetBrep(t, f.target, part);
+      try {
+        const out = resizeCylindricalFeature(brep, faces, radius, at);
+        return one({ kind: 'brep', brep: out.brep });
+      } catch (cause) {
+        if (cause instanceof BrepError) {
+          const msg = cause.message.replace(/^B-rep: /, '');
+          const code = cause.code === 'INPUT' ? 'INPUT'
+            : msg.startsWith('SELECTION:') ? 'SELECTION'
+            : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+            : 'GEOMETRY';
+          return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+        }
+        throw cause;
+      }
+    };
+  }
+
   let spec: TransformFaceSpec;
   if (f.mode === 'normal-offset') {
     if (f.distance === undefined) return fail('INPUT', 'normal offset requires distance');
@@ -62,7 +91,7 @@ export function transformFaceOperation(
     }
     spec = { faces, mode: 'rotate', pivot, axis, angle };
   } else {
-    return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode must be "translate", "rotate", or "normal-offset"');
+    return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode must be "translate", "rotate", "normal-offset", or "resize-cylinder"');
   }
 
   const [part] = target;

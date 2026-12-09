@@ -249,6 +249,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.pivot !== undefined ? { pivot: [...node.pivot] as [Dim, Dim, Dim] } : {}),
       ...(node.axis !== undefined ? { axis: Array.isArray(node.axis) ? [...node.axis] as [Dim, Dim, Dim] : node.axis } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.radius !== undefined ? { radius: node.radius } : {}),
       ...expectOf(node, node.faces),
     };
     case 'replace-face': throw refusal('BAD_REFERENCE', 'Replace face requires the current native document prefix.');
