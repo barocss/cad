@@ -2081,3 +2081,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeInterferenceShrinkFit,
+  analyzePressureVessel,
+  type PressFitMaterialSpec,
+  type InterferenceShrinkFitSpec,
+  type InterferenceShrinkFitResult,
+  type PressureVesselGeometryKind,
+  type PressureVesselSpec,
+  type PressureVesselResult,
+} from './machine/press-fit-vessel.js';
