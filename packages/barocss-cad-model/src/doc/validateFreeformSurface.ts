@@ -391,6 +391,22 @@ export function capSurfaceNodeProblem(
   return null;
 }
 
+const REVERSE_SURFACE_ALLOWED = new Set(['kind', 'version', 'parent', ...NODE_EXTRA_FIELDS]);
+
+export function reverseSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'reverse-surface') return 'Reverse normal: a reverse-surface node is required.';
+  const u = unknownFieldsProblem(input, REVERSE_SURFACE_ALLOWED, 'Reverse normal');
+  if (u) return u;
+  if (input.version !== 1) return 'Reverse normal: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Reverse normal parent');
+  if (parentProb) return parentProb;
+  return null;
+}
+
 const BOUNDARY_FILL_ALLOWED = new Set(['kind', 'version', 'tools', 'select', 'consume', ...NODE_EXTRA_FIELDS]);
 
 export function boundaryFillNodeProblem(

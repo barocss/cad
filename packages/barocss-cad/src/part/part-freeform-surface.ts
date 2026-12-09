@@ -40,6 +40,10 @@ import {
   capSurfaceSheet, CapSurfaceError,
   type CapSurfaceMode, type CapSurfaceSheetReport,
 } from '../features/cap-surface.js';
+import {
+  reverseSurfaceSheet, ReverseSurfaceError,
+  type ReverseSurfaceSheetReport,
+} from '../features/reverse-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -62,6 +66,7 @@ export type {
   LoftSurfaceSheetReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
+  ReverseSurfaceSheetReport,
   RevolveSurfaceSheetReport,
   RuledDirectionMode,
   RuledSurfaceReport,
@@ -678,6 +683,29 @@ export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>,
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, capSurface: out.report }] };
     } catch (cause) {
       if (cause instanceof CapSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const REVERSE_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'suppressed']);
+
+export function reverseSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!REVERSE_SURFACE_KEYS.has(key)) fail('INPUT', `reverse-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string' || !f.target.length) {
+    fail('INPUT', 'reverse-surface requires target: open sheet body id');
+  }
+  const targetBrep = singleBrepFromRef(t, f.target as string, 'reverse-surface target', true);
+
+  return () => {
+    try {
+      const out = reverseSurfaceSheet({ id: at, brep: targetBrep });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, reverseSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof ReverseSurfaceError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

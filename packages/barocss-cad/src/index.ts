@@ -518,6 +518,10 @@ export {
   type CapSurfaceMode, type CapSurfaceSheetOptions, type CapSurfaceSheetReport, type CapSurfaceSheetResult,
 } from './features/cap-surface.js';
 export {
+  reverseSurfaceSheet, ReverseSurfaceError,
+  type ReverseSurfaceSheetOptions, type ReverseSurfaceSheetReport, type ReverseSurfaceSheetResult,
+} from './features/reverse-surface.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

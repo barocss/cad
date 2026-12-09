@@ -369,6 +369,11 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       target: ref(node.parent),
       ...(node.mode && node.mode !== 'solid' ? { mode: node.mode } : {}),
     };
+    case 'reverse-surface': return {
+      ...at,
+      kind: 'reverse-surface',
+      target: ref(node.parent),
+    };
     case 'boundary-fill': return {
       ...at,
       kind: 'boundary-fill',

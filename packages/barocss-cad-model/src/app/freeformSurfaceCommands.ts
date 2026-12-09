@@ -3,7 +3,7 @@
 import { withNode } from '../doc/graph';
 import {
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
-  extendSurfaceNodeProblem, capSurfaceNodeProblem, boundaryFillNodeProblem,
+  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -1333,6 +1333,43 @@ export const capSurfaceCommand: Command = {
       ...(mode === 'sheet' ? { mode } : {}),
     };
     const problem = capSurfaceNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const reverseSurfaceCommand: Command = {
+  id: 'reverse-surface',
+  label: 'Reverse normal',
+  icon: 'cad-reverse-surface',
+  group: 'modify',
+  hint: 'Flip the normal orientation of an open surface body so Thicken, Offset surface, and Trim act on the opposite side.',
+  keywords: 'reverse normal flip invert surface orientation sheet face side',
+  available: ctx => {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    return sheet
+      ? { ok: true }
+      : { ok: false, reason: 'Select an open sheet surface body to flip its normal orientation.' };
+  },
+  steps: ctx => {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    return [{
+      label: 'Surface',
+      text: sheet ? `${sheet.key} selected` : 'Pick an open surface body',
+      done: Boolean(sheet),
+    }];
+  },
+  fields: () => [],
+  defaults: () => ({}),
+  build(ctx) {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    if (!sheet) throw refusal('VALUE', 'Reverse normal: select an open surface body first.');
+    const node: Extract<ModelNode, { kind: 'reverse-surface' }> = {
+      kind: 'reverse-surface',
+      version: 1,
+      parent: refOf(sheet),
+    };
+    const problem = reverseSurfaceNodeProblem(node, ctx.doc.nodes);
     if (problem) throw refusal('VALUE', problem);
     return withNode(ctx.doc, node);
   },
