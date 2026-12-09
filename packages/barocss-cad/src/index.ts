@@ -2081,3 +2081,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHertzianContact,
+  analyzeClutchBrakeThermal,
+  type HertzianContactGeometryKind,
+  type HertzMaterialSpec,
+  type HertzianContactSpec,
+  type HertzianContactResult,
+  type ClutchWearAssumption,
+  type ClutchBrakeThermalSpec,
+  type ClutchBrakeThermalResult,
+} from './machine/contact-tribology.js';
