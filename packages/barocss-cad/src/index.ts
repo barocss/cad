@@ -2112,3 +2112,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  API_526_ORIFICES,
+  selectApi526Orifice,
+  sizeGasReliefValveApi520,
+  sizeLiquidReliefValveApi520,
+  type Api526OrificeLetter,
+  type Api526OrificeEntry,
+  type GasPrvApi520Input,
+  type GasPrvApi520Result,
+  type LiquidPrvApi520Input,
+  type LiquidPrvApi520Result,
+} from './analysis/pressure-relief-valve-api520.js';
