@@ -2099,3 +2099,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  viewFactorParallelRectangles,
+  viewFactorPerpendicularRectangles,
+  viewFactorCoaxialDisks,
+  solveGrayEnclosureRadiosity,
+  type GrayEnclosureSurfaceInput,
+  type GrayEnclosureSurfaceResult,
+  type GrayEnclosureRadiosityResult,
+} from './analysis/radiation-view-factors.js';
