@@ -2085,3 +2085,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  INDUSTRIAL_GASES,
+  sizeControlValveLiquid,
+  sizeControlValveGas,
+  analyzeHydraulicCylinder,
+  type IndustrialGasId,
+  type IndustrialGasSpec,
+  type LiquidValveSizingSpec,
+  type LiquidValveSizingResult,
+  type GasValveSizingSpec,
+  type GasValveSizingResult,
+  type CylinderMountingStyle,
+  type HydraulicCylinderSpec,
+  type HydraulicCylinderResult,
+} from './analysis/fluid-actuators.js';
