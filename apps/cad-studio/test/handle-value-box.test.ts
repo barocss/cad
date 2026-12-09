@@ -60,3 +60,16 @@ test('near the viewport\'s edges the value box goes left of and above the handle
   const html = renderToString(createElement(HandleValueBox, { label: 'Radius', value: 3, unit: 'mm', at: [990, 790], width: 1000, height: 800, onType() {} }));
   assert.match(html, /left:776px;top:724px/);
 });
+
+test('off-edge handle tips and docked panels clamp HandleValueBox inside visible bounds', () => {
+  const offRight = renderToString(createElement(HandleValueBox, {
+    label: 'Bend angle', value: 65, unit: '°', at: [1080, 420], width: 880, height: 900, onType() {},
+  }));
+  assert.match(offRight, /left:680px;top:434px/);
+
+  const docked = renderToString(createElement(HandleValueBox, {
+    label: 'Bend angle', value: 65, unit: '°', at: [840, 860], width: 1140, height: 900,
+    bounds: { left: 10, top: 80, right: 860, bottom: 820 }, onType() {},
+  }));
+  assert.match(docked, /left:626px;top:764px/);
+});

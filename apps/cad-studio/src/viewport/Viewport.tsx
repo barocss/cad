@@ -1685,7 +1685,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
     const mine = (hd: FeatureHandle) => sameOwner(hd) && !!hd.editing;
     const boxed = !drag.current.mode && vb ? props.handles?.find(hd => mine(hd) && hd.onType && !hd.plane) : undefined;
     if (vb && !boxed && !props.handles?.some(sameOwner)) valueBox.current = null;
-    const valueEditor = boxed ? <HandleValueBox key={boxed.id} label={boxed.label} value={boxed.value} unit={boxed.unit ?? ''} at={handleLayout(boxed, projector()).to} width={w} height={h} autoFocus={!!vb?.focus} onType={boxed.onType!} /> : null;
+    const valueEditor = boxed ? <HandleValueBox key={boxed.id} label={boxed.label} value={boxed.value} unit={boxed.unit ?? ''} at={handleLayout(boxed, projector()).to} width={w} height={h} bounds={stageVisibleBox(c)} autoFocus={!!vb?.focus} onType={boxed.onType!} /> : null;
     // Axis triad, bottom-left, clear of the history bar and bottom-left status readout.
     // Hidden in Render workspace so showcase renders stay unobstructed.
     const basis = cam.basis();

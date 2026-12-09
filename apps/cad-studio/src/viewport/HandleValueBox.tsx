@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
+import type { VisibleBox } from './GizmoMarks';
 
 // Roadmap 20 ④ ⑥: after a dimension handle is clicked or dragged, its value in a small labelled box beside the handle (as the reference
 // CAD does): type a value, Enter sets it and applies the command (the App's Enter waits for its preview), Esc cancels the command.
@@ -9,6 +10,8 @@ interface Props {
   label: string; value: number; unit: string;
   /** The handle's tip and the viewport's size, px: the box sits beside the tip, inside the viewport. */
   at: [number, number]; width: number; height: number;
+  /** Visible canvas box not covered by docked panels; clamps the value box inside it when provided. */
+  bounds?: VisibleBox | null;
   /** Auto-focus and select the box when opened via single-click on a handle. */
   autoFocus?: boolean;
   onType(value: number): void;
@@ -16,7 +19,7 @@ interface Props {
 
 const BOX_W = 196, BOX_H = 52;
 
-export function HandleValueBox({ label, value, unit, at, width, height, autoFocus = false, onType }: Props) {
+export function HandleValueBox({ label, value, unit, at, width, height, bounds, autoFocus = false, onType }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -25,9 +28,15 @@ export function HandleValueBox({ label, value, unit, at, width, height, autoFocu
     inputRef.current?.select();
   }, [autoFocus]);
   const shown = draft ?? String(Math.round(value * 1e6) / 1e6);
-  // (Right of the tip and below it; left of it or above it where the viewport ends.)
-  const right = at[0] + 18 + BOX_W <= width - 4, below = at[1] + 14 + BOX_H <= height - 4;
-  const left = Math.max(4, right ? at[0] + 18 : at[0] - 18 - BOX_W), top = Math.max(4, below ? at[1] + 14 : at[1] - 14 - BOX_H);
+  // (Right of the tip and below it; left of it or above it where the visible viewport ends, always clamped inside bounds.)
+  const minLeft = (bounds?.left ?? 0) + 4;
+  const maxLeft = Math.max(minLeft, (bounds?.right ?? width) - BOX_W - 4);
+  const minTop = (bounds?.top ?? 0) + 4;
+  const maxTop = Math.max(minTop, (bounds?.bottom ?? height) - BOX_H - 4);
+  const right = at[0] + 18 + BOX_W <= (bounds?.right ?? width) - 4;
+  const below = at[1] + 14 + BOX_H <= (bounds?.bottom ?? height) - 4;
+  const left = Math.min(maxLeft, Math.max(minLeft, right ? at[0] + 18 : at[0] - 18 - BOX_W));
+  const top = Math.min(maxTop, Math.max(minTop, below ? at[1] + 14 : at[1] - 14 - BOX_H));
   const commit = () => { if (draft === null) return; const v = Number(draft); setDraft(null); if (draft.trim() !== '' && Number.isFinite(v) && v !== value) onType(v); };
   return (
     <div className="handle-value absolute z-[9] flex w-[196px] flex-col gap-1 rounded-md border border-border bg-popover/95 px-2 py-1.5 text-popover-foreground shadow-md"
