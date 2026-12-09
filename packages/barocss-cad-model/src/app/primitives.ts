@@ -1,7 +1,7 @@
 // Primitive solids beside Box and Cylinder, each a sketch and one extrude or revolve (so they edit like any
 // feature): sphere, cone (or frustum), torus, tube, wedge and regular polygon prism. They stand on Z = At Z
 // at the given X, Y, to the right of what is there by default.
-import { bevelGearDimensions, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad';
+import { bevelGearDimensions, evaluateCurveD1, interpolateCurvePlain, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import type { CamLawName, LoopSegment, ModelNode, StudioDoc } from '../doc/types';
 import type { Command, Ctx, HandleSpec, Values } from './commands';
@@ -538,6 +538,95 @@ export const primitives: Command[] = [
       const points = Array.from({ length: n }, (_, k) => { const a = -Math.PI / 2 + Math.PI / n + 2 * Math.PI * k / n; return [Math.round((x + R * Math.cos(a)) * 1e6) / 1e6, Math.round((y + R * Math.sin(a)) * 1e6) / 1e6] as [number, number]; });
       const d = withNode(ctx.doc, n <= 8 ? { kind: 'sketch', profile: 'polygon', points } : { kind: 'sketch', profile: 'loop', segments: points.map(p => ({ kind: 'line' as const, start: p })) });
       return withNode(d, { kind: 'extrude', sketch: d.nodes.length - 1, height: Number(v.h), ...(z ? { from: z } : {}) });
+    },
+  },
+  {
+    id: 'coil', label: 'Coil', icon: 'cad-coil', hint: 'A helical coil solid (circular, square, or triangular section) with optional conical taper', group: 'create', keywords: 'coil helix spiral spring thread conical taper helical square triangular',
+    available: () => ok,
+    fields: () => [
+      { key: 'section', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'square', label: 'Square' }, { value: 'triangular', label: 'Triangular' }] },
+      { key: 'd', label: 'Coil diameter', kind: 'mm', min: 4 },
+      { key: 'revs', label: 'Revolutions', kind: 'number', min: 0.5, max: 10, step: 0.5 },
+      { key: 'h', label: 'Height', kind: 'mm', min: 2 },
+      { key: 's', label: 'Section size', kind: 'mm', min: 0.5 },
+      { key: 'taper', label: 'Taper angle', kind: 'deg', min: -45, max: 45, step: 5 },
+      { key: 'hand', label: 'Handedness', kind: 'choice', options: [{ value: 'right', label: 'Right-hand' }, { value: 'left', label: 'Left-hand' }] },
+      ...at,
+    ],
+    defaults: ctx => ({ section: 'circular', d: 24, revs: 3, h: 36, s: 4, taper: 0, hand: 'right', ...beside(ctx, 18) }),
+    place: centred,
+    handles: (_, v) => {
+      const [d, h, taper, x, y, z] = n(v, 'd', 'h', 'taper', 'x', 'y', 'z');
+      const r0 = d / 2;
+      const r1 = Math.max(1, r0 + h * Math.tan((taper * Math.PI) / 180));
+      return [
+        puck([x, y, z]),
+        arrow('d', [x + r0, y, z], X, { scale: 2, min: 4 }),
+        arrow('h', [x + r1, y, z + h], Z, { min: 2 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const [d, revs, h, s, taper, x, y, z] = n(v, 'd', 'revs', 'h', 's', 'taper', 'x', 'y', 'z');
+      if (!(d >= 2 && revs >= 0.5 && revs <= 10 && h > 0 && s > 0 && taper >= -45 && taper <= 45)) {
+        throw refusal('PRIMITIVE_SIZE', 'Coil: enter valid diameter, revolutions (0.5–10), height, section size, and taper (-45°..45°).');
+      }
+      const r0 = d / 2;
+      const r1 = r0 + h * Math.tan((taper * Math.PI) / 180);
+      const minR = Math.min(r0, r1);
+      if (minR <= s * 0.65) {
+        throw refusal('PRIMITIVE_SIZE', 'Coil radius is too small for the section size (reduce taper angle or section size, or increase diameter).');
+      }
+      const pitch = h / revs;
+      if (pitch <= s * 1.05) {
+        throw refusal('PRIMITIVE_SIZE', `Coil pitch (${pitch.toFixed(1)} mm) must exceed section size (${s} mm) so adjacent turns do not collide.`);
+      }
+      const sign = v.hand === 'left' ? -1 : 1;
+      const steps = Math.max(12, Math.min(192, Math.ceil(revs * 12)));
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const theta = sign * 2 * Math.PI * revs * u;
+        const rad = r0 + (r1 - r0) * u;
+        pts.push([
+          Math.round((x + rad * Math.cos(theta)) * 1e6) / 1e6,
+          Math.round((y + rad * Math.sin(theta)) * 1e6) / 1e6,
+          Math.round((z + h * u) * 1e6) / 1e6,
+        ]);
+      }
+      const fit = interpolateCurvePlain(pts, 3);
+      const path = {
+        degree: fit.degree,
+        knots: fit.knots,
+        controlPoints: fit.points.map(p => [p[0], p[1], p[2]] as [number, number, number]),
+        weights: fit.weights,
+      };
+      const d1 = evaluateCurveD1({ kind: 'curve', id: 'coil', ...path }, path.knots[path.degree]);
+      const tLen = Math.hypot(d1.derivative[0], d1.derivative[1], d1.derivative[2]) || 1;
+      const normal: [number, number, number] = [d1.derivative[0] / tLen, d1.derivative[1] / tLen, d1.derivative[2] / tLen];
+      // Project outward radial vector (+X at theta=0) orthogonal to tangent normal
+      const dotR = normal[0];
+      const rx = 1 - dotR * normal[0], ry = -dotR * normal[1], rz = -dotR * normal[2];
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      const xAxis: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen];
+      const plane = { origin: pts[0], normal, xAxis };
+      const half = s / 2;
+      const section = String(v.section ?? 'circular');
+      const sketch: ModelNode = section === 'square'
+        ? { kind: 'sketch', profile: 'rectangle', min: [-half, -half], max: [half, half], plane }
+        : section === 'triangular'
+          ? {
+              kind: 'sketch',
+              profile: 'polygon',
+              points: [
+                [half, 0],
+                [-half * 0.5, Math.round(half * Math.sqrt(3) * 0.5 * 1e6) / 1e6],
+                [-half * 0.5, Math.round(-half * Math.sqrt(3) * 0.5 * 1e6) / 1e6],
+              ],
+              plane,
+            }
+          : { kind: 'sketch', profile: 'circle', center: [0, 0], radius: half, plane };
+      const docWithSketch = withNode(ctx.doc, sketch);
+      return withNode(docWithSketch, { kind: 'sweep-curve', sketch: docWithSketch.nodes.length - 1, name: 'coil', path });
     },
   },
 ];
