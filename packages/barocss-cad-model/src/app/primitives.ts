@@ -668,4 +668,49 @@ export const primitives: Command[] = [
       return withNode(docWithSketch, { kind: 'sweep-curve', sketch: docWithSketch.nodes.length - 1, name: 'coil', path });
     },
   },
+  {
+    id: 'capsule', label: 'Capsule', icon: 'cad-capsule', hint: 'A rounded-end cylinder (pill / stadium solid) with hemispherical caps, standing on At Z', group: 'create', keywords: 'capsule pill stadium rounded cylinder dome lozenge',
+    available: () => ok,
+    fields: () => [
+      { key: 'r', label: 'Radius', kind: 'mm', min: 0.5 },
+      { key: 'h', label: 'Total length', kind: 'mm', min: 1 },
+      { key: 'axis', label: 'Orientation', kind: 'choice', options: [{ value: 'z', label: 'Vertical (Z)' }, { value: 'x', label: 'Horizontal (X)' }, { value: 'y', label: 'Horizontal (Y)' }] },
+      ...at,
+    ],
+    defaults: ctx => ({ r: 10, h: 40, axis: 'z', ...beside(ctx, 16) }),
+    place: centred,
+    handles: (_, v) => {
+      const [r, h, x, y, z] = n(v, 'r', 'h', 'x', 'y', 'z');
+      const axis = String(v.axis ?? 'z');
+      if (axis === 'x') {
+        return [puck([x, y, z]), arrow('r', [x, y, z + 2 * r], Z), arrow('h', [x + h / 2, y, z + r], X, { scale: 2, min: Math.max(1, 2 * r) })];
+      }
+      if (axis === 'y') {
+        return [puck([x, y, z]), arrow('r', [x, y, z + 2 * r], Z), arrow('h', [x, y + h / 2, z + r], Y, { scale: 2, min: Math.max(1, 2 * r) })];
+      }
+      return [puck([x, y, z]), arrow('r', [x + r, y, z + h / 2], X), arrow('h', [x, y, z + h], Z, { min: Math.max(1, 2 * r) })];
+    },
+    build: (ctx, v) => {
+      const [r, h, x, y, z] = n(v, 'r', 'h', 'x', 'y', 'z');
+      if (!(r > 0 && h > 0)) throw refusal('PRIMITIVE_SIZE', 'Capsule radius and total length must be positive.');
+      if (h < 2 * r - 1e-6) {
+        throw refusal('PRIMITIVE_SIZE', `Capsule total length (${h} mm) must be at least twice the radius (${2 * r} mm).`);
+      }
+      const axis = String(v.axis ?? 'z');
+      const plane = axis === 'x'
+        ? { origin: [x - h / 2, y, z + r] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [0, -1, 0] as [number, number, number] }
+        : axis === 'y'
+          ? { origin: [x, y - h / 2, z + r] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] }
+          : upright(v);
+      const segments: LoopSegment[] = h <= 2 * r + 1e-6
+        ? [{ kind: 'arc', start: [0, 0], center: [0, r], direction: 'ccw' }, { kind: 'line', start: [0, 2 * r] }]
+        : [
+            { kind: 'arc', start: [0, 0], center: [0, r], direction: 'ccw' },
+            { kind: 'line', start: [r, r] },
+            { kind: 'arc', start: [r, h - r], center: [0, h - r], direction: 'ccw' },
+            { kind: 'line', start: [0, h] },
+          ];
+      return turned(ctx.doc, { kind: 'sketch', profile: 'loop', segments, plane });
+    },
+  },
 ];
