@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  iso281ReliabilityFactor,
+  evaluatePairedTaperedRollerBearings,
+  type TaperedBearingArrangement,
+  type TaperedBearingSpec,
+  type PairedTaperedBearingInput,
+  type SingleTaperedBearingResult,
+  type PairedTaperedBearingResult,
+} from './machine/tapered-roller-bearing.js';
