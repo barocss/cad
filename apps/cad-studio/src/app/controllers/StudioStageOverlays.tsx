@@ -686,7 +686,7 @@ export function StudioStageOverlays({
           <CutListModal doc={doc} bodies={bodies} material={material} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} />
         </Suspense>
       )}
-      {flatPattern && <Suspense fallback={null}><FlatPatternDialog {...flatPattern} /></Suspense>}
+      {flatPattern && <Suspense fallback={<div className="toast card recovery flat-pattern muted small" role="status">Loading flat pattern…</div>}><FlatPatternDialog {...flatPattern} /></Suspense>}
       {!workerFailure && (meshAsk || repairAsk || stlAsk) && (
         <Suspense fallback={null}>
           <MeshFileDialogs controller={meshImport}>
