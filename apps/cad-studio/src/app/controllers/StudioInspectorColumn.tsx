@@ -65,7 +65,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     canChangeDocument, commit, commitInstances, commitParts, commitAssembly, commitDirect,
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
     setEditNode, setActive, setToast, variants, rebuildStore, effectiveDisplayMode,
-    modelExports, assembly, bearingEditor, setInstanceEdit,
+    modelExports, assembly, bearingEditor, setInstanceEdit, instDrag,
     instanceBodies, placedBusy, pickInstanceRow, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
     bridge, directFill, poleEditor, directCurveVisible, directCurvature, start,
     interference, cageInputActive, cageEd, sketch3dInputActive, skel,
@@ -527,7 +527,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         {surface === 'instance' && instanceSel.length === 1 && (
           <>
             <InstanceInspector
-              model={{ doc, selectedId: instanceSel[0], entry: instanceBodies.get(instanceSel[0]) }}
+              model={{ doc, selectedId: instanceSel[0], entry: instanceBodies.get(instanceSel[0]), liveDrag: instDrag }}
               bearing={{
                 selected: bearingEditor.selected,
                 blocked: bomOpen || libraryOpen || paramsOpen || drawing || !!active,

@@ -57,6 +57,7 @@ import { pickPlacedPart } from '../../assembly/groundSelection';
 import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/nestedSelection';
 import { useAssembly } from '../../assembly/useAssembly';
 import { useInstanceGizmo } from '../../assembly/useInstanceGizmo';
+import { buildDistanceMateHandle, distanceMatePreviewTransforms } from '../../assembly/distanceMateHandle';
 import { useContactStopController } from '../../viewport/useContactStopController';
 import { patternAutoFrameBounds } from '../../viewport/patternAutoFrame';
 import { isLocalTaskRunHost, retiresTaskRunReview } from '../../chat/taskRunOffer';
@@ -2254,7 +2255,7 @@ export function useStudioSessionController() {
   const currentHistorySource = () => docNow.current === doc && evaluatedRef.current === evaluated && ownsEvaluatedSource()
     && workerSessionNow.current === workerSession && openIntent.current === historyHandleOpen
     && markerNow.current === null && !shownVariant.current && !inPlaceNow.current;
-  const { gizmo, handles, dragTransforms } = useStudioHistoryHandles({
+  const { gizmo, handles: baseHandles, dragTransforms } = useStudioHistoryHandles({
     model: { doc, evaluated, bodies, selection, marker, editNode },
     source: { commandDoc, engine, worker: workerSession, open: historyHandleOpen, scope: historyScope, variant: variants.showing, fresh, busy, instances: !!doc.instances?.length || !!instanceSel.length, inPlace: !!inPlace, nextRevision: () => revision.current++ },
     context: { sketch, rendering, drawing, measure, assemblyDraft: assembly.draft, instanceCount: instanceSel.length, snapStep },
@@ -2277,6 +2278,51 @@ export function useStudioSessionController() {
     contactStop,
     lifecycle: { previewBodies, retirePreview: commandPreview.retire, clearApply: commandApply.clearApply },
   });
+  const [mateDistancePreview, setMateDistancePreview] = useState<{ id: string; distance: number; transforms: ReadonlyMap<string, Float64Array> | null } | null>(null);
+  useEffect(() => { setMateDistancePreview(null); }, [doc, assembly.selected]);
+  const distanceMateHandle = useMemo(() => {
+    if (
+      active || sketch || section || rendering || drawing || assembly.draft || instDrag
+      || baseHandles.length || !assembly.selected || previewMode !== 'none'
+      || cageEd.session || skel.session || inPlace
+    ) return null;
+    return buildDistanceMateHandle({
+      doc,
+      mateId: assembly.selected,
+      tableFor: assembly.tableFor,
+      previewDistance: mateDistancePreview?.id === assembly.selected ? mateDistancePreview.distance : null,
+      onDrag: (id, value, done) => {
+        if (!done) {
+          const transforms = distanceMatePreviewTransforms(doc, id, value, assembly.tableFor);
+          setMateDistancePreview({ id, distance: value, transforms });
+          return;
+        }
+        setMateDistancePreview(null);
+        const why = assembly.edit(id, { distance: value });
+        if (why) setToast({ title: 'The mate was refused', hint: why, detail: '' });
+      },
+      onType: (id, value) => {
+        setMateDistancePreview(null);
+        const why = assembly.edit(id, { distance: value });
+        if (why) setToast({ title: 'The mate was refused', hint: why, detail: '' });
+      },
+    });
+  }, [
+    active, sketch, section, rendering, drawing, assembly, instDrag,
+    baseHandles.length, previewMode, cageEd.session, skel.session, inPlace,
+    doc, mateDistancePreview, setToast,
+  ]);
+  const handles = useMemo(
+    () => (baseHandles.length ? baseHandles : distanceMateHandle ? [distanceMateHandle] : baseHandles),
+    [baseHandles, distanceMateHandle],
+  );
+  const effectiveCoupledTransforms = useMemo(() => {
+    const mateTransforms = mateDistancePreview?.transforms ?? null;
+    if (coupledInstanceTransforms?.size && mateTransforms?.size) {
+      return new Map([...coupledInstanceTransforms, ...mateTransforms]);
+    }
+    return mateTransforms ?? coupledInstanceTransforms;
+  }, [coupledInstanceTransforms, mateDistancePreview]);
   sectionBoxRef.current = sectionBox;
   const framedPatternSession = useRef<object | null>(null);
   useEffect(() => {
@@ -3313,7 +3359,7 @@ export function useStudioSessionController() {
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract: handleStepCameraInteract,
-    nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
+    nestedPartPanel, faceDiagnosis, groupMoveBlocked, instDrag, instancePreview, coupledInstanceTransforms: effectiveCoupledTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
     routePanelOpen, setRoutePanelOpen, routeAvailable, routeContext, routeViewDoc, routePhase,
