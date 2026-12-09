@@ -399,6 +399,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     || kind === 'plane-at-angle'
     || kind === 'three-point-plane'
     || kind === 'midplane'
+    || kind === 'offset-plane'
   ) return constructionPlaneNodeProblem(node, nodes.length, nodes, parameters);
   return null;
 }
@@ -651,7 +652,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
     ...node,
     source: { ...node.source, edge: r(node.source.edge) },
   });
-  if (node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane') {
+  if (node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'offset-plane') {
     const rPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
       s.kind === 'face' ? { ...s, faces: s.faces.map(r) } : s;
     const rPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
@@ -673,6 +674,9 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
     }
     if (node.kind === 'three-point-plane') {
       return withExtras({ ...node, points: [rPt(node.points[0]), rPt(node.points[1]), rPt(node.points[2])] });
+    }
+    if (node.kind === 'offset-plane') {
+      return withExtras({ ...node, source: rPlanar(node.source) });
     }
     return withExtras({ ...node, a: rPlanar(node.a), b: rPlanar(node.b) });
   }
@@ -744,6 +748,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'plane-at-angle' ? [...(n.axis.kind === 'edge' ? [n.axis.edge] : []), ...(n.referencePlane?.kind === 'face' ? n.referencePlane.faces : [])]
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
+  : n.kind === 'offset-plane' ? (n.source.kind === 'face' ? n.source.faces : [])
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
   : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' || n.kind === 'shell-corner' ? n.open : n.kind === 'shell-walls' ? ('version' in n && n.version === 2 ? [...n.open, ...Object.keys(n.walls)] : [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)]) : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' || n.kind === 'sheet-perforate' || n.kind === 'vent' || n.kind === 'cell-grid' ? [n.face] : [];
 

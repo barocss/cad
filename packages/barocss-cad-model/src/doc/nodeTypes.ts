@@ -438,12 +438,22 @@ export interface MidplaneNode {
   flip?: boolean;
 }
 
+/** Construction plane parallel to a planar face or plane at a signed normal offset distance. */
+export interface OffsetPlaneNode {
+  kind: 'offset-plane';
+  name?: string;
+  source: PlanarFaceOrPlaneSource;
+  offset: Dim;
+  flip?: boolean;
+}
+
 export type ConstructionPlaneNode =
   | PlaneAlongPathNode
   | TangentPlaneNode
   | PlaneAtAngleNode
   | ThreePointPlaneNode
-  | MidplaneNode;
+  | MidplaneNode
+  | OffsetPlaneNode;
 
 export interface AlignNode {
   kind: 'align';

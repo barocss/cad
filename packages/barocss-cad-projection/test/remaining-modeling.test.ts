@@ -275,8 +275,8 @@ const CASES: readonly ModelingCase[] = [
   },
   {
     id: 'extended-construction-planes-extrude',
-    authoredKinds: ['tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane'],
-    expectOutputs: 6,
+    authoredKinds: ['tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'offset-plane'],
+    expectOutputs: 7,
     document: () => ({
       format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
       features: [
@@ -296,6 +296,9 @@ const CASES: readonly ModelingCase[] = [
         { id: 'tpp', kind: 'three-point-plane', points: [[45, -12, 24], [75, -12, 24], [45, 12, 4]] },
         { id: 'tppSk', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6], planeRef: 'tpp' },
         { id: 'tppPlate', kind: 'extrude', sketch: 'tppSk', height: 4 },
+        { id: 'off', kind: 'offset-plane', source: { target: 'box', faces: ['box.top'] }, offset: 12 },
+        { id: 'offSk', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6], planeRef: 'off' },
+        { id: 'offPlate', kind: 'extrude', sketch: 'offSk', height: 4 },
       ],
     }),
   },

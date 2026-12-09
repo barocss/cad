@@ -266,7 +266,8 @@ export const isConstructionPlaneNode = (node: ModelNode): node is ConstructionPl
   || node.kind === 'tangent-plane'
   || node.kind === 'plane-at-angle'
   || node.kind === 'three-point-plane'
-  || node.kind === 'midplane';
+  || node.kind === 'midplane'
+  || node.kind === 'offset-plane';
 export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section' && node.kind !== 'point-cloud';
 export const isPointCloudNode = (node: ModelNode): node is Extract<ModelNode, { kind: 'point-cloud' }> => node.kind === 'point-cloud';
 

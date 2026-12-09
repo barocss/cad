@@ -8,6 +8,7 @@
     "plane-at-angle": "test/remaining-modeling.test.ts",
     "three-point-plane": "test/remaining-modeling.test.ts",
     "midplane": "test/remaining-modeling.test.ts",
+    "offset-plane": "test/remaining-modeling.test.ts",
     "extrude": "test/projection.test.ts",
     "thin-extrude": "test/authored-features.test.ts",
     "revolve": "test/body-operations.test.ts",

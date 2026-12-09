@@ -43,6 +43,7 @@ export function alignRecipeProblem(node: Record<string, unknown>, index: number,
       && targetNode.kind !== 'plane-at-angle'
       && targetNode.kind !== 'three-point-plane'
       && targetNode.kind !== 'midplane'
+      && targetNode.kind !== 'offset-plane'
     )) {
       return 'Align: target plane must be a construction plane.';
     }

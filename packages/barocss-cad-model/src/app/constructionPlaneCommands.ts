@@ -1,5 +1,5 @@
-// Studio commands for `tangent-plane`, `plane-at-angle`, `three-point-plane`, and `midplane`.
-import type { Command, Ctx, Field, Values } from './commands';
+// Studio commands for `offset-plane`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, and `midplane`.
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { withNode } from '../doc/graph';
 import { featureLabel } from '../doc/labels';
 import type {
@@ -13,7 +13,9 @@ import type {
   StudioDoc,
 } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { constructionPlaneIndices } from '../engine/constructionPlanes';
+import { partBreps } from '../engine/evaluate';
+import { bodyNodeOf, featureId } from '../doc/ids';
+import { constructionPlaneIndices, evaluateConstructionPlaneNode } from '../engine/constructionPlanes';
 import { refusal } from '../engine/refusal';
 
 const ok = { ok: true as const };
@@ -33,6 +35,7 @@ interface FaceCandidate {
   label: string;
   bodyIndex: number;
   faceNames: string[];
+  centroid: readonly [number, number, number];
   normal: readonly [number, number, number];
 }
 
@@ -69,6 +72,7 @@ function collectFaceCandidates(ctx: Ctx, kindFilter: 'curved' | 'plane'): FaceCa
         label: `${bLabel} · ${names[0]}`,
         bodyIndex: b,
         faceNames: names,
+        centroid: face.centroid,
         normal: face.normal,
       });
     }
@@ -468,6 +472,71 @@ export const planeAtAngleCommand: Command = {
       flip: 'forward',
     };
   },
+  handles: (ctx, values): HandleSpec[] => {
+    const axisVal = String(values.axis ?? '');
+    let centre: [number, number, number] = [0, 0, 0];
+    let axisDir: [number, number, number] | null = null;
+    if (axisVal === 'datum:x') axisDir = [1, 0, 0];
+    else if (axisVal === 'datum:y') axisDir = [0, 1, 0];
+    else if (axisVal === 'datum:z') axisDir = [0, 0, 1];
+    else if (axisVal.startsWith('edge:')) {
+      const rest = axisVal.slice(5);
+      const colon = rest.indexOf(':');
+      const bIdx = Number(rest.slice(0, colon));
+      const eName = rest.slice(colon + 1);
+      const edge = ctx.bodies[bIdx]?.mesh.edges.find(e => e.names.includes(eName));
+      if (edge) {
+        const dx = edge.b[0] - edge.a[0];
+        const dy = edge.b[1] - edge.a[1];
+        const dz = edge.b[2] - edge.a[2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-6) {
+          centre = [
+            0.5 * (edge.a[0] + edge.b[0]),
+            0.5 * (edge.a[1] + edge.b[1]),
+            0.5 * (edge.a[2] + edge.b[2]),
+          ];
+          axisDir = [dx / len, dy / len, dz / len];
+        }
+      }
+    }
+    if (!axisDir) return [];
+    const sign = values.flip === 'flipped' ? -1 : 1;
+    const ax: [number, number, number] = [axisDir[0] * sign, axisDir[1] * sign, axisDir[2] * sign];
+    // Pick a stable vector perpendicular to the axis, rotated by current angleDeg.
+    const ref: [number, number, number] = Math.abs(ax[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const uRaw: [number, number, number] = [
+      ref[1] * ax[2] - ref[2] * ax[1],
+      ref[2] * ax[0] - ref[0] * ax[2],
+      ref[0] * ax[1] - ref[1] * ax[0],
+    ];
+    const uLen = Math.hypot(uRaw[0], uRaw[1], uRaw[2]);
+    if (uLen < 1e-6) return [];
+    const u: [number, number, number] = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
+    const v: [number, number, number] = [
+      ax[1] * u[2] - ax[2] * u[1],
+      ax[2] * u[0] - ax[0] * u[2],
+      ax[0] * u[1] - ax[1] * u[0],
+    ];
+    const deg = Number(values.angleDeg ?? 45);
+    const rad = (Number.isFinite(deg) ? deg : 45) * (Math.PI / 180);
+    const r = 18;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const from: [number, number, number] = [
+      centre[0] + r * (u[0] * c + v[0] * s),
+      centre[1] + r * (u[1] * c + v[1] * s),
+      centre[2] + r * (u[2] * c + v[2] * s),
+    ];
+    return [{
+      key: 'angleDeg',
+      at: from,
+      dir: ax,
+      min: -360,
+      max: 360,
+      step: 5,
+      arc: { centre, axis: ax, from, worldPlane: true },
+    }];
+  },
   build: (ctx, values): StudioDoc => {
     const axes = collectAxisCandidates(ctx);
     const found = axes.find(a => a.value === values.axis);
@@ -770,7 +839,141 @@ export const constructAxisCommand: Command = {
   },
 };
 
+function resolvePlanarOriginAndNormal(
+  ctx: Ctx,
+  value: string,
+): { origin: [number, number, number]; normal: [number, number, number] } | null {
+  if (value === 'datum:xy') return { origin: [...DATUM_PLANES.xy.origin], normal: [...DATUM_PLANES.xy.normal] };
+  if (value === 'datum:xz') return { origin: [...DATUM_PLANES.xz.origin], normal: [...DATUM_PLANES.xz.normal] };
+  if (value === 'datum:yz') return { origin: [...DATUM_PLANES.yz.origin], normal: [...DATUM_PLANES.yz.normal] };
+  if (value.startsWith('plane:')) {
+    const idx = Number(value.slice(6));
+    if (Number.isInteger(idx)) {
+      try {
+        const breps = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
+        for (const b of partBreps(ctx.doc)) {
+          const ref = bodyNodeOf(ctx.doc.nodes, b.key);
+          const fid = ref ? featureId(ctx.doc.nodes, ref.node) : b.key;
+          breps.set(fid, b.brep);
+        }
+        const res = evaluateConstructionPlaneNode(ctx.doc, idx, undefined, breps);
+        return { origin: [...res.plane.origin], normal: [...res.plane.normal] };
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (value.startsWith('face:')) {
+    const rawKey = value.slice(5);
+    const hit = collectFaceCandidates(ctx, 'plane').find(p => p.value === rawKey);
+    if (hit) {
+      const len = Math.hypot(hit.normal[0], hit.normal[1], hit.normal[2]);
+      if (len > 1e-9) {
+        return {
+          origin: [hit.centroid[0], hit.centroid[1], hit.centroid[2]],
+          normal: [hit.normal[0] / len, hit.normal[1] / len, hit.normal[2] / len],
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export const offsetPlaneCommand: Command = {
+  id: 'offset-plane',
+  label: 'Offset plane',
+  icon: 'cad-sketch',
+  group: 'create',
+  keywords: 'construction plane offset parallel distance face workplane datum',
+  hint: 'Create a construction plane offset parallel to a planar face, datum plane, or existing construction plane',
+  available: () => ok,
+  onPick: (ctx, values, hit) => {
+    if (!hit.face) return null;
+    const body = ctx.bodies[hit.face.body];
+    const face = body?.mesh.faces[hit.face.face];
+    if (!body?.ref || !face || face.facet || face.kind !== 'plane') return null;
+    const name = face.nativeFaces?.[0]?.name ?? face.nativePlaneName ?? face.name;
+    if (!name || name.includes('+')) return null;
+    return { ...values, source: `face:${hit.face.body}:${name}` };
+  },
+  fields: (ctx): Field[] => {
+    const planar = collectPlanarOptions(ctx, false);
+    return [
+      {
+        key: 'source',
+        label: 'Reference plane / face',
+        kind: 'choice',
+        options: planar.options,
+      },
+      {
+        key: 'offset',
+        label: 'Offset',
+        kind: 'mm',
+        min: -500,
+        max: 500,
+        step: 1,
+      },
+      {
+        key: 'flip',
+        label: 'Normal',
+        kind: 'choice',
+        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+      },
+    ];
+  },
+  defaults: (ctx): Values => {
+    const picked = pickedFaceValue(ctx, 0, 'face');
+    return {
+      source: picked ?? 'datum:xy',
+      offset: 20,
+      flip: 'forward',
+    };
+  },
+  handles: (ctx, values): HandleSpec[] => {
+    const frame = resolvePlanarOriginAndNormal(ctx, String(values.source ?? 'datum:xy'));
+    if (!frame) return [];
+    const offset = Number(values.offset ?? 0);
+    if (!Number.isFinite(offset)) return [];
+    const sign = values.flip === 'flipped' ? -1 : 1;
+    const dir: [number, number, number] = [
+      frame.normal[0] * sign,
+      frame.normal[1] * sign,
+      frame.normal[2] * sign,
+    ];
+    const at: [number, number, number] = [
+      frame.origin[0] + dir[0] * offset,
+      frame.origin[1] + dir[1] * offset,
+      frame.origin[2] + dir[2] * offset,
+    ];
+    return [{
+      key: 'offset',
+      at,
+      dir,
+      min: -500,
+      max: 500,
+      step: 1,
+    }];
+  },
+  build: (ctx, values): StudioDoc => {
+    const planar = collectPlanarOptions(ctx, false);
+    const source = planar.resolve(String(values.source ?? ''));
+    if (!source) throw refusal('BAD_REFERENCE', 'Select a planar face, datum plane, or construction plane.');
+    const offset = typeof values.offset === 'number' && Number.isFinite(values.offset) ? values.offset : Number(values.offset);
+    if (!Number.isFinite(offset)) throw refusal('BAD_VALUE', 'Enter a finite offset distance in mm.');
+    const flip = values.flip === 'flipped';
+    const name = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : undefined;
+    return withNode(ctx.doc, {
+      kind: 'offset-plane',
+      ...(name ? { name } : {}),
+      source,
+      offset,
+      ...(flip ? { flip: true } : {}),
+    });
+  },
+};
+
 export const extendedConstructionPlaneCommands: readonly Command[] = [
+  offsetPlaneCommand,
   tangentPlaneCommand,
   planeAtAngleCommand,
   threePointPlaneCommand,

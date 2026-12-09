@@ -1,4 +1,4 @@
-// 3D viewport overlay for all construction planes (`plane-along-path`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, `midplane`) and live command previews.
+// 3D viewport overlay for all construction planes (`plane-along-path`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, `midplane`, `offset-plane`) and live command previews.
 import { curveDomain, evaluateCurve, type Brep, type Curve } from '@barocss/cad';
 import { bodyNodeOf, featureId, isConstructionPlaneNode, parentsOf, prefixDoc, type ConstructionPlaneNode, type StudioDoc } from '@barocss/cad-model/doc';
 type ConstructionPlaneKind = ConstructionPlaneNode['kind'];
@@ -18,6 +18,7 @@ const CONSTRUCTION_PLANE_COMMAND_IDS = new Set<string>([
   'plane-at-angle',
   'three-point-plane',
   'midplane',
+  'offset-plane',
 ]);
 
 const KIND_COLORS: Record<ConstructionPlaneKind, string> = {
@@ -26,6 +27,7 @@ const KIND_COLORS: Record<ConstructionPlaneKind, string> = {
   'plane-at-angle': '#a78bfa',
   'three-point-plane': '#f472b6',
   midplane: '#34d399',
+  'offset-plane': '#fbbf24',
 };
 
 export interface ConstructionPlaneVisual {

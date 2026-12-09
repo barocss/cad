@@ -225,6 +225,24 @@ export function editFieldsCore(
       });
       break;
     }
+    case 'offset-plane': {
+      number('offset', 'Offset', 'mm', (n, ctx) => ctx.num((n as typeof node).offset), (n, offset) => ({ ...(n as typeof node), offset }));
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Normal',
+        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === 'flipped') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
+    }
     case 'driven-sketch': case 'sketch': return sketchFields(nodes, i, '', parameters);
     case 'region-extrude':
       number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));

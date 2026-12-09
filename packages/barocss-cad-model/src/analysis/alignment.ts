@@ -32,7 +32,7 @@ function goneNodeIndices(nodes: readonly ModelNode[]): Set<number> {
     const node = nodes[i];
     if (node.kind === 'skeleton' || node.kind === 'driven-sketch' || node.kind === 'rounded-rectangle-inset' || node.kind === 'sketch') continue;
     if (node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle'
-      || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'region-extrude'
+      || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'offset-plane' || node.kind === 'region-extrude'
       || node.kind === 'face-end-extrude') {
       if (node.suppressed) gone.add(i);
       continue;

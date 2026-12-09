@@ -1,9 +1,10 @@
 // Unified model-layer resolution, validation, and kernel lowering for all construction plane kinds
-// (`plane-along-path`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, `midplane`).
+// (`plane-along-path`, `tangent-plane`, `plane-at-angle`, `three-point-plane`, `midplane`, `offset-plane`).
 import {
   curveDomain,
   evaluateCurve,
   evaluateMidplane,
+  evaluateOffsetPlane,
   evaluatePlaneAtAngle,
   evaluateTangentPlane,
   evaluateThreePointPlane,
@@ -33,13 +34,11 @@ import {
   type DocPlane,
   type MidplaneNode,
   type ModelNode,
+  type OffsetPlaneNode,
   type PlanarFaceOrPlaneSource,
-  type PlaneAtAngleNode,
   type PlaneAxisSource,
   type PlanePointSource,
   type StudioDoc,
-  type TangentPlaneNode,
-  type ThreePointPlaneNode,
 } from '../doc/types';
 import {
   evaluatePlaneAlongPathNode,
@@ -59,7 +58,7 @@ import { isObj as record } from '../util/guards';
 export type EvaluatedConstructionPlane =
   | (EvaluatedPlaneAlongPath & { readonly kind: 'plane-along-path' })
   | {
-      readonly kind: 'tangent-plane' | 'plane-at-angle' | 'three-point-plane' | 'midplane';
+      readonly kind: 'tangent-plane' | 'plane-at-angle' | 'three-point-plane' | 'midplane' | 'offset-plane';
       readonly index: number;
       readonly id: string;
       readonly label: string;
@@ -70,6 +69,7 @@ export type EvaluatedConstructionPlane =
       readonly referencePoints?: readonly Vec3[];
       readonly angleRad?: number;
       readonly parallel?: boolean;
+      readonly offsetMm?: number;
     };
 
 
@@ -86,6 +86,9 @@ const THREE_POINT_ALLOWED = new Set([
 ]);
 const MIDPLANE_ALLOWED = new Set([
   'kind', 'name', 'a', 'b', 'alternate', 'flip', ...NODE_EXTRA_FIELDS,
+]);
+const OFFSET_PLANE_ALLOWED = new Set([
+  'kind', 'name', 'source', 'offset', 'flip', ...NODE_EXTRA_FIELDS,
 ]);
 
 function degToRad(value: unknown, parameters: Record<string, number>, role: string): number {
@@ -318,6 +321,29 @@ export function evaluateConstructionPlaneNode(
       plane,
       yAxis: cross(plane.normal, plane.xAxis),
       referencePoints: evaluated.points.map(p => [p[0], p[1], p[2]] as Vec3),
+    };
+  }
+
+  if (node.kind === 'offset-plane') {
+    const source = resolvePlanarSourceValue(doc, node.source, resolvePlaneRef, 'Offset plane', opts);
+    const offset = resolveDim(node.offset, params);
+    if (offset === null || !Number.isFinite(offset)) {
+      throw refusal('BAD_VALUE', 'Offset plane: offset must be finite.');
+    }
+    const evaluated = evaluateOffsetPlane({
+      source,
+      offset,
+      flip: node.flip === true,
+    });
+    const plane = toDocPlane(evaluated.plane);
+    return {
+      kind: 'offset-plane',
+      index,
+      id,
+      label,
+      plane,
+      yAxis: cross(plane.normal, plane.xAxis),
+      offsetMm: evaluated.offset,
     };
   }
 
@@ -593,6 +619,15 @@ export function constructionPlaneNodeProblem(
     return planarSourceProblem(raw.a, 'Midplane face A', nodeCount, allNodes, parameters)
       ?? planarSourceProblem(raw.b, 'Midplane face B', nodeCount, allNodes, parameters);
   }
+  if (raw.kind === 'offset-plane') {
+    for (const k of Object.keys(raw)) if (!OFFSET_PLANE_ALLOWED.has(k)) return `Offset plane: unknown field "${k}".`;
+    if (raw.name !== undefined && typeof raw.name !== 'string') return 'Offset plane: name must be a string.';
+    if (raw.flip !== undefined && typeof raw.flip !== 'boolean') return 'Offset plane: flip must be a boolean.';
+    if (resolveDim(raw.offset as Parameters<typeof resolveDim>[0], parameters) === null) {
+      return 'Offset plane: offset must be finite.';
+    }
+    return planarSourceProblem(raw.source, 'Offset plane source', nodeCount, allNodes, parameters);
+  }
   return `Construction plane: unknown kind "${raw.kind}".`;
 }
 
@@ -610,6 +645,7 @@ export function constructionPlaneDocumentProblem(input: unknown): string | null 
         || node.kind === 'plane-at-angle'
         || node.kind === 'three-point-plane'
         || node.kind === 'midplane'
+        || node.kind === 'offset-plane'
       ) {
         const err = constructionPlaneNodeProblem(node, i, nodes, parameters);
         if (err) return err;
@@ -648,7 +684,7 @@ export function lowerConstructionPlaneFeature(
   featureIdOf: (i: number) => string,
   refOf: (r: BodyRef) => string,
   prefixFeatures: readonly CadPartFeature[],
-): Extract<CadPartFeature, { kind: 'plane-along-path' | 'tangent-plane' | 'plane-at-angle' | 'three-point-plane' | 'midplane' }> {
+): Extract<CadPartFeature, { kind: 'plane-along-path' | 'tangent-plane' | 'plane-at-angle' | 'three-point-plane' | 'midplane' | 'offset-plane' }> {
   if (node.kind === 'plane-along-path') {
     return lowerPlaneAlongPathFeature(doc, node, index, featureIdOf, refOf, prefixFeatures);
   }
@@ -722,6 +758,20 @@ export function lowerConstructionPlaneFeature(
         lowerPointSource(node.points[1], 'Three-point plane point 2'),
         lowerPointSource(node.points[2], 'Three-point plane point 3'),
       ],
+      ...(node.flip ? { flip: true } : {}),
+    };
+  }
+
+  if (node.kind === 'offset-plane') {
+    const offset = resolveDim((node as OffsetPlaneNode).offset, params);
+    if (offset === null || !Number.isFinite(offset)) {
+      throw refusal('BAD_VALUE', 'Offset plane: offset must be finite.');
+    }
+    return {
+      id,
+      kind: 'offset-plane',
+      source: lowerPlanarSource((node as OffsetPlaneNode).source),
+      offset,
       ...(node.flip ? { flip: true } : {}),
     };
   }

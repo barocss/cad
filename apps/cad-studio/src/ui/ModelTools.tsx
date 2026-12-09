@@ -851,7 +851,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
               aria-expanded={openMenu === 'construct'}
               aria-label="Construction plane"
               data-tip="Construct"
-              data-tip-desc="Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes & Reference Canvas"
+              data-tip-desc="Offset, Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes & Reference Canvas"
               onClick={() => toggleMenu('construct')}
             >
               <Icon name="cad-sketch" />
