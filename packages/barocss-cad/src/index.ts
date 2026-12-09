@@ -2081,3 +2081,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  planExplodedAssembly,
+  type AssemblyBodyTransform,
+  type ExplodeComponentInput,
+  type ExplodedAssemblyOptions,
+  type DisassemblyStep,
+  type ExplodedAssemblyPlan,
+} from './analysis/exploded-disassembly.js';
