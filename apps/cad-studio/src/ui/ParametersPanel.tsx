@@ -156,6 +156,8 @@ export function ParametersPanel({
   const [adding, setAdding] = useState({ name: '', value: '10' });
   const [configName, setConfigName] = useState('');
   const [addError, setAddError] = useState<Extract<NewParameterInput, { ok: false }> | null>(null);
+  const [formulaErrors, setFormulaErrors] = useState<Record<string, string>>({});
+  const [batchError, setBatchError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [localSelected, setLocalSelected] = useState<string | null>(null);
   const [localHighlight, setLocalHighlight] = useState<{ parameter: string; nodeIndex: number } | null>(null);
@@ -384,6 +386,7 @@ export function ParametersPanel({
     if (normalized === prev) {
       setEditingExpr(s => without(s, name));
       setExprDraft(d => without(d, name));
+      setFormulaErrors(errs => without(errs, name));
       return;
     }
     try {
@@ -392,8 +395,11 @@ export function ParametersPanel({
       setEditingExpr(s => without(s, name));
       setExprDraft(d => without(d, name));
       setDraft(d => without(d, name));
+      setFormulaErrors(errs => without(errs, name));
     } catch (error) {
-      onError(cleanErrorMessage(error));
+      const msg = cleanErrorMessage(error);
+      setFormulaErrors(errs => ({ ...errs, [name]: msg }));
+      onError(msg);
     }
   };
 
@@ -401,6 +407,8 @@ export function ParametersPanel({
     setDraft({});
     setExprDraft({});
     setEditingExpr({});
+    setFormulaErrors({});
+    setBatchError(null);
   };
 
   const applyBatch = () => {
@@ -412,7 +420,9 @@ export function ParametersPanel({
       if (raw === String(params[k])) continue;
       const num = Number(raw);
       if (raw.trim() === '' || !Number.isFinite(num)) {
-        onError(`${k} takes a number.`);
+        const msg = `${k} takes a number.`;
+        setBatchError(msg);
+        onError(msg);
         return;
       }
       values[k] = num;
@@ -430,7 +440,9 @@ export function ParametersPanel({
       set(exprSyncFields(next));
       discardBatch();
     } catch (error) {
-      onError(cleanErrorMessage(error));
+      const msg = cleanErrorMessage(error);
+      setBatchError(msg);
+      onError(msg);
     }
   };
 
@@ -504,7 +516,7 @@ export function ParametersPanel({
       const nextParams = addParameters(doc, { [checked.name]: checked.value }).parameters;
       setAddError(null);
       set({ parameters: nextParams });
-      setAdding({ name: '', value: adding.value });
+      setAdding({ name: '', value: '10' });
     } catch (error) {
       setAddError({ ok: false, field: 'name', message: cleanErrorMessage(error) });
       nameInput.current?.focus();
@@ -753,6 +765,7 @@ export function ParametersPanel({
               </div>
             </div>
           )}
+          {batchError && <div className="param-expr-error" role="alert">{batchError}</div>}
         </div>
       )}
 
@@ -986,13 +999,19 @@ export function ParametersPanel({
                   aria-label={`Expression for ${name}`}
                   placeholder="e.g. W * 0.5"
                   value={stagedExpr !== undefined ? (stagedExpr ?? '') : (storedExpr ?? '')}
-                  onChange={e => setExprDraft(d => ({ ...d, [name]: e.target.value }))}
+                  aria-invalid={formulaErrors[name] ? true : undefined}
+                  onChange={e => {
+                    setExprDraft(d => ({ ...d, [name]: e.target.value }));
+                    if (formulaErrors[name]) setFormulaErrors(errs => without(errs, name));
+                    if (batchError) setBatchError(null);
+                  }}
                   onKeyDown={e => {
                     if (e.key === 'Enter') {
                       if (batchMode) applyBatch();
                       else commitSingleFormula(name, e.currentTarget.value);
                     } else if (e.key === 'Escape') {
                       setEditingExpr(s => without(s, name));
+                      setFormulaErrors(errs => without(errs, name));
                       if (!batchMode) setExprDraft(d => without(d, name));
                     }
                     e.stopPropagation();
@@ -1027,6 +1046,9 @@ export function ParametersPanel({
                   </Button>
                 )}
               </div>
+            )}
+            {showExprInput && formulaErrors[name] && (
+              <div className="param-expr-error" role="alert">{formulaErrors[name]}</div>
             )}
 
             {renderUsedBy(name, report, isSelected)}
