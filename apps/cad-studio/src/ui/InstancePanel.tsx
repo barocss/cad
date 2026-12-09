@@ -103,18 +103,26 @@ export function InstancePanel({ inst, bodies, liveDrag, onChange, onDuplicate, o
   );
 }
 
+export function formatInstanceScalar(value: number | string, text?: boolean): string {
+  if (text || typeof value !== 'number') return String(value);
+  if (!Number.isFinite(value)) return String(value);
+  const rounded = Math.round(value * 1000) / 1000;
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
 export function InstanceField({ owner, label, value, onCommit, text }: { owner: PartInstance; label: string; value: number | string; onCommit(v: number | string): void; text?: boolean }) {
-  const [draft, setDraft] = useState(String(value));
+  const displayValue = formatInstanceScalar(value, text);
+  const [draft, setDraft] = useState(displayValue);
   // A different instance can have the same scalar; its input must not inherit a stale draft.
-  useEffect(() => setDraft(String(value)), [owner, value]);
+  useEffect(() => setDraft(displayValue), [owner, displayValue]);
   const commit = () => {
-    if (draft === String(value)) return;
+    if (draft === displayValue) return;
     if (text) { if (draft.trim()) onCommit(draft.trim()); return; }
     const v = Number(draft); if (draft.trim() !== '' && Number.isFinite(v)) onCommit(v);
   };
   return <label className={FIELD}><span>{label}</span><input aria-label={`Instance ${label}`} type={text ? 'text' : 'number'} step="any" value={draft}
     onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(String(value)); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(displayValue); }
       else if (e.key === 'Enter') commit();
     }} /></label>;
 }
