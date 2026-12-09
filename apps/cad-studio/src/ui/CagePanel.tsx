@@ -144,7 +144,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
         {editor.doneReadiness.reason}
       </div>
     )}
-    <div className="flex items-center gap-1 pt-1">
+    <div className="cage-panel-footer sticky bottom-0 z-10 mt-2 flex items-center gap-1 border-t border-border/70 pb-1 pt-2" style={{ background: 'var(--panel)' }}>
       <Button variant="ghost" aria-label="Undo cage step" disabled={previewActive || !s.undo.length} onClick={editor.undo}>Undo</Button>
       <Button variant="ghost" aria-label="Redo cage step" disabled={previewActive || !s.redo.length} onClick={editor.redo}>Redo</Button>
       <span className="flex-1" />

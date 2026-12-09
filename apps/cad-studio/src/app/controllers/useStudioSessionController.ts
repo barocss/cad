@@ -2764,6 +2764,16 @@ export function useStudioSessionController() {
     else if (layout.dockCollapsed) layout.setDockCollapsed(false);
   }, [inspectActive, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
 
+  const cageActive = cageEd.session !== null;
+  const prevCageForDockRef = useRef<boolean>(cageActive);
+  useEffect(() => {
+    const prev = prevCageForDockRef.current;
+    prevCageForDockRef.current = cageActive;
+    if (!shouldAutoExpandDockForInspect(prev, cageActive)) return;
+    if (!dockDocked) layout.setDockSheet(true);
+    else if (layout.dockCollapsed) layout.setDockCollapsed(false);
+  }, [cageActive, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
+
   const bodyRevealOpenIntent = openIntent.current;
   const browserActions = useBrowserActions({
     model: { doc, evaluated, bodies, generation: docGeneration, workerSession, openIntent: bodyRevealOpenIntent },
