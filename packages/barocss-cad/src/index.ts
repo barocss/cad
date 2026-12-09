@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePcbTraceAmpacity,
+  analyzeBusbarAmpacity,
+  type PcbTraceAmpacitySpec,
+  type PcbTraceAmpacityResult,
+  type BusbarConductorId,
+  type BusbarAmpacitySpec,
+  type BusbarAmpacityResult,
+} from './analysis/pcb-busbar-ampacity.js';
