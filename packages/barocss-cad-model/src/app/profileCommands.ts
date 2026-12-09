@@ -1,8 +1,9 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { revolveAxisReference } from '../engine/revolveAxis';
-import { bodyKeyFor, featureId } from '../doc/ids';
+import { bodyKeyFor, bodyNodeOf, featureId } from '../doc/ids';
 import { captureSignatures } from '../engine/references';
-import type { BodyResult, VolumeEvaluation } from '../engine/evaluate';
+import { partBreps, type BodyResult, type VolumeEvaluation } from '../engine/evaluate';
+import { evaluateConstructionPlaneNode } from '../engine/constructionPlanes';
 // The commands that make a solid from finished sketches, each on its own as CAD tools have them: Extrude
 // (a picked profile pulled along its normal), Revolve (turned about a sketch axis), Pipe (carried along
 // runs and bends) and Loft (through two or more picked sections). A profile drawn on a body's face joins
@@ -36,18 +37,57 @@ import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick
 import { captureOffsetPlane, offsetFields, offsetPlaneStep, pickOffsetPlane, resetOffsetPlane } from './offsetPlanePick';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
+/** Resolve a sketch's construction-plane `planeRef` to its evaluated world plane for downstream Loft/handles. */
+function resolveSketchPlaneRef(doc: StudioDoc, node: SketchNode): SketchNode {
+  if (node.planeRef === undefined || node.plane) return node;
+  try {
+    let brepsByFeatureId: Map<string, ReturnType<typeof partBreps>[number]['brep']> | undefined;
+    try {
+      const planeNode = doc.nodes[node.planeRef];
+      const prefix = planeNode ? prefixDoc(doc, node.planeRef) : doc;
+      const items = partBreps(prefix);
+      if (items.length) {
+        brepsByFeatureId = new Map();
+        for (const item of items) {
+          const ref = bodyNodeOf(doc.nodes, item.key);
+          const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+          const outId = ref?.side === 'negative' ? `${feature}/0`
+            : ref?.side === 'positive' ? `${feature}/1`
+              : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
+                : feature;
+          brepsByFeatureId.set(outId, item.brep);
+          brepsByFeatureId.set(feature, item.brep);
+        }
+      }
+    } catch {
+      // Datum or plane-ref construction planes do not require upstream B-reps.
+    }
+    const resolved = evaluateConstructionPlaneNode(doc, node.planeRef, undefined, brepsByFeatureId).plane;
+    return {
+      ...node,
+      plane: {
+        origin: [...resolved.origin],
+        normal: [...resolved.normal],
+        xAxis: [...resolved.xAxis],
+      },
+    };
+  } catch {
+    return node;
+  }
+}
+
 /** The sketch a single-profile command works on, or why there is none. */
 export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null {
   const [i, ...rest] = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
   if (i === undefined || rest.length) return null;
   const raw = ctx.doc.nodes[i];
   try {
-    const node = raw.kind === 'fit-mesh-section'
+    const resolved = raw.kind === 'fit-mesh-section'
       ? resolveFitMeshSectionSketch(ctx.doc, i)
       : raw.kind === 'sketch' && raw.pocketFloor
         ? currentPocketSketch(ctx.doc, i)
         : raw as SketchNode;
-    return { index: i, node };
+    return { index: i, node: resolveSketchPlaneRef(ctx.doc, resolved) };
   }
   catch { return null; }
 }
@@ -635,10 +675,13 @@ function boundStep(ctx: Ctx): { label: string; text: string; done: boolean }[] {
 function loftSourceNodes(ctx: Ctx): readonly ModelNode[] {
   const picked = ctx.selection.sketches ?? [];
   return ctx.doc.nodes.map((node, index) => {
-    if (node.kind !== 'sketch' || !node.pocketFloor || !picked.includes(index)) return node;
-    const placed = { ...currentPocketSketch(ctx.doc, index) };
-    delete placed.pocketFloor;
-    return placed;
+    if (node.kind !== 'sketch' || !picked.includes(index)) return node;
+    if (node.pocketFloor) {
+      const placed = { ...currentPocketSketch(ctx.doc, index) };
+      delete placed.pocketFloor;
+      return resolveSketchPlaneRef(ctx.doc, placed);
+    }
+    return resolveSketchPlaneRef(ctx.doc, node);
   });
 }
 
