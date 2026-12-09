@@ -2085,3 +2085,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  PIPE_ALLOY_MATERIALS,
+  analyzeThermalPipeExpansion,
+  type PipeAlloyId,
+  type PipeAlloyMaterial,
+  type ThermalPipeExpansionSpec,
+  type ThermalPipeExpansionResult,
+} from './analysis/pipe-thermal-expansion.js';
