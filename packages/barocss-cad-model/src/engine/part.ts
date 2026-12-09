@@ -32,8 +32,7 @@ import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } fr
 import { cross, dot, scale, sub, unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
 import { bearingInExternalHousing } from './bearingHousing';
-import { sprocketPitchDiameter, timingPitchDiameter } from '@barocss/cad';
-import { mirrorStudioCage } from '../subd/cageEdit';
+import { mirrorCage, sprocketPitchDiameter, timingPitchDiameter } from '@barocss/cad';
 import type { BendTable, BeadSharedComponent, CadPartDocument, CadPartFeature, CadPartFrameOverride, CadPartNameSignature, CadPartSection } from '@barocss/cad';
 import type { Sig } from './references';
 import { frameGeometry, bevelSpiral, prefixDoc } from '../doc/graph';
@@ -665,12 +664,41 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (!node.surface) throw refusal('VALUE', 'Thicken requires a target sheet body or NURBS surface.');
       return { ...at, kind: 'thicken', surface: node.surface, thickness: node.thickness, ...(node.side ? { side: node.side } : {}), ...(node.mode !== undefined ? { mode: node.mode } : {}) };
     }
-    case 'subd': return {
-      ...at,
-      kind: 'subd',
-      cage: node.mirror ? mirrorStudioCage(node.cage, node.mirror) : node.cage,
-      ...(node.steps !== undefined ? { steps: node.steps } : {}),
-    };
+    case 'subd': {
+      let cage = node.cage;
+      if (node.mirror) {
+        const mirrored = mirrorCage(node.cage, node.mirror);
+        let weightedCreases: { edge: [number, number]; sharpness: number }[] | undefined;
+        if (node.cage.weightedCreases?.length) {
+          const k = node.mirror === 'x' ? 0 : node.mirror === 'y' ? 1 : 2;
+          const nv = Math.floor(node.cage.positions.length / 3);
+          const copy = new Int32Array(nv);
+          let next = nv;
+          for (let v = 0; v < nv; v++) {
+            if (Math.abs(node.cage.positions[3 * v + k]) <= 1e-9) copy[v] = v;
+            else copy[v] = next++;
+          }
+          weightedCreases = [];
+          for (const wc of node.cage.weightedCreases) {
+            const [a, b] = wc.edge;
+            weightedCreases.push({ edge: [a, b], sharpness: wc.sharpness });
+            if (copy[a] !== a || copy[b] !== b) weightedCreases.push({ edge: [copy[a], copy[b]], sharpness: wc.sharpness });
+          }
+        }
+        cage = {
+          positions: [...mirrored.positions],
+          faces: mirrored.faces.map(f => [...f]),
+          ...(mirrored.creases?.length ? { creases: mirrored.creases.map(([a, b]) => [a, b] as [number, number]) } : {}),
+          ...(weightedCreases?.length ? { weightedCreases } : {}),
+        };
+      }
+      return {
+        ...at,
+        kind: 'subd',
+        cage,
+        ...(node.steps !== undefined ? { steps: node.steps } : {}),
+      };
+    }
     // (A library part's own feature: its output passed on under the node's id; its features come before it, featuresOf.)
     case 'library': {
       // (Placed: its output turned and moved, `<prefix>_placed`; added to a body: united with it, as one step.)
