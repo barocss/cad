@@ -99,6 +99,7 @@
     "frame-member": "test/operation-matrix.test.ts",
     "sheet-corner-relief": "test/operation-matrix.test.ts",
     "sheet-flange": "test/operation-matrix.test.ts",
+    "sheet-hem": "test/sheet-path-flange-beads.test.ts",
     "sheet-path-flange": "test/sheet-path-flange-beads.test.ts",
     "sheet-bead": "test/sheet-path-flange-beads.test.ts",
     "sheet-perforate": "test/sheet-corner-overlap-perforate.test.ts",
