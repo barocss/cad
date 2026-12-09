@@ -150,7 +150,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
     { label: 'Connections', ids: ['gusset', 'end-cap', 'weld-bead'] },
   ],
   subd: [
-    { label: 'Primitives', ids: ['subd-box', 'subd-sphere', 'subd-cylinder', 'subd-torus', 'subd-tube', 'subd-plane', 'subd-from-body'] },
+    { label: 'Primitives', ids: ['subd-box', 'subd-sphere', 'subd-cylinder', 'subd-cone', 'subd-torus', 'subd-tube', 'subd-plane', 'subd-from-body'] },
     { label: 'Edit', ids: ['subd-edit'] },
   ],
 };
@@ -257,6 +257,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'subd-box': 'Box',
   'subd-sphere': 'Sphere',
   'subd-cylinder': 'Cylinder',
+  'subd-cone': 'Cone',
   'subd-torus': 'Torus',
   'subd-tube': 'Tube',
   'subd-plane': 'Plane',

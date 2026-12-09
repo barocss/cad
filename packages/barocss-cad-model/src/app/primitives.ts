@@ -163,6 +163,81 @@ export function cylinderCage(r: number, h: number, n: number, nh: number, [x, y,
   }
   return { positions, faces, creases };
 }
+/**
+ * A capped SubD cone / frustum cage: maps an `n × n` elliptical quad grid onto the base disk (radius `r`),
+ * interpolates `nh` rings along `+Z` to top radius `rt` (pure-quad top cap when `rt > 0`, or clean apex
+ * triangle fan when `rt === 0`), with optional creased rims.
+ */
+export function coneCage(r: number, rt: number, h: number, n: number, nh: number, [x, y, z]: [number, number, number], sharpEnds = false) {
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  const at = new Map<string, number>();
+  const positions: number[] = [];
+  const faces: number[][] = [];
+  const vertex = (i: number, j: number, k: number) => {
+    const key = `${i},${j},${k}`;
+    let idx = at.get(key);
+    if (idx === undefined) {
+      idx = positions.length / 3;
+      at.set(key, idx);
+      const u = -1 + (2 * i) / n;
+      const v = -1 + (2 * j) / n;
+      const dx = u * Math.sqrt(Math.max(0, 1 - (v * v) / 2));
+      const dy = v * Math.sqrt(Math.max(0, 1 - (u * u) / 2));
+      const rk = r + (rt - r) * (k / nh);
+      positions.push(round(x + dx * rk), round(y + dy * rk), round(z + (k / nh) * h));
+    }
+    return idx;
+  };
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      // Bottom cap (-Z outward)
+      faces.push([vertex(i, j, 0), vertex(i, j + 1, 0), vertex(i + 1, j + 1, 0), vertex(i + 1, j, 0)]);
+      if (rt > 0) {
+        // Top cap (+Z outward)
+        faces.push([vertex(i, j, nh), vertex(i + 1, j, nh), vertex(i + 1, j + 1, nh), vertex(i, j + 1, nh)]);
+      }
+    }
+  }
+  const quadTop = rt > 0 ? nh : nh - 1;
+  for (let k = 0; k < quadTop; k++) {
+    for (let i = 0; i < n; i++) {
+      faces.push([vertex(i, 0, k), vertex(i + 1, 0, k), vertex(i + 1, 0, k + 1), vertex(i, 0, k + 1)]);
+      faces.push([vertex(i + 1, n, k), vertex(i, n, k), vertex(i, n, k + 1), vertex(i + 1, n, k + 1)]);
+    }
+    for (let j = 0; j < n; j++) {
+      faces.push([vertex(n, j, k), vertex(n, j + 1, k), vertex(n, j + 1, k + 1), vertex(n, j, k + 1)]);
+      faces.push([vertex(0, j + 1, k), vertex(0, j, k), vertex(0, j, k + 1), vertex(0, j + 1, k + 1)]);
+    }
+  }
+  if (rt === 0) {
+    const apex = positions.length / 3;
+    positions.push(round(x), round(y), round(z + h));
+    const last = nh - 1;
+    for (let i = 0; i < n; i++) {
+      faces.push([vertex(i, 0, last), vertex(i + 1, 0, last), apex]);
+      faces.push([vertex(i + 1, n, last), vertex(i, n, last), apex]);
+    }
+    for (let j = 0; j < n; j++) {
+      faces.push([vertex(n, j, last), vertex(n, j + 1, last), apex]);
+      faces.push([vertex(0, j + 1, last), vertex(0, j, last), apex]);
+    }
+  }
+  if (!sharpEnds) return { positions, faces };
+  const creases: [number, number][] = [];
+  const edge = (a: number, b: number) => creases.push(a < b ? [a, b] : [b, a]);
+  const rings = rt > 0 ? [0, nh] : [0];
+  for (const k of rings) {
+    for (let i = 0; i < n; i++) {
+      edge(vertex(i, 0, k), vertex(i + 1, 0, k));
+      edge(vertex(i, n, k), vertex(i + 1, n, k));
+    }
+    for (let j = 0; j < n; j++) {
+      edge(vertex(0, j, k), vertex(0, j + 1, k));
+      edge(vertex(n, j, k), vertex(n, j + 1, k));
+    }
+  }
+  return { positions, faces, creases };
+}
 const circleLoop = (cx: number, cy: number, r: number): LoopSegment[] => [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }];
 
 const n = (v: Values, ...keys: string[]) => keys.map(k => Number(v[k]));
@@ -505,6 +580,39 @@ export const primitives: Command[] = [
       if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder radius must be greater than 0 mm.');
       if (!(Number.isFinite(h) && h > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder height must be greater than 0 mm.');
       return withNode(ctx.doc, { kind: 'subd', name: 'cylinder', cage: cylinderCage(r, h, segs, rings, [x, y, z], v.creased === 'yes') });
+    },
+  },
+  {
+    id: 'subd-cone', label: 'SubD cone', icon: 'cad-subd-cone', hint: 'A subdivision cone or frustum (SubD) with optional sharp creased rims and exact B-spline faces', group: 'create', keywords: 'subd subdivision cone frustum taper funnel nozzle organic freeform',
+    available: () => ok,
+    fields: () => [
+      { key: 'r', label: 'Base radius', kind: 'mm', min: 1 },
+      { key: 'rt', label: 'Top radius (0: point)', kind: 'mm', min: 0 },
+      { key: 'h', label: 'Height', kind: 'mm', min: 1 },
+      { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
+      { key: 'nh', label: 'Rings along height', kind: 'count', min: 1, max: 16 },
+      { key: 'creased', label: 'Sharp ends', kind: 'choice', options: [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] },
+      ...at,
+    ],
+    defaults: ctx => ({ r: 14, rt: 4, h: 30, n: 2, nh: 3, creased: 'no', ...beside(ctx, 18) }),
+    place: centred,
+    handles: (_, v) => {
+      const [r, rt, h, x, y, z] = n(v, 'r', 'rt', 'h', 'x', 'y', 'z');
+      return [
+        puck([x, y, z]),
+        arrow('r', [x + r, y, z], X, { min: 1 }),
+        arrow('rt', [x + rt, y, z + h], X, { min: 0 }),
+        arrow('h', [x, y, z + h], Z, { min: 1 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const [r, rt, h, x, y, z] = n(v, 'r', 'rt', 'h', 'x', 'y', 'z');
+      const segs = Math.max(2, Math.min(8, Math.round(Number(v.n) || 2)));
+      const rings = Math.max(1, Math.min(16, Math.round(Number(v.nh) || 3)));
+      if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cone base radius must be greater than 0 mm.');
+      if (!(Number.isFinite(rt) && rt >= 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cone top radius must be 0 or greater.');
+      if (!(Number.isFinite(h) && h > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cone height must be greater than 0 mm.');
+      return withNode(ctx.doc, { kind: 'subd', name: 'cone', cage: coneCage(r, rt, h, segs, rings, [x, y, z], v.creased === 'yes') });
     },
   },
   {
