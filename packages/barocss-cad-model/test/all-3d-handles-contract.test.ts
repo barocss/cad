@@ -12,16 +12,23 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'pipe',
   'hole',
   'fillet',
+  'face-fillet',
+  'face-thread',
   'chamfer',
   'shell',
   'draft',
   'offset-face',
   'transform-face',
   'rib',
+  // Patterns
+  'linear-feature-pattern',
+  'rectangular-feature-pattern',
+  'fill-feature-pattern',
   // Construction Planes
   'offset-plane',
   'plane-at-angle',
   'plane-along-path',
+  'tangent-plane',
   // Plastic & Enclosure
   'mounting-boss',
   'lip-groove',
@@ -47,6 +54,7 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'sheet-perforate',
   // Joinery, Frames & Weldments
   'tab-and-slot',
+  'finger-joint',
   'dogbone',
   'frame',
   'frame-member',
@@ -101,7 +109,7 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 60 core interactive modeling, sheet, frame, mechanical, and loft-turn commands expose handles()', () => {
+test('all 67 core interactive modeling, sheet, frame, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -283,4 +291,61 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
   assert.deepEqual(mountHandles.map(h => h.key), ['x']);
   assert.equal(mountHandles[0].pair?.key, 'y');
   for (const h of mountHandles) assertValidHandle('mount', h);
+
+  // #2138 Face fillet, Thread, Tangent plane, Cut patterns, and Finger joint expose valid 3D handles
+  const sideFace = ev.bodies[0].mesh.faces.find(f => f.kind === 'plane' && Math.abs(f.normal[2]) < 0.1)!;
+  const twoFaceCtx: Ctx = {
+    doc,
+    bodies: ev.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: topFace.index }, { body: 0, face: sideFace.index }], edges: [], sketches: [] },
+  };
+  const faceFilletCmd = commands.find(c => c.id === 'face-fillet')!;
+  assert.ok(faceFilletCmd.available(twoFaceCtx).ok);
+  const ffHandles = faceFilletCmd.handles!(twoFaceCtx, faceFilletCmd.defaults!(twoFaceCtx));
+  assert.deepEqual(ffHandles.map(h => h.key), ['r']);
+  for (const h of ffHandles) assertValidHandle('face-fillet', h);
+
+  const curvedFace = ev.bodies[0].mesh.faces.find(f => f.kind === 'curved' && !!f.radius);
+  if (curvedFace) {
+    const roundCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: curvedFace.index }], edges: [], sketches: [] } };
+    const threadCmd = commands.find(c => c.id === 'face-thread')!;
+    if (threadCmd.available(roundCtx).ok) {
+      const thHandles = threadCmd.handles!(roundCtx, threadCmd.defaults!(roundCtx));
+      assert.deepEqual(thHandles.map(h => h.key), ['len']);
+      for (const h of thHandles) assertValidHandle('face-thread', h);
+    }
+    const tpCmd = commands.find(c => c.id === 'tangent-plane')!;
+    const tpDefaults = { ...tpCmd.defaults!(roundCtx), mode: 'angle' };
+    const tpHandles = tpCmd.handles!(roundCtx, tpDefaults);
+    assert.deepEqual(tpHandles.map(h => h.key), ['angleDeg']);
+    assert.ok(tpHandles[0].arc, 'tangent-plane angleDeg must expose an arc handle');
+    for (const h of tpHandles) assertValidHandle('tangent-plane', h);
+  }
+
+  // Cut patterns & Finger joint handles on body contexts
+  const bodyCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [0], faces: [], edges: [], sketches: [] } };
+  const linPatCmd = commands.find(c => c.id === 'linear-feature-pattern')!;
+  const linHandles = linPatCmd.handles!(bodyCtx, linPatCmd.defaults!(bodyCtx));
+  assert.deepEqual(linHandles.map(h => h.key), ['spacing']);
+  for (const h of linHandles) assertValidHandle('linear-feature-pattern', h);
+
+  const rectPatCmd = commands.find(c => c.id === 'rectangular-feature-pattern')!;
+  const rectHandles = rectPatCmd.handles!(bodyCtx, rectPatCmd.defaults!(bodyCtx));
+  assert.deepEqual(rectHandles.map(h => h.key), ['spacing', 'spacing2']);
+  for (const h of rectHandles) assertValidHandle('rectangular-feature-pattern', h);
+
+  const fillPatCmd = commands.find(c => c.id === 'fill-feature-pattern')!;
+  const fillHandles = fillPatCmd.handles!(bodyCtx, fillPatCmd.defaults!(bodyCtx));
+  assert.deepEqual(fillHandles.map(h => h.key), ['anchorX', 'spacing', 'spacing2']);
+  assert.equal(fillHandles[0].pair?.key, 'anchorY');
+  for (const h of fillHandles) assertValidHandle('fill-feature-pattern', h);
+
+  const twoBodyCtx: Ctx = { doc, bodies: [ev.bodies[0], ev.bodies[0]], selection: { bodies: [0, 1], faces: [], edges: [], sketches: [] } };
+  const fjCmd = commands.find(c => c.id === 'finger-joint')!;
+  const fjCountHandles = fjCmd.handles!(twoBodyCtx, fjCmd.defaults!(twoBodyCtx));
+  assert.deepEqual(fjCountHandles.map(h => h.key), ['fingerCount']);
+  for (const h of fjCountHandles) assertValidHandle('finger-joint', h);
+  const fjWidthHandles = fjCmd.handles!(twoBodyCtx, { ...fjCmd.defaults!(twoBodyCtx), mode: 'width' });
+  assert.deepEqual(fjWidthHandles.map(h => h.key), ['fingerWidth']);
+  for (const h of fjWidthHandles) assertValidHandle('finger-joint', h);
 });
