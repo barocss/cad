@@ -2,6 +2,7 @@
 import { BarocssError } from '@barocss/cad/api';
 import { rotationMatrix } from '../util/rotation';
 import { bodyKeyFor, featureId, nextSerial, nodeIndexOf as nodeIndexOfLocal, withIds } from './ids';
+import { renumber } from './renumber';
 import { splitOutputNodesProblem } from './splitOutput';
 import {
   dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSketchNode, isSolidNode, STUDIO_DOC_FIELDS,
@@ -205,6 +206,68 @@ export function prefixDoc(doc: StudioDoc, marker: number): StudioDoc {
     }
   }
   return { ...doc, nodes, outputs };
+}
+
+/**
+ * Splices newly inserted rollback-prefix nodes (`insertedPrefix.nodes.slice(marker)`) in front of the
+ * rolled-back suffix (`original.nodes.slice(marker)`), renumbering all downstream node-index references
+ * and rebinding downstream modifiers that targeted a single prefix body replaced by the inserted step(s).
+ */
+export function spliceRolledBackSuffix(original: StudioDoc, insertedPrefix: StudioDoc, marker: number): StudioDoc | null {
+  if (marker <= 0 || marker >= original.nodes.length || insertedPrefix.nodes.length <= marker) return null;
+  const orig = withIds(original);
+  const inserted = insertedPrefix.nodes.slice(marker);
+  const delta = inserted.length;
+
+  // Ensure inserted nodes never reuse an existing feature ID from `orig`.
+  const usedIds = new Set<string>(orig.nodes.map(n => n.id).filter((id): id is string => typeof id === 'string'));
+  let serial = Math.max(nextSerial(orig), nextSerial(insertedPrefix));
+  const freshInserted = inserted.map(node => {
+    if (node.id && !usedIds.has(node.id)) {
+      usedIds.add(node.id);
+      return node;
+    }
+    const id = `n${serial++}`;
+    usedIds.add(id);
+    return { ...node, id };
+  });
+
+  // Detect whether the inserted step(s) modified one existing solid body before `marker` into a single new leaf solid.
+  const prefixNodes = insertedPrefix.nodes.slice(0, marker);
+  const beforeLeaf = leafBodies(prefixNodes);
+  const afterLeaf = leafBodies([...prefixNodes, ...freshInserted]);
+  const removed = beforeLeaf.filter(r => !afterLeaf.some(a => a.node === r.node && a.side === r.side));
+  const added = afterLeaf.filter(r => !beforeLeaf.some(b => b.node === r.node && b.side === r.side));
+  const reboundFrom = removed.length === 1 && added.length === 1 && removed[0].side === 'solid' && added[0].side === 'solid'
+    ? removed[0].node
+    : -1;
+  const reboundTo = reboundFrom >= 0 ? added[0].node : -1;
+
+  const mapIndex = (idx: number): number => (idx >= marker ? idx + delta : (idx === reboundFrom ? reboundTo : idx));
+  const remappedSuffix = orig.nodes.slice(marker).map(node => renumber(node, mapIndex));
+  const nodes = [...prefixNodes, ...freshInserted, ...remappedSuffix];
+
+  let drivenDimensions = orig.drivenDimensions;
+  if (drivenDimensions) {
+    drivenDimensions = Object.fromEntries(Object.entries(drivenDimensions).map(([key, spec]) => {
+      if (spec.kind === 'edge-length') {
+        return [key, { ...spec, target: { ...spec.target, body: { ...spec.target.body, node: mapIndex(spec.target.body.node) } } }];
+      }
+      return [key, {
+        ...spec,
+        a: { ...spec.a, body: { ...spec.a.body, node: mapIndex(spec.a.body.node) } },
+        b: { ...spec.b, body: { ...spec.b.body, node: mapIndex(spec.b.body.node) } },
+      }];
+    }));
+  }
+
+  const merged: StudioDoc = {
+    ...insertedPrefix,
+    nodes,
+    nextId: serial,
+    ...(drivenDimensions ? { drivenDimensions } : {}),
+  };
+  return prefixDoc(merged, merged.nodes.length);
 }
 
 /** A body's key: by the stable id of the node that makes it (doc/ids.ts); without the nodes, by its index. */

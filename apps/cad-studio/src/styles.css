@@ -643,6 +643,19 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
   cursor: pointer;
 }
 .history-restore-end-btn:hover { filter: brightness(1.06); }
+.history-keep-later-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #f3d98f;
+  cursor: pointer;
+  user-select: none;
+}
+.history-keep-later-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
 /* Named contiguous display groups for long modeling histories (#764) */
 .history-shell { display: contents; }
 .history-groups-btn, .history-jump-issue-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: #26282c; color: var(--text-2); font-size: 11px; cursor: pointer; white-space: nowrap; }
