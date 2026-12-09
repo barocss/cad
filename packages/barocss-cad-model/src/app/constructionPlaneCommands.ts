@@ -17,6 +17,7 @@ import { partBreps } from '../engine/evaluate';
 import { bodyNodeOf, featureId } from '../doc/ids';
 import { constructionPlaneIndices, evaluateConstructionPlaneNode } from '../engine/constructionPlanes';
 import { refusal } from '../engine/refusal';
+import { roundFaceAxis } from './measure';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
@@ -34,6 +35,8 @@ interface FaceCandidate {
   value: string;
   label: string;
   bodyIndex: number;
+  faceIndex: number;
+  radius?: number;
   faceNames: string[];
   centroid: readonly [number, number, number];
   normal: readonly [number, number, number];
@@ -71,6 +74,8 @@ function collectFaceCandidates(ctx: Ctx, kindFilter: 'curved' | 'plane'): FaceCa
         value: key,
         label: `${bLabel} · ${names[0]}`,
         bodyIndex: b,
+        faceIndex: face.index,
+        radius: face.radius,
         faceNames: names,
         centroid: face.centroid,
         normal: face.normal,
@@ -380,6 +385,52 @@ export const tangentPlaneCommand: Command = {
       parallel: pickedPlanar ?? 'datum:xz',
       flip: 'forward',
     };
+  },
+  handles: (ctx, values): HandleSpec[] => {
+    if ((values.mode ?? 'angle') !== 'angle') return [];
+    const curved = collectFaceCandidates(ctx, 'curved');
+    const faceChoice = curved.find(c => c.value === values.face) ?? curved[0];
+    const body = faceChoice ? ctx.bodies[faceChoice.bodyIndex] : undefined;
+    if (!faceChoice || !body) return [];
+    const axInfo = roundFaceAxis(body.mesh, faceChoice.faceIndex);
+    const axisDir: [number, number, number] = axInfo ? [axInfo.dir[0], axInfo.dir[1], axInfo.dir[2]] : [0, 0, 1];
+    const centre: [number, number, number] = axInfo
+      ? [axInfo.point[0], axInfo.point[1], axInfo.point[2]]
+      : [faceChoice.centroid[0], faceChoice.centroid[1], faceChoice.centroid[2]];
+    const sign = values.flip === 'flipped' ? -1 : 1;
+    const ax: [number, number, number] = [axisDir[0] * sign, axisDir[1] * sign, axisDir[2] * sign];
+    const ref: [number, number, number] = Math.abs(ax[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const uRaw: [number, number, number] = [
+      ref[1] * ax[2] - ref[2] * ax[1],
+      ref[2] * ax[0] - ref[0] * ax[2],
+      ref[0] * ax[1] - ref[1] * ax[0],
+    ];
+    const uLen = Math.hypot(uRaw[0], uRaw[1], uRaw[2]);
+    if (uLen < 1e-6) return [];
+    const u: [number, number, number] = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
+    const v: [number, number, number] = [
+      ax[1] * u[2] - ax[2] * u[1],
+      ax[2] * u[0] - ax[0] * u[2],
+      ax[0] * u[1] - ax[1] * u[0],
+    ];
+    const deg = Number(values.angleDeg ?? 0);
+    const rad = (Number.isFinite(deg) ? deg : 0) * (Math.PI / 180);
+    const r = Math.max(14, (faceChoice.radius ?? 10) + 6);
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const from: [number, number, number] = [
+      centre[0] + r * (u[0] * c + v[0] * s),
+      centre[1] + r * (u[1] * c + v[1] * s),
+      centre[2] + r * (u[2] * c + v[2] * s),
+    ];
+    return [{
+      key: 'angleDeg',
+      at: from,
+      dir: ax,
+      min: -360,
+      max: 360,
+      step: 15,
+      arc: { centre, axis: ax, from, worldPlane: true },
+    }];
   },
   build: (ctx, values): StudioDoc => {
     const curved = collectFaceCandidates(ctx, 'curved');

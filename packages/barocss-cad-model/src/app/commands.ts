@@ -883,6 +883,22 @@ const allCommands: Command[] = [
     available: ctx => { const d = faceFilletOf(ctx); return typeof d === 'string' ? no(d) : ok; },
     fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.1 }],
     defaults: () => ({ r: 2 }),
+    handles: (ctx, v) => {
+      const d = faceFilletOf(ctx); if (typeof d === 'string') return [];
+      const [p0, p1] = ctx.selection.faces;
+      const f0 = d.body.mesh.faces[p0.face], f1 = d.body.mesh.faces[p1.face];
+      if (!f0 || !f1) return [];
+      const mid: V3 = [
+        (f0.centroid[0] + f1.centroid[0]) / 2,
+        (f0.centroid[1] + f1.centroid[1]) / 2,
+        (f0.centroid[2] + f1.centroid[2]) / 2,
+      ];
+      const nx = f0.normal[0] + f1.normal[0], ny = f0.normal[1] + f1.normal[1], nz = f0.normal[2] + f1.normal[2];
+      const nLen = Math.hypot(nx, ny, nz);
+      const dir: V3 = nLen > 1e-4 ? [nx / nLen, ny / nLen, nz / nLen] : [0, 0, 1];
+      const r = Math.max(0.1, Number(v.r) || 2);
+      return [{ key: 'r', at: [mid[0] + dir[0] * r, mid[1] + dir[1] * r, mid[2] + dir[2] * r], dir, min: 0.1, step: 0.5 }];
+    },
     steps: ctx => { const d = faceFilletOf(ctx); return typeof d === 'string' ? [{ label: 'Faces', text: d, done: false }] : [{ label: 'Faces', text: `${d.faces[0]} and ${d.faces[1]}: the round tangent to both, filled at an inside corner, cut at an outside one`, done: true }]; },
     build: buildFaceFillet,
   },
@@ -899,6 +915,38 @@ const allCommands: Command[] = [
       // The person's size row when one fits; else a 1 mm pitch, and a hole's nominal its drill plus a pitch (d − P ≈ the tap drill).
       const s = threadSizeOf(ctx, t), pitch = s?.pitch ?? 1;
       return { pitch, d: t.external ? 2 * t.radius : s?.d ?? +(2 * t.radius + pitch).toFixed(3), len: 0, end: '+', relief: pitch, hand: 'right', ...(t.external ? {} : { clear: THREAD_CLEARANCE }) };
+    },
+    handles: (ctx, v) => {
+      const t = threadFaceOf(ctx); if (typeof t === 'string') return [];
+      const pick = ctx.selection.faces[0];
+      const ax = roundFaceAxis(t.body.mesh, pick.face);
+      if (!ax) return [];
+      const m = t.body.mesh, P = m.positions;
+      let tMin = Infinity, tMax = -Infinity;
+      for (let i = 0; i < m.faceOfVertex.length; i++) {
+        if (m.faceOfVertex[i] !== pick.face) continue;
+        const s = (P[3 * i] - ax.point[0]) * ax.dir[0] + (P[3 * i + 1] - ax.point[1]) * ax.dir[1] + (P[3 * i + 2] - ax.point[2]) * ax.dir[2];
+        if (s < tMin) tMin = s;
+        if (s > tMax) tMax = s;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return [];
+      const fromPlus = v.end !== '-';
+      const rawLen = Number(v.len ?? 0);
+      const faceSpan = Math.max(0, tMax - tMin);
+      const shownLen = Number.isFinite(rawLen) && rawLen > 0 ? Math.min(rawLen, faceSpan) : faceSpan;
+      const sAt = fromPlus ? tMax - shownLen : tMin + shownLen;
+      const dir: V3 = fromPlus ? [-ax.dir[0], -ax.dir[1], -ax.dir[2]] : [ax.dir[0], ax.dir[1], ax.dir[2]];
+      const ref: V3 = Math.abs(ax.dir[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const rx = ref[1] * ax.dir[2] - ref[2] * ax.dir[1];
+      const ry = ref[2] * ax.dir[0] - ref[0] * ax.dir[2];
+      const rz = ref[0] * ax.dir[1] - ref[1] * ax.dir[0];
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      const at: V3 = [
+        ax.point[0] + ax.dir[0] * sAt + (rx / rLen) * t.radius,
+        ax.point[1] + ax.dir[1] * sAt + (ry / rLen) * t.radius,
+        ax.point[2] + ax.dir[2] * sAt + (rz / rLen) * t.radius,
+      ];
+      return [{ key: 'len', at, dir, min: 0, max: faceSpan > 0 ? r1(faceSpan) : undefined, step: 0.5 }];
     },
     steps: (ctx, v) => { const t = threadFaceOf(ctx); if (typeof t === 'string') return [{ label: 'Face', text: t, done: false }];
       const d = t.external ? 2 * t.radius : Number(v.d), s = threadSizeOf(ctx, t);
@@ -1192,6 +1240,21 @@ const allCommands: Command[] = [
         { key: 'count', label: 'Count', kind: 'count', min: 2, max: 64 }];
     },
     defaults: () => ({ axis: 'x', spacing: 20, count: 3 }),
+    handles: (ctx, v) => {
+      const b = oneBody(ctx); if (!b) return [];
+      const dir: V3 = v.axis === 'y' ? [0, 1, 0] : v.axis === 'z' ? [0, 0, 1] : [1, 0, 0];
+      const sp = Number(v.spacing ?? 20);
+      const c = centreOf(b);
+      const earlier = rectangularCutSource(ctx, refOf(b));
+      return [{
+        key: 'spacing',
+        at: [c[0] + dir[0] * sp, c[1] + dir[1] * sp, b.mesh.bounds.max[2] + dir[2] * sp],
+        dir,
+        min: earlier ? -10000 : 1,
+        max: 10000,
+        step: 1,
+      }];
+    },
     build: (ctx, v) => {
       const why = priorRectangularCutProblem(ctx, 'Linear cut pattern'); if (why) throw why;
       const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
@@ -1212,6 +1275,17 @@ const allCommands: Command[] = [
       { key: 'spacing', label: 'X spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count', label: 'Columns', kind: 'count', min: 1, max: 64 },
       { key: 'spacing2', label: 'Y spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count2', label: 'Rows', kind: 'count', min: 1, max: 64 }],
     defaults: ctx => ({ region: eligibleFillPatternRegions(ctx.doc)[0]?.value ?? '', anchorX: ctx.fillPatternAnchor?.[0] ?? 0, anchorY: ctx.fillPatternAnchor?.[1] ?? 0, spacing: 12, count: 4, spacing2: 10, count2: 3 }),
+    handles: (ctx, v) => {
+      const b = oneBody(ctx); if (!b) return [];
+      const ax = Number(v.anchorX ?? 0), ay = Number(v.anchorY ?? 0);
+      const s1 = Number(v.spacing ?? 12), s2 = Number(v.spacing2 ?? 10);
+      const zTop = b.mesh.bounds.max[2];
+      return [
+        { key: 'anchorX', at: [ax, ay, zTop], dir: [1, 0, 0], pair: { key: 'anchorY', dir: [0, 1, 0] }, step: 1 },
+        { key: 'spacing', at: [ax + s1, ay, zTop], dir: [1, 0, 0], min: 1, max: 10000, step: 1 },
+        { key: 'spacing2', at: [ax, ay + s2, zTop], dir: [0, 1, 0], min: 1, max: 10000, step: 1 },
+      ];
+    },
     build: (ctx, v) => {
       const why = priorRectangularCutProblem(ctx, 'Fill cut pattern'); if (why) throw why;
       if (!ctx.fillPatternRegion && (typeof v.region !== 'string' || !/^(0|[1-9][0-9]*)$/.test(v.region))) throw refusal('VALUE', 'Select a region snapshot.');
@@ -1258,6 +1332,17 @@ const allCommands: Command[] = [
       ];
     },
     defaults: () => ({ axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 }),
+    handles: (ctx, v) => {
+      const b = oneBody(ctx); if (!b) return [];
+      const axisDir = (a: unknown): V3 => a === 'y' ? [0, 1, 0] : a === 'z' ? [0, 0, 1] : [1, 0, 0];
+      const d1 = axisDir(v.axis), d2 = axisDir(v.axis2);
+      const s1 = Number(v.spacing ?? 16), s2 = Number(v.spacing2 ?? 16);
+      const c = centreOf(b), zTop = b.mesh.bounds.max[2];
+      return [
+        { key: 'spacing', at: [c[0] + d1[0] * s1, c[1] + d1[1] * s1, zTop + d1[2] * s1], dir: d1, min: 1, max: 10000, step: 1 },
+        { key: 'spacing2', at: [c[0] + d2[0] * s2, c[1] + d2[1] * s2, zTop + d2[2] * s2], dir: d2, min: 1, max: 10000, step: 1 },
+      ];
+    },
     build: (ctx, v) => {
       const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern'); if (why) throw why;
       const axis = v.axis, spacing = Number(v.spacing), count = Number(v.count);

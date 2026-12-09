@@ -188,6 +188,42 @@ export const joineryCommands: Command[] = [
         startWithTab: 'tab',
       };
     },
+    handles(ctx, values): HandleSpec[] {
+      const idxs = selectedBodies(ctx.selection);
+      if (idxs.length !== 2) return [];
+      const b0 = ctx.bodies[idxs[0]], b1 = ctx.bodies[idxs[1]];
+      if (!b0 || !b1) return [];
+      const mn = [0, 1, 2].map(k => Math.max(b0.mesh.bounds.min[k], b1.mesh.bounds.min[k]));
+      const mx = [0, 1, 2].map(k => Math.min(b0.mesh.bounds.max[k], b1.mesh.bounds.max[k]));
+      const spans = [0, 1, 2].map(k => Math.max(0, mx[k] - mn[k]));
+      const bestAxis = spans[0] >= spans[1] && spans[0] >= spans[2] ? 0 : spans[1] >= spans[2] ? 1 : 2;
+      const dir: [number, number, number] = [0, 0, 0];
+      dir[bestAxis] = 1;
+      const center: [number, number, number] = [
+        spans[0] > 0 ? (mn[0] + mx[0]) / 2 : (b0.mesh.bounds.min[0] + b0.mesh.bounds.max[0] + b1.mesh.bounds.min[0] + b1.mesh.bounds.max[0]) / 4,
+        spans[1] > 0 ? (mn[1] + mx[1]) / 2 : (b0.mesh.bounds.min[1] + b0.mesh.bounds.max[1] + b1.mesh.bounds.min[1] + b1.mesh.bounds.max[1]) / 4,
+        Math.max(b0.mesh.bounds.max[2], b1.mesh.bounds.max[2]),
+      ];
+      if (values.mode === 'width') {
+        const fw = Math.max(1, Number(values.fingerWidth ?? 12));
+        return [{
+          key: 'fingerWidth',
+          at: [center[0] + dir[0] * fw, center[1] + dir[1] * fw, center[2] + dir[2] * fw],
+          dir,
+          min: 1,
+          max: 500,
+          step: 0.5,
+        }];
+      }
+      return [{
+        key: 'fingerCount',
+        at: center,
+        dir,
+        min: 2,
+        max: 128,
+        step: 1,
+      }];
+    },
     build(ctx, values) {
       const [i0, i1] = selectedBodies(ctx.selection);
       const b0 = ctx.bodies[i0], b1 = ctx.bodies[i1];
