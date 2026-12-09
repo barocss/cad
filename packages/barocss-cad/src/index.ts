@@ -2116,3 +2116,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  STANDARD_WR_BANDS,
+  analyzeRectangularWaveguide,
+  analyzeCircularWaveguide,
+  type StandardWrBand,
+  type WrBandSpec,
+  type RectangularWaveguideInput,
+  type RectangularWaveguideResult,
+  type CircularWaveguideInput,
+  type CircularWaveguideResult,
+} from './analysis/microwave-waveguide-rf.js';
