@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  compareBreps,
+  type FaceDiffStatusA,
+  type FaceDiffStatusB,
+  type FaceDeviationEntry,
+  type ModelCompareHotspot,
+  type ModelCompareOptions,
+  type BrepComparisonReport,
+} from './analysis/model-compare.js';
