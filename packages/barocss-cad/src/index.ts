@@ -2116,3 +2116,19 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  SHIELD_METAL_PRESETS,
+  analyzeSolidEmiShield,
+  computeSlotApertureSeDB,
+  computeWaveguideVentSeDB,
+  analyzeEnclosureShielding,
+  type EmiFieldMode,
+  type ShieldMetalPresetId,
+  type ShieldMaterialSpec,
+  type SolidShieldInput,
+  type SolidShieldResult,
+  type ApertureSlotSpec,
+  type WaveguideVentSpec,
+  type EnclosureShieldingInput,
+  type EnclosureShieldingResult,
+} from './analysis/electromagnetic-shielding-se.js';
