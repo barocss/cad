@@ -88,6 +88,8 @@ export interface DisplayMesh {
   loftDetail?: LoftDisplayMesh;
   /** A refined native circular Sweep's viewport geometry in the accepted part frame. */
   arcSweepDetail?: BoundedDisplayMesh;
+  /** Exact (u,v) boundary midpoints and outward tangents for open sheet B-reps (used by Extend surface 3D handles). */
+  sheetBoundaries?: Readonly<Record<'u-min' | 'u-max' | 'v-min' | 'v-max', { point: Vec3; outDir: Vec3 }>>;
   /** Replacement exterior of the supported fillet on an exact arc Sweep bore. Owners index this mesh's tables. */
   arcSweepExteriorDetail?: BoundedDisplayMesh;
 }
@@ -691,7 +693,41 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
   const positions = new Float64Array(b.p), normals = new Float32Array(b.n), faceOfVertex = new Float32Array(b.f), indices = new Uint32Array(b.i);
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let v = 0; v < positions.length; v += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], positions[v + k]); max[k] = Math.max(max[k], positions[v + k]); }
-  return { positions, normals, faceOfVertex, indices, faces: b.faces, edgeLines: new Float64Array(lines), edgeOfSegment: new Float32Array(segmentEdge), edges, bounds: { min, max }, quality };
+  const sheetBoundaries = computeSheetBoundaries(brep);
+  return {
+    positions, normals, faceOfVertex, indices, faces: b.faces, edgeLines: new Float64Array(lines), edgeOfSegment: new Float32Array(segmentEdge), edges, bounds: { min, max }, quality,
+    ...(sheetBoundaries ? { sheetBoundaries } : {}),
+  };
+}
+
+function computeSheetBoundaries(brep: Brep): DisplayMesh['sheetBoundaries'] {
+  if (!brep.bodies.some(body => body.kind === 'sheet')) return undefined;
+  const face = brep.faces[0];
+  const surf = face?.surface;
+  if (!surf || !('degreeU' in surf)) return undefined;
+  try {
+    const dom = surfaceDomain(surf);
+    const u0 = dom.u[0], u1 = dom.u[1], v0 = dom.v[0], v1 = dom.v[1];
+    const uMid = (u0 + u1) * 0.5, vMid = (v0 + v1) * 0.5;
+    const sample = (u: number, v: number, axis: 'u' | 'v', sign: 1 | -1): { point: Vec3; outDir: Vec3 } | null => {
+      const d1 = evaluateSurfaceD1(surf, u, v);
+      const raw = axis === 'u' ? d1.du : d1.dv;
+      const l = Math.hypot(raw[0], raw[1], raw[2]);
+      if (!(l > 1e-9) || !d1.point.every(Number.isFinite)) return null;
+      return {
+        point: [d1.point[0], d1.point[1], d1.point[2]],
+        outDir: [(raw[0] / l) * sign, (raw[1] / l) * sign, (raw[2] / l) * sign],
+      };
+    };
+    const uMin = sample(u0, vMid, 'u', -1);
+    const uMax = sample(u1, vMid, 'u', 1);
+    const vMin = sample(uMid, v0, 'v', -1);
+    const vMax = sample(uMid, v1, 'v', 1);
+    if (!uMin || !uMax || !vMin || !vMax) return undefined;
+    return { 'u-min': uMin, 'u-max': uMax, 'v-min': vMin, 'v-max': vMax };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

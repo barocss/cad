@@ -41,6 +41,8 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'sheet-plate',
   'sheet-profile',
   'sheet-flange',
+  'sheet-corner-relief',
+  'sheet-path-flange',
   'sheet-bead',
   'sheet-perforate',
   // Joinery, Frames & Weldments
@@ -57,7 +59,7 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'text',
   'text-relief',
   'profile-relief',
-  // Mechanical Parts & Drives
+  // Mechanical Parts, Connectors, Mounts & Drives
   'shaft',
   'keyway',
   'retaining-ring',
@@ -67,6 +69,8 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'gear-mesh',
   'gear-rack',
   'oring-gland',
+  'connector',
+  'mount',
   // Loft & Screw Turns
   'ruled-turn',
   'smooth-turn',
@@ -97,7 +101,7 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 56 core interactive modeling, frame, mechanical, and loft-turn commands expose handles()', () => {
+test('all 60 core interactive modeling, sheet, frame, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -229,4 +233,54 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
   const gussetHandles = gussetCmd.handles!(gussetCtx, gussetCmd.defaults!(gussetCtx));
   assert.deepEqual(gussetHandles.map(h => h.key), ['l1', 'l2', 't']);
   for (const h of gussetHandles) assertValidHandle('gusset', h);
+
+  // #2126 Extend surface 3D handle tracks actual (u,v) boundary of a Ruled surface instead of guessing world +X
+  const topBackEdgeIdx = ev.bodies[0].mesh.edges.findIndex(e => e.straight && e.names.some(n => n.includes('top')));
+  assert.ok(topBackEdgeIdx >= 0);
+  const ruledCmd = commands.find(c => c.id === 'ruled-surface')!;
+  const ruledCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [{ body: 0, edge: topBackEdgeIdx }], sketches: [] } };
+  const ruledDoc = ruledCmd.build!(ruledCtx, { ...ruledCmd.defaults!(ruledCtx), length: 20 });
+  const ruledEv = evaluateDoc(ruledDoc, 0);
+  assert.ok(ruledEv.ok);
+  const sheetIdx = ruledEv.bodies.findIndex(b => b.topology?.kind === 'sheet');
+  assert.ok(sheetIdx >= 0, 'expected open sheet body from Ruled surface');
+  const sheet = ruledEv.bodies[sheetIdx];
+  assert.ok(sheet.mesh.sheetBoundaries, 'expected exact sheetBoundaries metadata on evaluated open sheet mesh');
+
+  const extendCmd = commands.find(c => c.id === 'extend-surface')!;
+  const extendCtx: Ctx = { doc: ruledDoc, bodies: ruledEv.bodies, selection: { bodies: [sheetIdx], faces: [], edges: [], sketches: [] } };
+  for (const side of ['u-min', 'u-max', 'v-min', 'v-max'] as const) {
+    const extVals = { ...extendCmd.defaults!(extendCtx), side, distance: 10 };
+    const extHandles = extendCmd.handles!(extendCtx, extVals);
+    assert.equal(extHandles.length, 1);
+    assertValidHandle('extend-surface', extHandles[0]);
+    const extDoc = extendCmd.build!(extendCtx, extVals);
+    const extEv = evaluateDoc(extDoc, 0);
+    assert.ok(extEv.ok, `extend-surface ${side} should evaluate cleanly`);
+    const extBody = extEv.bodies.find(b => b.ref?.node === extDoc.nodes.length - 1)!;
+    const tip = extHandles[0].at;
+    const b = extBody.mesh.bounds;
+    // Handle tip must lie within 1 mm of the actual extended sheet bounding box (never detached on the opposite side).
+    assert.ok(
+      tip[0] >= b.min[0] - 1 && tip[0] <= b.max[0] + 1
+      && tip[1] >= b.min[1] - 1 && tip[1] <= b.max[1] + 1
+      && tip[2] >= b.min[2] - 1 && tip[2] <= b.max[2] + 1,
+      `extend-surface (${side}) handle tip ${JSON.stringify(tip)} must sit on actual extended bounds ${JSON.stringify(b)}`,
+    );
+  }
+
+  // #2126 Connector and Mount expose valid 3D face handles
+  const topFace = ev.bodies[0].mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.9)!;
+  const faceCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: topFace.index }], edges: [], sketches: [] } };
+  const connCmd = commands.find(c => c.id === 'connector')!;
+  const connHandles = connCmd.handles!(faceCtx, { row: '', u: 0, v: 0, rot: 0 });
+  assert.deepEqual(connHandles.map(h => h.key), ['u', 'rot']);
+  assert.ok(connHandles[1].arc, 'connector rot must expose an arc handle');
+  for (const h of connHandles) assertValidHandle('connector', h);
+
+  const mountCmd = commands.find(c => c.id === 'mount')!;
+  const mountHandles = mountCmd.handles!(faceCtx, mountCmd.defaults!(faceCtx));
+  assert.deepEqual(mountHandles.map(h => h.key), ['x']);
+  assert.equal(mountHandles[0].pair?.key, 'y');
+  for (const h of mountHandles) assertValidHandle('mount', h);
 });

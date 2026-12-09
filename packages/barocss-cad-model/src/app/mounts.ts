@@ -10,7 +10,7 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { mountRowsOf, NO_MOUNTS, noMountRow, patternPoints, type StudioMountRow } from '../engine/mountRows';
 import type { BodyResult } from '../engine/evaluate';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, HandleSpec, Values } from './commands';
 import { coded, refusal } from '../engine/refusal';
 import { r6 } from '../util/round';
 
@@ -132,6 +132,19 @@ export const mountCommand: Command = {
   defaults: ctx => {
     const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face], fa = faceAxis(face.normal)!, [a, b] = PLANE[fa.axis], first = [...mountRowsOf(ctx.doc).keys()][0];
     return { row: first ?? '', turn: '0', pilot: 'through', x: r6(face.centroid[a]), y: r6(face.centroid[b]) };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    if (ctx.selection.faces.length !== 1) return [];
+    const f = ctx.selection.faces[0], face = ctx.bodies[f.body]?.mesh.faces[f.face], fa = face?.kind === 'plane' ? faceAxis(face.normal) : null;
+    if (!face || !fa) return [];
+    const x = Number(v.x), y = Number(v.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
+    const [a, b] = PLANE[fa.axis];
+    const at: [number, number, number] = [0, 0, 0];
+    at[a] = x; at[b] = y; at[fa.k] = face.centroid[fa.k];
+    const dirA: [number, number, number] = [0, 0, 0]; dirA[a] = 1;
+    const dirB: [number, number, number] = [0, 0, 0]; dirB[b] = 1;
+    return [{ key: 'x', at, dir: dirA, pair: { key: 'y', dir: dirB } }];
   },
   steps: (ctx, v) => {
     const rows = mountRowsOf(ctx.doc), row = rows.get(String(v.row));
