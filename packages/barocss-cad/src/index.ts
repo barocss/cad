@@ -505,6 +505,10 @@ export {
   type SurfaceRevolveDirection,
 } from './features/surface-revolve.js';
 export {
+  loftSurfaceSheet, SurfaceLoftError,
+  type LoftSurfaceSheetOptions, type LoftSurfaceSheetReport, type LoftSurfaceSheetResult,
+} from './features/surface-loft.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

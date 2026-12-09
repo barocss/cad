@@ -751,6 +751,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'surface-patch'; version: 1; sides?: SurfacePatchSide[]; curves?: Curve[]; continuity?: 'C0' | 'G1'; bulge?: number }
   | { kind: 'surface-extrude'; version: 1; sketch: number; distance: Dim; direction?: 'one' | 'symmetric' | 'two'; distance2?: Dim; draftAngle?: number; flip?: boolean }
   | { kind: 'surface-revolve'; version: 1; sketch: number; axis?: { origin: [Dim, Dim]; direction: 'x' | 'y' | [number, number] }; angle?: number; direction?: 'one' | 'symmetric' | 'two'; angle2?: number; flip?: boolean }
+  | { kind: 'surface-loft'; version: 1; sections: number[]; smooth?: boolean; closed?: boolean }
   | { kind: 'offset-surface'; version: 1; parent: BodyRef; faces: string[]; distance: Dim; flip?: boolean }
   | { kind: 'ruled-surface'; version: 1; parent?: BodyRef; edges?: string[]; referenceFace?: string; curves?: Curve[]; referenceNormal?: [number, number, number]; directionMode?: 'normal' | 'tangent' | 'direction'; length: Dim; draftAngle?: number; direction?: [number, number, number]; flip?: boolean; cornerMode?: 'miter' | 'split' }
   | { kind: 'trim-surface'; version: 1; parent: BodyRef; tool: TrimSurfaceToolNode; keep?: 'positive' | 'negative' | 'inside' | 'outside' | 'both' | { point: [number, number, number] } }

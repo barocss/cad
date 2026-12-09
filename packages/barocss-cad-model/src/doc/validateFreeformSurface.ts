@@ -199,6 +199,45 @@ export function surfaceRevolveNodeProblem(
   return null;
 }
 
+const SURFACE_LOFT_ALLOWED = new Set([
+  'kind', 'version', 'sections', 'smooth', 'closed', ...NODE_EXTRA_FIELDS,
+]);
+
+export function surfaceLoftNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'surface-loft') return 'Surface loft: a surface-loft node is required.';
+  const u = unknownFieldsProblem(input, SURFACE_LOFT_ALLOWED, 'Surface loft');
+  if (u) return u;
+  if (input.version !== 1) return 'Surface loft: version must be 1.';
+  if (!Array.isArray(input.sections) || input.sections.length < 2) {
+    return 'Surface loft: at least 2 sketch section indices are required.';
+  }
+  const seen = new Set<number>();
+  for (const idx of input.sections) {
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= nodes.length) {
+      return 'Surface loft: every section must reference an existing sketch node.';
+    }
+    const sk = nodes[idx];
+    if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
+      return 'Surface loft: every section must reference a sketch.';
+    }
+    if (seen.has(idx)) return 'Surface loft: duplicate sketch section index.';
+    seen.add(idx);
+  }
+  if (input.smooth !== undefined && typeof input.smooth !== 'boolean') {
+    return 'Surface loft: smooth must be a boolean.';
+  }
+  if (input.closed !== undefined && typeof input.closed !== 'boolean') {
+    return 'Surface loft: closed must be a boolean.';
+  }
+  if (input.closed === true && input.sections.length < 3) {
+    return 'Surface loft: closed loop requires at least 3 sections.';
+  }
+  return null;
+}
+
 const RULED_ALLOWED = new Set([
   'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
   'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,

@@ -328,3 +328,11 @@ test('authored surface-revolve projects cleanly to SVG and PNG', async () => {
     { id: 'vase', kind: 'surface-revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
   ]), 1);
 });
+
+test('authored surface-loft projects cleanly to SVG and PNG', async () => {
+  await assertProjected('surface-loft', doc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] },
+    { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'duct', kind: 'surface-loft', sections: ['s0', 's1'] },
+  ]), 1);
+});

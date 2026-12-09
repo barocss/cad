@@ -28,6 +28,10 @@ import {
   revolveSurfaceSheet, SurfaceRevolveError,
   type RevolveSurfaceSheetReport, type SurfaceRevolveDirection,
 } from '../features/surface-revolve.js';
+import {
+  loftSurfaceSheet, SurfaceLoftError,
+  type LoftSurfaceSheetReport,
+} from '../features/surface-loft.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -45,6 +49,7 @@ export type {
   ExtendSurfaceMode,
   ExtendSurfaceReport,
   ExtrudeSurfaceSheetReport,
+  LoftSurfaceSheetReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
   RevolveSurfaceSheetReport,
@@ -524,6 +529,46 @@ export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unkno
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceRevolve: out.report }] };
     } catch (cause) {
       if (cause instanceof SurfaceRevolveError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const SURFACE_LOFT_KEYS = new Set(['id', 'kind', 'sections', 'smooth', 'closed', 'suppressed']);
+
+export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, ref } = t;
+  for (const key of Object.keys(f)) {
+    if (!SURFACE_LOFT_KEYS.has(key)) fail('INPUT', `surface-loft has no field ${key}`);
+  }
+  if (!Array.isArray(f.sections) || f.sections.length < 2 || !(f.sections as unknown[]).every(s => typeof s === 'string' && s.length > 0)) {
+    fail('INPUT', 'surface-loft requires sections: array of at least 2 sketch ids');
+  }
+  if (f.smooth !== undefined && typeof f.smooth !== 'boolean') {
+    fail('INPUT', 'surface-loft smooth must be true or false');
+  }
+  if (f.closed !== undefined && typeof f.closed !== 'boolean') {
+    fail('INPUT', 'surface-loft closed must be true or false');
+  }
+  const smooth = f.smooth === true;
+  const closed = f.closed === true;
+  const sectionIds = f.sections as string[];
+  if (closed && sectionIds.length < 3) {
+    fail('PARAMETER', 'closed surface-loft requires at least 3 sections');
+  }
+  const sketchResults = sectionIds.map((sid, idx) => {
+    const r = ref(sid, `sections[${idx}]`).result;
+    if (r.kind !== 'sketch') return fail('REFERENCE', `sections[${idx}] (${sid}) is not a sketch`);
+    return r;
+  });
+
+  return () => {
+    try {
+      const sectionCurves = sketchResults.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk));
+      const out = loftSurfaceSheet({ id: at, sections: sectionCurves, smooth, closed });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceLoft: out.report }] };
+    } catch (cause) {
+      if (cause instanceof SurfaceLoftError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };
