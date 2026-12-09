@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateAdsorptionIsotherm,
+  analyzeAdsorptionBed,
+  type AdsorptionIsothermSpec,
+  type AdsorptionBedInput,
+  type AdsorptionBedResult,
+} from './analysis/desiccant-adsorption-bed.js';
