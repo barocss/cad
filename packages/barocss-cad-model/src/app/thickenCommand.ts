@@ -52,7 +52,26 @@ export const thickenCommand: Command = {
     return [{ label: 'Copied source', text: thickenSnapshot(ctx).name, done: true }];
   },
   handles: (ctx, values) => {
-    if (selectedSheetBody(ctx)) return [];
+    const sheet = selectedSheetBody(ctx);
+    if (sheet) {
+      const pickedFace = ctx.selection.faces.length === 1 && ctx.bodies[ctx.selection.faces[0].body] === sheet
+        ? sheet.mesh.faces[ctx.selection.faces[0].face]
+        : sheet.mesh.faces.reduce<typeof sheet.mesh.faces[number] | undefined>((best, f) => (!best || f.area > best.area ? f : best), undefined);
+      const { min, max } = sheet.mesh.bounds;
+      const c: [number, number, number] = pickedFace
+        ? [...pickedFace.centroid] as [number, number, number]
+        : [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+      const rawN = pickedFace?.normal ?? [0, 0, 1];
+      const nl = Math.hypot(rawN[0], rawN[1], rawN[2]);
+      const sign = values.side === 'reverse' ? -1 : 1;
+      const dir: [number, number, number] = nl > 1e-9
+        ? [(rawN[0] / nl * sign) || 0, (rawN[1] / nl * sign) || 0, (rawN[2] / nl * sign) || 0]
+        : [0, 0, sign];
+      const t = Number(values.t) || 0;
+      const both = values.side === 'both';
+      const offset = both ? t / 2 : t;
+      return [{ key: 't', at: [c[0] + dir[0] * offset, c[1] + dir[1] * offset, c[2] + dir[2] * offset], dir, min: 0.1, ...(both ? { scale: 2 } : {}) }];
+    }
     try {
       const { surface } = thickenSnapshot(ctx);
       const rows = surface.controlPoints;
