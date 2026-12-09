@@ -2112,3 +2112,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeOsmoticPressureBar,
+  evaluateReverseOsmosis,
+  type ReverseOsmosisInput,
+  type ReverseOsmosisResult,
+} from './analysis/desalination-reverse-osmosis.js';
