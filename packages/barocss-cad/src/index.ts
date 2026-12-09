@@ -2104,3 +2104,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCryogenicMliTank,
+  type CryogenPreset,
+  type CryogenicMliTankInput,
+  type CryogenicMliTankResult,
+} from './analysis/cryogenic-mli-boiloff.js';
