@@ -334,12 +334,19 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
         </ToolIconButton>
         {domainPacks && (
           <ToolIconButton
-            state={jointsActive ? 'on' : 'idle'}
+            state={jointsActive && !panels.bomOpen ? 'on' : 'idle'}
             className="model-command justify-start px-2"
             aria-label="Joints and kinematics"
             data-tip="Joints & Kinematics"
             data-tip-desc="Toggle assembly joints, URDF/MJCF tree, and kinematics inspector"
-            onClick={() => domainPacks.toggle('robotics')}
+            onClick={() => {
+              if (panels.bomOpen) {
+                panels.setBomOpen(false);
+                if (!jointsActive) domainPacks.toggle('robotics');
+              } else {
+                domainPacks.toggle('robotics');
+              }
+            }}
           >
             <Icon name="settings" small /><span>Joints</span>
           </ToolIconButton>
