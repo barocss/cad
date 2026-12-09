@@ -22,6 +22,8 @@ import { pairNativeBounds } from './bounds';
 export interface EvalOperationOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
+  /** Attach general high-resolution display buffers (`smoothDetail`) for curved/circular B-rep bodies in viewport rendering. */
+  readonly smoothDisplay?: boolean;
 }
 import { bodyMesh, canonicalSweepCapSamples, type DisplayMesh } from './mesh';
 import { evaluatePointCloudBodies, type PointCloudBodyData } from './pointCloud';
@@ -30,6 +32,7 @@ import { arcSweepDisplayMesh } from './arcSweepDisplay';
 import { arcSweepMixedDisplayMesh, mixedSweepFilletExterior } from './arcSweepMixedDisplay';
 import { bandRailDisplayMesh } from './bandRailDisplay';
 import { loftDisplayMesh, smoothTurnDisplayMesh } from './loftDisplay';
+import { smoothDisplayMesh } from './smoothDisplay';
 import { hasExternalScrewSections, smoothScrewWindingRule } from '../app/smoothLoftTurn';
 import { lumpTouches } from './lumps';
 import { friendlyCause, type FriendlyError } from './errors';
@@ -685,6 +688,7 @@ function finalizeDocResult(
   quality: number,
   refineDisplay: boolean,
   screwWinding?: number,
+  smoothDisplay = false,
 ): EvalResult {
   if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
     const body = result.bodies[0], node = body.ref && doc.nodes[body.ref.node];
@@ -721,6 +725,13 @@ function finalizeDocResult(
       const mesh = bandRailDisplayMesh(body.mesh, snapshot.outputs[band].brep, revision);
       if (mesh !== body.mesh) result.bodies[band] = { ...body, mesh };
     }
+    if (smoothDisplay) {
+      for (let i = 0; i < snapshot.outputs.length && i < result.bodies.length; i++) {
+        const current = result.bodies[i];
+        const mesh = smoothDisplayMesh(current.mesh, snapshot.outputs[i].brep, revision);
+        if (mesh !== current.mesh) result.bodies[i] = { ...current, mesh };
+      }
+    }
   }
   return { ...result, rebuild: rebuildOf(snapshot), ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }) };
 }
@@ -735,7 +746,7 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
-    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding);
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
@@ -761,7 +772,7 @@ export async function evaluateDocAsync(
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
     const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
-    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding);
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);

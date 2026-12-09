@@ -375,7 +375,7 @@ if (typeof self !== 'undefined') {
           else if (request.type === 'part') result = await evaluatePartAsync(request.doc, request.revision, 8, request.slot, request.screwWinding, evalOpts, yieldTick);
           else if (request.type === 'preview' || request.type === 'section') {
             result = await evaluatePreviewAsync(request.doc, request.revision, 8, request.type, request.type === 'preview' ? request.cutFeature : undefined, request.type === 'preview' ? request.flangeFeature : undefined, evalOpts, yieldTick);
-          } else result = await evaluateDocAsync(request.doc, request.revision, 8, true, request.screwWinding, evalOpts, yieldTick);
+          } else result = await evaluateDocAsync(request.doc, request.revision, 8, true, request.screwWinding, { ...evalOpts, smoothDisplay: true }, yieldTick);
           if (controller.signal.aborted) throw new CadOperationAbortError();
         } catch (e) {
           if (isAbortError(e)) {

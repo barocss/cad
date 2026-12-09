@@ -91,6 +91,7 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
   delete mesh.loftDetail;
   delete mesh.arcSweepDetail;
   delete mesh.arcSweepExteriorDetail;
+  delete mesh.smoothDetail;
   const element = b.element?.kind === 'weld-bead' ? { ...b.element, report: { ...b.element.report,
     sharedSeams: b.element.report.sharedSeams.map(s => ({ ...s, path: [move(m, t, s.path[0]), move(m, t, s.path[1])] as const })) } } : b.element;
   const placedBody = { ...b };
