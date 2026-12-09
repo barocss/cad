@@ -1,4 +1,7 @@
 import { commands, type Command } from '@barocss/cad-model/app';
+import { PROJECT_TO_SKETCH } from './materialFootprint';
+import { SKETCH_AT_MIDPOINT } from './midpointSketch';
+import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import type { DomainPackId } from './workspaceIa';
 
 export type DesignRibbonDomainId =
@@ -36,6 +39,14 @@ export interface RibbonSplitSpec {
   readonly sectionTitle: string;
   readonly menuIds: readonly string[];
 }
+
+export const SOLID_SKETCH_SPLIT: RibbonSplitSpec = {
+  id: 'sketch',
+  primaryId: 'sketch',
+  label: 'Sketch',
+  sectionTitle: 'Sketch & Curves',
+  menuIds: ['sketch', 'sketch3d', 'project-to-sketch', 'sketch-at-midpoint'],
+};
 
 export const SOLID_CREATE_DIRECT_IDS = ['revolve', 'sweep-curve', 'hole', 'pipe'] as const;
 
@@ -192,7 +203,10 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'surface-emboss': 'Emboss',
   'project-curve': 'Project',
   'boundary-fill': 'Boundary Fill',
+  sketch: 'Sketch',
   sketch3d: '3D Sketch',
+  'project-to-sketch': 'Project',
+  'sketch-at-midpoint': 'Midpoint',
   'split-face': 'Split Face',
   'sheet-plate': 'Plate',
   'sheet-profile': 'Profile',
@@ -237,7 +251,16 @@ export function ribbonShortLabel(cmd: Command): string {
   return RIBBON_SHORT_LABELS[cmd.id] ?? cmd.label;
 }
 
-const COMMAND_BY_ID = new Map<string, Command>(commands.map(c => [c.id, c]));
+const STUDIO_EXTRA_COMMANDS: readonly Command[] = [
+  SKETCH3D_COMMAND,
+  PROJECT_TO_SKETCH,
+  SKETCH_AT_MIDPOINT,
+];
+
+const COMMAND_BY_ID = new Map<string, Command>([
+  ...commands.map(c => [c.id, c] as const),
+  ...STUDIO_EXTRA_COMMANDS.map(c => [c.id, c] as const),
+]);
 
 export function resolveCommandsById(ids: readonly string[], extraCommands?: readonly Command[]): Command[] {
   const extraById = extraCommands?.length ? new Map<string, Command>(extraCommands.map(c => [c.id, c])) : null;
