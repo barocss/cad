@@ -590,6 +590,12 @@
   top: auto;
 }
 
+/* Keep Draw workspace notifications clear of the left Drawing tools rail (.dw-tools). */
+.studio.ia-3panel:has(.dw-tools) .toast:not(.flat-pattern):not(.cut-list),
+.studio.ia-3panel:has(.dw-tools) .toast-stack {
+  left: 72px;
+}
+
 @media (max-width: 1260px) {
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-command,
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-group-trigger {
@@ -714,7 +720,23 @@
 
 .studio.ia-3panel .corner-left {
   left: calc(14px + var(--strip-w, 0px));
-  max-width: min(320px, max(180px, calc(100% - 470px)));
+  max-width: min(320px, max(170px, calc(100% - 545px)));
+}
+
+/* Prevent the repeat-last-command chip from overflowing across Display in .corner-right. */
+.studio.ia-3panel .corner-left-row > .corner-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio.ia-3panel .corner-left-row .repeat-status-btn {
+  min-width: 0;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Lift the bottom-left nav popover above the Render timeline bar while open. */
