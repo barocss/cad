@@ -2112,3 +2112,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateMicrostripLine,
+  evaluateStripline,
+  type MicrostripLineInput,
+  type StriplineInput,
+  type TransmissionLineResult,
+} from './analysis/rf-microstrip-transmission.js';
