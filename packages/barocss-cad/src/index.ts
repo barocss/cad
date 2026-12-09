@@ -2104,3 +2104,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMagneticCoupling,
+  type ContainmentShroudMaterial,
+  type MagneticCouplingInput,
+  type MagneticCouplingResult,
+} from './machine/magnetic-coupling.js';
