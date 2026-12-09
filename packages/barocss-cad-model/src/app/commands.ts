@@ -1093,12 +1093,28 @@ const allCommands: Command[] = [
   },
   // (R9, D85: a mesh body simplified; its faces keep their regions and names, its report in the body's notes.)
   {
-    id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan): edge collapses that keep its regions\u2019 boundaries and open edges, the distance from the original measured', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
+    id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan): target a keep percentage or exact triangle count while keeping region boundaries and open edges', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
     available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
-    fields: () => [{ key: 'keep', label: 'Keep %', kind: 'count', min: 1, max: 99 }, { key: 'maxError', label: 'Max error (0: none)', kind: 'mm', min: 0 }, { key: 'crease', label: 'Crease angle (0: regions only)', kind: 'deg', min: 0, max: 180 }],
-    defaults: () => ({ keep: 25, maxError: 0, crease: 0 }),
+    fields: () => [
+      { key: 'target', label: 'Target', kind: 'choice', options: [{ value: 'ratio', label: 'Keep %' }, { value: 'triangles', label: 'Target triangles' }] },
+      { key: 'keep', label: 'Keep %', kind: 'count', min: 1, max: 99, when: v => v.target !== 'triangles' },
+      { key: 'triangles', label: 'Target triangles', kind: 'count', min: 4, when: v => v.target === 'triangles' },
+      { key: 'maxError', label: 'Max error (0: none)', kind: 'mm', min: 0 },
+      { key: 'crease', label: 'Crease angle (0: regions only)', kind: 'deg', min: 0, max: 180 },
+    ],
+    defaults: ctx => {
+      const b = selectedBodies(ctx.selection);
+      const tris = b.length === 1 && ctx.bodies[b[0]] ? Math.floor(ctx.bodies[b[0]].mesh.indices.length / 3) : 400;
+      return { target: 'ratio', keep: 25, triangles: Math.max(4, Math.round(tris * 0.25)), maxError: 0, crease: 0 };
+    },
     build: (ctx, v) => {
-      const body = ctx.bodies[selectedBodies(ctx.selection)[0]], keep = Math.round(Number(v.keep)), maxError = Number(v.maxError), crease = Number(v.crease);
+      const body = ctx.bodies[selectedBodies(ctx.selection)[0]], maxError = Number(v.maxError), crease = Number(v.crease);
+      if (v.target === 'triangles') {
+        const triangles = Math.round(Number(v.triangles));
+        if (!(Number.isFinite(triangles) && triangles >= 4)) throw refusal('DECIMATE_KEEP', 'Target triangle count must be at least 4.');
+        return withNode(ctx.doc, { kind: 'decimate', parent: refOf(body), triangles, ...(maxError > 0 ? { maxError } : {}), ...(crease > 0 ? { featureAngle: crease } : {}) });
+      }
+      const keep = Math.round(Number(v.keep));
       if (!(keep >= 1 && keep <= 99)) throw refusal('DECIMATE_KEEP', 'Keep between 1 and 99% of the triangles.');
       return withNode(ctx.doc, { kind: 'decimate', parent: refOf(body), ratio: keep / 100, ...(maxError > 0 ? { maxError } : {}), ...(crease > 0 ? { featureAngle: crease } : {}) });
     },

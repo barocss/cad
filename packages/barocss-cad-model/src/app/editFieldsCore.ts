@@ -744,8 +744,12 @@ export function editFieldsCore(
       break;
     case 'decimate': {
       type D = Extract<ModelNode, { kind: 'decimate' }>;
-      const without = (n: D, k: 'maxError' | 'featureAngle') => { const o = { ...n }; delete o[k]; return o; };
-      number('keep', 'Keep', '%', n => +(100 * ((n as D).ratio ?? 0.25)).toPrecision(6), (n, v) => ({ ...(n as D), ratio: v / 100 }));
+      const without = (n: D, k: 'maxError' | 'featureAngle' | 'ratio' | 'triangles') => { const o = { ...n }; delete o[k]; return o; };
+      if (node.triangles !== undefined) {
+        number('triangles', 'Target triangles', undefined, n => (n as D).triangles ?? 100, (n, v) => ({ ...without(n as D, 'ratio'), triangles: Math.max(4, Math.round(v)) }), { min: 4, max: 1_000_000 });
+      } else {
+        number('keep', 'Keep', '%', n => +(100 * ((n as D).ratio ?? 0.25)).toPrecision(6), (n, v) => ({ ...without(n as D, 'triangles'), ratio: v / 100 }));
+      }
       number('maxError', 'Max error', 'mm', n => (n as D).maxError ?? 0, (n, v) => v > 0 ? { ...(n as D), maxError: v } : without(n as D, 'maxError'));
       number('crease', 'Crease angle', '°', n => (n as D).featureAngle ?? 0, (n, v) => v > 0 ? { ...(n as D), featureAngle: v } : without(n as D, 'featureAngle'));
       break;
