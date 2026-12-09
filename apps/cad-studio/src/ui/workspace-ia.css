@@ -113,6 +113,28 @@
   flex: none;
 }
 
+/* Keep the 14-item Assemble ribbon inside 1440px without clipping Variants or All tools */
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] {
+  gap: 4px;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands,
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups {
+  gap: 2px;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups:not(.ribbon-end) {
+  padding-left: 6px;
+  margin-left: 0;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .ribbon-spacer {
+  min-width: 2px;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-command,
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-group-trigger {
+  padding: 0 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-variants-btn {
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);

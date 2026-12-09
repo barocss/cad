@@ -110,7 +110,7 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
       {gears.map(g => <div key={g.follower} className="kv" aria-label={`Gear pair ${g.follower}`}>Gears <b>{g.leader} → {g.follower} ×{g.multiplier.toFixed(4)}</b> <span className={g.held ? 'muted' : 'hud-error'}>{g.held ? 'mesh held' : 'teeth out of phase'} · backlash {g.backlash.toFixed(3)} mm</span></div>)}
       {/* (RS2: the motion from home through the waypoints to the pose shown, played over time; a preview, nothing saved.) */}
       {motion && motionControls && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[11px]" aria-label="Motion">
-        <NativeSelect className={CONTROL} aria-label="Motion choice" value={motionControls.choice ?? ''} onChange={e => motionControls.onChoose(e.target.value || null)} style={{ flexBasis: '100%' }}>
+        <NativeSelect className="w-full max-w-full truncate" aria-label="Motion choice" value={motionControls.choice ?? ''} onChange={e => motionControls.onChoose(e.target.value || null)} style={{ flexBasis: '100%' }}>
           <option value="">Draft: home → waypoints → this pose</option>
           {motionControls.saved.map(n => <option key={n} value={n}>{n}</option>)}
         </NativeSelect>
@@ -158,25 +158,34 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
   );
 }
 
+/** Format displayed pose values without IEEE-754 radian↔degree round-trip noise (e.g. -59.99999999999999 → "-60"). */
+export function formatJointPoseDraft(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 1e6) / 1e6;
+  const clean = Math.abs(value - rounded) < 1e-9 ? rounded : value;
+  return String(Object.is(clean, -0) ? 0 : clean);
+}
+
 /** Explicit numeric preview input. Values and bounds arrive in core radians/mm. */
 function JointPoseInput({ joint, value, resetKey, onValue }: { joint: Joint; value: number; resetKey: number; onValue(key: string, value: number): void }) {
   const turn = joint.type !== 'prismatic', shown = turn ? value * DEG : value, unit = turn ? 'degree' : 'mm';
-  const [draft, setDraft] = useState(String(shown)), [error, setError] = useState<string | null>(null);
+  const shownDraft = formatJointPoseDraft(shown);
+  const [draft, setDraft] = useState(shownDraft), [error, setError] = useState<string | null>(null);
   const errorId = useId(), lower = joint.limit?.lower, upper = joint.limit?.upper;
-  useEffect(() => { setDraft(String(shown)); setError(null); }, [resetKey, shown, value, joint.key, joint.type, lower, upper]);
-  const cancel = () => { setDraft(String(shown)); setError(null); };
+  useEffect(() => { setDraft(shownDraft); setError(null); }, [resetKey, shownDraft, value, joint.key, joint.type, lower, upper]);
+  const cancel = () => { setDraft(shownDraft); setError(null); };
   const apply = () => {
     if (!draft.trim() || !Number.isFinite(Number(draft))) { setError(`Enter a finite value in ${unit}.`); return; }
     const entered = Number(draft);
     // Reuse exact core values for an unchanged display or an exactly displayed endpoint; no tolerance or clamp.
-    const core = !turn ? entered : entered === shown ? value
+    const core = !turn ? entered : (draft.trim() === shownDraft || entered === shown) ? value
       : lower !== undefined && entered === lower * DEG ? lower
       : upper !== undefined && entered === upper * DEG ? upper : entered / DEG;
     if (!Number.isFinite(core)) { setError('The converted joint value must be finite.'); return; }
-    if (lower !== undefined && core < lower) { setError(`The value must be at least ${turn ? lower * DEG : lower} ${unit}.`); return; }
-    if (upper !== undefined && core > upper) { setError(`The value must be at most ${turn ? upper * DEG : upper} ${unit}.`); return; }
+    if (lower !== undefined && core < lower) { setError(`The value must be at least ${formatJointPoseDraft(turn ? lower * DEG : lower)} ${unit}.`); return; }
+    if (upper !== undefined && core > upper) { setError(`The value must be at most ${formatJointPoseDraft(turn ? upper * DEG : upper)} ${unit}.`); return; }
     onValue(joint.key, core);
-    setDraft(String(turn ? core * DEG : core));
+    setDraft(formatJointPoseDraft(turn ? core * DEG : core));
     setError(null);
   };
   return <div className="min-w-0 py-0.5 text-[11px]" onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}>
