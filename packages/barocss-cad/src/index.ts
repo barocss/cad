@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  rainflowCountCycles,
+  evaluateVariableAmplitudeFatigue,
+  analyzeFractureAndParisGrowth,
+  type RainflowCycle,
+  type RainflowCountResult,
+  type MeanStressCorrectionKind,
+  type VariableAmplitudeFatigueSpec,
+  type VariableAmplitudeFatigueResult,
+  type FractureCrackGeometryKind,
+  type FractureParisGrowthSpec,
+  type FractureParisGrowthResult,
+} from './analysis/fracture-fatigue.js';
