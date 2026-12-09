@@ -51,3 +51,12 @@ test('#2150 hitSectionCutLine catches Section A-A arrow tails and widened 5 mm c
   assert.ok(arrowHeadHit, 'expected Section A-A cut line hit on perpendicular left A arrowhead/label');
   assert.equal(arrowHeadHit.section.id, 'A');
 });
+
+test('#2160 liveSectionA reuses liveSectionList item identity and SheetSettings excludes primary Section A-A by value', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const wsSrc = readFileSync(resolve(import.meta.dirname, '../src/ui/DrawingWorkspace.tsx'), 'utf8');
+  const ssSrc = readFileSync(resolve(import.meta.dirname, '../src/ui/drawing/SheetSettings.tsx'), 'utf8');
+  assert.match(wsSrc, /liveSectionList\.find\(x => x\.id === sectionA\.id && x\.view === sectionA\.view\)/);
+  assert.match(ssSrc, /sectionList\.filter\(x => x !== sectionA && !\(sectionA && x\.id === sectionA\.id && x\.view === sectionA\.view\)\)/);
+});

@@ -95,7 +95,7 @@ export function SheetSettings({ sheet: { bodyScope, scopeRead, scope, views, lay
         {sectionA && <SectionKind section={sectionA} hatchPartScope={scope.kind === 'part' && !scopeRead.error} hatchDraftPending={sectionY !== null || sectionAt !== null} views={views} onSet={next => onChange(withSections(settings, sectionList.map(x => x === sectionA ? next : x)))} />}
         {sectionA && cutA && !cutA.result.ok && <div className="empty" style={{ color: 'var(--warn)' }}>Section A–A: {cutA.result.error}</div>}
         {/* (O148 X1: more sections, each square to the front, top or right view's depth; letters in order.) */}
-        {sectionList.filter(x => x !== sectionA).map(x => {
+        {sectionList.filter(x => x !== sectionA && !(sectionA && x.id === sectionA.id && x.view === sectionA.view)).map(x => {
           const made = cutsMade?.find(c => sameSection(c, x));
           return <div key={x.id} className="flex flex-col"><div className={FIELD} aria-label={`Section ${x.id}`}>
             <span>Section {x.id}–{x.id}</span>

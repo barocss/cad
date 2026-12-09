@@ -2757,8 +2757,8 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     [drag, sectionList],
   );
   const liveSectionA = useMemo(
-    () => (drag && 'sectionCut' in drag && sectionA?.id === drag.sectionCut ? { ...sectionA, at: drag.at } : sectionA),
-    [drag, sectionA],
+    () => (sectionA ? liveSectionList.find(x => x.id === sectionA.id && x.view === sectionA.view) ?? sectionA : undefined),
+    [liveSectionList, sectionA],
   );
 
   const activeTab = inspectorTabState.tab;
