@@ -36,6 +36,9 @@ import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick
 import { captureOffsetPlane, offsetFields, offsetPlaneStep, pickOffsetPlane, resetOffsetPlane } from './offsetPlanePick';
 
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
+import { mainShape, resolveSketchDims } from '../sketch/reopen';
+import { offsetShapes } from '../sketch/offset';
+import { loopOf, shapeNode } from '../sketch/loops';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 
@@ -579,9 +582,53 @@ export const revolveCommand: Command = {
   },
 };
 
+function hollowPipeSketch(source: SketchNode, wall: number, parameters: Readonly<Record<string, number>> = {}): SketchNode {
+  if (source.holes?.length) {
+    throw refusal('VALUE', 'Pipe Wall thickness requires a single-loop sketch without existing holes.');
+  }
+  if (source.regions?.length) {
+    throw refusal('VALUE', 'Pipe Wall thickness requires a single-loop sketch without multiple regions.');
+  }
+  const resolved = resolveSketchDims(source, parameters);
+  const outer = mainShape(resolved);
+  if (!outer) {
+    throw refusal('VALUE', 'Pipe Wall thickness could not offset this sketch profile.');
+  }
+  const offset = offsetShapes(outer, { distance: wall, side: 'in', cornerStyle: 'miter', instances: 1 });
+  if (!offset.ok || !offset.shapes.length) {
+    throw refusal('VALUE', `Pipe Wall thickness (${wall} mm): ${offset.ok ? 'inner profile collapsed.' : offset.error}`);
+  }
+  const innerNode = shapeNode(offset.shapes[0], parameters);
+  if (!innerNode) {
+    throw refusal('VALUE', 'Pipe Wall thickness produced an invalid inner hole profile.');
+  }
+  const holeLoop = loopOf(innerNode, parameters);
+  if (!holeLoop.length) {
+    throw refusal('VALUE', 'Pipe Wall thickness produced an empty inner hole loop.');
+  }
+  const clone = structuredClone(resolved) as SketchNode & Record<string, unknown>;
+  delete clone.id;
+  delete clone.made;
+  delete clone.sideTags;
+  delete clone.outline;
+  delete clone.holeOutlines;
+  delete clone.regionLengths;
+  delete clone.regions;
+  delete clone.offsets;
+  delete clone.offsetSeq;
+  delete clone.construction;
+  delete clone.references;
+  delete clone.texts;
+  delete clone.association;
+  delete clone.pocketFloor;
+  delete clone.on;
+  clone.holes = [holeLoop];
+  return clone;
+}
+
 export const pipeCommand: Command = {
-  id: 'pipe', label: 'Pipe', icon: 'cad-sweep', group: 'create', keywords: 'sweep tube bend path rail handle',
-  hint: 'Carry a finished sketch along a run, a bend and a run',
+  id: 'pipe', label: 'Pipe', icon: 'cad-sweep', group: 'create', keywords: 'sweep tube bend path rail handle hollow',
+  hint: 'Carry a finished sketch along a run, a bend and a run (optional hollow wall thickness)',
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
@@ -595,8 +642,9 @@ export const pipeCommand: Command = {
     { key: 'bend', label: 'Bend radius', kind: 'mm', min: 0.1 },
     { key: 'bendAngle', label: 'Bend angle', kind: 'deg', min: 0, max: 180, step: 15 },
     { key: 'toward', label: 'Bends toward', kind: 'choice', options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }] },
+    { key: 'wall', label: 'Wall thickness (0: solid)', kind: 'mm', min: 0 },
     ...opFields(!!(p && baseOf(ctx, p.node)))]; },
-  defaults: ctx => { const p = oneProfile(ctx); return { h: 8, h2: 8, bend: 20, bendAngle: 90, toward: 'x', ...(p && baseOf(ctx, p.node) ? { op: 'join' } : {}) }; },
+  defaults: ctx => { const p = oneProfile(ctx); return { h: 8, h2: 8, bend: 20, bendAngle: 90, toward: 'x', wall: 0, ...(p && baseOf(ctx, p.node) ? { op: 'join' } : {}) }; },
   handles: (ctx, v) => {
     const p = oneProfile(ctx); if (!p) return [];
     let c: Vec3;
@@ -649,7 +697,18 @@ export const pipeCommand: Command = {
   },
   build: (ctx, v) => {
     const p = oneProfile(ctx)!, run1 = Number(v.h), run2 = v.h2 === undefined ? run1 : Number(v.h2);
-    return combine(withNode(ctx.doc, { kind: 'sweep', sketch: p.index, path: [{ kind: 'straight', length: run1 }, { kind: 'bend', radius: Number(v.bend), angle: Number(v.bendAngle), toward: v.toward as 'x' }, { kind: 'straight', length: run2 }] }), baseOf(ctx, p.node)?.ref ?? null, v.op);
+    const wall = v.wall === undefined ? 0 : Number(v.wall);
+    if (!Number.isFinite(wall) || wall < 0) {
+      throw refusal('VALUE', 'Pipe Wall thickness must be 0 (solid) or a positive distance in mm.');
+    }
+    let doc = ctx.doc;
+    let sketchIndex = p.index;
+    if (wall > 0) {
+      const hollowSketch = hollowPipeSketch(p.node, wall, ctx.doc.parameters);
+      doc = withNode(doc, hollowSketch);
+      sketchIndex = doc.nodes.length - 1;
+    }
+    return combine(withNode(doc, { kind: 'sweep', sketch: sketchIndex, path: [{ kind: 'straight', length: run1 }, { kind: 'bend', radius: Number(v.bend), angle: Number(v.bendAngle), toward: v.toward as 'x' }, { kind: 'straight', length: run2 }] }), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },
 };
 
