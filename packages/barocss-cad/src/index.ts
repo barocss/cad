@@ -2112,3 +2112,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateHydraulicCylinder,
+  type CylinderMountingStyle,
+  type HydraulicCylinderInput,
+  type HydraulicCylinderResult,
+} from './analysis/hydraulic-cylinder-buckling.js';
