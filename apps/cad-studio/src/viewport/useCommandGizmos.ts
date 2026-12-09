@@ -27,6 +27,20 @@ interface CommandGizmoOptions {
   retireScalarDraft(): void;
 }
 /** Command gizmos and dimension handles share the original drag refs and central command store. */
+/** Snap a 3D handle drag delta to its step and strip IEEE-754 float drift (e.g. 48 * 0.2 -> 9.6). */
+export function snapHandleValue(
+  start: number,
+  mm: number,
+  step: number,
+  scale = 1,
+  min = -Infinity,
+  max = Infinity,
+): number {
+  const raw = Math.round((start + mm * scale) / step) * step;
+  const clamped = Math.min(max, Math.max(min, raw));
+  return Math.round(clamped * 1e6) / 1e6 || 0;
+}
+
 export function useCommandGizmos({ model, command, context, drag, splitSource, historyFillet, contactStop, retireScalarDraft }: CommandGizmoOptions) {
   const { doc, evaluated, bodies, selection, marker, editNode } = model;
   const { active, readActive, ctx, setActive, handleDrag, previewFor } = command;
@@ -104,7 +118,8 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     const fields = handleCmd.fields?.(handleCtx, handleValues) ?? [], field = fields.find(f => f.key === h.key), value = Number(handleValues[h.key]);
     if (!field || !Number.isFinite(value)) return [];
     // (Lengths follow the grid step: half of it for half-step arrows; angles and counts keep their own.)
-    const step = h.arc || h.unit !== undefined ? h.step ?? 1 : Math.max(0.001, (h.step ?? 1) * (snapStep || 0.01)), snap = (start: number, mm: number) => Math.min(h.max ?? Infinity, Math.max(h.min ?? -Infinity, Math.round((start + mm * (h.scale ?? 1)) / step) * step));
+    const step = h.arc || h.unit !== undefined ? h.step ?? 1 : Math.max(0.001, (h.step ?? 1) * (snapStep || 0.01));
+    const snap = (start: number, mm: number) => snapHandleValue(start, mm, step, h.scale ?? 1, h.min ?? -Infinity, h.max ?? Infinity);
     const pair = h.pair, value2 = pair ? Number(handleValues[pair.key]) : NaN;
     const label = commandFieldLabel(handleCmd.id, active?.fillet, field.key, field.label);
     const savedOffset = handleCmd.id === OFFSET_FACE_EDIT;

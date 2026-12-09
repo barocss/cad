@@ -139,6 +139,11 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
     <CageInsetControls editor={editor} />
     <CageTransformControls editor={editor} />
     <CageChecks validation={v} faces={s.cage.faces.length} previewMs={editor.previewMs} />
+    {!editor.doneReadiness.ok && !previewActive && (
+      <div className="warn small" role="status" aria-label="Cage apply status">
+        {editor.doneReadiness.reason}
+      </div>
+    )}
     <div className="flex items-center gap-1 pt-1">
       <Button variant="ghost" aria-label="Undo cage step" disabled={previewActive || !s.undo.length} onClick={editor.undo}>Undo</Button>
       <Button variant="ghost" aria-label="Redo cage step" disabled={previewActive || !s.redo.length} onClick={editor.redo}>Redo</Button>
