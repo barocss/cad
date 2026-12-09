@@ -139,7 +139,7 @@ function placedHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Ha
   const at = (d: number): V3 => { const p = [...c] as V3; p[k] = d; return p; };
   return [{ key: 'spacing', at: at(box.min[k] + len / 2 + s), dir, min: 1 }, { key: 'count', at: at(box.min[k] + len + s * (count - 1)), dir, scale: 1 / Math.max(1, s), min: 2, max: 24, unit: '' }];
 }
-/** A revolve's angle: an arc about its axis from the profile's middle. */
+/** A revolve's angle: an arc about its axis from the profile's middle (one-side, symmetric, or two-sided). */
 function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Readonly<Record<string, number>>): HandleSpec[] {
   const r = nodes[index] as Extract<ModelNode, { kind: 'revolve' }>, raw = nodes[r.sketch];
   const sk = raw?.kind === 'driven-sketch' ? resolveDrivenSketch(raw, params ?? {}) : raw as SketchNode | undefined;
@@ -150,6 +150,28 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
   const t = (m[0] - o[0]) * d[0] + (m[1] - o[1]) * d[1], foot: [number, number] = [o[0] + d[0] * t, o[1] + d[1] * t];
   const centre = toWorld(plane, foot), from = toWorld(plane, m), tip = toWorld(plane, [foot[0] + d[0], foot[1] + d[1]]), axis: V3 = [tip[0] - centre[0], tip[1] - centre[1], tip[2] - centre[2]];
   if (Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]) < 1e-6) return [];
+  const rx = from[0] - centre[0], ry = from[1] - centre[1], rz = from[2] - centre[2];
+  const cx = axis[1] * rz - axis[2] * ry, cy = axis[2] * rx - axis[0] * rz, cz = axis[0] * ry - axis[1] * rx;
+  const sweepAxis: V3 = cx * plane.normal[0] + cy * plane.normal[1] + cz * plane.normal[2] >= 0 ? axis : [-axis[0], -axis[1], -axis[2]];
+  if (r.direction === 'symmetric') {
+    const al = Math.hypot(sweepAxis[0], sweepAxis[1], sweepAxis[2]) || 1;
+    const kx = sweepAxis[0] / al, ky = sweepAxis[1] / al, kz = sweepAxis[2] / al;
+    const a = (-r.angle / 2) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), dotK = rx * kx + ry * ky + rz * kz;
+    const symFrom: V3 = [
+      centre[0] + rx * c + (ky * rz - kz * ry) * s + kx * dotK * (1 - c),
+      centre[1] + ry * c + (kz * rx - kx * rz) * s + ky * dotK * (1 - c),
+      centre[2] + rz * c + (kx * ry - ky * rx) * s + kz * dotK * (1 - c),
+    ];
+    return [{ key: 'deg', at: symFrom, dir: sweepAxis, scale: 2, min: 1, max: 360, step: 15, arc: { centre, axis: sweepAxis, from: symFrom } }];
+  }
+  if (r.direction === 'two-sided') {
+    const oppAxis: V3 = [-sweepAxis[0], -sweepAxis[1], -sweepAxis[2]];
+    const a2 = r.angle2 ?? 60;
+    return [
+      { key: 'deg', at: from, dir: sweepAxis, min: 1, max: Math.max(1, 360 - a2), step: 15, arc: { centre, axis: sweepAxis, from } },
+      { key: 'deg2', at: from, dir: oppAxis, min: 1, max: Math.max(1, 360 - r.angle), step: 15, arc: { centre, axis: oppAxis, from } },
+    ];
+  }
   return [{ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } }];
 }
 

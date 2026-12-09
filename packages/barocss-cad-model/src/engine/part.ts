@@ -226,9 +226,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'align': throw coded('BAD_REFERENCE', 'Align requires the current native document prefix.');
     case 'place-on-face': throw coded('BAD_REFERENCE', 'Place on face requires the current native document prefix.');
     case 'face-end-extrude': throw coded('BAD_REFERENCE', 'Extrude to face requires the current native document prefix.');
-    case 'revolve':
+    case 'revolve': {
       if (node.axisRef !== undefined) throw refusal('BAD_REFERENCE', 'A linked Revolve axis requires the current native document prefix.');
-      return { ...at, kind: 'revolve', sketch: id(node.sketch), axis: { origin: node.origin ?? [0, 0], direction: node.dir ?? node.axis }, angle: node.angle };
+      let angle = node.angle;
+      let startAngle = 0;
+      if (node.direction === 'symmetric') {
+        if (!(angle > 0 && angle <= 360)) throw refusal('VALUE', 'Revolve angle must be between 1° and 360°.');
+        startAngle = angle < 360 ? -angle / 2 : 0;
+      } else if (node.direction === 'two-sided') {
+        const a1 = node.angle, a2 = node.angle2 ?? 0;
+        if (!(a1 > 0 && a2 > 0 && a1 + a2 <= 360)) throw refusal('VALUE', 'Two-sided Revolve angles must each be > 0° and total at most 360°.');
+        angle = a1 + a2;
+        startAngle = angle < 360 ? -a2 : 0;
+      }
+      return { ...at, kind: 'revolve', sketch: id(node.sketch), axis: { origin: node.origin ?? [0, 0], direction: node.dir ?? node.axis }, angle, ...(startAngle !== 0 ? { startAngle } : {}) };
+    }
     case 'union': case 'intersect': return { ...at, kind: node.kind, target: ref(node.left), tool: ref(node.right) };
     case 'difference': return { ...at, kind: 'difference', target: ref(node.parent), tool: ref(node.tool) };
     case 'rib': return { ...at, kind: 'rib', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max) };

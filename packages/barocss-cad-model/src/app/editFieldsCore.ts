@@ -328,7 +328,37 @@ export function editFieldsCore(
       });
       if (editableRevolveSketchAxis(nodes, i)) out.push(revolveSketchAxisField(i));
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
-      number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [
+          { value: 'one-side', label: 'One side' },
+          { value: 'symmetric', label: 'Symmetric' },
+          { value: 'two-sided', label: 'Two-sided' },
+        ],
+        get: n => self<typeof node>(n).direction ?? 'one-side',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          if (value === 'symmetric') {
+            const next: typeof node = { ...cur, direction: 'symmetric', angle: cur.angle >= 360 ? 180 : cur.angle };
+            delete next.angle2;
+            return replace(n, i, next);
+          }
+          if (value === 'two-sided') {
+            const angle = cur.angle >= 360 ? 120 : cur.angle;
+            const angle2 = cur.angle2 && cur.angle2 > 0 ? Math.min(cur.angle2, Math.max(1, 360 - angle)) : Math.min(60, Math.max(1, 360 - angle));
+            return replace(n, i, { ...cur, direction: 'two-sided', angle, angle2 });
+          }
+          const next: typeof node = { ...cur };
+          delete next.direction;
+          delete next.angle2;
+          return replace(n, i, next);
+        },
+      });
+      const angleLabel = node.direction === 'symmetric' ? 'Total angle' : node.direction === 'two-sided' ? 'Angle 1' : 'Angle';
+      number('deg', angleLabel, '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      if (node.direction === 'two-sided') {
+        number('deg2', 'Angle 2', '°', n => (n as typeof node).angle2 ?? 60, (n, v) => ({ ...(n as typeof node), angle2: v }));
+      }
       break;
     }
     case 'sweep-curve': {
