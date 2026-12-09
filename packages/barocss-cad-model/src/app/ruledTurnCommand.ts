@@ -8,6 +8,7 @@ import type { SketchPlane } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';
 import type { Command, Ctx, HandleSpec } from './commands';
 import { planeOf } from './profiles';
+import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import { rectangularAxisClearance, rotateTurnCorners, rotateTurnPoints, triangleTurnCentre } from './smoothLoftTurn';
 import { isLineArcSource, lineArcGeometry, nativeLineArcScrew, nativeLineArcTurn, rotateLineArcSegments } from './lineArcScrew';
 
@@ -30,7 +31,7 @@ function turnSource({ doc, selection }: Ctx, smooth: boolean, allowConvexPolygon
     || (sketch.points.length !== 3 && (!allowConvexPolygons || sketch.points.length < 4 || sketch.points.length > ExtrudedProfileLimits.segments))
     || sketch.construction?.length || sketch.outline?.bulges?.some(Boolean) || sketch.outline?.circles?.length
     || sketch.outline?.spline || sketch.outline?.ellipse)) return;
-  const stored = planeOf(sketch);
+  const stored = planeOf(resolveSketchPlaneRef(doc, sketch));
   if (sketch.profile !== 'rectangle' && !stored.origin.every(Number.isFinite)) return;
   const normalLength = len(stored.normal), xLength = len(stored.xAxis);
   if (!Number.isFinite(normalLength) || !Number.isFinite(xLength) || normalLength <= 1e-12 || xLength <= 1e-12) return;

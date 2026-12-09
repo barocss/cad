@@ -15,6 +15,7 @@ import { toWorld } from '../sketch/plane';
 import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
 import { planeOf, profileMiddle } from './profiles';
+import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import { replaceRange } from '../chat/features';
 import { commands, type Command, type Ctx, type Field, type HandleSpec, type Selection, type Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
@@ -344,14 +345,19 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
     handles: (ctx, v) => {
       const now = edited(ctx.doc.nodes, index, v, ctx.doc.parameters), n = now[index];
       if (splitPlaneProblem(n)) return [];
-      if (n.kind === 'extrude' || n.kind === 'revolve') {
-        const raw = now[n.sketch];
-        if (raw?.kind === 'fit-mesh-section') {
-          try { now[n.sketch] = resolveFitMeshSectionSketch(ctx.doc, n.sketch); }
-          catch { return []; }
-        } else if (raw?.kind === 'sketch' && raw.pocketFloor) {
-          try { now[n.sketch] = { ...raw, plane: currentPocketSketch(ctx.doc, n.sketch).plane }; }
-          catch { return []; }
+      if (n.kind === 'extrude' || n.kind === 'revolve' || n.kind === 'thin-extrude') {
+        const skIndex = n.sketch;
+        if (skIndex !== undefined) {
+          const raw = now[skIndex];
+          if (raw?.kind === 'fit-mesh-section') {
+            try { now[skIndex] = resolveFitMeshSectionSketch(ctx.doc, skIndex); }
+            catch { return []; }
+          } else if (raw?.kind === 'sketch' && raw.pocketFloor) {
+            try { now[skIndex] = { ...raw, plane: currentPocketSketch(ctx.doc, skIndex).plane }; }
+            catch { return []; }
+          } else if (raw?.kind === 'sketch' && raw.planeRef !== undefined && !raw.plane) {
+            now[skIndex] = resolveSketchPlaneRef(ctx.doc, raw);
+          }
         }
       }
       if (n.kind === 'extrude') return extrudeHandles(now, index, ctx.doc.parameters);
