@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeMsmprOversizeMassFraction,
+  analyzeMsmprCrystallizer,
+  type MsmprCrystallizerInput,
+  type MsmprCrystallizerResult,
+} from './analysis/crystallizer-population-balance.js';
