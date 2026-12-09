@@ -2099,3 +2099,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeGasCompressorPolytropic,
+  analyzeMultistageIntercooledCompressor,
+  type ProcessGasPreset,
+  type PolytropicCompressorInput,
+  type PolytropicCompressorResult,
+  type MultistageCompressorInput,
+  type MultistageCompressorStageSummary,
+  type MultistageCompressorResult,
+} from './analysis/gas-compressor-polytropic.js';
