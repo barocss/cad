@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeIttc57FrictionCoeff,
+  analyzeShipPropulsionHoltrop,
+  type ShipPropulsionInput,
+  type ShipPropulsionResult,
+} from './analysis/ship-propulsion-holtrop.js';
