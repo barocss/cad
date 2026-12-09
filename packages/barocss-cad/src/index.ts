@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeWallThicknessField,
+  type WallThicknessMethod,
+  type WallThicknessStatus,
+  type WallThicknessSample,
+  type FaceWallThicknessSummary,
+  type WallThicknessOptions,
+  type WallThicknessFieldReport,
+} from './analysis/wall-thickness-field.js';
