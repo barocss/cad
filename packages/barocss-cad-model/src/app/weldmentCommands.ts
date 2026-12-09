@@ -64,6 +64,52 @@ const gussetCommand: Command = {
     return tee ? [...f, { key: 'along', label: 'Along the member running through', kind: 'choice', options: [{ value: '1', label: 'Its own direction' }, { value: '-1', label: 'The other way' }] }] : f;
   },
   defaults: () => ({ l1: 100, l2: 100, t: 5, clip: 10, offset: 0, along: '1' }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = gussetPick(ctx);
+    if (typeof p === 'string') return [];
+    const sk = skeletonOf(ctx, p.node);
+    if (!sk) return [];
+    const origin = sk.points[p.point];
+    const l1 = Number(v.l1), l2 = Number(v.l2), t = Number(v.t);
+    if (!origin || ![l1, l2, t].every(Number.isFinite)) return [];
+    const memberDir = (memberIdx: number): V3 | null => {
+      const seg = sk.segments[memberIdx];
+      if (!seg) return null;
+      const a = sk.points[seg[0]], b = sk.points[seg[1]];
+      if (!a || !b) return null;
+      let vx = b[0] - a[0], vy = b[1] - a[1], vz = b[2] - a[2];
+      const len = Math.hypot(vx, vy, vz);
+      if (len < 1e-6) return null;
+      if (p.pass === memberIdx) {
+        const sign = Number(v.along) < 0 ? -1 : 1;
+        vx *= sign; vy *= sign; vz *= sign;
+      } else if (same(b, origin)) {
+        vx = -vx; vy = -vy; vz = -vz;
+      }
+      return [vx / len, vy / len, vz / len];
+    };
+    const d1 = memberDir(p.members[0]), d2 = memberDir(p.members[1]);
+    if (!d1 || !d2) return [];
+    const out: HandleSpec[] = [
+      { key: 'l1', at: [origin[0] + d1[0] * l1, origin[1] + d1[1] * l1, origin[2] + d1[2] * l1], dir: d1, min: 0.1, step: 5 },
+      { key: 'l2', at: [origin[0] + d2[0] * l2, origin[1] + d2[1] * l2, origin[2] + d2[2] * l2], dir: d2, min: 0.1, step: 5 },
+    ];
+    const nx = d1[1] * d2[2] - d1[2] * d2[1];
+    const ny = d1[2] * d2[0] - d1[0] * d2[2];
+    const nz = d1[0] * d2[1] - d1[1] * d2[0];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-6) {
+      const n: V3 = [nx / nLen, ny / nLen, nz / nLen];
+      const off = Number(v.offset) || 0;
+      const center: V3 = [
+        origin[0] + d1[0] * (l1 * 0.35) + d2[0] * (l2 * 0.35) + n[0] * (off + t / 2),
+        origin[1] + d1[1] * (l1 * 0.35) + d2[1] * (l2 * 0.35) + n[1] * (off + t / 2),
+        origin[2] + d1[2] * (l1 * 0.35) + d2[2] * (l2 * 0.35) + n[2] * (off + t / 2),
+      ];
+      out.push({ key: 't', at: center, dir: n, scale: 2, min: 0.1, step: 0.5 });
+    }
+    return out;
+  },
   build: (ctx, v) => {
     const p = gussetPick(ctx);
     if (typeof p === 'string') throw refusal('GUSSET_PICK', p);
