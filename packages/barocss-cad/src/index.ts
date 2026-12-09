@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateWireEdmPass,
+  evaluateDieSinkerEdm,
+  type EdmWorkpieceMaterial,
+  type WireEdmPassInput,
+  type WireEdmPassResult,
+  type DieSinkerEdmInput,
+  type DieSinkerEdmResult,
+} from './cam/edm-wire-die-sinking.js';
