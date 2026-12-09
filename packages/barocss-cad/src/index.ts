@@ -2085,3 +2085,21 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCurveCurvatureComb,
+  fairCurveEnergyMin,
+  approximateCurveWithBiarcs2D,
+  type FairingPoint,
+  type FairingPoint2D,
+  type FairingPoint3D,
+  type CurveFairingCombSample,
+  type CurveFairingCombResult,
+  type CurveFairingCombOptions,
+  type CurveFairingOptions,
+  type CurveFairingResult,
+  type ParametricCurve2DState,
+  type ParametricCurve2DEvaluator,
+  type BiarcSegment2D,
+  type BiarcApproximationOptions,
+  type BiarcApproximationResult,
+} from './nurbs/curves/curve-fairing-biarc.js';
