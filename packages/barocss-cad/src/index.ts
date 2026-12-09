@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePlateHeatExchanger,
+  type ChevronAngleDeg,
+  type PheFluidStreamSpec,
+  type PlateHeatExchangerInput,
+  type PheSideHydraulics,
+  type PlateHeatExchangerResult,
+} from './analysis/plate-frame-heat-exchanger.js';
