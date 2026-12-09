@@ -78,8 +78,7 @@ test('#1072: draft, hollow, pipe, and text-relief expose valid viewport handles'
   };
   const pipeCtx: Ctx = { doc: sketchDoc, bodies: [], selection: { faces: [], edges: [], bodies: [], sketches: [0] } };
   const pipeHandles = cmd('pipe').handles?.(pipeCtx, cmd('pipe').defaults!(pipeCtx)) ?? [];
-  assert.equal(pipeHandles.length, 2);
-  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend']);
+  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend', 'deg']);
 });
 
 test('#1072: sheet-flange and thicken expose handles for flange length/angle and wall thickness', () => {
