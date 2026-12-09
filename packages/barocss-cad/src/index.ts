@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  generateNaca4Airfoil,
+  analyzeFiniteWingAero,
+  type AeroPoint2D,
+  type Naca4AirfoilSpec,
+  type Naca4AirfoilResult,
+  type FiniteWingAeroSpec,
+  type FiniteWingAeroResult,
+} from './analysis/aero-airfoil-drag.js';
