@@ -1034,6 +1034,28 @@ export function editFieldsCore(
         return { ...pattern, count, ...(pattern.axis === 'z' ? { angle: 360 / count } : {}) };
       }, circularPatternCountRange(node.axis));
       break;
+    case 'difference':
+    case 'intersect':
+      out.push({
+        kind: 'choice',
+        key: 'keepTool',
+        label: 'Tool body',
+        options: [
+          { value: 'consume', label: 'Consume tool' },
+          { value: 'keep', label: 'Keep tool body' },
+        ],
+        get: n => {
+          const cur = self<typeof node>(n);
+          return cur.keepTool ? 'keep' : 'consume';
+        },
+        set: (n, v) => {
+          const cur = { ...self<typeof node>(n) };
+          if (v === 'keep') cur.keepTool = true;
+          else delete cur.keepTool;
+          return replace(n, i, cur);
+        },
+      });
+      break;
     case 'split':
       if (i === nodes.length - 1) out.push({
         kind: 'choice', key: 'outputSide', label: 'Output side', options: [
