@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateThinFilmStack,
+  buildBraggMirrorStack,
+  sweepThinFilmSpectrum,
+  type OpticalPolarization,
+  type ThinFilmLayerSpec,
+  type ThinFilmStackInput,
+  type ThinFilmPointResult,
+  type ThinFilmSpectrumResult,
+} from './analysis/optical-thin-film-tmm.js';
