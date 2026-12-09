@@ -2090,3 +2090,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  applyRigidTransform3D,
+  solveKabschAlignment,
+  runIcpRegistration,
+  type RegistrationPoint3,
+  type RegistrationMat3,
+  type RigidTransform3D,
+  type KabschAlignmentOptions,
+  type KabschAlignmentResult,
+  type IcpRegistrationOptions,
+  type IcpRegistrationResult,
+} from './mesh/kabsch-icp-registration.js';

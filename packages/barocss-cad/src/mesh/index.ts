@@ -48,3 +48,15 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+export {
+  applyRigidTransform3D,
+  solveKabschAlignment,
+  runIcpRegistration,
+  type RegistrationPoint3,
+  type RegistrationMat3,
+  type RigidTransform3D,
+  type KabschAlignmentOptions,
+  type KabschAlignmentResult,
+  type IcpRegistrationOptions,
+  type IcpRegistrationResult,
+} from './kabsch-icp-registration.js';
