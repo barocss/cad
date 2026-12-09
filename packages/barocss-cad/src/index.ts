@@ -2104,3 +2104,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  saturatedAirEnthalpyKJPerKg,
+  evaluateCoolingTowerMerkel,
+  type CoolingTowerInput,
+  type CoolingTowerResult,
+} from './analysis/cooling-tower-merkel.js';
