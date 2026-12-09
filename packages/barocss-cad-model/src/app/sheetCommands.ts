@@ -5,6 +5,8 @@
 import { withNode } from '../doc/graph';
 import type { ModelNode } from '../doc/types';
 import { oneProfile } from './profileCommands';
+import { planeOf, profileMiddle } from './profiles';
+import { toWorld } from '../sketch/plane';
 import { refOf } from './bodyRef';
 import type { Command, Field, HandleSpec, Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
@@ -32,6 +34,24 @@ export const sheetPlateCommand: Command = {
   available: ctx => oneProfile(ctx) ? ok : no('Finish a sketch first, or pick one sketch (in the viewport or the History).'),
   fields: () => [...ruleFields, { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'up', label: 'Along the normal' }, { value: 'down', label: 'Against it' }] }],
   defaults: () => ({ ...RULES, side: 'up' }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = oneProfile(ctx);
+    if (!p) return [];
+    const t = Number(v.t);
+    if (!Number.isFinite(t)) return [];
+    const plane = planeOf(p.node);
+    const origin = toWorld(plane, profileMiddle(p.node, ctx.doc.parameters));
+    const sign = v.side === 'down' ? -1 : 1;
+    const dir: Vec3 = [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign];
+    return [{
+      key: 't',
+      at: add(origin, scale(dir, t)),
+      dir,
+      min: 0.1,
+      step: 0.5,
+      flipOnZero: { key: 'side', normal: 'up', flipped: 'down', minAbs: 0.1 },
+    }];
+  },
   steps: ctx => { const p = oneProfile(ctx); return [{ label: 'Profile', text: p ? `Sketch ${p.index + 1}` : 'pick a finished sketch', done: !!p }]; },
   build: (ctx, v) => {
     const p = oneProfile(ctx); if (!p) throw refusal('SHEET_PICK', 'Pick one finished sketch.');
@@ -70,6 +90,35 @@ export const sheetProfileCommand: Command = {
   defaults: ctx => {
     const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity);
     return { shape: 'l', a: 40, b: 30, c: 12, angle: 90, w: 30, ...RULES, x: Number.isFinite(right) ? Math.round(right + 16) : 0, y: 0, z: 0 };
+  },
+  handles: (_ctx, v): HandleSpec[] => {
+    const a = Number(v.a), b = Number(v.b), w = Number(v.w);
+    const x = Number(v.x ?? 0), y = Number(v.y ?? 0), z = Number(v.z ?? 0);
+    if (![a, b, w, x, y, z].every(Number.isFinite)) return [];
+    const midY = y + w / 2;
+    const out: HandleSpec[] = [
+      { key: 'a', at: [x + a, midY, z], dir: [1, 0, 0], min: 1, step: 1 },
+      { key: 'w', at: [x + a / 2, y + w, z], dir: [0, 1, 0], min: 1, step: 1 },
+    ];
+    if (v.shape === 'l') {
+      const ang = Number(v.angle ?? 90);
+      const th = (Number.isFinite(ang) ? ang : 90) * Math.PI / 180;
+      const tip: Vec3 = [x - b * Math.cos(th), midY, z + b * Math.sin(th)];
+      const legDir: Vec3 = [-Math.cos(th), 0, Math.sin(th)];
+      out.push({ key: 'b', at: tip, dir: legDir, min: 1, step: 1 });
+      out.push({
+        key: 'angle',
+        at: tip,
+        dir: [0, 1, 0],
+        min: 1,
+        max: 179,
+        step: 5,
+        arc: { centre: [x, midY, z], axis: [0, 1, 0], from: tip, worldPlane: true },
+      });
+    } else {
+      out.push({ key: 'b', at: [x, midY, z + b], dir: [0, 0, 1], min: 1, step: 1 });
+    }
+    return out;
   },
   build: (ctx, v) => {
     const [a, b, c, angle, w, x, y, z] = ['a', 'b', 'c', 'angle', 'w', 'x', 'y', 'z'].map(k => Number(v[k]));
@@ -489,6 +538,37 @@ export const sheetBeadCommand: Command = {
     { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] },
   ],
   defaults: () => ({ width: 8, depth: 2.5, draftAngle: 15, filletRadius: 0.5, endCondition: 'rounded', direction: 'up' }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const width = Number(v.width), depth = Number(v.depth);
+    if (!Number.isFinite(width) || !Number.isFinite(depth)) return [];
+    const n = unitVec(p.face.exact?.kind === 'plane' ? p.face.exact.n : p.face.normal);
+    const seed: Vec3 = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+    const uAxis = unitVec(sub(seed, scale(n, dot(seed, n))));
+    const vAxis = unitVec(cross(n, uAxis));
+    const c: Vec3 = [p.face.centroid[0], p.face.centroid[1], p.face.centroid[2]];
+    const sign = v.direction === 'down' ? -1 : 1;
+    const depthDir: Vec3 = [n[0] * sign, n[1] * sign, n[2] * sign];
+    return [
+      {
+        key: 'depth',
+        at: add(c, scale(depthDir, depth)),
+        dir: depthDir,
+        min: 0.2,
+        step: 0.5,
+        flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs: 0.2 },
+      },
+      {
+        key: 'width',
+        at: add(c, scale(vAxis, width / 2)),
+        dir: vAxis,
+        scale: 2,
+        min: 0.5,
+        step: 0.5,
+      },
+    ];
+  },
   steps: ctx => {
     const p = sheetBeadPick(ctx);
     return [{ label: 'Face', text: p ? `${p.faceName}${p.sketch ? ` + Sketch ${p.sketch.index + 1}` : ''}` : 'pick a planar face of a sheet body', done: !!p }];
@@ -532,6 +612,34 @@ export const sheetPerforateCommand: Command = {
     { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
   ],
   defaults: () => ({ pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, margin: 2, bendMargin: 4, angle: 0 }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const holeSize = Number(v.holeSize), pitch = Number(v.pitch);
+    if (!Number.isFinite(holeSize) || !Number.isFinite(pitch)) return [];
+    const n = unitVec(p.face.exact?.kind === 'plane' ? p.face.exact.n : p.face.normal);
+    const seed: Vec3 = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+    const uAxis = unitVec(sub(seed, scale(n, dot(seed, n))));
+    const vAxis = unitVec(cross(n, uAxis));
+    const c: Vec3 = [p.face.centroid[0], p.face.centroid[1], p.face.centroid[2]];
+    return [
+      {
+        key: 'holeSize',
+        at: add(c, scale(uAxis, holeSize / 2)),
+        dir: uAxis,
+        scale: 2,
+        min: 0.2,
+        step: 0.5,
+      },
+      {
+        key: 'pitch',
+        at: add(c, scale(vAxis, pitch)),
+        dir: vAxis,
+        min: 0.3,
+        step: 0.5,
+      },
+    ];
+  },
   steps: ctx => {
     const p = sheetBeadPick(ctx);
     return [{ label: 'Face', text: p ? `${p.faceName}${p.sketch ? ` + Sketch ${p.sketch.index + 1}` : ''}` : 'pick a planar face of a sheet body', done: !!p }];
