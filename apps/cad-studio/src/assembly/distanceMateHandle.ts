@@ -6,7 +6,8 @@ import {
   type FaceTable,
   type Mate,
 } from '@barocss/cad-model/assembly';
-import type { PartInstance, StudioDoc, Vec3 } from '@barocss/cad-model/doc';
+import type { PartInstance, StudioDoc } from '@barocss/cad-model/doc';
+import type { Vec3 } from '@barocss/cad-model/engine';
 import type { FeatureHandle } from '../viewport/gizmo';
 
 type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
