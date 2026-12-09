@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePrestressedConcreteGirder,
+  type PrestressedGirderInput,
+  type PrestressedGirderResult,
+} from './analysis/bridge-prestressed-concrete.js';
