@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  AWS_WELD_ELECTRODES,
+  buildBoxWeldPattern,
+  buildCChannelWeldPattern,
+  buildParallelWeldPattern,
+  analyzeFilletWeldGroup,
+  type AwsWeldElectrodeId,
+  type AwsWeldElectrodeSpec,
+  type WeldLineSegmentSpec,
+  type FilletWeldGroupSpec,
+  type WeldSegmentStressResult,
+  type FilletWeldGroupResult,
+} from './frame-sheet/weld-group-sizing.js';
