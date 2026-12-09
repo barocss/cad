@@ -136,3 +136,45 @@ test('gizmo: sweeping round the centre turns right-handed about an axis seen fro
   // From the front (looking along +Y, so −Y points at the camera): +X to +Z turns −90° about Y.
   assert.ok(Math.abs(dragTurn([600, 500], [500, 400], [0, 0, 0], 1, front) + 90) < 1e-9);
 });
+
+test('gizmo: widened mouse grab corridors catch near-misses without hijacking origin or parallel rows', () => {
+  const g: TransformGizmo = { origin: [0, 0, 0], move: [0, 1, 2], turn: [2] };
+  // 10 px off the +X arrow shaft hits cleanly (previously missed at 7 px).
+  assert.deepEqual(hitTest([560, 510], g, [], top), { kind: 'move', axis: 0 });
+  // 10 px off the Z turn arc hits cleanly.
+  const a = 0.5 * Math.PI / 2;
+  assert.deepEqual(hitTest([500 + 92 * Math.cos(a), 500 - 92 * Math.sin(a)], g, [], top), { kind: 'turn', axis: 2 });
+  // 11 px from an axis scale cube hits cleanly.
+  const s: TransformGizmo = { origin: [0, 0, 0], scale: true };
+  assert.deepEqual(hitTest([580, 511], s, [], top), { kind: 'scale', axis: 0 });
+  // Transform origin stays non-interactive when scale cubes are absent.
+  assert.equal(hitTest([500, 500], g, [], top), null);
+
+  // Feature handle catches 12 px off-axis and 16 px off the arrowhead tip, while still choosing the nearest parallel row.
+  const rowA: FeatureHandle = {
+    id: 'rowA', label: 'A', at: [0, 0, 0], dir: [1, 0, 0], value: 10,
+    toValue: (start, mm) => start + mm, format: String, onDrag: () => {},
+  };
+  const rowB = { ...rowA, id: 'rowB', label: 'B', screenOffset: 16 };
+  assert.deepEqual(hitTest([530, 488], null, [rowA], top), { kind: 'handle', index: 0 });
+  assert.deepEqual(hitTest([578, 500], null, [rowA], top), { kind: 'handle', index: 0 });
+  assert.deepEqual(hitTest([530, 505], null, [rowA, rowB], top), { kind: 'handle', index: 0 });
+  assert.deepEqual(hitTest([530, 511], null, [rowA, rowB], top), { kind: 'handle', index: 1 });
+});
+
+test('gizmo: foreshortened linear feature handles extend to a grabbable 34 px while dead end-on stays collapsed', () => {
+  // Direction tilted almost toward camera: projects to (10, 0) px in top view (0.62 * 10 * 10 * 0.161 ≈ 10 px).
+  const foreshortened: FeatureHandle = {
+    id: 'wall', label: 'Wall', at: [0, 0, 0], dir: [0.2, 0, 0.98], value: 2,
+    toValue: (start, mm) => start + mm, format: String, onDrag: () => {},
+  };
+  const laid = handleLayout(foreshortened, top);
+  assert.deepEqual(laid.from, [500, 500]);
+  const screenLen = Math.hypot(laid.to[0] - laid.from[0], laid.to[1] - laid.from[1]);
+  assert.ok(Math.abs(screenLen - 34) < 1e-6, `expected 34 px foreshortened arrow, got ${screenLen}`);
+  assert.ok(laid.to[0] > laid.from[0] && Math.abs(laid.to[1] - laid.from[1]) < 1e-6);
+
+  // Dead end-on handle (< 4 px projected) must remain collapsed so end-on scalar drag detection is preserved.
+  const endOn: FeatureHandle = { ...foreshortened, dir: [0, 0, 1] };
+  assert.deepEqual(handleLayout(endOn, top), { from: [500, 500], to: [500, 500] });
+});
