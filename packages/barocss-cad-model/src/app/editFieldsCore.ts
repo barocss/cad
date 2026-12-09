@@ -1351,6 +1351,37 @@ export function editFieldsCore(
         });
       }
       break;
+    case 'surface-sweep':
+      out.push({
+        kind: 'choice',
+        key: 'orientation',
+        label: 'Orientation',
+        options: [
+          { value: 'perpendicular', label: 'Perpendicular (follow path)' },
+          { value: 'parallel', label: 'Parallel (keep angle)' },
+        ],
+        get: n => (self<typeof node>(n).orientation === 'parallel' ? 'parallel' : 'perpendicular'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'parallel') next.orientation = 'parallel';
+          else delete next.orientation;
+          return replace(n, i, next);
+        },
+      });
+      number('twistAngle', 'Twist angle', '°', n => (n as typeof node).twistAngle ?? 0, (n, twistAngle) => {
+        const cur = { ...(n as typeof node) };
+        if (Math.abs(twistAngle) > 1e-6) cur.twistAngle = twistAngle;
+        else delete cur.twistAngle;
+        return cur;
+      }, { min: -720, max: 720 });
+      number('endScale', 'End scale', undefined, n => (n as typeof node).endScale ?? 1, (n, endScale) => {
+        const cur = { ...(n as typeof node) };
+        if (Math.abs(endScale - 1) > 1e-6) cur.endScale = endScale;
+        else delete cur.endScale;
+        return cur;
+      }, { min: 0.1, max: 5 });
+      break;
     case 'offset-surface':
       number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
       out.push({

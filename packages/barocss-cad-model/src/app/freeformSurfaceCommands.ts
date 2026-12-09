@@ -2,7 +2,7 @@
 // surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
 import { withNode } from '../doc/graph';
 import {
-  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
@@ -562,6 +562,86 @@ export const surfaceLoftCommand: Command = {
       ...(closed ? { closed: true } : {}),
     };
     const problem = surfaceLoftNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const surfaceSweepCommand: Command = {
+  id: 'surface-sweep',
+  label: 'Sweep surface',
+  icon: 'cad-surface-sweep',
+  group: 'create',
+  hint: 'Sweep an open or closed profile sketch along an open or closed path sketch into an open sheet surface, with optional twist and end taper.',
+  keywords: 'sweep surface rail path spine profile pipe duct ribbon twist taper open sheet',
+  available: ctx => {
+    const sks = surfaceLoftSectionIndices(ctx);
+    return sks.length === 2
+      ? { ok: true }
+      : { ok: false, reason: 'Select two sketches (Shift-click: Profile, then Path) for Sweep surface.' };
+  },
+  steps(ctx) {
+    const sks = surfaceLoftSectionIndices(ctx);
+    return [
+      {
+        label: 'Profile',
+        text: sks.length >= 1 ? `Sketch ${sks[0] + 1}` : 'Select profile sketch',
+        done: sks.length >= 1,
+      },
+      {
+        label: 'Path',
+        text: sks.length === 2 ? `Sketch ${sks[1] + 1}` : 'Shift-click path sketch',
+        done: sks.length === 2,
+      },
+    ];
+  },
+  fields: ctx => {
+    const sks = surfaceLoftSectionIndices(ctx);
+    const a = sks[0] !== undefined ? `Sketch ${sks[0] + 1}` : 'First';
+    const b = sks[1] !== undefined ? `Sketch ${sks[1] + 1}` : 'Second';
+    return [
+      {
+        key: 'order',
+        label: 'Profile along path',
+        kind: 'choice',
+        options: [
+          { value: 'ab', label: `${a} along ${b}` },
+          { value: 'ba', label: `${b} along ${a}` },
+        ],
+      },
+      {
+        key: 'orientation',
+        label: 'Orientation',
+        kind: 'choice',
+        options: [
+          { value: 'perpendicular', label: 'Perpendicular (follow path)' },
+          { value: 'parallel', label: 'Parallel (keep angle)' },
+        ],
+      },
+      { key: 'twistAngle', label: 'Twist angle', kind: 'deg', min: -720, max: 720, step: 15 },
+      { key: 'endScale', label: 'End scale', kind: 'ratio', min: 0.1, max: 5, step: 0.1 },
+    ];
+  },
+  defaults: () => ({ order: 'ab', orientation: 'perpendicular', twistAngle: 0, endScale: 1 }),
+  build(ctx, values: Values) {
+    const sks = surfaceLoftSectionIndices(ctx);
+    if (sks.length !== 2) throw refusal('VALUE', 'Sweep surface: select exactly two sketches (Profile and Path).');
+    const swapped = values.order === 'ba';
+    const profile = swapped ? sks[1] : sks[0];
+    const path = swapped ? sks[0] : sks[1];
+    const orientation = values.orientation === 'parallel' ? 'parallel' : 'perpendicular';
+    const twistAngle = Number(values.twistAngle ?? 0);
+    const endScale = Number(values.endScale ?? 1);
+    const node: Extract<ModelNode, { kind: 'surface-sweep' }> = {
+      kind: 'surface-sweep',
+      version: 1,
+      profile,
+      path,
+      ...(orientation !== 'perpendicular' ? { orientation } : {}),
+      ...(Number.isFinite(twistAngle) && Math.abs(twistAngle) > 1e-6 ? { twistAngle } : {}),
+      ...(Number.isFinite(endScale) && Math.abs(endScale - 1) > 1e-6 ? { endScale } : {}),
+    };
+    const problem = surfaceSweepNodeProblem(node, ctx.doc.nodes);
     if (problem) throw refusal('VALUE', problem);
     return withNode(ctx.doc, node);
   },

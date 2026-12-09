@@ -133,6 +133,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const tags = [node.smooth ? 'smooth' : null, node.closed ? 'closed' : null].filter(Boolean).join(' · ');
       return `Loft surface (${node.sections.length})${tags ? ` · ${tags}` : ''}`;
     }
+    case 'surface-sweep': {
+      const tags = [
+        node.orientation === 'parallel' ? 'parallel' : null,
+        node.twistAngle ? `${fmt(node.twistAngle)}°` : null,
+        node.endScale !== undefined && Math.abs(node.endScale - 1) > 1e-6 ? `${fmt(node.endScale)}×` : null,
+      ].filter(Boolean).join(' · ');
+      return `Sweep surface${tags ? ` · ${tags}` : ''}`;
+    }
     case 'offset-surface': {
       const dist = typeof node.distance === 'number' ? node.distance : Number(node.distance);
       return dist === 0 ? `Copy surface (${node.faces.length} ${node.faces.length === 1 ? 'face' : 'faces'})` : `Offset surface ${n(node.distance)}${node.flip ? ' (flipped)' : ''}`;

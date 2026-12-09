@@ -336,3 +336,18 @@ test('authored surface-loft projects cleanly to SVG and PNG', async () => {
     { id: 'duct', kind: 'surface-loft', sections: ['s0', 's1'] },
   ]), 1);
 });
+
+test('authored surface-sweep projects cleanly to SVG and PNG', async () => {
+  await assertProjected('surface-sweep', doc([
+    { id: 'prof', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 },
+    {
+      id: 'spine',
+      kind: 'sketch',
+      profile: 'polygon',
+      closed: false,
+      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      points: [[0, 0], [0, 20], [25, 40]],
+    },
+    { id: 'tube', kind: 'surface-sweep', profile: 'prof', path: 'spine', endScale: 0.7 },
+  ]), 1);
+});

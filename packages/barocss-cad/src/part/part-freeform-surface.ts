@@ -32,6 +32,10 @@ import {
   loftSurfaceSheet, SurfaceLoftError,
   type LoftSurfaceSheetReport,
 } from '../features/surface-loft.js';
+import {
+  sweepSurfaceSheet, SurfaceSweepError,
+  type SurfaceSweepOrientation, type SweepSurfaceSheetReport,
+} from '../features/surface-sweep.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -58,6 +62,8 @@ export type {
   SurfaceExtrudeDirection,
   SurfacePatchReport,
   SurfaceRevolveDirection,
+  SurfaceSweepOrientation,
+  SweepSurfaceSheetReport,
   TrimKeepSide,
   TrimSurfaceReport,
 };
@@ -569,6 +575,76 @@ export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceLoft: out.report }] };
     } catch (cause) {
       if (cause instanceof SurfaceLoftError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const SURFACE_SWEEP_KEYS = new Set([
+  'id', 'kind', 'profile', 'path', 'orientation', 'twistAngle', 'endScale', 'suppressed',
+]);
+
+export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, ref } = t;
+  for (const key of Object.keys(f)) {
+    if (!SURFACE_SWEEP_KEYS.has(key)) fail('INPUT', `surface-sweep has no field ${key}`);
+  }
+  if (typeof f.profile !== 'string' || !f.profile.length) {
+    fail('INPUT', 'surface-sweep requires profile: sketch id');
+  }
+  if (typeof f.path !== 'string' || !f.path.length) {
+    fail('INPUT', 'surface-sweep requires path: sketch id');
+  }
+  if (f.profile === f.path) {
+    fail('INPUT', 'surface-sweep profile and path must be different sketches');
+  }
+  const orientation = (f.orientation ?? 'perpendicular') as SurfaceSweepOrientation;
+  if (orientation !== 'perpendicular' && orientation !== 'parallel') {
+    fail('PARAMETER', 'surface-sweep orientation must be "perpendicular" or "parallel"');
+  }
+  const twistAngle = f.twistAngle === undefined ? 0 : Number(f.twistAngle);
+  if (!Number.isFinite(twistAngle) || Math.abs(twistAngle) > 720 + 1e-6) {
+    fail('PARAMETER', `surface-sweep twistAngle must be in [-720°, 720°] (got ${twistAngle}°)`);
+  }
+  const endScale = f.endScale === undefined ? 1 : Number(f.endScale);
+  if (!Number.isFinite(endScale) || endScale < 0.05 - 1e-9 || endScale > 20 + 1e-9) {
+    fail('PARAMETER', `surface-sweep endScale must be in [0.05, 20] (got ${endScale})`);
+  }
+  const profileRes = ref(f.profile, 'profile').result;
+  if (profileRes.kind !== 'sketch') return fail('REFERENCE', `profile (${f.profile}) is not a sketch`);
+  const pathRes = ref(f.path, 'path').result;
+  if (pathRes.kind !== 'sketch') return fail('REFERENCE', `path (${f.path}) is not a sketch`);
+
+  return () => {
+    try {
+      const profileCurves = sketchToWorldCurves(`${at}_prof`, profileRes);
+      const pathCurves = sketchToWorldCurves(`${at}_path`, pathRes);
+      const fr = profileRes.frame;
+      const profileFrame = fr
+        ? {
+            origin: [fr.o[0], fr.o[1], fr.o[2]] as Point,
+            uAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point,
+            vAxis: [fr.m[1], fr.m[4], fr.m[7]] as Point,
+            normal: [fr.m[2], fr.m[5], fr.m[8]] as Point,
+          }
+        : {
+            origin: [0, 0, 0] as Point,
+            uAxis: [1, 0, 0] as Point,
+            vAxis: [0, 1, 0] as Point,
+            normal: [0, 0, 1] as Point,
+          };
+      const out = sweepSurfaceSheet({
+        id: at,
+        profile: profileCurves,
+        path: pathCurves,
+        profileFrame,
+        orientation,
+        twistAngle,
+        endScale,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceSweep: out.report }] };
+    } catch (cause) {
+      if (cause instanceof SurfaceSweepError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };
