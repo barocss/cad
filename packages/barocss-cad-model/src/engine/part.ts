@@ -401,7 +401,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'blind-drill-hole', target: ref(node.parent), center: node.center, radius: node.radius, depth: node.depth, face: node.face };
     }
     case 'hole': return { ...at, kind: 'hole', target: ref(node.parent), center: node.center, radius: node.radius,
-      ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.face ? { face: node.face } : {}), ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}) };
+      ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.countersinkAngle !== undefined ? { countersinkAngle: node.countersinkAngle } : {}), ...(node.face ? { face: node.face } : {}), ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}) };
     case 'translate': return { ...at, kind: 'translate', target: ref(node.parent), offset: node.offset };
     case 'rotate': return { ...at, kind: 'rotate', target: ref(node.parent), axis: node.axis, angle: node.angle, ...(node.pivot ? { pivot: node.pivot } : {}) };
     case 'mirror': {
