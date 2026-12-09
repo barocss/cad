@@ -821,4 +821,59 @@ export const primitives: Command[] = [
       return turned(ctx.doc, { kind: 'sketch', profile: 'loop', segments, plane });
     },
   },
+  {
+    id: 'ellipsoid', label: 'Ellipsoid', icon: 'cad-ellipsoid', hint: 'A 3-axis ellipsoid or flat-bottomed dome (half-ellipsoid) by Rx, Ry, Rz, standing on At Z', group: 'create', keywords: 'ellipsoid dome hemisphere egg oval spheroid semi-axes',
+    available: () => ok,
+    fields: () => [
+      { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'full', label: 'Full ellipsoid' }, { value: 'dome', label: 'Dome (half)' }] },
+      { key: 'rx', label: 'Radius X', kind: 'mm', min: 0.5 },
+      { key: 'ry', label: 'Radius Y', kind: 'mm', min: 0.5 },
+      { key: 'rz', label: 'Radius Z', kind: 'mm', min: 0.5 },
+      ...at,
+    ],
+    defaults: ctx => ({ shape: 'full', rx: 20, ry: 14, rz: 10, ...beside(ctx, 24) }),
+    place: centred,
+    handles: (_, v) => {
+      const [rx, ry, rz, x, y, z] = n(v, 'rx', 'ry', 'rz', 'x', 'y', 'z');
+      const dome = String(v.shape ?? 'full') === 'dome';
+      const midZ = dome ? z : z + rz;
+      const topZ = dome ? z + rz : z + 2 * rz;
+      return [
+        puck([x, y, z]),
+        arrow('rx', [x + rx, y, midZ], X),
+        arrow('ry', [x, y + ry, midZ], Y),
+        arrow('rz', [x, y, topZ], Z, dome ? {} : { scale: 0.5 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const [rx, ry, rz, x, y, z] = n(v, 'rx', 'ry', 'rz', 'x', 'y', 'z');
+      if (!(rx > 0 && ry > 0 && rz > 0)) {
+        throw refusal('PRIMITIVE_SIZE', 'Ellipsoid semi-axes Rx, Ry, and Rz must all be positive.');
+      }
+      const dome = String(v.shape ?? 'full') === 'dome';
+      const uniform = Math.abs(rx - ry) < 1e-6 && Math.abs(ry - rz) < 1e-6;
+      const r0 = uniform ? rx : 10;
+      const segments: LoopSegment[] = dome
+        ? [
+            { kind: 'line', start: [0, 0] },
+            { kind: 'arc', start: [r0, 0], center: [0, 0], direction: 'ccw' },
+            { kind: 'line', start: [0, r0] },
+          ]
+        : [
+            { kind: 'arc', start: [0, 0], center: [0, r0], direction: 'ccw' },
+            { kind: 'line', start: [0, 2 * r0] },
+          ];
+      const revolved = turned(ctx.doc, { kind: 'sketch', profile: 'loop', segments, plane: upright(v) });
+      if (uniform) return revolved;
+      return withNode(revolved, {
+        kind: 'scale',
+        parent: { node: revolved.nodes.length - 1, side: 'solid' },
+        factor: 1,
+        scaleX: rx / r0,
+        scaleY: ry / r0,
+        scaleZ: rz / r0,
+        pivot: [x, y, z],
+      });
+    },
+  },
 ];
