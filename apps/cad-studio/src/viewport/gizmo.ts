@@ -145,7 +145,14 @@ export function handleLayout(h: FeatureHandle, P: Projector): { from: XY; to: XY
     const n = Math.max(2, Math.ceil(Math.abs(h.value) / 6)), points = Array.from({ length: n + 1 }, (_, i) => P.project(at(c, [[turn(r0, k, h.value * Math.PI / 180 * i / n), 1]])));
     return { from: points[0], to: points[points.length - 1], points };
   }
-  const from = P.project(h.at), to = P.project(at(h.at, [[h.dir, 0.62 * P.size]]));
+  const from = P.project(h.at);
+  let to = P.project(at(h.at, [[h.dir, 0.62 * P.size]]));
+  const rawDx = to[0] - from[0], rawDy = to[1] - from[1], rawLen = Math.hypot(rawDx, rawDy);
+  // Keep foreshortened linear arrows long enough to see and grab without disturbing end-on handles (< 4 px).
+  if (rawLen >= 4 && rawLen < 34) {
+    const ext = 34 / rawLen;
+    to = [from[0] + rawDx * ext, from[1] + rawDy * ext];
+  }
   if (!h.screenOffset) return { from, to };
   const dx = to[0] - from[0], dy = to[1] - from[1];
   const scale = h.screenOffset / (Math.hypot(dx, dy) || 1);
@@ -162,13 +169,20 @@ export function hitTest(p: XY, g: TransformGizmo | null, handles: readonly Featu
     const L = layout(g, P);
     const arrowDistance = ({ from, to }: { from: XY; to: XY }) => Math.min(segDist(p, from, to), Math.hypot(p[0] - to[0], p[1] - to[1]) - 4);
     for (const q of L.planes) if (insidePolygon(p, q.points)) consider({ kind: 'plane', axes: q.axes }, 0, 1);
-    for (const a of L.arrows) consider({ kind: 'move', axis: a.axis }, arrowDistance(a), 7);
-    if (L.along) consider({ kind: 'move-along' }, arrowDistance(L.along), 7);
-    for (const r of L.arcs) consider({ kind: 'turn', axis: r.axis }, polyDist(p, r.points) + 0.5, 7);
-    if (L.localArc) consider({ kind: 'turn-along' }, polyDist(p, L.localArc.points) + 0.5, 7);
-    for (const c of L.cubes) consider({ kind: 'scale', axis: c.axis }, Math.max(Math.abs(p[0] - c.at[0]), Math.abs(p[1] - c.at[1])) - (c.axis === null ? 2 : 0), 8);
+    for (const a of L.arrows) consider({ kind: 'move', axis: a.axis }, arrowDistance(a), 11);
+    if (L.along) consider({ kind: 'move-along' }, arrowDistance(L.along), 11);
+    for (const r of L.arcs) consider({ kind: 'turn', axis: r.axis }, polyDist(p, r.points) + 0.5, 11);
+    if (L.localArc) consider({ kind: 'turn-along' }, polyDist(p, L.localArc.points) + 0.5, 11);
+    for (const c of L.cubes) consider({ kind: 'scale', axis: c.axis }, Math.max(Math.abs(p[0] - c.at[0]), Math.abs(p[1] - c.at[1])) - (c.axis === null ? 2 : 0), 12);
   }
-  handles.forEach((h, index) => { const l = handleLayout(h, P); if (h.plane) { consider({ kind: 'handle', index }, Math.hypot(p[0] - l.to[0], p[1] - l.to[1]) - 6, 8); return; } consider({ kind: 'handle', index }, Math.min(l.points ? polyDist(p, l.points) : segDist(p, l.from, l.to), Math.hypot(p[0] - l.to[0], p[1] - l.to[1]) - 4), 8); });
+  handles.forEach((h, index) => {
+    const l = handleLayout(h, P);
+    if (h.plane) {
+      consider({ kind: 'handle', index }, Math.hypot(p[0] - l.to[0], p[1] - l.to[1]) - 6, 13);
+      return;
+    }
+    consider({ kind: 'handle', index }, Math.min(l.points ? polyDist(p, l.points) : segDist(p, l.from, l.to), Math.hypot(p[0] - l.to[0], p[1] - l.to[1]) - 4), 13);
+  });
   return best;
 }
 
