@@ -2258,7 +2258,16 @@ export function useStudioSessionController() {
   const { gizmo, handles: baseHandles, dragTransforms } = useStudioHistoryHandles({
     model: { doc, evaluated, bodies, selection, marker, editNode },
     source: { commandDoc, engine, worker: workerSession, open: historyHandleOpen, scope: historyScope, variant: variants.showing, fresh, busy, instances: !!doc.instances?.length || !!instanceSel.length, inPlace: !!inPlace, nextRevision: () => revision.current++ },
-    context: { sketch, rendering, drawing, measure, assemblyDraft: assembly.draft, instanceCount: instanceSel.length, snapStep },
+    context: {
+      sketch,
+      rendering,
+      drawing,
+      measure,
+      assemblyDraft: assembly.draft,
+      instanceCount: instanceSel.length,
+      snapStep,
+      idleEditDisabled: workspace === 'Simulate' || workspace === 'Manufacture',
+    },
     enabled: {
       viewport: !cageEd.session && !skel.session && !section && previewMode === 'none',
       fillet: fresh && !busy && !workerFailure && marker === null && !variants.showing && !inPlace && !doc.instances?.length

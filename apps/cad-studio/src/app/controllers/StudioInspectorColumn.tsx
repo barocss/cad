@@ -137,7 +137,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
   return (
     <Profiler id="right-col" onRender={onBlockRender}>
       <div className="right-col" data-inspector-surface={surface}>
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className="muted small" style={{ padding: 12 }}>Loading workspace…</div>}>
         {surface === 'inset-review' && insetReview && (
           <InsetSourceReview review={insetReview} cancel={() => insetRelink.cancel(true)} apply={insetRelink.apply} />
         )}
