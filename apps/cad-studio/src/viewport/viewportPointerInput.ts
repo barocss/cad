@@ -254,6 +254,7 @@ interface PointerDrag {
   start2?: number;
   origin?: Vec3;
   handleAt?: Vec3;
+  handleDir?: Vec3;
   shiftPickHandle?: FeatureHandle;
   handleToValue?: FeatureHandle['toValue'];
   scalarHandleDrag?: ScalarHandleDrag | null;
@@ -1144,10 +1145,10 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       // An arc adds up the angle swept round its centre step by step; an arrow measures mm along it — from the handle where
       // the drag began (G14: a handle drawn where its value now is, as SceneViewport's section handles are in each frame,
       // would measure each step from a moved point, and the release from another: its value one snap off the last shown).
-      const at0 = d.handleAt ?? hd.at;
+      const at0 = d.handleAt ?? hd.at, dir0 = d.handleDir ?? hd.dir;
       if (hd.plane) { const [u, v] = dragIn(d.from!, [x, y], at0, hd.dir, hd.plane.dir2, P); d.value = hd.toValue(d.start!, u); d.value2 = hd.plane.toValue2(d.start2!, v); hd.onDrag(d.value, done, d.value2); return; }
       if (hd.arc) { d.turned = (d.turned ?? 0) + dragAbout(d.last!, [x, y], hd.arc.centre, hd.arc.axis, P); d.last = [x, y]; d.value = hd.toValue(d.start!, d.turned); }
-      else d.value = (d.handleToValue ?? hd.toValue)(d.start!, dragAlong(d.from!, [x, y], at0, hd.dir, P));
+      else d.value = (d.handleToValue ?? hd.toValue)(d.start!, dragAlong(d.from!, [x, y], at0, dir0, P));
       hd.onDrag(d.value, done);
       // (Roadmap 20 ⑥: the handle let go or clicked offers its value in a box beside it while the command runs.)
       if (done) valueBox.current = { id: hd.id, owner: hd.owner, focus: !d.moved };
@@ -1477,7 +1478,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       // The existing Shift release remains a pick; movement past its threshold gets a canceled scalar frame.
       const scalarHandleDrag = historyPress === 'shift-pick-only' ? null : hd?.scalarDragSession ? captureScalarHandleDrag(hd, projector()) : undefined;
       drag.current = { mode: 'gizmo', x, y, moved: false, hit, shiftPickHandle, from: [x, y], last: [x, y], turned: 0, turnPlane, start: hd?.value, start2: hd?.plane?.value2,
-        handleAt: hd ? [...hd.at] as Vec3 : undefined, handleToValue: hd?.toValue,
+        handleAt: hd ? [...hd.at] as Vec3 : undefined, handleDir: hd ? [...hd.dir] as Vec3 : undefined, handleToValue: hd?.toValue,
         scalarHandleDrag, scalarDraft: scalarHandleDrag ? hd?.captureScalarDraft?.() : undefined,
         origin: propsRef.current.gizmo ? [...propsRef.current.gizmo.origin] as Vec3 : undefined, gizmo: g, pointerId: e.pointerId, sessionKey: g?.sessionKey };
       g?.onStart?.(e.pointerId, e.shiftKey);

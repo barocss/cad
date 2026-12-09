@@ -335,7 +335,14 @@ export const extrudeCommand: Command = {
       c = toWorld(planeOf(profile), profileMiddle(profile, ctx.doc.parameters));
     } catch { return []; }
     const n = planeOf(profile).normal, sign = region === null && v.op === 'cut' ? -1 : 1;
-    return [{ key: 'h', at: [c[0] + n[0] * sign * h, c[1] + n[1] * sign * h, c[2] + n[2] * sign * h], dir: [n[0] * sign, n[1] * sign, n[2] * sign], min: 0.1 }];
+    const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut');
+    return [{
+      key: 'h',
+      at: [c[0] + n[0] * sign * h, c[1] + n[1] * sign * h, c[2] + n[2] * sign * h],
+      dir: [(n[0] * sign) || 0, (n[1] * sign) || 0, (n[2] * sign) || 0],
+      min: canFlip ? -10000 : 0.1,
+      ...(canFlip ? { flipOnZero: { key: 'op', normal: String(v.op), flipped: v.op === 'cut' ? 'join' : 'cut', minAbs: 0.1 } } : {}),
+    }];
   },
 };
 

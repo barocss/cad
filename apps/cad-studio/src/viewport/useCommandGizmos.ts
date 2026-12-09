@@ -6,7 +6,7 @@ import { useMemo, useRef, type Dispatch, type SetStateAction, type RefObject } f
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import { patchValues, refOf, selectedBodies, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
+import { patchValues, refOf, selectedBodies, type Ctx, type HandleSpec, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { editCommand, featureOfPick } from '@barocss/cad-model/app/editCommand';
 import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
 import { moveBodyIndex, moveVertexPair } from '@barocss/cad-model/app/moveCommand';
@@ -35,6 +35,7 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
   // Move and Rotate gizmos on the selected body: while dragged it follows at once (a renderer transform
   // of the evaluated body); let go, the kernel preview of the values runs.
   const dragFrom = useRef<Values | null>(null);
+  const flipStart = useRef<{ key: string; flip: NonNullable<HandleSpec['flipOnZero']> } | null>(null);
   const scaleBodies = active?.cmd.id === 'scale' ? selectedBodies(active.ctx.selection) : [];
   const cmdBody = active?.cmd.id === 'move' ? moveBodyIndex(active.ctx) : active?.cmd.id === 'rotate' ? rotateBodyIndex(active.ctx)
     : scaleBodies.length === 1 ? scaleBodies[0] : undefined;
@@ -138,12 +139,23 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       ...(captureScalarDraft ? { captureScalarDraft } : {}),
       ...(waitForHistoryProof ? { historyFilletProofPending: historyFillet?.pending ?? true as const } : {}),
       toValue: snap,
-      format: (v: number) => h.arc ? `${fmt(v)}°` : h.unit !== undefined ? `${fmt(v)}${h.unit ? ' ' + h.unit : ''}` : `${fmt(v)} mm`,
+      format: (v: number) => {
+        const activeFlip = flipStart.current?.key === h.key ? flipStart.current.flip : h.flipOnZero;
+        if (activeFlip && v < 0) {
+          const mag = Math.max(activeFlip.minAbs ?? 0.1, Math.abs(v));
+          const label = activeFlip.flipped === 'cut' ? 'Cut' : activeFlip.flipped === 'join' ? 'Join' : activeFlip.flipped;
+          return `${label} ${fmt(mag)} mm`;
+        }
+        return h.arc ? `${fmt(v)}°` : h.unit !== undefined ? `${fmt(v)}${h.unit ? ' ' + h.unit : ''}` : `${fmt(v)} mm`;
+      },
       unit: h.arc ? '°' : h.unit ?? 'mm', owner: handleCmd, editing: !!active, ...(!active ? { shiftPick: true as const } : {}),
       // (A typed value, as the HUD's: no drag bound, the preview follows.)
-      onType: (v: number) => { if (!canWrite()) return; handleDrag.current = null;
+      onType: (v: number) => { if (!canWrite()) return; handleDrag.current = null; flipStart.current = null;
+        const patch = h.flipOnZero && v < 0
+          ? { [h.key]: Math.max(h.flipOnZero.minAbs ?? 0.1, Math.abs(v)), [h.flipOnZero.key]: h.flipOnZero.flipped }
+          : { [h.key]: h.flipOnZero ? Math.max(h.flipOnZero.minAbs ?? 0.1, v) : v };
         setActive(a => a && canPatch(a)
-          ? { ...a, values: patchValues(a.cmd, a.ctx, a.values, { [h.key]: v }), preview: 'busy' } : a);
+          ? { ...a, values: patchValues(a.cmd, a.ctx, a.values, patch), preview: 'busy' } : a);
       },
       onDrag: (v: number, done: boolean, v2?: number, draft?: ScalarHandleDraft) => {
         if (!canWrite()) return;
@@ -162,6 +174,24 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
           handleDrag.current = null;
           const patch = { [h.key]: v, [pair.key]: v2 ?? value2 };
           setActive(a => a ? (a.values[h.key] === patch[h.key] && a.values[pair.key] === patch[pair.key] ? a : { ...a, values: patchValues(a.cmd, a.ctx, a.values, patch), preview: 'busy' }) : { cmd: handleCmd, values: patchValues(handleCmd, handleCtx, handleValues, patch), preview: 'busy', ctx: { ...handleCtx }, ...(evidence ? { ownsSource: evidence.isCurrent } : {}) });
+          return;
+        }
+        if (h.flipOnZero || flipStart.current?.key === h.key) {
+          const flip = flipStart.current?.key === h.key
+            ? flipStart.current.flip
+            : (flipStart.current = { key: h.key, flip: h.flipOnZero! }).flip;
+          const minAbs = flip.minAbs ?? 0.1;
+          const nextOp = v < 0 ? flip.flipped : flip.normal;
+          const mag = Math.max(minAbs, Math.abs(v));
+          handleDrag.current = null;
+          if (done) flipStart.current = null;
+          const patch = { [h.key]: mag, [flip.key]: nextOp };
+          setActive(a => {
+            if (!canPatch(a)) return a;
+            if (!a) return { cmd: handleCmd, values: patchValues(handleCmd, handleCtx, handleValues, patch), preview: 'busy', ctx: { ...handleCtx } };
+            if (a.values[h.key] === mag && a.values[flip.key] === nextOp) return a;
+            return { ...a, values: patchValues(a.cmd, a.ctx, a.values, patch), preview: 'busy' };
+          });
           return;
         }
         let hd = handleDrag.current;
@@ -198,6 +228,6 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       } }];
   }) : [];
   const settleDrag = () => { if (bodyDrag?.settling && active && previewFor.current === JSON.stringify(active.values)) setBodyDrag(null); };
-  const resetDrag = () => { setBodyDrag(null); dragFrom.current = null; handleDrag.current = null; contactStop?.clearFeedback(); };
+  const resetDrag = () => { setBodyDrag(null); dragFrom.current = null; handleDrag.current = null; flipStart.current = null; contactStop?.clearFeedback(); };
   return { gizmo, handles, cmdBody, settleDrag, resetDrag };
 }
