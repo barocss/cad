@@ -2112,3 +2112,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateCompositeSandwichPanel,
+  type SandwichLoadCase,
+  type SandwichFailureMode,
+  type SandwichPanelInput,
+  type SandwichPanelResult,
+} from './analysis/composite-sandwich-panel.js';
