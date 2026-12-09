@@ -11,10 +11,10 @@ import { formatSketchRefusalMessage, isDenseSketchOutline, SKETCH_MODIFY_TOOL_HI
 import { sketchProfileSummary, sketchStatus, type SketchBadgeTone } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
-import { constructionPlaneIndices, expressionParameterNames, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
+import { constructionPlaneIndices, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { commitDimension, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
-import { evaluateNumericExpressionDetailed, initialExpressionPrefix, isFeatureExpressionTriggerKey } from '../app/mathExpression';
+import { evaluateNumericExpressionDetailed, initialExpressionPrefix, isDuplicatePromotedInput, isFeatureExpressionTriggerKey, type PromotedExpressionGuard } from '../app/mathExpression';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
 import { arcOf, arcPairs, canBeTangent, inferredHV, radiusToBulge, samePair, type ArcPair, type P2 } from '@barocss/cad-model/sketch/profile';
@@ -83,6 +83,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   } | null>(null);
   const exprInputRef = useRef<HTMLInputElement>(null);
   const stagedPromotionsRef = useRef<Map<string, StagedDimensionPromotion>>(new Map());
+  const promotedGuardRef = useRef<PromotedExpressionGuard | null>(null);
   const exprTextRef = useRef('');
   exprTextRef.current = exprField?.text ?? '';
 
@@ -160,20 +161,33 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
     });
   }, [exprField?.id, exprField?.exprKey, exprField?.boundParam, constraintDocument, extraParameters, extraExpressions]);
 
-  const openPanelExpr = (id: string, exprKey: string, initialText: string) => {
+  const openPanelExpr = (id: string, exprKey: string, initialText: string, triggerKey?: string) => {
     if (!s) return;
     stagedPromotionsRef.current.clear();
     const existingExpr = shapeExprOf(s, exprKey);
+    const resolved = initialText || existingExpr || '';
+    promotedGuardRef.current = triggerKey
+      ? { key: triggerKey, initial: resolved, at: Date.now() }
+      : null;
     setExprField({
       id,
       exprKey,
       owner: s,
-      text: initialText || existingExpr || '',
+      text: resolved,
       boundParam: singleParamSymbol(existingExpr),
       error: null,
     });
     setBlankField(null);
     setEdgeDraft(null);
+  };
+
+  const handleExprChange = (nextValue: string) => {
+    if (isDuplicatePromotedInput(promotedGuardRef.current, nextValue, Date.now())) {
+      promotedGuardRef.current = null;
+      return;
+    }
+    promotedGuardRef.current = null;
+    setExprField(curr => curr ? { ...curr, text: nextValue, error: null } : curr);
   };
 
   const applyPanelExprMeta = <T extends SketchShape>(
@@ -298,6 +312,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
           <span className={NUM}>
             {editingExpr && exprSpec ? (
               <Input
+                key="expr"
                 ref={exprInputRef}
                 id={'sk-' + id}
                 data-expression-input="true"
@@ -305,8 +320,13 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 autoFocus
                 aria-label={label}
                 value={exprField.text}
-                onChange={e => setExprField(curr => curr ? { ...curr, text: e.target.value, error: null } : curr)}
+                onFocus={e => {
+                  const len = e.currentTarget.value.length;
+                  e.currentTarget.setSelectionRange(len, len);
+                }}
+                onChange={e => handleExprChange(e.target.value)}
                 onKeyDown={e => {
+                  promotedGuardRef.current = null;
                   e.stopPropagation();
                   if (e.key === 'Escape') {
                     e.preventDefault();
@@ -321,6 +341,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
               />
             ) : (
               <Input
+                key="num"
                 id={'sk-' + id}
                 type="number"
                 step="any"
@@ -333,7 +354,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                   if (isFeatureExpressionTriggerKey(e.key, curVal, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)) {
                     e.preventDefault();
                     e.stopPropagation();
-                    openPanelExpr(id, exprSpec.exprKey, initialExpressionPrefix(e.key, curVal));
+                    openPanelExpr(id, exprSpec.exprKey, initialExpressionPrefix(e.key, curVal), e.key);
                   }
                 } : undefined}
               />
@@ -639,6 +660,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
             hasEdge ? <span key={'e' + i} className="edge-cell">{b ? <em>R</em> : null}
               {editingEdgeExpr ? (
                 <Input
+                  key="expr"
                   ref={exprInputRef}
                   id={'sk-' + dimKey}
                   data-expression-input="true"
@@ -647,8 +669,13 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                   className={locked ? 'locked' : ''}
                   aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
                   value={exprField.text}
-                  onChange={e => setExprField(curr => curr ? { ...curr, text: e.target.value, error: null } : curr)}
+                  onFocus={e => {
+                    const len = e.currentTarget.value.length;
+                    e.currentTarget.setSelectionRange(len, len);
+                  }}
+                  onChange={e => handleExprChange(e.target.value)}
                   onKeyDown={e => {
+                    promotedGuardRef.current = null;
                     e.stopPropagation();
                     if (e.key === 'Escape') {
                       e.preventDefault();
@@ -667,7 +694,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                   }}
                 />
               ) : (
-                <Input id={'sk-' + dimKey} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : (driving ?? round(edge))}
+                <Input key="num" id={'sk-' + dimKey} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : (driving ?? round(edge))}
                   aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
                   readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
                   title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock · press = for formula` : `Type ${b ? 'radius' : 'length'} + Enter to lock · press = for name = value`}
@@ -677,7 +704,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                       if (isFeatureExpressionTriggerKey(e.key, curVal, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)) {
                         e.preventDefault();
                         e.stopPropagation();
-                        openPanelExpr(dimKey, dimKey, initialExpressionPrefix(e.key, curVal));
+                        openPanelExpr(dimKey, dimKey, initialExpressionPrefix(e.key, curVal), e.key);
                         return;
                       }
                     }

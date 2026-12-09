@@ -115,6 +115,27 @@ export function initialExpressionPrefix(key: string, currentValue: string): stri
   return `${currentValue}${key}`;
 }
 
+export interface PromotedExpressionGuard {
+  readonly key: string;
+  readonly initial: string;
+  readonly at: number;
+}
+
+/**
+ * Detect a stray trailing `char`/`input` event emitted by the browser for the same keystroke
+ * that just promoted a numeric input into text expression mode (which would otherwise turn `"W"` into `"WW"`).
+ */
+export function isDuplicatePromotedInput(
+  guard: PromotedExpressionGuard | null,
+  nextValue: string,
+  nowMs: number,
+  windowMs = 60,
+): boolean {
+  if (!guard || guard.key.length !== 1) return false;
+  if (nowMs - guard.at > windowMs) return false;
+  return nextValue === `${guard.initial}${guard.key}`;
+}
+
 /** Whether a pasted string contains an expression rather than a plain decimal number. */
 export function isExpressionText(raw: string): boolean {
   const trimmed = raw.trim();
