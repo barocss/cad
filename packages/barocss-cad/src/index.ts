@@ -2099,3 +2099,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeVortexSheddingViv,
+  type VivLockInStatus,
+  type VortexSheddingVivInput,
+  type VortexSheddingVivResult,
+} from './analysis/vortex-shedding-viv.js';
