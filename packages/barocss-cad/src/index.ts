@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTemperatureShiftedK,
+  analyzePolymerExtrusionDie,
+  type ExtrusionDieGeometry,
+  type PolymerMeltMaterialSpec,
+  type ExtrusionDieInput,
+  type ExtrusionDieResult,
+} from './analysis/extrusion-polymer-rheology.js';
