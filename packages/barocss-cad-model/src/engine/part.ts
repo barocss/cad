@@ -449,6 +449,19 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.spokeCount !== undefined ? { spokeCount: node.spokeCount } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'web': return {
+      ...at, kind: 'web', target: ref(node.parent), face: node.face,
+      pattern: node.pattern,
+      ...(node.rows !== undefined ? { rows: node.rows } : {}),
+      ...(node.columns !== undefined ? { columns: node.columns } : {}),
+      ...(node.spokeCount !== undefined ? { spokeCount: node.spokeCount } : {}),
+      ribThickness: structuredClone(node.ribThickness),
+      height: structuredClone(node.height),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.margin !== undefined ? { margin: structuredClone(node.margin) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

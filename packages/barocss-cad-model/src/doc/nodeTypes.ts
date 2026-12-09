@@ -195,6 +195,20 @@ export interface VentNode {
   angle?: number;
   spokeCount?: number;
 }
+export interface WebNode {
+  kind: 'web';
+  parent: BodyRef;
+  face: string;
+  pattern: 'grid' | 'cross' | 'diagonal' | 'radial';
+  rows?: number;
+  columns?: number;
+  spokeCount?: number;
+  ribThickness: Dim;
+  height: Dim;
+  draft?: number;
+  margin?: Dim;
+  angle?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -610,7 +624,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
-  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode | CellGridNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode | WebNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';

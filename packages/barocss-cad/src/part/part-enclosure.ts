@@ -3,6 +3,7 @@
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
+  buildEnclosureWebTools,
   buildLipGrooveTool,
   buildMountingBossTools,
   buildSnapFitTool,
@@ -13,6 +14,7 @@ import {
   type LipGrooveMode,
   type LipGrooveSide,
   type VentPattern,
+  type WebPattern,
 } from '../features/enclosure-features.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { booleanPrismatic } from '../features/prismatic-solid.js';
@@ -341,6 +343,65 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           result = acc;
         }
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps }] };
+      };
+    }
+
+    case 'web': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'web target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'web requires a planar face name');
+      const pattern = f.pattern as WebPattern;
+      if (pattern !== 'grid' && pattern !== 'cross' && pattern !== 'diagonal' && pattern !== 'radial') {
+        fail('INPUT', 'web pattern must be "grid", "cross", "diagonal", or "radial"');
+      }
+      const rows = f.rows === undefined ? 2 : Number(f.rows);
+      const columns = f.columns === undefined ? 2 : Number(f.columns);
+      const spokeCount = f.spokeCount === undefined ? 6 : Number(f.spokeCount);
+      if (!Number.isInteger(rows) || !Number.isInteger(columns) || !Number.isInteger(spokeCount)) {
+        fail('PARAMETER', 'web rows, columns, and spokeCount must be integers');
+      }
+      const ribThickness = dim(f.ribThickness as CadPartDim, 'ribThickness', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
+      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'web draft must be a finite number');
+      const margin = f.margin === undefined ? 0 : dim(f.margin as CadPartDim, 'margin');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'web angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'web target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const tools = buildEnclosureWebTools(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          { pattern, rows, columns, spokeCount, ribThickness, height, draftDeg, margin, angleDeg },
+          at,
+          fail,
+        );
+        let result: Solid;
+        let patternSteps: PatternStep[];
+        if (tools.upright && source.solid.kind === 'upright') {
+          const ribSolid: Solid = { kind: 'upright', solid: tools.upright };
+          result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'union') };
+          patternSteps = [{ op: 'union', solid: ribSolid }];
+        } else {
+          let acc: Solid = source.solid;
+          const ribs = tools.general!;
+          patternSteps = [];
+          for (let i = 0; i < ribs.length; i++) {
+            const ribSolid: Solid = { kind: 'brep', brep: ribs[i] };
+            acc = boolean(acc, ribSolid, 'union', `${at}_w${i}`);
+            patternSteps.push({ op: 'union', solid: ribSolid });
+          }
+          result = acc;
+        }
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'web', fail), patternSteps }] };
       };
     }
 

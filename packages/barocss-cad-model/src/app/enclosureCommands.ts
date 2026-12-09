@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { LipGrooveNode, MountingBossNode, SnapFitNode, VentNode } from '../doc/nodeTypes';
+import type { LipGrooveNode, MountingBossNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -457,9 +457,97 @@ export const ventCommand: Command = {
   },
 };
 
+export const webCommand: Command = {
+  id: 'web',
+  label: 'Web',
+  icon: 'cad-web',
+  group: 'create',
+  keywords: 'web rib grid stiffening ribs enclosure plastic internal ribs cross diagonal radial draft',
+  hint: 'Add a stiffening rib network (Grid, Cross, Diagonal, or Radial) clipped to a planar face boundary with optional mold draft',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face (e.g. an enclosure floor or plate face) to build a stiffening rib web on.'),
+  defaults: (): Values => ({
+    pattern: 'grid',
+    rows: 2,
+    columns: 2,
+    spokeCount: 6,
+    ribThickness: 1.6,
+    height: 8,
+    draft: 0,
+    margin: 0,
+    angle: 0,
+  }),
+  fields: (_ctx, values): Field[] => {
+    const pattern = String(values?.pattern ?? 'grid');
+    return [
+      {
+        key: 'pattern',
+        label: 'Pattern',
+        kind: 'choice',
+        options: [
+          { value: 'grid', label: 'Grid' },
+          { value: 'cross', label: 'Cross (+)' },
+          { value: 'diagonal', label: 'Diagonal (×)' },
+          { value: 'radial', label: 'Radial spokes' },
+        ],
+      },
+      { key: 'rows', label: 'Rows', kind: 'count', min: 0, max: 12, when: () => pattern === 'grid' },
+      { key: 'columns', label: 'Columns', kind: 'count', min: 0, max: 12, when: () => pattern === 'grid' },
+      { key: 'spokeCount', label: 'Spokes', kind: 'count', min: 3, max: 16, when: () => pattern === 'radial' },
+      { key: 'ribThickness', label: 'Rib thickness', kind: 'mm', min: 0.2 },
+      { key: 'height', label: 'Height', kind: 'mm', min: 0.1 },
+      { key: 'draft', label: 'Draft angle', kind: 'deg', min: 0, max: 15, step: 0.5 },
+      { key: 'margin', label: 'Wall inset', kind: 'mm', min: 0 },
+      { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+    ];
+  },
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { nAxis } = faceUVBasis(picked.face.normal);
+    const h = Number(v.height);
+    if (!Number.isFinite(h)) return [];
+    const base = picked.face.centroid;
+    return [
+      { key: 'height', at: [base[0] + nAxis[0] * h, base[1] + nAxis[1] * h, base[2] + nAxis[2] * h] as Vec3, dir: nAxis, min: 0.1 },
+    ];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to build a stiffening rib web on.');
+    const pattern = v.pattern === 'cross' || v.pattern === 'diagonal' || v.pattern === 'radial' ? v.pattern : 'grid';
+    const rows = Math.round(Number(v.rows ?? 2));
+    const columns = Math.round(Number(v.columns ?? 2));
+    const spokeCount = Math.round(Number(v.spokeCount ?? 6));
+    const ribThickness = Number(v.ribThickness);
+    const height = Number(v.height);
+    const draft = Number(v.draft ?? 0);
+    const margin = Number(v.margin ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const node: WebNode = {
+      kind: 'web',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      pattern,
+      ...(pattern === 'grid' ? { rows, columns } : {}),
+      ...(pattern === 'radial' ? { spokeCount } : {}),
+      ribThickness,
+      height,
+      ...(draft > 0 ? { draft } : {}),
+      ...(margin > 0 ? { margin } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
   snapFitCommand,
   ventCommand,
+  webCommand,
 ];

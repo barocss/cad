@@ -28,6 +28,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'snap-fit',
   'lip-groove',
   'vent',
+  'web',
   'attached-rib',
   'rib',
   'thicken',
