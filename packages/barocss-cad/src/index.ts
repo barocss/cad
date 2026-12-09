@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  nestSheetParts,
+  nestPartFromFlatPattern,
+  exportTrueShapeNestSvg,
+  type NestXY,
+  type NestPartInput,
+  type SheetStockSpec,
+  type NestingOptions,
+  type PlacedNestPart,
+  type NestedSheetReport,
+  type UnplacedNestPart,
+  type SheetNestingReport,
+} from './frame-sheet/sheet-nesting.js';
