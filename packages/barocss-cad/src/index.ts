@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateLaserCuttingOptics,
+  type LaserCuttingMaterial,
+  type LaserCuttingOpticsInput,
+  type LaserCuttingOpticsResult,
+} from './analysis/laser-cutting-optics.js';
