@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRadarRangeEquation,
+  type RadarRangeEquationInput,
+  type RadarRangeEquationResult,
+} from './analysis/radar-link-range-equation.js';
