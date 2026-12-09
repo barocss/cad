@@ -2085,3 +2085,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeStressTensor3D,
+  decodeStrainGaugeRosette,
+  type StressTensor3D,
+  type FailureMaterialLimits,
+  type StressTensor3DResult,
+  type StrainRosetteKind,
+  type StrainRosetteSpec,
+  type StrainRosetteResult,
+} from './analysis/stress-tensor-rosette.js';
