@@ -2081,3 +2081,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMoldDraftAndUndercuts,
+  extractPartingLines,
+  findOptimalMoldPullDirection,
+  type MoldFaceDraftClass,
+  type MoldSide,
+  type MoldFaceAnalysis,
+  type PartingEdgeInfo,
+  type PartingLoop,
+  type PartingLineReport,
+  type MoldAnalysisOptions,
+  type MoldDraftUndercutReport,
+  type MoldPullDirectionScore,
+  type MoldOptimalPullReport,
+} from './analysis/mold-tooling.js';
