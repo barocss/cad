@@ -2108,3 +2108,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateCurvedBeamWinkler,
+  type CurvedBeamSection,
+  type CurvedBeamInput,
+  type CurvedBeamResult,
+} from './analysis/curved-beam-winkler.js';
