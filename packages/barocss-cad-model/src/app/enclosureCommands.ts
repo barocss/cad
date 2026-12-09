@@ -179,6 +179,21 @@ export const lipGrooveCommand: Command = {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Rim face', text: picked.faceName, done: true }] : [];
   },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const lipHeight = Number(v.lipHeight);
+    const lipThickness = Number(v.lipThickness);
+    if (!Number.isFinite(lipHeight) || !Number.isFinite(lipThickness)) return [];
+    const sign = v.mode === 'groove' ? -1 : 1;
+    const hDir: Vec3 = [nAxis[0] * sign || 0, nAxis[1] * sign || 0, nAxis[2] * sign || 0];
+    const c = picked.face.centroid;
+    return [
+      { key: 'lipHeight', at: [c[0] + hDir[0] * lipHeight, c[1] + hDir[1] * lipHeight, c[2] + hDir[2] * lipHeight], dir: hDir, min: 0.1, step: 0.5 },
+      { key: 'lipThickness', at: [c[0] + uAxis[0] * lipThickness, c[1] + uAxis[1] * lipThickness, c[2] + uAxis[2] * lipThickness], dir: uAxis, min: 0.1, step: 0.1 },
+    ];
+  },
   build: (ctx, v) => {
     const picked = selectedPlanarFace(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', 'Select the open rim face of a shelled enclosure body.');
@@ -339,6 +354,36 @@ export const ventCommand: Command = {
       ...(picked ? [{ label: 'Face', text: picked.faceName, done: true }] : []),
       ...(sketches.length === 1 ? [{ label: 'Outline', text: `Sketch ${sketches[0] + 1}`, done: true }] : []),
     ];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const hasSketch = pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length === 1;
+    if (hasSketch) {
+      const slot = Number(v.slotWidth);
+      if (!Number.isFinite(slot)) return [];
+      const c = picked.face.centroid;
+      return [{ key: 'slotWidth', at: [c[0] + uAxis[0] * slot, c[1] + uAxis[1] * slot, c[2] + uAxis[2] * slot], dir: uAxis, min: 0.3, step: 0.2 }];
+    }
+    const u = Number(v.x), w = Number(v.y), width = Number(v.width), height = Number(v.height);
+    if (![u, w, width].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const halfW = width / 2;
+    const out = [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      { key: 'width', at: [base[0] + uAxis[0] * halfW, base[1] + uAxis[1] * halfW, base[2] + uAxis[2] * halfW] as Vec3, dir: uAxis, scale: 2, min: 2 },
+    ];
+    if (v.boundary !== 'circle' && Number.isFinite(height)) {
+      const halfH = height / 2;
+      out.push({ key: 'height', at: [base[0] + vAxis[0] * halfH, base[1] + vAxis[1] * halfH, base[2] + vAxis[2] * halfH] as Vec3, dir: vAxis, scale: 2, min: 2 });
+    }
+    return out;
   },
   build: (ctx, v) => {
     const picked = selectedPlanarFace(ctx);
