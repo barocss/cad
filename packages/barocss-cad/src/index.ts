@@ -2104,3 +2104,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCycloneSeparator,
+  type CycloneGeometryFamily,
+  type ParticleSizeBin,
+  type CycloneSeparatorInput,
+  type ParticleBinEfficiencyResult,
+  type CycloneSeparatorResult,
+} from './analysis/cyclone-separator.js';
