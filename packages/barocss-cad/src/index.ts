@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeZiviVoidFraction,
+  computeHomogeneousVoidFraction,
+  analyzeTwoPhasePipeFlow,
+  type TwoPhaseViscosityRegime,
+  type HorizontalFlowRegime,
+  type TwoPhasePipeFlowInput,
+  type TwoPhasePipeFlowResult,
+} from './analysis/refrigerant-two-phase-flow.js';
