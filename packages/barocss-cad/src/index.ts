@@ -2081,3 +2081,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  SHAFT_MATERIALS,
+  analyzeSteppedShaft,
+  type ShaftMaterialId,
+  type ShaftSurfaceFinish,
+  type ShaftMaterialSpec,
+  type SteppedShaftSegmentSpec,
+  type SteppedShaftLoadSpec,
+  type SteppedShaftAnalysisSpec,
+  type ShaftStationResult,
+  type SteppedShaftAnalysisResult,
+} from './machine/shaft-analysis.js';
