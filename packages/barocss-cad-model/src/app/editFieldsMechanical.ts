@@ -606,6 +606,13 @@ export function editFieldsMechanical(
       }
       return out;
     }
+    case 'sheet-jog': {
+      type J = Extract<ModelNode, { kind: 'sheet-jog' }>;
+      number('offset', 'Step offset', 'mm', (n, ctx) => ctx.num((n as J).offset ?? 10), (n, v) => ({ ...(n as J), offset: v }));
+      number('length', 'Return length', 'mm', (n, ctx) => ctx.num((n as J).length ?? 15), (n, v) => ({ ...(n as J), length: v }));
+      number('angle', 'Bend angle', '°', n => (n as J).angle ?? 90, (n, v) => ({ ...(n as J), angle: v }));
+      return out;
+    }
     case 'sheet-path-flange': {
       type PF = Extract<ModelNode, { kind: 'sheet-path-flange' }>;
       if (node.height !== undefined) number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as PF).height ?? 20), (n, v) => ({ ...(n as PF), height: v }));

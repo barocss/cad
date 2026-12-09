@@ -336,6 +336,75 @@ export function hemSection(id: string, thickness: number, radius: number, angle:
   return { segments, names, center: c };
 }
 
+/** A two-bend sheet-metal jog (Z-bend / offset flange) section in the edge frame. */
+export interface JogSection {
+  readonly segments: readonly ProfileSegmentInput[];
+  readonly names: readonly string[];
+  readonly center1: XY;
+  readonly center2: XY;
+  readonly riser: number;
+}
+
+/**
+ * The section of a sheet-metal jog (Z-bend / offset flange) in its edge frame:
+ * plate lies at x ≤ 0 between y = −T and picked skin y = 0; bend 1 turns UP by `angle` (0 < angle ≤ π/2)
+ * with inner radius R, rises along a straight riser leg of length `riser = (offset - (2R + T)(1 - cos θ)) / sin θ`,
+ * bend 2 turns DOWN by `angle` back parallel to the plate (outer radius R + T on top skin, inner radius R on bottom skin),
+ * and continues for `length` mm as a parallel return flange at y = offset (bottom at offset − T).
+ */
+export function jogSection(
+  id: string,
+  thickness: number,
+  radius: number,
+  angle: number,
+  offset: number,
+  length: number,
+): JogSection {
+  const T = thickness, R = radius;
+  const s = Math.sin(angle), k = Math.cos(angle);
+  const minOffset = (2 * R + T) * (1 - k);
+  const riser = (offset - minOffset) / s;
+  const c1: XY = [0, R];
+  const p1i: XY = [R * s, R * (1 - k)];
+  const p1o: XY = [(R + T) * s, R - (R + T) * k];
+  const d: XY = [k, s];
+  const p2oStart: XY = [p1i[0] + riser * d[0], p1i[1] + riser * d[1]];
+  const p2iStart: XY = [p1o[0] + riser * d[0], p1o[1] + riser * d[1]];
+  const c2: XY = [p2oStart[0] + (R + T) * s, p2oStart[1] - (R + T) * k];
+  const p2oEnd: XY = [c2[0], offset];
+  const p2iEnd: XY = [c2[0], offset - T];
+  const tipTop: XY = [c2[0] + length, offset];
+  const tipBot: XY = [c2[0] + length, offset - T];
+
+  const segments: ProfileSegmentInput[] = [
+    { kind: 'line', start: [0, -T] },
+    { kind: 'arc', start: [0, 0], center: c1, direction: 'ccw' },
+  ];
+  const names: string[] = [`${id}.root`, `${id}.bend1.inner`];
+
+  if (riser > 1e-6) {
+    segments.push({ kind: 'line', start: p1i });
+    names.push(`${id}.riser.inner`);
+  }
+  segments.push(
+    { kind: 'arc', start: p2oStart, center: c2, direction: 'cw' },
+    { kind: 'line', start: p2oEnd },
+    { kind: 'line', start: tipTop },
+    { kind: 'line', start: tipBot },
+    { kind: 'arc', start: p2iEnd, center: c2, direction: 'ccw' },
+  );
+  names.push(`${id}.bend2.outer`, `${id}.leg.top`, `${id}.tip`, `${id}.leg.bottom`, `${id}.bend2.inner`);
+
+  if (riser > 1e-6) {
+    segments.push({ kind: 'line', start: p2iStart });
+    names.push(`${id}.riser.outer`);
+  }
+  segments.push({ kind: 'arc', start: p1o, center: c1, direction: 'cw' });
+  names.push(`${id}.bend1.outer`);
+
+  return { segments, names, center1: c1, center2: c2, riser };
+}
+
 // ---- bend tables (R12.4, D120) ------------------------------------------------------------------------------------------
 /** Where a table's values come from: a named source (its page, the date it was read), cited by id from its rows. */
 export interface BendTableSource { readonly id: string; readonly label: string; readonly url?: string; readonly read?: string; readonly note?: string }
