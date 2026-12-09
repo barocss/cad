@@ -2104,3 +2104,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateBemRotor,
+  type BemRotorMode,
+  type BemBladeStationInput,
+  type BemRotorInput,
+  type BemStationResult,
+  type BemRotorResult,
+} from './analysis/propeller-blade-bem.js';
