@@ -2099,3 +2099,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHydraulicAccumulator,
+  analyzeWaterHammerSurge,
+  type HydraulicAccumulatorInput,
+  type HydraulicAccumulatorResult,
+  type WaterHammerRegime,
+  type WaterHammerSurgeInput,
+  type WaterHammerSurgeResult,
+} from './analysis/hydraulic-accumulator-surge.js';
