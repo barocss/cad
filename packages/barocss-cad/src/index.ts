@@ -2112,3 +2112,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  isentropicAreaRatio,
+  solveMachFromAreaRatio,
+  evaluateNormalShock,
+  evaluateDeLavalNozzle,
+  type NozzleMachBranch,
+  type NozzleExpansionRegime,
+  type NormalShockResult,
+  type DeLavalNozzleInput,
+  type DeLavalNozzleResult,
+} from './analysis/supersonic-nozzle-flow.js';
