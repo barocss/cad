@@ -4,7 +4,7 @@ import { curveLength, curvePlaneCrossings, directOps, domainsOf, geometryOf, sur
 import { SEW_TOLERANCE_LABEL } from '@barocss/cad-model/engine/sew';
 import { directThickenGuidance } from './directThickenGuidance';
 import { directExtendGuidance } from './directExtendGuidance';
-import { inspectSurfacePoint, surfaceIsoScope } from './surfaceInspection';
+import { defaultSmoothParameter, formatSurfaceAnalysisError, inspectSurfacePoint, surfaceIsoScope } from './surfaceInspection';
 import { DirectPoleEditor, type PoleControls } from './DirectPoleEditor';
 import { TwoCurveRoles } from './TwoCurveRoles';
 import { AuditDisclosure } from './AuditDisclosure';
@@ -338,15 +338,19 @@ function SurfaceParameter({ label, axis, range, value, onChange, split = false, 
 /** A surface at (u, v): point, normal and curvatures, only inside its native domain. */
 function SurfacePoint({ id, direct, u, v }: { id: string; direct: DirectGeometry; u: [number, number]; v: [number, number] }) {
   const scope = `${u.join(',')}:${v.join(',')}`;
-  const [uText, setUText] = useDirectDraft(direct, id, `inspect-u-${scope}`, String((u[0] + u[1]) / 2));
-  const [vText, setVText] = useDirectDraft(direct, id, `inspect-v-${scope}`, String((v[0] + v[1]) / 2));
+  const obj = direct.objects.find(o => o.id === id);
+  const geom = obj ? geometryOf(direct, obj) : null;
+  const initialU = geom?.kind === 'surface' ? defaultSmoothParameter(geom.knotsU, geom.degreeU, u) : (u[0] + u[1]) / 2;
+  const initialV = geom?.kind === 'surface' ? defaultSmoothParameter(geom.knotsV, geom.degreeV, v) : (v[0] + v[1]) / 2;
+  const [uText, setUText] = useDirectDraft(direct, id, `inspect-u-${scope}`, String(initialU));
+  const [vText, setVText] = useDirectDraft(direct, id, `inspect-v-${scope}`, String(initialV));
   const atU = finiteParameter(uText), atV = finiteParameter(vText);
   const valid = atU !== null && atV !== null && atU >= u[0] && atU <= u[1] && atV >= v[0] && atV <= v[1];
   return <>
     <div className="card-title" style={{ marginTop: 8 }}>AT (U, V)</div>
     <SurfaceParameter label="u" axis="u" range={u} value={uText} onChange={setUText} descriptionId={`direct-inspect-${encodeURIComponent(id)}-u`} />
     <SurfaceParameter label="v" axis="v" range={v} value={vText} onChange={setVText} descriptionId={`direct-inspect-${encodeURIComponent(id)}-v`} />
-    {valid && <Analysis run={() => { const a = inspectSurfacePoint(direct, id, atU, atV); return [['Region', a.region], ['Point', a.point.map(x => fmtNum(x, 3)).join(', ')], ['Normal', a.normal.map(x => fmtNum(x, 4)).join(', ')], ['Mean curvature', `${fmtNum(a.mean, 6)} /mm`], ['Gaussian', `${fmtNum(a.gaussian, 8)} /mm²`]]; }} />}
+    {valid && <Analysis formatError={formatSurfaceAnalysisError} run={() => { const a = inspectSurfacePoint(direct, id, atU, atV); return [['Region', a.region], ['Point', a.point.map(x => fmtNum(x, 3)).join(', ')], ['Normal', a.normal.map(x => fmtNum(x, 4)).join(', ')], ['Mean curvature', `${fmtNum(a.mean, 6)} /mm`], ['Gaussian', `${fmtNum(a.gaussian, 8)} /mm²`]]; }} />}
   </>;
 }
 
