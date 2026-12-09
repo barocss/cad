@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  SANDWICH_CORE_MATERIALS,
+  analyzeSandwichPanelBending,
+  type SandwichCoreMaterialId,
+  type SandwichCoreMaterial,
+  type SandwichLoadingKind,
+  type SandwichPanelBendingSpec,
+  type SandwichPanelBendingResult,
+} from './analysis/sandwich-panel-mechanics.js';
