@@ -16,11 +16,31 @@ import { refusal } from '../engine/refusal';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 /** The sheet's rules as fields: the K-factor's label says its prefill is an estimate. */
-const ruleFields: Field[] = [
+const ruleFields: readonly Field[] = [
   { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 }, { key: 'r', label: 'Bend radius (inner)', kind: 'mm', min: 0.1 },
   { key: 'k', label: 'K-factor (0.5: estimate)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
 ];
+const UP_DOWN_NORMAL_OPTIONS = [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] as const;
+const UP_DOWN_OUTWARD_OPTIONS = [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] as const;
+const SHEET_PLATE_FIELDS: readonly Field[] = [
+  ...ruleFields,
+  { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'up', label: 'Along the normal' }, { value: 'down', label: 'Against it' }] },
+];
+const SHEET_PROFILE_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'l', label: 'L bracket' }, { value: 'u', label: 'U channel' }, { value: 'z', label: 'Z' }, { value: 'hat', label: 'Hat' }] },
+  { key: 'a', label: 'Base (outside)', kind: 'mm', min: 1 }, { key: 'b', label: 'Leg (outside)', kind: 'mm', min: 1 },
+  { key: 'c', label: 'Lip', kind: 'mm', min: 1, when: (v: Values) => v.shape === 'z' || v.shape === 'hat' },
+  { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 179, step: 5, when: (v: Values) => v.shape === 'l' },
+  { key: 'w', label: 'Width (along Y)', kind: 'mm', min: 1 },
+  ...ruleFields,
+  { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
+];
 const RULES = { t: 1.5, r: 1.5, k: 0.5 } as const;
+const SHEET_PLATE_DEFAULTS: Values = { ...RULES, side: 'up' };
+const SHEET_FLANGE_DEFAULTS: Values = { length: 20, angle: 90, direction: 'up', position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0, cornerOverlap: 'none', cornerGap: 0.2, overlapRatio: 0.5 };
+const SHEET_BEAD_DEFAULTS: Values = { width: 8, depth: 2.5, draftAngle: 15, filletRadius: 0.5, endCondition: 'rounded', direction: 'up' };
+const SHEET_PERFORATE_DEFAULTS: Values = { pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, pitchY: 0, margin: 2, bendMargin: 4, angle: 0 };
+const SHEET_HEM_DEFAULTS: Values = { hemType: 'open', direction: 'up', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 };
 function rulesOf(v: Values): { thickness: number; bendRadius: number; kFactor: number } {
   const thickness = Number(v.t), bendRadius = Number(v.r), kFactor = Number(v.k);
   if (!(thickness > 0) || !(bendRadius > 0)) throw refusal('SHEET_VALUE', 'Give the sheet a thickness and a bend radius above 0.');
@@ -32,8 +52,8 @@ export const sheetPlateCommand: Command = {
   id: 'sheet-plate', label: 'Sheet plate', icon: 'cad-sheet-plate', group: 'create', keywords: 'sheet metal base flange plate blank tab',
   hint: 'A sheet-metal plate from a finished sketch, carrying the sheet’s rules (thickness, bend radius, K-factor; the prefilled values are estimates)',
   available: ctx => oneProfile(ctx) ? ok : no('Finish a sketch first, or pick one sketch (in the viewport or the History).'),
-  fields: () => [...ruleFields, { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'up', label: 'Along the normal' }, { value: 'down', label: 'Against it' }] }],
-  defaults: () => ({ ...RULES, side: 'up' }),
+  fields: () => SHEET_PLATE_FIELDS,
+  defaults: () => SHEET_PLATE_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = oneProfile(ctx);
     if (!p) return [];
@@ -80,15 +100,7 @@ export const sheetProfileCommand: Command = {
   id: 'sheet-profile', label: 'Sheet profile', icon: 'cad-sheet-profile', group: 'create', keywords: 'sheet metal bracket angle channel l u z hat contour bend',
   hint: 'A bent sheet-metal profile — an L bracket, a U channel, a Z or a hat — its bends at the sheet’s radius, standing on the XZ plane',
   available: () => ok,
-  fields: () => [
-    { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'l', label: 'L bracket' }, { value: 'u', label: 'U channel' }, { value: 'z', label: 'Z' }, { value: 'hat', label: 'Hat' }] },
-    { key: 'a', label: 'Base (outside)', kind: 'mm', min: 1 }, { key: 'b', label: 'Leg (outside)', kind: 'mm', min: 1 },
-    { key: 'c', label: 'Lip', kind: 'mm', min: 1, when: (v: Values) => v.shape === 'z' || v.shape === 'hat' },
-    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 179, step: 5, when: (v: Values) => v.shape === 'l' },
-    { key: 'w', label: 'Width (along Y)', kind: 'mm', min: 1 },
-    ...ruleFields,
-    { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
-  ],
+  fields: () => SHEET_PROFILE_FIELDS,
   defaults: ctx => {
     const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity);
     return { shape: 'l', a: 40, b: 30, c: 12, angle: 90, w: 30, ...RULES, x: Number.isFinite(right) ? Math.round(right + 16) : 0, y: 0, z: 0 };
@@ -150,8 +162,97 @@ function flangeEdgeProblem(pick: ReturnType<typeof sheetEdge>): string | null {
   return !pick.edge.straight && pick.edge.nativeCircle ? FLANGE_CURVED_PICK : null;
 }
 
-const POSITIONS = [{ value: 'material-inside', label: 'Material inside' }, { value: 'material-outside', label: 'Material outside' }, { value: 'bend-outside', label: 'Bend outside' }];
-const MEASURES = [{ value: 'outer', label: 'Outer sharp' }, { value: 'inner', label: 'Inner sharp' }, { value: 'tangent', label: 'From the bend' }];
+const POSITIONS = [{ value: 'material-inside', label: 'Material inside' }, { value: 'material-outside', label: 'Material outside' }, { value: 'bend-outside', label: 'Bend outside' }] as const;
+const MEASURES = [{ value: 'outer', label: 'Outer sharp' }, { value: 'inner', label: 'Inner sharp' }, { value: 'tangent', label: 'From the bend' }] as const;
+
+const SHEET_FLANGE_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Length', kind: 'mm', min: 0.1 }, { key: 'angle', label: 'Angle', kind: 'deg', min: 1, max: 179, step: 5 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_NORMAL_OPTIONS },
+  { key: 'position', label: 'Position', kind: 'choice', options: POSITIONS }, { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
+  { key: 'r', label: 'Bend radius (0: the sheet\u2019s)', kind: 'mm', min: 0 },
+  { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 }, { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+  { key: 'relief', label: 'Relief', kind: 'choice', options: [{ value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }, { value: 'none', label: 'None' }], when: (v: Values) => Number(v.o0) > 0 || Number(v.o1) > 0 },
+  { key: 'rw', label: 'Relief width (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
+  { key: 'rd', label: 'Relief depth (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
+  { key: 'cornerOverlap', label: 'Corner overlap', kind: 'choice', options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }] },
+  { key: 'cornerGap', label: 'Corner gap', kind: 'mm', min: 0.01, when: (v: Values) => v.cornerOverlap !== undefined && v.cornerOverlap !== 'none' },
+  { key: 'overlapRatio', label: 'Overlap ratio', kind: 'ratio', min: 0.05, max: 0.95, step: 0.05, when: (v: Values) => v.cornerOverlap === 'partial' },
+];
+const SHEET_CORNER_RELIEF_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }] },
+  { key: 'size', label: 'Size (default R + T)', kind: 'mm', min: 0.1 },
+];
+const SHEET_PATH_FLANGE_FIELDS: readonly Field[] = [
+  { key: 'height', label: 'Flange height', kind: 'mm', min: 0.1 },
+  { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 179, step: 5 },
+  { key: 'position', label: 'Position (attached)', kind: 'choice', options: POSITIONS },
+  { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_NORMAL_OPTIONS },
+  { key: 'width', label: 'Base width (standalone)', kind: 'mm', min: 0.5 },
+  { key: 't', label: 'Thickness (standalone)', kind: 'mm', min: 0.1 },
+  { key: 'r', label: 'Bend radius (0: sheet default)', kind: 'mm', min: 0 },
+  { key: 'k', label: 'K-factor (standalone)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
+  { key: 'side', label: 'Side (standalone)', kind: 'choice', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }] },
+];
+const SHEET_BEAD_FIELDS: readonly Field[] = [
+  { key: 'width', label: 'Width', kind: 'mm', min: 0.5 },
+  { key: 'depth', label: 'Depth', kind: 'mm', min: 0.2 },
+  { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: 0, max: 45, step: 1 },
+  { key: 'filletRadius', label: 'Fillet radius', kind: 'mm', min: 0 },
+  { key: 'endCondition', label: 'End condition', kind: 'choice', options: [{ value: 'rounded', label: 'Rounded' }, { value: 'lance', label: 'Lance' }, { value: 'flat', label: 'Flat' }] },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_OUTWARD_OPTIONS },
+];
+const SHEET_LOUVER_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Length', kind: 'mm', min: 4 },
+  { key: 'width', label: 'Width', kind: 'mm', min: 1 },
+  { key: 'height', label: 'Height', kind: 'mm', min: 1 },
+  { key: 'count', label: 'Louvers', kind: 'count', min: 1, max: 12 },
+  { key: 'spacing', label: 'Spacing', kind: 'mm', min: 2, when: (v: Values) => Number(v.count ?? 1) > 1 },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_OUTWARD_OPTIONS },
+  { key: 'u', label: 'Centre U', kind: 'mm' },
+  { key: 'v', label: 'Centre V', kind: 'mm' },
+];
+const SHEET_PERFORATE_FIELDS: readonly Field[] = [
+  { key: 'pattern', label: 'Pattern', kind: 'choice', options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }] },
+  { key: 'holeSize', label: 'Hole size', kind: 'mm', min: 0.2 },
+  { key: 'slotLength', label: 'Slot length', kind: 'mm', min: 0.4, when: (v: Values) => v.pattern === 'slotted' },
+  { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.3 },
+  { key: 'pitchY', label: 'Row pitch (0: match Pitch)', kind: 'mm', min: 0 },
+  { key: 'margin', label: 'Margin', kind: 'mm', min: 0 },
+  { key: 'bendMargin', label: 'Bend clearance', kind: 'mm', min: 0 },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+];
+const SHEET_HEM_FIELDS: readonly Field[] = [
+  { key: 'hemType', label: 'Hem type', kind: 'choice', options: [
+    { value: 'open', label: 'Open (180° + gap)' },
+    { value: 'closed', label: 'Closed (flat 180°)' },
+    { value: 'teardrop', label: 'Teardrop' },
+    { value: 'rolled', label: 'Rolled' },
+  ] },
+  { key: 'length', label: 'Length', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => v.hemType !== 'rolled' },
+  { key: 'gap', label: 'Gap', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => (v.hemType ?? 'open') === 'open' },
+  { key: 'radius', label: 'Roll radius', kind: 'mm', min: 0.5, step: 0.5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
+  { key: 'angle', label: 'Roll angle', kind: 'deg', min: 185, max: 270, step: 5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_NORMAL_OPTIONS },
+  { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+  { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+];
+const SHEET_JOG_FIELDS: readonly Field[] = [
+  { key: 'offset', label: 'Step offset', kind: 'mm', min: 1, step: 0.5 },
+  { key: 'length', label: 'Return length', kind: 'mm', min: 0.5, step: 0.5 },
+  { key: 'angle', label: 'Bend angle', kind: 'deg', min: 15, max: 90, step: 5 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_NORMAL_OPTIONS },
+  { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+  { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+];
+const SHEET_BEND_FIELDS: readonly Field[] = [
+  { key: 'distance', label: 'Bend distance', kind: 'mm', min: 1, step: 1 },
+  { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 175, step: 5 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_NORMAL_OPTIONS },
+  { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+  { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+];
 
 const finite3 = (p: readonly number[] | undefined): p is Vec3 =>
   !!p && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
@@ -342,20 +443,8 @@ export const sheetFlangeCommand: Command = {
   id: 'sheet-flange', label: 'Flange', icon: 'cad-sheet-flange', group: 'modify', keywords: 'sheet metal edge flange bend tab lip return',
   hint: 'Bend a flange up from a straight edge of a sheet: its length, angle and position, part width with reliefs at its ends',
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
-  fields: () => [
-    { key: 'length', label: 'Length', kind: 'mm', min: 0.1 }, { key: 'angle', label: 'Angle', kind: 'deg', min: 1, max: 179, step: 5 },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
-    { key: 'position', label: 'Position', kind: 'choice', options: POSITIONS }, { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
-    { key: 'r', label: 'Bend radius (0: the sheet\u2019s)', kind: 'mm', min: 0 },
-    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 }, { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
-    { key: 'relief', label: 'Relief', kind: 'choice', options: [{ value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }, { value: 'none', label: 'None' }], when: (v: Values) => Number(v.o0) > 0 || Number(v.o1) > 0 },
-    { key: 'rw', label: 'Relief width (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
-    { key: 'rd', label: 'Relief depth (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
-    { key: 'cornerOverlap', label: 'Corner overlap', kind: 'choice', options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }] },
-    { key: 'cornerGap', label: 'Corner gap', kind: 'mm', min: 0.01, when: (v: Values) => v.cornerOverlap !== undefined && v.cornerOverlap !== 'none' },
-    { key: 'overlapRatio', label: 'Overlap ratio', kind: 'ratio', min: 0.05, max: 0.95, step: 0.05, when: (v: Values) => v.cornerOverlap === 'partial' },
-  ],
-  defaults: () => ({ length: 20, angle: 90, direction: 'up', position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0, cornerOverlap: 'none', cornerGap: 0.2, overlapRatio: 0.5 }),
+  fields: () => SHEET_FLANGE_FIELDS,
+  defaults: () => SHEET_FLANGE_DEFAULTS,
   steps: ctx => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? FLANGE_PICK, done: !problem }];
@@ -396,7 +485,7 @@ export const sheetCornerReliefCommand: Command = {
   id: 'sheet-corner-relief', label: 'Corner relief', icon: 'cad-sheet-corner', group: 'modify', keywords: 'sheet metal corner relief notch cut',
   hint: 'Cut a square or round relief off a sheet plate\u2019s corner (pick its corner edge) so the flanges of its two edges clear each other',
   available: ctx => sheetEdge(ctx) ? ok : no('Pick the edge of a sheet plate\u2019s corner (between its two thickness faces).'),
-  fields: () => [{ key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }] }, { key: 'size', label: 'Size (default R + T)', kind: 'mm', min: 0.1 }],
+  fields: () => SHEET_CORNER_RELIEF_FIELDS,
   defaults: ctx => { const p = sheetEdge(ctx), b = p?.body.sheet; return { shape: 'square', size: b ? +(b.bendRadius + b.thickness).toFixed(6) : 3 }; },
   steps: ctx => { const p = sheetEdge(ctx); return [{ label: 'Corner', text: p ? p.edge.names[0] : 'pick a corner edge of a sheet', done: !!p }]; },
   handles: (ctx, v): HandleSpec[] => {
@@ -481,18 +570,7 @@ export const sheetPathFlangeCommand: Command = {
   id: 'sheet-path-flange', label: 'Path flange', icon: 'cad-sheet-path-flange', group: 'modify', keywords: 'sheet metal path flange sweep contour curved rim bead',
   hint: 'Sweep a sheet-metal flange along connected sheet edges (lines and tangent arcs) or a sketch path',
   available: ctx => (pathFlangeEdges(ctx) || oneProfile(ctx)) ? ok : no('Pick connected edges on a sheet body, or pick a finished sketch path.'),
-  fields: () => [
-    { key: 'height', label: 'Flange height', kind: 'mm', min: 0.1 },
-    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 179, step: 5 },
-    { key: 'position', label: 'Position (attached)', kind: 'choice', options: POSITIONS },
-    { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
-    { key: 'width', label: 'Base width (standalone)', kind: 'mm', min: 0.5 },
-    { key: 't', label: 'Thickness (standalone)', kind: 'mm', min: 0.1 },
-    { key: 'r', label: 'Bend radius (0: sheet default)', kind: 'mm', min: 0 },
-    { key: 'k', label: 'K-factor (standalone)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
-    { key: 'side', label: 'Side (standalone)', kind: 'choice', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }] },
-  ],
+  fields: () => SHEET_PATH_FLANGE_FIELDS,
   defaults: ctx => ({
     height: 18,
     angle: 90,
@@ -590,15 +668,8 @@ export const sheetBeadCommand: Command = {
   id: 'sheet-bead', label: 'Bead', icon: 'cad-sheet-bead', group: 'modify', keywords: 'sheet metal bead rib stiffener form lance louver emboss',
   hint: 'Form a stiffening bead along a sketch path (or centered across a picked sheet face)',
   available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one sketch path).'),
-  fields: () => [
-    { key: 'width', label: 'Width', kind: 'mm', min: 0.5 },
-    { key: 'depth', label: 'Depth', kind: 'mm', min: 0.2 },
-    { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: 0, max: 45, step: 1 },
-    { key: 'filletRadius', label: 'Fillet radius', kind: 'mm', min: 0 },
-    { key: 'endCondition', label: 'End condition', kind: 'choice', options: [{ value: 'rounded', label: 'Rounded' }, { value: 'lance', label: 'Lance' }, { value: 'flat', label: 'Flat' }] },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] },
-  ],
-  defaults: () => ({ width: 8, depth: 2.5, draftAngle: 15, filletRadius: 0.5, endCondition: 'rounded', direction: 'up' }),
+  fields: () => SHEET_BEAD_FIELDS,
+  defaults: () => SHEET_BEAD_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = sheetBeadPick(ctx);
     if (!p) return [];
@@ -676,17 +747,7 @@ export const sheetLouverCommand: Command = {
   id: 'sheet-louver', label: 'Louver', icon: 'cad-sheet-louver', group: 'modify', keywords: 'sheet metal louver vent hood stamp form air cooling slot',
   hint: 'Stamp a directional ventilation louver (or stacked array of louvers) on a planar sheet-metal skin face',
   available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
-  fields: (_ctx, v) => [
-    { key: 'length', label: 'Length', kind: 'mm', min: 4 },
-    { key: 'width', label: 'Width', kind: 'mm', min: 1 },
-    { key: 'height', label: 'Height', kind: 'mm', min: 1 },
-    { key: 'count', label: 'Louvers', kind: 'count', min: 1, max: 12 },
-    { key: 'spacing', label: 'Spacing', kind: 'mm', min: 2, when: () => Number(v?.count ?? 1) > 1 },
-    { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] },
-    { key: 'u', label: 'Centre U', kind: 'mm' },
-    { key: 'v', label: 'Centre V', kind: 'mm' },
-  ],
+  fields: () => SHEET_LOUVER_FIELDS,
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
     const T = p?.body.sheet?.thickness ?? 1.5;
@@ -755,17 +816,8 @@ export const sheetPerforateCommand: Command = {
   id: 'sheet-perforate', label: 'Perforate', icon: 'cad-sheet-perforate', group: 'modify', keywords: 'sheet metal perforate pattern hole hex round square slot vent grille',
   hint: 'Perforate a planar sheet face with a hex, round, square, or slotted pattern strictly inside an optional closed sketch boundary',
   available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one closed sketch boundary).'),
-  fields: () => [
-    { key: 'pattern', label: 'Pattern', kind: 'choice', options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }] },
-    { key: 'holeSize', label: 'Hole size', kind: 'mm', min: 0.2 },
-    { key: 'slotLength', label: 'Slot length', kind: 'mm', min: 0.4, when: (v: Values) => v.pattern === 'slotted' },
-    { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.3 },
-    { key: 'pitchY', label: 'Row pitch (0: match Pitch)', kind: 'mm', min: 0 },
-    { key: 'margin', label: 'Margin', kind: 'mm', min: 0 },
-    { key: 'bendMargin', label: 'Bend clearance', kind: 'mm', min: 0 },
-    { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
-  ],
-  defaults: () => ({ pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, pitchY: 0, margin: 2, bendMargin: 4, angle: 0 }),
+  fields: () => SHEET_PERFORATE_FIELDS,
+  defaults: () => SHEET_PERFORATE_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = sheetBeadPick(ctx);
     if (!p) return [];
@@ -879,22 +931,8 @@ export const sheetHemCommand: Command = {
   id: 'sheet-hem', label: 'Hem', icon: 'cad-sheet-hem', group: 'modify', keywords: 'sheet metal hem fold rolled teardrop open closed safety edge',
   hint: 'Fold a straight sheet-metal edge back onto itself (Open, Closed, Teardrop, or Rolled) with exact flat-pattern unfolding',
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
-  fields: () => [
-    { key: 'hemType', label: 'Hem type', kind: 'choice', options: [
-      { value: 'open', label: 'Open (180° + gap)' },
-      { value: 'closed', label: 'Closed (flat 180°)' },
-      { value: 'teardrop', label: 'Teardrop' },
-      { value: 'rolled', label: 'Rolled' },
-    ] },
-    { key: 'length', label: 'Length', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => v.hemType !== 'rolled' },
-    { key: 'gap', label: 'Gap', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => (v.hemType ?? 'open') === 'open' },
-    { key: 'radius', label: 'Roll radius', kind: 'mm', min: 0.5, step: 0.5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
-    { key: 'angle', label: 'Roll angle', kind: 'deg', min: 185, max: 270, step: 5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
-    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
-    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
-  ],
-  defaults: () => ({ hemType: 'open', direction: 'up', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 }),
+  fields: () => SHEET_HEM_FIELDS,
+  defaults: () => SHEET_HEM_DEFAULTS,
   derive: (_ctx, v, changed) => {
     if (!changed.includes('hemType')) return v;
     if (v.hemType === 'teardrop') return { ...v, length: 2, radius: 2, angle: 220 };
@@ -978,14 +1016,7 @@ export const sheetJogCommand: Command = {
   id: 'sheet-jog', label: 'Jog', icon: 'cad-sheet-jog', group: 'modify', keywords: 'sheet metal jog z-bend offset flange step double bend',
   hint: 'Add a two-bend offset step (Z-bend / jog) along a straight sheet-metal edge with exact flat-pattern unfolding',
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
-  fields: () => [
-    { key: 'offset', label: 'Step offset', kind: 'mm', min: 1, step: 0.5 },
-    { key: 'length', label: 'Return length', kind: 'mm', min: 0.5, step: 0.5 },
-    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 15, max: 90, step: 5 },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
-    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
-    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
-  ],
+  fields: () => SHEET_JOG_FIELDS,
   defaults: ctx => {
     const p = sheetEdge(ctx);
     const T = p?.body.sheet?.thickness ?? 1.5;
@@ -1051,13 +1082,7 @@ export const sheetBendCommand: Command = {
   id: 'sheet-bend', label: 'Bend', icon: 'cad-sheet-bend', group: 'modify', keywords: 'sheet metal sketched bend fold crease interior plate',
   hint: 'Fold an existing flat sheet-metal plate along an interior bend line offset from a picked edge while preserving the flat blank length',
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
-  fields: () => [
-    { key: 'distance', label: 'Bend distance', kind: 'mm', min: 1, step: 1 },
-    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 175, step: 5 },
-    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
-    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
-    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
-  ],
+  fields: () => SHEET_BEND_FIELDS,
   defaults: ctx => {
     const p = sheetEdge(ctx);
     const T = p?.body.sheet?.thickness ?? 1.5;

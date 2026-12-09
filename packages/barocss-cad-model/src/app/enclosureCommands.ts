@@ -192,7 +192,27 @@ export const mountingBossCommand: Command = {
   },
 };
 
-export const lipGrooveCommand: Command = {
+export const LIP_GROOVE_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Type', kind: 'choice', options: [{ value: 'lip', label: 'Lip (raised)' }, { value: 'groove', label: 'Groove (recessed)' }] },
+  { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'inner', label: 'Inner wall' }, { value: 'outer', label: 'Outer wall' }] },
+  { key: 'lipHeight', label: 'Lip height', kind: 'mm', min: 0.1, step: 0.5 },
+  { key: 'lipThickness', label: 'Lip thickness', kind: 'mm', min: 0.1, step: 0.1 },
+  { key: 'clearance', label: 'Clearance', kind: 'mm', min: 0, step: 0.05 },
+];
+const SNAP_FIT_FIELDS: readonly Field[] = [
+  { key: 'beamLength', label: 'Beam length', kind: 'mm', min: 0.5 },
+  { key: 'width', label: 'Width', kind: 'mm', min: 0.3 },
+  { key: 'baseThickness', label: 'Base thickness', kind: 'mm', min: 0.2, step: 0.1 },
+  { key: 'tipThickness', label: 'Tip thickness', kind: 'mm', min: 0.15, step: 0.1 },
+  { key: 'hookUndercut', label: 'Hook undercut', kind: 'mm', min: 0.1, step: 0.1 },
+  { key: 'entryAngle', label: 'Entry angle', kind: 'deg', min: 5, max: 85 },
+  { key: 'retentionAngle', label: 'Retention angle', kind: 'deg', min: 15, max: 90 },
+  { key: 'direction', label: 'Hook direction', kind: 'deg', min: -180, max: 360, step: 15 },
+  { key: 'x', label: 'Position U', kind: 'mm' },
+  { key: 'y', label: 'Position V', kind: 'mm' },
+];
+
+const lipGrooveCommand: Command = {
   id: 'lip-groove',
   label: 'Lip & Groove',
   icon: 'cad-shell',
@@ -207,13 +227,7 @@ export const lipGrooveCommand: Command = {
     lipThickness: 1.5,
     clearance: 0.15,
   }),
-  fields: (): Field[] => [
-    { key: 'mode', label: 'Type', kind: 'choice', options: [{ value: 'lip', label: 'Lip (raised)' }, { value: 'groove', label: 'Groove (recessed)' }] },
-    { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'inner', label: 'Inner wall' }, { value: 'outer', label: 'Outer wall' }] },
-    { key: 'lipHeight', label: 'Lip height', kind: 'mm', min: 0.1, step: 0.5 },
-    { key: 'lipThickness', label: 'Lip thickness', kind: 'mm', min: 0.1, step: 0.1 },
-    { key: 'clearance', label: 'Clearance', kind: 'mm', min: 0, step: 0.05 },
-  ],
+  fields: () => LIP_GROOVE_FIELDS,
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Rim face', text: picked.faceName, done: true }] : [];
@@ -275,18 +289,7 @@ export const snapFitCommand: Command = {
       y: picked?.uv[1] ?? 0,
     };
   },
-  fields: (): Field[] => [
-    { key: 'beamLength', label: 'Beam length', kind: 'mm', min: 0.5 },
-    { key: 'width', label: 'Width', kind: 'mm', min: 0.3 },
-    { key: 'baseThickness', label: 'Base thickness', kind: 'mm', min: 0.2, step: 0.1 },
-    { key: 'tipThickness', label: 'Tip thickness', kind: 'mm', min: 0.15, step: 0.1 },
-    { key: 'hookUndercut', label: 'Hook undercut', kind: 'mm', min: 0.1, step: 0.1 },
-    { key: 'entryAngle', label: 'Entry angle', kind: 'deg', min: 5, max: 85 },
-    { key: 'retentionAngle', label: 'Retention angle', kind: 'deg', min: 15, max: 90 },
-    { key: 'direction', label: 'Hook direction', kind: 'deg', min: -180, max: 360, step: 15 },
-    { key: 'x', label: 'Position U', kind: 'mm' },
-    { key: 'y', label: 'Position V', kind: 'mm' },
-  ],
+  fields: () => SNAP_FIT_FIELDS,
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];

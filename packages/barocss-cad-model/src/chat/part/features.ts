@@ -783,7 +783,7 @@ async function listFeatureEditFields(state: ChatState, args: Record<string, unkn
       return { key, label, kind, value: Number.isFinite(value) ? value : null, unit: field.unit,
         integerRange: field.integerRange, ...(parameter ? { parameter } : {}) };
     }
-    return { key, label, kind, value, ...(field.kind === 'choice' ? { options: field.options } : {}) };
+    return { key, label, kind, value, ...(field.kind === 'choice' ? { options: field.options as readonly { value: string; label: string }[] } : {}) };
   });
   if (wall) fields.push({ key: savedWallDistanceKey, label: 'Offset distance', kind: 'number', unit: 'mm', value: wall.distance });
   const pivot = await readSavedPivotHinge(state, index, evaluate);

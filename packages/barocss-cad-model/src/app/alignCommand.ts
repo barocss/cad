@@ -785,6 +785,59 @@ export const alignCommand: Command = {
   },
 };
 
+const DISTRIBUTE_FIELDS: readonly Field[] = [
+  { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
+  { key: 'mode', label: 'Spacing', kind: 'choice', options: [{ value: 'gaps', label: 'Equal gaps' }, { value: 'centers', label: 'Equal centers' }] },
+];
+const DISTRIBUTE_DEFAULTS: Values = { axis: 'x', mode: 'gaps' };
+const SNAP_MOVE_FIELDS: readonly Field[] = [
+  {
+    key: 'mode',
+    label: 'Mode',
+    kind: 'choice',
+    options: [{ value: 'move', label: 'Move (1:1)' }, { value: 'copy', label: 'Copy to targets' }],
+  },
+  {
+    key: 'sourceAnchor',
+    label: 'Source point',
+    kind: 'choice',
+    options: [{ value: 'midpoint', label: 'Midpoint' }, { value: 'start', label: 'Start vertex' }, { value: 'end', label: 'End vertex' }],
+    when: v => v.skind === 'edge',
+  },
+  {
+    key: 'targetAnchor',
+    label: 'Target point',
+    kind: 'choice',
+    options: [{ value: 'midpoint', label: 'Midpoint' }, { value: 'start', label: 'Start vertex' }, { value: 'end', label: 'End vertex' }],
+    when: v => v.tkind === 'edge' || parseSnapTargets(v.targets).some(t => t.kind === 'edge'),
+  },
+  {
+    key: 'axisLock',
+    label: 'Axis lock',
+    kind: 'choice',
+    options: [
+      { value: 'none', label: 'Free (XYZ)' },
+      { value: 'x', label: 'X only' },
+      { value: 'y', label: 'Y only' },
+      { value: 'z', label: 'Z only' },
+      { value: 'xy', label: 'XY plane' },
+      { value: 'xz', label: 'XZ plane' },
+      { value: 'yz', label: 'YZ plane' },
+    ],
+  },
+];
+const CENTER_BETWEEN_FACES_FIELDS: readonly Field[] = [
+  {
+    key: 'lineUp',
+    label: 'Line up',
+    kind: 'choice',
+    options: [
+      { value: 'plane', label: 'Midpoint plane only' },
+      { value: 'center', label: 'Midpoint & face center' },
+    ],
+  },
+];
+
 export const distributeCommand: Command = {
   id: 'distribute', label: 'Distribute', icon: 'cad-distribute', group: 'modify',
   keywords: 'distribute space spacing evenly equal gap gaps center centers spread layout array multi align',
@@ -794,11 +847,8 @@ export const distributeCommand: Command = {
     if (!multi) return no('Select three or more bodies or placed parts to distribute.');
     return 'error' in multi ? no(multi.error) : ok;
   },
-  fields: () => [
-    { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
-    { key: 'mode', label: 'Spacing', kind: 'choice', options: [{ value: 'gaps', label: 'Equal gaps' }, { value: 'centers', label: 'Equal centers' }] },
-  ],
-  defaults: () => ({ axis: 'x', mode: 'gaps' }),
+  fields: () => DISTRIBUTE_FIELDS,
+  defaults: () => DISTRIBUTE_DEFAULTS,
   steps: (ctx) => {
     const multi = multiSelection(ctx, 3);
     if (!multi || 'error' in multi) return [{ label: 'Bodies', text: 'select three or more bodies or parts', done: false }];
@@ -1060,42 +1110,7 @@ export const snapMoveCommand: Command = {
   available: ctx => snapSelection(ctx)
     ? ok
     : no('Pick a source vertex or edge (or Shift-pick source and target vertices/edges across bodies) to snap move or copy.'),
-  fields: () => [
-    {
-      key: 'mode',
-      label: 'Mode',
-      kind: 'choice',
-      options: [{ value: 'move', label: 'Move (1:1)' }, { value: 'copy', label: 'Copy to targets' }],
-    },
-    {
-      key: 'sourceAnchor',
-      label: 'Source point',
-      kind: 'choice',
-      options: [{ value: 'midpoint', label: 'Midpoint' }, { value: 'start', label: 'Start vertex' }, { value: 'end', label: 'End vertex' }],
-      when: v => v.skind === 'edge',
-    },
-    {
-      key: 'targetAnchor',
-      label: 'Target point',
-      kind: 'choice',
-      options: [{ value: 'midpoint', label: 'Midpoint' }, { value: 'start', label: 'Start vertex' }, { value: 'end', label: 'End vertex' }],
-      when: v => v.tkind === 'edge' || parseSnapTargets(v.targets).some(t => t.kind === 'edge'),
-    },
-    {
-      key: 'axisLock',
-      label: 'Axis lock',
-      kind: 'choice',
-      options: [
-        { value: 'none', label: 'Free (XYZ)' },
-        { value: 'x', label: 'X only' },
-        { value: 'y', label: 'Y only' },
-        { value: 'z', label: 'Z only' },
-        { value: 'xy', label: 'XY plane' },
-        { value: 'xz', label: 'XZ plane' },
-        { value: 'yz', label: 'YZ plane' },
-      ],
-    },
-  ],
+  fields: () => SNAP_MOVE_FIELDS,
   defaults: (ctx): Values => {
     const pair = snapSelection(ctx, 'midpoint', 'midpoint');
     if (!pair) return { mode: 'move', sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'none' };
@@ -1509,17 +1524,7 @@ export const centerBetweenFacesCommand: Command = {
       return no(err instanceof Error ? err.message : String(err));
     }
   },
-  fields: () => [
-    {
-      key: 'lineUp',
-      label: 'Line up',
-      kind: 'choice',
-      options: [
-        { value: 'plane', label: 'Midpoint plane only' },
-        { value: 'center', label: 'Midpoint & face center' },
-      ],
-    },
-  ],
+  fields: () => CENTER_BETWEEN_FACES_FIELDS,
   defaults: (ctx): Values => {
     try {
       const init = initialCenterSelection(ctx);

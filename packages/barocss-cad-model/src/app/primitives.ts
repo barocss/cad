@@ -4,7 +4,7 @@
 import { bevelGearDimensions, evaluateCurveD1, interpolateCurvePlain, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import type { CamLawName, LoopSegment, ModelNode, StudioDoc } from '../doc/types';
-import type { Command, Ctx, HandleSpec, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { refusal } from '../engine/refusal';
 import { subdPrimitiveValues } from './subdPrimitiveRecipe';
 import type { Vec3 as V3 } from '../doc/refTypes';
@@ -13,7 +13,7 @@ const ok = { ok: true as const };
 const r1 = (v: number) => Math.round(v * 10) / 10;
 /** Right of the part's bodies (or the origin), and where along Y. */
 const beside = (ctx: Ctx, gap: number) => { const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity); return { x: Number.isFinite(right) ? r1(right + gap) : 0, y: 16, z: 0 }; };
-const at = [{ key: 'x', label: 'Centre X', kind: 'mm' as const }, { key: 'y', label: 'Centre Y', kind: 'mm' as const }, { key: 'z', label: 'At Z', kind: 'mm' as const }];
+const at: readonly Field[] = [{ key: 'x', label: 'Centre X', kind: 'mm' }, { key: 'y', label: 'Centre Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }];
 /** The XZ plane through (x, y, z): its X along world X, its Y up world Z, facing −Y. */
 const upright = (v: Values) => ({ origin: [Number(v.x), Number(v.y), Number(v.z)] as [number, number, number], normal: [0, -1, 0] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] });
 /** A sketch drawn on the upright plane, turned a full turn about its Y axis (world Z through x, y). */
@@ -274,11 +274,130 @@ const bevelPicked = (ctx: Ctx) => { const p = pickedGearNode(ctx); return p && p
 /** Placed with its centre (axis) at the pointer. */
 const centred = (v: Values, [x, y, z]: [number, number, number]): Values => ({ ...v, x, y, z });
 
+const HAND_RL_OPTIONS = [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] as const;
+const HAND_LR_OPTIONS = [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }] as const;
+const SHARP_ENDS_OPTIONS = [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] as const;
+
+const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
+const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
+const TORUS_FIELDS: readonly Field[] = [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, ...at];
+const GEAR_FIELDS: readonly Field[] = [
+  { key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 6, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'shift', label: 'Profile shift x', kind: 'number', min: -0.5, max: 1, step: 0.05 },
+  { key: 'helix', label: 'Helix angle β', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_RL_OPTIONS, when: v => Number(v.helix) > 0 },
+  { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at,
+];
+const INTERNAL_GEAR_FIELDS: readonly Field[] = [
+  { key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 8, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'rim', label: 'Rim Ø', kind: 'mm', min: 1 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, { key: 'shift', label: 'Profile shift x (default 0.5: clears rack-cut pinions, D132)', kind: 'number', min: -0.5, max: 0.75, step: 0.05 },
+  { key: 'helix', label: 'Helix angle β', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_RL_OPTIONS, when: v => Number(v.helix) > 0 },
+  // (R12b.2b, D133: the cutter that cuts its root — the shop's; 24 teeth an estimate. 0: the schematic root. A helical ring's root is schematic.)
+  { key: 'cutter', label: 'Cutter teeth (estimate: the shop\'s; 0 schematic)', kind: 'count', min: 0, max: 196, when: v => !(Number(v.helix) > 0) }, ...at,
+];
+const BEVEL_GEAR_FIELDS: readonly Field[] = [
+  { key: 'm', label: 'Module (heel)', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 5, max: 200 }, { key: 'mate', label: 'Mate\'s teeth', kind: 'count', min: 5, max: 200 }, { key: 'sigma', label: 'Shaft angle Σ', kind: 'deg', min: 1, max: 179 },
+  { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 },
+  // (R12b.4, D135: a spiral one, the ideal conjugate; its cutter radius the shop's — 0 takes the mean cone distance, an estimate.)
+  { key: 'spiral', label: 'Spiral angle β (0 straight; above 0: an ideal model)', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_LR_OPTIONS, when: v => Number(v.spiral) > 0 },
+  { key: 'rc', label: 'Cutter radius (0: the mean cone distance, an estimate)', kind: 'mm', min: 0, when: v => Number(v.spiral) > 0 }, ...at,
+];
+const WORM_PAIR_FIELDS: readonly Field[] = [
+  { key: 'm', label: 'Axial module', kind: 'mm', min: 0.2 }, { key: 'starts', label: 'Starts', kind: 'count', min: 1, max: 4 }, { key: 'd1', label: 'Worm reference Ø', kind: 'mm', min: 1 },
+  { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_RL_OPTIONS },
+  // (R12b.6, D137: the wheel cylindrical — a helical gear — or throated, enveloping its worm, which is then ZA.)
+  { key: 'wheel', label: 'Wheel', kind: 'choice', options: [{ value: 'cylindrical', label: 'Cylindrical (helical gear)' }, { value: 'throated', label: 'Throated (enveloping; ZA worm)' }] },
+  { key: 'form', label: 'Worm form', kind: 'choice', options: [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }], when: v => v.wheel !== 'throated' },
+  { key: 'z2', label: 'Wheel teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Wheel face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Wheel bore', kind: 'mm', min: 0 }, { key: 'wbore', label: 'Worm bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at,
+];
+const SPRING_FIELDS: readonly Field[] = [
+  { key: 'type', label: 'Type', kind: 'choice', options: [{ value: 'compression', label: 'Compression' }, { value: 'extension', label: 'Extension' }, { value: 'torsion', label: 'Torsion' }] },
+  { key: 'd', label: 'Wire Ø', kind: 'mm', min: 0.1 }, { key: 'D', label: 'Mean coil Ø', kind: 'mm', min: 0.5 }, { key: 'n', label: 'Active coils', kind: 'number', min: 0.5, step: 0.25 },
+  { key: 'p', label: 'Pitch', kind: 'mm', min: 0.1, when: v => v.type === 'compression' }, { key: 'pw', label: 'Pitch (0: close-wound)', kind: 'mm', min: 0, when: v => v.type !== 'compression' },
+  { key: 'ends', label: 'Ends', kind: 'choice', options: [{ value: 'closed-ground', label: 'Closed and ground' }, { value: 'closed', label: 'Closed' }, { value: 'open', label: 'Open' }], when: v => v.type === 'compression' },
+  { key: 'hooks', label: 'Hooks', kind: 'choice', options: [{ value: 'machine-loop', label: 'Machine loops' }, { value: 'crossover', label: 'Crossover' }], when: v => v.type === 'extension' },
+  { key: 'Fi', label: 'Initial tension (N, yours)', kind: 'number', min: 0, when: v => v.type === 'extension' },
+  { key: 'L0', label: 'Start leg', kind: 'mm', min: 0.1, when: v => v.type === 'torsion' }, { key: 'L1', label: 'End leg', kind: 'mm', min: 0.1, when: v => v.type === 'torsion' },
+  { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_RL_OPTIONS },
+  { key: 'G', label: 'Shear modulus G (MPa)', kind: 'number', min: 0, when: v => v.type !== 'torsion' }, { key: 'E', label: 'Young\'s modulus E (MPa)', kind: 'number', min: 0, when: v => v.type === 'torsion' },
+  { key: 'F', label: 'Working load (N)', kind: 'number', min: 0, when: v => v.type !== 'torsion' }, { key: 'M', label: 'Working moment (N·mm)', kind: 'number', min: 0, when: v => v.type === 'torsion' }, ...at,
+];
+const CAM_FIELDS: readonly Field[] = [
+  { key: 'follower', label: 'Follower', kind: 'choice', options: [{ value: 'roller', label: 'Roller' }, { value: 'flat', label: 'Flat face' }] },
+  { key: 'motion', label: 'Motion', kind: 'choice', options: [{ value: 'translating', label: 'Translating' }, { value: 'oscillating', label: 'Oscillating' }] },
+  { key: 'rb', label: 'Base circle radius', kind: 'mm', min: 1 }, { key: 'rr', label: 'Roller radius', kind: 'mm', min: 0.5, when: v => v.follower !== 'flat' },
+  { key: 'e', label: 'Offset', kind: 'mm', when: v => v.motion !== 'oscillating' }, { key: 'a', label: 'Pivot distance', kind: 'mm', min: 1, when: v => v.motion === 'oscillating' },
+  { key: 'l', label: 'Arm length', kind: 'mm', min: 1, when: v => v.motion === 'oscillating' && v.follower !== 'flat' }, { key: 'c', label: 'Face offset from the pivot', kind: 'mm', when: v => v.motion === 'oscillating' && v.follower === 'flat' },
+  { key: 'h', label: 'Lift (mm; swing ° when oscillating)', kind: 'number', min: 0.1 },
+  { key: 'br', label: 'Rise angle', kind: 'deg', min: 1, max: 359 }, { key: 'lr', label: 'Rise law', kind: 'choice', options: LAW_OPTIONS },
+  { key: 'd1', label: 'Dwell after the rise', kind: 'deg', min: 0, max: 358 },
+  { key: 'bf', label: 'Return angle', kind: 'deg', min: 1, max: 359 }, { key: 'lf', label: 'Return law', kind: 'choice', options: LAW_OPTIONS },
+  { key: 't', label: 'Thickness', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore Ø (0: none)', kind: 'mm', min: 0 }, ...at,
+];
+const BEVEL_MESH_FIELDS: readonly Field[] = [{ key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }];
+const SPUR_MESH_FIELDS: readonly Field[] = [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 6, max: 200 }, { key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'shift', label: 'Profile shift x', kind: 'number', min: -0.5, max: 1, step: 0.05 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }];
+const MESHED_RACK_FIELDS: readonly Field[] = [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'dir', label: 'Direction', kind: 'deg' }];
+const FREE_RACK_FIELDS: readonly Field[] = [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at];
+const SUBD_TORUS_FIELDS: readonly Field[] = [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, { key: 'nu', label: 'Quads round', kind: 'count', min: 4, max: 64 }, { key: 'nv', label: 'Quads across', kind: 'count', min: 4, max: 32 }, ...at];
+const SUBD_TUBE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Outer radius', kind: 'mm', min: 1 }, { key: 'ri', label: 'Inner radius', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Length', kind: 'mm', min: 1 }, { key: 'nu', label: 'Quads round', kind: 'count', min: 6, max: 64 }, { key: 'nh', label: 'Quads along', kind: 'count', min: 1, max: 24 }, ...at];
+const SUBD_BOX_FIELDS: readonly Field[] = [{ key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 }, { key: 'n', label: 'Quads along a side', kind: 'count', min: 1, max: 12 }, ...at];
+const SUBD_SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 1 }, { key: 'n', label: 'Quads per face', kind: 'count', min: 1, max: 8 }, ...at];
+const SUBD_CYLINDER_FIELDS: readonly Field[] = [
+  { key: 'r', label: 'Radius', kind: 'mm', min: 1 },
+  { key: 'h', label: 'Height', kind: 'mm', min: 1 },
+  { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
+  { key: 'nh', label: 'Quads along height', kind: 'count', min: 1, max: 16 },
+  { key: 'creased', label: 'Sharp ends', kind: 'choice', options: SHARP_ENDS_OPTIONS },
+  ...at,
+];
+const SUBD_CONE_FIELDS: readonly Field[] = [
+  { key: 'r', label: 'Base radius', kind: 'mm', min: 1 },
+  { key: 'rt', label: 'Top radius (0: point)', kind: 'mm', min: 0 },
+  { key: 'h', label: 'Height', kind: 'mm', min: 1 },
+  { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
+  { key: 'nh', label: 'Rings along height', kind: 'count', min: 1, max: 16 },
+  { key: 'creased', label: 'Sharp ends', kind: 'choice', options: SHARP_ENDS_OPTIONS },
+  ...at,
+];
+const SUBD_PLANE_FIELDS: readonly Field[] = [
+  { key: 'w', label: 'Width X', kind: 'mm', min: 1 },
+  { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 },
+  { key: 'nx', label: 'Quads along X', kind: 'count', min: 1, max: 24 },
+  { key: 'ny', label: 'Quads along Y', kind: 'count', min: 1, max: 24 },
+  ...at,
+];
+const TUBE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Outer radius', kind: 'mm', min: 1 }, { key: 'ri', label: 'Inner radius', kind: 'mm', min: 0.1 }, { key: 'h', label: 'Length', kind: 'mm', min: 0.5 }, ...at];
+const WEDGE_FIELDS: readonly Field[] = [
+  { key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 },
+  { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
+];
+const PRISM_FIELDS: readonly Field[] = [{ key: 'n', label: 'Sides', kind: 'count', min: 3, max: 12 }, { key: 's', label: 'Across flats', kind: 'mm', min: 1 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
+const COIL_FIELDS: readonly Field[] = [
+  { key: 'section', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'square', label: 'Square' }, { value: 'triangular', label: 'Triangular' }] },
+  { key: 'd', label: 'Coil diameter', kind: 'mm', min: 4 },
+  { key: 'revs', label: 'Revolutions', kind: 'number', min: 0.5, max: 10, step: 0.5 },
+  { key: 'h', label: 'Height', kind: 'mm', min: 2 },
+  { key: 's', label: 'Section size', kind: 'mm', min: 0.5 },
+  { key: 'taper', label: 'Taper angle', kind: 'deg', min: -45, max: 45, step: 5 },
+  { key: 'hand', label: 'Handedness', kind: 'choice', options: [{ value: 'right', label: 'Right-hand' }, { value: 'left', label: 'Left-hand' }] },
+  ...at,
+];
+const CAPSULE_FIELDS: readonly Field[] = [
+  { key: 'r', label: 'Radius', kind: 'mm', min: 0.5 },
+  { key: 'h', label: 'Total length', kind: 'mm', min: 1 },
+  { key: 'axis', label: 'Orientation', kind: 'choice', options: [{ value: 'z', label: 'Vertical (Z)' }, { value: 'x', label: 'Horizontal (X)' }, { value: 'y', label: 'Horizontal (Y)' }] },
+  ...at,
+];
+const ELLIPSOID_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'full', label: 'Full ellipsoid' }, { value: 'dome', label: 'Dome (half)' }] },
+  { key: 'rx', label: 'Radius X', kind: 'mm', min: 0.5 },
+  { key: 'ry', label: 'Radius Y', kind: 'mm', min: 0.5 },
+  { key: 'rz', label: 'Radius Z', kind: 'mm', min: 0.5 },
+  ...at,
+];
+
 export const primitives: Command[] = [
   {
     id: 'sphere', label: 'Sphere', icon: 'cad-sphere', hint: 'A ball by radius, standing on At Z', group: 'create', keywords: 'ball globe dome round',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at],
+    fields: () => SPHERE_FIELDS,
     defaults: ctx => ({ r: 10, ...beside(ctx, 14) }),
     place: centred,
     handles: (_, v) => { const [r, x, y, z] = n(v, 'r', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + r], X)]; },
@@ -288,7 +407,7 @@ export const primitives: Command[] = [
   {
     id: 'cone', label: 'Cone', icon: 'cad-cone', hint: 'A cone, or a frustum with a top radius', group: 'create', keywords: 'taper frustum point spike funnel',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at],
+    fields: () => CONE_FIELDS,
     defaults: ctx => ({ r: 10, rt: 0, h: 20, ...beside(ctx, 14) }),
     place: centred,
     handles: (_, v) => { const [r, rt, h, x, y, z] = n(v, 'r', 'rt', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z], X), arrow('rt', [x + rt, y, z + h], X, { min: 0 }), arrow('h', [x, y, z + h], Z)]; },
@@ -301,7 +420,7 @@ export const primitives: Command[] = [
   {
     id: 'torus', label: 'Torus', icon: 'cad-torus', hint: 'A ring: a tube radius turned at a ring radius', group: 'create', keywords: 'ring donut o-ring',
     available: () => ok,
-    fields: () => [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, ...at],
+    fields: () => TORUS_FIELDS,
     defaults: ctx => ({ R: 20, r: 5, ...beside(ctx, 30) }),
     place: centred,
     handles: (_, v) => { const [R, r, x, y, z] = n(v, 'R', 'r', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('R', [x + R + r, y, z + r], X, { min: 1 }), arrow('r', [x + R, y, z + 2 * r], Z, { scale: 0.5 })]; },
@@ -314,9 +433,7 @@ export const primitives: Command[] = [
   {
     id: 'gear', label: 'Spur gear', icon: 'cad-gear', hint: 'An involute spur or helical gear by module, teeth and face width (20°; helical: normal module, helix angle and hand). Its root is the one the basic rack cuts (tip radius 0.38 m). Not validated for manufacturing', group: 'create', keywords: 'gear spur involute module teeth pinion wheel cog transmission',
     available: () => ok,
-    fields: () => [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 6, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'shift', label: 'Profile shift x', kind: 'number', min: -0.5, max: 1, step: 0.05 },
-      { key: 'helix', label: 'Helix angle β', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], when: v => Number(v.helix) > 0 },
-      { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at],
+    fields: () => GEAR_FIELDS,
     defaults: ctx => ({ m: 2, teeth: 20, b: 10, shift: 0, helix: 0, hand: 'right', bore: 8, backlash: 0, ...beside(ctx, 30) }),
     place: centred,
     handles: (_, v) => { const [m, z, b, x, y, zz] = n(v, 'm', 'teeth', 'b', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z / 2, y, zz + b], Z)]; },
@@ -328,10 +445,7 @@ export const primitives: Command[] = [
   {
     id: 'internal-gear', label: 'Internal gear', icon: 'cad-gear', hint: 'An involute internal (ring) gear by module, teeth, face width and rim diameter (20°; helical: normal module, helix angle and hand). Shifted x2 0.5 by default, so a rack-cut pinion inside clears its tips. Its root is the one a pinion-type cutter cuts (24 teeth by default: an estimate, the shop\'s to give); a helical ring\'s is schematic. Not validated for manufacturing. Select it and add a Meshing gear to put a pinion inside', group: 'create', keywords: 'internal gear ring annulus planetary epicyclic inner teeth',
     available: () => ok,
-    fields: () => [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 8, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'rim', label: 'Rim Ø', kind: 'mm', min: 1 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, { key: 'shift', label: 'Profile shift x (default 0.5: clears rack-cut pinions, D132)', kind: 'number', min: -0.5, max: 0.75, step: 0.05 },
-      { key: 'helix', label: 'Helix angle β', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], when: v => Number(v.helix) > 0 },
-      // (R12b.2b, D133: the cutter that cuts its root — the shop's; 24 teeth an estimate. 0: the schematic root. A helical ring's root is schematic.)
-      { key: 'cutter', label: 'Cutter teeth (estimate: the shop\'s; 0 schematic)', kind: 'count', min: 0, max: 196, when: v => !(Number(v.helix) > 0) }, ...at],
+    fields: () => INTERNAL_GEAR_FIELDS,
     // (x2 0.5 by default: unshifted, the ring's tip corners run into a rack-cut pinion's root fillet at no backlash — D132.)
     defaults: ctx => ({ m: 2, teeth: 60, b: 10, rim: 140, backlash: 0, shift: RING_SHIFT, helix: 0, hand: 'right', cutter: 24, ...beside(ctx, 75) }),
     place: centred,
@@ -345,11 +459,7 @@ export const primitives: Command[] = [
   {
     id: 'bevel-gear', label: 'Bevel gear', icon: 'cad-gear', hint: 'A straight or spiral bevel gear by module (at the heel), teeth, its mate\'s teeth, shaft angle and face width: the exact spherical involute, standard proportions (the cones through the apex), spherical ends (20°). A spiral one (a spiral angle above 0) is the ideal conjugate — line contact, not a face-milled or face-hobbed tooth: an ideal model. Its root is schematic. Not validated for manufacturing. Select it and add a Meshing gear for its mate', group: 'create', keywords: 'bevel gear conical miter mitre right angle crown pinion spherical involute spiral',
     available: () => ok,
-    fields: () => [{ key: 'm', label: 'Module (heel)', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 5, max: 200 }, { key: 'mate', label: 'Mate\'s teeth', kind: 'count', min: 5, max: 200 }, { key: 'sigma', label: 'Shaft angle Σ', kind: 'deg', min: 1, max: 179 },
-      { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 },
-      // (R12b.4, D135: a spiral one, the ideal conjugate; its cutter radius the shop's — 0 takes the mean cone distance, an estimate.)
-      { key: 'spiral', label: 'Spiral angle β (0 straight; above 0: an ideal model)', kind: 'deg', min: 0, max: 45 }, { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }], when: v => Number(v.spiral) > 0 },
-      { key: 'rc', label: 'Cutter radius (0: the mean cone distance, an estimate)', kind: 'mm', min: 0, when: v => Number(v.spiral) > 0 }, ...at],
+    fields: () => BEVEL_GEAR_FIELDS,
     defaults: ctx => ({ m: 2, teeth: 20, mate: 40, sigma: 90, b: 10, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, ...beside(ctx, 30) }),
     place: centred,
     handles: (_, v) => { const [m, z, x, y, zz] = n(v, 'm', 'teeth', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z / 2, y, zz], X)]; },
@@ -365,12 +475,7 @@ export const primitives: Command[] = [
   {
     id: 'worm-pair', label: 'Worm gear pair', icon: 'cad-gear', hint: 'A cylindrical worm (ZI involute helicoid or ZA straight axial sides) and its wheel — a helical gear at the worm\'s lead angle and hand, or a throated wheel enveloping a ZA worm (cut by a hob of its thread) — crossed at 90° by the axial module, starts, the worm\'s reference diameter and the wheel\'s teeth (α_n 20°). The worm meshes with the wheel and follows it as the wheel is edited. Not validated for manufacturing', group: 'create', keywords: 'worm wheel gear pair reducer screw crossed right angle ratio ZI ZA',
     available: () => ok,
-    fields: () => [{ key: 'm', label: 'Axial module', kind: 'mm', min: 0.2 }, { key: 'starts', label: 'Starts', kind: 'count', min: 1, max: 4 }, { key: 'd1', label: 'Worm reference Ø', kind: 'mm', min: 1 },
-      { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] },
-      // (R12b.6, D137: the wheel cylindrical — a helical gear — or throated, enveloping its worm, which is then ZA.)
-      { key: 'wheel', label: 'Wheel', kind: 'choice', options: [{ value: 'cylindrical', label: 'Cylindrical (helical gear)' }, { value: 'throated', label: 'Throated (enveloping; ZA worm)' }] },
-      { key: 'form', label: 'Worm form', kind: 'choice', options: [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }], when: v => v.wheel !== 'throated' },
-      { key: 'z2', label: 'Wheel teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Wheel face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Wheel bore', kind: 'mm', min: 0 }, { key: 'wbore', label: 'Worm bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at],
+    fields: () => WORM_PAIR_FIELDS,
     defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', wheel: 'cylindrical', form: 'ZI', z2: 30, b: 20, bore: 20, wbore: 12, backlash: 0, ...beside(ctx, 60) }),
     // (Not placed at the pointer: placed commands fill the top bar's shapes strip, which is full at 1440 px — one more
     // pushes the page sideways. It sits in the side toolbar, which scrolls; its position by its fields.)
@@ -392,16 +497,7 @@ export const primitives: Command[] = [
   {
     id: 'spring', label: 'Spring', icon: 'cad-spring', hint: 'A coil spring of round wire — the wire\'s exact circle swept along the coil, fitted within 1e-4 of its diameter: compression (open, closed, or closed and ground ends), extension (close-wound, machine-loop or crossover hooks) or torsion (close-wound, tangent legs). Its rate from G (E for torsion; steel\'s prefilled, an estimate), its lengths and the stress at a working load in its notes. Not validated for manufacturing', group: 'create', keywords: 'spring coil compression extension torsion',
     available: () => ok,
-    fields: () => [{ key: 'type', label: 'Type', kind: 'choice', options: [{ value: 'compression', label: 'Compression' }, { value: 'extension', label: 'Extension' }, { value: 'torsion', label: 'Torsion' }] },
-      { key: 'd', label: 'Wire Ø', kind: 'mm', min: 0.1 }, { key: 'D', label: 'Mean coil Ø', kind: 'mm', min: 0.5 }, { key: 'n', label: 'Active coils', kind: 'number', min: 0.5, step: 0.25 },
-      { key: 'p', label: 'Pitch', kind: 'mm', min: 0.1, when: v => v.type === 'compression' }, { key: 'pw', label: 'Pitch (0: close-wound)', kind: 'mm', min: 0, when: v => v.type !== 'compression' },
-      { key: 'ends', label: 'Ends', kind: 'choice', options: [{ value: 'closed-ground', label: 'Closed and ground' }, { value: 'closed', label: 'Closed' }, { value: 'open', label: 'Open' }], when: v => v.type === 'compression' },
-      { key: 'hooks', label: 'Hooks', kind: 'choice', options: [{ value: 'machine-loop', label: 'Machine loops' }, { value: 'crossover', label: 'Crossover' }], when: v => v.type === 'extension' },
-      { key: 'Fi', label: 'Initial tension (N, yours)', kind: 'number', min: 0, when: v => v.type === 'extension' },
-      { key: 'L0', label: 'Start leg', kind: 'mm', min: 0.1, when: v => v.type === 'torsion' }, { key: 'L1', label: 'End leg', kind: 'mm', min: 0.1, when: v => v.type === 'torsion' },
-      { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] },
-      { key: 'G', label: 'Shear modulus G (MPa)', kind: 'number', min: 0, when: v => v.type !== 'torsion' }, { key: 'E', label: 'Young\'s modulus E (MPa)', kind: 'number', min: 0, when: v => v.type === 'torsion' },
-      { key: 'F', label: 'Working load (N)', kind: 'number', min: 0, when: v => v.type !== 'torsion' }, { key: 'M', label: 'Working moment (N·mm)', kind: 'number', min: 0, when: v => v.type === 'torsion' }, ...at],
+    fields: () => SPRING_FIELDS,
     defaults: ctx => ({ type: 'compression', d: 2, D: 20, n: 6, p: 5, pw: 0, ends: 'closed-ground', hooks: 'machine-loop', Fi: 0, L0: 20, L1: 20, hand: 'right', G: STEEL_G_ESTIMATE_MPA, E: STEEL_E_ESTIMATE_MPA, F: 0, M: 0, ...beside(ctx, 20) }),
     handles: (_, v) => { const [D, x, y, zz] = n(v, 'D', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('D', [x + D / 2, y, zz], X, { scale: 2 })]; },
     build: (ctx, v) => {
@@ -417,16 +513,7 @@ export const primitives: Command[] = [
   {
     id: 'cam', label: 'Cam', icon: 'cad-cam', hint: 'A disc cam for a roller or flat-faced follower, translating or oscillating: a rise, a dwell, a return and a dwell under closed-form laws (cycloidal, 3-4-5, modified trapezoid, harmonic). The profile fitted within 1e-4 of the base radius; the pressure angle, undercut and the follower on the built profile in its notes. Not validated for manufacturing', group: 'create', keywords: 'cam follower',
     available: () => ok,
-    fields: () => [{ key: 'follower', label: 'Follower', kind: 'choice', options: [{ value: 'roller', label: 'Roller' }, { value: 'flat', label: 'Flat face' }] },
-      { key: 'motion', label: 'Motion', kind: 'choice', options: [{ value: 'translating', label: 'Translating' }, { value: 'oscillating', label: 'Oscillating' }] },
-      { key: 'rb', label: 'Base circle radius', kind: 'mm', min: 1 }, { key: 'rr', label: 'Roller radius', kind: 'mm', min: 0.5, when: v => v.follower !== 'flat' },
-      { key: 'e', label: 'Offset', kind: 'mm', when: v => v.motion !== 'oscillating' }, { key: 'a', label: 'Pivot distance', kind: 'mm', min: 1, when: v => v.motion === 'oscillating' },
-      { key: 'l', label: 'Arm length', kind: 'mm', min: 1, when: v => v.motion === 'oscillating' && v.follower !== 'flat' }, { key: 'c', label: 'Face offset from the pivot', kind: 'mm', when: v => v.motion === 'oscillating' && v.follower === 'flat' },
-      { key: 'h', label: 'Lift (mm; swing ° when oscillating)', kind: 'number', min: 0.1 },
-      { key: 'br', label: 'Rise angle', kind: 'deg', min: 1, max: 359 }, { key: 'lr', label: 'Rise law', kind: 'choice', options: LAW_OPTIONS },
-      { key: 'd1', label: 'Dwell after the rise', kind: 'deg', min: 0, max: 358 },
-      { key: 'bf', label: 'Return angle', kind: 'deg', min: 1, max: 359 }, { key: 'lf', label: 'Return law', kind: 'choice', options: LAW_OPTIONS },
-      { key: 't', label: 'Thickness', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore Ø (0: none)', kind: 'mm', min: 0 }, ...at],
+    fields: () => CAM_FIELDS,
     defaults: ctx => ({ follower: 'roller', motion: 'translating', rb: 20, rr: 5, e: 0, a: 50, l: 40, c: 0, h: 8, br: 120, lr: 'cycloidal', d1: 60, bf: 120, lf: 'cycloidal', t: 10, bore: 8, ...beside(ctx, 30) }),
     handles: (_, v) => { const [rb, x, y, zz] = n(v, 'rb', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('rb', [x + rb, y, zz], X, { scale: 1 })]; },
     build: (ctx, v) => {
@@ -442,7 +529,7 @@ export const primitives: Command[] = [
     id: 'gear-mesh', label: 'Meshing gear', icon: 'cad-gear', hint: 'A spur gear meshing with the selected one: beside it at the centre distance, turned to mesh, following its turn — or, with an internal gear selected, a pinion inside it; with a bevel gear selected, its mate (the same apex, the shaft angle toward the direction)', group: 'create', keywords: 'gear mesh mate pair wheel pinion train ratio planet internal ring bevel',
     available: ctx => pickedGearNode(ctx) !== null ? ok : { ok: false as const, reason: 'Select one spur, internal or bevel gear to mesh with.' },
     // (A bevel gear's mate: its teeth are the selected gear's mate's — the direction and bore only.)
-    fields: ctx => bevelPicked(ctx) ? [{ key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }] : [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 6, max: 200 }, { key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'shift', label: 'Profile shift x', kind: 'number', min: -0.5, max: 1, step: 0.05 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }],
+    fields: ctx => bevelPicked(ctx) ? BEVEL_MESH_FIELDS : SPUR_MESH_FIELDS,
     // (Inside a ring: 2/5 of its teeth by default — 24 in 60, clear of the interference conditions.)
     defaults: (ctx): Values => { const p = pickedGearNode(ctx); if (p?.node.kind === 'bevel-gear') return { dir: 0, bore: 8 }; return { teeth: p ? p.node.kind === 'internal-gear' ? Math.max(6, Math.round(0.4 * p.node.teeth)) : Math.min(200, 2 * p.node.teeth) : 40, dir: 0, shift: 0, bore: 8 }; },
     handles: (ctx, v): HandleSpec[] => {
@@ -476,8 +563,7 @@ export const primitives: Command[] = [
     id: 'gear-rack', label: 'Gear rack', icon: 'cad-rack', hint: 'A rack (teeth on a bar): meshing with the selected gear — helical too, its teeth inclined, the opposite hand — under it and travelling with its turn; or on its own (straight). Its root has the basic rack\'s fillet (0.38 m)', group: 'create', keywords: 'rack gear linear pinion straight teeth bar slide',
     available: () => ok,
     // (Meshing with a selected gear: its module and face width; where it stands, from the gear.)
-    fields: ctx => gearPicked(ctx) ? [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'dir', label: 'Direction', kind: 'deg' }]
-      : [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at],
+    fields: ctx => gearPicked(ctx) ? MESHED_RACK_FIELDS : FREE_RACK_FIELDS,
     defaults: (ctx): Values => { const g = gearPicked(ctx); return g ? { teeth: Math.max(4, Math.round(g.node.teeth * 0.8)), h: 4 * Number(g.node.module), dir: -90 } : { m: 2, teeth: 15, b: 10, h: 8, backlash: 0, ...beside(ctx, 10) }; },
     place: centred,
     handles: (ctx, v): HandleSpec[] => {
@@ -508,7 +594,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-torus', label: 'SubD torus', icon: 'cad-subd', hint: 'A smooth ring from a quad cage (SubD): its exact limit surface, B-spline faces', group: 'create', keywords: 'subd subdivision smooth cage organic ring freeform',
     available: () => ok,
-    fields: () => [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, { key: 'nu', label: 'Quads round', kind: 'count', min: 4, max: 64 }, { key: 'nv', label: 'Quads across', kind: 'count', min: 4, max: 32 }, ...at],
+    fields: () => SUBD_TORUS_FIELDS,
     defaults: ctx => ({ R: 20, r: 6, nu: 16, nv: 8, ...beside(ctx, 30) }),
     place: centred,
     handles: (_, v) => { const [R, r, x, y, z] = n(v, 'R', 'r', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('R', [x + R + r, y, z + r], X, { min: 1 }), arrow('r', [x + R, y, z + 2 * r], Z, { scale: 0.5 })]; },
@@ -522,7 +608,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-tube', label: 'SubD tube', icon: 'cad-subd', hint: 'A smooth thick-walled tube open at both ends from a quad cage (SubD): exact B-spline faces; insert holding loops to tighten its rims, extrude a lug from its wall', group: 'create', keywords: 'subd subdivision smooth cage organic tube pipe sleeve clamp collar ring freeform',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Outer radius', kind: 'mm', min: 1 }, { key: 'ri', label: 'Inner radius', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Length', kind: 'mm', min: 1 }, { key: 'nu', label: 'Quads round', kind: 'count', min: 6, max: 64 }, { key: 'nh', label: 'Quads along', kind: 'count', min: 1, max: 24 }, ...at],
+    fields: () => SUBD_TUBE_FIELDS,
     defaults: ctx => ({ r: 20, ri: 17, h: 40, nu: 24, nh: 7, ...beside(ctx, 22) }),
     place: centred,
     handles: (_, v) => { const [r, ri, h, x, y, z] = n(v, 'r', 'ri', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + h / 2], X, { min: 1 }), arrow('ri', [x - ri, y, z + h], [-1, 0, 0], { min: 0.5 }), arrow('h', [x + (r + ri) / 2, y, z + h], Z, { min: 1 })]; },
@@ -536,7 +622,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-box', label: 'SubD box', icon: 'cad-subd', hint: 'A smooth block from a box cage (SubD): exact B-spline faces, G1 caps at its eight corners (extraordinary vertices)', group: 'create', keywords: 'subd subdivision smooth cage organic box block rounded freeform pebble',
     available: () => ok,
-    fields: () => [{ key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 }, { key: 'n', label: 'Quads along a side', kind: 'count', min: 1, max: 12 }, ...at],
+    fields: () => SUBD_BOX_FIELDS,
     defaults: ctx => ({ w: 30, d: 20, h: 16, n: 3, ...beside(ctx, 15) }),
     place: centred,
     handles: (_, v) => { const [w, d, h, x, y, z] = n(v, 'w', 'd', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('w', [x + w / 2, y, z + h / 2], X, { min: 1 }), arrow('d', [x, y + d / 2, z + h / 2], Y, { min: 1 }), arrow('h', [x, y, z + h], Z, { min: 1 })]; },
@@ -548,7 +634,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-sphere', label: 'SubD sphere', icon: 'cad-subd', hint: 'A smooth pure-quad sphere (quadball) from a projected cube cage (SubD): zero polar pinching, exact B-spline faces', group: 'create', keywords: 'subd subdivision sphere quadball ball organic dome freeform',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 1 }, { key: 'n', label: 'Quads per face', kind: 'count', min: 1, max: 8 }, ...at],
+    fields: () => SUBD_SPHERE_FIELDS,
     defaults: ctx => ({ r: 16, n: 2, ...beside(ctx, 18) }),
     place: centred,
     handles: (_, v) => { const [r, x, y, z] = n(v, 'r', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + r], X, { min: 1 })]; },
@@ -562,14 +648,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-cylinder', label: 'SubD cylinder', icon: 'cad-subd', hint: 'A pure-quad capped cylinder (SubD): zero pole triangles, optional sharp creased ends, exact B-spline faces', group: 'create', keywords: 'subd subdivision cylinder capsule pill drum organic freeform',
     available: () => ok,
-    fields: () => [
-      { key: 'r', label: 'Radius', kind: 'mm', min: 1 },
-      { key: 'h', label: 'Height', kind: 'mm', min: 1 },
-      { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
-      { key: 'nh', label: 'Quads along height', kind: 'count', min: 1, max: 16 },
-      { key: 'creased', label: 'Sharp ends', kind: 'choice', options: [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] },
-      ...at,
-    ],
+    fields: () => SUBD_CYLINDER_FIELDS,
     defaults: ctx => ({ r: 14, h: 30, n: 2, nh: 3, creased: 'no', ...beside(ctx, 18) }),
     place: centred,
     handles: (_, v) => { const [r, h, x, y, z] = n(v, 'r', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + h / 2], X, { min: 1 }), arrow('h', [x, y, z + h], Z, { min: 1 })]; },
@@ -585,15 +664,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-cone', label: 'SubD cone', icon: 'cad-subd-cone', hint: 'A subdivision cone or frustum (SubD) with optional sharp creased rims and exact B-spline faces', group: 'create', keywords: 'subd subdivision cone frustum taper funnel nozzle organic freeform',
     available: () => ok,
-    fields: () => [
-      { key: 'r', label: 'Base radius', kind: 'mm', min: 1 },
-      { key: 'rt', label: 'Top radius (0: point)', kind: 'mm', min: 0 },
-      { key: 'h', label: 'Height', kind: 'mm', min: 1 },
-      { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
-      { key: 'nh', label: 'Rings along height', kind: 'count', min: 1, max: 16 },
-      { key: 'creased', label: 'Sharp ends', kind: 'choice', options: [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] },
-      ...at,
-    ],
+    fields: () => SUBD_CONE_FIELDS,
     defaults: ctx => ({ r: 14, rt: 4, h: 30, n: 2, nh: 3, creased: 'no', ...beside(ctx, 18) }),
     place: centred,
     handles: (_, v) => {
@@ -618,13 +689,7 @@ export const primitives: Command[] = [
   {
     id: 'subd-plane', label: 'SubD plane', icon: 'cad-subd-plane', hint: 'An open subdivided quad patch (SubD) for freeform sculpting of panels, hoods, and shells; use Thicken in Cage Editor to solidify', group: 'create', keywords: 'subd subdivision plane grid patch sheet quad surface organic freeform sculpt',
     available: () => ok,
-    fields: () => [
-      { key: 'w', label: 'Width X', kind: 'mm', min: 1 },
-      { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 },
-      { key: 'nx', label: 'Quads along X', kind: 'count', min: 1, max: 24 },
-      { key: 'ny', label: 'Quads along Y', kind: 'count', min: 1, max: 24 },
-      ...at,
-    ],
+    fields: () => SUBD_PLANE_FIELDS,
     defaults: ctx => ({ w: 60, d: 40, nx: 4, ny: 4, ...beside(ctx, 36) }),
     place: centred,
     handles: (_, v) => {
@@ -645,7 +710,7 @@ export const primitives: Command[] = [
   {
     id: 'tube', label: 'Tube', icon: 'cad-tube', hint: 'A hollow round bar: outer and inner radius, length', group: 'create', keywords: 'pipe hollow sleeve bush spacer ring',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Outer radius', kind: 'mm', min: 1 }, { key: 'ri', label: 'Inner radius', kind: 'mm', min: 0.1 }, { key: 'h', label: 'Length', kind: 'mm', min: 0.5 }, ...at],
+    fields: () => TUBE_FIELDS,
     defaults: ctx => ({ r: 10, ri: 6, h: 24, ...beside(ctx, 14) }),
     place: centred,
     handles: (_, v) => { const [r, ri, h, x, y, z] = n(v, 'r', 'ri', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + h / 2], X, { min: 1 }), arrow('ri', [x - ri, y, z + h], [-1, 0, 0], { min: 0.1 }), arrow('h', [x + (r + ri) / 2, y, z + h], Z)]; },
@@ -659,8 +724,7 @@ export const primitives: Command[] = [
   {
     id: 'wedge', label: 'Wedge', icon: 'cad-wedge', hint: 'A ramp: width, depth and height, sloping down along X', group: 'create', keywords: 'ramp slope triangle prism chock',
     available: () => ok,
-    fields: () => [{ key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 },
-      { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }],
+    fields: () => WEDGE_FIELDS,
     defaults: ctx => ({ w: 32, d: 16, h: 16, ...beside(ctx, 16), y: 0 }),
     // Its middle at the pointer.
     place: (v, [x, y, z]) => ({ ...v, x: r1(x - Number(v.w) / 2), y: r1(y - Number(v.d) / 2), z }),
@@ -675,7 +739,7 @@ export const primitives: Command[] = [
   {
     id: 'prism', label: 'Polygon prism', icon: 'cad-prism', hint: 'A regular prism (hexagon by default): sides, size across the flats, height', group: 'create', keywords: 'hexagon hex nut bolt head octagon polygon',
     available: () => ok,
-    fields: () => [{ key: 'n', label: 'Sides', kind: 'count', min: 3, max: 12 }, { key: 's', label: 'Across flats', kind: 'mm', min: 1 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at],
+    fields: () => PRISM_FIELDS,
     defaults: ctx => ({ n: 6, s: 16, h: 10, ...beside(ctx, 14) }),
     place: centred,
     handles: (_, v) => { const [s, h, x, y, z] = n(v, 's', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('s', [x, y + s / 2, z + h / 2], Y, { scale: 2, min: 1 }), arrow('h', [x, y, z + h], Z)]; },
@@ -690,16 +754,7 @@ export const primitives: Command[] = [
   {
     id: 'coil', label: 'Coil', icon: 'cad-coil', hint: 'A helical coil solid (circular, square, or triangular section) with optional conical taper', group: 'create', keywords: 'coil helix spiral spring thread conical taper helical square triangular',
     available: () => ok,
-    fields: () => [
-      { key: 'section', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'square', label: 'Square' }, { value: 'triangular', label: 'Triangular' }] },
-      { key: 'd', label: 'Coil diameter', kind: 'mm', min: 4 },
-      { key: 'revs', label: 'Revolutions', kind: 'number', min: 0.5, max: 10, step: 0.5 },
-      { key: 'h', label: 'Height', kind: 'mm', min: 2 },
-      { key: 's', label: 'Section size', kind: 'mm', min: 0.5 },
-      { key: 'taper', label: 'Taper angle', kind: 'deg', min: -45, max: 45, step: 5 },
-      { key: 'hand', label: 'Handedness', kind: 'choice', options: [{ value: 'right', label: 'Right-hand' }, { value: 'left', label: 'Left-hand' }] },
-      ...at,
-    ],
+    fields: () => COIL_FIELDS,
     defaults: ctx => ({ section: 'circular', d: 24, revs: 3, h: 36, s: 4, taper: 0, hand: 'right', ...beside(ctx, 18) }),
     place: centred,
     handles: (_, v) => {
@@ -779,12 +834,7 @@ export const primitives: Command[] = [
   {
     id: 'capsule', label: 'Capsule', icon: 'cad-capsule', hint: 'A rounded-end cylinder (pill / stadium solid) with hemispherical caps, standing on At Z', group: 'create', keywords: 'capsule pill stadium rounded cylinder dome lozenge',
     available: () => ok,
-    fields: () => [
-      { key: 'r', label: 'Radius', kind: 'mm', min: 0.5 },
-      { key: 'h', label: 'Total length', kind: 'mm', min: 1 },
-      { key: 'axis', label: 'Orientation', kind: 'choice', options: [{ value: 'z', label: 'Vertical (Z)' }, { value: 'x', label: 'Horizontal (X)' }, { value: 'y', label: 'Horizontal (Y)' }] },
-      ...at,
-    ],
+    fields: () => CAPSULE_FIELDS,
     defaults: ctx => ({ r: 10, h: 40, axis: 'z', ...beside(ctx, 16) }),
     place: centred,
     handles: (_, v) => {
@@ -824,13 +874,7 @@ export const primitives: Command[] = [
   {
     id: 'ellipsoid', label: 'Ellipsoid', icon: 'cad-ellipsoid', hint: 'A 3-axis ellipsoid or flat-bottomed dome (half-ellipsoid) by Rx, Ry, Rz, standing on At Z', group: 'create', keywords: 'ellipsoid dome hemisphere egg oval spheroid semi-axes',
     available: () => ok,
-    fields: () => [
-      { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'full', label: 'Full ellipsoid' }, { value: 'dome', label: 'Dome (half)' }] },
-      { key: 'rx', label: 'Radius X', kind: 'mm', min: 0.5 },
-      { key: 'ry', label: 'Radius Y', kind: 'mm', min: 0.5 },
-      { key: 'rz', label: 'Radius Z', kind: 'mm', min: 0.5 },
-      ...at,
-    ],
+    fields: () => ELLIPSOID_FIELDS,
     defaults: ctx => ({ shape: 'full', rx: 20, ry: 14, rz: 10, ...beside(ctx, 24) }),
     place: centred,
     handles: (_, v) => {

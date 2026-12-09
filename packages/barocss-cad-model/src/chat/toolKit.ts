@@ -140,7 +140,7 @@ export function fail(state: ChatState, reason: string, extra: ToolFailExtra = {}
   };
 }
 
-export function checkValues(fields: Field[], values: Values): string | null {
+export function checkValues(fields: readonly Field[], values: Values): string | null {
   for (const f of shownFields(fields, values)) {
     const v = values[f.key];
     if (v === undefined || v === '') return `"${f.key}" (${f.label}) is required.`;

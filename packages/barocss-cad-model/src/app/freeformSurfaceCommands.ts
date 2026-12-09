@@ -13,7 +13,127 @@ import { toWorld } from '../sketch/plane';
 import { planeOf, profileMiddle } from './profiles';
 import { extrudeProfile } from './profileCommands';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, HandleSpec, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
+
+const EMPTY_FIELDS: readonly Field[] = [];
+const EMPTY_DEFAULTS: Values = {};
+const SURFACE_PATCH_DEFAULTS: Values = { continuity: 'G1', bulge: 0 };
+const SURFACE_EXTRUDE_DEFAULTS: Values = { distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal' };
+const SURFACE_REVOLVE_DEFAULTS: Values = { axis: 'y', axisOffset: 0, direction: 'one', angle: 360, angle2: 90, flip: 'normal' };
+const SURFACE_LOFT_DEFAULTS: Values = { smooth: 'smooth', closed: 'open' };
+const SURFACE_SWEEP_DEFAULTS: Values = { order: 'ab', orientation: 'perpendicular', twistAngle: 0, endScale: 1 };
+const OFFSET_SURFACE_DEFAULTS: Values = { distance: 5, flip: 'normal' };
+const RULED_SURFACE_DEFAULTS: Values = { directionMode: 'normal', dx: 0, dy: 0, dz: 1, length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' };
+const EXTEND_SURFACE_DEFAULTS: Values = { mode: 'linear', distance: 10, side: 'u-max' };
+const CAP_SURFACE_DEFAULTS: Values = { mode: 'solid' };
+const SURFACE_PATCH_FIELDS: readonly Field[] = [
+  { key: 'continuity', label: 'Continuity', kind: 'choice', options: [{ value: 'C0', label: 'C0 position' }, { value: 'G1', label: 'G1 tangent' }] },
+  { key: 'bulge', label: 'Bulge', kind: 'number', min: -2, max: 2, step: 0.05 },
+];
+const SURFACE_EXTRUDE_FIELDS: readonly Field[] = [
+  { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1, max: 10000, step: 1 },
+  {
+    key: 'direction',
+    label: 'Extent',
+    kind: 'choice',
+    options: [
+      { value: 'one', label: 'One side' },
+      { value: 'symmetric', label: 'Symmetric' },
+      { value: 'two', label: 'Two sides' },
+    ],
+  },
+  { key: 'distance2', label: 'Second side', kind: 'mm', min: 0.1, max: 10000, step: 1, when: (v: Values) => v.direction === 'two' },
+  { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: -45, max: 45, step: 1 },
+  {
+    key: 'flip',
+    label: 'Direction',
+    kind: 'choice',
+    options: [
+      { value: 'normal', label: 'Along normal' },
+      { value: 'flip', label: 'Flipped' },
+    ],
+    when: (v: Values) => (v.direction ?? 'one') === 'one',
+  },
+];
+const OFFSET_SURFACE_FIELDS: readonly Field[] = [
+  { key: 'distance', label: 'Distance', kind: 'mm', min: -1000, max: 1000, step: 0.5 },
+  {
+    key: 'flip',
+    label: 'Direction',
+    kind: 'choice',
+    options: [
+      { value: 'normal', label: 'Outward normal' },
+      { value: 'flip', label: 'Flipped (inward)' },
+    ],
+  },
+];
+const RULED_SURFACE_FIELDS: readonly Field[] = [
+  { key: 'directionMode', label: 'Direction', kind: 'choice', options: [
+    { value: 'normal', label: 'Normal' },
+    { value: 'tangent', label: 'Tangent' },
+    { value: 'direction', label: 'Direction vector' },
+  ] },
+  { key: 'dx', label: 'Dir X', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
+  { key: 'dy', label: 'Dir Y', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
+  { key: 'dz', label: 'Dir Z', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
+  { key: 'length', label: 'Length', kind: 'mm', min: 0.1 },
+  { key: 'draftAngle', label: 'Draft', kind: 'deg', min: -85, max: 85, step: 1 },
+  { key: 'cornerMode', label: 'Corners', kind: 'choice', options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }] },
+  { key: 'flip', label: 'Flip direction', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
+];
+const TRIM_SURFACE_FIELDS: readonly Field[] = [
+  { key: 'keep', label: 'Keep side', kind: 'choice', options: [
+    { value: 'positive', label: 'Positive (+normal)' },
+    { value: 'negative', label: 'Negative (-normal)' },
+    { value: 'outside', label: 'Outside tool' },
+    { value: 'inside', label: 'Inside tool' },
+    { value: 'both', label: 'Keep both split regions' },
+  ] },
+  { key: 'axis', label: 'Plane normal (when 1 body)', kind: 'choice', options: [
+    { value: 'z', label: 'Z plane' },
+    { value: 'x', label: 'X plane' },
+    { value: 'y', label: 'Y plane' },
+    { value: 'custom', label: 'Custom vector' },
+  ] },
+  { key: 'nx', label: 'Normal X', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
+  { key: 'ny', label: 'Normal Y', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
+  { key: 'nz', label: 'Normal Z', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
+  { key: 'offset', label: 'Plane offset', kind: 'mm' },
+];
+const EXTEND_SURFACE_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }] },
+  { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1 },
+  { key: 'side', label: 'Boundary side (if no edges)', kind: 'choice', options: [
+    { value: 'u-max', label: 'U max' }, { value: 'u-min', label: 'U min' },
+    { value: 'v-max', label: 'V max' }, { value: 'v-min', label: 'V min' },
+  ] },
+];
+const BOUNDARY_FILL_FIELDS: readonly Field[] = [
+  { key: 'select', label: 'Cells', kind: 'choice', options: [
+    { value: 'largest', label: 'Largest enclosed cell' },
+    { value: 'outer-added', label: 'Added outer cells' },
+    { value: 'all', label: 'All enclosed cells' },
+  ] },
+  { key: 'capPlane', label: 'Cap plane', kind: 'choice', options: [
+    { value: 'none', label: 'None (bodies only)' },
+    { value: 'z', label: 'Z plane' },
+    { value: 'x', label: 'X plane' },
+    { value: 'y', label: 'Y plane' },
+  ] },
+  { key: 'planeOffset', label: 'Plane offset', kind: 'mm', step: 1, when: v => v.capPlane !== 'none' },
+  { key: 'consume', label: 'Consume source tools', kind: 'choice', options: [{ value: 'no', label: 'Keep tools' }, { value: 'yes', label: 'Consume tools' }] },
+];
+const CAP_SURFACE_FIELDS: readonly Field[] = [
+  {
+    key: 'mode',
+    label: 'Result',
+    kind: 'choice',
+    options: [
+      { value: 'solid', label: 'Solid (close volume)' },
+      { value: 'sheet', label: 'Sheet (keep surface)' },
+    ],
+  },
+];
 
 function sheetBounds(sheet: BodyResult): { min: [number, number, number]; max: [number, number, number]; center: [number, number, number] } | null {
   const pos = sheet.mesh.positions;
@@ -97,11 +217,8 @@ export const surfacePatchCommand: Command = {
       ? { ok: true }
       : { ok: false, reason: 'Select a closed loop of 2 or more edges (or a face loop) to patch.' };
   },
-  fields: () => [
-    { key: 'continuity', label: 'Continuity', kind: 'choice', options: [{ value: 'C0', label: 'C0 position' }, { value: 'G1', label: 'G1 tangent' }] },
-    { key: 'bulge', label: 'Bulge', kind: 'number', min: -2, max: 2, step: 0.05 },
-  ],
-  defaults: () => ({ continuity: 'G1', bulge: 0 }),
+  fields: () => SURFACE_PATCH_FIELDS,
+  defaults: () => SURFACE_PATCH_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
     const bulge = Number(values.bulge ?? 0);
     if (!Number.isFinite(bulge)) return [];
@@ -195,32 +312,8 @@ export const surfaceExtrudeCommand: Command = {
       done: !!p,
     }];
   },
-  fields: () => [
-    { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1, max: 10000, step: 1 },
-    {
-      key: 'direction',
-      label: 'Extent',
-      kind: 'choice',
-      options: [
-        { value: 'one', label: 'One side' },
-        { value: 'symmetric', label: 'Symmetric' },
-        { value: 'two', label: 'Two sides' },
-      ],
-    },
-    { key: 'distance2', label: 'Second side', kind: 'mm', min: 0.1, max: 10000, step: 1, when: (v: Values) => v.direction === 'two' },
-    { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: -45, max: 45, step: 1 },
-    {
-      key: 'flip',
-      label: 'Direction',
-      kind: 'choice',
-      options: [
-        { value: 'normal', label: 'Along normal' },
-        { value: 'flip', label: 'Flipped' },
-      ],
-      when: (v: Values) => (v.direction ?? 'one') === 'one',
-    },
-  ],
-  defaults: () => ({ distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal' }),
+  fields: () => SURFACE_EXTRUDE_FIELDS,
+  defaults: () => SURFACE_EXTRUDE_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
     const p = extrudeProfile(ctx);
     if (!p) return [];
@@ -377,7 +470,7 @@ export const surfaceRevolveCommand: Command = {
       },
     ];
   },
-  defaults: () => ({ axis: 'y', axisOffset: 0, direction: 'one', angle: 360, angle2: 90, flip: 'normal' }),
+  defaults: () => SURFACE_REVOLVE_DEFAULTS,
   derive: (_ctx, v, changed) => {
     if (!changed.includes('direction')) return v;
     if (v.direction === 'two' && Number(v.angle) + Number(v.angle2 ?? 90) > 360) {
@@ -548,7 +641,7 @@ export const surfaceLoftCommand: Command = {
       },
     ];
   },
-  defaults: () => ({ smooth: 'smooth', closed: 'open' }),
+  defaults: () => SURFACE_LOFT_DEFAULTS,
   build(ctx, values: Values) {
     const sections = surfaceLoftSectionIndices(ctx);
     if (sections.length < 2) throw refusal('VALUE', 'Loft surface: select at least two sketches.');
@@ -622,7 +715,7 @@ export const surfaceSweepCommand: Command = {
       { key: 'endScale', label: 'End scale', kind: 'ratio', min: 0.1, max: 5, step: 0.1 },
     ];
   },
-  defaults: () => ({ order: 'ab', orientation: 'perpendicular', twistAngle: 0, endScale: 1 }),
+  defaults: () => SURFACE_SWEEP_DEFAULTS,
   build(ctx, values: Values) {
     const sks = surfaceLoftSectionIndices(ctx);
     if (sks.length !== 2) throw refusal('VALUE', 'Sweep surface: select exactly two sketches (Profile and Path).');
@@ -680,19 +773,8 @@ export const offsetSurfaceCommand: Command = {
       done: count > 0,
     }];
   },
-  fields: () => [
-    { key: 'distance', label: 'Distance', kind: 'mm', min: -1000, max: 1000, step: 0.5 },
-    {
-      key: 'flip',
-      label: 'Direction',
-      kind: 'choice',
-      options: [
-        { value: 'normal', label: 'Outward normal' },
-        { value: 'flip', label: 'Flipped (inward)' },
-      ],
-    },
-  ],
-  defaults: () => ({ distance: 5, flip: 'normal' }),
+  fields: () => OFFSET_SURFACE_FIELDS,
+  defaults: () => OFFSET_SURFACE_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
     const fSel = ctx.selection.faces[0];
     const face = fSel ? ctx.bodies[fSel.body]?.mesh.faces[fSel.face] : undefined;
@@ -760,21 +842,8 @@ export const ruledSurfaceCommand: Command = {
       ? { ok: true }
       : { ok: false, reason: 'Select 1 or more edges on a single body for the ruled surface.' };
   },
-  fields: () => [
-    { key: 'directionMode', label: 'Direction', kind: 'choice', options: [
-      { value: 'normal', label: 'Normal' },
-      { value: 'tangent', label: 'Tangent' },
-      { value: 'direction', label: 'Direction vector' },
-    ] },
-    { key: 'dx', label: 'Dir X', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
-    { key: 'dy', label: 'Dir Y', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
-    { key: 'dz', label: 'Dir Z', kind: 'number', step: 0.1, when: v => v.directionMode === 'direction' },
-    { key: 'length', label: 'Length', kind: 'mm', min: 0.1 },
-    { key: 'draftAngle', label: 'Draft', kind: 'deg', min: -85, max: 85, step: 1 },
-    { key: 'cornerMode', label: 'Corners', kind: 'choice', options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }] },
-    { key: 'flip', label: 'Flip direction', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
-  ],
-  defaults: () => ({ directionMode: 'normal', dx: 0, dy: 0, dz: 1, length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' }),
+  fields: () => RULED_SURFACE_FIELDS,
+  defaults: () => RULED_SURFACE_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
     const length = Number(values.length ?? 12);
     if (!Number.isFinite(length)) return [];
@@ -891,25 +960,7 @@ export const trimSurfaceCommand: Command = {
       ? { ok: true }
       : { ok: false, reason: 'Select a sheet body to trim (optionally plus a cutting body).' };
   },
-  fields: () => [
-    { key: 'keep', label: 'Keep side', kind: 'choice', options: [
-      { value: 'positive', label: 'Positive (+normal)' },
-      { value: 'negative', label: 'Negative (-normal)' },
-      { value: 'outside', label: 'Outside tool' },
-      { value: 'inside', label: 'Inside tool' },
-      { value: 'both', label: 'Keep both split regions' },
-    ] },
-    { key: 'axis', label: 'Plane normal (when 1 body)', kind: 'choice', options: [
-      { value: 'z', label: 'Z plane' },
-      { value: 'x', label: 'X plane' },
-      { value: 'y', label: 'Y plane' },
-      { value: 'custom', label: 'Custom vector' },
-    ] },
-    { key: 'nx', label: 'Normal X', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
-    { key: 'ny', label: 'Normal Y', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
-    { key: 'nz', label: 'Normal Z', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
-    { key: 'offset', label: 'Plane offset', kind: 'mm' },
-  ],
+  fields: () => TRIM_SURFACE_FIELDS,
   defaults: ctx => {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
     const pos = sheet?.mesh.positions;
@@ -1012,15 +1063,8 @@ export const extendSurfaceCommand: Command = {
       ? { ok: true }
       : { ok: false, reason: 'Select an open sheet body or its boundary edges.' };
   },
-  fields: () => [
-    { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }] },
-    { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1 },
-    { key: 'side', label: 'Boundary side (if no edges)', kind: 'choice', options: [
-      { value: 'u-max', label: 'U max' }, { value: 'u-min', label: 'U min' },
-      { value: 'v-max', label: 'V max' }, { value: 'v-min', label: 'V min' },
-    ] },
-  ],
-  defaults: () => ({ mode: 'linear', distance: 10, side: 'u-max' }),
+  fields: () => EXTEND_SURFACE_FIELDS,
+  defaults: () => EXTEND_SURFACE_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
     const bodies = selectedBodyList(ctx);
     const sheet = bodies.find(isSheetBody);
@@ -1119,21 +1163,7 @@ export const boundaryFillCommand: Command = {
       ? { ok: true }
       : { ok: false, reason: 'Select 1 or more sheets/solids (with a cap plane, or 2+ intersecting bodies) to enclose a solid.' };
   },
-  fields: () => [
-    { key: 'select', label: 'Cells', kind: 'choice', options: [
-      { value: 'largest', label: 'Largest enclosed cell' },
-      { value: 'outer-added', label: 'Added outer cells' },
-      { value: 'all', label: 'All enclosed cells' },
-    ] },
-    { key: 'capPlane', label: 'Cap plane', kind: 'choice', options: [
-      { value: 'none', label: 'None (bodies only)' },
-      { value: 'z', label: 'Z plane' },
-      { value: 'x', label: 'X plane' },
-      { value: 'y', label: 'Y plane' },
-    ] },
-    { key: 'planeOffset', label: 'Plane offset', kind: 'mm', step: 1, when: v => v.capPlane !== 'none' },
-    { key: 'consume', label: 'Consume source tools', kind: 'choice', options: [{ value: 'no', label: 'Keep tools' }, { value: 'yes', label: 'Consume tools' }] },
-  ],
+  fields: () => BOUNDARY_FILL_FIELDS,
   defaults: ctx => {
     const bodies = selectedBodyList(ctx);
     const firstBounds = bodies[0] ? sheetBounds(bodies[0]) : null;
@@ -1310,18 +1340,8 @@ export const capSurfaceCommand: Command = {
       done: Boolean(sheet),
     }];
   },
-  fields: () => [
-    {
-      key: 'mode',
-      label: 'Result',
-      kind: 'choice',
-      options: [
-        { value: 'solid', label: 'Solid (close volume)' },
-        { value: 'sheet', label: 'Sheet (keep surface)' },
-      ],
-    },
-  ],
-  defaults: () => ({ mode: 'solid' }),
+  fields: () => CAP_SURFACE_FIELDS,
+  defaults: () => CAP_SURFACE_DEFAULTS,
   build(ctx, values: Values) {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
     if (!sheet) throw refusal('VALUE', 'Cap holes: select an open surface body first.');
@@ -1359,8 +1379,8 @@ export const reverseSurfaceCommand: Command = {
       done: Boolean(sheet),
     }];
   },
-  fields: () => [],
-  defaults: () => ({}),
+  fields: () => EMPTY_FIELDS,
+  defaults: () => EMPTY_DEFAULTS,
   build(ctx) {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
     if (!sheet) throw refusal('VALUE', 'Reverse normal: select an open surface body first.');

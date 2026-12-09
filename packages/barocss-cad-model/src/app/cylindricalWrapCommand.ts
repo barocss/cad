@@ -22,14 +22,15 @@ function picked(ctx: Ctx) {
   if (!body || !face || face.kind !== 'curved' || !face.radius || !face.name || face.name.includes('+')) return 'Pick one uniquely named original +Y cylinder wall.';
   try { return { body, face: cylindricalWrapCarrier(face), radius: cylindricalWrapRadius(ctx.doc, body) }; } catch { return 'Pick the original cylinder wall with its unique +Y half.'; }
 }
-function fields(): Field[] {
-  return [
-    { key: 'u0', label: 'U start (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
-    { key: 'u1', label: 'U end (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
-    { key: 'v0', label: 'V start (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
-    { key: 'v1', label: 'V end (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
-    { key: 'height', label: 'Height', kind: 'mm', min: 0, max: 10000 },
-  ];
+const CYLINDRICAL_WRAP_FIELDS: readonly Field[] = [
+  { key: 'u0', label: 'U start (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
+  { key: 'u1', label: 'U end (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
+  { key: 'v0', label: 'V start (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
+  { key: 'v1', label: 'V end (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
+  { key: 'height', label: 'Height', kind: 'mm', min: 0, max: 10000 },
+];
+function fields(): readonly Field[] {
+  return CYLINDRICAL_WRAP_FIELDS;
 }
 function numberValue(value: number | string | undefined, key: string): number {
   if (value === undefined || typeof value === 'string' && !value.trim()) throw refusal('VALUE', `Cylindrical wrap: ${key} is required.`);

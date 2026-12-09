@@ -6,7 +6,7 @@ import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
 import type { SketchPlane } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';
-import type { Command, Ctx, HandleSpec } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { planeOf } from './profiles';
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import { rectangularAxisClearance, rotateTurnCorners, rotateTurnPoints, triangleTurnCentre } from './smoothLoftTurn';
@@ -15,6 +15,19 @@ import { isLineArcSource, lineArcGeometry, nativeLineArcScrew, nativeLineArcTurn
 const maximumAngle = 450;
 const selectRectangle = 'Select one standalone rectangular sketch without holes or separate regions.';
 const selectSmoothProfile = 'Select one standalone rectangle, straight triangle or closed line-and-arc sketch without holes or separate regions.';
+const TURN_FIELDS: readonly Field[] = [
+  { key: 'height', label: 'Height', kind: 'mm', min: 0, max: CadNumericPolicy.coordinateAbs },
+  { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
+];
+const TURN_DEFAULTS: Values = { height: 40, angle: 360 };
+const SMOOTH_SCREW_FIELDS: readonly Field[] = [
+  { key: 'axisX', label: 'Axis X', kind: 'mm', min: -CadNumericPolicy.coordinateAbs, max: CadNumericPolicy.coordinateAbs },
+  { key: 'axisY', label: 'Axis Y', kind: 'mm', min: -CadNumericPolicy.coordinateAbs, max: CadNumericPolicy.coordinateAbs },
+  { key: 'pitch', label: 'Pitch per revolution', kind: 'mm', min: 0, max: CadNumericPolicy.coordinateAbs },
+  { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
+];
+const SMOOTH_SCREW_DEFAULTS: Values = { axisX: 0, axisY: 0, pitch: 40, angle: 360 };
+const OK = { ok: true as const };
 type TurnProfile = Extract<SketchNode, { profile: 'rectangle' | 'polygon' }>;
 type ScrewProfile = TurnProfile | Extract<SketchNode, { profile: 'loop' }>;
 type Point = [number, number];
@@ -115,12 +128,9 @@ function turnCommand(smooth: boolean): Command {
     id: smooth ? 'smooth-turn' : 'ruled-turn', label: smooth ? 'Smooth Turn' : 'Ruled Turn',
     icon: 'cad-loft', group: 'create', keywords: 'loft twist rotate sections',
     hint: smooth ? 'Create a smooth Loft from one rectangle, straight triangle or circular segment.' : 'Create a ruled Loft from rotated copies of one rectangular sketch.',
-    available: ctx => turnSource(ctx, smooth) ? { ok: true } : { ok: false, reason: chooseSource },
-    fields: () => [
-      { key: 'height', label: 'Height', kind: 'mm', min: 0, max: CadNumericPolicy.coordinateAbs },
-      { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
-    ],
-    defaults: () => ({ height: 40, angle: 360 }),
+    available: ctx => turnSource(ctx, smooth) ? OK : { ok: false, reason: chooseSource },
+    fields: () => TURN_FIELDS,
+    defaults: () => TURN_DEFAULTS,
     handles: (ctx, v): HandleSpec[] => {
       const source = turnSource(ctx, smooth);
       if (!source) return [];
@@ -196,14 +206,9 @@ function screwSource(ctx: Ctx) {
 export const smoothScrewCommand: Command = {
   id: 'smooth-screw', label: 'Smooth Screw', icon: 'cad-loft', group: 'create', keywords: 'screw helix helical pitch external axis',
   hint: 'Rotate one straight convex or circular-segment outline about an external axis normal to its plane.',
-  available: ctx => screwSource(ctx) ? { ok: true } : { ok: false, reason: selectScrewProfile },
-  fields: () => [
-    { key: 'axisX', label: 'Axis X', kind: 'mm', min: -CadNumericPolicy.coordinateAbs, max: CadNumericPolicy.coordinateAbs },
-    { key: 'axisY', label: 'Axis Y', kind: 'mm', min: -CadNumericPolicy.coordinateAbs, max: CadNumericPolicy.coordinateAbs },
-    { key: 'pitch', label: 'Pitch per revolution', kind: 'mm', min: 0, max: CadNumericPolicy.coordinateAbs },
-    { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
-  ],
-  defaults: () => ({ axisX: 0, axisY: 0, pitch: 40, angle: 360 }),
+  available: ctx => screwSource(ctx) ? OK : { ok: false, reason: selectScrewProfile },
+  fields: () => SMOOTH_SCREW_FIELDS,
+  defaults: () => SMOOTH_SCREW_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const source = screwSource(ctx);
     if (!source) return [];
