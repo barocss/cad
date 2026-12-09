@@ -5,7 +5,7 @@ import { normalizedCageDirection } from './cageLocalDirection';
 // applied to the selection. Pure: the App holds a session and draws it; every drag or operation is one step of the
 // session's undo; Done writes the node once (one step of the document's undo, the same timeline feature).
 import {
-  boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
+  bevelEdges, boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
   mirrorCage, moveVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage,
 } from '@barocss/cad';
 
@@ -450,6 +450,28 @@ export function insetCageSelection(s: CageSession, distance: number): CageSessio
   }
   const cage = insetPlanarRegion(s.cage, s.sel.faces, distance);
   return step(s, plain(cage), { ...emptyCageSel, faces: [...s.sel.faces] });
+}
+
+/** Bevel one or more selected interior cage edges by relative width ratio (0 < ratio < 0.5). */
+export function bevelCageSelection(s: CageSession, ratio: number): CageSession {
+  if (s.mode !== 'edge' || !s.sel.edges.length || s.sel.vertices.length || s.sel.faces.length) {
+    throw new SubdError('INPUT', 'bevel: pick one or more interior edges');
+  }
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 0.5) {
+    throw new SubdError('INPUT', 'bevel: enter a ratio between 0.05 and 0.45');
+  }
+  if (s.mirror) {
+    const axis = s.mirror === 'x' ? 0 : s.mirror === 'y' ? 1 : 2;
+    for (const [a, b] of s.sel.edges) {
+      const ca = s.cage.positions[3 * a + axis];
+      const cb = s.cage.positions[3 * b + axis];
+      if (Math.abs(ca) <= 1e-9 || Math.abs(cb) <= 1e-9) {
+        throw new SubdError('INPUT', 'bevel: edges touching the mirror seam are not supported');
+      }
+    }
+  }
+  const { cage } = bevelEdges(s.cage, s.sel.edges, ratio);
+  return step(s, plain(cage), { ...emptyCageSel });
 }
 
 export type CageSelectionTransform =
