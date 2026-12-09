@@ -2085,3 +2085,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  SHEET_FORMING_MATERIALS,
+  analyzeSheetBendSpringback,
+  analyzeDeepDrawingCup,
+  type SheetFormingMaterialId,
+  type SheetFormingMaterial,
+  type SheetBendSpringbackSpec,
+  type SheetBendSpringbackResult,
+  type DeepDrawingCupSpec,
+  type DeepDrawStage,
+  type DeepDrawingCupResult,
+} from './frame-sheet/sheet-metal-forming.js';
