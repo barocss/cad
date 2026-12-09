@@ -122,7 +122,9 @@ function pickedBore(ctx: Ctx): { ref: NonNullable<Ctx['bodies'][number]['ref']>;
   const e = face.exact, d = [face.centroid[0] - e.c[0], face.centroid[1] - e.c[1], face.centroid[2] - e.c[2]], along = d[0] * e.a[0] + d[1] * e.a[1] + d[2] * e.a[2], radial = [d[0] - e.a[0] * along, d[1] - e.a[1] * along, d[2] - e.a[2] * along];
   // (A bore's outward normal points to its axis.)
   const isBore = e.out !== undefined ? e.out < 0 : radial[0] * face.normal[0] + radial[1] * face.normal[1] + radial[2] * face.normal[2] < 0;
-  return isBore ? { ref: body.ref, name: face.name, c: [e.c[0], e.c[1], e.c[2]], a: [e.a[0], e.a[1], e.a[2]], r: e.r } : null;
+  // Project face centroid onto cylinder axis so handles sit at the bore's mid-height instead of axis origin.
+  const midC: Vec3 = [e.c[0] + e.a[0] * along, e.c[1] + e.a[1] * along, e.c[2] + e.a[2] * along];
+  return isBore ? { ref: body.ref, name: face.name, c: midC, a: [e.a[0], e.a[1], e.a[2]], r: e.r } : null;
 }
 const keywayCommand: Command = {
   id: 'keyway', label: 'Keyway', icon: 'cad-key', group: 'modify', keywords: 'keyway hub broach',
@@ -140,9 +142,10 @@ const keywayCommand: Command = {
     const tan: Vec3 = [-u[0] * sn + w[0] * cs, -u[1] * sn + w[1] * cs, -u[2] * sn + w[2] * cs];
     const t2 = Math.max(0.1, n(v, 't2') || 2.8);
     const arcR = Math.max(p.r + 6, 12);
+    const arcFrom: Vec3 = [p.c[0] + u[0] * arcR, p.c[1] + u[1] * arcR, p.c[2] + u[2] * arcR];
     return [
       { key: 't2', at: [p.c[0] + dir[0] * (p.r + t2), p.c[1] + dir[1] * (p.r + t2), p.c[2] + dir[2] * (p.r + t2)], dir, min: 0.1, step: 0.2 },
-      { key: 'angle', at: [p.c[0] + dir[0] * arcR, p.c[1] + dir[1] * arcR, p.c[2] + dir[2] * arcR], dir: tan, min: -360, max: 360, step: 5, arc: { centre: p.c, axis: p.a, from: u } },
+      { key: 'angle', at: [p.c[0] + dir[0] * arcR, p.c[1] + dir[1] * arcR, p.c[2] + dir[2] * arcR], dir: tan, min: -360, max: 360, step: 5, arc: { centre: p.c, axis: p.a, from: arcFrom } },
     ];
   },
   build: (ctx, v) => { const p = pickedBore(ctx)!; return withNode(ctx.doc, { kind: 'keyway', parent: { node: p.ref.node, side: p.ref.side }, face: p.name, width: n(v, 'b'), depth: n(v, 't2'), ...(n(v, 'angle') ? { angle: n(v, 'angle') } : {}) }); },

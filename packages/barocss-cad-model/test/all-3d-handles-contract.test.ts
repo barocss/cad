@@ -60,6 +60,8 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'sprocket',
   'pulley',
   'coupling',
+  'gear-mesh',
+  'gear-rack',
   'oring-gland',
   // Loft & Screw Turns
   'ruled-turn',
@@ -79,10 +81,19 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
     assert.ok(h.arc.centre.every(Number.isFinite), `${commandId}.${h.key}: arc.centre must be finite`);
     assert.ok(h.arc.axis.every(Number.isFinite), `${commandId}.${h.key}: arc.axis must be finite`);
     assert.ok(h.arc.from.every(Number.isFinite), `${commandId}.${h.key}: arc.from must be finite`);
+    // arc.from must be a 3D world start POINT on the arc (r0 = from - centre), never a unit direction vector.
+    const rx = h.arc.from[0] - h.arc.centre[0];
+    const ry = h.arc.from[1] - h.arc.centre[1];
+    const rz = h.arc.from[2] - h.arc.centre[2];
+    const rLen = Math.hypot(rx, ry, rz);
+    assert.ok(rLen > 1e-2, `${commandId}.${h.key}: arc.from must be offset from arc.centre (radius=${rLen})`);
+    const axLen = Math.hypot(h.arc.axis[0], h.arc.axis[1], h.arc.axis[2]) || 1;
+    const cosAngle = Math.abs((rx * h.arc.axis[0] + ry * h.arc.axis[1] + rz * h.arc.axis[2]) / (rLen * axLen));
+    assert.ok(cosAngle < 0.25, `${commandId}.${h.key}: arc.from - arc.centre must be perpendicular to arc.axis (|cos|=${cosAngle})`);
   }
 }
 
-test('all 50 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
+test('all 52 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
