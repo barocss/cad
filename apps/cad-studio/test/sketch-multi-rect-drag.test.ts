@@ -31,6 +31,18 @@ test('pointDragOutline enables vertex drag on multi-profile sketches and Rectang
   // Multi-profile sketch (another non-construction shape in `done`) remains draggable!
   assert.equal(pointDragOutline(sketchWith(rect, [circle])), rect);
   assert.equal(pointDragOutline(sketchWith(poly, [circle])), poly);
+
+  // Face-anchored sketch (`base` + `anchor.face.linkSource` offer, without `association`) remains draggable!
+  const onFace = {
+    ...sketchWith(poly, [circle]),
+    base: { node: 1, side: 'solid' as const },
+    anchor: { face: { linkSource: { parent: { node: 1, side: 'solid' as const }, face: 'n1.top' } } },
+  } as unknown as SketchState;
+  assert.equal(pointDragOutline(onFace), poly);
+
+  // An actually linked sketch (`association` set) still blocks direct vertex drag.
+  const linked = { ...onFace, association: { kind: 'face-inset' } } as unknown as SketchState;
+  assert.equal(pointDragOutline(linked), null);
 });
 
 test('hitRectangleCorner and dragRectangleCorner resize a Rectangle smoothly while guarding zero size', () => {

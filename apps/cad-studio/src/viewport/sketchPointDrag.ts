@@ -12,8 +12,7 @@ export type SketchRectangle = Extract<SketchShape, { kind: 'rectangle' }>;
 export type DraggableSketchOutline = Polygon | SketchRectangle;
 
 export function pointDragOutline(sketch: SketchState | null): DraggableSketchOutline | null {
-  if (sketch?.tool !== 'select' || sketch.editDim || sketch.association || sketch.base || sketch.band ||
-    sketch.anchor?.face?.linkSource) return null;
+  if (sketch?.tool !== 'select' || sketch.editDim || sketch.association || sketch.band) return null;
   if (sketch.shape?.kind === 'rectangle') {
     const [x0, y0] = sketch.shape.a, [x1, y1] = sketch.shape.b;
     return Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1)
