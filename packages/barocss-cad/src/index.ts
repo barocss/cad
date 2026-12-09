@@ -2085,3 +2085,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRotatingAnnularDisk,
+  type RotatingDiskSpec,
+  type RotatingDiskRadialSample,
+  type RotatingDiskResult,
+} from './machine/rotating-disk-flywheel.js';
