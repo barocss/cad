@@ -137,6 +137,48 @@ export const ruledSurfaceCommand: Command = {
     { key: 'flip', label: 'Flip direction', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
   ],
   defaults: () => ({ directionMode: 'normal', length: 12, draftAngle: 0, cornerMode: 'miter', flip: 'no' }),
+  handles(ctx, values: Values): HandleSpec[] {
+    const length = Number(values.length ?? 12);
+    if (!Number.isFinite(length)) return [];
+    const eSel = ctx.selection.edges[0];
+    const body = eSel ? ctx.bodies[eSel.body] : (ctx.selection.faces[0] ? ctx.bodies[ctx.selection.faces[0].body] : undefined);
+    if (!body) return [];
+    const edge = eSel ? body.mesh.edges[eSel.edge] : body.mesh.edges[0];
+    if (!edge) return [];
+    const mid: [number, number, number] = [
+      (edge.a[0] + edge.b[0]) / 2,
+      (edge.a[1] + edge.b[1]) / 2,
+      (edge.a[2] + edge.b[2]) / 2,
+    ];
+    const refFaceIdx = ctx.selection.faces.length === 1 && ctx.selection.faces[0].body === eSel?.body
+      ? ctx.selection.faces[0].face
+      : edge.faces[0];
+    const face = refFaceIdx !== undefined && refFaceIdx >= 0 ? body.mesh.faces[refFaceIdx] : undefined;
+    let rawDir: [number, number, number] = face ? [face.normal[0], face.normal[1], face.normal[2]] : [0, 0, 1];
+    if (values.directionMode === 'tangent' && face) {
+      const ex = edge.b[0] - edge.a[0], ey = edge.b[1] - edge.a[1], ez = edge.b[2] - edge.a[2];
+      const cx = face.normal[1] * ez - face.normal[2] * ey;
+      const cy = face.normal[2] * ex - face.normal[0] * ez;
+      const cz = face.normal[0] * ey - face.normal[1] * ex;
+      if (Math.hypot(cx, cy, cz) > 1e-6) rawDir = [cx, cy, cz];
+    }
+    const nLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+    if (nLen < 1e-6) return [];
+    const sign = values.flip === 'yes' ? -1 : 1;
+    const dir: [number, number, number] = [
+      (rawDir[0] / nLen) * sign,
+      (rawDir[1] / nLen) * sign,
+      (rawDir[2] / nLen) * sign,
+    ];
+    return [{
+      key: 'length',
+      at: [mid[0] + dir[0] * length, mid[1] + dir[1] * length, mid[2] + dir[2] * length],
+      dir,
+      min: 0.1,
+      step: 1,
+      flipOnZero: { key: 'flip', normal: 'no', flipped: 'yes', minAbs: 0.1 },
+    }];
+  },
   build(ctx, values: Values) {
     const sides = collectSidesFromSelection(ctx);
     if (sides.length !== 1) throw refusal('VALUE', 'Ruled surface: select edges from one body.');

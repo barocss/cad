@@ -1,7 +1,7 @@
 import type { ModelNode } from '../doc/types';
 import { withNode } from '../doc/graph';
 import { refOf, selectedBodies } from './bodyRef';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 const TAB_AND_SLOT_HELP = 'Select one straight edge on plate A and one planar mating face on plate B';
 const FINGER_JOINT_HELP = 'Select two crossing plates';
@@ -87,6 +87,48 @@ export const joineryCommands: Command[] = [
         slotType: 'through',
         slotDepth: 4,
       };
+    },
+    handles(ctx, values): HandleSpec[] {
+      const hit = tabAndSlotEdgeFace(ctx);
+      if (!hit || hit.edgeLength <= 1e-6) return [];
+      const height = Number(values.height ?? 4);
+      const length = Number(values.length ?? 8);
+      if (!Number.isFinite(height) || !Number.isFinite(length)) return [];
+      const mid: [number, number, number] = [
+        (hit.edge.a[0] + hit.edge.b[0]) / 2,
+        (hit.edge.a[1] + hit.edge.b[1]) / 2,
+        (hit.edge.a[2] + hit.edge.b[2]) / 2,
+      ];
+      const eDir: [number, number, number] = [
+        (hit.edge.b[0] - hit.edge.a[0]) / hit.edgeLength,
+        (hit.edge.b[1] - hit.edge.a[1]) / hit.edgeLength,
+        (hit.edge.b[2] - hit.edge.a[2]) / hit.edgeLength,
+      ];
+      const nLen = Math.hypot(hit.face.normal[0], hit.face.normal[1], hit.face.normal[2]) || 1;
+      const nDir: [number, number, number] = [
+        hit.face.normal[0] / nLen,
+        hit.face.normal[1] / nLen,
+        hit.face.normal[2] / nLen,
+      ];
+      return [
+        {
+          key: 'height',
+          at: [mid[0] + nDir[0] * height, mid[1] + nDir[1] * height, mid[2] + nDir[2] * height],
+          dir: nDir,
+          min: 0.5,
+          max: 500,
+          step: 0.5,
+        },
+        {
+          key: 'length',
+          at: [mid[0] + eDir[0] * (length / 2), mid[1] + eDir[1] * (length / 2), mid[2] + eDir[2] * (length / 2)],
+          dir: eDir,
+          scale: 2,
+          min: 0.5,
+          max: 1000,
+          step: 0.5,
+        },
+      ];
     },
     build(ctx, values) {
       const hit = tabAndSlotEdgeFace(ctx)!;
@@ -193,6 +235,47 @@ export const joineryCommands: Command[] = [
     },
     defaults(): Values {
       return { bitDiameter: 6, style: 'classic-dogbone', flip: 'auto' };
+    },
+    handles(ctx, values): HandleSpec[] {
+      const hit = dogboneTargets(ctx);
+      if (!hit) return [];
+      const d = Number(values.bitDiameter ?? 6);
+      if (!Number.isFinite(d)) return [];
+      const eSel = ctx.selection.edges[0];
+      const edge = eSel ? ctx.bodies[eSel.body]?.mesh.edges[eSel.edge] : undefined;
+      if (edge) {
+        const mid: [number, number, number] = [
+          (edge.a[0] + edge.b[0]) / 2,
+          (edge.a[1] + edge.b[1]) / 2,
+          (edge.a[2] + edge.b[2]) / 2,
+        ];
+        const f0 = edge.faces[0] >= 0 ? hit.body.mesh.faces[edge.faces[0]] : undefined;
+        const n = f0 ? f0.normal : [1, 0, 0] as const;
+        const nLen = Math.hypot(n[0], n[1], n[2]) || 1;
+        const dir: [number, number, number] = [n[0] / nLen, n[1] / nLen, n[2] / nLen];
+        return [{
+          key: 'bitDiameter',
+          at: [mid[0] + dir[0] * (d / 2), mid[1] + dir[1] * (d / 2), mid[2] + dir[2] * (d / 2)],
+          dir,
+          scale: 2,
+          min: 0.2,
+          max: 200,
+          step: 0.5,
+        }];
+      }
+      const fSel = ctx.selection.faces[0];
+      const face = fSel ? ctx.bodies[fSel.body]?.mesh.faces[fSel.face] : undefined;
+      if (!face) return [];
+      const dir: [number, number, number] = Math.abs(face.normal[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+      return [{
+        key: 'bitDiameter',
+        at: [face.centroid[0] + dir[0] * (d / 2), face.centroid[1] + dir[1] * (d / 2), face.centroid[2] + dir[2] * (d / 2)],
+        dir,
+        scale: 2,
+        min: 0.2,
+        max: 200,
+        step: 0.5,
+      }];
     },
     build(ctx, values) {
       const hit = dogboneTargets(ctx)!;
