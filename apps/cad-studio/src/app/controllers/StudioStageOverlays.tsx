@@ -406,7 +406,7 @@ export function StudioStageOverlays({
           mouseGesturesEnabled: mouseGesturePreferences.preferences.enabled,
         }}
         repeatCommand={{
-          target: lastRepeatableTarget,
+          target: workspace === 'Design' ? lastRepeatableTarget : null,
           shortcut: repeatShortcutPref.shortcut,
           onRepeat: () => { repeatLastCommand(); },
         }}

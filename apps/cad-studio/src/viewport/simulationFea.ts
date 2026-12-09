@@ -560,7 +560,8 @@ export function buildSimulationScalarMap(
     };
   }
 
-  const hi = Math.max(field === 'displacement' ? 1e-4 : 1e-2, maxVal);
+  const solverPeak = field === 'displacement' ? fea.maxDisplacementMM : fea.maxVonMisesMPa;
+  const hi = Math.max(field === 'displacement' ? 1e-4 : 1e-2, maxVal, Number.isFinite(solverPeak) ? solverPeak : 0);
   const stops: [number, string][] = [
     [0, '#1d4ed8'],
     [hi * 0.25, '#06b6d4'],
