@@ -133,9 +133,10 @@ function turnCommand(smooth: boolean): Command {
       const tan: Vec3 = [-xAx[0] * sn + yAx[0] * cs, -xAx[1] * sn + yAx[1] * cs, -xAx[2] * sn + yAx[2] * cs];
       const top = add(plane.origin, scale(nrm, height));
       const arcR = 20;
+      const arcFrom = add(top, scale(xAx, arcR));
       return [
         { key: 'height', at: top, dir: nrm, min: 0.5, max: CadNumericPolicy.coordinateAbs, step: 1 },
-        { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: xAx } },
+        { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: arcFrom } },
       ];
     },
     build: (ctx, { height, angle }) => {
@@ -217,9 +218,10 @@ export const smoothScrewCommand: Command = {
     const dir: Vec3 = [xAx[0] * cs + yAx[0] * sn, xAx[1] * cs + yAx[1] * sn, xAx[2] * cs + yAx[2] * sn];
     const tan: Vec3 = [-xAx[0] * sn + yAx[0] * cs, -xAx[1] * sn + yAx[1] * cs, -xAx[2] * sn + yAx[2] * cs];
     const arcR = 20;
+    const arcFrom = add(top, scale(xAx, arcR));
     return [
       { key: 'pitch', at: top, dir: nrm, min: 1, max: CadNumericPolicy.coordinateAbs, step: 1 },
-      { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: xAx } },
+      { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: arcFrom } },
     ];
   },
   build: (ctx, { axisX, axisY, pitch, angle }) => {

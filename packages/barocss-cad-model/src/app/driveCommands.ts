@@ -131,7 +131,7 @@ const couplingCommand: Command = {
     const r = 20;
     return [
       { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
-      { key: 'rot', at: [x + Math.cos(rad) * r, y + Math.sin(rad) * r, z], dir: [-Math.sin(rad), Math.cos(rad), 0], min: -360, max: 360, step: 5, arc: { centre: [x, y, z], axis: [0, 0, 1], from: [1, 0, 0] } },
+      { key: 'rot', at: [x + Math.cos(rad) * r, y + Math.sin(rad) * r, z], dir: [-Math.sin(rad), Math.cos(rad), 0], min: -360, max: 360, step: 5, arc: { centre: [x, y, z], axis: [0, 0, 1], from: [x + r, y, z] } },
     ];
   },
   build: (ctx, v) => withNode(ctx.doc, { kind: 'coupling', row: String(v.row), ...place(v), ...(Number(v.rot) ? { rotation: Number(v.rot) } : {}), generator: 'coupling@0' }),

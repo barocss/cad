@@ -281,6 +281,17 @@ export const primitives: Command[] = [
     fields: ctx => bevelPicked(ctx) ? [{ key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }] : [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 6, max: 200 }, { key: 'dir', label: 'Direction', kind: 'deg' }, { key: 'shift', label: 'Profile shift x', kind: 'number', min: -0.5, max: 1, step: 0.05 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }],
     // (Inside a ring: 2/5 of its teeth by default — 24 in 60, clear of the interference conditions.)
     defaults: (ctx): Values => { const p = pickedGearNode(ctx); if (p?.node.kind === 'bevel-gear') return { dir: 0, bore: 8 }; return { teeth: p ? p.node.kind === 'internal-gear' ? Math.max(6, Math.round(0.4 * p.node.teeth)) : Math.min(200, 2 * p.node.teeth) : 40, dir: 0, shift: 0, bore: 8 }; },
+    handles: (ctx, v): HandleSpec[] => {
+      const p = pickedGearNode(ctx);
+      if (!p) return [];
+      const [cx, cy] = p.node.center, cz = Number(p.node.from ?? 0) + Number(p.node.faceWidth ?? 10) / 2;
+      const m = Number(p.node.module) || 2, z1 = Number(p.node.teeth) || 20, z2 = Number(v.teeth) || z1;
+      const dist = p.node.kind === 'internal-gear' ? Math.max(12, Math.abs(z1 - z2) * m / 2) : Math.max(15, (z1 + z2) * m / 2);
+      const rad = (Number(v.dir) || 0) * Math.PI / 180;
+      return [
+        { key: 'dir', at: [cx + Math.cos(rad) * dist, cy + Math.sin(rad) * dist, cz], dir: [-Math.sin(rad), Math.cos(rad), 0], min: -360, max: 360, step: 5, arc: { centre: [cx, cy, cz], axis: Z, from: [cx + dist, cy, cz] } },
+      ];
+    },
     build: (ctx, v) => {
       const bevel = bevelPicked(ctx);
       if (bevel) {
@@ -304,6 +315,22 @@ export const primitives: Command[] = [
     fields: ctx => gearPicked(ctx) ? [{ key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, { key: 'dir', label: 'Direction', kind: 'deg' }]
       : [{ key: 'm', label: 'Module', kind: 'mm', min: 0.2 }, { key: 'teeth', label: 'Teeth', kind: 'count', min: 1, max: 500 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at],
     defaults: (ctx): Values => { const g = gearPicked(ctx); return g ? { teeth: Math.max(4, Math.round(g.node.teeth * 0.8)), h: 4 * Number(g.node.module), dir: -90 } : { m: 2, teeth: 15, b: 10, h: 8, ...beside(ctx, 10) }; },
+    place: centred,
+    handles: (ctx, v): HandleSpec[] => {
+      const g = gearPicked(ctx);
+      if (g) {
+        const [cx, cy] = g.node.center, cz = Number(g.node.from ?? 0) + Number(g.node.faceWidth ?? 10) / 2;
+        const r = Math.max(12, Number(g.node.module) * Number(g.node.teeth) / 2 + Number(v.h || 8));
+        const rad = (Number(v.dir) || -90) * Math.PI / 180;
+        const dx = Math.cos(rad), dy = Math.sin(rad);
+        return [
+          arrow('h', [cx + dx * r, cy + dy * r, cz], [dx, dy, 0]),
+          { key: 'dir', at: [cx + dx * (r + 8), cy + dy * (r + 8), cz], dir: [-dy, dx, 0], min: -360, max: 360, step: 5, arc: { centre: [cx, cy, cz], axis: Z, from: [cx + r + 8, cy, cz] } },
+        ];
+      }
+      const [b, h, x, y, zz] = n(v, 'b', 'h', 'x', 'y', 'z');
+      return [puck([x, y, zz]), arrow('b', [x, y, zz + b], Z), arrow('h', [x, y - h, zz + b / 2], [0, -1, 0])];
+    },
     build: (ctx, v) => {
       const g = gearPicked(ctx), [z, h] = n(v, 'teeth', 'h');
       if (g) {

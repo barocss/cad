@@ -136,6 +136,12 @@ export function handleLayout(h: FeatureHandle, P: Projector): { from: XY; to: XY
   if (h.plane) { const o = P.project(h.at); return { from: o, to: o }; }
   if (h.arc) {
     const { centre: c, axis: k0, from: f } = h.arc, l = Math.hypot(...k0) || 1, k: Vec3 = [k0[0] / l, k0[1] / l, k0[2] / l], r0: Vec3 = [f[0] - c[0], f[1] - c[1], f[2] - c[2]];
+    if (Math.abs(h.value) < 1) {
+      // Draw a visible ±30° curved rotational guide arc centered on 0° so 0°-default angle handles never collapse to a single dot.
+      const guideSpan = 30 * Math.PI / 180;
+      const points = Array.from({ length: 7 }, (_, i) => P.project(at(c, [[turn(r0, k, ((i / 6) * 2 - 1) * guideSpan), 1]])));
+      return { from: points[0], to: P.project(f), points };
+    }
     const n = Math.max(2, Math.ceil(Math.abs(h.value) / 6)), points = Array.from({ length: n + 1 }, (_, i) => P.project(at(c, [[turn(r0, k, h.value * Math.PI / 180 * i / n), 1]])));
     return { from: points[0], to: points[points.length - 1], points };
   }
