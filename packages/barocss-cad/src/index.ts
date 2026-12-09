@@ -2104,3 +2104,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluatePackedFluidizedBed,
+  type BedFlowRegime,
+  type PackedFluidizedBedInput,
+  type PackedFluidizedBedResult,
+} from './analysis/fluidized-bed-packed-column.js';
