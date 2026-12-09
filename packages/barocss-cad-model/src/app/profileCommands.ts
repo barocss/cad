@@ -223,9 +223,11 @@ function independentExtrudeJoinFields(ctx: Ctx, v: Values | undefined): Field[] 
   return [{ key: 'op', label: 'Operation', kind: 'choice', options, when: values => values.depth !== 'to-face' || explicitExtrudeJoin(values.op) }];
 }
 
+const supportsExtrudeDirection = (v: Values) => v.op !== 'cut' && v.depth !== 'to-face' && regionValue(v) === null;
+
 export const extrudeCommand: Command = {
-  id: 'extrude', label: 'Extrude', icon: 'cad-extrude', shortcut: 'E', group: 'create', keywords: 'pull push pad boss cut pocket press',
-  hint: 'Pull a flat face or a finished sketch along its normal: drag the arrow or type the distance',
+  id: 'extrude', label: 'Extrude', icon: 'cad-extrude', shortcut: 'E', group: 'create', keywords: 'pull push pad boss cut pocket press symmetric midplane',
+  hint: 'Pull a flat face or a finished sketch along its normal (one side, symmetric, or two-sided): drag the arrow or type the distance',
   available: ctx => {
     if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
     const p = extrudeProfile(ctx);
@@ -241,8 +243,10 @@ export const extrudeCommand: Command = {
   fields: (ctx, values) => {
     const p = extrudeProfile(ctx), base = !!(p && baseOf(ctx, p.node));
     const fields: Field[] = [
+      { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'one-side', label: 'One side' }, { value: 'symmetric', label: 'Symmetric' }, { value: 'two-sided', label: 'Two-sided' }], when: supportsExtrudeDirection },
       { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: fixedExtrudeDepth },
-      { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: v => v.op !== 'cut' && v.depth !== 'to-face' && regionValue(v) === null },
+      { key: 'h2', label: 'Distance 2', kind: 'mm', min: 0.1, when: v => supportsExtrudeDirection(v) && v.direction === 'two-sided' },
+      { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: supportsExtrudeDirection },
       { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.depth !== 'to-face' && regionValue(v) === null },
       ...opFields(base).map(field => ({ ...field, when: (v: Values) => regionValue(v) === null })),
       ...(!base ? independentExtrudeJoinFields(ctx, values) : []),
@@ -260,7 +264,7 @@ export const extrudeCommand: Command = {
   defaults: ctx => {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
     const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
-    return { h: 8, from: 0, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
+    return { direction: 'one-side', h: 8, h2: 4, from: 0, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
       ...(p && baseOf(ctx, p.node) ? { op: 'join', depth: 'distance' } : isIndependentExtrudeJoinProfile(ctx) ? { op: 'new' } : {}) };
   },
   derive: (_ctx, v, changed) => {
@@ -323,12 +327,28 @@ export const extrudeCommand: Command = {
     const from = v.from === undefined ? 0 : Number(v.from);
     if (!Number.isFinite(from)) throw refusal('VALUE', 'Start offset must be a finite number.');
     if (cut && (!Number.isFinite(height) || height <= 0)) throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
+    const direction = !cut && v.direction !== undefined ? String(v.direction) : 'one-side';
+    if (direction !== 'one-side' && direction !== 'symmetric' && direction !== 'two-sided') {
+      throw refusal('VALUE', 'Extrude Direction must be one-side, symmetric, or two-sided.');
+    }
+    let extrudeHeight = height;
+    let extrudeFrom = from;
+    if (!cut && direction === 'symmetric') {
+      if (!Number.isFinite(height) || height <= 0) throw refusal('VALUE', 'Symmetric Extrude Distance must be greater than 0 mm.');
+      extrudeFrom = from - height / 2;
+    } else if (!cut && direction === 'two-sided') {
+      const h2 = v.h2 === undefined ? 4 : Number(v.h2);
+      if (!Number.isFinite(height) || height <= 0) throw refusal('VALUE', 'Two-sided Extrude Distance must be greater than 0 mm.');
+      if (!Number.isFinite(h2) || h2 <= 0) throw refusal('VALUE', 'Two-sided Extrude Distance 2 must be greater than 0 mm.');
+      extrudeFrom = from - h2;
+      extrudeHeight = height + h2;
+    }
     const persistentThrough = through && persistThroughCut(ctx, p.node, draft);
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
     // A cut goes down from the face (with a draft its walls lean in away from the opening); join/new go up.
     const node: ModelNode = cut ? (draft ? { kind: 'extrude', sketch: p.index, height: -height, draft }
       : { kind: 'extrude', sketch: p.index, height, from: -height, ...(persistentThrough ? { cutDepth: 'through' } : {}) })
-      : { kind: 'extrude', sketch: p.index, height, ...(from ? { from } : {}), ...(draft ? { draft } : {}) };
+      : { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
     return combine(withNode(doc, node), join?.targetRef ?? base?.ref ?? null, join ? 'join' : v.op);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
@@ -345,6 +365,34 @@ export const extrudeCommand: Command = {
     } catch { return []; }
     const n = planeOf(profile).normal, sign = region === null && v.op === 'cut' ? -1 : 1;
     const from = region === null && v.op !== 'cut' && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
+    if (region === null && v.op !== 'cut' && v.direction === 'symmetric') {
+      const tip = from + h / 2;
+      return [{
+        key: 'h',
+        at: [c[0] + n[0] * tip, c[1] + n[1] * tip, c[2] + n[2] * tip],
+        dir: [n[0] || 0, n[1] || 0, n[2] || 0],
+        scale: 2,
+        min: 0.1,
+      }];
+    }
+    if (region === null && v.op !== 'cut' && v.direction === 'two-sided') {
+      const h2 = v.h2 === undefined ? 4 : Number(v.h2);
+      const tip1 = from + h, tip2 = from - h2;
+      return [
+        {
+          key: 'h',
+          at: [c[0] + n[0] * tip1, c[1] + n[1] * tip1, c[2] + n[2] * tip1],
+          dir: [n[0] || 0, n[1] || 0, n[2] || 0],
+          min: 0.1,
+        },
+        {
+          key: 'h2',
+          at: [c[0] + n[0] * tip2, c[1] + n[1] * tip2, c[2] + n[2] * tip2],
+          dir: [(-n[0]) || 0, (-n[1]) || 0, (-n[2]) || 0],
+          min: 0.1,
+        },
+      ];
+    }
     const tipDist = from + sign * h;
     const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut') && from === 0;
     return [{
