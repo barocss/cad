@@ -53,6 +53,18 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'text',
   'text-relief',
   'profile-relief',
+  // Mechanical Parts & Drives
+  'shaft',
+  'keyway',
+  'retaining-ring',
+  'sprocket',
+  'pulley',
+  'coupling',
+  'oring-gland',
+  // Loft & Screw Turns
+  'ruled-turn',
+  'smooth-turn',
+  'smooth-screw',
 ] as const;
 
 function assertValidHandle(commandId: string, h: HandleSpec) {
@@ -70,7 +82,7 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 40 core interactive modeling commands expose handles()', () => {
+test('all 50 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -122,4 +134,41 @@ test('all available 3D-handled commands on starter Bracket-01 emit finite, non-d
     }
   }
   assert.ok(checkedHandles >= 20, `expected at least 20 live HandleSpecs verified on Bracket-01, got ${checkedHandles}`);
+});
+
+test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoids origin overlap', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok && ev.bodies.length === 1);
+  const ctx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [], sketches: [] } };
+
+  // Shaft places beside Bracket-01 (not overlapping origin) and exposes XY puck + 3 step diameters + 3 step lengths = 7 handles
+  const shaftCmd = commands.find(c => c.id === 'shaft')!;
+  const shaftVals = shaftCmd.defaults!(ctx);
+  assert.ok(Number(shaftVals.x) > ev.bodies[0].mesh.bounds.max[0], `expected shaft default x beside Bracket-01, got ${shaftVals.x}`);
+  const shaftHandles = shaftCmd.handles!(ctx, shaftVals);
+  assert.equal(shaftHandles.length, 7);
+  for (const h of shaftHandles) assertValidHandle('shaft', h);
+
+  // Keyway on Bracket-01's cylindrical hole bore exposes depth (t2) + angle arc handles
+  const boreFace = ev.bodies[0].mesh.faces.find(f => f.exact?.kind === 'cylinder');
+  assert.ok(boreFace, 'expected cylindrical bore on starter Bracket-01');
+  const boreCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: boreFace.index }], edges: [], sketches: [] } };
+  const keywayCmd = commands.find(c => c.id === 'keyway')!;
+  assert.ok(keywayCmd.available(boreCtx).ok);
+  const keywayHandles = keywayCmd.handles!(boreCtx, keywayCmd.defaults!(boreCtx));
+  assert.deepEqual(keywayHandles.map(h => h.key), ['t2', 'angle']);
+  for (const h of keywayHandles) assertValidHandle('keyway', h);
+
+  // Ruled turn, Smooth turn, and Smooth screw on a standalone rectangular sketch expose height/pitch + angle arc
+  const rectDoc = { ...doc, nodes: [{ kind: 'sketch' as const, profile: 'rectangle' as const, min: [10, 10] as [number, number], max: [30, 20] as [number, number] }] };
+  const rectCtx: Ctx = { doc: rectDoc, bodies: [], selection: { bodies: [], faces: [], edges: [], sketches: [0] } };
+  for (const id of ['ruled-turn', 'smooth-turn', 'smooth-screw'] as const) {
+    const cmd = commands.find(c => c.id === id)!;
+    assert.ok(cmd.available(rectCtx).ok, `${id} should be available on standalone rectangle sketch`);
+    const hs = cmd.handles!(rectCtx, cmd.defaults!(rectCtx));
+    assert.equal(hs.length, 2, `${id} should expose 2 handles`);
+    assert.ok(hs.some(h => h.key === 'angle' && !!h.arc), `${id} should expose angle arc handle`);
+    for (const h of hs) assertValidHandle(id, h);
+  }
 });

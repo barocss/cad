@@ -5,8 +5,10 @@
 import { sprocketLimits, chainLinks, sprocketPitchDiameter, type ChainRow, type DriveRow } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { r3Signed as r3 } from '../util/round';
+
+const centred = (v: Values, [x, y, z]: [number, number, number]): Values => ({ ...v, x, y, z });
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
@@ -28,6 +30,17 @@ const sprocketCommand: Command = {
     const row = rowsOf(ctx.doc, ['chain'])[0] as ChainRow, z = 17, l = sprocketLimits(row, z);
     return { row: row.id, teeth: z, tip: r3(l.seatEdgeDiameter + 0.75 * (l.pointedTipDiameter - l.seatEdgeDiameter)), w: r3((row.innerWidth ?? 6) * 0.9), seat: row.rollerDiameter, bore: 0, ...beside(ctx, 10 + l.pitchDiameter / 2) };
   },
+  place: centred,
+  handles: (_, v): HandleSpec[] => {
+    const x = Number(v.x) || 0, y = Number(v.y) || 0, z = Number(v.z) || 0;
+    const tip = Math.max(1, Number(v.tip) || 40), w = Math.max(0.5, Number(v.w) || 5), bore = Math.max(0, Number(v.bore) || 0);
+    return [
+      { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
+      { key: 'tip', at: [x + tip / 2, y, z + w / 2], dir: [1, 0, 0], scale: 2, min: 1, step: 0.5 },
+      { key: 'w', at: [x, y + tip / 2, z + w], dir: [0, 0, 1], min: 0.5, step: 0.5 },
+      { key: 'bore', at: [x - Math.max(bore / 2, 2), y, z + w], dir: [-1, 0, 0], scale: 2, min: 0, step: 0.5 },
+    ];
+  },
   build: (ctx, v) => withNode(ctx.doc, { kind: 'sprocket', row: String(v.row), teeth: Math.round(Number(v.teeth)), tip: Number(v.tip), width: Number(v.w), ...(Number(v.seat) ? { seat: Number(v.seat) } : {}), ...(Number(v.bore) > 0 ? { bore: Number(v.bore) } : {}), ...place(v), generator: 'sprocket@0' }),
 };
 
@@ -47,6 +60,26 @@ const pulleyCommand: Command = {
   defaults: ctx => {
     const row = rowsOf(ctx.doc, ['timing-belt', 'v-belt', 'flat-belt'])[0], wide = row.kind === 'flat-belt' ? row.width * 1.25 : 10;
     return { row: row.id, teeth: 20, d: 80, n: 1, w: r3(wide), crown: 0, bore: 12, ...beside(ctx, 50) };
+  },
+  place: centred,
+  handles: (ctx, v): HandleSpec[] => {
+    const row = rowsOf(ctx.doc, ['timing-belt', 'v-belt', 'flat-belt']).find(r => r.id === v.row);
+    const x = Number(v.x) || 0, y = Number(v.y) || 0, z = Number(v.z) || 0;
+    const w = Math.max(0.5, Number(v.w) || 10), bore = Math.max(0, Number(v.bore) || 0);
+    const rad = row?.kind === 'timing-belt'
+      ? Math.max(6, (row.pitch * Math.max(6, Number(v.teeth) || 20)) / (2 * Math.PI))
+      : Math.max(5, (Number(v.d) || 80) / 2);
+    const out: HandleSpec[] = [
+      { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
+      { key: 'bore', at: [x - Math.max(bore / 2, 2), y, z + w], dir: [-1, 0, 0], scale: 2, min: 0, step: 0.5 },
+    ];
+    if (row?.kind !== 'v-belt') {
+      out.push({ key: 'w', at: [x, y + rad, z + w], dir: [0, 0, 1], min: 0.5, step: 0.5 });
+    }
+    if (row?.kind === 'v-belt' || row?.kind === 'flat-belt') {
+      out.push({ key: 'd', at: [x + rad, y, z + w / 2], dir: [1, 0, 0], scale: 2, min: 1, step: 1 });
+    }
+    return out;
   },
   build: (ctx, v) => {
     const row = rowsOf(ctx.doc, ['timing-belt', 'v-belt', 'flat-belt']).find(r => r.id === v.row)!, n = (k: string) => Number(v[k]);
@@ -91,6 +124,16 @@ const couplingCommand: Command = {
   available: ctx => rowsOf(ctx.doc, ['coupling']).length ? ok : none('coupling'),
   fields: ctx => [{ key: 'row', label: 'Coupling row', kind: 'choice', options: rowsOf(ctx.doc, ['coupling']).map(r => ({ value: r.id, label: label(r) })) }, ...at, { key: 'rot', label: 'Rotation', kind: 'deg' }],
   defaults: ctx => ({ row: rowsOf(ctx.doc, ['coupling'])[0].id, rot: 0, ...beside(ctx, 20) }),
+  place: centred,
+  handles: (_, v): HandleSpec[] => {
+    const x = Number(v.x) || 0, y = Number(v.y) || 0, z = Number(v.z) || 0;
+    const rad = (Number(v.rot) || 0) * Math.PI / 180;
+    const r = 20;
+    return [
+      { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
+      { key: 'rot', at: [x + Math.cos(rad) * r, y + Math.sin(rad) * r, z], dir: [-Math.sin(rad), Math.cos(rad), 0], min: -360, max: 360, step: 5, arc: { centre: [x, y, z], axis: [0, 0, 1], from: [1, 0, 0] } },
+    ];
+  },
   build: (ctx, v) => withNode(ctx.doc, { kind: 'coupling', row: String(v.row), ...place(v), ...(Number(v.rot) ? { rotation: Number(v.rot) } : {}), generator: 'coupling@0' }),
 };
 

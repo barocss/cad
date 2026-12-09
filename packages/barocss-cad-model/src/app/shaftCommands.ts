@@ -8,12 +8,28 @@ import { bodyKeyFor } from '../doc/ids';
 import { bearingContextOf, checkBearingHousingRef, type BearingAssemblyContext, type BearingAssemblyInput, type BearingHousingRef } from '../engine/bearingContext';
 import { ringRowsFor } from '../engine/rings';
 import { refusal, refused } from '../engine/refusal';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
+import type { Vec3 } from '../engine/mesh';
 
 const ok = { ok: true as const };
 const MAX = 5;
 const n = (v: Values, k: string) => Number(v[k]);
 const count = (v: Values | undefined) => Math.max(1, Math.min(MAX, Math.round(Number(v?.n ?? 3)) || 3));
+const r1 = (v: number) => Math.round(v * 10) / 10;
+const beside = (ctx: Ctx, gap: number) => {
+  const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity);
+  return { x: Number.isFinite(right) ? r1(right + gap) : 0, y: 0, z: 0 };
+};
+const orthoBasis = (a: readonly number[]): [Vec3, Vec3] => {
+  const len = Math.hypot(a[0], a[1], a[2]) || 1;
+  const ax = a[0] / len, ay = a[1] / len, az = a[2] / len;
+  const ref: Vec3 = Math.abs(ax) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const ux = ay * ref[2] - az * ref[1], uy = az * ref[0] - ax * ref[2], uz = ax * ref[1] - ay * ref[0];
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  const u: Vec3 = [ux / ul, uy / ul, uz / ul];
+  const w: Vec3 = [ay * u[2] - az * u[1], az * u[0] - ax * u[2], ax * u[1] - ay * u[0]];
+  return [u, w];
+};
 
 const shaftCommand: Command = {
   id: 'shaft', label: 'Shaft', icon: 'cad-shaft', group: 'create', keywords: 'shaft stepped axle turned',
@@ -36,7 +52,22 @@ const shaftCommand: Command = {
       { key: 'x', label: 'Axis X', kind: 'mm' }, { key: 'y', label: 'Axis Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }];
   },
   // (An output shaft: a keyed Ø20 seat for a hub, a Ø25 bearing journal shouldered both ways, a Ø20 end with a ring groove.)
-  defaults: () => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, x: 0, y: 0, z: 0 }),
+  defaults: ctx => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, ...beside(ctx, 25) }),
+  place: (v, [x, y, z]) => ({ ...v, x, y, z }),
+  handles: (_, v): HandleSpec[] => {
+    const k = count(v), x = n(v, 'x') || 0, y = n(v, 'y') || 0, z0 = n(v, 'z') || 0;
+    const out: HandleSpec[] = [{ key: 'x', at: [x, y, z0], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } }];
+    let zCur = z0;
+    for (let i = 1; i <= k; i++) {
+      const d = Math.max(0.5, n(v, `d${i}`) || 20), l = Math.max(0.5, n(v, `l${i}`) || 20);
+      out.push(
+        { key: `d${i}`, at: [x + d / 2, y, zCur + l / 2], dir: [1, 0, 0], scale: 2, min: 0.5, step: 0.5 },
+        { key: `l${i}`, at: [x, y + d / 2, zCur + l], dir: [0, 0, 1], min: 0.5, step: 1 },
+      );
+      zCur += l;
+    }
+    return out;
+  },
   build: (ctx, v) => {
     const k = count(v), r = n(v, 'r'), c = n(v, 'c'), ks = Math.round(n(v, 'ks')), gs = Math.round(n(v, 'gs'));
     const steps = Array.from({ length: k }, (_, i) => {
@@ -84,14 +115,14 @@ const keyCommand: Command = {
 };
 
 /** The one picked face when it is a bore (a cylinder whose material lies outside it): its body's ref and name. */
-function pickedBore(ctx: Ctx): { ref: NonNullable<Ctx['bodies'][number]['ref']>; name: string } | null {
+function pickedBore(ctx: Ctx): { ref: NonNullable<Ctx['bodies'][number]['ref']>; name: string; c: Vec3; a: Vec3; r: number } | null {
   if (ctx.selection.faces.length !== 1) return null;
   const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body?.mesh.faces[f.face];
   if (!body?.ref || face?.exact?.kind !== 'cylinder') return null;
   const e = face.exact, d = [face.centroid[0] - e.c[0], face.centroid[1] - e.c[1], face.centroid[2] - e.c[2]], along = d[0] * e.a[0] + d[1] * e.a[1] + d[2] * e.a[2], radial = [d[0] - e.a[0] * along, d[1] - e.a[1] * along, d[2] - e.a[2] * along];
   // (A bore's outward normal points to its axis.)
   const isBore = e.out !== undefined ? e.out < 0 : radial[0] * face.normal[0] + radial[1] * face.normal[1] + radial[2] * face.normal[2] < 0;
-  return isBore ? { ref: body.ref, name: face.name } : null;
+  return isBore ? { ref: body.ref, name: face.name, c: [e.c[0], e.c[1], e.c[2]], a: [e.a[0], e.a[1], e.a[2]], r: e.r } : null;
 }
 const keywayCommand: Command = {
   id: 'keyway', label: 'Keyway', icon: 'cad-key', group: 'modify', keywords: 'keyway hub broach',
@@ -99,6 +130,21 @@ const keywayCommand: Command = {
   available: ctx => pickedBore(ctx) ? ok : no('Select one bore (a cylindrical hole\'s face) of the hub.'),
   fields: () => [{ key: 'b', label: 'Width (estimate)', kind: 'mm', min: 0.1 }, { key: 't2', label: 'Depth t2 (estimate)', kind: 'mm', min: 0.1 }, { key: 'angle', label: 'Angle about the bore', kind: 'deg' }],
   defaults: () => ({ b: 6, t2: 2.8, angle: 0 }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = pickedBore(ctx);
+    if (!p) return [];
+    const [u, w] = orthoBasis(p.a);
+    const rad = (n(v, 'angle') || 0) * Math.PI / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    const dir: Vec3 = [u[0] * cs + w[0] * sn, u[1] * cs + w[1] * sn, u[2] * cs + w[2] * sn];
+    const tan: Vec3 = [-u[0] * sn + w[0] * cs, -u[1] * sn + w[1] * cs, -u[2] * sn + w[2] * cs];
+    const t2 = Math.max(0.1, n(v, 't2') || 2.8);
+    const arcR = Math.max(p.r + 6, 12);
+    return [
+      { key: 't2', at: [p.c[0] + dir[0] * (p.r + t2), p.c[1] + dir[1] * (p.r + t2), p.c[2] + dir[2] * (p.r + t2)], dir, min: 0.1, step: 0.2 },
+      { key: 'angle', at: [p.c[0] + dir[0] * arcR, p.c[1] + dir[1] * arcR, p.c[2] + dir[2] * arcR], dir: tan, min: -360, max: 360, step: 5, arc: { centre: p.c, axis: p.a, from: u } },
+    ];
+  },
   build: (ctx, v) => { const p = pickedBore(ctx)!; return withNode(ctx.doc, { kind: 'keyway', parent: { node: p.ref.node, side: p.ref.side }, face: p.name, width: n(v, 'b'), depth: n(v, 't2'), ...(n(v, 'angle') ? { angle: n(v, 'angle') } : {}) }); },
 };
 
@@ -115,6 +161,24 @@ const ringCommand: Command = {
     // (The row for the first groove's sizes, when the person has one.)
     const row = g && s ? ringRowsFor(ctx.doc, g.shaftDiameter, Number(g.diameter))[0]?.id : undefined;
     return { groove: 1, s: g ? Math.max(0.1, +(g.width - 0.1).toFixed(3)) : 1.2, D: g ? +(g.diameter + 5).toFixed(3) : 24, row: row ?? 'none' };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const s = pickedShaft(ctx);
+    if (!s) return [];
+    const targetIdx = Math.max(1, Math.round(n(v, 'groove') || 1));
+    let z = Number(s.node.from ?? 0), seen = 0, gz = z;
+    for (const step of s.node.steps) {
+      for (const g of step.grooves ?? []) {
+        seen++;
+        if (seen === targetIdx) gz = z + Number(g.at) + Number(g.width) / 2;
+      }
+      z += Number(step.length);
+    }
+    const [cx, cy] = s.node.center, D = Math.max(0.5, n(v, 'D') || 24), thick = Math.max(0.05, n(v, 's') || 1.2);
+    return [
+      { key: 'D', at: [cx + D / 2, cy, gz], dir: [1, 0, 0], scale: 2, min: 0.5, step: 0.5 },
+      { key: 's', at: [cx, cy + D / 2, gz + thick / 2], dir: [0, 0, 1], min: 0.05, step: 0.1 },
+    ];
   },
   build: (ctx, v) => withNode(ctx.doc, { kind: 'retaining-ring', shaft: pickedShaft(ctx)!.index, groove: Math.round(n(v, 'groove')), thickness: n(v, 's'), outerDiameter: n(v, 'D'), ...(v.row && v.row !== 'none' ? { row: String(v.row) } : {}) }),
 };
