@@ -9,6 +9,7 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'extrude',
   'thin-extrude',
   'revolve',
+  'pipe',
   'hole',
   'fillet',
   'chamfer',
@@ -93,7 +94,7 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 52 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
+test('all 53 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -182,4 +183,12 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
     assert.ok(hs.some(h => h.key === 'angle' && !!h.arc), `${id} should expose angle arc handle`);
     for (const h of hs) assertValidHandle(id, h);
   }
+
+  // Pipe on a standalone closed sketch exposes h, bend (outer elbow), and bendAngle rotational arc
+  const pipeCmd = commands.find(c => c.id === 'pipe')!;
+  assert.ok(pipeCmd.available(rectCtx).ok, 'pipe should be available on standalone closed rectangle sketch');
+  const pipeHandles = pipeCmd.handles!(rectCtx, pipeCmd.defaults!(rectCtx));
+  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend', 'bendAngle']);
+  assert.ok(pipeHandles[2].arc, 'pipe bendAngle must expose an arc handle');
+  for (const h of pipeHandles) assertValidHandle('pipe', h);
 });

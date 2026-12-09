@@ -576,13 +576,44 @@ export const pipeCommand: Command = {
     const p = oneProfile(ctx); if (!p) return [];
     let c: Vec3;
     try { c = toWorld(planeOf(p.node), profileMiddle(p.node, ctx.doc.parameters)); } catch { return []; }
-    const plane = planeOf(p.node), n = plane.normal, h = Number(v.h) || 0, bend = Number(v.bend) || 0;
+    const plane = planeOf(p.node), n = plane.normal, h = Number(v.h) || 0, bend = Math.max(0.5, Number(v.bend) || 0);
+    const bendAngle = Number(v.bendAngle) || 0;
     const xAx = plane.xAxis, yAx: Vec3 = [n[1] * xAx[2] - n[2] * xAx[1], n[2] * xAx[0] - n[0] * xAx[2], n[0] * xAx[1] - n[1] * xAx[0]];
     const towardDir: Vec3 = v.toward === '-x' ? [-xAx[0], -xAx[1], -xAx[2]] : v.toward === 'y' ? yAx : v.toward === '-y' ? [-yAx[0], -yAx[1], -yAx[2]] : xAx;
     const runTip: [number, number, number] = [c[0] + n[0] * h, c[1] + n[1] * h, c[2] + n[2] * h];
+    const bendCenter: [number, number, number] = [runTip[0] + towardDir[0] * bend, runTip[1] + towardDir[1] * bend, runTip[2] + towardDir[2] * bend];
+    // Axis `n × towardDir` sweeps `runTip - bendCenter` (-towardDir * bend) upward toward +n by +bendAngle.
+    const bendAxis: [number, number, number] = [
+      n[1] * towardDir[2] - n[2] * towardDir[1],
+      n[2] * towardDir[0] - n[0] * towardDir[2],
+      n[0] * towardDir[1] - n[1] * towardDir[0],
+    ];
+    const halfRad = (Math.max(15, bendAngle) / 2) * Math.PI / 180;
+    const outDir: [number, number, number] = [
+      -towardDir[0] * Math.cos(halfRad) + n[0] * Math.sin(halfRad),
+      -towardDir[1] * Math.cos(halfRad) + n[1] * Math.sin(halfRad),
+      -towardDir[2] * Math.cos(halfRad) + n[2] * Math.sin(halfRad),
+    ];
+    const bendHandleAt: [number, number, number] = [
+      bendCenter[0] + outDir[0] * bend,
+      bendCenter[1] + outDir[1] * bend,
+      bendCenter[2] + outDir[2] * bend,
+    ];
+    const endRad = bendAngle * Math.PI / 180;
+    const endAt: [number, number, number] = [
+      bendCenter[0] + (-towardDir[0] * Math.cos(endRad) + n[0] * Math.sin(endRad)) * bend,
+      bendCenter[1] + (-towardDir[1] * Math.cos(endRad) + n[1] * Math.sin(endRad)) * bend,
+      bendCenter[2] + (-towardDir[2] * Math.cos(endRad) + n[2] * Math.sin(endRad)) * bend,
+    ];
+    const endTan: [number, number, number] = [
+      towardDir[0] * Math.sin(endRad) + n[0] * Math.cos(endRad),
+      towardDir[1] * Math.sin(endRad) + n[1] * Math.cos(endRad),
+      towardDir[2] * Math.sin(endRad) + n[2] * Math.cos(endRad),
+    ];
     return [
       { key: 'h', at: runTip, dir: [n[0], n[1], n[2]], min: 0.1 },
-      { key: 'bend', at: [runTip[0] + towardDir[0] * bend, runTip[1] + towardDir[1] * bend, runTip[2] + towardDir[2] * bend], dir: [towardDir[0], towardDir[1], towardDir[2]], min: 0.1 },
+      { key: 'bend', at: bendHandleAt, dir: outDir, min: 0.1 },
+      { key: 'bendAngle', at: endAt, dir: endTan, min: 0, max: 180, step: 5, arc: { centre: bendCenter, axis: bendAxis, from: runTip } },
     ];
   },
   build: (ctx, v) => {
