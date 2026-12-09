@@ -2,7 +2,7 @@
 // min(k − G, k + G)), cut to the cavity (φ_c = depth − t) and kept off the drains, meshed by marching tetrahedra into a
 // separate facet body named `lattice` — the shell's B-rep unchanged (option B: a lattice mesh is far past the kernel's
 // mesh Boolean). Its loose fragments dropped; each empty region it leaves (a sheet gyroid's two labyrinths) drained.
-import { marchingTetrahedra, meshVolume, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
+import { evaluateTpmsField, marchingTetrahedra, meshVolume, type TpmsKind, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
 import { withNode } from '../doc/graph';
 import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
@@ -18,8 +18,11 @@ const MAX_DRAIN_ROUNDS = 64;
 // cell (L³) are trim-boundary slivers (e.g., gyroid corner caps or drain-rim chips), not structural lattice components.
 const SLIVER_VOLUME_FRACTION = 0.01;
 const SLIVER_CELL_FRACTION = 0.02;
-export interface LatticeOptions { cell: number; k: number; h?: number }
+export type { TpmsKind };
+export const TPMS_KINDS: readonly TpmsKind[] = ['gyroid', 'schwarz-p', 'schwarz-d', 'lidinoid'];
+export interface LatticeOptions { cell: number; k: number; h?: number; kind?: TpmsKind }
 export interface LatticeReport {
+  kind: TpmsKind;
   cell: number; k: number; h: number; t: number; nodes: number;
   /** The lattice's volume (mm³), its pieces kept, and the fragments dropped (not touching the wall). */
   volume: number; pieces: number; dropped: { count: number; volume: number };
@@ -36,6 +39,10 @@ export interface LatticeReport {
   step: string;
 }
 
+/** Evaluate the selected TPMS implicit field at p, phased at o with period L. */
+export function tpmsFieldValue(kind: TpmsKind, p: ArrayLike<number>, o: ArrayLike<number>, L: number): number {
+  return evaluateTpmsField(kind, p[0] - o[0], p[1] - o[1], p[2] - o[2], L);
+}
 /** The gyroid at p, its phase at o and period L. */
 export function gyroid(p: ArrayLike<number>, o: ArrayLike<number>, L: number): number {
   const w = 2 * Math.PI / L, X = w * (p[0] - o[0]), Y = w * (p[1] - o[1]), Z = w * (p[2] - o[2]);
@@ -62,10 +69,10 @@ const ACTIVE_BAND_UP = 0, ACTIVE_BAND_DOWN = 1, ACTIVE_WALL = 2, ACTIVE_DRAIN = 
  * ψ = min(k − G, k + G, φ_c, ρ_d) at each node of the cavity's grid, and which term is the least there. G is phased at
  * `o`; φ_c is the cavity's field (O53, capped deep inside); ρ_d the distance to a drain column's axis less its radius.
  */
-export function latticeField(cav: Grid, o: Vec3, L: number, k: number, columns: readonly Column[], up: number): { psi: Float64Array; active: Uint8Array } {
+export function latticeField(cav: Grid, o: Vec3, L: number, k: number, columns: readonly Column[], up: number, kind: TpmsKind = 'gyroid'): { psi: Float64Array; active: Uint8Array } {
   const N = cav.phi.length, psi = new Float64Array(N), active = new Uint8Array(N), [a, b] = [0, 1, 2].filter(x => x !== up);
   for (let id = 0; id < N; id++) {
-    const p = voxelNode(cav, id), G = gyroid(p, o, L);
+    const p = voxelNode(cav, id), G = kind === 'gyroid' ? gyroid(p, o, L) : tpmsFieldValue(kind, p, o, L);
     let v = k - G, act = ACTIVE_BAND_UP;
     if (k + G < v) { v = k + G; act = ACTIVE_BAND_DOWN; }
     if (cav.phi[id] < v) { v = cav.phi[id]; act = ACTIVE_WALL; }
@@ -81,7 +88,7 @@ export function latticeField(cav: Grid, o: Vec3, L: number, k: number, columns: 
  * and ρ_d), so every vertex lies at least ten welds from a node. The surface moves by at most τ/g (into ε_MT).
  */
 export function awayFromZero(psi: Float64Array, tau: number): number { let moved = 0; for (let i = 0; i < psi.length; i++) if (Math.abs(psi[i]) < tau) { psi[i] = -tau; moved++; } return moved; }
-export const weldTau = (size: number, L: number) => 10 * Math.max(1e-9, size * 1e-6) * Math.max(1, 2 * Math.sqrt(3) * 2 * Math.PI / L);
+export const weldTau = (size: number, L: number, kind: TpmsKind = 'gyroid') => 10 * Math.max(1e-9, size * 1e-6) * Math.max(1, (kind === 'lidinoid' ? 4 : 2) * Math.sqrt(3) * 2 * Math.PI / L);
 /** The tetrahedra a surface ψ = 0 crosses whose corners' least terms differ (O57's ε_mix count). */
 export function mixedTetrahedra(g: Grid, psi: Float64Array, active: Uint8Array): number {
   let n = 0; const ids = new Int32Array(4);
@@ -137,9 +144,10 @@ function phiAt(g: Grid, p: readonly number[]): number {
 
 /** The least of the non-wall terms' crossings along an edge, linear in each (the band's two and each drain's). */
 const PI3 = new Float64Array(3), PO3 = new Float64Array(3);
-function otherTerm(p: Float64Array, o: Vec3, L: number, k: number, columns: readonly Column[], up: number, j: number): number {
-  if (j === 0) return k - gyroid(p, o, L);
-  if (j === 1) return k + gyroid(p, o, L);
+function otherTerm(p: Float64Array, o: Vec3, L: number, k: number, columns: readonly Column[], up: number, j: number, kind: TpmsKind = 'gyroid'): number {
+  const G = kind === 'gyroid' ? gyroid(p, o, L) : tpmsFieldValue(kind, p, o, L);
+  if (j === 0) return k - G;
+  if (j === 1) return k + G;
   const c = columns[j - 2], a = up === 0 ? 1 : 0, b = up === 2 ? 1 : 2;
   return p[up] > c.top ? Infinity : Math.hypot(p[a] - c.a, p[b] - c.b) - c.r;
 }
@@ -150,7 +158,7 @@ function otherTerm(p: Float64Array, o: Vec3, L: number, k: number, columns: read
  * crossing from its inside node is the wall's (each term's crossing linear but the wall's, the exact depth's root by
  * bisection) moves to that root; its distance from a node kept ≥ τ (the weld). The others stay. Returns how many moved.
  */
-export function snapToWall(mesh: { positions: number[]; edges: Float64Array }, g: Grid, psi: Float64Array, d: DepthBins, t: number, tau: number, o: Vec3, L: number, k: number, columns: readonly Column[], up: number): number {
+export function snapToWall(mesh: { positions: number[]; edges: Float64Array }, g: Grid, psi: Float64Array, d: DepthBins, t: number, tau: number, o: Vec3, L: number, k: number, columns: readonly Column[], up: number, kind: TpmsKind = 'gyroid'): number {
   const N = g.phi.length, P = mesh.positions; let moved = 0;
   for (let v = 0; v < mesh.edges.length; v++) {
     const key = mesh.edges[v], e0 = Math.floor(key / N), e1 = key - e0 * N, [i, x] = psi[e0] > 0 ? [e0, e1] : [e1, e0];
@@ -162,7 +170,7 @@ export function snapToWall(mesh: { positions: number[]; edges: Float64Array }, g
     for (let it = 0; it < 52; it++) { const m = (lo + hi) / 2; if (depthAt(d, pi[0] + m * (px[0] - pi[0]), pi[1] + m * (px[1] - pi[1]), pi[2] + m * (px[2] - pi[2])) - t > 0) lo = m; else hi = m; }
     const sc = (lo + hi) / 2;
     let first = Infinity;
-    for (let j = 0; j < 2 + columns.length; j++) { const a = otherTerm(PI3, o, L, k, columns, up, j), b = otherTerm(PO3, o, L, k, columns, up, j); if (a > 0 && b < 0) first = Math.min(first, a / (a - b)); }
+    for (let j = 0; j < 2 + columns.length; j++) { const a = otherTerm(PI3, o, L, k, columns, up, j, kind), b = otherTerm(PO3, o, L, k, columns, up, j, kind); if (a > 0 && b < 0) first = Math.min(first, a / (a - b)); }
     if (sc > first) continue;
     const len = Math.hypot(px[0] - pi[0], px[1] - pi[1], px[2] - pi[2]), s = Math.min(1 - tau / len, Math.max(tau / len, sc));
     P[v * 3] = pi[0] + s * (px[0] - pi[0]); P[v * 3 + 1] = pi[1] + s * (px[1] - pi[1]); P[v * 3 + 2] = pi[2] + s * (px[2] - pi[2]); moved++;
@@ -186,6 +194,7 @@ export const isHollowed = (doc: StudioDoc): boolean => hollowOf(doc) !== null;
 export function planLattice(doc: StudioDoc, bodies: readonly BodyResult[], o: LatticeOptions): { doc: StudioDoc; report: LatticeReport; mesh: { positions: number[]; indices: number[] }; grid: Grid; psi: Float64Array } {
   const hol = hollowOf(doc);
   if (!hol || bodies.length !== 1) throw refusal('NOT_HOLLOW', 'the lattice fills a part hollowed by Hollow for printing (its exact shell): hollow the part first');
+  const kind: TpmsKind = o.kind && TPMS_KINDS.includes(o.kind) ? o.kind : 'gyroid';
   const L = o.cell, k = o.k, h = o.h ?? L / 12;
   if (!(L > 0 && k > 0 && k < 1.5 && h > 0 && h <= L / 4)) throw refusal('BAD_VALUES', `a cell L > 0, a band 0 < k < 1.5 and a voxel 0 < h ≤ L/4 (L ${L}, k ${k}, h ${h})`);
   // (A drain's column must hold the grid's nodes to drain anything: the voxel at most its radius.)
@@ -202,7 +211,7 @@ export function planLattice(doc: StudioDoc, bodies: readonly BodyResult[], o: La
   // (The hollowing's drains as columns, then one more for each empty region left undrained, until none is.)
   const columns: Column[] = hol.holes.map(x => ({ a: x.center[0], b: x.center[1], top: floor + x.depth, r: x.radius }));
   const added: LatticeReport['drains'] = [], r0 = rd; let joined = 0;
-  let field = latticeField(cav, origin, L, k, columns, up);
+  let field = latticeField(cav, origin, L, k, columns, up, kind);
   // (One drain a round, into the largest undrained region: its column, carved up through the lattice, drains every region
   // it passes, so the next flood fill has fewer. A region over a column's axis extends that column up to it, no new hole.)
   for (let round = 0; round < MAX_DRAIN_ROUNDS; round++) {
@@ -212,13 +221,13 @@ export function planLattice(doc: StudioDoc, bodies: readonly BodyResult[], o: La
     const p = voxelNode(cav, u.lowest);
     columns.push({ a: p[a], b: p[b], top: p[up], r: r0 });
     if (u.hole) added.push({ at: p, depth: p[up] - floor }); else joined++;
-    field = latticeField(cav, origin, L, k, columns, up);
+    field = latticeField(cav, origin, L, k, columns, up, kind);
     if (round === MAX_DRAIN_ROUNDS - 1 && emptyRegions(cav, field.psi, field.active, up).some(x => !x.drained)) throw refusal('UNDRAINED', `the lattice leaves empty regions undrained after ${MAX_DRAIN_ROUNDS} drains: take a larger cell or a finer voxel`);
   }
-  const size = Math.max(...[0, 1, 2].flatMap(q => [Math.abs(orig.mesh.bounds.min[q]), Math.abs(orig.mesh.bounds.max[q])])), tau = weldTau(size, L);
+  const size = Math.max(...[0, 1, 2].flatMap(q => [Math.abs(orig.mesh.bounds.min[q]), Math.abs(orig.mesh.bounds.max[q])])), tau = weldTau(size, L, kind);
   awayFromZero(field.psi, tau);
   const grid: Grid = { ...cav, phi: field.psi }, mesh = marchingTetrahedra(grid), depth = depthBins(orig.mesh, hol.t + 2 * h);
-  const snapped = snapToWall(mesh, cav, field.psi, depth, hol.t, tau, origin, L, k, columns, up);
+  const snapped = snapToWall(mesh, cav, field.psi, depth, hol.t, tau, origin, L, k, columns, up, kind);
   // (Pieces: those touching the cavity's wall are kept, a loose fragment dropped. Touching is a vertex at the wall's exact
   // depth t, to 2τ — the snapped ones; the grid's φ_c only picks the candidates. Tiny disconnected wall-boundary slivers
   // below both 1% of wall-touching volume and 2% of one unit cell (L³) are pruned while preserving valid multi-component lattices.)
@@ -250,7 +259,7 @@ export function planLattice(doc: StudioDoc, bodies: readonly BodyResult[], o: La
   const axis = (['x', 'y', 'z'] as const)[up];
   for (const dr of added) { out = withNode(out, { kind: 'hole', parent: ref, center: [dr.at[a], dr.at[b]], radius: r0, axis, side: 'min', depth: dr.depth } as ModelNode); ref = { node: out.nodes.length - 1, side: 'solid' }; }
   out = withNode(out, { kind: 'mesh', name: 'lattice', role: 'infill', unit: 'mm', representation: 'facets', ...(kept.length > 1 ? { pieces: kept.length } : {}), blob: { positions: putNow(positionsArray(all.positions)), indices: putNow(Uint32Array.from(all.indices)) } } as ModelNode);
-  const report: LatticeReport = { cell: L, k, h, t: hol.t, nodes: cav.phi.length, snapped, joined, volume: meshVolume(all.positions, all.indices), pieces: kept.length, dropped: { count: dropped, volume: droppedVolume }, drains: added, mixed: mixedTetrahedra(cav, field.psi, field.active), triangles: all.indices.length / 3, tau,
+  const report: LatticeReport = { kind, cell: L, k, h, t: hol.t, nodes: cav.phi.length, snapped, joined, volume: meshVolume(all.positions, all.indices), pieces: kept.length, dropped: { count: dropped, volume: droppedVolume }, drains: added, mixed: mixedTetrahedra(cav, field.psi, field.active), triangles: all.indices.length / 3, tau,
     step: 'STEP leaves the lattice out (its infill role, O60): the exact part only; 3MF and the mass carry it' };
   return { doc: out, report, mesh: all, grid, psi: field.psi };
 }
