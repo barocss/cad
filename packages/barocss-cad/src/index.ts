@@ -2112,3 +2112,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateCableCatenary,
+  type CableCatenaryInput,
+  type CableCatenaryResult,
+} from './analysis/cable-catenary-sag.js';
