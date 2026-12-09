@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ORC_WORKING_FLUIDS,
+  computeOrcSaturationPressureBar,
+  computeOrcLatentHeatKjPerKg,
+  analyzeOrganicRankineCycle,
+  type OrcWorkingFluidId,
+  type OrcWorkingFluidSpec,
+  type OrcCycleInput,
+  type OrcCycleResult,
+} from './analysis/geothermal-rankine-orc.js';
