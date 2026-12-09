@@ -20,6 +20,7 @@ import {
   ErrorDiagnosticSvgOverlay,
 } from '../src/viewport/ErrorDiagnosticOverlay';
 import { FeatureFailureNotice } from '../src/ui/FeatureFailureNotice';
+import { contextMenuCommands } from '../src/ui/ContextMenu';
 
 test('consumes native #907 KernelDiagnostic for Shell wall collapse, locates 3D face, and repairs deterministically', () => {
   const plate = rectanglePart(20, 12, 8);
@@ -364,4 +365,44 @@ test('Split and Draft errors mentioning "shell" never misclassify as Shell or em
     values: { deg: 5, pull: 'z', neutralMode: 'auto' },
   });
   assert.equal(sheetDraftRes.safeRepair, null);
+
+  // #2124 Draft CAPABILITY refusal (pull axis perpendicular to face) must NOT invent a safe angle like 2.5°
+  const draftCapRes = resolveFeatureDiagnostic({
+    error: {
+      title: 'The pull must run along the selected face',
+      hint: 'Choose a pull axis parallel to the selected face.',
+      detail: 'face n1.top is not parallel to pull axis',
+      code: 'CAPABILITY',
+    },
+    bodies: ev.bodies,
+    commandId: 'draft',
+    values: { deg: 5, pull: 'x', neutralMode: 'auto' },
+  });
+  assert.equal(draftCapRes.family, 'draft');
+  assert.equal(draftCapRes.safeRepair, null);
+  assert.equal(draftCapRes.diagnostic.limit, undefined);
+  assert.doesNotMatch(draftCapRes.summary, /safe angle/i);
+});
+
+test('#2124 right-click ContextMenu excludes standalone create generators on face selection while keeping contextual commands', () => {
+  const plate = rectanglePart(64, 32, 8);
+  const ev = evaluateDoc(plate, 1);
+  assert.ok(ev.ok);
+  const topIdx = ev.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.9);
+  assert.ok(topIdx >= 0);
+
+  const ids = contextMenuCommands({
+    doc: plate,
+    bodies: ev.bodies,
+    selection: { faces: [{ body: 0, face: topIdx }], edges: [], bodies: [] },
+  }).map(c => c.id);
+
+  // Contextual face commands remain at the top
+  for (const expected of ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'draft']) {
+    assert.ok(ids.includes(expected), `expected contextual face command "${expected}" in ContextMenu`);
+  }
+  // Unrelated standalone generators are excluded
+  for (const unwanted of ['worm-pair', 'spring', 'cam', 'frame', 'sheet-profile', 'gear-mesh', 'gear-rack', 'sphere']) {
+    assert.ok(!ids.includes(unwanted), `did not expect standalone generator "${unwanted}" in face ContextMenu`);
+  }
 });

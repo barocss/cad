@@ -37,6 +37,14 @@ function isSourceDependency(nodes: readonly ModelNode[], source: number, edited:
 const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'replace-face',
   'face-thread',
+  'blind-drill-hole',
+  'draft',
+  'chamfer',
+  'extrude',
+  'revolve',
+  'sweep',
+  'sweep-curve',
+  'loft',
   'vent',
   'mounting-boss',
   'lip-groove',
@@ -50,6 +58,12 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'retaining-ring',
   'oring-gland',
   'thicken',
+  'trim-surface',
+  'extend-surface',
+  'ruled-surface',
+  'surface-patch',
+  'boundary-fill',
+  'band-surface',
 ]);
 
 /** Resolve a reported feature in the evaluated input and the command's accepted history. */

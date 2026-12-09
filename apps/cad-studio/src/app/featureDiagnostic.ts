@@ -522,7 +522,14 @@ export function resolveFeatureDiagnostic(input: ResolveFeatureDiagnosticInput): 
       ? 'detail-parse'
       : 'geometry-bound';
 
-  if (limit === undefined) {
+  const nonNumericRefusal = error.code === 'CAPABILITY'
+    || error.code === 'REFERENCE'
+    || error.code === 'BAD_REFERENCE'
+    || error.code === 'INPUT'
+    || error.code === 'NO_TARGET'
+    || error.code === 'SELECTION';
+
+  if (limit === undefined && !nonNumericRefusal) {
     const estimated = estimateGeometrySafeLimit(family, measured, entities, bodies);
     if (estimated) {
       limit = estimated.limit;
