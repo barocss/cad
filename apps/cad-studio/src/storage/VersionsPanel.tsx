@@ -342,16 +342,20 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
       <Button type="submit" variant="default" aria-label="Make version">Make version</Button>
     </form>
     {!log && <div className="cad-scope-row py-0.5 text-[11px] text-muted-foreground" role="status" {...cadContractAttrs({ status: 'empty' })}><span>No versions yet.</span><InfoTip title="Make version" desc="Saves the current document as a version snapshot." auditId="versions-empty-help" /></div>}
-    <ul className="m-0 list-none p-0" aria-label="Versions">{list.map(v => <li key={v.id} className={ROW} aria-label={`Version ${v.name ?? v.id}`}>
-      <span title={`${v.id} · ${when(v.at)}${v.note ? ` · ${v.note}` : ''}`}>{v.name ?? <span className="text-muted-foreground">{v.parents.length > 1 ? v.note ?? 'merge' : when(v.at)}</span>}{v.name && v.parents.length > 1 && <span className="text-muted-foreground"> · merge</span>}</span>
-      {v.id === head && <span className="shrink-0 rounded-full border border-[var(--accent)] px-1.5 text-[10px] leading-4 text-[var(--accent)]">latest</span>}
-      <Button variant="ghost" size="xs" aria-label={`Compare ${v.name ?? v.id}`} onClick={() => {
-        if (selected?.id === v.id) { onCompare(null); return; }
-        if (!log || !view.store || !view.part) return;
-        try { onCompare({ id: v.id, doc: readVersion(log, v.id), store: view.store, path: view.part, snapshot: v.snapshot }); }
-        catch { onCompare(null); }
-      }}>{selected?.id === v.id ? 'Hide' : 'Compare'}</Button>
-      <Button variant="ghost" size="xs" aria-label={`Restore ${v.name ?? v.id}`} onClick={async () => { const d = await project.restore(v.id); if (d) onOpen(d); }}>Restore</Button>
+    <ul className="m-0 list-none p-0" aria-label="Versions">{list.map(v => <li key={v.id} className="flex flex-col gap-1 border-b border-[var(--line)]/50 py-1.5 last:border-b-0" aria-label={`Version ${v.name ?? v.id}`}>
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <span className="min-w-0 break-words font-medium" title={`${v.id} · ${when(v.at)}${v.note ? ` · ${v.note}` : ''}`}>{v.name ?? <span className="text-muted-foreground">{v.parents.length > 1 ? v.note ?? 'merge' : when(v.at)}</span>}{v.name && v.parents.length > 1 && <span className="text-muted-foreground"> · merge</span>}</span>
+        {v.id === head && <span className="shrink-0 rounded-full border border-[var(--accent)] px-1.5 text-[10px] leading-4 text-[var(--accent)]">latest</span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button variant="ghost" size="xs" aria-label={`Compare ${v.name ?? v.id}`} onClick={() => {
+          if (selected?.id === v.id) { onCompare(null); return; }
+          if (!log || !view.store || !view.part) return;
+          try { onCompare({ id: v.id, doc: readVersion(log, v.id), store: view.store, path: view.part, snapshot: v.snapshot }); }
+          catch { onCompare(null); }
+        }}>{selected?.id === v.id ? 'Hide' : 'Compare'}</Button>
+        <Button variant="ghost" size="xs" aria-label={`Restore ${v.name ?? v.id}`} onClick={async () => { const d = await project.restore(v.id); if (d) onOpen(d); }}>Restore</Button>
+      </div>
     </li>)}</ul>
     {selected && (list.length > 1 || target) && <label className={ROW}>Compare to
       <NativeSelect aria-label="Compare to" value={target?.id ?? ''} onChange={event => {
