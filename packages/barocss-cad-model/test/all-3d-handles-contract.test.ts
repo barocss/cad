@@ -39,6 +39,7 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'lattice',
   'split-bed',
   // Surface
+  'surface-patch',
   'ruled-surface',
   'trim-surface',
   'extend-surface',
@@ -109,7 +110,8 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 67 core interactive modeling, sheet, frame, mechanical, and loft-turn commands expose handles()', () => {
+test('all 68 core interactive modeling, sheet, frame, mechanical, and loft-turn commands expose handles()', () => {
+  assert.equal(REQUIRED_3D_HANDLED_COMMANDS.length, 68);
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -368,4 +370,32 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
   const fjWidthHandles = fjCmd.handles!(twoBodyCtx, { ...fjCmd.defaults!(twoBodyCtx), mode: 'width' });
   assert.deepEqual(fjWidthHandles.map(h => h.key), ['fingerWidth']);
   for (const h of fjWidthHandles) assertValidHandle('finger-joint', h);
+});
+
+test('#2154 ruled-surface emits valid 3D handle on circular hole edge and surface-patch emits bulge handle', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok && ev.bodies.length === 1);
+  const body = ev.bodies[0];
+  const circleEdgeIdx = body.mesh.edges.findIndex(e => !e.straight);
+  assert.ok(circleEdgeIdx >= 0, 'expected a circular hole edge on starter Bracket-01');
+
+  const circleEdgeCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [{ body: 0, edge: circleEdgeIdx }], sketches: [] } };
+  const ruledCmd = commands.find(c => c.id === 'ruled-surface')!;
+  const ruledNormalHandles = ruledCmd.handles!(circleEdgeCtx, ruledCmd.defaults!(circleEdgeCtx));
+  assert.equal(ruledNormalHandles.length, 1, 'Ruled surface must emit length handle on circular hole edge');
+  assert.equal(ruledNormalHandles[0].key, 'length');
+  assertValidHandle('ruled-surface', ruledNormalHandles[0]);
+
+  const ruledTanHandles = ruledCmd.handles!(circleEdgeCtx, { ...ruledCmd.defaults!(circleEdgeCtx), directionMode: 'tangent' });
+  assert.equal(ruledTanHandles.length, 1, 'Ruled surface tangent mode must emit length handle on circular hole edge');
+  assertValidHandle('ruled-surface', ruledTanHandles[0]);
+
+  const topFace = body.mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.9)!;
+  const patchCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: topFace.index }], edges: [], sketches: [] } };
+  const patchCmd = commands.find(c => c.id === 'surface-patch')!;
+  const patchHandles = patchCmd.handles!(patchCtx, { ...patchCmd.defaults!(patchCtx), bulge: 0.5 });
+  assert.equal(patchHandles.length, 1, 'Surface patch must emit bulge handle');
+  assert.equal(patchHandles[0].key, 'bulge');
+  assertValidHandle('surface-patch', patchHandles[0]);
 });
