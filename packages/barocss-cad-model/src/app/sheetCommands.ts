@@ -64,13 +64,15 @@ export const sheetPlateCommand: Command = {
  * takes to the outside of its bends: an L (its leg turned `angle` from the base), a U, a Z (outside at its first bend,
  * inside at its second) or a hat (the crown's outside).
  */
+const cleanCoord = (n: number): number => (Math.abs(n) < 1e-12 ? 0 : Math.round(n * 1e9) / 1e9);
+
 export function profilePath(shape: string, a: number, b: number, c: number, angle: number): { path: [number, number][]; side: 'left' | 'right' } {
   const th = angle * Math.PI / 180;
   switch (shape) {
     case 'u': return { path: [[0, b], [0, 0], [a, 0], [a, b]], side: 'left' };
     case 'z': return { path: [[0, b], [0, 0], [a, 0], [a, -c]], side: 'left' };
     case 'hat': return { path: [[-c, 0], [0, 0], [0, b], [a, b], [a, 0], [a + c, 0]], side: 'right' };
-    default: return { path: [[-b * Math.cos(th), b * Math.sin(th)], [0, 0], [a, 0]], side: 'left' };
+    default: return { path: [[cleanCoord(-b * Math.cos(th)), cleanCoord(b * Math.sin(th))], [0, 0], [a, 0]], side: 'left' };
   }
 }
 

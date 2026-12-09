@@ -35,9 +35,9 @@
 
 .variant-explorer-layer {
   position: absolute;
-  left: calc(var(--rail-w, 116px) + 12px);
+  left: calc(max(var(--rail-w, 0px), 56px) + 12px);
   right: 12px;
-  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 28px);
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 48px);
   z-index: 13;
   display: flex;
   justify-content: center;
