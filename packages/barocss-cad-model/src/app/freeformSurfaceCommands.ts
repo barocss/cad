@@ -503,13 +503,13 @@ export const boundaryFillCommand: Command = {
   label: 'Boundary fill',
   icon: 'cad-boundary-fill',
   group: 'combine',
-  hint: 'Form a watertight solid from 2 or more intersecting surfaces, solids, or planes.',
-  keywords: 'boundary fill enclose watertight solid sheet volume',
+  hint: 'Form a watertight solid from 2 or more intersecting surfaces/solids, or 1+ surfaces closed by a cap plane.',
+  keywords: 'boundary fill enclose watertight solid sheet volume plane cap',
   available: ctx => {
     const bodies = selectedBodyList(ctx);
-    return bodies.length >= 2
+    return bodies.length >= 1
       ? { ok: true }
-      : { ok: false, reason: 'Select 2 or more intersecting sheets or solids to enclose a solid.' };
+      : { ok: false, reason: 'Select 1 or more sheets/solids (with a cap plane, or 2+ intersecting bodies) to enclose a solid.' };
   },
   fields: () => [
     { key: 'select', label: 'Cells', kind: 'choice', options: [
@@ -517,12 +517,51 @@ export const boundaryFillCommand: Command = {
       { value: 'outer-added', label: 'Added outer cells' },
       { value: 'all', label: 'All enclosed cells' },
     ] },
+    { key: 'capPlane', label: 'Cap plane', kind: 'choice', options: [
+      { value: 'none', label: 'None (bodies only)' },
+      { value: 'z', label: 'Z plane' },
+      { value: 'x', label: 'X plane' },
+      { value: 'y', label: 'Y plane' },
+    ] },
+    { key: 'planeOffset', label: 'Plane offset', kind: 'mm', step: 1, when: v => v.capPlane !== 'none' },
     { key: 'consume', label: 'Consume source tools', kind: 'choice', options: [{ value: 'no', label: 'Keep tools' }, { value: 'yes', label: 'Consume tools' }] },
   ],
-  defaults: () => ({ select: 'largest', consume: 'no' }),
+  defaults: ctx => {
+    const bodies = selectedBodyList(ctx);
+    const firstBounds = bodies[0] ? sheetBounds(bodies[0]) : null;
+    const defaultCap = bodies.length === 1 ? 'z' : 'none';
+    const planeOffset = firstBounds ? Math.round(firstBounds.center[2] * 10) / 10 : 0;
+    return { select: 'largest', capPlane: defaultCap, planeOffset, consume: 'no' };
+  },
+  handles(ctx, values: Values): HandleSpec[] {
+    const cap = values.capPlane;
+    if (cap !== 'x' && cap !== 'y' && cap !== 'z') return [];
+    const bodies = selectedBodyList(ctx);
+    const center = bodies[0] ? sheetBounds(bodies[0])?.center ?? [0, 0, 0] : [0, 0, 0];
+    const off = Number(values.planeOffset ?? 0);
+    if (!Number.isFinite(off)) return [];
+    const dir: [number, number, number] = cap === 'x' ? [1, 0, 0] : cap === 'y' ? [0, 1, 0] : [0, 0, 1];
+    const at: [number, number, number] = cap === 'x'
+      ? [off, center[1], center[2]]
+      : cap === 'y'
+        ? [center[0], off, center[2]]
+        : [center[0], center[1], off];
+    return [{ key: 'planeOffset', at, dir, step: 1 }];
+  },
   build(ctx, values: Values) {
     const bodies = selectedBodyList(ctx);
     const tools: BoundaryFillToolNode[] = bodies.map(b => ({ kind: 'body', target: refOf(b) }));
+    const cap = values.capPlane;
+    if (cap === 'x' || cap === 'y' || cap === 'z') {
+      const off = Number(values.planeOffset ?? 0);
+      if (!Number.isFinite(off)) throw refusal('VALUE', 'Boundary fill: enter a finite cap plane offset.');
+      const origin: [number, number, number] = cap === 'x' ? [off, 0, 0] : cap === 'y' ? [0, off, 0] : [0, 0, off];
+      const normal: [number, number, number] = cap === 'x' ? [1, 0, 0] : cap === 'y' ? [0, 1, 0] : [0, 0, 1];
+      tools.push({ kind: 'plane', origin, normal });
+    }
+    if (tools.length < 2) {
+      throw refusal('VALUE', 'Boundary fill requires at least 2 tools: select 2+ bodies or enable a Cap plane.');
+    }
     const sel = values.select === 'all' ? 'all' : values.select === 'outer-added' ? 'outer-added' : 'largest';
     const node: Extract<ModelNode, { kind: 'boundary-fill' }> = {
       kind: 'boundary-fill',
