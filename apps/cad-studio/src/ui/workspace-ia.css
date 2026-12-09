@@ -115,14 +115,23 @@
 
 /* Keep the 14-item Assemble ribbon inside 1440px without clipping Variants or All tools */
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] {
-  gap: 4px;
+  gap: 3px;
 }
-.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands,
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands {
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands::-webkit-scrollbar {
+  display: none;
+}
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups {
   gap: 2px;
+  flex: none;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups:not(.ribbon-end) {
-  padding-left: 6px;
+  padding-left: 5px;
   margin-left: 0;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .ribbon-spacer {
@@ -130,9 +139,9 @@
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-command,
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-group-trigger {
-  padding: 0 6px;
-  gap: 4px;
-  font-size: 11px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 10.5px;
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-variants-btn {

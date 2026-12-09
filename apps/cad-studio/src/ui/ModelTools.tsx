@@ -237,7 +237,7 @@ function RibbonVariantsButton({ variantsLauncher }: Pick<ModelToolsProps, 'varia
   return (
     <ToolIconButton
       state={variantsLauncher.open ? 'on' : 'idle'}
-      className="model-group-trigger ribbon-variants-btn px-2"
+      className="model-group-trigger ribbon-variants-btn"
       aria-label="Explore design variants"
       aria-pressed={variantsLauncher.open}
       data-tip="Variants"
@@ -302,7 +302,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
           <>
             <ToolIconButton
               state={assembleActions.stepsActive ? 'on' : 'idle'}
-              className="model-command justify-start px-2"
+              className="model-command justify-start"
               aria-label="Assembly steps"
               data-tip="Assembly steps"
               data-tip-desc="Build step-by-step assembly instructions, explode trails, and playback"
@@ -312,7 +312,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
             </ToolIconButton>
             <ToolIconButton
               state={assembleActions.clearanceActive ? 'on' : 'idle'}
-              className="model-command justify-start px-2"
+              className="model-command justify-start"
               aria-label="Clearance preview"
               data-tip="Clearance"
               data-tip-desc="Inspect touching surfaces, near clearances, and overlaps between bodies"
@@ -324,7 +324,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
         )}
         <ToolIconButton
           state={panels.bomOpen ? 'on' : 'idle'}
-          className="model-command justify-start px-2"
+          className="model-command justify-start"
           aria-label="Bill of materials"
           data-tip="Bill of materials"
           data-tip-desc="Inspect part quantities, mass rollup, and export purchase CSV"
@@ -335,7 +335,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
         {domainPacks && (
           <ToolIconButton
             state={jointsActive && !panels.bomOpen ? 'on' : 'idle'}
-            className="model-command justify-start px-2"
+            className="model-command justify-start"
             aria-label="Joints and kinematics"
             data-tip="Joints & Kinematics"
             data-tip-desc="Toggle assembly joints, URDF/MJCF tree, and kinematics inspector"
