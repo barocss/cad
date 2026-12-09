@@ -2104,3 +2104,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeGalvanicCoupleRisk,
+  analyzeSacrificialAnodeCpDnv,
+  type GalvanicAlloyId,
+  type CorrosionEnvironment,
+  type GalvanicRiskLevel,
+  type GalvanicCoupleInput,
+  type GalvanicCoupleResult,
+  type SacrificialAnodeAlloy,
+  type SacrificialAnodeCpInput,
+  type SacrificialAnodeCpResult,
+} from './analysis/cathodic-protection-galvanic.js';
