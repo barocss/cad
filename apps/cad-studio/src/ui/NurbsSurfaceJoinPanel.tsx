@@ -24,7 +24,19 @@ export function NurbsSurfaceJoinPanel({ doc, onCommit }: NurbsSurfaceJoinPanelPr
   const readout = useMemo(() => (preset ? qualifyStudioNurbsSewDoc(doc) : null), [doc, preset]);
   const [refusalAudit, setRefusalAudit] = useState<StudioNurbsSewRefusalAudit | null>(null);
 
-  if (!preset || !readout) return null;
+  if (!preset || !readout) {
+    return (
+      <div className="part-summary" data-nurbs-join-panel="true">
+        <div className="card-title"><span>NURBS &amp; SURFACE JOIN</span></div>
+        <div className="muted small">Load the trimmed-wall NURBS Sew qualification fixture to inspect analytic volume, coedge pairing, and seam-coverage audits.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildNurbsSewDemoDoc())}>
+            Load NURBS Join demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const { kernelReport } = readout;
   const ac = kernelReport.auditControls;

@@ -26,7 +26,19 @@ export function NonManifoldBooleanPanel({ doc, onCommit }: NonManifoldBooleanPan
   const readout = useMemo(() => (config ? qualifyStudioNonManifoldDoc(doc) : null), [config, doc]);
   const [audit, setAudit] = useState<StudioNonManifoldAuditResult | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-non-manifold-boolean-panel="true">
+        <div className="card-title"><span>NON-MANIFOLD BOOLEAN</span></div>
+        <div className="muted small">Load the Non-Manifold Boolean qualification fixture to inspect cellular/sheet-solid splitting and non-manifold audits.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildNonManifoldDemoDoc())}>
+            Load Non-Manifold demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const apply = (patch: Partial<StudioNonManifoldConfig>) => {
     setAudit(null);
