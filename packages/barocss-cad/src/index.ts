@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePowerScrewDrive,
+  analyzeExternalGenevaWheel,
+  type PowerScrewThreadForm,
+  type PowerScrewDriveInput,
+  type PowerScrewDriveResult,
+  type ExternalGenevaWheelInput,
+  type ExternalGenevaWheelResult,
+} from './machine/power-screw-geneva.js';
