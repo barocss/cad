@@ -51,6 +51,7 @@ import { renderFocusDistance } from './renderFocus';
 import type { CentreArcDraft, SketchOverlayDraft } from './sketchOverlay';
 import { orthographicSketchScale, pickSketchViewport, type SketchViewportPick } from './sketchOutlinePick';
 import { advanceSketchPointPress, pointDragOutline, type SketchPointPress } from './sketchPointDrag';
+import { isSketchDragDrawTool, shouldBeginSketchDragDraw, type SketchDragDrawState } from './sketchDragDraw';
 import { closedSplineOf, draggedSpline, sameSplineDef, splineDragStarted, splineHandleHit, type SplineHandleHit } from './splineHandles';
 import { arcExtensionPoint, uniqueArcTerminal } from '../sketch/arcExtension';
 import { enabledObjectSnaps, type ObjectSnapKinds } from '../sketch/objectSnapKinds';
@@ -263,6 +264,8 @@ interface PointerDrag {
   factor?: number;
   gizmo?: TransformGizmo;
   sessionKey?: TransformGizmo['sessionKey'];
+  /** Press-drag-release drawing for 2D Sketch Rectangle/Circle (plain click still uses click-move-click). */
+  sketchDragDraw?: SketchDragDrawState;
 }
 
 const sameRef = (a: { body: number; face?: number; edge?: number } | null | undefined, b: { body: number; face?: number; edge?: number } | null | undefined) =>
@@ -1489,6 +1492,22 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       return;
     }
     const armLassoRemove = e.button === 0 && e.altKey && !e.ctrlKey && propsRef.current.dragSelectMode === 'lasso' && !propsRef.current.sketch;
+    let sketchDragDraw: PointerDrag['sketchDragDraw'];
+    if (
+      e.button === 0 && !e.altKey && !e.shiftKey && !e.ctrlKey
+      && sk1 && !drafting.current
+      && isSketchDragDrawTool(sk1.tool)
+      && !propsRef.current.circleChord?.read(sk1)
+      && !propsRef.current.sketchSnaps?.twoPoint.read()
+      && !propsRef.current.sketchSnaps?.extension.read(sk1)
+    ) {
+      const p0 = sketchPoint(x, y, w, h, sk1.plane);
+      if (p0) {
+        const at0 = sketchSnap(x, y, w, h, sk1, p0, { bypassAlignment: e.altKey });
+        const start: [number, number] = at0?.at ?? [snap(p0[0]), snap(p0[1])];
+        sketchDragDraw = { tool: sk1.tool, start, started: false };
+      }
+    }
     drag.current = {
       mode: null,
       x,
@@ -1497,6 +1516,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       x0: x,
       y0: y,
       ...(armLassoRemove ? { lassoMode: 'remove' as const } : {}),
+      ...(sketchDragDraw ? { sketchDragDraw } : {}),
     };
     const allowHold = e.button === 0 && !e.altKey && !propsRef.current.sketch && !propsRef.current.placeOnFace?.active
       && !propsRef.current.placing && !propsRef.current.cage && !!propsRef.current.onSelectOther;
@@ -1647,6 +1667,17 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       const p = sketchPoint(x, y, w, h, sk.plane), at = p && !picking(sk) && !cutting(sk) && !banding(sk) ? sketchSnap(x, y, w, h, sk, p, { bypassAlignment: e.altKey }) : null;
       showSketchSnap(sk, at, p);
       if (propsRef.current.circleChord?.read(sk)) { request(); return; }
+      if (shouldBeginSketchDragDraw(d.sketchDragDraw, sk.tool, drafting.current, e.buttons, d.x0, d.y0, x, y)) {
+        if (propsRef.current.sketchAlignmentGuides !== false) {
+          alignmentRegistry.current.register({
+            at: d.sketchDragDraw!.start,
+            kind: sk.tool === 'circle' ? 'centre' : 'end',
+          });
+        }
+        startSketchPrimitiveAt(sk, d.sketchDragDraw!.start);
+        d.sketchDragDraw!.started = true;
+        d.moved = true;
+      }
       const s = liveShape.current; const c = sketchDraft.current.cursor;
       if (sk.tool !== 'carc') carc.current = null;
       if (sk.tool !== 'spline') splineFit.current = null;
@@ -1854,6 +1885,27 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       const { face, edge } = pickAt(r, x, y);
       if (isBandRail(edge)) return;
       props.onContextMenu(at, { face, edge, point: surfacePoint(x, y, w, h, face), selectOtherCandidates }); return;
+    }
+    if (e.button === 0 && d.sketchDragDraw?.started && propsRef.current.sketch) {
+      const sk = propsRef.current.sketch;
+      const p = sketchPoint(x, y, w, h, sk.plane);
+      const target = p ? sketchSnap(x, y, w, h, sk, p, { bypassAlignment: e.altKey }) : null;
+      const c: [number, number] | null = target?.at ?? (p ? [snap(p[0]), snap(p[1])] : null);
+      const s = liveShape.current;
+      drafting.current = false;
+      sketchDraft.current.alignment = null;
+      if (c) {
+        if (propsRef.current.sketchAlignmentGuides !== false) {
+          alignmentRegistry.current.register({ at: c, kind: sk.tool === 'circle' ? 'centre' : 'end' });
+        }
+        if (sk.tool === 'rectangle' && s?.kind === 'rectangle') {
+          emit({ ...s, b: c }, false, 'rectangle-finish');
+        } else if (sk.tool === 'circle' && s?.kind === 'circle') {
+          emit({ ...s, r: circleRadiusAt(s.c, c, !!(target?.snap || target?.alignment)) }, false, 'circle-finish');
+        }
+      }
+      request();
+      return;
     }
     if ((d.mode && !shiftPick) || d.moved || e.button !== 0) return;
     if (focusPick.current) {
