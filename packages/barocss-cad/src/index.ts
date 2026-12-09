@@ -2108,3 +2108,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateBraytonPowerCycle,
+  evaluateTurbojetPropulsion,
+  type BraytonCycleInput,
+  type BraytonCycleResult,
+  type TurbojetInput,
+  type TurbojetResult,
+} from './analysis/gas-turbine-brayton.js';
