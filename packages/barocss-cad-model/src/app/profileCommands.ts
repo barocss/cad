@@ -239,6 +239,7 @@ export const extrudeCommand: Command = {
     const p = extrudeProfile(ctx), base = !!(p && baseOf(ctx, p.node));
     const fields: Field[] = [
       { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: fixedExtrudeDepth },
+      { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: v => v.op !== 'cut' && v.depth !== 'to-face' && regionValue(v) === null },
       { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.depth !== 'to-face' && regionValue(v) === null },
       ...opFields(base).map(field => ({ ...field, when: (v: Values) => regionValue(v) === null })),
       ...(!base ? independentExtrudeJoinFields(ctx, values) : []),
@@ -256,7 +257,7 @@ export const extrudeCommand: Command = {
   defaults: ctx => {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
     const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
-    return { h: 8, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
+    return { h: 8, from: 0, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
       ...(p && baseOf(ctx, p.node) ? { op: 'join', depth: 'distance' } : isIndependentExtrudeJoinProfile(ctx) ? { op: 'new' } : {}) };
   },
   derive: (_ctx, v, changed) => {
@@ -316,13 +317,15 @@ export const extrudeCommand: Command = {
     const selected = extrudeProfile(ctx)!, p = selected.fresh ? { ...selected, node: nativeExtrudeFace(ctx, selected.node) } : selected;
     const cut = v.op === 'cut', through = cut && v.depth === 'through';
     const base = baseOf(ctx, p.node), height = through ? throughDepth(ctx, p.node) : Number(v.h), draft = Number(v.draft);
+    const from = v.from === undefined ? 0 : Number(v.from);
+    if (!Number.isFinite(from)) throw refusal('VALUE', 'Start offset must be a finite number.');
     if (cut && (!Number.isFinite(height) || height <= 0)) throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
     const persistentThrough = through && persistThroughCut(ctx, p.node, draft);
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
     // A cut goes down from the face (with a draft its walls lean in away from the opening); join/new go up.
     const node: ModelNode = cut ? (draft ? { kind: 'extrude', sketch: p.index, height: -height, draft }
       : { kind: 'extrude', sketch: p.index, height, from: -height, ...(persistentThrough ? { cutDepth: 'through' } : {}) })
-      : { kind: 'extrude', sketch: p.index, height, ...(draft ? { draft } : {}) };
+      : { kind: 'extrude', sketch: p.index, height, ...(from ? { from } : {}), ...(draft ? { draft } : {}) };
     return combine(withNode(doc, node), join?.targetRef ?? base?.ref ?? null, join ? 'join' : v.op);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
@@ -338,10 +341,12 @@ export const extrudeCommand: Command = {
       c = toWorld(planeOf(profile), profileMiddle(profile, ctx.doc.parameters));
     } catch { return []; }
     const n = planeOf(profile).normal, sign = region === null && v.op === 'cut' ? -1 : 1;
-    const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut');
+    const from = region === null && v.op !== 'cut' && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
+    const tipDist = from + sign * h;
+    const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut') && from === 0;
     return [{
       key: 'h',
-      at: [c[0] + n[0] * sign * h, c[1] + n[1] * sign * h, c[2] + n[2] * sign * h],
+      at: [c[0] + n[0] * tipDist, c[1] + n[1] * tipDist, c[2] + n[2] * tipDist],
       dir: [(n[0] * sign) || 0, (n[1] * sign) || 0, (n[2] * sign) || 0],
       min: canFlip ? -10000 : 0.1,
       ...(canFlip ? { flipOnZero: { key: 'op', normal: String(v.op), flipped: v.op === 'cut' ? 'join' : 'cut', minAbs: 0.1 } } : {}),

@@ -1040,8 +1040,8 @@ test('the Extrude command binds a picked native cap and resets the pick when dep
   assert.ok(depth?.kind === 'choice');
   assert.deepEqual(depth.options.map(option => option.value), ['distance', 'to-face']);
   const withoutViewport: Ctx = { doc, bodies: ctx.bodies, selection: ctx.selection };
-  assert.deepEqual(cmd.fields!(withoutViewport).map(field => field.key), ['h', 'draft']);
-  assert.deepEqual(cmd.fields!({ ...ctx, bodies: [] }).map(field => field.key), ['h', 'draft']);
+  assert.deepEqual(cmd.fields!(withoutViewport).map(field => field.key), ['h', 'from', 'draft']);
+  assert.deepEqual(cmd.fields!({ ...ctx, bodies: [] }).map(field => field.key), ['h', 'from', 'draft']);
   const legacy = cmd.build!(ctx, { ...defaults, h: 11, draft: 3 });
   assert.deepEqual(legacy.nodes[3], { id: 'n3', kind: 'extrude', sketch: 2, height: 11, draft: 3 });
   assert.equal(cmd.handles!(ctx, defaults).length, 1);
