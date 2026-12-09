@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  buildGordonSurface,
+  buildBlendSurface,
+  type BlendContinuity,
+  type GordonSurfaceOptions,
+  type GordonSurfaceResult,
+  type BlendSurfaceOptions,
+  type BlendSurfaceResult,
+} from './nurbs/surfaces/gordon-blend-surface.js';
