@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateVesselHydrostaticStability,
+  evaluateSubseaHullCollapse,
+  type StabilityClassification,
+  type VesselHydrostaticInput,
+  type VesselHydrostaticResult,
+  type SubseaHullCollapseInput,
+  type SubseaHullCollapseResult,
+} from './analysis/hydrodynamic-hull-buoyancy.js';
