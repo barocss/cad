@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePlanetaryGearStage,
+  enumeratePlanetaryToothSolutions,
+  type PlanetaryInversionMode,
+  type PlanetaryGearStageSpec,
+  type PlanetaryGearStageResult,
+  type PlanetaryToothSearchOptions,
+  type PlanetaryToothCandidate,
+} from './machine/planetary-gear-train.js';
