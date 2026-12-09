@@ -2116,3 +2116,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAsce7DampingCoefficientBM,
+  evaluateIsolatorHysteresis,
+  designLeadRubberBearing,
+  analyzeSeismicBaseIsolation,
+  type BilinearIsolatorParams,
+  type IsolatorHysteresisResult,
+  type LeadRubberBearingInput,
+  type LeadRubberBearingResult,
+  type SeismicBaseIsolationInput,
+  type SeismicBaseIsolationResult,
+} from './analysis/seismic-base-isolation.js';
