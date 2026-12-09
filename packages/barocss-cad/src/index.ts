@@ -2081,3 +2081,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBellevilleDiscSpring,
+  analyzeHelicalTorsionSpring,
+  type BellevilleRegimeKind,
+  type BellevilleDiscSpringSpec,
+  type BellevilleCurvePoint,
+  type BellevilleDiscSpringResult,
+  type HelicalTorsionSpringSpec,
+  type HelicalTorsionSpringResult,
+} from './machine/specialty-springs.js';
