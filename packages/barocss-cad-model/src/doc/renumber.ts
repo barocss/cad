@@ -23,7 +23,7 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
     else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
   }
-  if (n.kind === 'tangent-plane' || n.kind === 'plane-at-angle' || n.kind === 'three-point-plane' || n.kind === 'midplane') {
+  if (n.kind === 'tangent-plane' || n.kind === 'plane-at-angle' || n.kind === 'three-point-plane' || n.kind === 'midplane' || n.kind === 'offset-plane') {
     const mapPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
       s.kind === 'face' ? { ...s, parent: ref(s.parent) }
         : s.kind === 'plane-ref' ? { ...s, planeRef: map(s.planeRef) }
@@ -45,6 +45,8 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
       if (n.referencePlane) n.referencePlane = mapPlanar(n.referencePlane);
     } else if (n.kind === 'three-point-plane') {
       n.points = [mapPt(n.points[0]), mapPt(n.points[1]), mapPt(n.points[2])];
+    } else if (n.kind === 'offset-plane') {
+      n.source = mapPlanar(n.source);
     } else {
       n.a = mapPlanar(n.a);
       n.b = mapPlanar(n.b);

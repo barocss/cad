@@ -105,6 +105,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const flags = [node.alternate ? 'alternate' : '', node.flip ? 'flipped' : ''].filter(Boolean).join(', ');
       return `${title}${flags ? ` (${flags})` : ''}`;
     }
+    case 'offset-plane': {
+      const title = node.name ? `Plane ${node.name}` : 'Offset plane';
+      return `${title} · ${n(node.offset)} mm${node.flip ? ' (flipped)' : ''}`;
+    }
     case 'text': return `Text · ${node.text}`;
     case 'cylindrical-wrap': return 'Cylindrical wrap';
     case 'offset-face': return (node.target ? 'Offset face to plane' : `Offset face ${node.distance > 0 ? '+' : ''}${node.distance} mm`) + offsetFaceLabelSuffix(node.faces[0]);

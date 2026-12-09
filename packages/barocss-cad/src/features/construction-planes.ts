@@ -980,3 +980,31 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
     parallel: false,
   };
 }
+
+export interface OffsetPlaneOptions {
+  readonly source: PlanarSupport;
+  readonly offset: number;
+  readonly flip?: boolean;
+}
+
+export interface OffsetPlaneResult {
+  readonly plane: ConstructionPlaneFrame;
+  readonly offset: number;
+}
+
+export function evaluateOffsetPlane(options: OffsetPlaneOptions): OffsetPlaneResult {
+  const p0 = assertFinitePoint(options.source.origin, 'source.origin');
+  const n0 = assertFiniteUnit(options.source.normal, 'source.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
+  if (!Number.isFinite(options.offset)) {
+    throw new ConstructionPlaneError(
+      ConstructionPlaneDiagnosticCode.INVALID_INPUT,
+      '[INVALID_INPUT] Offset distance must be finite.',
+    );
+  }
+  const normal = options.flip ? scale(n0, -1) : n0;
+  const origin = add(p0, scale(normal, options.offset));
+  return {
+    plane: buildOrthonormalPlaneFrame(origin, normal, options.source.xAxis),
+    offset: options.offset,
+  };
+}

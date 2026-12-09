@@ -31,6 +31,7 @@ const tangentPlane = findCmd('tangent-plane');
 const planeAtAngle = findCmd('plane-at-angle');
 const threePointPlane = findCmd('three-point-plane');
 const midplane = findCmd('midplane');
+const offsetPlane = findCmd('offset-plane');
 const constructPoint = findCmd('construct-point');
 const constructAxis = findCmd('construct-axis');
 
@@ -42,6 +43,7 @@ export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, intersec
 
 /** The construction plane, point, and axis commands exposed in the Design rail's Construction menu. */
 export const CONSTRUCTION_PLANE_COMMANDS: readonly Command[] = [
+  offsetPlane,
   planeAlongPath,
   tangentPlane,
   planeAtAngle,
@@ -156,6 +158,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     pushIfAvailable(hole, 'Hole');
     pushIfAvailable(shell, 'Shell');
     pushIfAvailable(offsetFace, 'Offset Face');
+    if (mf.kind === 'plane') pushIfAvailable(offsetPlane, 'Offset plane');
     if (mf.kind === 'curved') pushIfAvailable(tangentPlane, 'Tangent plane');
     return chips;
   }
@@ -219,7 +222,7 @@ export function contextualCommandPriority(ctx: Ctx): readonly string[] {
   const { faces, edges, bodies, sketches } = ctx.selection;
   if (sketches?.length) return ['extrude', 'revolve', 'loft', 'sweep-curve'];
   if (!edges.length && !bodies.length && faces.length === 1) {
-    return ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'draft', 'tangent-plane'];
+    return ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'offset-plane', 'draft', 'tangent-plane'];
   }
   if (!faces.length && !bodies.length && edges.length > 0) {
     return ['fillet', 'chamfer', 'plane-along-path'];

@@ -42,10 +42,10 @@ test('#1959 Offset face classifies as Face (not Shaft), while Thread stays Shaft
   assert.equal(threadPrereq.badge, 'Shaft');
 });
 
-test('#1959 Planes tooltip matches CONSTRUCTION_PLANE_COMMANDS without phantom Offset plane', () => {
+test('#1959/#2084 Planes tooltip matches CONSTRUCTION_PLANE_COMMANDS including Offset plane', () => {
   const ctx = makeStarterCtx();
+  assert.equal(CONSTRUCTION_PLANE_COMMANDS.some(c => c.id === 'offset-plane'), true);
   assert.equal(CONSTRUCTION_PLANE_COMMANDS.some(c => c.id === 'plane-along-path'), true);
-  assert.equal(CONSTRUCTION_PLANE_COMMANDS.some(c => /offset/i.test(c.label)), false);
 
   const html = renderToStaticMarkup(
     createElement(ModelTools, {
@@ -72,6 +72,5 @@ test('#1959 Planes tooltip matches CONSTRUCTION_PLANE_COMMANDS without phantom O
       },
     }),
   );
-  assert.match(html, /data-tip-desc="Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes &amp; Reference Canvas"/);
-  assert.doesNotMatch(html, /data-tip-desc="Offset, Tangent, Angle/);
+  assert.match(html, /data-tip-desc="Offset, Along Path, Tangent, Angle, 3-Point, Midplane, Points, Axes &amp; Reference Canvas"/);
 });

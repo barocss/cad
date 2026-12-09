@@ -993,6 +993,14 @@ export const MidplaneNodeSchema = NodeExtrasSchema.extend({
   flip: z.boolean().optional(),
 });
 
+export const OffsetPlaneNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('offset-plane'),
+  name: z.string().optional(),
+  source: PlanarFaceOrPlaneSourceSchema,
+  offset: DimSchema,
+  flip: z.boolean().optional(),
+});
+
 /** Union of all core parametric feature node schemas. */
 export const CoreModelNodeSchema = z.union([
   SketchNodeSchema,
@@ -1002,6 +1010,7 @@ export const CoreModelNodeSchema = z.union([
   PlaneAtAngleNodeSchema,
   ThreePointPlaneNodeSchema,
   MidplaneNodeSchema,
+  OffsetPlaneNodeSchema,
   NonSketchFeatureNodeSchema,
 ]);
 

@@ -151,6 +151,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'plane-at-angle':
     case 'three-point-plane':
     case 'midplane':
+    case 'offset-plane':
       throw refusal('BAD_REFERENCE', 'Construction plane requires document context for kernel conversion.');
     // The drawn outline and its constraints are the studio's own (the kernel takes the solved profile).
     case 'driven-sketch': throw refusal('BAD_REFERENCE', 'Driven sketch requires document parameter resolution before kernel conversion.');
@@ -1024,7 +1025,7 @@ function associationSource(doc: StudioDoc, index: number): number {
   if (doc.instances?.length) throw associationError('assembly recipes are not supported.');
   if (!source || !Number.isInteger(source.node) || source.node < 0 || source.node >= index || source.side !== 'solid' || Object.keys(source).some(k => k !== 'node' && k !== 'side')) throw associationError('the source must be an earlier same-document solid; forward and cyclic references are not supported.');
   const parent = doc.nodes[source.node];
-  if (!parent || parent.kind === 'sketch' || parent.kind === 'driven-sketch' || parent.kind === 'skeleton' || parent.kind === 'plane-along-path' || parent.kind === 'tangent-plane' || parent.kind === 'plane-at-angle' || parent.kind === 'three-point-plane' || parent.kind === 'midplane' || parent.suppressed) throw associationError('the source solid is missing or suppressed.');
+  if (!parent || parent.kind === 'sketch' || parent.kind === 'driven-sketch' || parent.kind === 'skeleton' || parent.kind === 'plane-along-path' || parent.kind === 'tangent-plane' || parent.kind === 'plane-at-angle' || parent.kind === 'three-point-plane' || parent.kind === 'midplane' || parent.kind === 'offset-plane' || parent.suppressed) throw associationError('the source solid is missing or suppressed.');
   if (typeof a.sourceFeature !== 'string' || featureId(doc.nodes, source.node) !== a.sourceFeature || doc.nodes.filter((_, i) => featureId(doc.nodes, i) === a.sourceFeature).length !== 1) throw associationError('the source feature binding is missing, changed or ambiguous.');
   if (typeof a.face !== 'string' || !a.face || a.face.includes('+')) throw associationError('one persistent named face is required.');
   if (!Number.isFinite(a.insetMM) || a.insetMM <= 0) throw associationError('the inset must be finite and positive.');
@@ -1269,6 +1270,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       || node.kind === 'plane-at-angle'
       || node.kind === 'three-point-plane'
       || node.kind === 'midplane'
+      || node.kind === 'offset-plane'
     ) {
       if (node.suppressed) { gone.add(i); return; }
       features.push(resolveFeatureDims(lowerConstructionPlaneFeature(doc, node, i, id, ref, features)));

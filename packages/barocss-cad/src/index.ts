@@ -751,6 +751,7 @@ export {
   evaluatePlaneAtAngle,
   evaluateThreePointPlane,
   evaluateMidplane,
+  evaluateOffsetPlane,
 } from './features/construction-planes.js';
 export type {
   ConstructionPlaneFrame,
@@ -765,6 +766,8 @@ export type {
   ThreePointPlaneResult,
   MidplaneOptions,
   MidplaneResult,
+  OffsetPlaneOptions,
+  OffsetPlaneResult,
 } from './features/construction-planes.js';
 export { surfaceEmbossOperation, SurfaceEmbossError } from './features/surface-emboss.js';
 export type {

@@ -160,6 +160,12 @@ export type CadPartFeature = Base & (
       readonly alternate?: boolean;
       readonly flip?: boolean;
     }
+  | {
+      readonly kind: 'offset-plane';
+      readonly source: CadPartPlanarTarget;
+      readonly offset: CadPartDim;
+      readonly flip?: boolean;
+    }
   | ({ readonly kind: 'sketch'; readonly profile: 'rectangle'; readonly min: CadPartPoint2; readonly max: CadPartPoint2 } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'circle'; readonly center: CadPartPoint2; readonly radius: CadPartDim } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'polygon'; readonly points: readonly CadPartPoint2[]; readonly closed?: boolean } & Placed)

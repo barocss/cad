@@ -81,7 +81,8 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'tangent-plane':
     case 'plane-at-angle':
     case 'three-point-plane':
-    case 'midplane': {
+    case 'midplane':
+    case 'offset-plane': {
       const shiftPlanar = (s: Extract<typeof node, { kind: 'midplane' }>['a']): typeof s =>
         s.kind === 'face' ? { ...s, parent: ref(s.parent), faces: s.faces.map(name) }
           : s.kind === 'plane-ref' ? { ...s, planeRef: s.planeRef + k }
@@ -114,6 +115,9 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       }
       if (node.kind === 'three-point-plane') {
         return { ...node, points: [shiftPt(node.points[0]), shiftPt(node.points[1]), shiftPt(node.points[2])] };
+      }
+      if (node.kind === 'offset-plane') {
+        return { ...node, source: shiftPlanar(node.source) };
       }
       return { ...node, a: shiftPlanar(node.a), b: shiftPlanar(node.b) };
     }

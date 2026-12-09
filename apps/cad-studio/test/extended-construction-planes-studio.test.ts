@@ -6,14 +6,17 @@ import { evaluateDoc } from '@barocss/cad-model/engine';
 import { CONSTRUCTION_PLANE_COMMANDS, DESIGN_QUICK_COMMANDS, contextualActionChips } from '../src/app/modelRail';
 import { buildConstructionPlaneVisuals } from '../src/viewport/constructionPlanes';
 
-test('Studio rail exposes 5 construction plane commands and contextual chips without disturbing Design quick rail', () => {
+test('Studio rail exposes construction plane commands including offset-plane and contextual chips without disturbing Design quick rail', () => {
   assert.equal(DESIGN_QUICK_COMMANDS.length, 6);
   assert.deepEqual(CONSTRUCTION_PLANE_COMMANDS.map(c => c.id), [
+    'offset-plane',
     'plane-along-path',
     'tangent-plane',
     'plane-at-angle',
     'three-point-plane',
     'midplane',
+    'construct-point',
+    'construct-axis',
   ]);
 
   let doc = emptyDoc();
@@ -35,6 +38,12 @@ test('Studio rail exposes 5 construction plane commands and contextual chips wit
 
   const boxFaces = ev.bodies[1].mesh.faces.filter(f => f.kind === 'plane');
   assert.ok(boxFaces.length >= 2);
+  const singlePlanarChips = contextualActionChips({
+    doc,
+    bodies: ev.bodies,
+    selection: { bodies: [], faces: [{ body: 1, face: boxFaces[0].index }], edges: [], sketches: [] },
+  }, true).map(c => c.command.id);
+  assert.ok(singlePlanarChips.includes('offset-plane'));
   const sameBodyTwoFaceChips = contextualActionChips({
     doc,
     bodies: ev.bodies,

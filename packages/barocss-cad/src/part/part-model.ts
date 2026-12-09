@@ -53,6 +53,7 @@ import type { MeshToCadInput } from '../mesh/mesh-to-cad.js';
 import {
   ConstructionPlaneError,
   evaluateMidplane,
+  evaluateOffsetPlane,
   evaluatePlaneAtAngle,
   evaluateTangentPlane,
   evaluateThreePointPlane,
@@ -687,7 +688,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
           if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
           throw cause;
         }
-      } else if (f.kind === 'tangent-plane' || f.kind === 'plane-at-angle' || f.kind === 'three-point-plane' || f.kind === 'midplane') {
+      } else if (f.kind === 'tangent-plane' || f.kind === 'plane-at-angle' || f.kind === 'three-point-plane' || f.kind === 'midplane' || f.kind === 'offset-plane') {
         const resolveSolidBrep = (targetId: string, role: string): Brep => {
           const owner = ref(targetId, role);
           if (owner.result.kind !== 'solid') fail('REFERENCE', `${role}: ${owner.id} is a ${owner.result.kind}, not a solid`);
@@ -801,6 +802,10 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
               resolvePointSource(ptArr[2], 'points[2]'),
             ];
             computePlane = () => evaluateThreePointPlane({ points, flip });
+          } else if (f.kind === 'offset-plane') {
+            const source = resolvePlanarTarget((f as { source?: unknown }).source, 'offset-plane source');
+            const offset = dim(f.offset as CadPartDim, 'offset', false);
+            computePlane = () => evaluateOffsetPlane({ source, offset, flip });
           } else {
             const a = resolvePlanarTarget((f as { a?: unknown }).a, 'midplane a');
             const b = resolvePlanarTarget((f as { b?: unknown }).b, 'midplane b');
