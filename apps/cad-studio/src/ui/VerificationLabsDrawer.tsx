@@ -344,7 +344,7 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
               overflowWrap: 'break-word',
             }}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={<div className="muted small">Loading lab…</div>}>
               {activeLab === 'assembly-kinematics' && <AssemblyKinematicsLabPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'associative-drawing' && <AssociativeDrawingLabPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'direct-modeling' && <DirectModelingLabPanel doc={doc} onCommit={onCommit} />}

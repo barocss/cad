@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { part, fontFromBytes, type FontSource } from '../src/api';
 import { commandById, type Ctx } from '../src/app/commands';
 import { surfaceEmbossEditCommand } from '../src/app/surfaceEmbossCommand';
+import { starterDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 
 const fontFile = resolve(import.meta.dirname, '../../../apps/cad-studio/test/fixtures/fonts/abeezee/ABeeZee-Regular.ttf');
@@ -74,4 +75,19 @@ test('Surface emboss supports conformal Text mode without a sketch and allows Hi
   assert.equal(editedNode.text?.text, 'OK');
   assert.equal(editedNode.text?.size, 6);
   assert.equal(editedNode.depth, 2);
+});
+
+test('#2259 surface-emboss defaults to Text (BAROCSS) on face-only pick even when consumed sketches exist, and Sketch when a sketch is selected', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, doc.nodes.length - 1);
+  assert.ok(ev.ok, ev.ok ? '' : ev.message);
+  const cmd = commandById('surface-emboss')!;
+
+  const faceOnlyCtx: Ctx = { doc, bodies: ev.bodies, selection: { faces: [{ body: 0, face: 0 }], edges: [], bodies: [] } };
+  const faceOnlyDefs = cmd.defaults!(faceOnlyCtx);
+  assert.equal(faceOnlyDefs.source, 'text');
+  assert.equal(faceOnlyDefs.text, 'BAROCSS');
+
+  const faceAndSketchCtx: Ctx = { doc, bodies: ev.bodies, selection: { faces: [{ body: 0, face: 0 }], edges: [], bodies: [], sketches: [0] } };
+  assert.equal(cmd.defaults!(faceAndSketchCtx).source, 'sketch');
 });
