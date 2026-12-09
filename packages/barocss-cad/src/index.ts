@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAircraftPerformance,
+  type PropulsionKind,
+  type AircraftPerformanceInput,
+  type AircraftPerformanceResult,
+} from './analysis/aircraft-climb-range-breguet.js';
