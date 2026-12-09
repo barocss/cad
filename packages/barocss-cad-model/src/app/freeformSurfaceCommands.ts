@@ -325,7 +325,11 @@ export const trimSurfaceCommand: Command = {
       { value: 'z', label: 'Z plane' },
       { value: 'x', label: 'X plane' },
       { value: 'y', label: 'Y plane' },
+      { value: 'custom', label: 'Custom vector' },
     ] },
+    { key: 'nx', label: 'Normal X', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
+    { key: 'ny', label: 'Normal Y', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
+    { key: 'nz', label: 'Normal Z', kind: 'number', step: 0.1, when: v => v.axis === 'custom' },
     { key: 'offset', label: 'Plane offset', kind: 'mm' },
   ],
   defaults: ctx => {
@@ -343,9 +347,9 @@ export const trimSurfaceCommand: Command = {
       const axis = dx >= dy && dx >= dz ? 'x' : dy >= dz ? 'y' : 'z';
       const mid = axis === 'x' ? (minX + maxX) / 2 : axis === 'y' ? (minY + maxY) / 2 : (minZ + maxZ) / 2;
       const offset = Math.round(mid * 10) / 10;
-      return { keep: 'positive', axis, offset };
+      return { keep: 'positive', axis, nx: 1, ny: 0, nz: 1, offset };
     }
-    return { keep: 'positive', axis: 'z', offset: 0 };
+    return { keep: 'positive', axis: 'z', nx: 1, ny: 0, nz: 1, offset: 0 };
   },
   handles(ctx, values: Values): HandleSpec[] {
     const bodies = selectedBodyList(ctx);
@@ -356,13 +360,28 @@ export const trimSurfaceCommand: Command = {
     const center = bounds?.center ?? [0, 0, 0];
     const off = Number(values.offset ?? 0);
     if (!Number.isFinite(off)) return [];
-    const ax = values.axis === 'x' ? 'x' : values.axis === 'y' ? 'y' : 'z';
-    const dir: [number, number, number] = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
-    const at: [number, number, number] = ax === 'x'
-      ? [off, center[1], center[2]]
-      : ax === 'y'
-        ? [center[0], off, center[2]]
-        : [center[0], center[1], off];
+    let dir: [number, number, number];
+    let at: [number, number, number];
+    if (values.axis === 'custom') {
+      const nx = Number(values.nx ?? 0), ny = Number(values.ny ?? 0), nz = Number(values.nz ?? 1);
+      const len = Math.hypot(nx, ny, nz);
+      if (![nx, ny, nz].every(Number.isFinite) || len <= 1e-9) return [];
+      dir = [nx / len, ny / len, nz / len];
+      const proj = center[0] * dir[0] + center[1] * dir[1] + center[2] * dir[2];
+      at = [
+        center[0] + dir[0] * (off - proj),
+        center[1] + dir[1] * (off - proj),
+        center[2] + dir[2] * (off - proj),
+      ];
+    } else {
+      const ax = values.axis === 'x' ? 'x' : values.axis === 'y' ? 'y' : 'z';
+      dir = ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+      at = ax === 'x'
+        ? [off, center[1], center[2]]
+        : ax === 'y'
+          ? [center[0], off, center[2]]
+          : [center[0], center[1], off];
+    }
     return [{ key: 'offset', at, dir, step: 1 }];
   },
   build(ctx, values: Values) {
@@ -372,11 +391,22 @@ export const trimSurfaceCommand: Command = {
     const toolBody = bodies.find(b => b.key !== sheet.key);
     const off = Number(values.offset ?? 0);
     const ax = values.axis;
-    const planeTool = ax === 'x'
-      ? { kind: 'plane' as const, origin: [off, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] }
-      : ax === 'y'
-        ? { kind: 'plane' as const, origin: [0, off, 0] as [number, number, number], normal: [0, 1, 0] as [number, number, number] }
-        : { kind: 'plane' as const, origin: [0, 0, off] as [number, number, number], normal: [0, 0, 1] as [number, number, number] };
+    let planeTool: { kind: 'plane'; origin: [number, number, number]; normal: [number, number, number] };
+    if (ax === 'custom') {
+      const nx = Number(values.nx ?? 0), ny = Number(values.ny ?? 0), nz = Number(values.nz ?? 1);
+      const len = Math.hypot(nx, ny, nz);
+      if (![nx, ny, nz].every(Number.isFinite) || len <= 1e-9) {
+        throw refusal('VALUE', 'Trim surface: enter a non-zero custom plane normal vector.');
+      }
+      const un: [number, number, number] = [nx / len, ny / len, nz / len];
+      planeTool = { kind: 'plane', origin: [un[0] * off, un[1] * off, un[2] * off], normal: un };
+    } else {
+      planeTool = ax === 'x'
+        ? { kind: 'plane', origin: [off, 0, 0], normal: [1, 0, 0] }
+        : ax === 'y'
+          ? { kind: 'plane', origin: [0, off, 0], normal: [0, 1, 0] }
+          : { kind: 'plane', origin: [0, 0, off], normal: [0, 0, 1] };
+    }
     const keep = values.keep as 'positive' | 'negative' | 'inside' | 'outside' | 'both';
     const node: Extract<ModelNode, { kind: 'trim-surface' }> = {
       kind: 'trim-surface',
