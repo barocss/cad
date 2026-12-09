@@ -93,6 +93,64 @@ export function quadballCage(r: number, n: number, [x, y, z]: [number, number, n
   }
   return { positions, faces: base.faces };
 }
+/**
+ * A pure-quad capped SubD cylinder cage: maps an `n × n` elliptical grid onto the unit disk (every perimeter
+ * vertex lies exactly on radius `r`) and extrudes `nh` vertical rings along `+Z`, with optional creased top/bottom rims.
+ */
+export function cylinderCage(r: number, h: number, n: number, nh: number, [x, y, z]: [number, number, number], sharpEnds = false) {
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  const at = new Map<string, number>();
+  const positions: number[] = [];
+  const faces: number[][] = [];
+  const vertex = (i: number, j: number, k: number) => {
+    const key = `${i},${j},${k}`;
+    let idx = at.get(key);
+    if (idx === undefined) {
+      idx = positions.length / 3;
+      at.set(key, idx);
+      const u = -1 + (2 * i) / n;
+      const v = -1 + (2 * j) / n;
+      const dx = u * Math.sqrt(Math.max(0, 1 - (v * v) / 2));
+      const dy = v * Math.sqrt(Math.max(0, 1 - (u * u) / 2));
+      positions.push(round(x + dx * r), round(y + dy * r), round(z + (k / nh) * h));
+    }
+    return idx;
+  };
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      // Bottom cap (-Z outward)
+      faces.push([vertex(i, j, 0), vertex(i, j + 1, 0), vertex(i + 1, j + 1, 0), vertex(i + 1, j, 0)]);
+      // Top cap (+Z outward)
+      faces.push([vertex(i, j, nh), vertex(i + 1, j, nh), vertex(i + 1, j + 1, nh), vertex(i, j + 1, nh)]);
+    }
+  }
+  for (let k = 0; k < nh; k++) {
+    for (let i = 0; i < n; i++) {
+      // Front (-Y) and Back (+Y)
+      faces.push([vertex(i, 0, k), vertex(i + 1, 0, k), vertex(i + 1, 0, k + 1), vertex(i, 0, k + 1)]);
+      faces.push([vertex(i + 1, n, k), vertex(i, n, k), vertex(i, n, k + 1), vertex(i + 1, n, k + 1)]);
+    }
+    for (let j = 0; j < n; j++) {
+      // Right (+X) and Left (-X)
+      faces.push([vertex(n, j, k), vertex(n, j + 1, k), vertex(n, j + 1, k + 1), vertex(n, j, k + 1)]);
+      faces.push([vertex(0, j + 1, k), vertex(0, j, k), vertex(0, j, k + 1), vertex(0, j + 1, k + 1)]);
+    }
+  }
+  if (!sharpEnds) return { positions, faces };
+  const creases: [number, number][] = [];
+  const edge = (a: number, b: number) => creases.push(a < b ? [a, b] : [b, a]);
+  for (const k of [0, nh]) {
+    for (let i = 0; i < n; i++) {
+      edge(vertex(i, 0, k), vertex(i + 1, 0, k));
+      edge(vertex(i, n, k), vertex(i + 1, n, k));
+    }
+    for (let j = 0; j < n; j++) {
+      edge(vertex(0, j, k), vertex(0, j + 1, k));
+      edge(vertex(n, j, k), vertex(n, j + 1, k));
+    }
+  }
+  return { positions, faces, creases };
+}
 const circleLoop = (cx: number, cy: number, r: number): LoopSegment[] => [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }];
 
 const n = (v: Values, ...keys: string[]) => keys.map(k => Number(v[k]));
@@ -412,6 +470,29 @@ export const primitives: Command[] = [
       const segs = Math.max(1, Math.min(8, Math.round(Number(v.n) || 2)));
       if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD sphere radius must be greater than 0 mm.');
       return withNode(ctx.doc, { kind: 'subd', name: 'sphere', cage: quadballCage(r, segs, [x, y, z]) });
+    },
+  },
+  {
+    id: 'subd-cylinder', label: 'SubD cylinder', icon: 'cad-subd', hint: 'A pure-quad capped cylinder (SubD): zero pole triangles, optional sharp creased ends, exact B-spline faces', group: 'create', keywords: 'subd subdivision cylinder capsule pill drum organic freeform',
+    available: () => ok,
+    fields: () => [
+      { key: 'r', label: 'Radius', kind: 'mm', min: 1 },
+      { key: 'h', label: 'Height', kind: 'mm', min: 1 },
+      { key: 'n', label: 'Cap grid (n × n)', kind: 'count', min: 2, max: 8 },
+      { key: 'nh', label: 'Quads along height', kind: 'count', min: 1, max: 16 },
+      { key: 'creased', label: 'Sharp ends', kind: 'choice', options: [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] },
+      ...at,
+    ],
+    defaults: ctx => ({ r: 14, h: 30, n: 2, nh: 3, creased: 'no', ...beside(ctx, 18) }),
+    place: centred,
+    handles: (_, v) => { const [r, h, x, y, z] = n(v, 'r', 'h', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + h / 2], X, { min: 1 }), arrow('h', [x, y, z + h], Z, { min: 1 })]; },
+    build: (ctx, v) => {
+      const [r, h, x, y, z] = n(v, 'r', 'h', 'x', 'y', 'z');
+      const segs = Math.max(2, Math.min(8, Math.round(Number(v.n) || 2)));
+      const rings = Math.max(1, Math.min(16, Math.round(Number(v.nh) || 3)));
+      if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder radius must be greater than 0 mm.');
+      if (!(Number.isFinite(h) && h > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder height must be greater than 0 mm.');
+      return withNode(ctx.doc, { kind: 'subd', name: 'cylinder', cage: cylinderCage(r, h, segs, rings, [x, y, z], v.creased === 'yes') });
     },
   },
   {
