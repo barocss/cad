@@ -2104,3 +2104,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMechanicalFaceSeal,
+  type MechanicalFaceSealInput,
+  type MechanicalFaceSealResult,
+} from './machine/mechanical-face-seal.js';
