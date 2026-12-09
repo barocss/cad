@@ -2085,3 +2085,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAgma6034WormFriction,
+  analyzeWormGearDrive,
+  type WormWheelBronzeKind,
+  type WormGearDriveSpec,
+  type WormGearDriveResult,
+} from './machine/worm-gear-rating.js';
