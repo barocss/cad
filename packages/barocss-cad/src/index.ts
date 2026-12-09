@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateBioreactorOxygenTransfer,
+  type BioreactorImpellerType,
+  type BioreactorOxygenInput,
+  type BioreactorOxygenResult,
+} from './analysis/bioreactor-oxygen-transfer.js';
