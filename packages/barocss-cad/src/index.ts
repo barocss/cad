@@ -2099,3 +2099,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHarmonicStrainWaveGear,
+  type HarmonicGearInput,
+  type HarmonicGearResult,
+} from './machine/harmonic-strain-wave-gear.js';
