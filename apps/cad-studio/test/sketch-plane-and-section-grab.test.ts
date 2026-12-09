@@ -44,4 +44,10 @@ test('#2150 hitSectionCutLine catches Section A-A arrow tails and widened 5 mm c
   const hit = hitSectionCutLine([nearTail[0], nearTail[1] + 5], layout, views, sections, settings.orientation);
   assert.ok(hit, 'expected Section A-A cut line hit near A arrow tail with 5 mm vertical offset');
   assert.equal(hit.section.at, 16);
+
+  // #2156: Grabbing directly on the perpendicular "A" arrowhead/label (~9 mm above left end) also catches
+  const leftEnd = toSheet(topView, [views.top.min[0] - 11 / topView.scale, 16]);
+  const arrowHeadHit = hitSectionCutLine([leftEnd[0], leftEnd[1] - 9], layout, views, sections, settings.orientation);
+  assert.ok(arrowHeadHit, 'expected Section A-A cut line hit on perpendicular left A arrowhead/label');
+  assert.equal(arrowHeadHit.section.id, 'A');
 });

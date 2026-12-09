@@ -70,7 +70,13 @@ export function hitSectionCutLine(
     const b = across
       ? toSheet(w, [pr.max[0] + pad, pr.up[k] * plane])
       : toSheet(w, [pr.right[k] * plane, pr.min[1] - pad]);
-    const dist = pointToSegmentDist(q, a, b);
+    const leg = 10;
+    const perp: XY = across ? [0, leg] : [leg, 0];
+    const dist = Math.min(
+      pointToSegmentDist(q, a, b),
+      pointToSegmentDist(q, [a[0] - perp[0], a[1] - perp[1]], [a[0] + perp[0], a[1] + perp[1]]),
+      pointToSegmentDist(q, [b[0] - perp[0], b[1] - perp[1]], [b[0] + perp[0], b[1] + perp[1]]),
+    );
     if (dist <= bestDist) {
       bestDist = dist;
       best = { section: sec, showing, across, k, sign };
