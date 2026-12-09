@@ -2104,3 +2104,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateHydrodynamicJournalBearing,
+  type JournalBearingInput,
+  type JournalBearingResult,
+} from './analysis/hydrodynamic-journal-bearing.js';
