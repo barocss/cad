@@ -144,6 +144,61 @@ export function surfaceExtrudeNodeProblem(
   return null;
 }
 
+const SURFACE_REVOLVE_ALLOWED = new Set([
+  'kind', 'version', 'sketch', 'axis', 'angle', 'direction', 'angle2', 'flip', ...NODE_EXTRA_FIELDS,
+]);
+
+export function surfaceRevolveNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'surface-revolve') return 'Surface revolve: a surface-revolve node is required.';
+  const u = unknownFieldsProblem(input, SURFACE_REVOLVE_ALLOWED, 'Surface revolve');
+  if (u) return u;
+  if (input.version !== 1) return 'Surface revolve: version must be 1.';
+  if (typeof input.sketch !== 'number' || !Number.isInteger(input.sketch) || input.sketch < 0 || input.sketch >= nodes.length) {
+    return 'Surface revolve: sketch must reference an existing sketch node.';
+  }
+  const sk = nodes[input.sketch];
+  if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
+    return 'Surface revolve: referenced node is not a sketch.';
+  }
+  if (input.axis !== undefined) {
+    if (!textRecord(input.axis)) return 'Surface revolve: axis must be { origin, direction }.';
+    if (!Array.isArray(input.axis.origin) || input.axis.origin.length !== 2) {
+      return 'Surface revolve: axis.origin must be [x, y].';
+    }
+    const ox = textDimension(input.axis.origin[0], parameters);
+    const oy = textDimension(input.axis.origin[1], parameters);
+    if (ox === null || oy === null || !Number.isFinite(ox) || !Number.isFinite(oy)) {
+      return 'Surface revolve: axis.origin coordinates must be finite dimensions.';
+    }
+    const d = input.axis.direction;
+    const validDir = d === 'x' || d === 'y'
+      || (Array.isArray(d) && d.length === 2 && d.every(v => typeof v === 'number' && Number.isFinite(v)) && Math.hypot(d[0], d[1]) > 1e-9);
+    if (!validDir) return 'Surface revolve: axis.direction must be "x", "y", or a non-zero [dx, dy].';
+  }
+  const angle = input.angle === undefined ? 360 : input.angle;
+  if (typeof angle !== 'number' || !Number.isFinite(angle) || angle <= 1e-3 || angle > 360 + 1e-6) {
+    return 'Surface revolve: angle must be in (0°, 360°].';
+  }
+  const dir = input.direction ?? 'one';
+  if (dir !== 'one' && dir !== 'symmetric' && dir !== 'two') {
+    return 'Surface revolve: direction must be one, symmetric, or two.';
+  }
+  if (dir === 'two') {
+    const a2 = input.angle2 === undefined ? 90 : input.angle2;
+    if (typeof a2 !== 'number' || !Number.isFinite(a2) || a2 <= 1e-3 || angle + a2 > 360 + 1e-6) {
+      return 'Surface revolve: angle + angle2 must be in (0°, 360°].';
+    }
+  }
+  if (input.flip !== undefined && typeof input.flip !== 'boolean') {
+    return 'Surface revolve: flip must be a boolean.';
+  }
+  return null;
+}
+
 const RULED_ALLOWED = new Set([
   'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
   'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,

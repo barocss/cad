@@ -500,6 +500,11 @@ export {
   type SurfaceExtrudeDirection, type SurfaceExtrudeFrame,
 } from './features/surface-extrude.js';
 export {
+  revolveSurfaceSheet, SurfaceRevolveError,
+  type RevolveSurfaceSheetOptions, type RevolveSurfaceSheetReport, type RevolveSurfaceSheetResult,
+  type SurfaceRevolveDirection,
+} from './features/surface-revolve.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

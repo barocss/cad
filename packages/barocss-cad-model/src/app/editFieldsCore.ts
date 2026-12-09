@@ -1258,6 +1258,61 @@ export function editFieldsCore(
         });
       }
       break;
+    case 'surface-revolve':
+      number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 360, (n, angle) => ({ ...(n as typeof node), angle }));
+      out.push({
+        kind: 'choice',
+        key: 'direction',
+        label: 'Extent',
+        options: [
+          { value: 'one', label: 'One side' },
+          { value: 'symmetric', label: 'Symmetric' },
+          { value: 'two', label: 'Two sides' },
+        ],
+        get: n => self<typeof node>(n).direction ?? 'one',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'one') {
+            delete next.direction;
+            delete next.angle2;
+          } else if (v === 'symmetric') {
+            next.direction = 'symmetric';
+            delete next.angle2;
+            delete next.flip;
+          } else {
+            next.direction = 'two';
+            const a1 = Math.min(270, cur.angle ?? 180);
+            next.angle = a1;
+            next.angle2 ??= Math.min(90, 360 - a1);
+            delete next.flip;
+          }
+          return replace(n, i, next);
+        },
+      });
+      if (node.direction === 'two') {
+        number('angle2', 'Second side', '°', n => (n as typeof node).angle2 ?? 90, (n, angle2) => ({ ...(n as typeof node), angle2 }));
+      }
+      if (!node.direction || node.direction === 'one') {
+        out.push({
+          kind: 'choice',
+          key: 'flip',
+          label: 'Direction',
+          options: [
+            { value: 'normal', label: 'Counter-clockwise' },
+            { value: 'flip', label: 'Clockwise (flipped)' },
+          ],
+          get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
+          set: (n, v) => {
+            const cur = self<typeof node>(n);
+            const next = { ...cur };
+            if (v === 'flip') next.flip = true;
+            else delete next.flip;
+            return replace(n, i, next);
+          },
+        });
+      }
+      break;
     case 'offset-surface':
       number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
       out.push({
