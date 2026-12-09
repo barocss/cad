@@ -1,4 +1,5 @@
 import { CageInsetControls } from './CageInsetControls';
+import { CageBevelControls } from './CageBevelControls';
 import { CageTransformControls } from './CageTransformControls';
 // R8.2 (D81): the cage editor's panel — mode, Box/Smooth, the operations on the selection, the mirror, what the
 // validation flags, the session's undo, and Done / Cancel. O16: its operations, fields and actions on shadcn (Button,
@@ -128,6 +129,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
     })}</div>
     <div className="flex flex-wrap gap-1">
       <Button variant="ghost" disabled={s.mode !== 'edge' || !s.sel.edges.length} data-tip="Slide loop" data-tip-desc="Move a selected edge loop along its adjacent edges" onClick={editor.beginSlide}>Slide loop</Button>
+      <Button variant="ghost" disabled={s.mode !== 'edge' || !s.sel.edges.length} data-tip="Bevel edge" data-tip-desc="Split picked interior edges into a controlled-width quad bevel strip" onClick={() => editor.previewBevel('0.25')}>{s.sel.edges.length > 1 ? 'Bevel edges' : 'Bevel edge'}</Button>
       <Button variant="ghost" disabled={s.mode !== 'face' || !s.sel.faces.length} data-tip={insetLabel} data-tip-desc="Inset the outer boundary of a convex, planar quad region" onClick={() => editor.previewInset('1')}>{insetLabel}</Button>
       <Button variant="ghost" disabled={!n} onClick={() => editor.previewTransform({ kind: 'move', axis: 2, value: '0', pivot: 'centre', vertex: '' })}>Move selection</Button>
       <Button variant="ghost" disabled={!n} onClick={() => editor.previewTransform({ kind: 'rotate', axis: 2, value: '0', pivot: 'centre', vertex: '' })}>Rotate selection</Button>
@@ -147,6 +149,7 @@ export function CagePanel({ editor, name }: { editor: CageEditor; name: string }
       <div className="flex gap-1"><Button variant="ghost" onClick={editor.cancelLoop}>{slide ? 'Cancel slide preview' : 'Cancel loop preview'}</Button><Button disabled={!editor.loopReady} onClick={editor.applyLoop}>{slide ? 'Apply slide' : 'Apply loop'}</Button></div>
     </div>}
     <CageInsetControls editor={editor} />
+    <CageBevelControls editor={editor} />
     <CageTransformControls editor={editor} />
     <CageChecks validation={v} faces={s.cage.faces.length} previewMs={editor.previewMs} />
     {!editor.doneReadiness.ok && !previewActive && (

@@ -324,6 +324,252 @@ export function setCreases(c: Cage, edges: readonly (readonly [number, number])[
   return withCreases(c, c.faces.map(f => [...f]), [...c.positions], [...have.values()]);
 }
 
+/**
+ * Bevel one or more interior manifold cage edges (Rhino 8 Bevel / Blender Ctrl+B):
+ * splits each selected edge into a clean quad bevel strip of relative width `ratio` (0 < ratio < 0.5, default 0.25),
+ * creates corner cap polygons wherever 3+ beveled edges meet, and keeps the resulting cage 100% manifold.
+ * Returns the new cage and the indices of newly created bevel strip faces.
+ */
+export function bevelEdges(
+  c: Cage,
+  edges: readonly (readonly [number, number])[],
+  ratio = 0.25,
+): { cage: Cage; bevelFaces: number[]; cornerFaces: number[] } {
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 0.5) {
+    throw new SubdError('INPUT', `bevel: ratio must lie strictly between 0 and 0.5 (got ${ratio})`);
+  }
+  const t = cageTopology(c);
+  const bevelSet = new Set<string>();
+  const bevelList: [number, number][] = [];
+  for (const [a, b] of edges) {
+    const key = ek(a, b);
+    const edge = t.edges.get(key);
+    if (!edge) throw new SubdError('INPUT', `bevel: ${a}–${b} is not an edge of the cage`);
+    if (edge.faces.length !== 2) throw new SubdError('INPUT', `bevel: edge ${a}–${b} must be an interior manifold edge (2 adjacent faces)`);
+    if (!bevelSet.has(key)) {
+      bevelSet.add(key);
+      bevelList.push([edge.a, edge.b]);
+    }
+  }
+  if (!bevelList.length) throw new SubdError('INPUT', 'bevel: pick at least one interior edge');
+
+  const nv = c.positions.length / 3;
+  const positions = [...c.positions];
+  const pushPt = (p: V3): number => {
+    const idx = positions.length / 3;
+    positions.push(p[0], p[1], p[2]);
+    return idx;
+  };
+  const lerpPt = (a: number, b: number, s: number): V3 => {
+    const pa = pt(c, a), pb = pt(c, b);
+    return [pa[0] + (pb[0] - pa[0]) * s, pa[1] + (pb[1] - pa[1]) * s, pa[2] + (pb[2] - pa[2]) * s];
+  };
+
+  // Collect vertices touched by at least one beveled edge.
+  const touched = new Set<number>();
+  for (const [a, b] of bevelList) { touched.add(a); touched.add(b); }
+
+  // Per (face, vertex) replacement sequence (usually 1 vertex; 2 vertices at open k=1 bevel ends).
+  const faceCornerVerts = new Map<string, number[]>();
+  // Corner vertex of face f at original vertex v (the vertex touching the beveled edge on f's side).
+  const edgeSideVert = new Map<string, number>(); // key `${f}:${v}` -> vertex index
+  // For k=1, m>=4 open ends: store the original anchor vertex v that closes the bevel pentagon.
+  const openEndAnchor = new Map<string, number>(); // key `${ek(a,b)}:${v}` -> v
+  const cornerCaps: number[][] = [];
+
+  for (const v of touched) {
+    const vFaces = t.vertexFaces[v];
+    if (!vFaces.length) continue;
+    // Verify vertex v is interior (closed fan) so cyclic sector partition is well-defined.
+    const isBoundary = t.neighbours[v].some(w => (t.edges.get(ek(v, w))?.faces.length ?? 0) < 2);
+    if (isBoundary) {
+      throw new SubdError('INPUT', `bevel: vertex ${v} lies on an open boundary; close the boundary before beveling`);
+    }
+
+    // Build CCW cyclic fan around v: stepping from face f across its incoming edge (prev -> v)
+    // enters the face g that contains (v -> prev), which is CCW around the outward normal at v.
+    const fan: { face: number; prev: number; next: number }[] = [];
+    let curFace = vFaces[0];
+    const seenFaces = new Set<number>();
+    while (!seenFaces.has(curFace)) {
+      seenFaces.add(curFace);
+      const fVerts = c.faces[curFace];
+      const idx = fVerts.indexOf(v);
+      const prev = fVerts[(idx + fVerts.length - 1) % fVerts.length];
+      const next = fVerts[(idx + 1) % fVerts.length];
+      fan.push({ face: curFace, prev, next });
+      const nxt = t.half.get(`${v}>${prev}`);
+      if (!nxt) break;
+      curFace = nxt[0];
+    }
+    if (fan.length !== vFaces.length) {
+      throw new SubdError('INPUT', `bevel: vertex ${v} is non-manifold`);
+    }
+
+    // Rotate fan so fan[0] starts immediately AFTER a beveled edge (i.e. edge (v, fan[0].next) is beveled?
+    // Wait: edge between fan[i-1] and fan[i] is (v, fan[i-1].prev) === (v, fan[i].next)!).
+    const m = fan.length;
+    const isBevelBefore = (i: number) => bevelSet.has(ek(v, fan[i].next));
+    const bevelIndices: number[] = [];
+    for (let i = 0; i < m; i++) if (isBevelBefore(i)) bevelIndices.push(i);
+    const k = bevelIndices.length;
+    if (k === 0) continue;
+
+    // Rotate so index 0 has a beveled edge immediately before it (between fan[m-1] and fan[0], i.e. edge v--fan[0].next).
+    const rot = bevelIndices[0];
+    const rFan = [...fan.slice(rot), ...fan.slice(0, rot)];
+
+    // Note: In rFan[i], incoming edge is prev -> v, outgoing edge is v -> next.
+    // The edge between rFan[i-1] and rFan[i] is v -- rFan[i].next (which equals rFan[i-1].prev).
+    if (k === 1) {
+      // Open end of a bevel chain: only edge e0 = (v, rFan[0].next) === (v, rFan[m-1].prev) is beveled!
+      // rFan[0] has v -> w0 (beveled) and w1 -> v (non-beveled, where w1 = rFan[0].prev).
+      // rFan[m-1] has w0 -> v (beveled) and v -> w_{m-1} (non-beveled, where w_{m-1} = rFan[m-1].next).
+      const w0 = rFan[0].next;
+      const wRight = rFan[0].prev;
+      const wLeft = rFan[m - 1].next;
+      const qRight = pushPt(lerpPt(v, wRight, ratio));
+      const qLeft = pushPt(lerpPt(v, wLeft, ratio));
+      // rFan[0] replaces v with [qRight]
+      faceCornerVerts.set(`${rFan[0].face}:${v}`, [qRight]);
+      edgeSideVert.set(`${rFan[0].face}:${v}`, qRight);
+      // rFan[m-1] replaces v with [qLeft]
+      faceCornerVerts.set(`${rFan[m - 1].face}:${v}`, [qLeft]);
+      edgeSideVert.set(`${rFan[m - 1].face}:${v}`, qLeft);
+      if (m === 3) {
+        // Single spanning face rFan[1]: has wRight (as next) and wLeft (as prev)!
+        // In rFan[1], edge order around v is wLeft -> v -> wRight, so replacing v with [qLeft, qRight]
+        // creates half-edge qLeft -> qRight, canceling the bevel quad's qRight -> qLeft!
+        faceCornerVerts.set(`${rFan[1].face}:${v}`, [qLeft, qRight]);
+      } else {
+        // m >= 4: keep original vertex v as the apex closing the bevel pentagon!
+        // rFan[1] has v -> wRight (next): edge order is rFan[1].prev -> v -> wRight => [v, qRight]
+        faceCornerVerts.set(`${rFan[1].face}:${v}`, [v, qRight]);
+        // rFan[m-2] has wLeft -> v (prev): edge order is wLeft -> v -> rFan[m-2].next => [qLeft, v]
+        faceCornerVerts.set(`${rFan[m - 2].face}:${v}`, [qLeft, v]);
+        openEndAnchor.set(`${ek(v, w0)}:${v}`, v);
+      }
+      continue;
+    }
+
+    // k >= 2: partition rFan into k contiguous sectors separated by beveled edges.
+    const sectors: { faces: typeof rFan; vert: number }[] = [];
+    let cur: typeof rFan = [rFan[0]];
+    for (let i = 1; i < m; i++) {
+      if (bevelSet.has(ek(v, rFan[i].next))) {
+        sectors.push({ faces: cur, vert: -1 });
+        cur = [rFan[i]];
+      } else {
+        cur.push(rFan[i]);
+      }
+    }
+    sectors.push({ faces: cur, vert: -1 });
+
+    const pv = pt(c, v);
+    for (const sec of sectors) {
+      let qPos: V3;
+      if (sec.faces.length === 1) {
+        // Single face bounded by TWO beveled edges (next and prev): offset diagonally into face.
+        const f0 = sec.faces[0];
+        const p1 = pt(c, f0.next), p2 = pt(c, f0.prev);
+        qPos = [
+          pv[0] + ratio * (p1[0] - pv[0]) + ratio * (p2[0] - pv[0]),
+          pv[1] + ratio * (p1[1] - pv[1]) + ratio * (p2[1] - pv[1]),
+          pv[2] + ratio * (p1[2] - pv[2]) + ratio * (p2[2] - pv[2]),
+        ];
+      } else {
+        // Multiple faces sharing internal non-beveled radial edges: average along internal edges.
+        let sx = 0, sy = 0, sz = 0;
+        const innerCount = sec.faces.length - 1;
+        for (let j = 0; j < innerCount; j++) {
+          const wInner = sec.faces[j].prev;
+          const pw = pt(c, wInner);
+          sx += pw[0] - pv[0]; sy += pw[1] - pv[1]; sz += pw[2] - pv[2];
+        }
+        qPos = [
+          pv[0] + (ratio / innerCount) * sx,
+          pv[1] + (ratio / innerCount) * sy,
+          pv[2] + (ratio / innerCount) * sz,
+        ];
+      }
+      const qIdx = pushPt(qPos);
+      sec.vert = qIdx;
+      for (const fItem of sec.faces) {
+        faceCornerVerts.set(`${fItem.face}:${v}`, [qIdx]);
+        edgeSideVert.set(`${fItem.face}:${v}`, qIdx);
+      }
+    }
+
+    if (k >= 3) {
+      // Corner cap polygon in CCW order [q_0, q_1, ..., q_{k-1}]:
+      // Wait: check half-edge orientation! Between sec[j-1] (last face has prev=w_j) and sec[j] (first face has next=w_j):
+      // In sec[j-1], the bevel edge runs w_j -> v (ending at q_{j-1}).
+      // In sec[j], the bevel edge runs v -> w_j (starting at q_j).
+      // The bevel quad cancels both with q_{j-1} -> ... -> q_j, closing at v with q_j -> q_{j-1}!
+      // Therefore the corner cap cancels q_j -> q_{j-1} with q_{j-1} -> q_j, i.e. [q_0, q_1, ..., q_{k-1}]!
+      cornerCaps.push(sectors.map(s => s.vert));
+    }
+  }
+
+  // 1. Rebuild original faces with replaced corners.
+  const newFaces: number[][] = c.faces.map((f, fi) => {
+    const out: number[] = [];
+    for (const v of f) {
+      const rep = faceCornerVerts.get(`${fi}:${v}`);
+      if (rep) out.push(...rep);
+      else out.push(v);
+    }
+    return out;
+  });
+
+  // 2. Build one bevel strip face per beveled edge (a, b).
+  const bevelFaces: number[] = [];
+  for (const [a, b] of bevelList) {
+    const ab = t.half.get(`${a}>${b}`);
+    const ba = t.half.get(`${b}>${a}`);
+    if (!ab || !ba) throw new SubdError('INPUT', `bevel: edge ${a}–${b} is missing opposing half-edges`);
+    const fAB = ab[0]; // contains a -> b
+    const fBA = ba[0]; // contains b -> a
+    const qAB_a = edgeSideVert.get(`${fAB}:${a}`);
+    const qAB_b = edgeSideVert.get(`${fAB}:${b}`);
+    const qBA_a = edgeSideVert.get(`${fBA}:${a}`);
+    const qBA_b = edgeSideVert.get(`${fBA}:${b}`);
+    if (qAB_a === undefined || qAB_b === undefined || qBA_a === undefined || qBA_b === undefined) {
+      throw new SubdError('INPUT', `bevel: failed to resolve bevel corners for edge ${a}–${b}`);
+    }
+    // Cancel fAB's (qAB_a -> qAB_b) with (qAB_b -> qAB_a), and fBA's (qBA_b -> qBA_a) with (qBA_a -> qBA_b).
+    const key = ek(a, b);
+    const ancA = openEndAnchor.get(`${key}:${a}`);
+    const ancB = openEndAnchor.get(`${key}:${b}`);
+    const poly: number[] = [qAB_b, qAB_a];
+    if (ancA !== undefined) poly.push(ancA);
+    poly.push(qBA_a, qBA_b);
+    if (ancB !== undefined) poly.push(ancB);
+    bevelFaces.push(newFaces.length);
+    newFaces.push(poly);
+  }
+
+  // 3. Append corner cap faces.
+  const cornerFaces: number[] = [];
+  for (const cap of cornerCaps) {
+    cornerFaces.push(newFaces.length);
+    newFaces.push(cap);
+  }
+
+  // Preserve creases on untouched edges; drop creases on beveled edges (the bevel replaces the sharp edge).
+  const keptCreases = (c.creases ?? [])
+    .filter(([a, b]) => !bevelSet.has(ek(a, b)) && !touched.has(a) && !touched.has(b))
+    .map(([a, b]): [number, number] => [a, b]);
+  const raw = withCreases(c, newFaces, positions, keptCreases);
+  const out = compact(raw);
+  const val = validateCage(out);
+  if (!val.valid) {
+    throw new SubdError('INPUT', `bevel: resulting cage is non-manifold (${val.nonManifoldEdges.length} edges, ${val.nonManifoldVertices.length} vertices)`);
+  }
+  void nv;
+  return { cage: out, bevelFaces, cornerFaces };
+}
+
 // ---- Mirror ------------------------------------------------------------------------------------------------------------
 
 export type MirrorAxis = 'x' | 'y' | 'z';
