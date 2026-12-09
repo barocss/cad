@@ -75,6 +75,7 @@ export const SOLID_PRIMITIVE_IDS = [
   'tube',
   'wedge',
   'prism',
+  'coil',
   'text',
   'smooth-screw',
 ] as const;

@@ -289,6 +289,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // A frame (FR2): a table's top rail on two legs, the members' caps in the accent colour.
   'cad-frame': <>{prism([[0, 0], [0.16, 0], [0.16, 0.84], [0.84, 0.84], [0.84, 0], [1, 0], [1, 1], [0, 1]], 0.2, 0.8, { capAccent: true })}</>,
   'cad-prism': <>{face('M3 18L10 4l6 14z', 0, true)}{face('M10 4l5-2 7 14-6 2z', TONE.right)}{face('M3 18l6 4 13-6-6 2z', TONE.left)}{line('M3 18L10 4l5-2 7 14-13 6zM10 4l6 14 6-2M3 18h13')}</>,
+  'cad-coil': <>{line('M6 6.5C6 4.8 18 4.8 18 6.5C18 8.2 6 8.2 6 10.5C6 12.2 18 12.2 18 14C18 15.8 6 15.8 6 18C6 19.6 18 19.6 18 18')}{ac('M6 10.5C6 8.8 18 8.8 18 10.5M6 14.5C6 12.8 18 12.8 18 14.5')}</>,
   'cad-internal-gear': (() => {
     const bore: XY[] = [];
     for (let k = 0; k < 8; k++) for (const [offset, radius] of [[-.22, 8], [-.14, 5.8], [.14, 5.8], [.22, 8]]) { const a = k * Math.PI / 4 + offset; bore.push([12 + radius * Math.cos(a), 12 + radius * Math.sin(a)]); }
