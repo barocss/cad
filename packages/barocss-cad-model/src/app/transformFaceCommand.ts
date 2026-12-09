@@ -25,17 +25,44 @@ function selectedFaceNames(ctx: Ctx) {
   return names.length ? { body, names } : null;
 }
 
+function detectedCylinder(ctx: Ctx, picked: { body: Ctx['bodies'][number]; names: string[] }) {
+  const faces = ctx.selection.faces.map(p => picked.body.mesh.faces[p.face]).filter(Boolean);
+  if (!faces.length) return null;
+  let first: { c: [number, number, number]; a: [number, number, number]; r: number; out?: 1 | -1 } | null = null;
+  for (const face of faces) {
+    if (face.exact?.kind === 'cylinder') {
+      if (!first) {
+        first = {
+          c: [...face.exact.c] as [number, number, number],
+          a: [...face.exact.a] as [number, number, number],
+          r: face.exact.r,
+          out: face.exact.out,
+        };
+      }
+      continue;
+    }
+    return null;
+  }
+  return first;
+}
+
 export const transformFaceCommand: Command = {
   id: 'transform-face',
   label: 'Transform face',
   icon: 'cad-offset-face',
   group: 'modify',
-  hint: 'Move or rotate selected faces, or offset two adjacent planes along their normals.',
-  keywords: 'transform face move rotate tilt slant offset direct edit',
+  hint: 'Move or rotate selected faces, offset two adjacent planes, or directly resize a cylindrical hole or boss.',
+  keywords: 'transform face move rotate tilt slant offset resize cylinder hole boss radius direct edit',
   available: ctx => selectedFaceNames(ctx) ? { ok: true } : { ok: false, reason: SELECT_REASON },
   fields: () => [
-    { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'translate', label: 'Translate' }, { value: 'rotate', label: 'Rotate' }, { value: 'normal-offset', label: 'Normal offset' }] },
+    { key: 'mode', label: 'Mode', kind: 'choice', options: [
+      { value: 'translate', label: 'Translate' },
+      { value: 'rotate', label: 'Rotate' },
+      { value: 'normal-offset', label: 'Normal offset' },
+      { value: 'resize-cylinder', label: 'Resize cylinder' },
+    ] },
     { key: 'distance', label: 'Normal distance', kind: 'mm', step: 1, when: v => v.mode === 'normal-offset' },
+    { key: 'radius', label: 'New radius', kind: 'mm', min: 0.1, step: 0.5, when: v => v.mode === 'resize-cylinder' },
     { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
     { key: 'dy', label: 'Offset Y', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
     { key: 'dz', label: 'Offset Z', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
@@ -50,9 +77,11 @@ export const transformFaceCommand: Command = {
   defaults: ctx => {
     const picked = selectedFaceNames(ctx);
     const first = picked ? picked.body.mesh.faces[ctx.selection.faces[0].face]?.centroid : undefined;
+    const cyl = picked ? detectedCylinder(ctx, picked) : null;
     return {
-      mode: 'translate',
+      mode: cyl ? 'resize-cylinder' : 'translate',
       distance: 2,
+      radius: cyl ? +cyl.r.toFixed(3) : 5,
       dx: 0, dy: 0, dz: 5,
       px: first ? +first[0].toFixed(3) : 0,
       py: first ? +first[1].toFixed(3) : 0,
@@ -84,6 +113,39 @@ export const transformFaceCommand: Command = {
     if (v.mode === 'normal-offset') {
       const d = Number(v.distance ?? 0);
       return [{ key: 'distance', at: [c[0] + n[0] * d, c[1] + n[1] * d, c[2] + n[2] * d], dir: n }];
+    }
+    if (v.mode === 'resize-cylinder') {
+      const cyl = detectedCylinder(ctx, picked);
+      const r = Number(v.radius ?? cyl?.r ?? 5);
+      if (cyl) {
+        const aLen = Math.hypot(cyl.a[0], cyl.a[1], cyl.a[2]) || 1;
+        const a: [number, number, number] = [cyl.a[0] / aLen, cyl.a[1] / aLen, cyl.a[2] / aLen];
+        const dc: [number, number, number] = [c[0] - cyl.c[0], c[1] - cyl.c[1], c[2] - cyl.c[2]];
+        const axial = dc[0] * a[0] + dc[1] * a[1] + dc[2] * a[2];
+        const axisPt: [number, number, number] = [
+          cyl.c[0] + a[0] * axial,
+          cyl.c[1] + a[1] * axial,
+          cyl.c[2] + a[2] * axial,
+        ];
+        let rx = c[0] - axisPt[0], ry = c[1] - axisPt[1], rz = c[2] - axisPt[2];
+        let rLen = Math.hypot(rx, ry, rz);
+        if (rLen <= 1e-6) {
+          const ref: [number, number, number] = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          rx = a[1] * ref[2] - a[2] * ref[1];
+          ry = a[2] * ref[0] - a[0] * ref[2];
+          rz = a[0] * ref[1] - a[1] * ref[0];
+          rLen = Math.hypot(rx, ry, rz) || 1;
+        }
+        const radial: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen];
+        return [{
+          key: 'radius',
+          at: [axisPt[0] + radial[0] * r, axisPt[1] + radial[1] * r, axisPt[2] + radial[2] * r],
+          dir: radial,
+          min: 0.1,
+          step: 0.5,
+        }];
+      }
+      return [{ key: 'radius', at: c, dir: n, min: 0.1, step: 0.5 }];
     }
     if (v.mode === 'rotate') {
       const centre: [number, number, number] = [Number(v.px ?? c[0]), Number(v.py ?? c[1]), Number(v.pz ?? c[2])];
@@ -137,6 +199,17 @@ export const transformFaceCommand: Command = {
       const distance = Number(v.distance);
       if (!Number.isFinite(distance) || distance === 0) throw refusal('VALUE', 'Enter a finite nonzero normal distance.');
       return captureSignatures(withNode(ctx.doc, { kind: 'transform-face', parent, faces: picked.names, mode: 'normal-offset', distance }), ctx.bodies);
+    }
+    if (v.mode === 'resize-cylinder') {
+      const radius = Number(v.radius);
+      if (!Number.isFinite(radius) || radius <= 0) throw refusal('VALUE', 'Transform face resize-cylinder needs a positive radius in mm.');
+      return captureSignatures(withNode(ctx.doc, {
+        kind: 'transform-face',
+        parent: refOf(picked.body),
+        faces: picked.names,
+        mode: 'resize-cylinder',
+        radius,
+      }), ctx.bodies);
     }
     const mode = v.mode === 'rotate' ? 'rotate' : 'translate';
     if (mode === 'translate') {

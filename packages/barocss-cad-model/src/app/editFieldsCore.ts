@@ -703,6 +703,8 @@ export function editFieldsCore(
     case 'transform-face':
       if (node.mode === 'normal-offset') {
         number('distance', 'Normal distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance ?? 0), (n, distance) => ({ ...(n as typeof node), distance }));
+      } else if (node.mode === 'resize-cylinder') {
+        number('radius', 'New radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius ?? 5), (n, radius) => ({ ...(n as typeof node), radius }));
       } else if (node.mode === 'translate') {
         number('dx', 'Offset X', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[0]), (n, x) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [x, cur[1], cur[2]] }; });
         number('dy', 'Offset Y', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[1]), (n, y) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [cur[0], y, cur[2]] }; });

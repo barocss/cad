@@ -348,7 +348,7 @@
 | `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
 | `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
 | `[TRANSFORM_FACE_DEGENERATE]` | `core/error-codes.ts (declared)` | — |
-| `[TRANSFORM_FACE_INPUT]` | `core/error-codes.ts (declared)`, `part` | transform-face mode="translate" requires offset: [dx, dy, dz] |
+| `[TRANSFORM_FACE_INPUT]` | `core/error-codes.ts (declared)`, `part` | transform-face mode="resize-cylinder" requires radius in mm |
 | `[TRANSFORM_FACE_INVALID]` | `core/error-codes.ts (declared)` | — |
 | `[TRANSFORM_FACE_PARALLEL]` | `core/error-codes.ts (declared)` | — |
 | `[TRANSFORM_FACE_TOPOLOGY]` | `core/error-codes.ts (declared)` | — |

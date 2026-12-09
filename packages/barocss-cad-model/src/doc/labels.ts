@@ -143,7 +143,8 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
     case 'transform-face': return node.mode === 'normal-offset'
-      ? `Offset faces ${n(node.distance ?? 0)} mm` : node.mode === 'translate'
+      ? `Offset faces ${n(node.distance ?? 0)} mm` : node.mode === 'resize-cylinder'
+      ? `Resize cylinder R${n(node.radius ?? 0)} mm` : node.mode === 'translate'
       ? `Move face × ${node.faces.length}`
       : `Rotate face ${node.angle !== undefined ? n(node.angle) + '° ' : ''}× ${node.faces.length}`;
     case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}`;
