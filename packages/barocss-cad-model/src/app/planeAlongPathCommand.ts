@@ -1,12 +1,15 @@
 // Studio command for creating a `plane-along-path` construction plane along any 2D/3D curve, sketch, skeleton, or B-rep edge.
 import { CadPartLimits } from '@barocss/cad';
 import { withNode } from '../doc/graph';
+import { bodyNodeOf, featureId } from '../doc/ids';
 import { featureLabel } from '../doc/labels';
 import type { ModelNode, PlaneAlongPathSource } from '../doc/types';
 import { geometryOf } from '../engine/directModel';
+import { partBreps } from '../engine/evaluate';
+import { evaluatePlaneAlongPathNode } from '../engine/planeAlongPath';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, HandleSpec } from './commands';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
@@ -163,6 +166,58 @@ export const planeAlongPathCommand: Command = {
       fromEnd: 'start',
       flip: 'forward',
     };
+  },
+  onPick: (ctx, values, hit) => {
+    if (!hit.edge) return null;
+    const body = ctx.bodies[hit.edge.body];
+    const edge = body?.mesh.edges[hit.edge.edge];
+    const edgeName = edge?.names.find(name => name && !name.includes('+'));
+    if (!body?.ref || !edgeName) return null;
+    return { ...values, path: `edge:${hit.edge.body}:${edgeName}` };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const candidate = planeAlongPathCandidates(ctx).find(c => c.value === v.path);
+    if (!candidate) return [];
+    try {
+      const previewDoc = planeAlongPathCommand.build?.(ctx, v);
+      if (!previewDoc) return [];
+      let breps: Map<string, ReturnType<typeof partBreps>[number]['brep']> | undefined;
+      if (candidate.source.kind === 'edge') {
+        breps = new Map();
+        for (const b of partBreps(ctx.doc)) {
+          const ref = bodyNodeOf(ctx.doc.nodes, b.key);
+          const fid = ref ? featureId(ctx.doc.nodes, ref.node) : b.key;
+          breps.set(fid, b.brep);
+        }
+      }
+      const evaluated = evaluatePlaneAlongPathNode(previewDoc, previewDoc.nodes.length - 1, undefined, breps);
+      const n = evaluated.plane.normal;
+      const sign = (v.fromEnd === 'end' ? -1 : 1) * (v.flip === 'flipped' ? -1 : 1);
+      const dir: [number, number, number] = [n[0] * sign, n[1] * sign, n[2] * sign];
+      const at: [number, number, number] = [evaluated.plane.origin[0], evaluated.plane.origin[1], evaluated.plane.origin[2]];
+      if (v.mode === 'distance') {
+        return [{
+          key: 'distanceMm',
+          at,
+          dir,
+          min: 0,
+          max: Math.max(0.1, evaluated.totalLength),
+          step: 1,
+        }];
+      }
+      return [{
+        key: 't',
+        at,
+        dir,
+        scale: evaluated.totalLength > 1e-6 ? 1 / evaluated.totalLength : 0.01,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        unit: '',
+      }];
+    } catch {
+      return [];
+    }
   },
   steps: (ctx, v) => {
     const candidate = planeAlongPathCandidates(ctx).find(c => c.value === v.path);
