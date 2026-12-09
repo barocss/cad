@@ -2116,3 +2116,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeLaminaReducedQ,
+  computeTransformedQbar,
+  analyzeCompositeLaminateClt,
+  type Matrix3x3,
+  type Vec3Tuple,
+  type OrthotropicLaminaMaterial,
+  type LaminatePlySpec,
+  type LaminateLoadSpec,
+  type PlyStressAndFailureReport,
+  type LaminateCltResult,
+} from './analysis/composite-laminate-clt.js';
