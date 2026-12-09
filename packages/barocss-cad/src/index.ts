@@ -2099,3 +2099,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeMeshOrientedBoundingBox3D,
+  computeMinimumBoundingSphere3D,
+  computeBoundingCapsule3D,
+  type BoundingPoint3,
+  type OrientedBoundingBox3D,
+  type BoundingSphere3D,
+  type BoundingCapsule3D,
+} from './mesh/mesh-bounding-volumes.js';
