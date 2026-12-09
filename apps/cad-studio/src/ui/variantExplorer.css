@@ -203,6 +203,7 @@
 .variant-mass {
   font-weight: 700;
   color: var(--text);
+  white-space: nowrap;
 }
 .variant-delta {
   font-size: 11px;

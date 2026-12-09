@@ -65,10 +65,13 @@ export function TooltipLayer() {
     };
     const over = (e: MouseEvent) => {
       if (described) return;
-      const el = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
+      const raw = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
+      const el = raw && raw.getAttribute('aria-expanded') === 'true' ? null : raw;
       if (el === current) return;
       current = el; window.clearTimeout(timer); setTip(null);
-      if (el) timer = window.setTimeout(() => show(el), 280);
+      if (el) timer = window.setTimeout(() => {
+        if (el.getAttribute('aria-expanded') !== 'true') show(el);
+      }, 280);
     };
     const hide = () => { detach(); current = null; window.clearTimeout(timer); setTip(null); };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -80,6 +83,7 @@ export function TooltipLayer() {
     document.addEventListener('focusin', focusIn);
     document.addEventListener('focusout', focusOut);
     document.addEventListener('mouseover', over);
+    document.addEventListener('pointerdown', hide, true);
     document.addEventListener('mousedown', hide);
     window.addEventListener('blur', hide);
     window.addEventListener('keydown', onKeyDown, true);
@@ -88,6 +92,7 @@ export function TooltipLayer() {
       document.removeEventListener('focusin', focusIn);
       document.removeEventListener('focusout', focusOut);
       document.removeEventListener('mouseover', over);
+      document.removeEventListener('pointerdown', hide, true);
       document.removeEventListener('mousedown', hide);
       window.removeEventListener('blur', hide);
       window.removeEventListener('keydown', onKeyDown, true);
