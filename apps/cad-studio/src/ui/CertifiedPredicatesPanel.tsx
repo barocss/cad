@@ -25,7 +25,19 @@ export function CertifiedPredicatesPanel({ doc, onCommit }: CertifiedPredicatesP
   const readout = useMemo(() => (config ? qualifyStudioCertifiedPredDoc(doc) : null), [config, doc]);
   const [audit, setAudit] = useState<StudioCertifiedPredPolicyProbeResult | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-certified-predicates-panel="true">
+        <div className="card-title"><span>CERTIFIED PREDICATES</span></div>
+        <div className="muted small">Load the Certified Predicates fixture to inspect exact geometric predicates and tolerance policy probes.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildCertifiedPredDemoDoc())}>
+            Load Certified Predicates demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const apply = (patch: Partial<StudioCertifiedPredConfig>) => {
     setAudit(null);

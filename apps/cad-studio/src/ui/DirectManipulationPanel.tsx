@@ -25,7 +25,19 @@ export function DirectManipulationPanel({ doc, onCommit }: DirectManipulationPan
   const readout = useMemo(() => (config ? qualifyStudioDirectManipDoc(doc) : null), [config, doc]);
   const [audit, setAudit] = useState<StudioDirectManipAuditResult | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-direct-manip-panel="true">
+        <div className="card-title"><span>DIRECT MANIPULATION</span></div>
+        <div className="muted small">Load the B-Rep Direct Manipulation fixture to test oblique-prism face offsets, adjacent-face re-extension, and pcurve/lineage audits.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildDirectManipDemoDoc())}>
+            Load Direct Manipulation demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const apply = (next: StudioDirectManipConfig) => {
     setAudit(null);

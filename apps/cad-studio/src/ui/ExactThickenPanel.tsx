@@ -25,7 +25,19 @@ export function ExactThickenPanel({ doc, onCommit }: ExactThickenPanelProps) {
   const readout = useMemo(() => (config ? qualifyStudioExactThickenDoc(doc) : null), [config, doc]);
   const [foldAudit, setFoldAudit] = useState<StudioExactThickenRefusalAudit | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-exact-thicken-panel="true">
+        <div className="card-title"><span>EXACT THICKEN</span></div>
+        <div className="muted small">Load the Exact Thicken fixture to verify analytical offset-surface thickening and fold-refusal audits.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildExactThickenDemoDoc())}>
+            Load Exact Thicken demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const apply = (next: StudioExactThickenConfig) => {
     setFoldAudit(null);

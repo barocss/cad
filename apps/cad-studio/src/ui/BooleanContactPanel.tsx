@@ -25,7 +25,19 @@ export function BooleanContactPanel({ doc, onCommit }: BooleanContactPanelProps)
   const readout = useMemo(() => (config ? qualifyStudioBooleanContactDoc(doc) : null), [config, doc]);
   const [refusalProbe, setRefusalProbe] = useState<StudioTangentRefusalCheck | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-boolean-contact-panel="true">
+        <div className="card-title"><span>BOOLEAN CONTACT</span></div>
+        <div className="muted small">Load the Boolean Contact qualification fixture to inspect tangent/coplanar contact scenes and refusal probes.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildBooleanContactDemoDoc())}>
+            Load Boolean Contact demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const switchScene = (scene: BooleanContactSceneKind, swapped = false) => {
     setRefusalProbe(null);

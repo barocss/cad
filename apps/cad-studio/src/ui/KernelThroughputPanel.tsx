@@ -25,7 +25,19 @@ export function KernelThroughputPanel({ doc, onCommit }: KernelThroughputPanelPr
   const readout = useMemo(() => (config ? qualifyStudioThroughputDoc(doc) : null), [config, doc]);
   const [full, setFull] = useState<StudioThroughputFullSuiteResult | null>(null);
 
-  if (!config || !readout) return null;
+  if (!config || !readout) {
+    return (
+      <div className="part-summary" data-kernel-throughput-panel="true">
+        <div className="card-title"><span>KERNEL THROUGHPUT</span></div>
+        <div className="muted small">Load the Kernel Throughput benchmark fixture to measure high-feature evaluation speed and hole-plate scaling.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildThroughputDemoDoc())}>
+            Load Kernel Throughput demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const apply = (scene: StudioThroughputScene) => {
     setFull(null);
