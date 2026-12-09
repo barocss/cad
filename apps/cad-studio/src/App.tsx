@@ -584,7 +584,13 @@ function StudioShell() {
                 bomOpen,
                 setBomOpen: next => {
                   const willOpen = typeof next === 'function' ? next(bomOpen) : next;
-                  if (willOpen) c.interference.close();
+                  if (willOpen) {
+                    c.interference.close();
+                    setLibraryOpen(false);
+                    setRebuildOpen(false);
+                    setVariantsOpen(false);
+                    if (c.stepsShown) c.stepsPanel.onClose();
+                  }
                   setBomOpen(next);
                 },
                 rebuildOpen,
@@ -595,11 +601,22 @@ function StudioShell() {
               domainPacks={{
                 active: activeDomainPacks,
                 toggle: id => {
-                  if (id === 'robotics' && !activeDomainPacks.has('robotics')) {
-                    c.interference.close();
-                    setBomOpen(false);
-                    if (c.stepsShown) c.stepsPanel.onClose();
-                    if (previewMode === 'clearance') choosePreview('none');
+                  if (id === 'robotics') {
+                    const occluded = libraryOpen || bomOpen || rebuildOpen || variantsOpen
+                      || c.stepsShown || previewMode === 'clearance' || instanceSel.length > 0
+                      || Boolean(c.interference.result && fresh);
+                    const willShow = !activeDomainPacks.has('robotics') || occluded;
+                    if (willShow) {
+                      c.interference.close();
+                      setLibraryOpen(false);
+                      setBomOpen(false);
+                      setRebuildOpen(false);
+                      setVariantsOpen(false);
+                      if (c.stepsShown) c.stepsPanel.onClose();
+                      if (previewMode === 'clearance') choosePreview('none');
+                      if (instanceSel.length > 0) c.setInstanceSel([]);
+                      if (activeDomainPacks.has('robotics')) return;
+                    }
                   }
                   toggleDomainPack(id);
                 },
@@ -618,6 +635,7 @@ function StudioShell() {
                   setRebuildOpen(false);
                   setVariantsOpen(false);
                   c.setLibraryOpen(false);
+                  if (instanceSel.length > 0) c.setInstanceSel([]);
                   openSteps();
                 },
                 clearanceActive: previewMode === 'clearance',
@@ -625,8 +643,12 @@ function StudioShell() {
                   const nextClearance = previewMode !== 'clearance';
                   if (nextClearance) {
                     c.interference.close();
+                    setLibraryOpen(false);
                     setBomOpen(false);
+                    setRebuildOpen(false);
+                    setVariantsOpen(false);
                     if (c.stepsShown) c.stepsPanel.onClose();
+                    if (instanceSel.length > 0) c.setInstanceSel([]);
                   }
                   choosePreview(nextClearance ? 'clearance' : 'none');
                 },

@@ -107,3 +107,12 @@ test('#1985 ExplodeButton stays compact and workspace-ia reserves 292px for corn
   const css = readFileSync(resolve(process.cwd(), 'src/ui/workspace-ia.css'), 'utf8');
   assert.match(css, /\.studio\.ia-3panel\s+\.corner-right\s*\{[^}]*calc\(100%\s*-\s*292px/);
 });
+
+test('#2036 Library panel takes priority over workspace-default panels in Manufacture, Simulate, and Render', () => {
+  for (const workspace of ['Manufacture', 'Simulate', 'Render'] as const) {
+    assert.equal(resolveInspectorSurface({ ...baseSurface, workspace, libraryOpen: true }), 'library');
+  }
+  assert.equal(resolveInspectorSurface({ ...baseSurface, workspace: 'Manufacture', libraryOpen: false }), 'manufacture');
+  assert.equal(resolveInspectorSurface({ ...baseSurface, workspace: 'Simulate', libraryOpen: false }), 'simulate');
+  assert.equal(resolveInspectorSurface({ ...baseSurface, workspace: 'Render', libraryOpen: false }), 'render');
+});
