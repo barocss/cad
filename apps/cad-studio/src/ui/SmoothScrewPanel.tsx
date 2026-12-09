@@ -23,7 +23,31 @@ export function SmoothScrewPanel({ doc, onCommit }: SmoothScrewPanelProps) {
   const config = useMemo(() => readDocSmoothScrewConfig(doc), [doc]);
   const report = useMemo(() => (config ? qualifyDocSmoothScrew(doc) : null), [config, doc]);
 
-  if (!config || !report) return null;
+  if (!config || !report) {
+    return (
+      <div className="part-summary" data-smooth-screw-panel="true">
+        <div className="card-title"><span>SMOOTH SCREW QUALIFICATION</span></div>
+        <div className="muted small">Load the variable-pitch Smooth Screw fixture to inspect analytic pitch-law integrals and Cavalieri volume oracles.</div>
+        <div style={{ marginTop: 6 }}>
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => onCommit(buildVariablePitchScrewDoc({
+              profileKind: 'asymmetric-pentagon',
+              turns: 2,
+              startPitchMM: 12,
+              endPitchMM: 28,
+              startAngleDeg: 0,
+              advanceSign: 1,
+              tilted: false,
+            }))}
+          >
+            Load Smooth Screw demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const update = (patch: Partial<StudioSmoothScrewConfig>) => {
     onCommit(buildVariablePitchScrewDoc({ ...config, ...patch }));

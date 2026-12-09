@@ -7,6 +7,7 @@ import {
   hasDocBatchFastenerScope,
   previewDocBatchFasteners,
 } from '@barocss/cad-model/assembly';
+import { buildBatchFastenerDemoDoc } from '../app/kernelLabDemos';
 
 export interface BatchFastenerPanelProps {
   readonly doc: StudioDoc;
@@ -20,7 +21,19 @@ export function BatchFastenerPanel({ doc, onCommit }: BatchFastenerPanelProps) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const bom = useMemo(() => countDocFastenerBom(doc), [doc]);
 
-  if (!inScope) return null;
+  if (!inScope) {
+    return (
+      <div className="part-summary" data-testid="batch-fastener-panel">
+        <div className="card-title"><span>BATCH FASTENER POPULATE</span></div>
+        <div className="muted small">Load the 5-hole two-plate assembly fixture to preview coaxial hole matching, occupied/misaligned triage, and batch BOM updates.</div>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="ghost small" onClick={() => onCommit(buildBatchFastenerDemoDoc())}>
+            Load Batch Fastener demo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const totalFasteners = Object.values(bom).reduce((s, n) => s + n, 0);
 
