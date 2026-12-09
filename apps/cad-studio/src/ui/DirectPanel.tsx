@@ -35,6 +35,9 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
   onSew?(ids: string[], tolerance: number): void;
 }) {
   const [gap, setGap] = useState('0'), [keep, setKeep] = useState<'outside' | 'inside'>('outside');
+  const [matchContinuity, setMatchContinuity] = useState<'G0' | 'G1' | 'G2' | 'G3'>('G2');
+  const [matchRefEdge, setMatchRefEdge] = useState<'u0' | 'u1' | 'v0' | 'v1'>('u1');
+  const [matchTargetEdge, setMatchTargetEdge] = useState<'u0' | 'u1' | 'v0' | 'v1'>('u0');
   const sewGap = parseSewToleranceInput(gap);
   const objs = selected.map(id => direct.objects.find(o => o.id === id)).filter((o): o is NonNullable<typeof o> => !!o);
   const trimBlockers = sewTrimBlockers(objs);
@@ -95,6 +98,14 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
       {objs.length === 2 && geoms.every(x => x?.kind === 'surface') && <div className="render-section [&>[data-slot=button]]:self-start">
         <div className="card-title" style={{ marginTop: 8 }}>TWO SURFACES</div>
         <Button variant="ghost" aria-label="Intersect the surfaces" title="The curves where the two surfaces meet" onClick={() => run(() => surfaceIntersection(direct, selected[0], selected[1]).direct, added)}>Intersection curves</Button>
+        <div className="card-title" style={{ marginTop: 8 }}>MATCH SURFACE</div>
+        <label className={FIELD}><span>Ref edge</span><NativeSelect className={CONTROL} aria-label="Reference surface edge" value={matchRefEdge} onChange={e => setMatchRefEdge(e.target.value as typeof matchRefEdge)}>
+          <option value="u1">u end (u1)</option><option value="u0">u start (u0)</option><option value="v1">v end (v1)</option><option value="v0">v start (v0)</option></NativeSelect></label>
+        <label className={FIELD}><span>Target edge</span><NativeSelect className={CONTROL} aria-label="Target surface edge" value={matchTargetEdge} onChange={e => setMatchTargetEdge(e.target.value as typeof matchTargetEdge)}>
+          <option value="u0">u start (u0)</option><option value="u1">u end (u1)</option><option value="v0">v start (v0)</option><option value="v1">v end (v1)</option></NativeSelect></label>
+        <label className={FIELD}><span>Continuity</span><NativeSelect className={CONTROL} aria-label="Surface match continuity" value={matchContinuity} onChange={e => setMatchContinuity(e.target.value as typeof matchContinuity)}>
+          <option value="G0">G0 (Position)</option><option value="G1">G1 (Tangent)</option><option value="G2">G2 (Curvature)</option><option value="G3">G3 (Torsion)</option></NativeSelect></label>
+        <Button variant="ghost" aria-label="Match surface continuity" title="Match second surface edge to first surface edge with Class-A continuity" onClick={() => run(() => directOps.matchSurface(direct, selected[0], selected[1], { refEdge: matchRefEdge, targetEdge: matchTargetEdge, continuity: matchContinuity }), added)}>Match surface</Button>
       </div>}
       {objs.length === 2 && curves && <div className="render-section [&>[data-slot=button]]:self-start">
         <div className="card-title" style={{ marginTop: 8 }}>TWO CURVES</div>
@@ -105,6 +116,10 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
           <Button variant="ghost" title="The first curve swept along the second" onClick={() => run(() => directOps.sweep(direct, selected[0], selected[1]), added)}>Sweep</Button>
           <Button variant="ghost" title="A surface through both curves" onClick={() => run(() => directOps.loft(direct, selected), added)}>Loft</Button>
         </div>
+        <div className="card-title" style={{ marginTop: 8 }}>MATCH CURVE</div>
+        <label className={FIELD}><span>Continuity</span><NativeSelect className={CONTROL} aria-label="Curve match continuity" value={matchContinuity} onChange={e => setMatchContinuity(e.target.value as typeof matchContinuity)}>
+          <option value="G0">G0 (Position)</option><option value="G1">G1 (Tangent)</option><option value="G2">G2 (Curvature)</option><option value="G3">G3 (Torsion)</option></NativeSelect></label>
+        <Button variant="ghost" aria-label="Match curve continuity" title="Match start of second curve to end of first curve" onClick={() => run(() => directOps.matchCurve(direct, selected[0], selected[1], { refEnd: 'end', targetEnd: 'start', continuity: matchContinuity }), added)}>Match curve</Button>
       </div>}
     </aside>
   );
@@ -225,6 +240,16 @@ function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direc
   const [edge, setEdge] = useState<'u-min' | 'u-max' | 'v-min' | 'v-max'>('u-max');
   const [reachText, setReachText] = useDirectDraft(direct, id, 'extend-distance', '5');
   const reachValue = finiteParameter(reachText), reach = reachValue !== null && reachValue > 0 ? reachValue : null;
+  const [offsetText, setOffsetText] = useDirectDraft(direct, id, 'offset-distance', '2');
+  const offsetValue = finiteParameter(offsetText), offsetDist = offsetValue !== null && offsetValue !== 0 ? offsetValue : null;
+  const offsetErrorId = `direct-offset-distance-${encodeURIComponent(id)}`;
+  const [fairStrengthText, setFairStrengthText] = useDirectDraft(direct, id, 'fair-strength', '0.35');
+  const fairStrengthVal = finiteParameter(fairStrengthText);
+  const fairStrength = fairStrengthVal !== null && fairStrengthVal > 0 && fairStrengthVal <= 1 ? fairStrengthVal : null;
+  const [fairIterText, setFairIterText] = useDirectDraft(direct, id, 'fair-iterations', '3');
+  const fairIterVal = finiteParameter(fairIterText);
+  const fairIter = fairIterVal !== null && fairIterVal >= 1 ? Math.min(20, Math.round(fairIterVal)) : null;
+  const fairErrorId = `direct-fair-${encodeURIComponent(id)}`;
   const reachErrorId = `direct-extend-distance-${encodeURIComponent(id)}`;
   const extendScope = directExtendGuidance(direct.objects.find(o => o.id === id)!), extendScopeId = `direct-extend-scope-${encodeURIComponent(id)}`;
   const extendDescription = [...(extendScope.blocked ? [extendScopeId] : []), ...(reach === null ? [reachErrorId] : [])].join(' ') || undefined;
@@ -277,6 +302,20 @@ function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direc
     {reach === null && <span id={reachErrorId} role="status" className="warn small">Enter a finite positive extension distance.</span>}
     {extendScope.blocked && <p role="note" aria-label="Extend source scope" id={extendScopeId} className="muted small">{extendScope.text}</p>}
     <Button variant="ghost" aria-label="Extend the surface" title="Extend surface tangentially past edge" disabled={reach === null || extendScope.blocked} aria-describedby={extendDescription} onClick={() => { if (reach !== null && !extendScope.blocked) run(() => directOps.extendSurface(direct, id, edge, reach), added); }}>Extend</Button>
+    <div className="card-title" style={{ marginTop: 8 }}>OFFSET</div>
+    <label className={FIELD}><span>Distance</span><Input type="number" step="any" className="w-24" aria-label="Offset distance" value={offsetText}
+      aria-invalid={offsetDist === null || undefined} aria-describedby={offsetDist === null ? offsetErrorId : undefined} onChange={event => setOffsetText(event.target.value)} /></label>
+    {offsetDist === null && <span id={offsetErrorId} role="status" className="warn small">Enter a finite non-zero offset distance.</span>}
+    <Button variant="ghost" aria-label="Offset the surface" title="Create an offset NURBS surface along its normal" disabled={offsetDist === null} aria-describedby={offsetDist === null ? offsetErrorId : undefined}
+      onClick={() => { if (offsetDist !== null) run(() => directOps.offsetSurface(direct, id, offsetDist), added); }}>Offset surface</Button>
+    <div className="card-title" style={{ marginTop: 8 }}>FAIR</div>
+    <label className={FIELD}><span>Strength</span><Input type="number" step="0.05" min={0.05} max={1} className="w-24" aria-label="Fairing strength" value={fairStrengthText}
+      aria-invalid={fairStrength === null || undefined} aria-describedby={fairStrength === null ? fairErrorId : undefined} onChange={event => setFairStrengthText(event.target.value)} /></label>
+    <label className={FIELD}><span>Passes</span><Input type="number" step="1" min={1} max={20} className="w-24" aria-label="Fairing passes" value={fairIterText}
+      aria-invalid={fairIter === null || undefined} aria-describedby={fairIter === null ? fairErrorId : undefined} onChange={event => setFairIterText(event.target.value)} /></label>
+    {(fairStrength === null || fairIter === null) && <span id={fairErrorId} role="status" className="warn small">Enter strength in (0, 1] and passes ≥ 1.</span>}
+    <Button variant="ghost" aria-label="Fair the surface" title="Smooth interior poles to reduce curvature energy while pinning boundaries" disabled={fairStrength === null || fairIter === null} aria-describedby={(fairStrength === null || fairIter === null) ? fairErrorId : undefined}
+      onClick={() => { if (fairStrength !== null && fairIter !== null) run(() => directOps.fairSurface(direct, id, fairStrength, fairIter), added); }}>Fair surface</Button>
     {onThicken && <>
       <div className="card-title" style={{ marginTop: 8 }}>THICKEN</div>
       {thickenScope.blocked && <p role="note" aria-label="Thicken source scope" id={thickenScopeId} className="muted small">{thickenScope.text}</p>}

@@ -3,8 +3,8 @@
 // sources and objects; an operation that makes new objects hides the ones it was made from (so they
 // can be shown again), one that refines an object's own source (poles, knots, degree, interval) moves the
 // object to the refined source.
-import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, reduceSourceCurveDegree, reduceSourceSurfaceAxisDegree, removeSourceCurveKnot, removeSourceSurfaceKnot, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, SourceCurveDegreeReductionError, SourceCurveKnotRemovalError, SourceSurfaceDegreeReductionError, SourceSurfaceKnotRemovalError, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
-import { curvesSource, surfacesSource } from './curveSource';
+import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, fairSurface as kernelFairSurface, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, matchCurveContinuity, matchSurfaceBoundary, type Model, offsetSurface as kernelOffsetSurface, plainBasis, plainFindSpan, type PlainPoint, reduceSourceCurveDegree, reduceSourceSurfaceAxisDegree, removeSourceCurveKnot, removeSourceSurfaceKnot, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, SourceCurveDegreeReductionError, SourceCurveKnotRemovalError, SourceSurfaceDegreeReductionError, SourceSurfaceKnotRemovalError, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, type SurfaceBoundaryEdge, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, type TargetContinuityOrder, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
+import { curvesSource, surfacesSource, type NurbsCurve, type NurbsSurface } from './curveSource';
 import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
 import { refusal } from './refusal';
@@ -625,6 +625,91 @@ export const directOps = {
     const rowParam = (alongU ? ub.map(x => x * lu) : vb.map(x => x * lv)), colParam = (alongU ? vb.map(x => x * lv) : ub.map(x => x * lu));
     const off = extendDeviation({ s, stored, d1, alongU, atMax, eA, distance, a0, a1, b0, b1, n, across, extra, rowParam, colParam });
     return off <= CadNumericPolicy.linearTolerance ? next : add(d, [id], text, [{ geometry: 's1', name: extendedName(nameOf(d, id), off) }]);
+  },
+  /** Offset a direct NURBS surface along its normal by `distance` mm (Rhino OffsetSrf / Fusion Offset Surface). */
+  offsetSurface(d: DirectGeometry, id: string, distance: number) {
+    if (!(typeof distance === 'number' && Number.isFinite(distance) && distance !== 0)) {
+      throw refusal('DIRECT_VALUE', 'Offset surface requires a finite non-zero distance in mm.');
+    }
+    const s = wholeSurfaceOf(d, id, 'Offset surface');
+    const result = kernelOffsetSurface(s, distance);
+    const nurbs: NurbsSurface = {
+      degreeU: result.surface.degreeU,
+      degreeV: result.surface.degreeV,
+      knotsU: [...result.surface.knotsU],
+      knotsV: [...result.surface.knotsV],
+      points: result.surface.controlPoints.map(row => row.map(p => [p[0], p[1], p[2]] as [number, number, number])),
+      weights: result.surface.weights.map(row => [...row]),
+    };
+    const suffix = result.exact ? `offset ${distance} mm` : `offset ${distance} mm (±${result.deviationMM.toPrecision(2)} mm)`;
+    return add(d, [], surfacesSource('offset_surface', [nurbs]), [{ geometry: 's1', name: `${nameOf(d, id)} · ${suffix}` }]);
+  },
+  /** Energy-minimizing surface fairing with locked boundary rings (Rhino Fair). */
+  fairSurface(d: DirectGeometry, id: string, strength = 0.35, iterations = 3, preserveContinuity?: 'G0' | 'G1' | 'G2') {
+    if (!(Number.isFinite(strength) && strength > 0 && strength <= 1)) {
+      throw refusal('DIRECT_VALUE', 'Fairing strength must lie in (0, 1].');
+    }
+    const s = wholeSurfaceOf(d, id, 'Fair surface');
+    const nU = s.controlPoints.length;
+    const nV = s.controlPoints[0]?.length ?? 0;
+    const minDim = Math.min(nU, nV);
+    const continuity: 'G0' | 'G1' | 'G2' = preserveContinuity ?? (minDim >= 5 ? 'G1' : 'G0');
+    const result = kernelFairSurface(s, {
+      stepFactor: Math.max(0.01, Math.min(0.45, strength * 0.45)),
+      iterations: Math.max(1, Math.min(200, Math.round(iterations))),
+      preserveContinuity: continuity,
+    });
+    const nurbs: NurbsSurface = {
+      degreeU: result.surface.degreeU,
+      degreeV: result.surface.degreeV,
+      knotsU: [...result.surface.knotsU],
+      knotsV: [...result.surface.knotsV],
+      points: result.surface.controlPoints.map(row => row.map(p => [p[0], p[1], p[2]] as [number, number, number])),
+      weights: result.surface.weights.map(row => [...row]),
+    };
+    return add(d, [id], surfacesSource('faired_surface', [nurbs]), [{ geometry: 's1', name: `${nameOf(d, id)} · faired` }]);
+  },
+  /** Match target surface boundary to reference surface boundary at G0, G1, G2, or G3 continuity (Rhino MatchSrf). */
+  matchSurface(
+    d: DirectGeometry,
+    refId: string,
+    targetId: string,
+    options: { refEdge: SurfaceBoundaryEdge; targetEdge: SurfaceBoundaryEdge; continuity: TargetContinuityOrder; reverseTarget?: boolean },
+  ) {
+    const refSurface = wholeSurfaceOf(d, refId, 'Match surface');
+    const targetSurface = wholeSurfaceOf(d, targetId, 'Match surface');
+    const result = matchSurfaceBoundary(refSurface, targetSurface, options);
+    const nurbs: NurbsSurface = {
+      degreeU: result.surface.degreeU,
+      degreeV: result.surface.degreeV,
+      knotsU: [...result.surface.knotsU],
+      knotsV: [...result.surface.knotsV],
+      points: result.surface.controlPoints.map(row => row.map(p => [p[0], p[1], p[2]] as [number, number, number])),
+      weights: result.surface.weights.map(row => [...row]),
+    };
+    return add(d, [targetId], surfacesSource('matched_surface', [nurbs]), [
+      { geometry: 's1', name: `${nameOf(d, targetId)} · ${options.continuity} matched` },
+    ]);
+  },
+  /** Match target curve endpoint to reference curve endpoint at G0, G1, G2, or G3 continuity (Rhino Match). */
+  matchCurve(
+    d: DirectGeometry,
+    refId: string,
+    targetId: string,
+    options: { refEnd?: 'start' | 'end'; targetEnd?: 'start' | 'end'; continuity: TargetContinuityOrder },
+  ) {
+    const refCurve = curveOf(d, refId);
+    const targetCurve = curveOf(d, targetId);
+    const result = matchCurveContinuity(refCurve, targetCurve, options);
+    const nurbs: NurbsCurve = {
+      degree: result.curve.degree,
+      knots: [...result.curve.knots],
+      points: result.curve.controlPoints.map(p => [p[0], p[1], p[2]] as [number, number, number]),
+      weights: [...result.curve.weights],
+    };
+    return add(d, [targetId], curvesSource('matched_curve', [nurbs]), [
+      { geometry: 'c1', name: `${nameOf(d, targetId)} · ${options.continuity} matched` },
+    ]);
   },
   /**
    * The curve fitted again with `count` poles (least squares through 64 samples of it, cubic, its ends
