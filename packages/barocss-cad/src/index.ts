@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRectangularRoomModes,
+  analyzeRoomAcoustics,
+  type AcousticSurfaceSpec,
+  type RoomAcousticsInput,
+  type RoomEigenMode,
+  type RoomAcousticsResult,
+} from './analysis/room-acoustics-sabine.js';
