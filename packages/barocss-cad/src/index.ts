@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  TURNING_WORKPIECE_MATERIALS,
+  analyzeTurningOperation,
+  type TurningWorkpieceMaterialId,
+  type TurningWorkpieceMaterial,
+  type TurningEconomicsParameters,
+  type TurningOperationSpec,
+  type TurningOperationResult,
+} from './cam/turning-economics.js';
