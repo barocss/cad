@@ -74,6 +74,25 @@ export function boxCage(w: number, d: number, h: number, n: number, [x, y, z]: [
   }
   return { positions, faces };
 }
+/**
+ * A pure-quad sphere (quadball) cage: subdivided cube radially projected onto radius `r` centred at `[x, y, z + r]`.
+ * Zero polar pinching; exact Catmull-Clark B-spline limit surface with `6 * n^2` quads.
+ */
+export function quadballCage(r: number, n: number, [x, y, z]: [number, number, number]) {
+  const base = boxCage(2, 2, 2, n, [0, 0, -1]);
+  const round = (v: number) => Math.round(v * 1e6) / 1e6;
+  const positions: number[] = [];
+  for (let i = 0; i < base.positions.length; i += 3) {
+    const px = base.positions[i], py = base.positions[i + 1], pz = base.positions[i + 2];
+    const l = Math.hypot(px, py, pz) || 1;
+    positions.push(
+      round(x + (px / l) * r),
+      round(y + (py / l) * r),
+      round(z + r + (pz / l) * r),
+    );
+  }
+  return { positions, faces: base.faces };
+}
 const circleLoop = (cx: number, cy: number, r: number): LoopSegment[] => [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }];
 
 const n = (v: Values, ...keys: string[]) => keys.map(k => Number(v[k]));
@@ -379,6 +398,20 @@ export const primitives: Command[] = [
     build: (ctx, v) => {
       const [w, d, h] = n(v, 'w', 'd', 'h');
       return withNode(ctx.doc, { kind: 'subd', name: 'box', cage: boxCage(w, d, h, Math.round(Number(v.n)), n(v, 'x', 'y', 'z') as [number, number, number]) });
+    },
+  },
+  {
+    id: 'subd-sphere', label: 'SubD sphere', icon: 'cad-subd', hint: 'A smooth pure-quad sphere (quadball) from a projected cube cage (SubD): zero polar pinching, exact B-spline faces', group: 'create', keywords: 'subd subdivision sphere quadball ball organic dome freeform',
+    available: () => ok,
+    fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 1 }, { key: 'n', label: 'Quads per face', kind: 'count', min: 1, max: 8 }, ...at],
+    defaults: ctx => ({ r: 16, n: 2, ...beside(ctx, 18) }),
+    place: centred,
+    handles: (_, v) => { const [r, x, y, z] = n(v, 'r', 'x', 'y', 'z'); return [puck([x, y, z]), arrow('r', [x + r, y, z + r], X, { min: 1 })]; },
+    build: (ctx, v) => {
+      const [r, x, y, z] = n(v, 'r', 'x', 'y', 'z');
+      const segs = Math.max(1, Math.min(8, Math.round(Number(v.n) || 2)));
+      if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD sphere radius must be greater than 0 mm.');
+      return withNode(ctx.doc, { kind: 'subd', name: 'sphere', cage: quadballCage(r, segs, [x, y, z]) });
     },
   },
   {
