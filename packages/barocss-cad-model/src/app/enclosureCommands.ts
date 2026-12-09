@@ -18,14 +18,21 @@ interface SelectedPlanarFace {
 
 const rHalf = (v: number) => Math.round(v * 2) / 2;
 
+function faceUVBasis(normal: Vec3): { uAxis: Vec3; vAxis: Vec3; nAxis: Vec3 } {
+  const nl = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const nAxis: Vec3 = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
+  const ax = Math.abs(nAxis[0]), ay = Math.abs(nAxis[1]), az = Math.abs(nAxis[2]);
+  if (az >= 1 - 1e-6) return { uAxis: [1, 0, 0], vAxis: [0, 1, 0], nAxis };
+  if (ax >= 1 - 1e-6) return { uAxis: [0, 1, 0], vAxis: [0, 0, 1], nAxis };
+  if (ay >= 1 - 1e-6) return { uAxis: [1, 0, 0], vAxis: [0, 0, 1], nAxis };
+  const h = Math.hypot(nAxis[0], nAxis[1]);
+  const uAxis: Vec3 = h > 1e-9 ? [-nAxis[1] / h, nAxis[0] / h, 0] : [1, 0, 0];
+  const vAxis = cross(nAxis, uAxis);
+  return { uAxis, vAxis, nAxis };
+}
+
 function projectWorldToFaceUV(point: Vec3, normal: Vec3): [number, number] {
-  const ax = Math.abs(normal[0]), ay = Math.abs(normal[1]), az = Math.abs(normal[2]);
-  if (az >= 1 - 1e-6) return [point[0], point[1]];
-  if (ax >= 1 - 1e-6) return [point[1], point[2]];
-  if (ay >= 1 - 1e-6) return [point[0], point[2]];
-  const h = Math.hypot(normal[0], normal[1]);
-  const uAxis: Vec3 = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-  const vAxis = cross(normal, uAxis);
+  const { uAxis, vAxis } = faceUVBasis(normal);
   return [dot(point, uAxis), dot(point, vAxis)];
 }
 
@@ -89,6 +96,34 @@ export const mountingBossCommand: Command = {
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y), h = Number(v.height), od = Number(v.outerDiameter);
+    if (![u, w, h, od].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      { key: 'height', at: [base[0] + nAxis[0] * h, base[1] + nAxis[1] * h, base[2] + nAxis[2] * h], dir: nAxis, min: 0.1 },
+      {
+        key: 'outerDiameter',
+        at: [
+          base[0] + uAxis[0] * (od / 2) + nAxis[0] * (h / 2),
+          base[1] + uAxis[1] * (od / 2) + nAxis[1] * (h / 2),
+          base[2] + uAxis[2] * (od / 2) + nAxis[2] * (h / 2),
+        ],
+        dir: uAxis,
+        min: 0.4,
+        scale: 2,
+      },
+    ];
   },
   build: (ctx, v) => {
     const picked = selectedPlanarFace(ctx);
@@ -201,6 +236,23 @@ export const snapFitCommand: Command = {
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y), len = Number(v.beamLength);
+    if (![u, w, len].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      { key: 'beamLength', at: [base[0] + nAxis[0] * len, base[1] + nAxis[1] * len, base[2] + nAxis[2] * len], dir: nAxis, min: 0.5 },
+    ];
   },
   build: (ctx, v) => {
     const picked = selectedPlanarFace(ctx);

@@ -44,6 +44,18 @@ export const ATTACHED_RIB: Command = {
     const target = ribAttachment(ctx);
     return target ? [{ label: 'Attachment', text: `${target.sign > 0 ? 'Top · +Z' : 'Bottom · −Z'} · ${target.opening}`, done: true }] : [];
   },
+  handles: (ctx, values) => {
+    const target = ribAttachment(ctx);
+    if (!target) return [];
+    const [length, height, x, y] = [values.length, values.height, values.x, values.y].map(Number);
+    if (![length, height, x, y].every(Number.isFinite)) return [];
+    const z = target.attachment.p[2], s = target.sign;
+    return [
+      { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
+      { key: 'height', at: [x, y, z + s * height], dir: [0, 0, s], min: 0.1 },
+      { key: 'length', at: [x + length / 2, y, z + s * (height / 2)], dir: [1, 0, 0], min: 0.5, scale: 2 },
+    ];
+  },
   build: (ctx, values) => {
     const target = ribAttachment(ctx);
     if (!target) throw refusal('BAD_REFERENCE', selectionReason);
