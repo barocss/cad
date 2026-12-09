@@ -312,6 +312,7 @@ export interface DrawingSettings {
   tables?: DrawingTable[];
   views?: SheetViewId[];
   room?: ViewRoom;
+  viewOffsets?: Partial<Record<SheetViewId, XY>>;
   orientation?: 'x+' | 'y+' | 'x-';
   tolerancing?: 'plus-minus' | 'geometric';
   datums?: DrawingDatum[];

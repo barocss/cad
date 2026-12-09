@@ -10,6 +10,14 @@ import {
   type DetailCropHit,
   type SectionCutHit,
 } from './drawing/sectionCutDrag';
+import {
+  clampTableAt,
+  commitStandardViewDrag,
+  commitTableDrag,
+  hitPlacedTable,
+  hitStandardView,
+  previewLayoutWithViewDelta,
+} from './drawing/sheetViewDrag';
 import { pickVisibleDetailRim, reconnectDetailDiameter, visibleDetailRim } from './drawing/detailDiameterReattachment';
 import { drawingBrokenEdgeAt, drawingBrokenPick } from './drawing/drawingBrokenPick';
 import { editDetailCrop } from './drawing/detailCropEdit';
@@ -258,7 +266,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if (!loss.length) { run(); return; }
     setControlDeletion({ settings: wholeSettings, model, sheet: current, loss, run });
   };
-  const [drag, setDrag] = useState<DimensionGroupDrag | { id: string; place: XY } | { ordinate: string; lineCoord: number } | { baseline: string; lineCoord: number } | { edgeCondition: string; place: XY } | { target: string; original: DrawingDatumTarget; place: XY } | { note: string; at: XY; grab: XY } | { revisionMarker: string; at: XY; grab: XY } | { inspectionItem: string; offset: XY; startPointer: XY; initialOffset: XY } | { detail: string; original: DrawingDetail; owner: object; initialAt: XY; initialPointer: XY; at: XY; grab: XY } | { detailCrop: string; original: DrawingDetail; owner: object; initialCenter: XY; initialPointer: XY; center: XY; placement: DetailCropHit['placement'] } | { sectionCut: string; original: SectionCutHit['section']; hit: SectionCutHit; at: number } | { removed: string; at: XY; grab: XY } | { pan: XY; box: [number, number, number, number] } | null>(null);
+  const [drag, setDrag] = useState<DimensionGroupDrag | { id: string; place: XY } | { ordinate: string; lineCoord: number } | { baseline: string; lineCoord: number } | { edgeCondition: string; place: XY } | { target: string; original: DrawingDatumTarget; place: XY } | { note: string; at: XY; grab: XY } | { revisionMarker: string; at: XY; grab: XY } | { inspectionItem: string; offset: XY; startPointer: XY; initialOffset: XY } | { detail: string; original: DrawingDetail; owner: object; initialAt: XY; initialPointer: XY; at: XY; grab: XY } | { detailCrop: string; original: DrawingDetail; owner: object; initialCenter: XY; initialPointer: XY; center: XY; placement: DetailCropHit['placement'] } | { sectionCut: string; original: SectionCutHit['section']; hit: SectionCutHit; at: number } | { removed: string; at: XY; grab: XY } | { sheetTable: string; box: readonly [number, number, number, number]; at: XY; grab: XY } | { stdView: SheetViewId; startPointer: XY; delta: XY } | { pan: XY; box: [number, number, number, number] } | null>(null);
   const [detailShape, setDetailShape] = useState<DetailShape>('circle');
   const cancelDimensionGroupDrag = () => setDrag(current => current && 'dimensionGroup' in current ? null : current);
   const clearDimensionGroup = () => { setDimensionGroup(null); cancelDimensionGroupDrag(); };
@@ -1777,7 +1785,20 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       else if (rm && qd) setDrag({ revisionMarker: rm.id, at: rm.at, grab: [qd[0] - rm.at[0], qd[1] - rm.at[1]] });
       else if (ii && qd) { const init: XY = ii.offset ?? [0, -6]; setDrag({ inspectionItem: ii.id, offset: init, startPointer: qd, initialOffset: init }); }
       else if (ac || cmg || cl || vs || com || ht) return;
-      else setDrag({ pan: [e.clientX, e.clientY], box: [...viewBox] as [number, number, number, number] });
+      else {
+        const tblHit = qd ? hitPlacedTable(qd, sheet?.tables, settings.tables) : null;
+        if (tblHit && qd) {
+          const at: XY = [tblHit.box[0], tblHit.box[1]];
+          setDrag({ sheetTable: tblHit.id, box: tblHit.box, at, grab: [qd[0] - at[0], qd[1] - at[1]] });
+        } else {
+          const viewHit = qd && layout ? hitStandardView(qd, layout) : null;
+          if (viewHit && qd) {
+            setDrag({ stdView: viewHit.id, startPointer: qd, delta: [0, 0] });
+          } else {
+            setDrag({ pan: [e.clientX, e.clientY], box: [...viewBox] as [number, number, number, number] });
+          }
+        }
+      }
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
       return;
     }
@@ -1835,6 +1856,23 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if (drag && 'sectionCut' in drag) {
       const q = sheetPoint(e.clientX, e.clientY);
       if (q && layout && views) setDrag({ ...drag, at: sectionCutAtFromSheetPoint(q, layout, views, drag.hit) });
+      return;
+    }
+    if (drag && 'sheetTable' in drag) {
+      const q = sheetPoint(e.clientX, e.clientY);
+      if (q && layout) {
+        const nextAt = clampTableAt([q[0] - drag.grab[0], q[1] - drag.grab[1]], drag.box, layout.frame);
+        setDrag({ ...drag, at: nextAt });
+      }
+      return;
+    }
+    if (drag && 'stdView' in drag) {
+      const q = sheetPoint(e.clientX, e.clientY);
+      if (q) {
+        const dx = Math.round((q[0] - drag.startPointer[0]) * 10) / 10 || 0;
+        const dy = Math.round((q[1] - drag.startPointer[1]) * 10) / 10 || 0;
+        setDrag({ ...drag, delta: [dx, dy] });
+      }
       return;
     }
     if (drag && ('note' in drag || 'revisionMarker' in drag || 'detail' in drag || 'removed' in drag)) {
@@ -1964,6 +2002,24 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       if (next !== settings) {
         onChange(next);
         setMessage(null);
+      }
+      setDrag(null); return;
+    }
+    if (drag && 'sheetTable' in drag) {
+      const next = commitTableDrag(settings, drag.sheetTable, drag.at);
+      if (next !== settings) {
+        onChange(next);
+        setMessage(null);
+      }
+      setDrag(null); return;
+    }
+    if (drag && 'stdView' in drag) {
+      if (Math.hypot(drag.delta[0], drag.delta[1]) >= 0.5) {
+        const next = commitStandardViewDrag(settings, drag.stdView, drag.delta);
+        if (next !== settings) {
+          onChange(next);
+          setMessage(null);
+        }
       }
       setDrag(null); return;
     }
@@ -2555,6 +2611,8 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     if ('target' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, datumTargets: (settings.datumTargets ?? []).map(t => t.id === drag.target ? { ...t, place: drag.place } : t) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('detailCrop' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, details: (settings.details ?? []).map(d => d.id === drag.detailCrop ? { ...d, center: drag.center } : d) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('sectionCut' in drag) return sheetGroupsSvg(buildSheet(views, layout, withSections(settings, sectionsOf(settings).map(x => x.id === drag.sectionCut ? { ...x, at: drag.at } : x)), { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts.map(c => c.id === drag.sectionCut ? { ...c, at: drag.at } : c)), selected, selectedTarget);
+    if ('sheetTable' in drag) return sheetGroupsSvg(buildSheet(views, layout, commitTableDrag(settings, drag.sheetTable, drag.at), { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
+    if ('stdView' in drag) return sheetGroupsSvg(buildSheet(views, previewLayoutWithViewDelta(layout, drag.stdView, drag.delta), settings, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('detail' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, details: (settings.details ?? []).map(d => d.id === drag.detail ? { ...d, at: drag.at } : d) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('removed' in drag) return sheetGroupsSvg(buildSheet(views, layout, withSections(settings, sectionsOf(settings).map(x => x.id === drag.removed && x.removed ? { ...x, removed: { ...x.removed, at: drag.at } } : x)), { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
     if ('note' in drag) return sheetGroupsSvg(buildSheet(views, layout, { ...settings, notes: (settings.notes ?? []).map(n => n.id === drag.note ? { ...n, at: drag.at } : n) }, { svgSectionTextClearance, title, date: today(), callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), selected, selectedTarget);
