@@ -108,14 +108,15 @@ export const sheetProfileCommand: Command = {
       const tip: Vec3 = [x - b * Math.cos(th), midY, z + b * Math.sin(th)];
       const legDir: Vec3 = [-Math.cos(th), 0, Math.sin(th)];
       out.push({ key: 'b', at: tip, dir: legDir, min: 1, step: 1 });
+      const arcFrom: Vec3 = [x - b, midY, z];
       out.push({
         key: 'angle',
-        at: tip,
+        at: arcFrom,
         dir: [0, 1, 0],
         min: 1,
         max: 179,
         step: 5,
-        arc: { centre: [x, midY, z], axis: [0, 1, 0], from: tip, worldPlane: true },
+        arc: { centre: [x, midY, z], axis: [0, 1, 0], from: arcFrom, worldPlane: true },
       });
     } else {
       out.push({ key: 'b', at: [x, midY, z + b], dir: [0, 0, 1], min: 1, step: 1 });

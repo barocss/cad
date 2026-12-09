@@ -320,7 +320,27 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
     assert.deepEqual(tpHandles.map(h => h.key), ['angleDeg']);
     assert.ok(tpHandles[0].arc, 'tangent-plane angleDeg must expose an arc handle');
     for (const h of tpHandles) assertValidHandle('tangent-plane', h);
+    // #2142 worldPlane arc.from must remain strictly invariant across live angle updates so ownsWorldAngleDrag stays true
+    const tpMoved = tpCmd.handles!(roundCtx, { ...tpDefaults, angleDeg: 45 });
+    assert.deepEqual(tpMoved[0].arc, tpHandles[0].arc, 'tangent-plane worldPlane arc must not shift when angleDeg changes');
   }
+
+  // #2142 plane-at-angle and sheet-profile worldPlane arc.from must remain invariant across live angle updates
+  const paaCmd = commands.find(c => c.id === 'plane-at-angle')!;
+  const paaCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [{ body: 0, edge: topBackEdgeIdx }], sketches: [] } };
+  const paaDefaults = paaCmd.defaults!(paaCtx);
+  const paaBefore = paaCmd.handles!(paaCtx, paaDefaults);
+  const paaAfter = paaCmd.handles!(paaCtx, { ...paaDefaults, angleDeg: Number(paaDefaults.angleDeg ?? 45) + 30 });
+  assert.equal(paaBefore.length, 1);
+  assert.deepEqual(paaAfter[0].arc, paaBefore[0].arc, 'plane-at-angle worldPlane arc must not shift when angleDeg changes');
+
+  const spCmd = commands.find(c => c.id === 'sheet-profile')!;
+  const spDefaults = { ...spCmd.defaults!(faceCtx), shape: 'l', angle: 90 };
+  const spBefore = spCmd.handles!(faceCtx, spDefaults).find(h => h.key === 'angle');
+  const spAfter = spCmd.handles!(faceCtx, { ...spDefaults, angle: 120 }).find(h => h.key === 'angle');
+  assert.ok(spBefore?.arc && spAfter?.arc);
+  assertValidHandle('sheet-profile', spBefore);
+  assert.deepEqual(spAfter.arc, spBefore.arc, 'sheet-profile worldPlane arc must not shift when angle changes');
 
   // Cut patterns & Finger joint handles on body contexts
   const bodyCtx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [0], faces: [], edges: [], sketches: [] } };

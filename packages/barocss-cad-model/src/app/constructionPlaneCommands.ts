@@ -408,19 +408,13 @@ export const tangentPlaneCommand: Command = {
     const uLen = Math.hypot(uRaw[0], uRaw[1], uRaw[2]);
     if (uLen < 1e-6) return [];
     const u: [number, number, number] = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
-    const v: [number, number, number] = [
-      ax[1] * u[2] - ax[2] * u[1],
-      ax[2] * u[0] - ax[0] * u[2],
-      ax[0] * u[1] - ax[1] * u[0],
-    ];
-    const deg = Number(values.angleDeg ?? 0);
-    const rad = (Number.isFinite(deg) ? deg : 0) * (Math.PI / 180);
     const r = Math.max(14, (faceChoice.radius ?? 10) + 6);
-    const c = Math.cos(rad), s = Math.sin(rad);
+    // Keep arc.from fixed at the 0° reference radial so handleLayout sweeps by angleDeg
+    // and ownsWorldAngleDrag preserves drag identity across live angle updates.
     const from: [number, number, number] = [
-      centre[0] + r * (u[0] * c + v[0] * s),
-      centre[1] + r * (u[1] * c + v[1] * s),
-      centre[2] + r * (u[2] * c + v[2] * s),
+      centre[0] + r * u[0],
+      centre[1] + r * u[1],
+      centre[2] + r * u[2],
     ];
     return [{
       key: 'angleDeg',
@@ -554,7 +548,7 @@ export const planeAtAngleCommand: Command = {
     if (!axisDir) return [];
     const sign = values.flip === 'flipped' ? -1 : 1;
     const ax: [number, number, number] = [axisDir[0] * sign, axisDir[1] * sign, axisDir[2] * sign];
-    // Pick a stable vector perpendicular to the axis, rotated by current angleDeg.
+    // Pick a stable 0° reference radial perpendicular to the axis (must stay invariant across angleDeg updates).
     const ref: [number, number, number] = Math.abs(ax[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     const uRaw: [number, number, number] = [
       ref[1] * ax[2] - ref[2] * ax[1],
@@ -564,19 +558,11 @@ export const planeAtAngleCommand: Command = {
     const uLen = Math.hypot(uRaw[0], uRaw[1], uRaw[2]);
     if (uLen < 1e-6) return [];
     const u: [number, number, number] = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
-    const v: [number, number, number] = [
-      ax[1] * u[2] - ax[2] * u[1],
-      ax[2] * u[0] - ax[0] * u[2],
-      ax[0] * u[1] - ax[1] * u[0],
-    ];
-    const deg = Number(values.angleDeg ?? 45);
-    const rad = (Number.isFinite(deg) ? deg : 45) * (Math.PI / 180);
     const r = 18;
-    const c = Math.cos(rad), s = Math.sin(rad);
     const from: [number, number, number] = [
-      centre[0] + r * (u[0] * c + v[0] * s),
-      centre[1] + r * (u[1] * c + v[1] * s),
-      centre[2] + r * (u[2] * c + v[2] * s),
+      centre[0] + r * u[0],
+      centre[1] + r * u[1],
+      centre[2] + r * u[2],
     ];
     return [{
       key: 'angleDeg',
