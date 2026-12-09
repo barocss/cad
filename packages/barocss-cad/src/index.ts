@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  estimateSaturatedSteamTempC,
+  recommendEjectorStages,
+  analyzeSteamEjector,
+  type SteamEjectorInput,
+  type SteamEjectorResult,
+} from './analysis/steam-ejector-vacuum.js';
