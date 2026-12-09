@@ -2099,3 +2099,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  shoreAToElastomerModuli,
+  analyzeBondedElastomerPad,
+  analyzeRubberBushingStiffness,
+  type ElastomerModuliResult,
+  type ElastomerPadGeometry,
+  type BondedElastomerPadInput,
+  type BondedElastomerPadResult,
+  type RubberBushingInput,
+  type RubberBushingResult,
+} from './machine/elastomer-mount-stiffness.js';
