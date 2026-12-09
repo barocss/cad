@@ -191,12 +191,9 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'extend-surface': 'Extend',
   'surface-emboss': 'Emboss',
   'project-curve': 'Project',
-<<<<<<< HEAD
   'boundary-fill': 'Boundary Fill',
   sketch3d: '3D Sketch',
-=======
   'split-face': 'Split Face',
->>>>>>> 590e82529 (feat(cad-model): add Split Face command (projected curve & parting direction) to Solid and Surface ribbons (#2190))
   'sheet-plate': 'Plate',
   'sheet-profile': 'Profile',
   'sheet-flange': 'Flange',
