@@ -2112,3 +2112,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateCardanJoint,
+  evaluateDoubleCardanDriveline,
+  type CardanJointInput,
+  type CardanJointResult,
+  type DoubleCardanDrivelineInput,
+  type DoubleCardanDrivelineResult,
+} from './machine/universal-joint-cardan.js';
