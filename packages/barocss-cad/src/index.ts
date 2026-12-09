@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  classifyNfpa70ePpeCategory,
+  analyzeArcFlashHazard,
+  type ArcElectrodeConfig,
+  type ArcEquipmentClass,
+  type Nfpa70ePpeCategory,
+  type ArcFlashHazardInput,
+  type ArcFlashHazardResult,
+} from './analysis/arc-flash-ieee1584.js';
