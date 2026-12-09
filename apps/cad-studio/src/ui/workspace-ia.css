@@ -717,6 +717,11 @@
   max-width: min(320px, max(180px, calc(100% - 470px)));
 }
 
+/* Lift the bottom-left nav popover above the Render timeline bar while open. */
+.studio.ia-3panel .corner-left:has(.nav-popover) {
+  z-index: 15;
+}
+
 .studio.ia-3panel .corner-left > .mono {
   display: block;
   max-width: 100%;
@@ -746,10 +751,10 @@
   font-size: 10.5px;
 }
 
-/* Keep Render timeline strictly centered inside the free 3D stage, tucked cleanly above the bottom view bar */
+/* Keep Render timeline strictly centered inside the free 3D stage, tucked cleanly above the bottom status & view bar */
 .studio.ia-3panel .timeline {
   left: calc(var(--strip-w, 0px) + (100% - var(--strip-w, 0px) - var(--dock-strip-w, 0px)) / 2);
-  bottom: calc(var(--corner-h, 36px) + 18px + var(--history-height, 0px));
+  bottom: calc(var(--corner-h, 36px) + 30px + var(--history-height, 0px));
   max-width: min(860px, max(220px, calc(100% - var(--strip-w, 0px) - var(--dock-strip-w, 0px) - 24px)));
   padding: 4px 8px;
   gap: 5px;

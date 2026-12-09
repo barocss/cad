@@ -2754,7 +2754,7 @@ export function useStudioSessionController() {
     else if (layout.dockCollapsed) layout.setDockCollapsed(false);
   }, [workspace, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
 
-  const inspectActive = !!measure || !!interference;
+  const inspectActive = measure !== null || interference.result !== null;
   const prevInspectForDockRef = useRef<boolean>(inspectActive);
   useEffect(() => {
     const prev = prevInspectForDockRef.current;
