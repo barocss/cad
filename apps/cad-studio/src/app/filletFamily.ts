@@ -46,9 +46,15 @@ export function filletPaletteRows<T extends { c: Command }>(rows: readonly T[], 
   return out;
 }
 export function pickedFilletSelection(active: Active, hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null }, additive: boolean): Selection | null {
-  if (!active.fillet) return null;
-  const type = active.fillet.type, selected = active.ctx.selection;
-  if (type === 'edge' && hit.edge) { const item = hit.edge, same = (e: typeof item) => e.body === item.body && e.edge === item.edge; const list = additive ? selected.edges.filter(e => e.body === item.body) : []; return filletSelection(type, { ...active.ctx, selection: { faces: [], edges: list.some(same) ? list.filter(e => !same(e)) : [...list, item], bodies: [] } }); }
+  const type: FilletType | null = active.fillet?.type ?? (active.cmd.id === 'chamfer' ? 'edge' : null);
+  if (!type) return null;
+  const selected = active.ctx.selection;
+  if (type === 'edge' && hit.edge) {
+    // Clicking edges while Fillet (edge) or Chamfer is open accumulates/toggles edges on the same body without Shift.
+    const item = hit.edge, same = (e: typeof item) => e.body === item.body && e.edge === item.edge;
+    const list = selected.edges.filter(e => e.body === item.body);
+    return filletSelection(type, { ...active.ctx, selection: { faces: [], edges: list.some(same) ? list.filter(e => !same(e)) : [...list, item], bodies: [] } });
+  }
   if (hit.face) { const item = hit.face, same = (f: typeof item) => f.body === item.body && f.face === item.face; const list = additive ? selected.faces.filter(f => f.body === item.body) : []; return filletSelection(type, { ...active.ctx, selection: { faces: list.some(same) ? list.filter(f => !same(f)) : [...list, item], edges: [], bodies: [] } }); }
   return null;
 }
@@ -117,11 +123,12 @@ export function prepareFilletPick(active: Active, shown: readonly BodyResult[], 
   clearApply();
   if (hit.instance) return null;
   const source = sourceFilletPick(active, shown, hit);
-  if (hit.edge && active.fillet?.type === 'edge' ? !source.edge : !source.face) return null;
+  const edgeMode = active.fillet?.type === 'edge' || active.cmd.id === 'chamfer';
+  if (hit.edge && edgeMode ? !source.edge : !source.face) return null;
   return pickedFilletSelection(active, source, additive);
 }
 export function replaceFilletSelection(options: Transition, selection: Selection): void {
-  const active = options.current(); if (!active?.fillet) return;
+  const active = options.current(); if (!active || (!active.fillet && active.cmd.id !== 'chamfer')) return;
   const next: Active = { ...active, ctx: { ...options.context(), selection }, values: { ...active.values }, preview: 'busy', error: undefined };
   options.retire(); options.clearApply(); options.select(selection); options.set(next);
 }

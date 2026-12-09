@@ -50,7 +50,7 @@ export function createStudioFilletPicking(options: StudioFilletPicking) {
     },
     pickFillet(hit: Hit, additive: boolean) {
       const current = options.current();
-      if (!current?.fillet) return false;
+      if (!current || (!current.fillet && current.cmd.id !== 'chamfer')) return false;
       if (!commandIsCurrent(current)) {
         retireCommand();
         return true;

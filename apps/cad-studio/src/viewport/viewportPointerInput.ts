@@ -74,6 +74,7 @@ import { findHiddenOrGhostUnderCursor, type HiddenCursorCandidateInstance, type 
 import { appendLassoPoint, enclosedSelectedSubEntities, findLassoEnclosedEntities, type DragSelectMode, type LassoEnclosedResult, type LassoSelectionMode } from './lassoSelection';
 import { collectSelectOtherCandidates, type SelectOtherCandidate } from './selectOther';
 import { raycastPlaceOnFaceViewport, type PlaceOnFaceViewportInput } from './placeOnFaceSurface';
+import { edgePickRadius } from './edgePickRadius';
 import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 
 export interface ViewportPointerProps {
@@ -170,6 +171,8 @@ export interface ViewportPointerProps {
   circleChord?: CircleChordInput;
   /** What clicks pick: whatever is under the pointer, or only faces, edges or whole bodies. */
   pickFilter?: 'all' | 'face' | 'edge' | 'body';
+  /** Prioritize 3D edges with a wider hit radius during edge-finishing commands (Fillet/Chamfer). */
+  edgePickPriority?: boolean;
   /** Render settings (the Render workspace), or null for the modelling look. */
   render?: RenderSettings | null;
   /** The selected direct object's poles (drawn as dots; a click near one picks it), and the picked one. */
@@ -795,7 +798,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const under = face === undefined ? r.pickFace(x, y, cameraNow, view) : face;
     const filter = propsRef.current.sectionVertexPicking ? 'all' : propsRef.current.pickFilter ?? 'all';
     if (filter === 'face' || filter === 'body') return { face: under, edge: null };
-    const radius = under ? 4 : 6;
+    const radius = edgePickRadius(filter, !!under, !!propsRef.current.edgePickPriority);
     const edge = r.pickEdge(x, y, cameraNow, view, radius);
     if (filter === 'edge') return { face: null, edge };
     if (!edge) return { face: under, edge: null };

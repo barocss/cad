@@ -2397,7 +2397,7 @@ export function useStudioSessionController() {
     draftFace: !heldDraftFace.view ? null : heldDraftFace.view.kind === 'ready' ? { kind: 'ready' } : { kind: 'picking', pick: heldDraftFace.pick },
     shellFace: shellFaceEditor.current ? shellFaceEditor.pick : undefined,
     finishEdge: finishEdgePick, proposedInstances: placedProposal,
-    filter: pickFilter, command: { active: !!active, edgeFillet: active?.fillet?.type === 'edge' },
+    filter: pickFilter, command: { active: !!active, edgeFillet: active?.fillet?.type === 'edge', chamfer: active?.cmd.id === 'chamfer' },
     bandRailsAvailable: !section && !measure && !assembly.draft, meshBoxCrossing,
   }), [
     cageInputActive, viewportSelection.selection, modelUnavailable, historyPreviewBodies, selection.vertices,

@@ -11,6 +11,7 @@ type PickAction = ScenePickingActions['onPick'];
 export interface SceneSelection extends SelectionDisplay {
   actions: ScenePickingActions;
   pickFilter: PickFilter;
+  edgePickPriority: boolean;
   bandRailPicking: boolean;
   meshBoxCrossing: boolean;
 }
@@ -24,7 +25,7 @@ interface SceneSelectionInputs {
   finishEdge: PickAction | undefined;
   proposedInstances: ReadonlyMap<string, unknown> | undefined;
   filter: PickFilter;
-  command: { active: boolean; edgeFillet: boolean };
+  command: { active: boolean; edgeFillet: boolean; chamfer?: boolean };
   bandRailsAvailable: boolean;
   meshBoxCrossing: boolean;
 }
@@ -56,6 +57,7 @@ export function sceneSelection({
     ...display,
     actions: routed,
     pickFilter: draftPick || shellFace ? 'face' : finishEdge || (command.edgeFillet && filter === 'edge') ? 'edge' : command.active ? 'all' : filter,
+    edgePickPriority: Boolean(finishEdge || command.edgeFillet || command.chamfer),
     bandRailPicking: bandRailsAvailable && !command.active && !finishEdge && !draftFace && !shellFace,
     meshBoxCrossing,
   };
