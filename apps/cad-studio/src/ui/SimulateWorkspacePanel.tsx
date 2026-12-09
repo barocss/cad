@@ -230,7 +230,7 @@ export function SimulateWorkspacePanel({
 
   return (
     <aside className="card props" aria-label="Simulate" data-simulate-workspace-panel="true">
-      <div className="card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div className="card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <span>{mode === 'twin' ? 'SIMULATE · DIGITAL TWIN' : 'SIMULATE · STRUCTURAL FEA'}</span>
         <span
           className="mono"
@@ -279,7 +279,7 @@ export function SimulateWorkspacePanel({
       {mode === 'twin' && (
         <div data-simulate-twin-panel="true">
           <div className="block" style={{ marginTop: 6 }}>
-            <div className="block-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="block-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span>B-REP SENSOR BINDING (.bcad)</span>
               <Button
                 type="button"
@@ -510,7 +510,7 @@ export function SimulateWorkspacePanel({
       </div>
 
       <div className="block" style={{ marginTop: 8 }}>
-        <div className="block-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="block-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span>B-REP BOUNDARY CONDITIONS</span>
           <Button
             type="button"
@@ -567,7 +567,7 @@ export function SimulateWorkspacePanel({
           </Button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 6 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, marginTop: 6 }}>
           <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <span>Force (N)</span>
             <Input
