@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeColburnNOG,
+  computeKremserStages,
+  computeEckertFloodingCapacity,
+  analyzePackedGasScrubber,
+  type GasScrubberInput,
+  type GasScrubberResult,
+} from './analysis/gas-scrubbing-absorber.js';
