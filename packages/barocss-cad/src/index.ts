@@ -2095,3 +2095,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHelmholtzResonator,
+  analyzeQuarterWaveStub,
+  analyzeExpansionChamberMuffler,
+  type NeckEndCondition,
+  type FrequencyTlPoint,
+  type HelmholtzResonatorInput,
+  type HelmholtzResonatorResult,
+  type QuarterWaveStubInput,
+  type QuarterWaveStubResult,
+  type ExpansionChamberInput,
+  type ExpansionChamberResult,
+} from './analysis/acoustic-muffler.js';
