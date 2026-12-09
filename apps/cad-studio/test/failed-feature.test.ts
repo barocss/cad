@@ -122,3 +122,23 @@ test('#1959 new Thread preview omits missing-history attribution and FACE_THREAD
   const thinShaft = friendly('[FACE_THREAD_NOT_CLEAR] the thread on n4.side0 did not join the shaft\'s core as one body', 'GEOMETRY');
   assert.equal(thinShaft.title, 'Shaft wall is too thin for this thread');
 });
+
+test('#2120 uncommitted preview features omit missing-history attribution while committed and unknown IDs retain it', () => {
+  const vent: ModelNode = {
+    kind: 'vent', id: 'n52', parent: { node: 1, side: 'solid' }, face: 'n23.top',
+    boundary: 'rectangle', center: [14, 16], width: 16, height: 12, pattern: 'linear', sparWidth: 2, slotWidth: 3,
+  };
+  const nextVent = [...accepted, vent];
+  assert.equal(failedFeatureText('n52', nextVent, accepted), undefined);
+  assert.equal(failedFeatureText('n52_unknown', nextVent, accepted), 'n52_unknown · no matching history step');
+  assert.equal(failedFeatureText('n41', nextVent, accepted), 'Fillet R8 (n41)');
+  assert.match(failedFeatureText('n52', nextVent, nextVent) ?? '', /\(n52\)$/);
+
+  const weld: ModelNode = {
+    kind: 'weld-bead', id: 'n53', frame: 0, on: { member: 0, end: 'start' }, leg: 4,
+  };
+  const nextWeld = [...accepted, weld];
+  assert.equal(failedFeatureText('n53', nextWeld, accepted), undefined);
+  assert.equal(failedFeatureText('n53_extra', nextWeld, accepted), 'n53_extra · no matching history step');
+  assert.match(failedFeatureText('n53', nextWeld, nextWeld) ?? '', /\(n53\)$/);
+});

@@ -34,6 +34,24 @@ function isSourceDependency(nodes: readonly ModelNode[], source: number, edited:
   return false;
 }
 
+const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
+  'replace-face',
+  'face-thread',
+  'vent',
+  'mounting-boss',
+  'lip-groove',
+  'snap-fit',
+  'weld-bead',
+  'end-cap',
+  'gusset',
+  'cell-grid',
+  'rib',
+  'keyway',
+  'retaining-ring',
+  'oring-gland',
+  'thicken',
+]);
+
 /** Resolve a reported feature in the evaluated input and the command's accepted history. */
 export function failedFeatureText(id: string | undefined, evaluated: readonly ModelNode[], history: readonly ModelNode[]): string | undefined {
   if (!id) return undefined;
@@ -41,11 +59,12 @@ export function failedFeatureText(id: string | undefined, evaluated: readonly Mo
   const node = history[historyIndex];
   // An exact newly previewed Hole is not a missing History step. Keep unknown/generated IDs visible.
   if (historyIndex < 0 && evaluated[evaluatedIndex]?.kind === 'hole' && featureId(evaluated, evaluatedIndex) === id) return;
-  // An exact appended Shell, Replace face, or Thread belongs to the preview.
+  // An exact appended preview feature belongs to the uncommitted command preview, not a missing History step.
+  const evaluatedKind = evaluated[evaluatedIndex]?.kind;
   if (historyIndex < 0 && evaluatedIndex === history.length && evaluated.length === history.length + 1
-    && (isShellKind(evaluated[evaluatedIndex]?.kind) || evaluated[evaluatedIndex]?.kind === 'replace-face' || evaluated[evaluatedIndex]?.kind === 'face-thread')
+    && (isShellKind(evaluatedKind) || (evaluatedKind !== undefined && APPENDED_PREVIEW_KINDS.has(evaluatedKind)))
     && featureId(evaluated, evaluatedIndex) === id
-    && history.every((node, i) => node === evaluated[i])) return;
+    && history.every((n, i) => n === evaluated[i])) return;
   // A newly previewed Sew has copied source surfaces, but no accepted History step yet.
   if (historyIndex < 0 && evaluated[evaluatedIndex]?.kind === 'sew') return;
   if (node && evaluated[evaluatedIndex]?.kind === node.kind && featureId(evaluated, evaluatedIndex) === featureId(history, historyIndex)) {

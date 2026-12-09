@@ -41,6 +41,51 @@ test('Vent / Grill exposes face-plane x+y puck, width, and height handles', () =
   assert.deepEqual(circleHandles.map(h => h.key), ['x', 'width']);
 });
 
+test('#2120 Vent / Grill defaults adapt to small planar face bounds and off-center picks', () => {
+  const cmd = commands.find(c => c.id === 'vent')!;
+
+  // Small 24x16 box: default width/height must shrink to fit inside the face instead of hardcoded 40x24.
+  const smallDoc = rectanglePart(24, 16, 10);
+  const smallRes = evaluateDoc(smallDoc, 0);
+  assert.ok(smallRes.ok);
+  const smallTop = smallRes.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.9);
+  assert.ok(smallTop >= 0);
+  const smallCtx: Ctx = { doc: smallDoc, bodies: smallRes.bodies, selection: { faces: [{ body: 0, face: smallTop }], edges: [], bodies: [] } };
+  const smallDefaults = cmd.defaults!(smallCtx);
+  assert.ok(Number(smallDefaults.width) <= 16, `expected width <= 16 on 24mm face, got ${smallDefaults.width}`);
+  assert.ok(Number(smallDefaults.height) <= 12, `expected height <= 12 on 16mm face, got ${smallDefaults.height}`);
+  const smallEval = evaluateDoc(cmd.build(smallCtx, smallDefaults), 0);
+  assert.ok(smallEval.ok, `small-face default vent should evaluate cleanly: ${smallEval.ok ? '' : smallEval.error.message}`);
+
+  // Off-center pick near left edge on a 64x32 box: width shrinks to stay inside the boundary.
+  const plateDoc = rectanglePart(64, 32, 8);
+  const plateRes = evaluateDoc(plateDoc, 0);
+  assert.ok(plateRes.ok);
+  const plateTop = plateRes.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.9);
+  const pickCtx: Ctx = {
+    doc: plateDoc,
+    bodies: plateRes.bodies,
+    selection: { faces: [{ body: 0, face: plateTop }], edges: [], bodies: [] },
+    pick: [14, 16, 8],
+  };
+  const pickDefaults = cmd.defaults!(pickCtx);
+  assert.equal(pickDefaults.x, 14);
+  assert.equal(pickDefaults.y, 16);
+  assert.ok(Number(pickDefaults.width) <= 24, `expected width <= 24 for pick 14mm from edge, got ${pickDefaults.width}`);
+  const pickEval = evaluateDoc(cmd.build(pickCtx, pickDefaults), 0);
+  assert.ok(pickEval.ok, `off-center pick default vent should evaluate cleanly: ${pickEval.ok ? '' : pickEval.error.message}`);
+
+  // Large 120x80 face retains the 40x24 cap.
+  const largeDoc = rectanglePart(120, 80, 12);
+  const largeRes = evaluateDoc(largeDoc, 0);
+  assert.ok(largeRes.ok);
+  const largeTop = largeRes.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.9);
+  const largeCtx: Ctx = { doc: largeDoc, bodies: largeRes.bodies, selection: { faces: [{ body: 0, face: largeTop }], edges: [], bodies: [] } };
+  const largeDefaults = cmd.defaults!(largeCtx);
+  assert.equal(largeDefaults.width, 40);
+  assert.equal(largeDefaults.height, 24);
+});
+
 test('Hollow, Lattice, and Split Bed expose 3D viewport drag handles', () => {
   const ctx = topFaceCtx();
   const hollow = commands.find(c => c.id === 'hollow')!;

@@ -11,6 +11,7 @@ import { pickedSketches } from './profiles';
 
 interface SelectedPlanarFace {
   readonly body: Ctx['bodies'][number];
+  readonly faceIndex: number;
   readonly face: DisplayFace;
   readonly faceName: string;
   readonly uv: [number, number];
@@ -46,7 +47,42 @@ function selectedPlanarFace(ctx: Ctx): SelectedPlanarFace | null {
   if (!faceName) return null;
   const anchor = ctx.pick ?? face.centroid;
   const [u, v] = projectWorldToFaceUV(anchor, face.normal);
-  return { body, face, faceName, uv: [rHalf(u), rHalf(v)] };
+  return { body, faceIndex: sel.face, face, faceName, uv: [rHalf(u), rHalf(v)] };
+}
+
+function faceUVBounds(picked: SelectedPlanarFace): { minU: number; maxU: number; minV: number; maxV: number; spanU: number; spanV: number } | null {
+  const { positions, faceOfVertex } = picked.body.mesh;
+  const { uAxis, vAxis } = faceUVBasis(picked.face.normal);
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  let count = 0;
+  for (let i = 0; i < faceOfVertex.length; i++) {
+    if (faceOfVertex[i] !== picked.faceIndex) continue;
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    const u = x * uAxis[0] + y * uAxis[1] + z * uAxis[2];
+    const v = x * vAxis[0] + y * vAxis[1] + z * vAxis[2];
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+    count++;
+  }
+  if (count === 0) return null;
+  return { minU, maxU, minV, maxV, spanU: maxU - minU, spanV: maxV - minV };
+}
+
+function defaultVentDimensions(picked: SelectedPlanarFace | null): { width: number; height: number } {
+  if (!picked) return { width: 40, height: 24 };
+  const bounds = faceUVBounds(picked);
+  if (!bounds) return { width: 40, height: 24 };
+  const margin = 2;
+  const availU = Math.max(0, Math.min(picked.uv[0] - bounds.minU, bounds.maxU - picked.uv[0]) - margin) * 2;
+  const availV = Math.max(0, Math.min(picked.uv[1] - bounds.minV, bounds.maxV - picked.uv[1]) - margin) * 2;
+  const maxW = Math.min(bounds.spanU * 0.6, availU > 0 ? availU : bounds.spanU * 0.6);
+  const maxH = Math.min(bounds.spanV * 0.6, availV > 0 ? availV : bounds.spanV * 0.6);
+  return {
+    width: Math.min(40, Math.max(8, rHalf(maxW))),
+    height: Math.min(24, Math.max(8, rHalf(maxH))),
+  };
 }
 
 const ok = { ok: true } as const;
@@ -300,11 +336,12 @@ export const ventCommand: Command = {
   available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to cut the vent grill into.'),
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
+    const { width, height } = defaultVentDimensions(picked);
     return {
       pattern: 'linear',
       boundary: 'rectangle',
-      width: 40,
-      height: 24,
+      width,
+      height,
       rimWidth: 2,
       sparWidth: 2,
       slotWidth: 3,
