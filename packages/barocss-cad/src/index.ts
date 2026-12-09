@@ -2081,3 +2081,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  MACHINING_WORKPIECE_MATERIALS,
+  analyzeMillingCuttingPhysics,
+  computeChatterStabilityLobes,
+  type MachiningMaterialId,
+  type MachiningWorkpieceMaterialSpec,
+  type MillingCuttingPhysicsSpec,
+  type MillingCuttingPhysicsResult,
+  type ChatterStabilityLobeSpec,
+  type ChatterStabilityPoint,
+  type ChatterStabilityLobeResult,
+} from './cam/machining-physics.js';
