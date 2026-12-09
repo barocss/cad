@@ -68,7 +68,7 @@ import { reviewedShellWallsProblem } from './reviewedShellWalls';
 // Surface snapshots can be supplied as checked nodes through features.add or through the public Part API.)
 const HIDDEN_CHAT_COMMANDS = new Set([
   'loft', 'place-on-face', 'thicken', 'sew', 'band-surface',
-  'surface-patch', 'surface-extrude', 'surface-revolve', 'surface-loft', 'surface-sweep', 'offset-surface', 'ruled-surface', 'trim-surface', 'extend-surface', 'cap-surface', 'reverse-surface', 'boundary-fill',
+  'surface-patch', 'surface-extrude', 'surface-revolve', 'surface-loft', 'surface-sweep', 'offset-surface', 'ruled-surface', 'trim-surface', 'extend-surface', 'cap-surface', 'reverse-surface', 'unstitch-surface', 'boundary-fill',
 ]);
 export const CHAT_COMMANDS = commands.filter(c => c.build && !HIDDEN_CHAT_COMMANDS.has(c.id)).map(c => c.id);
 

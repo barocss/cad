@@ -522,6 +522,10 @@ export {
   type ReverseSurfaceSheetOptions, type ReverseSurfaceSheetReport, type ReverseSurfaceSheetResult,
 } from './features/reverse-surface.js';
 export {
+  unstitchSurfaceSheet, UnstitchSurfaceError,
+  type UnstitchSurfaceSheetOptions, type UnstitchSurfaceSheetReport, type UnstitchSurfaceSheetResult,
+} from './features/unstitch-surface.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

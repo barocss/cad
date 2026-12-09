@@ -123,7 +123,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'surface-sweep': return [node.profile, node.path];
     case 'ruled-surface': return node.parent ? [node.parent.node] : [];
     case 'offset-surface': return [node.parent.node];
-    case 'trim-surface': case 'extend-surface': case 'cap-surface': case 'reverse-surface': return [node.parent.node];
+    case 'trim-surface': case 'extend-surface': case 'cap-surface': case 'reverse-surface': case 'unstitch-surface': return [node.parent.node];
     case 'boundary-fill': return [...new Set(node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target.node))];
     case 'frame-member': return node.section.kind === 'sketch' ? [node.section.sketch] : [];
     case 'frame': return [...(node.follows && followsIndex(node.follows) !== null ? [followsIndex(node.follows)!] : []), ...[node.section, ...(node.overrides ?? []).map(o => o.section)].flatMap(sec => sec?.kind === 'sketch' ? [sec.sketch] : [])];
@@ -177,6 +177,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
       else refs.push({ node: index, side: 'solid' });
     }
     else if (node.kind === 'mesh' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'unstitch-surface' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
     else if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
       const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
       if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {

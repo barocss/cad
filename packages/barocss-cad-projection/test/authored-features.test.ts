@@ -368,3 +368,11 @@ test('authored reverse-surface projects cleanly to SVG and PNG', async () => {
     { id: 'flipped', kind: 'reverse-surface', target: 'cyl' },
   ]), 1);
 });
+
+test('authored unstitch-surface projects cleanly to SVG and PNG', async () => {
+  await assertProjected('unstitch-surface', doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 15 },
+    { id: 'sheets', kind: 'unstitch-surface', target: 'box' },
+  ]), 6);
+});

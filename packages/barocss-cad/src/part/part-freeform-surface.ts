@@ -44,6 +44,10 @@ import {
   reverseSurfaceSheet, ReverseSurfaceError,
   type ReverseSurfaceSheetReport,
 } from '../features/reverse-surface.js';
+import {
+  unstitchSurfaceSheet, UnstitchSurfaceError,
+  type UnstitchSurfaceSheetReport,
+} from '../features/unstitch-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -77,6 +81,7 @@ export type {
   SweepSurfaceSheetReport,
   TrimKeepSide,
   TrimSurfaceReport,
+  UnstitchSurfaceSheetReport,
 };
 
 function singleBrepFromRef(
@@ -706,6 +711,42 @@ export function reverseSurfaceOperation(f: CadPartFeature & Record<string, unkno
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, reverseSurface: out.report }] };
     } catch (cause) {
       if (cause instanceof ReverseSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const UNSTITCH_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'suppressed']);
+
+export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!UNSTITCH_SURFACE_KEYS.has(key)) fail('INPUT', `unstitch-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string' || !f.target.length) {
+    fail('INPUT', 'unstitch-surface requires target: body id');
+  }
+  let faces: readonly string[] | undefined;
+  if (f.faces !== undefined) {
+    if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
+      fail('INPUT', 'unstitch-surface faces must be an array of non-empty face names');
+    }
+    faces = f.faces as readonly string[];
+  }
+  const targetBrep = singleBrepFromRef(t, f.target as string, 'unstitch-surface target', true);
+
+  return () => {
+    try {
+      const out = unstitchSurfaceSheet({ id: at, brep: targetBrep, ...(faces?.length ? { faces } : {}) });
+      return {
+        kind: 'solid',
+        parts: out.breps.map((brep, idx) => ({
+          solid: { kind: 'brep', brep },
+          ...(idx === 0 ? { unstitchSurface: out.report } : {}),
+        })),
+      };
+    } catch (cause) {
+      if (cause instanceof UnstitchSurfaceError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };
