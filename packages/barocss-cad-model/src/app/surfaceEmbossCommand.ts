@@ -133,7 +133,7 @@ export const surfaceEmbossCommand: Command = {
   },
   fields: ctx => fields(ctx, true),
   defaults: ctx => ({
-    source: typeof resolveSketchPick(ctx, {}) === 'number' ? 'sketch' : 'text',
+    source: pickedSketches(ctx.doc.nodes, ctx.selection.sketches).length > 0 ? 'sketch' : 'text',
     text: 'BAROCSS',
     font: '',
     size: 8,
