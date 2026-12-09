@@ -750,6 +750,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.endCondition ? { endCondition: node.endCondition } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-louver': return {
+      ...at,
+      kind: 'sheet-louver',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      length: node.length,
+      width: node.width,
+      height: node.height,
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.spacing !== undefined ? { spacing: node.spacing } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.direction ? { direction: node.direction } : {}),
+    };
     case 'sheet-perforate': {
       const angle = node.angle ?? node.angleDegrees;
       return {

@@ -684,6 +684,20 @@ export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
   direction: z.enum(['up', 'down']).optional(),
 });
 
+export const SheetLouverNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-louver'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  length: DimSchema,
+  width: DimSchema,
+  height: DimSchema,
+  count: NonNegativeIntSchema.optional(),
+  spacing: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  direction: z.enum(['up', 'down']).optional(),
+});
+
 export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-perforate'),
   parent: BodyRefSchema,
@@ -955,6 +969,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetBendNodeSchema,
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
+  SheetLouverNodeSchema,
   SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,

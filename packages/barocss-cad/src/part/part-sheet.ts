@@ -5,6 +5,7 @@ import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPe
 import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from '../frame-sheet/sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
+import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -420,6 +421,42 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           draftDeg,
           filletRadius,
           endCondition,
+          direction,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-louver': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet louver takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const count = f.count === undefined ? 1 : Number(f.count);
+      if (!Number.isInteger(count)) fail('PARAMETER', 'louver count must be an integer');
+      const spacing = f.spacing === undefined ? width + 4 : dim(f.spacing as CadPartDim, 'spacing', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'louver angle must be a finite number');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+      return () => {
+        const built = buildSheetLouver({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          center,
+          length,
+          width,
+          height,
+          count,
+          spacing,
+          angleDeg,
           direction,
           fail,
         });

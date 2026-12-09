@@ -208,6 +208,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       face: name(node.face),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
     };
+    case 'sheet-louver': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+    };
     case 'sheet-perforate': return {
       ...node,
       parent: ref(node.parent),

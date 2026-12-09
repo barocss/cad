@@ -659,6 +659,98 @@ export const sheetBeadCommand: Command = {
   },
 };
 
+function sheetFaceFrame(face: DisplayMesh['faces'][number]) {
+  const n = unitVec(face.exact?.kind === 'plane' ? face.exact.n : face.normal);
+  const o: Vec3 = face.exact?.kind === 'plane' ? [face.exact.o[0], face.exact.o[1], face.exact.o[2]] : [face.centroid[0], face.centroid[1], face.centroid[2]];
+  const seed: Vec3 = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+  const uAxis = unitVec(sub(seed, scale(n, dot(seed, n))));
+  const vAxis = unitVec(cross(n, uAxis));
+  const d = sub(face.centroid, o);
+  return { origin: o, uAxis, vAxis, normal: n, centerUV: [Math.round(dot(d, uAxis) * 10) / 10, Math.round(dot(d, vAxis) * 10) / 10] as [number, number] };
+}
+
+/**
+ * Stamped Directional Louver (#2535): forms one or a linear stack of directional ventilation louvers on a planar sheet face.
+ */
+export const sheetLouverCommand: Command = {
+  id: 'sheet-louver', label: 'Louver', icon: 'cad-sheet-louver', group: 'modify', keywords: 'sheet metal louver vent hood stamp form air cooling slot',
+  hint: 'Stamp a directional ventilation louver (or stacked array of louvers) on a planar sheet-metal skin face',
+  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  fields: (_ctx, v) => [
+    { key: 'length', label: 'Length', kind: 'mm', min: 4 },
+    { key: 'width', label: 'Width', kind: 'mm', min: 1 },
+    { key: 'height', label: 'Height', kind: 'mm', min: 1 },
+    { key: 'count', label: 'Louvers', kind: 'count', min: 1, max: 12 },
+    { key: 'spacing', label: 'Spacing', kind: 'mm', min: 2, when: () => Number(v?.count ?? 1) > 1 },
+    { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] },
+    { key: 'u', label: 'Centre U', kind: 'mm' },
+    { key: 'v', label: 'Centre V', kind: 'mm' },
+  ],
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+    return {
+      length: 24,
+      width: 8,
+      height: Math.max(4, Math.ceil((T + 2.5) * 2) / 2),
+      count: 3,
+      spacing: 12,
+      angle: 0,
+      direction: 'up',
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const length = Number(v.length), width = Number(v.width), height = Number(v.height);
+    const u = Number(v.u), vv = Number(v.v);
+    if (![length, width, height, u, vv].every(Number.isFinite)) return [];
+    const f = sheetFaceFrame(p.face);
+    const c = add(f.origin, add(scale(f.uAxis, u), scale(f.vAxis, vv)));
+    const sign = v.direction === 'down' ? -1 : 1;
+    const hDir: Vec3 = [f.normal[0] * sign, f.normal[1] * sign, f.normal[2] * sign];
+    return [
+      { key: 'u', at: c, dir: f.uAxis, pair: { key: 'v', dir: f.vAxis } },
+      { key: 'height', at: add(c, scale(hDir, height)), dir: hDir, min: 1, step: 0.5, flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs: 1 } },
+      { key: 'length', at: add(c, scale(f.uAxis, length / 2)), dir: f.uAxis, scale: 2, min: 4, step: 1 },
+    ];
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const length = Number(v.length), width = Number(v.width), height = Number(v.height);
+    const count = Math.round(Number(v.count ?? 1));
+    const spacing = Number(v.spacing ?? width + 4);
+    const angle = Number(v.angle ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(length > 0 && width > 0 && height > 0)) {
+      throw refusal('SHEET_VALUE', 'Give positive louver length, width, and height.');
+    }
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const node: ModelNode = {
+      kind: 'sheet-louver',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      length,
+      width,
+      height,
+      ...(count > 1 ? { count, spacing } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      direction,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const sheetPerforateCommand: Command = {
   id: 'sheet-perforate', label: 'Perforate', icon: 'cad-sheet-perforate', group: 'modify', keywords: 'sheet metal perforate pattern hole hex round square slot vent grille',
   hint: 'Perforate a planar sheet face with a hex, round, square, or slotted pattern strictly inside an optional closed sketch boundary',
@@ -1003,4 +1095,4 @@ export const sheetBendCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetPerforateCommand, sheetCornerReliefCommand];

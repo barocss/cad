@@ -694,6 +694,28 @@ export function editFieldsMechanical(
       });
       return out;
     }
+    case 'sheet-louver': {
+      type L = Extract<ModelNode, { kind: 'sheet-louver' }>;
+      number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as L).length), (n, v) => ({ ...(n as L), length: v }));
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as L).width), (n, v) => ({ ...(n as L), width: v }));
+      number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as L).height), (n, v) => ({ ...(n as L), height: v }));
+      number('count', 'Louvers', undefined, n => (n as L).count ?? 1, (n, v) => {
+        const c = Math.max(1, Math.min(12, Math.round(v)));
+        const cur = n as L;
+        return { ...cur, count: c, ...(c > 1 && cur.spacing === undefined ? { spacing: typeof cur.width === 'number' ? cur.width + 4 : 12 } : {}) };
+      }, { min: 1, max: 12 });
+      if ((node.count ?? 1) > 1) {
+        number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as L).spacing ?? 12), (n, v) => ({ ...(n as L), spacing: v }));
+      }
+      number('angle', 'Angle', '°', n => (n as L).angle ?? 0, (n, v) => ({ ...(n as L), angle: v }));
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up' }, { value: 'down', label: 'Down' }],
+        get: n => self<L>(n).direction ?? 'up',
+        set: (n, v) => replace(n, i, { ...self<L>(n), direction: v as 'up' | 'down' }),
+      });
+      return out;
+    }
     case 'sheet-perforate': {
       type PF = Extract<ModelNode, { kind: 'sheet-perforate' }>;
       out.push({

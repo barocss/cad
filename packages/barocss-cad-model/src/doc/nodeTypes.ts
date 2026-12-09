@@ -739,6 +739,19 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-louver';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      length: Dim;
+      width: Dim;
+      height: Dim;
+      count?: number;
+      spacing?: Dim;
+      angle?: number;
+      direction?: 'up' | 'down';
+    }
+  | {
       kind: 'sheet-perforate';
       parent: BodyRef;
       face: string;

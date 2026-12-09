@@ -213,6 +213,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return `Path flange${span !== undefined ? ` ${n(span)}` : ''}${deg !== undefined ? ` · ${fmt(deg)}°` : ''}`;
     }
     case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
+    case 'sheet-louver': return `Louver ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
     case 'sheet-perforate': return `Perforate (${node.pattern}) ${n(node.holeSize)} @ ${n(node.pitch)}`;
     case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
     case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;
