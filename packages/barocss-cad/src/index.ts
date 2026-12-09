@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  classifyHydroTurbine,
+  computeThomaCriticalSigma,
+  analyzeHydroelectricTurbine,
+  type HydroTurbineType,
+  type HydroTurbineInput,
+  type HydroTurbineResult,
+} from './analysis/hydraulic-turbine-pelton-francis.js';
