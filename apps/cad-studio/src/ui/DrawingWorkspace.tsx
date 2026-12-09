@@ -2,6 +2,7 @@ import { captureNoteTarget, resolveNoteLeader } from '@barocss/cad-model/drawing
 import { nextStandaloneFrameId } from './drawing/frameIdentity';
 import { commitDetailPaperDrag, detailPaperDragAt } from './drawing/detailPaperDrag';
 import {
+  commitSectionCutDrag,
   detailCropCenterFromDrag,
   hitDetailCrop,
   hitSectionCutLine,
@@ -1959,9 +1960,9 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       setDrag(null); return;
     }
     if (drag && 'sectionCut' in drag) {
-      const list = sectionsOf(settings), x = list.find(y => y.id === drag.sectionCut);
-      if (x && x === drag.original && x.at !== drag.at) {
-        onChange(withSections(settings, list.map(y => y === x ? { ...y, at: drag.at } : y)));
+      const next = commitSectionCutDrag(settings, drag.sectionCut, drag.at);
+      if (next !== settings) {
+        onChange(next);
         setMessage(null);
       }
       setDrag(null); return;

@@ -12,6 +12,7 @@ import {
 import { partSnapshot } from '@barocss/cad-model/engine';
 import { starterDoc } from '@barocss/cad-model/doc';
 import {
+  commitSectionCutDrag,
   detailCropCenterFromDrag,
   hitDetailCrop,
   hitSectionCutLine,
@@ -54,6 +55,13 @@ test('hitSectionCutLine and sectionCutAtFromSheetPoint drag a straight Section A
 
   // Clicking far away from the cut line misses (lets sheet pan work).
   assert.equal(hitSectionCutLine([5, 5], layout, views, [section], settings.orientation), null);
+
+  // Committing a dragged legacy `settings.section = { y: 16 }` updates `section.y` despite fresh sectionsOf() objects.
+  const legacySettings: DrawingSettings = { ...settings, section: { y: 16 } };
+  const committed = commitSectionCutDrag(legacySettings, 'A', 10);
+  assert.notEqual(committed, legacySettings);
+  assert.deepEqual(committed.section, { y: 10 });
+  assert.equal(commitSectionCutDrag(legacySettings, 'A', 16), legacySettings);
 });
 
 test('hitDetailCrop and detailCropCenterFromDrag drag a Detail B crop circle on its parent view', () => {

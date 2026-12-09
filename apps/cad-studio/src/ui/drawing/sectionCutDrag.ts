@@ -2,9 +2,12 @@ import {
   fromSheet,
   placementOf,
   sectionDepth,
+  sectionsOf,
   toSheet,
+  withSections,
   type DrawingDetail,
   type DrawingSection,
+  type DrawingSettings,
   type DrawingViews,
   type Orientation,
   type SectionViewId,
@@ -94,6 +97,14 @@ export function sectionCutAtFromSheetPoint(
   const clamped = hi > lo + 2 * margin ? Math.min(hi - margin, Math.max(lo + margin, raw)) : (lo + hi) / 2;
   const snapped = stepMm > 0 ? Math.round(clamped / stepMm) * stepMm : clamped;
   return snapped === 0 ? 0 : Math.round(snapped * 1000) / 1000;
+}
+
+/** Commit a dragged section cut coordinate by section ID (works for both legacy `settings.section` and `settings.sections`). */
+export function commitSectionCutDrag(settings: DrawingSettings, sectionId: string, at: number): DrawingSettings {
+  const list = sectionsOf(settings);
+  const current = list.find(y => y.id === sectionId);
+  if (!current || current.at === at) return settings;
+  return withSections(settings, list.map(y => y === current ? { ...y, at } : y));
 }
 
 /** Hit-test detail crop circles or rectangles on their parent views in sheet mm. */
