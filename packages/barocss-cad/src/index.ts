@@ -2081,3 +2081,18 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeFeatureVirtualCondition,
+  evaluateTruePositionPattern,
+  allocateFastenerPositionTolerance,
+  type GdtFeatureKind,
+  type GdtMaterialModifier,
+  type GdtFeatureSizeSpec,
+  type GdtVirtualConditionResult,
+  type MeasuredPatternFeature,
+  type TruePositionPatternSpec,
+  type TruePositionFeatureResult,
+  type TruePositionPatternResult,
+  type FastenerToleranceAllocationSpec,
+  type FastenerToleranceAllocationResult,
+} from './analysis/gdt-evaluator.js';
