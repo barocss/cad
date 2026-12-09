@@ -9,7 +9,8 @@ import type { SketchAlignmentResult } from '../sketch/sketchAlignmentGuides';
 import { snapTo } from './gizmo';
 
 export type SketchRectangle = Extract<SketchShape, { kind: 'rectangle' }>;
-export type DraggableSketchOutline = Polygon | SketchRectangle;
+export type SketchCircle = Extract<SketchShape, { kind: 'circle' }>;
+export type DraggableSketchOutline = Polygon | SketchRectangle | SketchCircle;
 
 export function pointDragOutline(sketch: SketchState | null): DraggableSketchOutline | null {
   if (sketch?.tool !== 'select' || sketch.editDim || sketch.association || sketch.band) return null;
@@ -17,6 +18,10 @@ export function pointDragOutline(sketch: SketchState | null): DraggableSketchOut
     const [x0, y0] = sketch.shape.a, [x1, y1] = sketch.shape.b;
     return Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1)
       && Math.abs(x1 - x0) > 1e-6 && Math.abs(y1 - y0) > 1e-6 ? sketch.shape : null;
+  }
+  if (sketch.shape?.kind === 'circle') {
+    const [cx, cy] = sketch.shape.c, r = sketch.shape.r;
+    return Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(r) && r > 1e-6 ? sketch.shape : null;
   }
   return canDragOutlinePoint(sketch.shape) ? sketch.shape : null;
 }
@@ -28,6 +33,7 @@ export function rectangleCorners(rect: SketchRectangle): [P2, P2, P2, P2] {
 
 export function outlineCornerPoint(outline: DraggableSketchOutline, point: number): P2 {
   if (outline.kind === 'rectangle') return rectangleCorners(outline)[point] ?? outline.a;
+  if (outline.kind === 'circle') return point === 1 ? [outline.c[0] + outline.r, outline.c[1]] : outline.c;
   return outline.points[point];
 }
 
@@ -47,6 +53,49 @@ export function hitRectangleCorner(
     if (d <= bestD) { bestD = d; best = i; }
   }
   return best;
+}
+
+function pointToSegmentDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/** Hit-test a Circle's center (0: move) or rim (1: resize radius) in viewport pixels. */
+export function hitCircleHandle(
+  circle: SketchCircle,
+  project: (u: number, v: number) => readonly number[],
+  x: number,
+  y: number,
+  pointPx = 9,
+): 0 | 1 | null {
+  const [cx, cy] = circle.c;
+  const centerPx = project(cx, cy);
+  if (Math.hypot(centerPx[0] - x, centerPx[1] - y) <= pointPx) return 0;
+  const steps = 32;
+  let prev = project(cx + circle.r, cy);
+  let minRim = Infinity;
+  for (let i = 1; i <= steps; i++) {
+    const theta = (i / steps) * Math.PI * 2;
+    const cur = project(cx + Math.cos(theta) * circle.r, cy + Math.sin(theta) * circle.r);
+    const d = pointToSegmentDist(x, y, prev[0], prev[1], cur[0], cur[1]);
+    if (d < minRim) minRim = d;
+    prev = cur;
+  }
+  return minRim <= pointPx ? 1 : null;
+}
+
+export function dragCircleHandle(circle: SketchCircle, index: number, target: P2): SketchCircle | null {
+  if ((index !== 0 && index !== 1) || !target.every(Number.isFinite)) return null;
+  if (index === 0) {
+    if (target[0] === circle.c[0] && target[1] === circle.c[1]) return circle;
+    return { ...circle, c: [target[0], target[1]] };
+  }
+  const r = Math.hypot(target[0] - circle.c[0], target[1] - circle.c[1]);
+  if (!Number.isFinite(r) || r < 0.5) return null;
+  if (Math.abs(r - circle.r) < 1e-9) return circle;
+  return { ...circle, r };
 }
 
 export function dragRectangleCorner(rect: SketchRectangle, index: number, target: P2): SketchRectangle | null {
@@ -100,6 +149,17 @@ export function advanceSketchPointPress(
   if (!press.active && Math.hypot(pixel[0] - press.pixel[0], pixel[1] - press.pixel[1]) <= 5) return;
   press.active = true;
   const grid = fine ? Math.max(0.001, step / 10) : Math.max(0.001, step);
+  if (press.outline.kind === 'circle' && press.point === 1) {
+    const [cx, cy] = press.outline.c;
+    const rawR = Math.hypot(at[0] - cx, at[1] - cy);
+    const snappedR = Math.max(0.5, snapTo(rawR, grid));
+    const target: P2 = [cx + snappedR, cy];
+    if (press.target?.[0] === target[0] && press.target[1] === target[1]) return;
+    press.target = target;
+    const next = dragCircleHandle(press.outline, 1, target);
+    if (next) press.last = next === press.outline ? undefined : next;
+    return;
+  }
   const from = outlineCornerPoint(press.outline, press.point);
   const target: P2 = [
     alignment?.vertical ? alignment.point[0] : from[0] + snapTo(at[0] - press.at[0], grid),
@@ -110,6 +170,8 @@ export function advanceSketchPointPress(
   if (target[0] === from[0] && target[1] === from[1]) { press.last = undefined; return; }
   const next = press.outline.kind === 'rectangle'
     ? dragRectangleCorner(press.outline, press.point, target)
-    : dragOutlinePoint(press.outline, press.point, target);
+    : press.outline.kind === 'circle'
+      ? dragCircleHandle(press.outline, press.point, target)
+      : dragOutlinePoint(press.outline, press.point, target);
   if (next) press.last = next === press.outline ? undefined : next;
 }

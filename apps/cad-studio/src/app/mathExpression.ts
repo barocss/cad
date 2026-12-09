@@ -103,6 +103,18 @@ export function isFeatureExpressionTriggerKey(
   return true;
 }
 
+/**
+ * Initial expression text when promoting a numeric input via `key`.
+ * `=`, identifier letters (`[A-Za-z_]`), and `(` start a fresh expression instead of
+ * appending to existing digits (preventing broken `60W` or `60(` inputs).
+ * Binary arithmetic operators (`+`, `*`, `/`, `^`) append to the existing numeric value.
+ */
+export function initialExpressionPrefix(key: string, currentValue: string): string {
+  if (key === '=') return '';
+  if (/^[A-Za-z_(]$/.test(key)) return key;
+  return `${currentValue}${key}`;
+}
+
 /** Whether a pasted string contains an expression rather than a plain decimal number. */
 export function isExpressionText(raw: string): boolean {
   const trimmed = raw.trim();
