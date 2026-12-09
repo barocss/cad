@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCircleOverlapArea,
+  evaluateWindTurbinePowerMw,
+  analyzeWindFarmWakes,
+  type WindWakeModelKind,
+  type WindTurbineCoord,
+  type WindFarmWakeInput,
+  type WindTurbineWakeResult,
+  type WindFarmWakeResult,
+} from './analysis/wind-farm-wake-jensen.js';
