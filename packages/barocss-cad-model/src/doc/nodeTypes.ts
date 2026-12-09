@@ -682,9 +682,9 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
-  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; angleDegrees?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' }; cornerOverlap?: 'butt' | 'partial' | 'full'; cornerGap?: Dim; gap?: Dim; overlapRatio?: number }
-  | { kind: 'sheet-hem'; parent: BodyRef; edges: [string]; hemType?: 'open' | 'closed' | 'teardrop' | 'rolled'; length?: Dim; gap?: Dim; radius?: Dim; angle?: number; offsets?: [Dim, Dim] }
-  | { kind: 'sheet-jog'; parent: BodyRef; edges: [string]; offset?: Dim; length?: Dim; angle?: number; bendRadius?: Dim; offsets?: [Dim, Dim] }
+  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; angleDegrees?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' }; cornerOverlap?: 'butt' | 'partial' | 'full'; cornerGap?: Dim; gap?: Dim; overlapRatio?: number; flip?: boolean }
+  | { kind: 'sheet-hem'; parent: BodyRef; edges: [string]; hemType?: 'open' | 'closed' | 'teardrop' | 'rolled'; length?: Dim; gap?: Dim; radius?: Dim; angle?: number; offsets?: [Dim, Dim]; flip?: boolean }
+  | { kind: 'sheet-jog'; parent: BodyRef; edges: [string]; offset?: Dim; length?: Dim; angle?: number; bendRadius?: Dim; offsets?: [Dim, Dim]; flip?: boolean }
   | {
       kind: 'sheet-path-flange';
       parent?: BodyRef;
