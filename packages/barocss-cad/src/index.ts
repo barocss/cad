@@ -2081,3 +2081,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  AGMA_GEAR_MATERIALS,
+  analyzeGearPairAgma,
+  analyzeBearingLifeIso281,
+  type AgmaGearMaterialId,
+  type AgmaGearMaterialSpec,
+  type AgmaEnclosureClass,
+  type AgmaGearPairSpec,
+  type AgmaGearPairResult,
+  type Iso281BearingType,
+  type BearingDutyStage,
+  type Iso281BearingLifeSpec,
+  type Iso281BearingLifeResult,
+} from './machine/drivetrain-rating.js';
