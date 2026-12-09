@@ -433,7 +433,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
   const printCamera = useRef<{ original: RenderCamera; summary: number | null } | null>(null);
   const frame = useRef(0);
   const rendererBodies = useRef<BodyResult[]>(NO_BODIES);
-  const uploadedBodies = useRef<{ renderer: ViewRenderer; source: BodyResult[]; bodies: BodyResult[]; index: number; tier: number; showSmoothTurns: boolean } | null>(null);
+  const uploadedBodies = useRef<{ renderer: ViewRenderer; source: BodyResult[]; bodies: BodyResult[]; index: number; tier: number; showSmoothTurns: boolean; smoothDisplayKey: string } | null>(null);
   const uploadedDirect = useRef<{ renderer: ViewRenderer; items: DirectDisplay[]; selected: string[] } | null>(null);
   const selectedBandRail = useRef<{ hit: EdgeRef; mesh: BodyResult['mesh']; selection: Props['selection'] } | null>(null);
   const rendererInstances = useRef<{ renderer: ViewRenderer; instances: NonNullable<Props['instances']> } | null>(null);
@@ -565,18 +565,19 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
     const ordinarySurfaceView = !p.render && !p.analysis && !p.scalarMaps?.length && !p.mould && !p.proposal && !p.sketch && !p.cage && !p.tool
       && !p.clip && !p.ghost.size && !p.instances?.length && !p.offsets?.size && !p.transforms?.size && !p.printActive && !p.camActive;
     const showSmoothTurns = ordinarySurfaceView && source.some(({ mesh }) => mesh.loftDetail && 'kind' in mesh.loftDetail);
-    if ((refined || exterior) && ordinarySurfaceView) {
-      index = 0;
-      tier = 0;
-      packet = refined;
-    } else if (view && (cylinder?.sweep
+    const cylinderZoomBranch = Boolean(view && (cylinder?.sweep
       ? !p.render && !p.analysis && !p.scalarMaps?.length && !p.mould && !p.proposal && !p.sketch && !p.cage && !p.tool
       : cam.ortho && Math.PI / 2 - cam.pitch < 0.001)
       && (p.displayMode ?? 'shaded-with-edges') === 'shaded-with-edges'
       && !displayModeScope(p) && !p.clip && !p.offsets?.size && !p.transforms?.size
-      && !p.instances?.length && !p.ghost.size && !p.printActive && !p.camActive) {
-      const scale = cylinder?.sweep ? sweepCylinderScale(cam, view.clientWidth, view.clientHeight, cylinder.sweep)
-        : orthographicSketchScale(cam, view.clientWidth, view.clientHeight);
+      && !p.instances?.length && !p.ghost.size && !p.printActive && !p.camActive);
+    if ((refined || exterior) && ordinarySurfaceView) {
+      index = 0;
+      tier = 0;
+      packet = refined;
+    } else if (cylinderZoomBranch) {
+      const scale = cylinder?.sweep ? sweepCylinderScale(cam, view!.clientWidth, view!.clientHeight, cylinder.sweep)
+        : orthographicSketchScale(cam, view!.clientWidth, view!.clientHeight);
       const bandIndex = !cylinder?.sweep && p.bandRailPicking && !p.modelUnavailable
         ? source.findIndex((body, i) => body.mesh.bandDetail && !p.hiddenBodies?.has(i)) : -1;
       const detail = bandIndex >= 0 ? source[bandIndex].mesh.bandDetail : cylinder;
@@ -587,24 +588,41 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
         packet = detail.tiers[tier];
       }
     }
+    const allowSmooth = !p.analysis && !p.scalarMaps?.length && !p.mould && !p.cage;
+    const smoothFor = (body: BodyResult, i: number) => {
+      if (!allowSmooth || i === index) return undefined;
+      if (body.mesh.smoothDetail) return body.mesh.smoothDetail;
+      if (!cylinderZoomBranch && body.mesh.cylinderDetail?.tiers.length) {
+        return body.mesh.cylinderDetail.tiers[body.mesh.cylinderDetail.tiers.length - 1];
+      }
+      return undefined;
+    };
+    const smoothDisplayKey = allowSmooth
+      ? source.map((body, i) => (smoothFor(body, i) ? '1' : '0')).join('')
+      : '';
+    const hasSmoothDisplay = smoothDisplayKey.includes('1');
     const current = uploadedBodies.current;
-    if (current?.renderer === r && current.source === source && current.index === index && current.tier === tier && current.showSmoothTurns === showSmoothTurns) {
+    if (current?.renderer === r && current.source === source && current.index === index && current.tier === tier
+      && current.showSmoothTurns === showSmoothTurns && current.smoothDisplayKey === smoothDisplayKey) {
       if (selectedBandRail.current && !readSelectedBandRail()) selectedBandRail.current = null;
       return;
     }
-    const bodies = index < 0 && !showSmoothTurns ? source : source.map((body, i) => {
+    const bodies = index < 0 && !showSmoothTurns && !hasSmoothDisplay ? source : source.map((body, i) => {
       const turn = body.mesh.loftDetail;
       if (showSmoothTurns && turn && 'kind' in turn) return { ...body, mesh: { ...body.mesh, ...turn } };
-      if (i !== index) return body;
-      const mesh = packet ? { ...body.mesh, ...packet } : composeArcSweepExterior(body.mesh);
-      return mesh === body.mesh ? body : { ...body, mesh };
+      if (i === index) {
+        const mesh = packet ? { ...body.mesh, ...packet } : composeArcSweepExterior(body.mesh);
+        return mesh === body.mesh ? body : { ...body, mesh };
+      }
+      const smooth = smoothFor(body, i);
+      return smooth ? { ...body, mesh: { ...body.mesh, ...smooth } } : body;
     });
     const previousEdge = hover.current.edge;
     const priorRail = previousEdge && current?.index === previousEdge.body && current.bodies !== current.source
       && current.source[previousEdge.body]?.mesh.bandDetail?.rails[previousEdge.edge];
     r.setBodies(bodies);
     rendererBodies.current = source;
-    uploadedBodies.current = { renderer: r, source, bodies, index, tier, showSmoothTurns };
+    uploadedBodies.current = { renderer: r, source, bodies, index, tier, showSmoothTurns, smoothDisplayKey };
     if (selectedBandRail.current && !readSelectedBandRail()) selectedBandRail.current = null;
     if (priorRail && !bandRail(hover.current.edge)) hover.current = { ...hover.current, edge: null };
     r.setState(viewState());
@@ -707,7 +725,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
         const uploaded = uploadedBodies.current, source = propsRef.current.bodies;
         // The surface packets retain canonical selection indices. The sheet-band packet has its own rails.
         const mesh = source[0]?.mesh;
-        if (uploaded?.source === source && (uploaded.showSmoothTurns || mesh?.loftDetail || mesh?.arcSweepDetail || mesh?.arcSweepExteriorDetail)) return uploaded.bodies;
+        if (uploaded?.source === source && (uploaded.showSmoothTurns || uploaded.smoothDisplayKey.includes('1') || mesh?.loftDetail || mesh?.arcSweepDetail || mesh?.arcSweepExteriorDetail)) return uploaded.bodies;
         return source;
       },
     },

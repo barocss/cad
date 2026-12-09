@@ -58,7 +58,8 @@ export class MeshSender {
         now.set(mesh, t);
         for (const packet of [copy, ...(copy.cylinderDetail?.tiers ?? []), ...(copy.bandDetail?.tiers ?? []),
           ...(copy.loftDetail ? [copy.loftDetail] : []), ...(copy.arcSweepDetail ? [copy.arcSweepDetail] : []),
-          ...(copy.arcSweepExteriorDetail ? [copy.arcSweepExteriorDetail] : [])]) {
+          ...(copy.arcSweepExteriorDetail ? [copy.arcSweepExteriorDetail] : []),
+          ...(copy.smoothDetail ? [copy.smoothDetail] : [])]) {
           transferSet.add(packet.positions.buffer as ArrayBuffer);
           transferSet.add(packet.normals.buffer as ArrayBuffer);
           transferSet.add(packet.faceOfVertex.buffer as ArrayBuffer);
@@ -146,10 +147,11 @@ function copyPointCloudBodyData(pc: PointCloudBodyData): PointCloudBodyData {
 }
 function copyMesh(m: DisplayMesh): DisplayMesh {
   const cylinder = m.cylinderDetail, band = m.bandDetail, loft = m.loftDetail, sweep = m.arcSweepDetail;
-  const exterior = m.arcSweepExteriorDetail;
+  const exterior = m.arcSweepExteriorDetail, smooth = m.smoothDetail;
   return { ...copyPacket(m), ...(cylinder ? { cylinderDetail: { ...cylinder, tiers: cylinder.tiers.map(copyPacket) } } : {}),
     ...(band ? { bandDetail: { ...band, tiers: band.tiers.map(copyPacket) } } : {}), ...(loft ? { loftDetail: copyPacket(loft) } : {}),
-    ...(sweep ? { arcSweepDetail: copyPacket(sweep) } : {}), ...(exterior ? { arcSweepExteriorDetail: copyPacket(exterior) } : {}) };
+    ...(sweep ? { arcSweepDetail: copyPacket(sweep) } : {}), ...(exterior ? { arcSweepExteriorDetail: copyPacket(exterior) } : {}),
+    ...(smooth ? { smoothDetail: copyPacket(smooth) } : {}) };
 }
 function copyPacket<T extends Omit<CylinderDisplayTier, 'chordErrorMM'>>(m: T): T {
   return { ...m, positions: m.positions.slice(), normals: m.normals.slice(), faceOfVertex: m.faceOfVertex.slice(), indices: m.indices.slice(), edgeLines: m.edgeLines.slice(), edgeOfSegment: m.edgeOfSegment.slice() };

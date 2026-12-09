@@ -46,6 +46,7 @@ export function collectDisplayMeshTransferables(
   if (mesh.loftDetail) collectPacketTransferables(mesh.loftDetail, out, exclude);
   if (mesh.arcSweepDetail) collectPacketTransferables(mesh.arcSweepDetail, out, exclude);
   if (mesh.arcSweepExteriorDetail) collectPacketTransferables(mesh.arcSweepExteriorDetail, out, exclude);
+  if (mesh.smoothDetail) collectPacketTransferables(mesh.smoothDetail, out, exclude);
 }
 
 function clonePacketForTransfer<T extends Omit<CylinderDisplayTier, 'chordErrorMM'>>(
@@ -77,6 +78,7 @@ export function cloneDisplayMeshForTransfer(mesh: DisplayMesh, out: Set<ArrayBuf
     ...(mesh.loftDetail ? { loftDetail: clonePacketForTransfer(mesh.loftDetail, out) } : {}),
     ...(mesh.arcSweepDetail ? { arcSweepDetail: clonePacketForTransfer(mesh.arcSweepDetail, out) } : {}),
     ...(mesh.arcSweepExteriorDetail ? { arcSweepExteriorDetail: clonePacketForTransfer(mesh.arcSweepExteriorDetail, out) } : {}),
+    ...(mesh.smoothDetail ? { smoothDetail: clonePacketForTransfer(mesh.smoothDetail, out) } : {}),
   };
 }
 

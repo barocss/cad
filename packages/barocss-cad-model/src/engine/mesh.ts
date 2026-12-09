@@ -92,8 +92,10 @@ export interface DisplayMesh {
   sheetBoundaries?: Readonly<Record<'u-min' | 'u-max' | 'v-min' | 'v-max', { point: Vec3; outDir: Vec3 }>>;
   /** Replacement exterior of the supported fillet on an exact arc Sweep bore. Owners index this mesh's tables. */
   arcSweepExteriorDetail?: BoundedDisplayMesh;
+  /** General smoothed viewport buffers for curved/circular bodies with identical canonical face and edge owners. */
+  smoothDetail?: DisplayBuffers;
 }
-type DisplayBuffers = Pick<DisplayMesh, 'positions' | 'normals' | 'faceOfVertex' | 'indices' | 'edgeLines' | 'edgeOfSegment'>;
+export type DisplayBuffers = Pick<DisplayMesh, 'positions' | 'normals' | 'faceOfVertex' | 'indices' | 'edgeLines' | 'edgeOfSegment'>;
 export type CylinderDisplayTier = DisplayBuffers & { chordErrorMM: number };
 export type BoundedDisplayMesh = DisplayBuffers & { error: number; bounds: DisplayMesh['bounds'] };
 export type SmoothTurnDisplayMesh = DisplayBuffers & { bounds: DisplayMesh['bounds']; kind: 'smooth-turn'; screwGrid?: true };
