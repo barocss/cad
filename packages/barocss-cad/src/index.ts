@@ -2104,3 +2104,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeUltrasonicHorn,
+  type UltrasonicHornProfile,
+  type UltrasonicHornAlloy,
+  type UltrasonicHornInput,
+  type UltrasonicHornResult,
+} from './analysis/ultrasonic-horn.js';
