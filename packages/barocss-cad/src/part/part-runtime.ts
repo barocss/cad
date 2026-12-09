@@ -399,9 +399,27 @@ export function unionAll(list: Solid[], at: string): Solid {
 
 export const volumeOfSolid = (s: Solid) => s.kind === 'upright' ? prismaticVolume(s.solid) : s.brep.bodies.length ? brepMassProperties(s.brep, 1, { segmentsPerQuarter: 8, quadratureSegments: 0 }).volume : 0;
 
+function isSimilarityMatrix3(m: BrepAffine['matrix']): boolean {
+  const s0 = m[0] * m[0] + m[3] * m[3] + m[6] * m[6];
+  const s1 = m[1] * m[1] + m[4] * m[4] + m[7] * m[7];
+  const s2 = m[2] * m[2] + m[5] * m[5] + m[8] * m[8];
+  const k2 = (s0 + s1 + s2) / 3;
+  if (!(k2 > 0)) return false;
+  const tol = 1e-7 * k2;
+  if (Math.abs(s0 - k2) > tol || Math.abs(s1 - k2) > tol || Math.abs(s2 - k2) > tol) return false;
+  const d01 = m[0] * m[1] + m[3] * m[4] + m[6] * m[7];
+  const d02 = m[0] * m[2] + m[3] * m[5] + m[6] * m[8];
+  const d12 = m[1] * m[2] + m[4] * m[5] + m[7] * m[8];
+  return Math.abs(d01) <= tol && Math.abs(d02) <= tol && Math.abs(d12) <= tol;
+}
+
 export function affine(s: Solid, m: BrepAffine['matrix'], o: readonly number[], rename?: ((n: string) => string) | string): Solid {
   // Upright solids stay upright when XY maps by a similarity and Z only scales and shifts.
-  if (s.kind === 'upright' && m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0)
+  const xy0 = m[0] * m[0] + m[3] * m[3];
+  const xy1 = m[1] * m[1] + m[4] * m[4];
+  const xySim = Math.abs(xy0 - xy1) <= 1e-9 * Math.max(1, xy0, xy1)
+    && Math.abs(m[0] * m[1] + m[3] * m[4]) <= 1e-9 * Math.max(1, xy0, xy1);
+  if (s.kind === 'upright' && m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0 && xySim)
     return { kind: 'upright', solid: transformPrismatic(s.solid, { matrix: [m[0], m[1], m[3], m[4]], offset: [o[0], o[1]], zScale: m[8], zOffset: o[2], ...(rename ? { retag: rename } : {}) }) };
   const brep = s.kind === 'upright' ? brepFromPrismatic(s.solid) : s.brep;
   return { kind: 'brep', brep: transformBrep(brep, { matrix: m, offset: [o[0], o[1], o[2]] }, rename) };
@@ -409,12 +427,16 @@ export function affine(s: Solid, m: BrepAffine['matrix'], o: readonly number[], 
 
 /**
  * Parts moved by x ↦ m·x + o (m a rotation or reflection times a uniform scale): each remembers what it
- * was moved from, and its mass moves with it (exact when the original's was).
+ * was moved from, and its mass moves with it (exact when the original's was). Non-uniform affine maps
+ * (e.g. non-uniform XYZ scale) drop the similarity-only mass shortcut so B-rep mass properties are exact.
  */
 export function moveAll(parts: readonly Part[], m: BrepAffine['matrix'], o: Point, preserveNativeSI = false): Result {
+  const similarity = isSimilarityMatrix3(m);
   return { kind: 'solid', parts: parts.map((p): Part => {
+    const solid = affine(p.solid, m, o);
+    if (!similarity) return { solid };
     const exact = p.mass ?? (p.solid.kind === 'upright' ? ((s: PrismaticSolid) => (d: number) => prismaticMassProperties(s, d))(p.solid.solid) : undefined);
-    return { solid: affine(p.solid, m, o), moved: { from: p, m, o }, ...(exact ? { mass: (d: number) => movedMass(exact(d), m, o, preserveNativeSI) } : {}) };
+    return { solid, moved: { from: p, m, o }, ...(exact ? { mass: (d: number) => movedMass(exact(d), m, o, preserveNativeSI) } : {}) };
   }) };
 }
 

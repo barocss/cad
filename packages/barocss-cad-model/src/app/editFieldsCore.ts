@@ -883,7 +883,13 @@ export function editFieldsCore(
       });
       break;
     case 'scale':
-      number('k', 'Factor', undefined, n => (n as typeof node).factor, (n, factor) => ({ ...(n as typeof node), factor }));
+      if (node.scaleX !== undefined || node.scaleY !== undefined || node.scaleZ !== undefined) {
+        number('sx', 'Scale X', undefined, n => (n as typeof node).scaleX ?? (n as typeof node).factor, (n, scaleX) => ({ ...(n as typeof node), scaleX }));
+        number('sy', 'Scale Y', undefined, n => (n as typeof node).scaleY ?? (n as typeof node).factor, (n, scaleY) => ({ ...(n as typeof node), scaleY }));
+        number('sz', 'Scale Z', undefined, n => (n as typeof node).scaleZ ?? (n as typeof node).factor, (n, scaleZ) => ({ ...(n as typeof node), scaleZ }));
+      } else {
+        number('k', 'Factor', undefined, n => (n as typeof node).factor, (n, factor) => ({ ...(n as typeof node), factor }));
+      }
       [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm',
         (n, ctx) => ctx.num((n as typeof node).pivot?.[k] ?? 0), (n, v) => {
           const sc = n as typeof node;

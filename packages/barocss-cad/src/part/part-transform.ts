@@ -256,8 +256,16 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
     case 'scale': {
       const target = solids(f.target, 'target'), k = f.factor as number, pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
       if (typeof k !== 'number' || !(k > 0 && k <= 1000 && Number.isFinite(k))) fail('INPUT', 'factor must be a positive number at most 1000');
+      const kx = f.scaleX === undefined ? k : f.scaleX as number;
+      const ky = f.scaleY === undefined ? k : f.scaleY as number;
+      const kz = f.scaleZ === undefined ? k : f.scaleZ as number;
+      for (const [axisName, factorVal] of [['scaleX', kx], ['scaleY', ky], ['scaleZ', kz]] as const) {
+        if (typeof factorVal !== 'number' || !(factorVal > 0 && factorVal <= 1000 && Number.isFinite(factorVal))) {
+          fail('INPUT', `${axisName} must be a positive number at most 1000`);
+        }
+      }
       return () => {
-        const result = moveAll(target, [k, 0, 0, 0, k, 0, 0, 0, k], [pivot[0] * (1 - k), pivot[1] * (1 - k), pivot[2] * (1 - k)]);
+        const result = moveAll(target, [kx, 0, 0, 0, ky, 0, 0, 0, kz], [pivot[0] * (1 - kx), pivot[1] * (1 - ky), pivot[2] * (1 - kz)]);
         const reject = (why: string): never => fail('GEOMETRY', `Scale cannot preserve valid geometry for this body. Increase Factor and try again; the usable factor depends on the body and pivot. ${why}`);
         if (result.kind !== 'solid' || !result.parts.length) return reject('No output body.');
         for (const part of result.parts) {
