@@ -1074,6 +1074,10 @@ export function useStudioSessionController() {
       prepare: (index, node) => {
         projectionRequest.current++; cancelNativeReview();
         setInstanceSel([]); setDirectSel([]); assembly.cancel();
+        if (workspace !== 'Design') {
+          setWorkspace('Design');
+          setPreviewMode(current => resolvePreviewModeForWorkspace(current, 'Design', manufactureTab));
+        }
         cutSourceIntent.current = node.kind === 'difference' ? { doc, selection, index } : null;
       },
       openCommand: command => { setMarker(null); setEditNode(null); setActive(null); setPreviewBodies(null); setRestart(command); },

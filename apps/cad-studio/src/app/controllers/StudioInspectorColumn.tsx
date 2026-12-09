@@ -131,7 +131,12 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     clearanceActive: previewMode === 'clearance',
   });
 
-  const firstSheetBody = surface === 'manufacture' ? bodies.find(b => b.sheet) : undefined;
+  const selectedFlatBody = surface === 'manufacture'
+    ? selectedBodies(selection).map(i => bodies[i]).find(b => b?.flat)
+    : undefined;
+  const firstSheetBody = surface === 'manufacture'
+    ? (selectedFlatBody ?? bodies.find(b => b.flat))
+    : undefined;
   const hasFrameBody = surface === 'manufacture' && doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
 
   return (
