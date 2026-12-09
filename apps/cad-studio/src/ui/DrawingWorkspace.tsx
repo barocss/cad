@@ -2752,13 +2752,22 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
     setInspectorTabState(prev => selectInspectorTab(prev, next));
   }, []);
 
+  const liveSectionList = useMemo(
+    () => (drag && 'sectionCut' in drag ? sectionList.map(x => (x.id === drag.sectionCut ? { ...x, at: drag.at } : x)) : sectionList),
+    [drag, sectionList],
+  );
+  const liveSectionA = useMemo(
+    () => (drag && 'sectionCut' in drag && sectionA?.id === drag.sectionCut ? { ...sectionA, at: drag.at } : sectionA),
+    [drag, sectionA],
+  );
+
   const activeTab = inspectorTabState.tab;
   const activeInspectorPanel = useMemo(() => {
     const a = () => latestActionsRef.current;
     if (activeTab === 'sheet') {
       return <>
         <SheetSettings
-          sheet={{ bodyScope, scopeRead, scope, views, layout, sectionA, sectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy }}
+          sheet={{ bodyScope, scopeRead, scope, views, layout, sectionA: liveSectionA, sectionList: liveSectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy }}
           settings={settings} wholeSettings={wholeSettings} sourceDoc={sourceDoc} fileName={fileName}
           onChange={next => a().onChange(next)}
           onToast={toast => a().onToast(toast)}
@@ -2991,7 +3000,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   }, [
     activeTab,
     // Sheet tab inputs
-    bodyScope, scopeRead, scope, views, layout, sectionA, sectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy,
+    bodyScope, scopeRead, scope, views, layout, liveSectionA, liveSectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy,
     settings, wholeSettings, sourceDoc, fileName, current, crop, sheet, detailShape, breakRevision, breakReady, breakPreview,
     // Inspect tab inputs
     selDim, tolDraft, selectedFrame, noteAttachReady, selNote, noteDraft, noteAttach, decimalsReady, currentRadiusMoveDimId,
