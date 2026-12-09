@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHarnessBundleDiameter,
+  routeObstacleAvoidingHarness,
+  type HarnessConductorSpec,
+  type HarnessBundleReport,
+  type HarnessPortSpec,
+  type HarnessRoutingOptions,
+  type HarnessRouteReport,
+} from './frame-sheet/wire-harness.js';
