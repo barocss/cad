@@ -7,6 +7,7 @@ import {
   type DxfVersion, type FlatPattern, type FlatPatternDxfOptions, type FlatPatternDxfProfile,
 } from '@barocss/cad';
 import { flatLoopPath, flatOpenPath } from './flatPatternPath';
+import { layoutFlatPatternLabels, type FlatPatternLabelInput } from './flatPatternLabels';
 import { downloadBytes } from './files';
 import { Icon } from './atoms';
 import { CONTROL, TICK } from './panelStyles';
@@ -79,6 +80,29 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
     downloadBytes(writeDxf(flatPatternDxf(flat, dxfOptions()), { version }).bytes, `${name}-flat${suffix}.dxf`, 'image/vnd.dxf');
   };
 
+  const bendFontSize = Math.max(w, h) / 42;
+  const formFontSize = Math.max(w, h) / 46;
+  const labelInputs: FlatPatternLabelInput[] = [];
+  if (showBendNotes) {
+    flat.bends.forEach((b, k) => {
+      const owner = bendActions.find(action => action.bend === b);
+      const [p, q] = b.centre;
+      const mid = b.arc
+        ? [(b.arc.start[0] + b.arc.end[0]) / 2, (b.arc.start[1] + b.arc.end[1]) / 2]
+        : [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      const incl = typeof b.includedAngle === 'number' ? b.includedAngle : includedBendAngle(b.angle);
+      const noteText = includeIncludedAngle
+        ? `${owner ? owner.featureId + ' · ' : ''}${b.direction.toUpperCase()} BEND ${fDeg(b.angle)}° (INCL ${fDeg(incl)}°) R${f2(b.radius)}`
+        : `${owner ? owner.featureId + ' · ' : ''}${b.direction.toUpperCase()} ${fDeg(b.angle)}° R${f2(b.radius)}`;
+      labelInputs.push({ id: `bend-${k}`, x: mid[0], y: h - mid[1], text: noteText, fontSize: bendFontSize });
+    });
+    (flat.forms ?? []).forEach((fm, k) => {
+      const text = `FORM ${fm.direction.toUpperCase()} · ${fm.endCondition.toUpperCase()} ${f2(fm.width)}×${f2(fm.depth)}`;
+      labelInputs.push({ id: `form-${k}`, x: fm.labelAt[0], y: h - fm.labelAt[1], text, fontSize: formFontSize });
+    });
+  }
+  const placedLabels = layoutFlatPatternLabels(labelInputs);
+
   return <div className="toast card recovery flat-pattern" role="dialog" aria-label="Flat pattern">
     <Icon name="straighten" className="accent" />
     <div style={{ flex: 1, minWidth: 0 }}>
@@ -118,9 +142,10 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
               bendGeom = <line x1={f2(p[0])} y1={f2(h - p[1])} x2={f2(q[0])} y2={f2(h - q[1])} stroke={up ? '#3fb950' : '#f85149'} strokeWidth={Math.max(w, h) / 400} strokeDasharray={`${f2(Math.max(w, h) / 80)} ${f2(Math.max(w, h) / 160)}`} />;
             }
           }
+          const bendLabelPos = placedLabels.get(`bend-${k}`);
           return <g key={k} aria-label={owner ? `Bend ${b.direction}, Flange ${owner.featureId}` : `Bend ${b.direction}`}>
             {bendGeom}
-            {showBendNotes && <text x={f2(mid[0])} y={f2(h - mid[1])} fontSize={f2(Math.max(w, h) / 42)} textAnchor="middle" fill={up ? '#3fb950' : '#f85149'} dy="-0.4em">{noteText}</text>}
+            {showBendNotes && <text x={f2(bendLabelPos?.x ?? mid[0])} y={f2(bendLabelPos?.y ?? (h - mid[1]))} fontSize={f2(bendFontSize)} textAnchor="middle" fill={up ? '#3fb950' : '#f85149'} dy="-0.4em">{noteText}</text>}
           </g>;
         })}
         {(flat.forms ?? []).map((fm, k) => {
@@ -128,11 +153,12 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
           const centerPath = flatOpenPath(fm.centerline, h);
           const outlinePath = fm.outline.map(segs => flatLoopPath(segs, h)).join('');
           const lancePath = (fm.lanceCuts ?? []).map(segs => flatOpenPath(segs, h)).join('');
+          const formLabelPos = placedLabels.get(`form-${k}`);
           return <g key={`form-${k}`} aria-label={`Form ${fm.id} ${fm.endCondition} ${fm.direction}`}>
             {outlinePath && <path d={outlinePath} fill={color} fillOpacity={0.12} stroke={color} strokeWidth={Math.max(w, h) / 450} />}
             {centerPath && <path d={centerPath} fill="none" stroke={color} strokeWidth={Math.max(w, h) / 500} strokeDasharray={`${f2(Math.max(w, h) / 100)} ${f2(Math.max(w, h) / 140)}`} />}
             {lancePath && <path d={lancePath} fill="none" stroke="#f85149" strokeWidth={Math.max(w, h) / 380} />}
-            {showBendNotes && <text x={f2(fm.labelAt[0])} y={f2(h - fm.labelAt[1])} fontSize={f2(Math.max(w, h) / 46)} textAnchor="middle" fill={color} dy="-0.4em">{`FORM ${fm.direction.toUpperCase()} · ${fm.endCondition.toUpperCase()} ${f2(fm.width)}×${f2(fm.depth)}`}</text>}
+            {showBendNotes && <text x={f2(formLabelPos?.x ?? fm.labelAt[0])} y={f2(formLabelPos?.y ?? (h - fm.labelAt[1]))} fontSize={f2(formFontSize)} textAnchor="middle" fill={color} dy="-0.4em">{`FORM ${fm.direction.toUpperCase()} · ${fm.endCondition.toUpperCase()} ${f2(fm.width)}×${f2(fm.depth)}`}</text>}
           </g>;
         })}
       </svg>
