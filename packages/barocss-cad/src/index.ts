@@ -2112,3 +2112,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateShallowFootingBearing,
+  evaluateCantileverRetainingWall,
+  type ShallowFootingInput,
+  type ShallowFootingResult,
+  type RetainingWallInput,
+  type RetainingWallResult,
+} from './analysis/geotechnical-retaining-wall.js';
