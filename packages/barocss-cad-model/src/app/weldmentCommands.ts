@@ -3,7 +3,7 @@
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
-import type { Command, Ctx, Field } from './commands';
+import type { Command, Ctx, Field, HandleSpec } from './commands';
 import { refusal } from '../engine/refusal';
 import type { Vec3 as V3 } from '../doc/refTypes';
 
@@ -84,6 +84,34 @@ const endCapCommand: Command = {
     { key: 'fit', label: 'Fit', kind: 'choice', options: [{ value: 'over', label: 'Over the end' }, { value: 'inset', label: 'In the bore (a plug)' }] },
     { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 }],
   defaults: () => ({ end: 'end', fit: 'over', t: 4 }),
+  handles: (ctx, v): HandleSpec[] => {
+    const p = capPick(ctx);
+    if (typeof p === 'string') return [];
+    const t = Number(v.t ?? 4);
+    if (!Number.isFinite(t)) return [];
+    const bodyIdx = picked(ctx)[0];
+    const body = ctx.bodies[bodyIdx];
+    const node = ctx.doc.nodes[p.index];
+    if (!body || node?.kind !== 'frame') return [];
+    const sk = skeletonOf(ctx, node);
+    const seg = sk?.segments[p.member];
+    if (!sk || !seg) return [];
+    const p0 = sk.points[seg[0]], p1 = sk.points[seg[1]];
+    const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) return [];
+    const isStart = v.end === 'start';
+    const base = isStart ? p0 : p1;
+    const sign = (isStart ? -1 : 1) * (v.fit === 'inset' ? -1 : 1);
+    const dir: [number, number, number] = [(dx / len) * sign, (dy / len) * sign, (dz / len) * sign];
+    return [{
+      key: 't',
+      at: [base[0] + dir[0] * t, base[1] + dir[1] * t, base[2] + dir[2] * t],
+      dir,
+      min: 0.1,
+      step: 0.5,
+    }];
+  },
   build: (ctx, v) => {
     const p = capPick(ctx);
     if (typeof p === 'string') throw refusal('CAP_PICK', p);
@@ -119,6 +147,44 @@ const weldBeadCommand: Command = {
   defaults: (ctx): Record<string, string | number> => {
     const p = beadPick(ctx);
     return typeof p !== 'string' && 'gusset' in p ? { leg: 3 } : { end: typeof p === 'string' ? 'end' : p.end, leg: 3, inner: 'no' };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = beadPick(ctx);
+    if (typeof p === 'string') return [];
+    const leg = Number(v.leg ?? 3);
+    if (!Number.isFinite(leg)) return [];
+    const bodyIdx = picked(ctx)[0];
+    const body = ctx.bodies[bodyIdx];
+    if (!body) return [];
+    if ('gusset' in p) {
+      const b = body.mesh.bounds;
+      const c: [number, number, number] = [
+        (b.min[0] + b.max[0]) / 2,
+        (b.min[1] + b.max[1]) / 2,
+        (b.min[2] + b.max[2]) / 2,
+      ];
+      return [{ key: 'leg', at: [c[0], c[1], c[2] + leg], dir: [0, 0, 1], min: 0.1, step: 0.5 }];
+    }
+    const node = ctx.doc.nodes[p.frame];
+    if (node?.kind !== 'frame') return [];
+    const sk = skeletonOf(ctx, node);
+    const seg = sk?.segments[p.member];
+    if (!sk || !seg) return [];
+    const p0 = sk.points[seg[0]], p1 = sk.points[seg[1]];
+    const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) return [];
+    const isStart = v.end === 'start';
+    const base = isStart ? p0 : p1;
+    const sign = isStart ? 1 : -1;
+    const dir: [number, number, number] = [(dx / len) * sign, (dy / len) * sign, (dz / len) * sign];
+    return [{
+      key: 'leg',
+      at: [base[0] + dir[0] * leg, base[1] + dir[1] * leg, base[2] + dir[2] * leg],
+      dir,
+      min: 0.1,
+      step: 0.5,
+    }];
   },
   build: (ctx, v) => {
     const p = beadPick(ctx);
