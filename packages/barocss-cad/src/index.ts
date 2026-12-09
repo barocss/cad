@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeGasTransmissionPipeline,
+  type GasPipelineEquation,
+  type GasTransmissionPipelineInput,
+  type GasTransmissionPipelineResult,
+} from './analysis/gas-pipeline-weymouth-panhandle.js';
