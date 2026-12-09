@@ -452,7 +452,7 @@
 | `[DATUM_FIT]` | `chat` | … is not flat: its vertices are up to … mm off the best plane (at most … mm) |
 | `[DEAD_POINT]` | `robot` | at … the loop reaches a dead point (its passive joints lose a degree of freedom): past it the linkage would change branch |
 | `[DECIDED]` | `team` | … is already … |
-| `[DECIMATE_KEEP]` | `app` | Keep between 1 and 99% of the triangles. |
+| `[DECIMATE_KEEP]` | `app` | Target triangle count must be at least 4. |
 | `[DIRECTION_NOT_AXIS]` | `print` | the print direction (…) is not along X, Y or Z |
 | `[DIRECT_DEGREE]` | `engine` | The curve is already degree 5, the highest raised to. |
 | `[DIRECT_ID]` | `engine` | No free id prefix. |
