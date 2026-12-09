@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTwoWheelMaxMoment,
+  computeTwoWheelMaxDeflectionMM,
+  analyzeCraneRunwayGirder,
+  type CraneServiceClass,
+  type CraneRunwayGirderInput,
+  type CraneRunwayGirderResult,
+} from './analysis/crane-runway-girder.js';
