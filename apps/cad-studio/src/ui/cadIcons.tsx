@@ -292,6 +292,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-coil': <>{line('M6 6.5C6 4.8 18 4.8 18 6.5C18 8.2 6 8.2 6 10.5C6 12.2 18 12.2 18 14C18 15.8 6 15.8 6 18C6 19.6 18 19.6 18 18')}{ac('M6 10.5C6 8.8 18 8.8 18 10.5M6 14.5C6 12.8 18 12.8 18 14.5')}</>,
   'cad-capsule': <>{face('M7 8a5 5 0 0 1 10 0v8a5 5 0 0 1-10 0z', TONE.right)}{line('M7 8a5 5 0 0 1 10 0v8a5 5 0 0 1-10 0z')}{ac('M7 8c1.5 1.3 8.5 1.3 10 0M7 16c1.5 1.3 8.5 1.3 10 0')}</>,
   'cad-web': <>{face('M3 6l9-3 9 3v12l-9 3-9-3z', TONE.right)}{line('M3 6l9 3 9-3M12 9v12M3 6l9-3 9 3v12l-9 3-9-3z')}{ac('M6 10.5l12 4M6 14.5l12-4M9 8v9M15 8v9')}</>,
+  'cad-ellipsoid': <><ellipse cx="12" cy="12" rx="9.5" ry="6" style={tone(TONE.right)} /><ellipse cx="12" cy="12" rx="9.5" ry="2.2" className="ac" /><ellipse cx="12" cy="12" rx="3.4" ry="6" strokeOpacity={0.55} /></>,
   'cad-internal-gear': (() => {
     const bore: XY[] = [];
     for (let k = 0; k < 8; k++) for (const [offset, radius] of [[-.22, 8], [-.14, 5.8], [.14, 5.8], [.22, 8]]) { const a = k * Math.PI / 4 + offset; bore.push([12 + radius * Math.cos(a), 12 + radius * Math.sin(a)]); }
