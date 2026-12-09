@@ -1011,6 +1011,7 @@ export function editFieldsCore(
         number('ribThickness', 'Rib thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).ribThickness ?? 1.6), (n, ribThickness) => ({ ...(n as typeof node), ribThickness }));
         number('ribHeight', 'Rib height', 'mm', (n, ctx) => ctx.num((n as typeof node).ribHeight ?? (n as typeof node).height), (n, ribHeight) => ({ ...(n as typeof node), ribHeight }));
         number('ribLength', 'Rib length', 'mm', (n, ctx) => ctx.num((n as typeof node).ribLength ?? 5), (n, ribLength) => ({ ...(n as typeof node), ribLength }));
+        number('ribAngle', 'Rib angle', '°', n => (n as typeof node).ribAngle ?? 0, (n, ribAngle) => ({ ...(n as typeof node), ribAngle }));
       }
       break;
     case 'lip-groove':
@@ -1056,6 +1057,12 @@ export function editFieldsCore(
       number('rimWidth', 'Rim width', 'mm', (n, ctx) => ctx.num((n as typeof node).rimWidth ?? 2), (n, rimWidth) => ({ ...(n as typeof node), rimWidth }));
       number('sparWidth', 'Spar width', 'mm', (n, ctx) => ctx.num((n as typeof node).sparWidth), (n, sparWidth) => ({ ...(n as typeof node), sparWidth }));
       number('slotWidth', 'Slot width', 'mm', (n, ctx) => ctx.num((n as typeof node).slotWidth), (n, slotWidth) => ({ ...(n as typeof node), slotWidth }));
+      number('depth', 'Cut depth (0: through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
       if (node.pattern === 'radial') {
         number('spokeCount', 'Radial spars', undefined, n => (n as typeof node).spokeCount ?? 6, (n, spokeCount) => ({ ...(n as typeof node), spokeCount }), { min: 3, max: 16 });
       }

@@ -108,6 +108,7 @@ export const mountingBossCommand: Command = {
       ribThickness: 1.6,
       ribHeight: 9,
       ribLength: 5,
+      ribAngle: 0,
       x: picked?.uv[0] ?? 0,
       y: picked?.uv[1] ?? 0,
     };
@@ -125,6 +126,7 @@ export const mountingBossCommand: Command = {
       { key: 'ribThickness', label: 'Rib thickness', kind: 'mm', min: 0.1, when: () => ribs },
       { key: 'ribHeight', label: 'Rib height', kind: 'mm', min: 0.1, when: () => ribs },
       { key: 'ribLength', label: 'Rib length', kind: 'mm', min: 0.1, when: () => ribs },
+      { key: 'ribAngle', label: 'Rib angle', kind: 'deg', min: -180, max: 180, step: 15, when: () => ribs },
       { key: 'x', label: 'Centre U', kind: 'mm' },
       { key: 'y', label: 'Centre V', kind: 'mm' },
     ];
@@ -173,6 +175,7 @@ export const mountingBossCommand: Command = {
     const ribThickness = Number(v.ribThickness ?? 1.6);
     const ribHeight = Number(v.ribHeight ?? height * 0.75);
     const ribLength = Number(v.ribLength ?? outerDiameter * 0.5);
+    const ribAngle = Number(v.ribAngle ?? 0);
     const x = Number(v.x), y = Number(v.y);
     const node: MountingBossNode = {
       kind: 'mounting-boss',
@@ -183,7 +186,7 @@ export const mountingBossCommand: Command = {
       height,
       ...(holeDiameter > 0 ? { holeDiameter, holeDepth } : {}),
       ...(draft > 0 ? { draft } : {}),
-      ...(ribCount > 0 ? { ribCount, ribThickness, ribHeight, ribLength } : {}),
+      ...(ribCount > 0 ? { ribCount, ribThickness, ribHeight, ribLength, ...(ribAngle !== 0 ? { ribAngle } : {}) } : {}),
     };
     return withNode(ctx.doc, node);
   },
@@ -345,6 +348,7 @@ export const ventCommand: Command = {
       rimWidth: 2,
       sparWidth: 2,
       slotWidth: 3,
+      depth: 0,
       spokeCount: 6,
       angle: 0,
       x: picked?.uv[0] ?? 0,
@@ -378,6 +382,7 @@ export const ventCommand: Command = {
       { key: 'rimWidth', label: 'Rim width', kind: 'mm', min: 0, step: 0.5 },
       { key: 'sparWidth', label: 'Spar width', kind: 'mm', min: 0.2, step: 0.2 },
       { key: 'slotWidth', label: 'Slot width', kind: 'mm', min: 0.3, step: 0.2 },
+      { key: 'depth', label: 'Cut depth (0: through)', kind: 'mm', min: 0, step: 0.5 },
       { key: 'spokeCount', label: 'Radial spars', kind: 'count', min: 3, max: 16, when: () => pattern === 'radial' },
       { key: 'angle', label: 'Pattern angle', kind: 'deg', min: -180, max: 180, step: 15 },
       { key: 'x', label: 'Centre U', kind: 'mm', when: () => !hasSketch },
@@ -444,6 +449,7 @@ export const ventCommand: Command = {
       rimWidth: Number(v.rimWidth ?? 2),
       sparWidth: Number(v.sparWidth),
       slotWidth: Number(v.slotWidth),
+      ...(Number(v.depth ?? 0) > 0 ? { depth: Number(v.depth) } : {}),
       ...(Number(v.angle ?? 0) !== 0 ? { angle: Number(v.angle) } : {}),
       ...(pattern === 'radial' ? { spokeCount: Math.round(Number(v.spokeCount ?? 6)) } : {}),
     };

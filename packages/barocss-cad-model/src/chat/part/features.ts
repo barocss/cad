@@ -158,7 +158,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   },
   'mounting-boss': {
     selection: 'faces: [one planar face on a solid body]',
-    values: { outerDiameter: 'outer diameter in mm', height: 'boss height in mm', holeDiameter: 'pilot hole diameter in mm (0 for solid)', holeDepth: 'pilot hole depth in mm', draft: 'draft angle in degrees (0–25)', ribCount: 'radial stiffening rib count (0–12)', ribThickness: 'rib wall thickness in mm', ribHeight: 'rib height in mm', ribLength: 'rib radial length beyond outer radius in mm', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+    values: { outerDiameter: 'outer diameter in mm', height: 'boss height in mm', holeDiameter: 'pilot hole diameter in mm (0 for solid)', holeDepth: 'pilot hole depth in mm', draft: 'draft angle in degrees (0–25)', ribCount: 'radial stiffening rib count (0–12)', ribThickness: 'rib wall thickness in mm', ribHeight: 'rib height in mm', ribLength: 'rib radial length beyond outer radius in mm', ribAngle: 'rib angular orientation offset in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
   },
   'lip-groove': {
     selection: 'faces: [one open planar rim face of a shelled enclosure body]',
@@ -170,7 +170,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   },
   vent: {
     selection: 'faces: [one planar wall face on a solid body] (optionally with one boundary sketch)',
-    values: { pattern: 'linear | honeycomb | radial', boundary: 'rectangle | circle', width: 'boundary width or circle diameter in mm', height: 'boundary height in mm', rimWidth: 'solid outer rim width in mm', sparWidth: 'solid rib/spar width in mm', slotWidth: 'opening slot/cell width in mm', spokeCount: 'radial spoke count (3–16, radial only)', angle: 'pattern rotation angle in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+    values: { pattern: 'linear | honeycomb | radial', boundary: 'rectangle | circle', width: 'boundary width or circle diameter in mm', height: 'boundary height in mm', rimWidth: 'solid outer rim width in mm', sparWidth: 'solid rib/spar width in mm', slotWidth: 'opening slot/cell width in mm', depth: 'recessed blind cut depth in mm (0 or omitted for through-wall)', spokeCount: 'radial spoke count (3–16, radial only)', angle: 'pattern rotation angle in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
   },
   'cell-grid': {
     selection: 'faces: [one planar, cylindrical, or smooth curved face on a solid body] (optionally with one planar boundary sketch)',
