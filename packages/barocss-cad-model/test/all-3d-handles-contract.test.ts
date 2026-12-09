@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { starterDoc } from '../src/doc';
+import { evaluateDoc } from '../src/engine/evaluate';
+import { commands, type Ctx, type HandleSpec } from '../src/app/commands';
+
+const REQUIRED_3D_HANDLED_COMMANDS = [
+  // Core Solid & Profile
+  'extrude',
+  'thin-extrude',
+  'revolve',
+  'hole',
+  'fillet',
+  'chamfer',
+  'shell',
+  'draft',
+  'offset-face',
+  'transform-face',
+  'rib',
+  // Construction Planes
+  'offset-plane',
+  'plane-at-angle',
+  'plane-along-path',
+  // Plastic & Enclosure
+  'mounting-boss',
+  'lip-groove',
+  'snap-fit',
+  'vent',
+  // Mesh & Print
+  'hollow',
+  'lattice',
+  'split-bed',
+  // Surface
+  'ruled-surface',
+  'trim-surface',
+  'extend-surface',
+  'surface-emboss',
+  'thicken',
+  // Sheet Metal
+  'sheet-plate',
+  'sheet-profile',
+  'sheet-flange',
+  'sheet-bead',
+  'sheet-perforate',
+  // Joinery & Weldments
+  'tab-and-slot',
+  'dogbone',
+  'end-cap',
+  'weld-bead',
+  // Detail & Text
+  'cell-grid',
+  'cylindrical-wrap',
+  'text',
+  'text-relief',
+  'profile-relief',
+] as const;
+
+function assertValidHandle(commandId: string, h: HandleSpec) {
+  assert.ok(typeof h.key === 'string' && h.key.length > 0, `${commandId}: handle key must be non-empty`);
+  assert.equal(h.at.length, 3, `${commandId}.${h.key}: at must be 3D`);
+  assert.equal(h.dir.length, 3, `${commandId}.${h.key}: dir must be 3D`);
+  assert.ok(h.at.every(Number.isFinite), `${commandId}.${h.key}: at must be finite`);
+  assert.ok(h.dir.every(Number.isFinite), `${commandId}.${h.key}: dir must be finite`);
+  const dLen = Math.hypot(h.dir[0], h.dir[1], h.dir[2]);
+  assert.ok(dLen > 1e-4, `${commandId}.${h.key}: dir must be non-zero (got ${dLen})`);
+  if (h.arc) {
+    assert.ok(h.arc.centre.every(Number.isFinite), `${commandId}.${h.key}: arc.centre must be finite`);
+    assert.ok(h.arc.axis.every(Number.isFinite), `${commandId}.${h.key}: arc.axis must be finite`);
+    assert.ok(h.arc.from.every(Number.isFinite), `${commandId}.${h.key}: arc.from must be finite`);
+  }
+}
+
+test('all 40 core interactive modeling commands expose handles()', () => {
+  const missing: string[] = [];
+  for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
+    const cmd = commands.find(c => c.id === id);
+    if (!cmd) {
+      missing.push(`${id} (not registered)`);
+    } else if (typeof cmd.handles !== 'function') {
+      missing.push(`${id} (missing handles())`);
+    }
+  }
+  assert.deepEqual(missing, [], `Commands missing 3D viewport handles: ${missing.join(', ')}`);
+});
+
+test('all available 3D-handled commands on starter Bracket-01 emit finite, non-degenerate HandleSpecs matching declared fields', () => {
+  const doc = starterDoc();
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok && ev.bodies.length === 1);
+
+  const topFace = ev.bodies[0].mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.9);
+  const topEdge = ev.bodies[0].mesh.edges.find(e => e.straight && e.names.some(n => n.includes('top')));
+  assert.ok(topFace && topEdge);
+  const topEdgeIdx = ev.bodies[0].mesh.edges.indexOf(topEdge);
+
+  const contexts: readonly Ctx[] = [
+    { doc, bodies: ev.bodies, selection: { bodies: [0], faces: [], edges: [], sketches: [] } },
+    { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: topFace.index }], edges: [], sketches: [] } },
+    { doc, bodies: ev.bodies, selection: { bodies: [], faces: [], edges: [{ body: 0, edge: topEdgeIdx }], sketches: [] } },
+  ];
+
+  let checkedHandles = 0;
+  for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
+    const cmd = commands.find(c => c.id === id);
+    if (!cmd?.handles || !cmd.defaults || !cmd.fields) continue;
+    for (const ctx of contexts) {
+      if (!cmd.available(ctx).ok) continue;
+      const values = cmd.defaults(ctx);
+      const fieldKeys = new Set(cmd.fields(ctx, values).map(f => f.key));
+      const hs = cmd.handles(ctx, values);
+      for (const h of hs) {
+        assertValidHandle(id, h);
+        assert.ok(fieldKeys.has(h.key), `${id}: handle key "${h.key}" must exist in fields()`);
+        if (h.pair) {
+          assert.ok(fieldKeys.has(h.pair.key), `${id}: handle pair.key "${h.pair.key}" must exist in fields()`);
+        }
+        if (h.flipOnZero) {
+          assert.ok(fieldKeys.has(h.flipOnZero.key), `${id}: handle flipOnZero.key "${h.flipOnZero.key}" must exist in fields()`);
+        }
+        checkedHandles++;
+      }
+    }
+  }
+  assert.ok(checkedHandles >= 20, `expected at least 20 live HandleSpecs verified on Bracket-01, got ${checkedHandles}`);
+});
