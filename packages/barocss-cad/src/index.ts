@@ -2112,3 +2112,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  iso14644MaxParticleCount,
+  evaluateCleanroomHepaAirflow,
+  type IsoCleanroomClass,
+  type CleanroomHepaInput,
+  type CleanroomHepaResult,
+} from './analysis/cleanroom-hepa-airflow.js';
