@@ -134,7 +134,7 @@ export const surfaceEmbossCommand: Command = {
   fields: ctx => fields(ctx, true),
   defaults: ctx => ({
     source: typeof resolveSketchPick(ctx, {}) === 'number' ? 'sketch' : 'text',
-    text: '',
+    text: 'BAROCSS',
     font: '',
     size: 8,
     tracking: 0,

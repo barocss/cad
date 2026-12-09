@@ -341,8 +341,7 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
               borderRadius: 8,
               background: 'rgba(255,255,255,0.025)',
               border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
-              overflowWrap: 'anywhere',
-              wordBreak: 'break-word',
+              overflowWrap: 'break-word',
             }}
           >
             <Suspense fallback={null}>
