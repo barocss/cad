@@ -1,6 +1,5 @@
 import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { carrySelection, patchValues, type Command, type Selection, type Values } from '@barocss/cad-model/app/commands';
-import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
 import { bodyKey, prefixDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Active } from '../app/commandState';
@@ -8,6 +7,7 @@ import type { FontUpload } from '../app/fontUpload';
 import { LINKED_INSET_EXTRUDE } from '../app/roundedInsetCommand';
 import { SHARED_HOLE_LAYOUT_EDIT } from '../app/sharedHoleLayout';
 import { emptySel } from '../app/studioConstants';
+import { shouldClearSelectionAfterApply } from './postApplySelection';
 import type { StudioNotice } from '../app/studioNotice';
 import { commandApplyReadiness, type createCommandApplyQueue } from './commandApply';
 import type { useCommandPreview } from './useCommandPreview';
@@ -111,7 +111,7 @@ export function useStudioCommandApply({ command, model, view, draft }: StudioCom
       return;
     }
     if (!commitApply(active.cmd.id, next)) return;
-    const clearSelection = active.cmd.id === 'offset-face' || active.cmd.id === 'delete-face' || active.cmd.id === 'replace-face' || active.cmd.id === 'replace-face-edit' || active.cmd.id === OFFSET_FACE_EDIT || active.cmd.id === 'fill-feature-pattern' || active.cmd.id === 'curve-feature-pattern';
+    const clearSelection = shouldClearSelectionAfterApply(active.cmd.id);
     if (clearSelection) setSelection(emptySel);
     if (active.cmd.id === 'thicken' || active.cmd.id === 'sew') setDirectSel([]);
     // A placed instance supplies its own bodies after evaluation.
