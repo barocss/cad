@@ -2112,3 +2112,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateInductionMotorSteinmetz,
+  type InductionMotorInput,
+  type InductionMotorResult,
+} from './analysis/induction-motor-steinmetz.js';
