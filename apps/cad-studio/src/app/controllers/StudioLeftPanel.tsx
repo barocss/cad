@@ -166,7 +166,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
         />
       ) : null}
       specsContent={panelVisible && leftPanelTab === 'specs' && browserPanelsProps ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className="muted small" style={{ padding: 12 }}>Loading specs…</div>}>
           <ParametersPanel
             doc={doc}
             bodies={bodies}
@@ -188,7 +188,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
         </Suspense>
       ) : null}
       versionsContent={panelVisible && leftPanelTab === 'versions' && browserPanelsProps ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className="muted small" style={{ padding: 12 }}>Loading versions…</div>}>
           {versionsVisible && (
             <VersionsPanel
               project={project}
