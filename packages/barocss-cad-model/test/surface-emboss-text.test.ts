@@ -91,3 +91,42 @@ test('#2259 surface-emboss defaults to Text (BAROCSS) on face-only pick even whe
   const faceAndSketchCtx: Ctx = { doc, bodies: ev.bodies, selection: { faces: [{ body: 0, face: 0 }], edges: [], bodies: [], sketches: [0] } };
   assert.equal(cmd.defaults!(faceAndSketchCtx).source, 'sketch');
 });
+
+test('#2293 surface-emboss auto-places default Text inside Bracket-01 top face and vertical side faces with 3D Origin puck handle', async () => {
+  const font = await loadFont();
+  const cmd = commandById('surface-emboss')!;
+
+  // 1) Bracket-01 top face (n1.top with central Ø8 hole): default placement must succeed with zero SURFACE_EMBOSS_MISS!
+  const bracket = starterDoc();
+  const bEv = evaluateDoc(bracket, bracket.nodes.length - 1);
+  assert.ok(bEv.ok, bEv.ok ? '' : bEv.error.detail);
+  const topIdx = bEv.bodies[0].mesh.faces.findIndex(f => f.name === 'n1.top');
+  assert.ok(topIdx >= 0);
+
+  const topCtx: Ctx = { doc: bracket, bodies: bEv.bodies, selection: { faces: [{ body: 0, face: topIdx }], edges: [], bodies: [] } };
+  const topDefs = cmd.defaults!(topCtx);
+  assert.equal(topDefs.source, 'text');
+  assert.ok(Number(topDefs.textX) > 0 && Number(topDefs.textY) > 0, `expected interior origin, got (${topDefs.textX}, ${topDefs.textY})`);
+
+  const handles = cmd.handles!(topCtx, topDefs);
+  assert.deepEqual(handles.map(h => h.key), ['depth', 'textX']);
+  assert.equal(handles[1].pair?.key, 'textY');
+
+  const builtTop = cmd.build!(topCtx, { ...topDefs, font: JSON.stringify(font) });
+  const evalTop = evaluateDoc(builtTop, builtTop.nodes.length - 1);
+  assert.ok(evalTop.ok, evalTop.ok ? '' : evalTop.error.detail);
+  assert.ok(evalTop.bodies[0].volume > bEv.bodies[0].volume, 'expected embossed BAROCSS volume to exceed base Bracket-01 volume');
+
+  // 2) Vertical side face on a box: auto-orients text plane and succeeds with default values
+  const boxDoc = part().box({ w: 60, d: 30, h: 16 }).doc;
+  const boxEv = evaluateDoc(boxDoc, boxDoc.nodes.length - 1);
+  assert.ok(boxEv.ok);
+  const sideIdx = boxEv.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && Math.abs(f.normal[1]) > 0.9);
+  assert.ok(sideIdx >= 0);
+  const sideCtx: Ctx = { doc: boxDoc, bodies: boxEv.bodies, selection: { faces: [{ body: 0, face: sideIdx }], edges: [], bodies: [] } };
+  const sideDefs = cmd.defaults!(sideCtx);
+  const builtSide = cmd.build!(sideCtx, { ...sideDefs, font: JSON.stringify(font) });
+  const evalSide = evaluateDoc(builtSide, builtSide.nodes.length - 1);
+  assert.ok(evalSide.ok, evalSide.ok ? '' : evalSide.error.detail);
+  assert.ok(evalSide.bodies[0].volume > boxEv.bodies[0].volume);
+});
