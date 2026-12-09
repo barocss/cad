@@ -908,7 +908,7 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 
 :root[data-theme='light'] {
   --bg: #e9edf1; --panel: rgba(255, 255, 255, 0.94); --panel-solid: #ffffff; --line: #cfd5dc; --line-soft: #dde2e7;
-  --text: #1b232c; --text-2: #34404c; --muted: #66717e; --accent: #c9961e; --accent-ink: #ffffff; --accent-soft: #fbf0d4;
+  --text: #1b232c; --text-2: #34404c; --muted: #66717e; --accent: #c9961e; --accent-ink: #1b232c; --accent-soft: #fbf0d4;
   --selection: #007f9e; --selection-hover: #388599; --selection-soft: #d7f2f7; --selection-ring: #ffffff;
   --warn-soft: #fff1e6; color-scheme: light;
 }
