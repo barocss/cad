@@ -2085,3 +2085,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  DIN_6885_PARALLEL_KEYS,
+  lookupDin6885Key,
+  analyzeParallelKeyJoint,
+  analyzeInvoluteSplineJoint,
+  analyzeCrossPinShearJoint,
+  type Din6885KeyRow,
+  type ParallelKeyJointSpec,
+  type ParallelKeyJointResult,
+  type InvoluteSplineJointSpec,
+  type InvoluteSplineJointResult,
+  type CrossPinShearJointSpec,
+  type CrossPinShearJointResult,
+} from './machine/key-spline-joint.js';
