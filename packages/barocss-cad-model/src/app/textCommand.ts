@@ -4,7 +4,7 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { fontSourceError, readFontSource, type FontSource } from '../engine/font/source';
 import { hasBlob } from '../engine/blobs';
 import { refusal } from '../engine/refusal';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type TextNode = Extract<ModelNode, { kind: 'text' }>;
 type DimensionKey = 'size' | 'height' | 'tracking';
@@ -65,7 +65,20 @@ function build(ctx: Ctx, values: Values): StudioDoc {
 export const textCommand: Command = {
   id: 'text', label: 'Text', icon: 'text_fields', group: 'create',
   hint: 'Create solid text from a TrueType font file', keywords: 'letters font typography ttf text',
-  available: () => OK, fields: creationFields, defaults, build,
+  available: () => OK, fields: creationFields, defaults,
+  handles: (_ctx, v): HandleSpec[] => {
+    const height = Number(v.height ?? 2);
+    const size = Number(v.size ?? 10);
+    const out: HandleSpec[] = [];
+    if (Number.isFinite(height)) {
+      out.push({ key: 'height', at: [0, 0, height], dir: [0, 0, 1], min: 0.1, max: 10000, step: 0.5 });
+    }
+    if (Number.isFinite(size)) {
+      out.push({ key: 'size', at: [0, size, 0], dir: [0, 1, 0], min: 1, max: 10000, step: 1 });
+    }
+    return out;
+  },
+  build,
 };
 
 function isBound(node: TextNode, key: string): boolean {

@@ -5,7 +5,7 @@ import type { CellGridNode } from '../doc/nodeTypes';
 import type { DisplayFace } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { pickedSketches } from './profiles';
 
 interface SelectedCellGridFace {
@@ -63,6 +63,77 @@ export const cellGridCommand: Command = {
       width: 30,
       height: 30,
     };
+  },
+  handles: (ctx, values): HandleSpec[] => {
+    const picked = selectedCellGridFace(ctx);
+    if (!picked) return [];
+    const face = picked.face;
+    const rawN = face.exact?.kind === 'plane' ? face.exact.n : face.normal;
+    const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]);
+    if (nLen < 1e-6) return [];
+    const n: [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
+    const seed: [number, number, number] = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+    const dotSN = seed[0] * n[0] + seed[1] * n[1] + seed[2] * n[2];
+    const ux = seed[0] - dotSN * n[0], uy = seed[1] - dotSN * n[1], uz = seed[2] - dotSN * n[2];
+    const uLen = Math.hypot(ux, uy, uz) || 1;
+    const u: [number, number, number] = [ux / uLen, uy / uLen, uz / uLen];
+    const v: [number, number, number] = [
+      n[1] * u[2] - n[2] * u[1],
+      n[2] * u[0] - n[0] * u[2],
+      n[0] * u[1] - n[1] * u[0],
+    ];
+    const c = face.centroid;
+    const out: HandleSpec[] = [];
+    const mode = String(values.mode ?? 'raised');
+    const through = String(values.through ?? 'no') === 'yes';
+    const depth = Number(values.depth ?? 1.2);
+    if ((mode === 'raised' || !through) && Number.isFinite(depth)) {
+      const sign = mode === 'cut' ? -1 : 1;
+      const dir: [number, number, number] = [n[0] * sign, n[1] * sign, n[2] * sign];
+      out.push({
+        key: 'depth',
+        at: [c[0] + dir[0] * depth, c[1] + dir[1] * depth, c[2] + dir[2] * depth],
+        dir,
+        min: 0.1,
+        step: 0.2,
+        flipOnZero: { key: 'mode', normal: 'raised', flipped: 'cut', minAbs: 0.1 },
+      });
+    }
+    const cellSize = Number(values.cellSize ?? 3.5);
+    if (Number.isFinite(cellSize)) {
+      out.push({
+        key: 'cellSize',
+        at: [c[0] + u[0] * (cellSize / 2), c[1] + u[1] * (cellSize / 2), c[2] + u[2] * (cellSize / 2)],
+        dir: u,
+        scale: 2,
+        min: 0.2,
+        step: 0.5,
+      });
+    }
+    const boundary = String(values.boundary ?? 'face');
+    const width = Number(values.width ?? 30);
+    const height = Number(values.height ?? 30);
+    if ((boundary === 'rectangle' || boundary === 'circle') && Number.isFinite(width)) {
+      out.push({
+        key: 'width',
+        at: [c[0] + u[0] * (width / 2), c[1] + u[1] * (width / 2), c[2] + u[2] * (width / 2)],
+        dir: u,
+        scale: 2,
+        min: 1,
+        step: 1,
+      });
+    }
+    if (boundary === 'rectangle' && Number.isFinite(height)) {
+      out.push({
+        key: 'height',
+        at: [c[0] + v[0] * (height / 2), c[1] + v[1] * (height / 2), c[2] + v[2] * (height / 2)],
+        dir: v,
+        scale: 2,
+        min: 1,
+        step: 1,
+      });
+    }
+    return out;
   },
   fields: (ctx, values): Field[] => {
     const picked = selectedCellGridFace(ctx);
