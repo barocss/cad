@@ -1704,7 +1704,7 @@ const allCommands: Command[] = [
       }
       return ok;
     },
-    build: ctx => {
+    build: (ctx, v) => {
       const picked = selectedBodies(ctx.selection);
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
         throw refusal('VALUE', 'Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
@@ -1727,7 +1727,13 @@ const allCommands: Command[] = [
         }
       }
       const [a, b] = refs;
-      const node: ModelNode = kind === 'difference' ? { kind, parent: a, tool: b } : { kind, left: a, right: b };
+      const rawKeep: unknown = v?.keepTool;
+      const keepTool = kind !== 'union' && (rawKeep === true || rawKeep === 'yes' || rawKeep === 'keep');
+      const node: ModelNode = kind === 'difference'
+        ? { kind, parent: a, tool: b, ...(keepTool ? { keepTool: true } : {}) }
+        : kind === 'intersect'
+          ? { kind, left: a, right: b, ...(keepTool ? { keepTool: true } : {}) }
+          : { kind, left: a, right: b };
       const nextIndex = ctx.doc.nodes.length;
       const nextDoc = withNode(ctx.doc, node);
       if (kind === 'intersect') {
@@ -1739,6 +1745,31 @@ const allCommands: Command[] = [
       return nextDoc;
     },
   })),
+  {
+    id: 'subtract-keep-tool',
+    label: 'Subtract (keep tool)',
+    icon: 'cad-subtract',
+    hint: 'Cut the second body out of the first while keeping the tool body in the part',
+    group: 'combine',
+    keywords: 'boolean subtract cut keep tool cutter cavity mold',
+    available: ctx => {
+      const picked = selectedBodies(ctx.selection);
+      if (picked.length !== 2) return no('Select two bodies (Shift-click the cutter body second).');
+      if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
+        return no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+      }
+      return ok;
+    },
+    build: ctx => {
+      const picked = selectedBodies(ctx.selection);
+      if (picked.length !== 2) throw refusal('VALUE', 'Select two solid bodies: target first, cutter second.');
+      if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
+        throw refusal('VALUE', 'Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+      }
+      const [a, b] = picked.map(i => refOf(ctx.bodies[i]));
+      return withNode(ctx.doc, { kind: 'difference', parent: a, tool: b, keepTool: true });
+    },
+  },
   { id: 'interference', label: 'Interference', icon: 'cad-interference', hint: 'Where bodies overlap, and by how much (the picked bodies, or all of them)', group: 'inspect', keywords: 'clash collision overlap check',
     available: ctx => (ctx.bodies.length + (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0)) > 1 ? ok : no('Interference needs two or more bodies.'), action: 'interference' },
   // (Roadmap 10 ⑤: a hole or pocket across placed parts, made in the assembly; the HUD is the studio's, the cut the model's, assembly/cuts.ts.)

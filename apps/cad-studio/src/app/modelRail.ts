@@ -22,6 +22,7 @@ const centerBetweenFaces = findCmd('center-between-faces');
 const snapMove = findCmd('snap-move');
 const union = findCmd('union');
 const difference = findCmd('difference');
+const subtractKeepTool = findCmd('subtract-keep-tool');
 const intersect = findCmd('intersect');
 const interference = findCmd('interference');
 const planeAlongPath = findCmd('plane-along-path');
@@ -38,8 +39,8 @@ const constructAxis = findCmd('construct-axis');
 /** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
 
-/** The 3 boolean commands exposed via the Design rail's Boolean slot and 2-body chips. */
-export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, intersect];
+/** The boolean commands exposed via the Design rail's Boolean slot and 2-body chips. */
+export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, subtractKeepTool, intersect];
 
 /** The construction plane, point, and axis commands exposed in the Design rail's Construction menu. */
 export const CONSTRUCTION_PLANE_COMMANDS: readonly Command[] = [

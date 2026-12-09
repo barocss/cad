@@ -234,8 +234,8 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return parts.join(' · ');
     }
     case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
-    case 'intersect': return 'Intersect';
-    case 'difference': return 'Subtract';
+    case 'intersect': return node.keepTool ? 'Intersect (keep tool)' : 'Intersect';
+    case 'difference': return node.keepTool ? 'Subtract (keep tool)' : 'Subtract';
     case 'rib': {
       const faces = Object.entries(node.sigs ?? {});
       if (faces.length !== 1) return 'Rib';

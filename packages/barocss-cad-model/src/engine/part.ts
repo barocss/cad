@@ -241,8 +241,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       }
       return { ...at, kind: 'revolve', sketch: id(node.sketch), axis: { origin: node.origin ?? [0, 0], direction: node.dir ?? node.axis }, angle, ...(startAngle !== 0 ? { startAngle } : {}) };
     }
-    case 'union': case 'intersect': return { ...at, kind: node.kind, target: ref(node.left), tool: ref(node.right) };
-    case 'difference': return { ...at, kind: 'difference', target: ref(node.parent), tool: ref(node.tool) };
+    case 'union': return { ...at, kind: 'union', target: ref(node.left), tool: ref(node.right) };
+    case 'intersect': return { ...at, kind: 'intersect', target: ref(node.left), tool: ref(node.right), ...(node.keepTool ? { keepTool: true } : {}) };
+    case 'difference': return { ...at, kind: 'difference', target: ref(node.parent), tool: ref(node.tool), ...(node.keepTool ? { keepTool: true } : {}) };
     case 'rib': return { ...at, kind: 'rib', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max) };
     case 'cylindrical-wrap': {
       const name = node.faces[0], signature = node.sigs?.[name];

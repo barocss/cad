@@ -1369,7 +1369,19 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'union': case 'difference': case 'intersect': {
       // (An operand may be empty — an intersection that met nothing, as agents' trees do: the Booleans' algebra holds,
       // A ∪ ∅ = A, A − ∅ = A, ∅ − B = A ∩ ∅ = ∅, where it was refused. L4 fuzz, D190.)
-      const target = solids(f.target, 'target', true), tool = solids(f.tool, 'tool', true), op = f.kind === 'intersect' ? 'intersection' : f.kind;
+      if (f.keepTool !== undefined && typeof f.keepTool !== 'boolean') fail('INPUT', 'keepTool must be true or false');
+      const keepTool = f.keepTool === true && (f.kind === 'difference' || f.kind === 'intersect');
+      const target = solids(f.target, 'target', true);
+      let tool: readonly Part[];
+      if (keepTool) {
+        const rec = ref(f.tool, 'tool');
+        const res = rec.result;
+        if (res.kind !== 'solid') return fail('REFERENCE', `tool: ${rec.id} is a sketch, not a body`);
+        tool = rec.part === null ? res.parts : [res.parts[rec.part]];
+      } else {
+        tool = solids(f.tool, 'tool', true);
+      }
+      const op = f.kind === 'intersect' ? 'intersection' : f.kind;
       const source = op === 'difference' && target.length === 1 && tool.length === 1 ? ref(f.target, 'circular join source') : undefined;
       const retainCircular = source?.author?.kind === 'sweep-curve' && source.author.mode === 'exact'
         && source.result.kind === 'solid' && source.result.parts.length === 1 && source.result.parts[0] === target[0]

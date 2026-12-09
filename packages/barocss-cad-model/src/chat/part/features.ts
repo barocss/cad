@@ -356,8 +356,9 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   'split-bed': { selection: 'none: the part (one body); the printer and print direction (axis-aligned) decide the bed', values: { printer: 'printer profile id (defaults to the document printer or a built-in printer whose bed the part exceeds)', connector: 'dowel (a separate pin, a bore in both pieces) | plug (a pin made one with the lower piece)', d: 'pin diameter', length: 'pin length (half in each piece)', count: 'connectors per cut, 1–8', fit: 'radial clearance of each bore over its pin (default: the printing process\u2019s fit gap)', wall: 'least material round a bore' } },
   split: { selection: 'bodies: [one body]', values: { axis: 'normal of the cutting plane: x | y | z | n (any direction: nx, ny, nz)', at: 'plane position (axis n: the value of nx·x + ny·y + nz·z on the plane — x + y = at for 1, 1, 0, a mitre)', nx: 'axis n: the normal\'s X', ny: 'its Y', nz: 'its Z' } },
   union: { selection: 'bodies: [two or more bodies]', values: {} },
-  difference: { selection: 'bodies: [body to cut, tool body]', values: {} },
-  intersect: { selection: 'bodies: [two bodies]', values: {} },
+  difference: { selection: 'bodies: [body to cut, tool body]', values: { keepTool: 'optional boolean: true keeps the tool body alongside the cut result' } },
+  'subtract-keep-tool': { selection: 'bodies: [body to cut, tool body]', values: {} },
+  intersect: { selection: 'bodies: [two bodies]', values: { keepTool: 'optional boolean: true keeps the second (tool) body alongside the intersection' } },
   'explode-text': {
     selection: 'Select a text feature or a sketch containing unexploded text (or omit selection when target is given).',
     values: {
