@@ -2081,3 +2081,20 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  HEATSINK_MATERIALS,
+  solveThermalResistanceNetwork,
+  analyzeHeatSinkFinArray,
+  optimizeHeatSinkFinCount,
+  type ThermalNetworkNodeSpec,
+  type ThermalNetworkBranchSpec,
+  type ThermalNetworkSpec,
+  type ThermalNetworkNodeResult,
+  type ThermalNetworkBranchResult,
+  type ThermalNetworkResult,
+  type HeatSinkMaterialId,
+  type HeatSinkMaterialSpec,
+  type HeatSinkFinArraySpec,
+  type HeatSinkFinArrayResult,
+  type HeatSinkFinOptimizationResult,
+} from './analysis/thermal-heatsink.js';
