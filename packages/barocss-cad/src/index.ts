@@ -2095,3 +2095,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHydrostaticThrustBearing,
+  type HydrostaticCompensatorType,
+  type HydrostaticThrustBearingInput,
+  type HydrostaticThrustBearingResult,
+} from './machine/hydrostatic-bearing.js';
