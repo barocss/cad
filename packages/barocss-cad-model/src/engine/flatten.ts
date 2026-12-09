@@ -192,7 +192,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       return { ...node, parent: ref(node.parent), path };
     }
     case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
-    case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
+    case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-bend': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
     case 'sheet-path-flange': return {
       ...node,
       ...(node.parent ? { parent: ref(node.parent) } : {}),

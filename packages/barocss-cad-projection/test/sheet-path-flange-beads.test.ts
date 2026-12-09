@@ -142,3 +142,18 @@ test('sheet-jog projects cleanly in 2D HLR and four views', async () => {
     },
   ]));
 });
+
+test('sheet-bend projects cleanly in 2D HLR and four views', async () => {
+  await assertProjected('interior sheet-bend on sheet-base', doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'plate', kind: 'sheet-base', sketch: 'sk', thickness: 1.5, bendRadius: 2, kFactor: 0.44 },
+    {
+      id: 'bend1',
+      kind: 'sheet-bend',
+      target: 'plate',
+      edge: 'plate.side1|plate.top',
+      distance: 25,
+      angle: 90,
+    },
+  ]));
+});

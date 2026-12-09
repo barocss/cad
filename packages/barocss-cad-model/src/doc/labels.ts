@@ -199,6 +199,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
           : `Hem · ${kind} ${n(node.length ?? 8)}`;
     }
     case 'sheet-jog': return `Jog ${n(node.offset ?? 10)} × ${n(node.length ?? 15)}${node.angle !== undefined && node.angle !== 90 ? ` · ${fmt(node.angle)}°` : ''}`;
+    case 'sheet-bend': return `Bend ${n(node.distance ?? 20)}${node.angle !== undefined && node.angle !== 90 ? ` · ${fmt(node.angle)}°` : ''}${node.flip ? ' · down' : ''}`;
     case 'sheet-path-flange': {
       const span = node.height ?? node.length;
       const deg = node.angle ?? node.angleDegrees;

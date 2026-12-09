@@ -260,6 +260,11 @@ export const CAD_ICONS: Record<string, ReactNode> = {
     const pts: XY[] = [[0, 0.1], [0.46, 0.1], [0.46, 0.62], [1, 0.62], [1, 0.76], [0.32, 0.76], [0.32, 0.24], [0, 0.24]];
     return prism(pts, 0, 1, { accent: i => i >= 1 && i <= 5 });
   })()}</>,
+  // Interior plate bend: flat fixed half folded up cleanly at an interior bend line.
+  'cad-sheet-bend': <>{(() => {
+    const pts: XY[] = [[0, 0.12], [0.56, 0.12], [0.96, 0.78], [0.84, 0.86], [0.48, 0.26], [0, 0.26]];
+    return prism(pts, 0, 1, { accent: i => i >= 1 && i <= 3 });
+  })()}</>,
   // Swept path flange along connected line and tangent arc edges.
   'cad-sheet-path-flange': <>{face(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]), TONE.top)}{line(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]))}{face(isoPath([[0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.45, 0.72], [0.65, 0.1, 0.72]]), 0, true)}{face(isoPath([[0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.95, 0.95, 0.72], [0.95, 0.45, 0.72]]), 0, true)}{ac(isoPath([[0.65, 0.1, 0.15], [0.65, 0.1, 0.72], [0.95, 0.45, 0.72], [0.95, 0.95, 0.72], [0.95, 0.95, 0.15]], false))}</>,
   // Formed stiffening bead raised on a sheet metal plate.
