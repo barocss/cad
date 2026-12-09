@@ -128,6 +128,14 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
       flip: 'forward | flipped to reverse the plane normal',
     },
   },
+  'offset-plane': {
+    selection: 'Select a planar face, datum plane, or existing construction plane to construct a parallel offset plane.',
+    values: {
+      source: 'planar face, construction plane, or datum:xy|datum:xz|datum:yz selector',
+      offset: 'signed offset distance in mm along the reference normal',
+      flip: 'forward | flipped to reverse the plane normal and offset direction',
+    },
+  },
   'construct-point': {
     selection: 'Select or pick a point-cloud scan point, vertex, or sketch/skeleton point to create a construction point.',
     values: {
