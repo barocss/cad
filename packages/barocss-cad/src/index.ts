@@ -2081,3 +2081,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBrepSectionProperties,
+  computePolygonSectionProperties,
+  type SectionXY2,
+  type SectionPlaneSpec,
+  type SectionLoop2D,
+  type StructuralSectionProperties,
+} from './analysis/section-properties.js';
