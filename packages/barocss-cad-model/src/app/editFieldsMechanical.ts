@@ -609,9 +609,12 @@ export function editFieldsMechanical(
         number('slotLength', 'Slot length', 'mm', (n, ctx) => ctx.num((n as PF).slotLength ?? 10), (n, v) => ({ ...(n as PF), slotLength: v }));
       }
       number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as PF).pitch), (n, v) => ({ ...(n as PF), pitch: v }));
-      if (node.pitchY !== undefined) {
-        number('pitchY', 'Row pitch', 'mm', (n, ctx) => ctx.num((n as PF).pitchY ?? (n as PF).pitch), (n, v) => ({ ...(n as PF), pitchY: v }));
-      }
+      number('pitchY', 'Row pitch (0: match Pitch)', 'mm', (n, ctx) => (n as PF).pitchY !== undefined ? ctx.num((n as PF).pitchY!) : 0, (n, v) => {
+        const next = { ...(n as PF) };
+        if (v > 0) next.pitchY = v;
+        else delete next.pitchY;
+        return next;
+      });
       number('margin', 'Margin', 'mm', (n, ctx) => ctx.num((n as PF).margin ?? 0), (n, v) => ({ ...(n as PF), margin: v }));
       number('bendMargin', 'Bend clearance', 'mm', (n, ctx) => ctx.num((n as PF).bendMargin ?? (n as PF).margin ?? 0), (n, v) => ({ ...(n as PF), bendMargin: v }));
       number('angle', 'Angle', '°', n => (n as PF).angle ?? (n as PF).angleDegrees ?? 0, (n, v) => { const next = { ...(n as PF), angle: v }; delete next.angleDegrees; return next; });
