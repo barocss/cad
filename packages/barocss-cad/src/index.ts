@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMultiEffectEvaporator,
+  analyzeMvrEvaporator,
+  type MultiEffectEvaporatorInput,
+  type EvaporatorEffectStage,
+  type MultiEffectEvaporatorResult,
+  type MvrEvaporatorInput,
+  type MvrEvaporatorResult,
+} from './analysis/multi-effect-evaporator.js';
