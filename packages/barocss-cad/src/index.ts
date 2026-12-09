@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTms402SlendernessFactor,
+  analyzeMasonryWallTms402,
+  type MasonryWallInput,
+  type MasonryWallResult,
+} from './analysis/structural-masonry-tms402.js';
