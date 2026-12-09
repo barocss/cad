@@ -2085,3 +2085,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ASME_GASKET_MATERIALS,
+  analyzeAsmeBoltedFlange,
+  type AsmeGasketMaterialId,
+  type AsmeGasketMaterial,
+  type AsmeBoltedFlangeSpec,
+  type AsmeBoltedFlangeResult,
+} from './machine/flange-gasket-joint.js';
