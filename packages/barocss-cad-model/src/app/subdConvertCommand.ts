@@ -59,7 +59,7 @@ export const convertToSubdCommand: Command = {
       : undefined;
     const node: Extract<ModelNode, { kind: 'subd' }> = {
       kind: 'subd',
-      name: 'SubD from B-Rep',
+      name: 'B-Rep Cage',
       cage: {
         positions: Array.from(result.cage.positions),
         faces: result.cage.faces.map(f => [...f]),
