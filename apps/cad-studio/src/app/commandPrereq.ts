@@ -127,10 +127,12 @@ export function formatSelectionContext(selection: Selection, readyCount: number,
   const faces = selection.faces.length;
   const edges = selection.edges.length;
   const bodies = selection.bodies.length;
+  const sketches = selection.sketches?.length ?? 0;
   const vertices = selection.vertices?.length ?? 0;
   if (faces > 0) parts.push(`${faces} ${faces === 1 ? 'face' : 'faces'}`);
   if (edges > 0) parts.push(`${edges} ${edges === 1 ? 'edge' : 'edges'}`);
   if (bodies > 0) parts.push(`${bodies} ${bodies === 1 ? 'body' : 'bodies'}`);
+  if (sketches > 0) parts.push(`${sketches} ${sketches === 1 ? 'sketch' : 'sketches'}`);
   if (vertices > 0) parts.push(`${vertices} ${vertices === 1 ? 'vertex' : 'vertices'}`);
   if (parts.length === 0) {
     return {
