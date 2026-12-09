@@ -5,7 +5,7 @@ import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
 import { cylindricalWrapCarrier, cylindricalWrapRadius } from '../engine/cylindricalWrap';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type Wrap = Extract<ModelNode, { kind: 'cylindrical-wrap' }>;
 const KEYS = new Set(['u0', 'u1', 'v0', 'v1', 'height']);
@@ -55,6 +55,28 @@ export const cylindricalWrapCommand: Command = {
   available: ctx => { const p = picked(ctx); return typeof p === 'string' ? { ok: false, reason: p } : { ok: true }; },
   fields, steps: regionSteps,
   defaults: ctx => { const p = picked(ctx); return { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: typeof p === 'string' ? 10 : p.radius }; },
+  handles(ctx, values): HandleSpec[] {
+    const p = picked(ctx);
+    if (typeof p === 'string') return [];
+    const pick = ctx.selection.faces[0];
+    const displayFace = pick ? ctx.bodies[pick.body]?.mesh.faces[pick.face] : undefined;
+    if (!displayFace) return [];
+    const h = Number(values.height ?? p.radius);
+    if (!Number.isFinite(h)) return [];
+    const nLen = Math.hypot(displayFace.normal[0], displayFace.normal[1], displayFace.normal[2]);
+    const dir: [number, number, number] = nLen > 1e-6
+      ? [displayFace.normal[0] / nLen, displayFace.normal[1] / nLen, displayFace.normal[2] / nLen]
+      : [0, 1, 0];
+    const c = displayFace.centroid;
+    return [{
+      key: 'height',
+      at: [c[0] + dir[0] * h, c[1] + dir[1] * h, c[2] + dir[2] * h],
+      dir,
+      min: 0.1,
+      max: 10000,
+      step: 0.5,
+    }];
+  },
   build(ctx, values) {
     const p = picked(ctx);
     if (typeof p === 'string') throw refusal('BAD_REFERENCE', p);
