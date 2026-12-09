@@ -2112,3 +2112,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  hazenWilliamsResistanceK,
+  solveHardyCrossPipeNetwork,
+  type HardyCrossPipeInput,
+  type HardyCrossLoopMember,
+  type HardyCrossLoopInput,
+  type HardyCrossNetworkInput,
+  type HardyCrossPipeResult,
+  type HardyCrossLoopResult,
+  type HardyCrossNetworkResult,
+} from './analysis/pipe-network-hardy-cross.js';
