@@ -6,7 +6,7 @@ import { normalizedCageDirection } from './cageLocalDirection';
 // session's undo; Done writes the node once (one step of the document's undo, the same timeline feature).
 import {
   bevelEdges, boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
-  mirrorCage, moveVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage,
+  mirrorCage, moveVertices, planarizeVertices, relaxVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage,
 } from '@barocss/cad';
 
 import { planCageEdgeSlide, slideEdgeLoop, type CageEdgeSlideDirections } from './cageEdgeSlide';
@@ -539,7 +539,7 @@ export function transformCageSelection(s: CageSession, transform: CageSelectionT
   return step(s, result, s.sel);
 }
 
-export type CageOp = 'extrude' | 'insert-loop' | 'subdivide' | 'bridge' | 'fill' | 'weld' | 'weld-near' | 'crease' | 'uncrease' | 'delete' | 'select-loop' | 'select-ring' | 'select-grow' | 'select-shrink' | 'select-linked' | 'select-linked-within-creases' | 'select-path' | 'mirror-x' | 'mirror-y' | 'mirror-z' | 'mirror-off';
+export type CageOp = 'extrude' | 'insert-loop' | 'subdivide' | 'relax' | 'planarize' | 'bridge' | 'fill' | 'weld' | 'weld-near' | 'crease' | 'uncrease' | 'delete' | 'select-loop' | 'select-ring' | 'select-grow' | 'select-shrink' | 'select-linked' | 'select-linked-within-creases' | 'select-path' | 'mirror-x' | 'mirror-y' | 'mirror-z' | 'mirror-off';
 /** Two boundary edge sets from one selection: its edges split into connected chains. */
 function twoBoundaries(c: StudioCage, edges: readonly (readonly [number, number])[]): [(readonly [number, number])[], (readonly [number, number])[]] {
   const groups: (readonly [number, number])[][] = [];
@@ -630,6 +630,31 @@ export function runOp(s: CageSession, op: CageOp, tolerance = 0.01, t = 0.5): Ca
         sharpness: wc.sharpness,
       }));
       return step(s, plain(refined, nextWeighted), emptyCageSel);
+    }
+    case 'relax': {
+      const picked = selectedVertices(s);
+      const axisIdx = s.mirror === 'x' ? 0 : s.mirror === 'y' ? 1 : 2;
+      const mirrorVerts = s.mirror
+        ? Array.from({ length: c.positions.length / 3 }, (_, idx) => idx)
+          .filter(idx => Math.abs(c.positions[idx * 3 + axisIdx]) <= 1e-6)
+        : [];
+      const relaxed = relaxVertices(c, picked.length ? picked : undefined, { strength: 0.65, iterations: 2, pinBoundary: true });
+      const out = s.mirror ? keepOnPlane(relaxed, s.mirror, mirrorVerts) : relaxed;
+      return step(s, plain(out, c.weightedCreases), s.sel);
+    }
+    case 'planarize': {
+      const picked = selectedVertices(s);
+      if (picked.length < 4) {
+        throw new SubdError('INPUT', 'planarize: select at least 4 vertices (or 1 quad face) first');
+      }
+      const axisIdx = s.mirror === 'x' ? 0 : s.mirror === 'y' ? 1 : 2;
+      const mirrorVerts = s.mirror
+        ? Array.from({ length: c.positions.length / 3 }, (_, idx) => idx)
+          .filter(idx => Math.abs(c.positions[idx * 3 + axisIdx]) <= 1e-6)
+        : [];
+      const res = planarizeVertices(c, picked);
+      const out = s.mirror ? keepOnPlane(res.cage, s.mirror, mirrorVerts) : res.cage;
+      return step(s, plain(out, c.weightedCreases), s.sel);
     }
     case 'bridge': { const [a, b] = twoBoundaries(c, sel.edges); return step(s, plain(bridge(c, a, b)), emptyCageSel); }
     case 'fill': { const out = fillHole(c, sel.edges); return step(s, plain(out), { ...emptyCageSel, faces: [out.faces.length - 1] }); }
