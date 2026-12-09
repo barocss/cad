@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  OPTICAL_FIBER_PRESETS,
+  analyzeFiberOpticLink,
+  type OpticalFiberKind,
+  type OpticalFiberSpec,
+  type FiberOpticLinkInput,
+  type FiberOpticLinkResult,
+} from './analysis/fiber-optic-link-budget.js';
