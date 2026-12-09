@@ -2108,3 +2108,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  vleVaporFromLiquid,
+  vleLiquidFromVapor,
+  evaluateMcCabeThiele,
+  type McCabeThieleInput,
+  type McCabeThieleStagePoint,
+  type McCabeThieleResult,
+} from './analysis/distillation-mccabe-thiele.js';
