@@ -43,9 +43,12 @@ const REQUIRED_3D_HANDLED_COMMANDS = [
   'sheet-flange',
   'sheet-bead',
   'sheet-perforate',
-  // Joinery & Weldments
+  // Joinery, Frames & Weldments
   'tab-and-slot',
   'dogbone',
+  'frame',
+  'frame-member',
+  'gusset',
   'end-cap',
   'weld-bead',
   // Detail & Text
@@ -94,7 +97,7 @@ function assertValidHandle(commandId: string, h: HandleSpec) {
   }
 }
 
-test('all 53 core interactive modeling, mechanical, and loft-turn commands expose handles()', () => {
+test('all 56 core interactive modeling, frame, mechanical, and loft-turn commands expose handles()', () => {
   const missing: string[] = [];
   for (const id of REQUIRED_3D_HANDLED_COMMANDS) {
     const cmd = commands.find(c => c.id === id);
@@ -191,4 +194,39 @@ test('shaft, keyway, and loft-turn commands emit valid 3D handles and shaft avoi
   assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend', 'bendAngle']);
   assert.ok(pipeHandles[2].arc, 'pipe bendAngle must expose an arc handle');
   for (const h of pipeHandles) assertValidHandle('pipe', h);
+
+  // #2122 Frame, Structural member, and Gusset expose valid 3D handles and click-to-place
+  const frameCmd = commands.find(c => c.id === 'frame')!;
+  const frameDefaults = frameCmd.defaults!(ctx);
+  const frameHandles = frameCmd.handles!(ctx, frameDefaults);
+  assert.deepEqual(frameHandles.map(h => h.key), ['x', 'W', 'D', 'H']);
+  for (const h of frameHandles) assertValidHandle('frame', h);
+  const flatFrameHandles = frameCmd.handles!(ctx, { ...frameDefaults, skeleton: 'rectangle' });
+  assert.deepEqual(flatFrameHandles.map(h => h.key), ['x', 'W', 'D']);
+  const placedFrame = frameCmd.place!(frameDefaults, [120, 45, 0]);
+  assert.equal(placedFrame.x, 120);
+  assert.equal(placedFrame.y, 45);
+
+  const memberCmd = commands.find(c => c.id === 'frame-member')!;
+  const memberDefaults = memberCmd.defaults!(ctx);
+  const memberHandles = memberCmd.handles!(ctx, memberDefaults);
+  assert.deepEqual(memberHandles.map(h => h.key), ['x0', 'x1', 'z1', 'roll']);
+  assert.ok(memberHandles[3].arc, 'frame-member roll must expose an arc handle');
+  for (const h of memberHandles) assertValidHandle('frame-member', h);
+  const placedMember = memberCmd.place!(memberDefaults, [100, 20, 5]);
+  assert.equal(placedMember.x0, 100);
+  assert.equal(placedMember.y1, 320);
+
+  // Build an L-frame and select both meeting members to verify Gusset l1/l2/t handles
+  const lFrameDoc = frameCmd.build!(ctx, { ...frameDefaults, skeleton: 'l', W: 300, D: 300 });
+  const lEv = evaluateDoc(lFrameDoc, 0);
+  assert.ok(lEv.ok && lEv.bodies.length >= 2);
+  const frameBodyIdxs = lEv.bodies.map((b, i) => ({ b, i })).filter(x => x.b.ref && lFrameDoc.nodes[x.b.ref.node]?.kind === 'frame').map(x => x.i);
+  assert.equal(frameBodyIdxs.length, 2);
+  const gussetCtx: Ctx = { doc: lFrameDoc, bodies: lEv.bodies, selection: { bodies: frameBodyIdxs, faces: [], edges: [], sketches: [] } };
+  const gussetCmd = commands.find(c => c.id === 'gusset')!;
+  assert.ok(gussetCmd.available(gussetCtx).ok, 'gusset should be available on two meeting L-frame members');
+  const gussetHandles = gussetCmd.handles!(gussetCtx, gussetCmd.defaults!(gussetCtx));
+  assert.deepEqual(gussetHandles.map(h => h.key), ['l1', 'l2', 't']);
+  for (const h of gussetHandles) assertValidHandle('gusset', h);
 });

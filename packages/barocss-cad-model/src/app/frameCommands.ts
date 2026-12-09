@@ -4,7 +4,7 @@
 import { sectionLabel } from '../doc/labels';
 import { withNode } from '../doc/graph';
 import type { FrameAnchor, FrameCorners, FrameNotch, MemberSection, ModelNode } from '../doc/types';
-import type { Command, Ctx, Field, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { refusal } from '../engine/refusal';
 import { r6 as round6 } from '../util/round';
 
@@ -86,6 +86,57 @@ export const memberCommand: Command = {
     const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity), x = Number.isFinite(right) ? Math.round(right + 40) : 0;
     return { ...PREFILL, ...firstRow(ctx), path: 'straight', cx: x + 150, cy: 150, cz: 0, vx: x - 100, vy: 150, vz: 0, bx: x + 300, by: 0, bz: 0, radius: 50, x0: x, y0: 0, z0: 0, x1: x, y1: 300, z1: 0, anchor: 'centroid', roll: 0 };
   },
+  place: (v, p) => {
+    const x0 = Math.round(p[0]), y0 = Math.round(p[1]), z0 = Math.round(p[2]);
+    const ox = Number(v.x0) || 0, oy = Number(v.y0) || 0, oz = Number(v.z0) || 0;
+    const dx = x0 - ox, dy = y0 - oy, dz = z0 - oz;
+    const shift = (k: string, d: number, fallback: number) => Number.isFinite(Number(v[k])) ? Number(v[k]) + d : fallback;
+    return {
+      ...v,
+      x0, y0, z0,
+      x1: shift('x1', dx, x0), y1: shift('y1', dy, y0 + 300), z1: shift('z1', dz, z0),
+      cx: shift('cx', dx, x0 + 150), cy: shift('cy', dy, y0 + 150), cz: shift('cz', dz, z0),
+      vx: shift('vx', dx, x0 - 100), vy: shift('vy', dy, y0 + 150), vz: shift('vz', dz, z0),
+      bx: shift('bx', dx, x0 + 300), by: shift('by', dy, y0), bz: shift('bz', dz, z0),
+    };
+  },
+  handles: (_ctx, v): HandleSpec[] => {
+    const x0 = Number(v.x0), y0 = Number(v.y0), z0 = Number(v.z0);
+    const x1 = Number(v.x1), y1 = Number(v.y1), z1 = Number(v.z1);
+    if (![x0, y0, z0, x1, y1, z1].every(Number.isFinite)) return [];
+    const out: HandleSpec[] = [
+      { key: 'x0', at: [x0, y0, z0], dir: [1, 0, 0], pair: { key: 'y0', dir: [0, 1, 0] } },
+      { key: 'x1', at: [x1, y1, z1], dir: [1, 0, 0], pair: { key: 'y1', dir: [0, 1, 0] } },
+      { key: 'z1', at: [x1, y1, z1], dir: [0, 0, 1] },
+    ];
+    const vx = x1 - x0, vy = y1 - y0, vz = z1 - z0;
+    const len = Math.hypot(vx, vy, vz);
+    const roll = Number(v.roll ?? 0);
+    if (len > 1e-4 && Number.isFinite(roll)) {
+      const axis: P3 = [vx / len, vy / len, vz / len];
+      const ref: P3 = Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const ux = ref[1] * axis[2] - ref[2] * axis[1];
+      const uy = ref[2] * axis[0] - ref[0] * axis[2];
+      const uz = ref[0] * axis[1] - ref[1] * axis[0];
+      const uLen = Math.hypot(ux, uy, uz) || 1;
+      const u: P3 = [ux / uLen, uy / uLen, uz / uLen];
+      const w: P3 = [
+        axis[1] * u[2] - axis[2] * u[1],
+        axis[2] * u[0] - axis[0] * u[2],
+        axis[0] * u[1] - axis[1] * u[0],
+      ];
+      const mid: P3 = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+      const sectionSpan = Math.max(Number(v.w) || 0, Number(v.h) || 0, Number(v.d) || 0, Number(v.a) || 0, 30);
+      const r = Math.max(25, sectionSpan * 0.8);
+      const rad = (roll * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const from: P3 = [mid[0] + u[0] * r, mid[1] + u[1] * r, mid[2] + u[2] * r];
+      const at: P3 = [mid[0] + (u[0] * cs + w[0] * sn) * r, mid[1] + (u[1] * cs + w[1] * sn) * r, mid[2] + (u[2] * cs + w[2] * sn) * r];
+      const dir: P3 = [-u[0] * sn + w[0] * cs, -u[1] * sn + w[1] * cs, -u[2] * sn + w[2] * cs];
+      out.push({ key: 'roll', at, dir, min: -360, max: 360, step: 15, arc: { centre: mid, axis, from } });
+    }
+    return out;
+  },
   build: (ctx, v) => {
     const start = (['x0', 'y0', 'z0'] as const).map(k => Number(v[k])) as [number, number, number], end = (['x1', 'y1', 'z1'] as const).map(k => Number(v[k])) as [number, number, number];
     if (!(Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2]) > 0)) throw refusal('FRAME_MEMBER', 'Give the member a start and an end apart.');
@@ -165,6 +216,24 @@ export const frameCommand: Command = {
   defaults: ctx => {
     const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity), x = Number.isFinite(right) ? Math.round(right + 60) : 0;
     return { ...PREFILL, ...firstRow(ctx), skeleton: edgesSkeleton(ctx) ? 'edges' : 'table', W: 600, D: 400, H: 700, x, y: 0, z: 0, anchor: 'centroid', roll: 0, corners: 'mitre', multi: 'order', tee: 'butt', gap: 0, notch: 'none', notchPoint: 0, notchDiameter: 50, notchOffset: 0, notchDepth: 10, notchAngle: 90, branchOffset: 0 };
+  },
+  place: (v, p) => ({ ...v, x: Math.round(p[0]), y: Math.round(p[1]), z: Math.round(p[2]) }),
+  handles: (_ctx, v): HandleSpec[] => {
+    if (!preset(v)) return [];
+    const x = Number(v.x), y = Number(v.y), z = Number(v.z);
+    const W = Number(v.W), D = Number(v.D), H = Number(v.H);
+    if (![x, y, z, W, D].every(Number.isFinite)) return [];
+    const is3d = v.skeleton === 'table' || v.skeleton === 'box';
+    const topZ = is3d && Number.isFinite(H) ? z + H : z;
+    const out: HandleSpec[] = [
+      { key: 'x', at: [x, y, z], dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } },
+      { key: 'W', at: [x + W, y + D / 2, topZ], dir: [1, 0, 0], min: 1, step: 10 },
+      { key: 'D', at: [x + W / 2, y + D, topZ], dir: [0, 1, 0], min: 1, step: 10 },
+    ];
+    if (is3d && Number.isFinite(H)) {
+      out.push({ key: 'H', at: [x + W / 2, y + D / 2, z + H], dir: [0, 0, 1], min: 1, step: 10 });
+    }
+    return out;
   },
   steps: (ctx, v) => {
     if (v.skeleton !== 'edges') return [];
