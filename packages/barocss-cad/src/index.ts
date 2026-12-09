@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeParticleDragCoeff,
+  computeDurandFactorFL,
+  analyzeSlurryPipelineDurand,
+  type SlurryPipelineInput,
+  type SlurryPipelineResult,
+} from './analysis/slurry-pipeline-durand.js';
