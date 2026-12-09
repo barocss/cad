@@ -1186,17 +1186,24 @@ const allCommands: Command[] = [
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
     available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to mirror.'),
-    fields: ctx => [
-      { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
-      { key: 'at', label: 'Plane at', kind: 'mm' },
-      ...(oneBody(ctx)?.sheet ? [{ key: 'result', label: 'Result', kind: 'choice' as const, options: [
-        { value: 'combined', label: 'Original and reflection' }, { value: 'reflected', label: 'Reflected body only' },
-      ] }] : []),
-    ],
+    fields: ctx => {
+      const sheet = !!oneBody(ctx)?.sheet;
+      return [
+        { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
+        { key: 'at', label: 'Plane at', kind: 'mm' },
+        { key: 'result', label: 'Result', kind: 'choice' as const, options: sheet
+          ? [{ value: 'combined', label: 'Original and reflection' }, { value: 'reflected', label: 'Reflected body only' }]
+          : [
+              { value: 'combined', label: 'Original and reflection' },
+              { value: 'separate', label: 'Separate bodies' },
+              { value: 'reflected', label: 'Reflected body only' },
+            ] },
+      ];
+    },
     // Across its own +X face by default: the copy lands beside it, touching.
     defaults: ctx => {
       const b = oneBody(ctx);
-      return { plane: 'yz', at: b ? r1(b.mesh.bounds.max[0]) : 0, ...(b?.sheet ? { result: 'combined' } : {}) };
+      return { plane: 'yz', at: b ? r1(b.mesh.bounds.max[0]) : 0, result: 'combined' };
     },
     derive: (ctx, v, changed) => {
       if (changed.includes('plane') || changed.includes('at')) v = { ...v, planeFace: '' };
@@ -1229,11 +1236,25 @@ const allCommands: Command[] = [
     build: (ctx, v) => {
       const selected = oneBody(ctx)!;
       const body = refOf(selected);
-      if (v.result === 'reflected') {
-        if (!selected.sheet) throw refusal('SHEET_PICK', 'Select a sheet-metal body for Reflected body only.');
+      if (v.result === 'separate') {
+        if (selected.sheet) throw refusal('SHEET_PICK', 'Select a non-sheet body for Separate bodies.');
         const { plane, at } = mirrorRecipeValues(v);
-        if (at !== 0) throw refusal('SHEET_VALUE', mirrorReplacementPlane);
-        return withNode(ctx.doc, { kind: 'mirror', parent: body, plane, keep: false });
+        const axis = { yz: 0, xz: 1, xy: 2 }[plane];
+        const shift = (d: number): [number, number, number] => { const o: [number, number, number] = [0, 0, 0]; o[axis] = d; return o; };
+        if (at === 0) {
+          return duplicateBody(ctx.doc, body, copy => ({ kind: 'mirror', parent: copy, plane, keep: false })).doc;
+        }
+        const dup = duplicateBody(ctx.doc, body, shift(-at));
+        const mirrored = withNode(dup.doc, { kind: 'mirror', parent: { node: dup.top, side: 'solid' }, plane, keep: false });
+        return withNode(mirrored, { kind: 'translate', parent: { node: mirrored.nodes.length - 1, side: 'solid' }, offset: shift(at) });
+      }
+      if (v.result === 'reflected') {
+        const { plane, at } = mirrorRecipeValues(v);
+        if (selected.sheet) {
+          if (at !== 0) throw refusal('SHEET_VALUE', mirrorReplacementPlane);
+          return withNode(ctx.doc, { kind: 'mirror', parent: body, plane, keep: false });
+        }
+        return appendMirrorRecipe(ctx.doc, body, v, false, false);
       }
       return appendMirrorRecipe(ctx.doc, body, v, !selected.sheet);
     },
