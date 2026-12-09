@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeConcreteGravityDam,
+  type ConcreteGravityDamInput,
+  type ConcreteGravityDamResult,
+} from './analysis/concrete-dam-gravity-stability.js';
