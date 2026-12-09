@@ -2116,3 +2116,19 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeChannelSectionGeometry,
+  evaluateManningUniformFlow,
+  solveCriticalDepth,
+  analyzeOpenChannelFlow,
+  analyzeHydraulicJump,
+  type OpenChannelShape,
+  type OpenChannelFlowRegime,
+  type ChannelSectionGeometry,
+  type ManningFlowInput,
+  type ManningFlowResult,
+  type OpenChannelDesignInput,
+  type OpenChannelDesignResult,
+  type HydraulicJumpInput,
+  type HydraulicJumpResult,
+} from './analysis/open-channel-manning.js';
