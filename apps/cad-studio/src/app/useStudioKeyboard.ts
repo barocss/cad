@@ -234,6 +234,10 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     escape.invalidateProjection();
     if (dialog.paletteOpen) dialog.closePalette();
     else if (draft && !active && (draft.picked?.length || draft.editDim)) sketch.update(s => s && { ...s, picked: [], editDim: null });
+    else if (draft && !active && draft.tool !== 'select' && (draft.shape || draft.done?.length)) {
+      if (sketch.switchTool) sketch.switchTool('select');
+      else sketch.update(s => s && { ...s, tool: 'select', picked: [], editDim: null });
+    }
     else if (active || draft) command.cancel();
     else if (escape.cancelAssembly) escape.cancelAssembly();
     else if (measurement.active) measurement.clear();
