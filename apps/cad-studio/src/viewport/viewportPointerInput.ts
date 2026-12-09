@@ -1260,11 +1260,13 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         modelPoints: model.points,
         parameters: p.sketchParameters,
         objectKinds: p.sketchSnaps?.objectKinds,
-        draggingVertex: {
-          outline: press.outline,
-          pointIndex: press.point,
-          currentPoints: press.last?.points,
-        },
+        ...(press.outline.kind === 'polygon' ? {
+          draggingVertex: {
+            outline: press.outline,
+            pointIndex: press.point,
+            currentPoints: press.last?.kind === 'polygon' ? press.last.points : undefined,
+          },
+        } : {}),
       });
       alignmentRegistry.current.prune(anchors);
       const project = (q: [number, number]): [number, number] => {
@@ -1284,7 +1286,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     advanceSketchPointPress(press, [x, y], at, p.snapStep ?? 1, fine, alignment);
     if (!press.active) return;
     if (alignment) {
-      const resolved = (press.last ?? press.outline).points[press.point];
+      const resolved = outlineCornerPoint(press.last ?? press.outline, press.point);
       const hMatch = alignment.horizontal && Math.abs(resolved[1] - alignment.horizontal.anchor.at[1]) <= 1e-6
         ? alignment.horizontal : null;
       const vMatch = alignment.vertical && Math.abs(resolved[0] - alignment.vertical.anchor.at[0]) <= 1e-6
