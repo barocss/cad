@@ -129,6 +129,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${fmt(node.angle2 ?? 90)}°` : '';
       return `Revolve surface ${fmt(a)}°${dirTag}`;
     }
+    case 'surface-loft': {
+      const tags = [node.smooth ? 'smooth' : null, node.closed ? 'closed' : null].filter(Boolean).join(' · ');
+      return `Loft surface (${node.sections.length})${tags ? ` · ${tags}` : ''}`;
+    }
     case 'offset-surface': {
       const dist = typeof node.distance === 'number' ? node.distance : Number(node.distance);
       return dist === 0 ? `Copy surface (${node.faces.length} ${node.faces.length === 1 ? 'face' : 'faces'})` : `Offset surface ${n(node.distance)}${node.flip ? ' (flipped)' : ''}`;

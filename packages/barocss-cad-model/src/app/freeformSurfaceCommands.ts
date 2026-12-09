@@ -2,7 +2,7 @@
 // surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
 import { withNode } from '../doc/graph';
 import {
-  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
@@ -491,6 +491,79 @@ export const surfaceRevolveCommand: Command = {
     const problem = surfaceRevolveNodeProblem(node, docWithSketch.nodes, docWithSketch.parameters);
     if (problem) throw refusal('VALUE', problem);
     return withNode(docWithSketch, node);
+  },
+};
+
+function surfaceLoftSectionIndices(ctx: Ctx): number[] {
+  const picked = ctx.selection.sketches ?? [];
+  const validPicked = picked.filter(idx => {
+    const n = ctx.doc.nodes[idx];
+    return n && (n.kind === 'sketch' || n.kind === 'driven-sketch' || n.kind === 'fit-mesh-section');
+  });
+  return [...new Set(validPicked)];
+}
+
+export const surfaceLoftCommand: Command = {
+  id: 'surface-loft',
+  label: 'Loft surface',
+  icon: 'cad-surface-loft',
+  group: 'create',
+  hint: 'Loft an open sheet surface through two or more open or closed sketches (e.g., square-to-circle transitions or multi-rib skins).',
+  keywords: 'loft surface skin blend transition multi section open closed duct wing hull',
+  available: ctx => {
+    const secs = surfaceLoftSectionIndices(ctx);
+    return secs.length >= 2
+      ? { ok: true }
+      : { ok: false, reason: 'Select two or more open or closed sketches (Shift-click) for Loft surface.' };
+  },
+  steps(ctx) {
+    const secs = surfaceLoftSectionIndices(ctx);
+    return [{
+      label: 'Sections',
+      text: secs.length >= 2 ? `${secs.length} sketches selected` : 'Shift-click 2 or more sketches',
+      done: secs.length >= 2,
+    }];
+  },
+  fields: ctx => {
+    const secs = surfaceLoftSectionIndices(ctx);
+    if (secs.length < 3) return [];
+    return [
+      {
+        key: 'smooth',
+        label: 'Transition',
+        kind: 'choice',
+        options: [
+          { value: 'ruled', label: 'Ruled (linear)' },
+          { value: 'smooth', label: 'Smooth (cubic)' },
+        ],
+      },
+      {
+        key: 'closed',
+        label: 'Closed loop',
+        kind: 'choice',
+        options: [
+          { value: 'open', label: 'Open' },
+          { value: 'closed', label: 'Closed ring' },
+        ],
+      },
+    ];
+  },
+  defaults: () => ({ smooth: 'smooth', closed: 'open' }),
+  build(ctx, values: Values) {
+    const sections = surfaceLoftSectionIndices(ctx);
+    if (sections.length < 2) throw refusal('VALUE', 'Loft surface: select at least two sketches.');
+    const smooth = sections.length >= 3 && values.smooth === 'smooth';
+    const closed = sections.length >= 3 && values.closed === 'closed';
+    const node: Extract<ModelNode, { kind: 'surface-loft' }> = {
+      kind: 'surface-loft',
+      version: 1,
+      sections,
+      ...(smooth ? { smooth: true } : {}),
+      ...(closed ? { closed: true } : {}),
+    };
+    const problem = surfaceLoftNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
   },
 };
 

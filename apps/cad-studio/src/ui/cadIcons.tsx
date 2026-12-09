@@ -373,6 +373,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // Ruled surface: straight draft rulings swept along an edge chain.
   'cad-surface-extrude': <>{face('M5 17.5V9.5L12 6.5L19 9.5V17.5L12 14.5z', 0, true)}{line('M5 17.5V9.5M19 17.5V9.5M5 17.5L12 20.5L19 17.5')}{ac('M5 9.5L12 6.5L19 9.5L12 12.5z')}{ac('M12 10V3.5M10 5.5L12 3.5L14 5.5')}</>,
   'cad-surface-revolve': <>{face('M7 7.5C7 11.5 5 14 5.5 17.5C7.5 19.5 16.5 19.5 18.5 17.5C19 14 17 11.5 17 7.5C15 9 9 9 7 7.5z', 0, true)}{line('M7 7.5C7 11.5 5 14 5.5 17.5C7.5 19.5 16.5 19.5 18.5 17.5C19 14 17 11.5 17 7.5')}{ac('M12 3V21')}{ac('M7 7.5C8.5 6 15.5 6 17 7.5C15.5 9 8.5 9 7 7.5z')}</>,
+  'cad-surface-loft': <>{face('M5 17L7.5 7.5C9.5 6 14.5 6 16.5 7.5L19 17L12 20z', 0, true)}{line('M5 17L7.5 7.5M19 17L16.5 7.5M12 20V11')}{ac('M5 17L12 14L19 17L12 20z')}{ac('M7.5 7.5C9.5 5.5 14.5 5.5 16.5 7.5C14.5 9.5 9.5 9.5 7.5 7.5z')}</>,
   'cad-offset-surface': <>{face('M4 17.5C8.5 14 14 14 19.5 17L21 12.5C15.5 9.5 10 9.5 5.5 13z', 0, true)}{line('M4 17.5C8.5 14 14 14 19.5 17L21 12.5C15.5 9.5 10 9.5 5.5 13z')}{ac('M4 11.5C8.5 8 14 8 19.5 11L21 6.5C15.5 3.5 10 3.5 5.5 7z')}{ac('M12.5 12V6.5M10.5 8.5L12.5 6.5L14.5 8.5')}</>,
   'cad-ruled-surface': <>{face('M3.5 17.5C8 13.5 13 13 19.5 16L21 8C14 5.5 9.5 6 5.5 9.5z', 0, true)}{ac('M3.5 17.5C8 13.5 13 13 19.5 16')}{line('M5.5 9.5C9.5 6 14 5.5 21 8M3.5 17.5L5.5 9.5M11.5 14.3L13 6.8M19.5 16L21 8')}</>,
   // Trim surface: a surface sheet cleanly cut along a plane/curve intersection.

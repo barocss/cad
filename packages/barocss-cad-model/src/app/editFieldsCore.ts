@@ -1313,6 +1313,44 @@ export function editFieldsCore(
         });
       }
       break;
+    case 'surface-loft':
+      if (node.sections.length >= 3) {
+        out.push({
+          kind: 'choice',
+          key: 'smooth',
+          label: 'Transition',
+          options: [
+            { value: 'ruled', label: 'Ruled (linear)' },
+            { value: 'smooth', label: 'Smooth (cubic)' },
+          ],
+          get: n => (self<typeof node>(n).smooth ? 'smooth' : 'ruled'),
+          set: (n, v) => {
+            const cur = self<typeof node>(n);
+            const next = { ...cur };
+            if (v === 'smooth') next.smooth = true;
+            else delete next.smooth;
+            return replace(n, i, next);
+          },
+        });
+        out.push({
+          kind: 'choice',
+          key: 'closed',
+          label: 'Closed loop',
+          options: [
+            { value: 'open', label: 'Open' },
+            { value: 'closed', label: 'Closed ring' },
+          ],
+          get: n => (self<typeof node>(n).closed ? 'closed' : 'open'),
+          set: (n, v) => {
+            const cur = self<typeof node>(n);
+            const next = { ...cur };
+            if (v === 'closed') next.closed = true;
+            else delete next.closed;
+            return replace(n, i, next);
+          },
+        });
+      }
+      break;
     case 'offset-surface':
       number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
       out.push({
