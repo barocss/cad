@@ -282,6 +282,15 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
       ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),
     };
+    case 'offset-surface': return {
+      ...at,
+      kind: 'offset-surface',
+      target: ref(node.parent),
+      faces: [...node.faces],
+      distance: node.distance,
+      ...(node.flip ? { flip: true } : {}),
+      ...expectOf(node, node.faces),
+    };
     case 'ruled-surface': return {
       ...at,
       kind: 'ruled-surface',
@@ -1457,7 +1466,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
         || (node.planeRef !== undefined && gone.has(node.planeRef))
@@ -1497,6 +1506,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       // (A band whose either body is gone or suppressed is gone, as a Boolean's.)
       if (node.kind === 'band-surface' && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
       if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
+      if (node.kind === 'offset-surface' && (node.suppressed || gone.has(node.parent.node))) { gone.add(i); return; }
       if (node.kind === 'ruled-surface' && (node.suppressed || (node.parent && gone.has(node.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'boundary-fill' && (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node)))) { gone.add(i); return; }
       if (node.kind === 'weld-bead' && (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap)))) { gone.add(i); return; }

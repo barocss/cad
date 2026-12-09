@@ -366,6 +366,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // Surface patch: closed 3D boundary curves filled by a smooth C0/G1 sculpted surface patch.
   'cad-surface-patch': <>{face('M4 15.5C7 8.5 14 7 20 8.5L17.5 17C12 18.5 7.5 18 4 15.5z', 0, true)}{ac('M4 15.5C7 8.5 14 7 20 8.5M17.5 17C12 18.5 7.5 18 4 15.5')}{line('M4 15.5L17.5 17M20 8.5L17.5 17M7.5 11.2c3.5-1.2 7-.5 10.5 1.8')}</>,
   // Ruled surface: straight draft rulings swept along an edge chain.
+  'cad-offset-surface': <>{face('M4 17.5C8.5 14 14 14 19.5 17L21 12.5C15.5 9.5 10 9.5 5.5 13z', 0, true)}{line('M4 17.5C8.5 14 14 14 19.5 17L21 12.5C15.5 9.5 10 9.5 5.5 13z')}{ac('M4 11.5C8.5 8 14 8 19.5 11L21 6.5C15.5 3.5 10 3.5 5.5 7z')}{ac('M12.5 12V6.5M10.5 8.5L12.5 6.5L14.5 8.5')}</>,
   'cad-ruled-surface': <>{face('M3.5 17.5C8 13.5 13 13 19.5 16L21 8C14 5.5 9.5 6 5.5 9.5z', 0, true)}{ac('M3.5 17.5C8 13.5 13 13 19.5 16')}{line('M5.5 9.5C9.5 6 14 5.5 21 8M3.5 17.5L5.5 9.5M11.5 14.3L13 6.8M19.5 16L21 8')}</>,
   // Trim surface: a surface sheet cleanly cut along a plane/curve intersection.
   'cad-trim-surface': <>{face('M3.5 15L11.5 5.5l2.5 2L6 17z', 0, true)}{ghost('M14 7.5l6.5 5-8 9.5-6.5-5')}{line('M3.5 15L11.5 5.5l2.5 2L6 17z')}{ac('M4.5 19L17.5 5.5')}</>,

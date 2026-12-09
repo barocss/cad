@@ -2,7 +2,7 @@
 // surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
 import { withNode } from '../doc/graph';
 import {
-  surfacePatchNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
@@ -164,6 +164,106 @@ export const surfacePatchCommand: Command = {
       ...(bulge !== 0 ? { bulge } : {}),
     };
     const problem = surfacePatchNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+  },
+};
+
+export const offsetSurfaceCommand: Command = {
+  id: 'offset-surface',
+  label: 'Offset surface',
+  icon: 'cad-offset-surface',
+  group: 'create',
+  hint: 'Copy or offset picked faces into an independent open sheet surface (0 mm copies the faces).',
+  keywords: 'offset surface copy extract duplicate face sheet shell zero distance',
+  available: ctx => {
+    if (!ctx.selection.faces.length) {
+      return { ok: false, reason: 'Select one or more faces on a body to copy or offset as a surface.' };
+    }
+    const bodyIndices = new Set(ctx.selection.faces.map(f => f.body));
+    if (bodyIndices.size !== 1) {
+      return { ok: false, reason: 'Select faces from one body for Offset surface.' };
+    }
+    const bi = ctx.selection.faces[0].body;
+    const body = ctx.bodies[bi];
+    if (!body) return { ok: false, reason: 'Selected body is unavailable.' };
+    const names = ctx.selection.faces
+      .map(f => body.mesh.faces[f.face]?.name)
+      .filter((n): n is string => typeof n === 'string' && n.length > 0);
+    return names.length > 0
+      ? { ok: true }
+      : { ok: false, reason: 'Selected faces do not carry persistent face names.' };
+  },
+  steps(ctx) {
+    const count = ctx.selection.faces.length;
+    return [{
+      label: 'Faces',
+      text: count === 1 ? '1 face selected' : count > 1 ? `${count} faces selected` : 'Pick one or more faces',
+      done: count > 0,
+    }];
+  },
+  fields: () => [
+    { key: 'distance', label: 'Distance', kind: 'mm', min: -1000, max: 1000, step: 0.5 },
+    {
+      key: 'flip',
+      label: 'Direction',
+      kind: 'choice',
+      options: [
+        { value: 'normal', label: 'Outward normal' },
+        { value: 'flip', label: 'Flipped (inward)' },
+      ],
+    },
+  ],
+  defaults: () => ({ distance: 5, flip: 'normal' }),
+  handles(ctx, values: Values): HandleSpec[] {
+    const fSel = ctx.selection.faces[0];
+    const face = fSel ? ctx.bodies[fSel.body]?.mesh.faces[fSel.face] : undefined;
+    if (!face) return [];
+    const nLen = Math.hypot(face.normal[0], face.normal[1], face.normal[2]);
+    if (nLen <= 1e-6) return [];
+    const sign = values.flip === 'flip' ? -1 : 1;
+    const dir: [number, number, number] = [
+      (face.normal[0] / nLen) * sign,
+      (face.normal[1] / nLen) * sign,
+      (face.normal[2] / nLen) * sign,
+    ];
+    const dist = Number(values.distance ?? 5);
+    if (!Number.isFinite(dist)) return [];
+    return [{
+      key: 'distance',
+      at: [
+        face.centroid[0] + dir[0] * dist,
+        face.centroid[1] + dir[1] * dist,
+        face.centroid[2] + dir[2] * dist,
+      ],
+      dir,
+      min: -1000,
+      max: 1000,
+      step: 0.5,
+      unit: 'mm',
+    }];
+  },
+  build(ctx, values: Values) {
+    const fSel = ctx.selection.faces[0];
+    const body = fSel ? ctx.bodies[fSel.body] : undefined;
+    if (!body) throw refusal('VALUE', 'Offset surface: select one or more faces on a body.');
+    const faces = [...new Set(
+      ctx.selection.faces
+        .filter(f => f.body === fSel.body)
+        .map(f => body.mesh.faces[f.face]?.name)
+        .filter((n): n is string => typeof n === 'string' && n.length > 0),
+    )];
+    const distance = Number(values.distance ?? 5);
+    const flip = values.flip === 'flip';
+    const node: Extract<ModelNode, { kind: 'offset-surface' }> = {
+      kind: 'offset-surface',
+      version: 1,
+      parent: refOf(body),
+      faces,
+      distance,
+      ...(flip ? { flip: true } : {}),
+    };
+    const problem = offsetSurfaceNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
     if (problem) throw refusal('VALUE', problem);
     return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
   },

@@ -97,6 +97,10 @@ function goneNodeIndices(nodes: readonly ModelNode[]): Set<number> {
       if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node))) gone.add(i);
       continue;
     }
+    if (node.kind === 'offset-surface') {
+      if (node.suppressed || gone.has(node.parent.node)) gone.add(i);
+      continue;
+    }
     if (node.kind === 'ruled-surface') {
       if (node.suppressed || (node.parent && gone.has(node.parent.node))) gone.add(i);
       continue;

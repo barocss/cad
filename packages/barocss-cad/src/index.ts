@@ -491,6 +491,10 @@ export {
   type PatchContinuity, type SurfacePatchSideInput, type SurfacePatchOptions, type SurfacePatchReport, type SurfacePatchResult,
 } from './features/surface-patch.js';
 export {
+  offsetSurfaceSheet, OffsetSurfaceSheetError,
+  type OffsetSurfaceSheetOptions, type OffsetSurfaceSheetReport, type OffsetSurfaceSheetResult,
+} from './features/offset-surface-sheet.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

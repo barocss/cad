@@ -17,6 +17,9 @@ import {
   trimSurfaceSheet, extendSurfaceSheet, TrimExtendError, type ExtendBoundarySide,
   type ExtendSurfaceMode, type ExtendSurfaceReport, type TrimKeepSide, type TrimSurfaceReport,
 } from '../features/trim-extend-surface.js';
+import {
+  offsetSurfaceSheet, OffsetSurfaceSheetError, type OffsetSurfaceSheetReport,
+} from '../features/offset-surface-sheet.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -33,6 +36,7 @@ export type {
   ExtendBoundarySide,
   ExtendSurfaceMode,
   ExtendSurfaceReport,
+  OffsetSurfaceSheetReport,
   PatchContinuity,
   RuledDirectionMode,
   RuledSurfaceReport,
@@ -333,6 +337,46 @@ export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown
       };
     } catch (cause) {
       if (cause instanceof BoundaryFillError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const OFFSET_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'distance', 'flip', 'expect', 'suppressed']);
+
+export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, dim } = t;
+  for (const key of Object.keys(f)) {
+    if (!OFFSET_SURFACE_KEYS.has(key)) fail('INPUT', `offset-surface has no field ${key}`);
+  }
+  const expect = expectOf(f, fail);
+  if (typeof f.target !== 'string' || !f.target.length) {
+    fail('INPUT', 'offset-surface requires target body reference');
+  }
+  if (!Array.isArray(f.faces) || !(f.faces as unknown[]).length || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
+    fail('INPUT', 'offset-surface requires non-empty faces array of face names');
+  }
+  const distance = dim(f.distance as CadPartDim, 'distance', false);
+  const flip = f.flip === true;
+  const sourceBrep = singleBrepFromRef(t, f.target as string, 'offset-surface target');
+  const faceNames = f.faces as string[];
+
+  return () => {
+    if (expect) {
+      const subMap = new Map([...expect].filter(([n]) => faceNames.includes(n)));
+      if (subMap.size) checkExpected(sourceBrep, subMap, false, 'offset-surface', fail);
+    }
+    try {
+      const out = offsetSurfaceSheet({
+        id: at,
+        brep: sourceBrep,
+        faces: faceNames,
+        distance,
+        flip,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, offsetSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof OffsetSurfaceSheetError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

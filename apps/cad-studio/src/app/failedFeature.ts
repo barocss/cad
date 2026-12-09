@@ -60,6 +60,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'thicken',
   'trim-surface',
   'extend-surface',
+  'offset-surface',
   'ruled-surface',
   'surface-patch',
   'boundary-fill',

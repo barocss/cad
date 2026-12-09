@@ -69,6 +69,38 @@ export function surfacePatchNodeProblem(
   return null;
 }
 
+const OFFSET_SURFACE_ALLOWED = new Set(['kind', 'version', 'parent', 'faces', 'distance', 'flip', ...NODE_EXTRA_FIELDS]);
+
+export function offsetSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'offset-surface') return 'Offset surface: an offset-surface node is required.';
+  const u = unknownFieldsProblem(input, OFFSET_SURFACE_ALLOWED, 'Offset surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Offset surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const refProb = bodyRefProblem(input.parent, leaves, 'Offset surface');
+  if (refProb) return refProb;
+  if (!Array.isArray(input.faces) || !input.faces.length || input.faces.length > BAND_MAX_EDGES * 2) {
+    return `Offset surface: 1 to ${BAND_MAX_EDGES * 2} non-empty face names are required.`;
+  }
+  for (const name of input.faces) {
+    if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) {
+      return 'Offset surface: exact individual face names are required.';
+    }
+  }
+  const dist = textDimension(input.distance, parameters);
+  if (dist === null || !Number.isFinite(dist) || Math.abs(dist) > 10000) {
+    return 'Offset surface: distance must resolve to a finite dimension in [-10000, 10000] mm.';
+  }
+  if (input.flip !== undefined && typeof input.flip !== 'boolean') {
+    return 'Offset surface: flip must be a boolean.';
+  }
+  return null;
+}
+
 const RULED_ALLOWED = new Set([
   'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
   'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,

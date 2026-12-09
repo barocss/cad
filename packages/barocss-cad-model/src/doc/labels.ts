@@ -120,6 +120,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return node.name ? `${verb} · ${node.name}` : node.text ? `${verb} · ${node.text.text}` : verb;
     }
     case 'surface-patch': return `Surface patch${node.continuity === 'G1' ? ' · G1' : ''}`;
+    case 'offset-surface': {
+      const dist = typeof node.distance === 'number' ? node.distance : Number(node.distance);
+      return dist === 0 ? `Copy surface (${node.faces.length} ${node.faces.length === 1 ? 'face' : 'faces'})` : `Offset surface ${n(node.distance)}${node.flip ? ' (flipped)' : ''}`;
+    }
     case 'ruled-surface': return `Ruled surface ${n(node.length)}${node.draftAngle ? ` · ${node.draftAngle}°` : ''}`;
     case 'trim-surface': return 'Trim surface';
     case 'extend-surface': return `Extend surface ${n(node.distance)}`;
