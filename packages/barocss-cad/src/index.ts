@@ -2090,3 +2090,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCentrifugalPumpSystem,
+  scalePumpAffinity,
+  solvePumpOperatingPoint,
+  type PumpImpellerClass,
+  type PumpPipeBranchInput,
+  type CentrifugalPumpSystemInput,
+  type PumpPipeBranchLoss,
+  type CentrifugalPumpSystemResult,
+  type PumpAffinityInput,
+  type PumpAffinityResult,
+  type PumpOperatingPointInput,
+  type PumpOperatingPointResult,
+} from './analysis/centrifugal-pump-npsh.js';
