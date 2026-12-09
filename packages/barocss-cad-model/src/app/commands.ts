@@ -40,6 +40,7 @@ import { convertToSubdCommand } from './subdConvertCommand';
 import { cellGridCommand } from './cellGridCommand';
 import {
   surfacePatchCommand,
+  offsetSurfaceCommand,
   ruledSurfaceCommand,
   trimSurfaceCommand,
   extendSurfaceCommand,
@@ -684,6 +685,7 @@ const allCommands: Command[] = [
   projectCurveCommand,
   surfaceEmbossCommand,
   surfacePatchCommand,
+  offsetSurfaceCommand,
   ruledSurfaceCommand,
   trimSurfaceCommand,
   extendSurfaceCommand,

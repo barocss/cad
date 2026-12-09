@@ -300,3 +300,11 @@ test('authored thin-extrude (open polyline + closed wall) projects cleanly to SV
     { id: 'rib', kind: 'thin-extrude', sketch: 'openSk', wallThickness: 2.5, wallSide: 'symmetric', endCap: 'round', extent: 'blind', from: 2, height: 14, op: 'join', target: 'wall' },
   ]));
 });
+
+test('authored offset-surface projects cleanly to SVG and PNG', async () => {
+  await assertProjected('offset-surface', doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 10 },
+    { id: 'off', kind: 'offset-surface', target: 'box', faces: ['box.top'], distance: 5 },
+  ]), 2);
+});

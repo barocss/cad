@@ -1204,6 +1204,26 @@ export function editFieldsCore(
       });
       number('bulge', 'Bulge', undefined, n => (n as typeof node).bulge ?? 0, (n, bulge) => ({ ...(n as typeof node), bulge }));
       break;
+    case 'offset-surface':
+      number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Direction',
+        options: [
+          { value: 'normal', label: 'Outward normal' },
+          { value: 'flip', label: 'Flipped (inward)' },
+        ],
+        get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'flip') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      break;
     case 'ruled-surface':
       out.push({
         kind: 'choice',

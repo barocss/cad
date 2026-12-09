@@ -84,7 +84,7 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
     return friendlyCause(cause);
   }
   if ((command === 'surface-emboss' || command === 'sew' || command === 'project-curve'
-    || command === 'ruled-surface' || command === 'extend-surface' || command === 'trim-surface'
+    || command === 'offset-surface' || command === 'ruled-surface' || command === 'extend-surface' || command === 'trim-surface'
     || command === 'surface-patch' || command === 'chamfer'
     || (command === 'fillet' && isRefusal(cause, 'VALUE') && cause.message.includes('open surface')))
     && isRefusal(cause, 'VALUE', 'BAD_REFERENCE')) {
