@@ -2085,3 +2085,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ISO_VG_LUBRICANT_OILS,
+  evaluateOilDynamicViscosityPaSec,
+  analyzeJournalBearingHydrodynamic,
+  type IsoVgOilGrade,
+  type LubricantOilSpec,
+  type JournalBearingHydrodynamicSpec,
+  type JournalBearingHydrodynamicResult,
+} from './machine/journal-bearing-hydrodynamic.js';
