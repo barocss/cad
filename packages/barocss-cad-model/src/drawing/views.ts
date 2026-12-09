@@ -206,10 +206,13 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
     const [c, r] = cellMap[id] ?? cells.iso;
     if (!shown(id)) { placed[id] = { id, scale, origin: [colX[c], rowY[r]], box: [colX[c], rowY[r], colX[c], rowY[r]], hidden: true }; continue; }
     const e = ext(id, scale), breaks = breaksOf(id, scale);
-    const ox = shared(id, SHARED_U, true) ? colX[c] + scale * (colW[c] - (colU[c][1] - colU[c][0])) / 2 - scale * colU[c][0]
+    const baseOx = shared(id, SHARED_U, true) ? colX[c] + scale * (colW[c] - (colU[c][1] - colU[c][0])) / 2 - scale * colU[c][0]
       : colX[c] + (scale * colW[c] - scale * (e.u[1] - e.u[0])) / 2 - scale * e.u[0];
-    const oy = shared(id, SHARED_V, false) ? rowY[r] + scale * (rowH[r] - (rowV[r][1] - rowV[r][0])) / 2 + scale * rowV[r][1]
+    const baseOy = shared(id, SHARED_V, false) ? rowY[r] + scale * (rowH[r] - (rowV[r][1] - rowV[r][0])) / 2 + scale * rowV[r][1]
       : rowY[r] + (scale * rowH[r] - scale * (e.v[1] - e.v[0])) / 2 + scale * e.v[1];
+    const off = settings.viewOffsets?.[id];
+    const ox = baseOx + (off ? off[0] : 0);
+    const oy = baseOy + (off ? off[1] : 0);
     placed[id] = { id, scale, origin: [ox, oy], box: [ox + scale * e.u[0], oy - scale * e.v[1], ox + scale * e.u[1], oy - scale * e.v[0]], ...(breaks.length ? { breaks } : {}) };
   }
   const placedSections: SectionPlacement[] = [];

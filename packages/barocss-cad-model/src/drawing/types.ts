@@ -336,6 +336,7 @@ export function readDrawing(raw: unknown): DrawingSettings {
     }) : [],
     ...(Array.isArray(r.views) && r.views.includes('front') && r.views.includes('top') ? { views: ALL_VIEW_IDS.filter(v => r.views!.includes(v)) } : {}),
     ...(readRoom(r.room) ? { room: readRoom(r.room)! } : {}),
+    ...(readViewOffsets(r.viewOffsets) ? { viewOffsets: readViewOffsets(r.viewOffsets)! } : {}),
     ...(readSheets(r.sheets).length ? { sheets: readSheets(r.sheets) } : {}),
     ...(r.orientation === 'x+' || r.orientation === 'y+' || r.orientation === 'x-' ? { orientation: r.orientation } : {}),
     ...(r.tolerancing === 'geometric' ? { tolerancing: 'geometric' as const } : {}),
@@ -367,6 +368,21 @@ function readRoom(raw: unknown): ViewRoom | null {
     const sides = (raw as Record<string, unknown>)[v];
     if (!sides || typeof sides !== 'object') continue;
     for (const k of ROOM_SIDES) { const x = (sides as Record<string, unknown>)[k]; if (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 200) (out[v] ??= {})[k] = x; }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** Per-view sheet translation offsets (sheet mm) kept for known views when finite and non-zero. */
+function readViewOffsets(raw: unknown): Partial<Record<SheetViewId, XY>> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const out: Partial<Record<SheetViewId, XY>> = {};
+  for (const v of ALL_VIEW_IDS) {
+    const pair = (raw as Record<string, unknown>)[v];
+    if (!isXY(pair)) continue;
+    const dx = Math.round(pair[0] * 10) / 10 || 0;
+    const dy = Math.round(pair[1] * 10) / 10 || 0;
+    if (Math.abs(dx) > 500 || Math.abs(dy) > 500 || (dx === 0 && dy === 0)) continue;
+    out[v] = [dx, dy];
   }
   return Object.keys(out).length ? out : null;
 }

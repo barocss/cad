@@ -258,10 +258,16 @@ function columnGroups(content: TableContent, m: number, textHeight: number): num
 }
 
 export function roomIn(layout: SheetLayout, taken: readonly Rect[], w: number, h: number): XY | null {
-  const [fx0, fy0, fx1] = layout.frame, right = layout.title[2], bottom = layout.title[1] - 3;
+  const [fx0, fy0, fx1, fy1] = layout.frame, right = layout.title[2], bottom = layout.title[1] - 3;
+  // Pass 1 (preferred): right-aligned above the title block.
   for (let dx = 0; right - dx - w >= fx0; dx += 5) for (let dy = 0; bottom - dy - h >= fy0; dy += 5) {
     const box: Rect = [right - dx - w, bottom - dy - h, right - dx, bottom - dy];
     if (box[2] <= fx1 && !taken.some(r => meets(box, r))) return [box[0], box[1]];
+  }
+  // Pass 2: use open sheet space beside the title block (e.g. lower-left strip) before splitting into blocks.
+  for (let x = fx0 + 2; x + w <= fx1 - 2; x += 5) for (let y = fy1 - h - 2; y >= fy0 + 2; y -= 5) {
+    const box: Rect = [x, y, x + w, y + h];
+    if (!taken.some(r => meets(box, r))) return [box[0], box[1]];
   }
   return null;
 }
