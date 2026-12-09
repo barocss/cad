@@ -2099,3 +2099,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBeltConveyorCema,
+  type BeltConveyorCemaInput,
+  type BeltConveyorCemaResult,
+} from './machine/conveyor-drive-cema.js';
