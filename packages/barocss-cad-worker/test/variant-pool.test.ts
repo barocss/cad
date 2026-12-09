@@ -7,7 +7,9 @@ import {
   curvedPipeManifoldDoc,
   finnedThermalHeatsinkDoc,
 } from '@barocss/cad-model/app/parametricShowcaseModels';
-import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import { evaluateDoc, evaluatePart } from '@barocss/cad-model/engine/evaluate';
+import { MeshSender } from '@barocss/cad-model/engine/meshWire';
+import { WireReceiver, type WireDoc } from '@barocss/cad-model/engine/wireDoc';
 import {
   VariantWorkerPool,
   buildParametricVariantCandidates,
@@ -305,5 +307,160 @@ test('clampGeometricParameterSet repairs aggressive bore, bolt-circle, and thin-
     }
     const light = batch.results.find(r => r.kind === 'lightweight')!;
     assert.ok((light.massDeltaPct ?? 0) < 0, `${label} Lightweight must reduce mass, got ${light.massDeltaPct}%`);
+  }
+});
+
+function createMockWorkerFactory(options: {
+  failSpawnNumbers?: ReadonlySet<number>;
+  delayMs?: number;
+} = {}) {
+  const failSpawns = options.failSpawnNumbers ?? new Set<number>();
+  const delayMs = options.delayMs ?? 12;
+  let spawnCount = 0;
+  let coldInFlight = 0;
+  let peakColdBoots = 0;
+  let warmInFlight = 0;
+  let peakWarmConcurrency = 0;
+
+  const createWorker = (): Worker => {
+    const spawnNum = ++spawnCount;
+    const wire = new WireReceiver();
+    const meshesOut = new MeshSender();
+    let seenFirstRequest = false;
+    let terminated = false;
+
+    const fake = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      onerror: null as ((event: ErrorEvent) => void) | null,
+      onmessageerror: null as (() => void) | null,
+      postMessage(msg: { id: number; type: string; doc: WireDoc; revision: number; slot?: string }) {
+        if (terminated) return;
+        const isCold = !seenFirstRequest;
+        seenFirstRequest = true;
+        if (isCold) {
+          coldInFlight++;
+          peakColdBoots = Math.max(peakColdBoots, coldInFlight);
+        } else {
+          warmInFlight++;
+          peakWarmConcurrency = Math.max(peakWarmConcurrency, warmInFlight);
+        }
+
+        setTimeout(() => {
+          if (isCold) coldInFlight--;
+          else warmInFlight--;
+          if (terminated) return;
+
+          if (failSpawns.has(spawnNum)) {
+            fake.onerror?.({
+              message: 'Failed to load worker module (net::ERR_INSUFFICIENT_RESOURCES)',
+              preventDefault() {},
+            } as unknown as ErrorEvent);
+            return;
+          }
+
+          const unpacked = wire.unpack(msg.doc);
+          const result = evaluatePart(unpacked, msg.revision, 8, (msg.slot as 'check') ?? 'check');
+          const packed = meshesOut.pack(`part:${msg.slot ?? 'part'}`, result);
+          fake.onmessage?.({
+            data: { id: msg.id, result: packed.result, nativeMass: [] },
+          } as MessageEvent);
+        }, delayMs);
+      },
+      terminate() {
+        terminated = true;
+      },
+    };
+    return fake as unknown as Worker;
+  };
+
+  return {
+    createWorker,
+    stats: () => ({ spawnCount, peakColdBoots, peakWarmConcurrency }),
+  };
+}
+
+test('VariantWorkerPool serializes cold worker boots, then runs warmed worker lanes concurrently', async () => {
+  const doc = parametricEnclosureDoc();
+  const baseEval = evaluateDoc(doc, 1, 8, false);
+  assert.ok(baseEval.ok);
+  const candidates = buildParametricVariantCandidates(doc, { count: 3 });
+
+  const factory = createMockWorkerFactory({ delayMs: 15 });
+  const pool = new VariantWorkerPool({
+    maxLanes: 3,
+    workerOptions: { createWorker: factory.createWorker },
+  });
+
+  try {
+    // Batch 1: cold start across 3 lanes must serialize initial module-worker boot.
+    const coldBatch = await pool.evaluateVariants({
+      baseDoc: doc,
+      baseBodies: baseEval.bodies,
+      candidates,
+      maxConcurrency: 3,
+      skipDfm: true,
+    });
+    assert.equal(coldBatch.results.length, 3);
+    assert.ok(coldBatch.results.every(r => r.ok), 'all 3 cold-boot variants should succeed');
+    assert.equal(factory.stats().spawnCount, 3);
+    assert.equal(factory.stats().peakColdBoots, 1, 'cold worker boots must be serialized to prevent script-fetch saturation');
+
+    // Batch 2: warmed lanes execute concurrently in parallel without respawning.
+    const warmBatch = await pool.evaluateVariants({
+      baseDoc: doc,
+      baseBodies: baseEval.bodies,
+      candidates,
+      maxConcurrency: 3,
+      skipDfm: true,
+    });
+    assert.equal(warmBatch.results.length, 3);
+    assert.ok(warmBatch.results.every(r => r.ok), 'all 3 warm variants should succeed');
+    assert.equal(factory.stats().spawnCount, 3, 'warm pool must reuse existing workers');
+    assert.ok(factory.stats().peakWarmConcurrency >= 2, `warm lanes should run concurrently, got peak=${factory.stats().peakWarmConcurrency}`);
+  } finally {
+    pool.dispose();
+  }
+});
+
+test('VariantWorkerPool automatically restarts a failed worker lane and recovers cleanly across regenerates', async () => {
+  const doc = parametricEnclosureDoc();
+  const baseEval = evaluateDoc(doc, 1, 8, false);
+  assert.ok(baseEval.ok);
+  const candidates = buildParametricVariantCandidates(doc, { count: 3 });
+
+  // Simulate lane 1's initial worker failing on cold boot (e.g., ERR_INSUFFICIENT_RESOURCES).
+  const factory = createMockWorkerFactory({ failSpawnNumbers: new Set([2]), delayMs: 10 });
+  const pool = new VariantWorkerPool({
+    maxLanes: 3,
+    workerOptions: { createWorker: factory.createWorker },
+  });
+
+  try {
+    const firstBatch = await pool.evaluateVariants({
+      baseDoc: doc,
+      baseBodies: baseEval.bodies,
+      candidates,
+      maxConcurrency: 3,
+      skipDfm: true,
+    });
+    assert.equal(firstBatch.results.length, 3);
+    for (const r of firstBatch.results) {
+      assert.equal(r.ok, true, `${r.label} should recover automatically after transient worker boot failure: ${r.error ?? ''}`);
+    }
+    assert.equal(factory.stats().spawnCount, 4, 'failed lane should restart once (3 initial + 1 restart)');
+
+    // Subsequent Regenerate / Config switch reuses the recovered pool cleanly with 0 extra spawns.
+    const secondBatch = await pool.evaluateVariants({
+      baseDoc: doc,
+      baseBodies: baseEval.bodies,
+      candidates,
+      maxConcurrency: 3,
+      skipDfm: true,
+    });
+    assert.equal(secondBatch.results.length, 3);
+    assert.ok(secondBatch.results.every(r => r.ok), 'regenerated batch must succeed on recovered lane');
+    assert.equal(factory.stats().spawnCount, 4, 'recovered lane should remain healthy without respawning');
+  } finally {
+    pool.dispose();
   }
 });
