@@ -458,6 +458,16 @@
   background: rgba(245, 158, 11, 0.24);
 }
 
+:root[data-theme='light'] .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile .ribbon-prereq-badge {
+  background: rgba(180, 120, 12, 0.14);
+  border-color: rgba(180, 120, 12, 0.36);
+  color: #854d0e;
+}
+
+:root[data-theme='light'] .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile:hover .ribbon-prereq-badge {
+  background: rgba(180, 120, 12, 0.22);
+}
+
 .studio.ia-3panel .toolbar.command-ribbon .tool.ribbon-tile.ribbon-tile-unlocked {
   animation: ribbon-unlock-pulse 900ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }

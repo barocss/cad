@@ -245,6 +245,7 @@ import {
   domainPackForCommand,
   resolveActiveDomainPacks,
   resolvePreviewModeForWorkspace,
+  shouldAutoExpandDockForInspect,
   shouldAutoExpandDockForWorkspace,
   type DomainPackId,
   type LeftPanelTab,
@@ -1488,7 +1489,7 @@ export function useStudioSessionController() {
     clearCheckpointReview: () => setCheckpointReview(null), clearCompareBase: () => setCompareBase(null), setFileName,
     resetAcceptedView: () => {
       setInstanceBodies(new Map());
-      cancel(); setCutDraft(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
+      cancel(); setCutDraft(null); setToast(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
       setIsolatedInstances(undefined); setIsolatedBodyKeys(undefined); setHiddenSkeletonKeys([]); setPeekHiddenActive(false); setDirectSel([]); setSkeletonSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
     },
     onNotice: setToast,
@@ -2752,6 +2753,16 @@ export function useStudioSessionController() {
     if (!dockDocked) layout.setDockSheet(true);
     else if (layout.dockCollapsed) layout.setDockCollapsed(false);
   }, [workspace, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
+
+  const inspectActive = !!measure || !!interference;
+  const prevInspectForDockRef = useRef<boolean>(inspectActive);
+  useEffect(() => {
+    const prev = prevInspectForDockRef.current;
+    prevInspectForDockRef.current = inspectActive;
+    if (!shouldAutoExpandDockForInspect(prev, inspectActive)) return;
+    if (!dockDocked) layout.setDockSheet(true);
+    else if (layout.dockCollapsed) layout.setDockCollapsed(false);
+  }, [inspectActive, dockDocked, layout.setDockSheet, layout.dockCollapsed, layout.setDockCollapsed]);
 
   const bodyRevealOpenIntent = openIntent.current;
   const browserActions = useBrowserActions({

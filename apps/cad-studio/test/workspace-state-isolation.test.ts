@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolvePreviewModeForWorkspace,
+  shouldAutoExpandDockForInspect,
   shouldAutoExpandDockForWorkspace,
   shouldShow3dStageChrome,
   shouldShowCompactPreview,
@@ -71,4 +72,11 @@ test('Entering dedicated inspector workspaces expands a collapsed dock without l
   assert.equal(shouldAutoExpandDockForWorkspace('Render', 'Render'), false);
   assert.equal(shouldAutoExpandDockForWorkspace('Design', 'Assemble'), false);
   assert.equal(shouldAutoExpandDockForWorkspace('Render', 'Design'), false);
+});
+
+test('#2128 entering Measure or Interference expands a collapsed dock once without locking it open', () => {
+  assert.equal(shouldAutoExpandDockForInspect(false, true), true);
+  assert.equal(shouldAutoExpandDockForInspect(true, true), false);
+  assert.equal(shouldAutoExpandDockForInspect(true, false), false);
+  assert.equal(shouldAutoExpandDockForInspect(false, false), false);
 });
