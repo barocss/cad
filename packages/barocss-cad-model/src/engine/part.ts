@@ -32,7 +32,8 @@ import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } fr
 import { cross, dot, scale, sub, unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
 import { bearingInExternalHousing } from './bearingHousing';
-import { mirrorCage, sprocketPitchDiameter, timingPitchDiameter } from '@barocss/cad';
+import { sprocketPitchDiameter, timingPitchDiameter } from '@barocss/cad';
+import { mirrorStudioCage } from '../subd/cageEdit';
 import type { BendTable, BeadSharedComponent, CadPartDocument, CadPartFeature, CadPartFrameOverride, CadPartNameSignature, CadPartSection } from '@barocss/cad';
 import type { Sig } from './references';
 import { frameGeometry, bevelSpiral, prefixDoc } from '../doc/graph';
@@ -667,7 +668,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'subd': return {
       ...at,
       kind: 'subd',
-      cage: node.mirror ? mirrorCage(node.cage, node.mirror) as typeof node.cage : node.cage,
+      cage: node.mirror ? mirrorStudioCage(node.cage, node.mirror) : node.cage,
       ...(node.steps !== undefined ? { steps: node.steps } : {}),
     };
     // (A library part's own feature: its output passed on under the node's id; its features come before it, featuresOf.)

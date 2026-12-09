@@ -10,7 +10,7 @@ import { triangleMesh } from '@barocss/cad-model/engine/mesh';
 import { refOf } from '@barocss/cad-model/app/bodyRef';
 import type { TransformGizmo } from '../viewport/gizmo';
 import type { CageOverlay } from '../viewport/Viewport';
-import { cageEdgeSlideDirections, fullCage, previewTriangles, redoSession, runOp, select, startSession, undoSession, validationOf, type CageHit, type CageMode, type CageOp, type CageSession } from '@barocss/cad-model/subd/cageEdit';
+import { cageEdgeSlideDirections, fullCage, previewTriangles, redoSession, runOp, select, setCreaseWeight as applyCreaseWeight, startSession, undoSession, validationOf, type CageHit, type CageMode, type CageOp, type CageSession } from '@barocss/cad-model/subd/cageEdit';
 import { mirrorCage } from '@barocss/cad';
 import { Lanes } from '../engine/lanes';
 import { cageDoneReadiness, type CageBuildReceipt } from './cageCommitReadiness';
@@ -49,7 +49,7 @@ export interface CageEditor {
   gizmo: TransformGizmo | null;
   /** The bodies to show: the edited node's body replaced by the preview or the exact body of the session's cage. */
   shown(bodies: BodyResult[]): BodyResult[];
-  setMode(m: CageMode): void; toggleSmooth(): void; op(o: CageOp): void; undo(): void; redo(): void; done(): void; cancel(): void;
+  setMode(m: CageMode): void; toggleSmooth(): void; op(o: CageOp): void; setCreaseWeight(percent: number): void; undo(): void; redo(): void; done(): void; cancel(): void;
   /** A key while editing: handled (true) or not. */
   onKey(e: KeyboardEvent): boolean;
   /** Milliseconds the last preview took (drag frames), for the panel. */
@@ -241,6 +241,7 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
     onPick: (hit, additive, grow) => guard(s => select(s, hit, additive, grow)),
     setMode, toggleSmooth,
     op: o => { if (previewActive) return; if (o === 'insert-loop') previewLoop('0.5'); else guard(s => runOp(s, o)); },
+    setCreaseWeight: percent => { if (previewActive) return; guard(s => applyCreaseWeight(s, percent)); },
     undo: () => guard(undoSession), redo: () => guard(redoSession),
     done, cancel, onKey,
   };

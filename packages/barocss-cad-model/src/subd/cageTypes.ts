@@ -8,10 +8,15 @@ export interface CageSelection {
   readonly faces: readonly number[];
 }
 export const emptyCageSel: CageSelection = { vertices: [], edges: [], faces: [] };
+export interface WeightedCageCrease {
+  edge: [number, number];
+  sharpness: number;
+}
 export interface StudioCage {
   positions: number[];
   faces: number[][];
   creases?: [number, number][];
+  weightedCreases?: WeightedCageCrease[];
 }
 export interface CageSession {
   readonly node: number;

@@ -6,6 +6,7 @@ import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
 import { isSewError, sewSolid } from '../brep/sew-solid.js';
 import { SubdError, buildSubd, subdSummary } from '../features/subd.js';
+import { subdToNurbsBridge, type SemiSharpCrease } from '../features/subd-nurbs-bridge.js';
 import { decimateMesh } from '../mesh/mesh-decimate.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
 import { importStep } from '../io/step.js';
@@ -63,15 +64,30 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
     }
     case 'subd': {
       const cage = f.cage as Record<string, unknown> | undefined;
-      if (!isRecord(cage) || !(Array.isArray(cage.positions) || cage.positions instanceof Float64Array) || !Array.isArray(cage.faces)) fail('INPUT', 'cage must be { positions, faces, creases? }');
-      const { positions, faces, creases } = cage as { positions: ArrayLike<number>; faces: unknown[]; creases?: unknown };
+      if (!isRecord(cage) || !(Array.isArray(cage.positions) || cage.positions instanceof Float64Array) || !Array.isArray(cage.faces)) fail('INPUT', 'cage must be { positions, faces, creases?, weightedCreases? }');
+      const { positions, faces, creases, weightedCreases } = cage as { positions: ArrayLike<number>; faces: unknown[]; creases?: unknown; weightedCreases?: unknown };
       if (positions.length > 3 * CadPartLimits.subdVertices || faces.length > CadPartLimits.subdVertices) fail('INPUT', `a cage has at most ${CadPartLimits.subdVertices} vertices and faces`);
       if (!faces.every(x => Array.isArray(x) && x.every(v => Number.isInteger(v)))) fail('INPUT', 'cage faces must list vertex numbers');
       if (creases !== undefined && !(Array.isArray(creases) && creases.every(c => Array.isArray(c) && c.length === 2 && c.every(v => Number.isInteger(v))))) fail('INPUT', 'cage creases must be pairs of vertex numbers');
+      if (weightedCreases !== undefined && !(Array.isArray(weightedCreases) && weightedCreases.every(wc =>
+        isRecord(wc) && Array.isArray(wc.edge) && wc.edge.length === 2 && wc.edge.every(v => Number.isInteger(v))
+        && typeof wc.sharpness === 'number' && Number.isFinite(wc.sharpness) && wc.sharpness >= 0))) {
+        fail('INPUT', 'cage weightedCreases must list { edge: [a, b], sharpness >= 0 }');
+      }
       const steps = f.steps;
       if (steps !== undefined && steps !== 1 && steps !== 2) fail('INPUT', 'steps must be 1 or 2');
+      const weighted = Array.isArray(weightedCreases) && weightedCreases.length > 0
+        ? (weightedCreases as SemiSharpCrease[])
+        : undefined;
       return () => {
         try {
+          if (weighted) {
+            const bridged = subdToNurbsBridge(
+              { positions, faces: faces as number[][], ...(creases ? { creases: creases as [number, number][] } : {}), weightedCreases: weighted },
+              { id: at, ...(steps !== undefined ? { steps } : {}), maxSemiSharpSteps: 2 },
+            );
+            return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: bridged.brep }, subd: bridged.summary }] };
+          }
           const built = buildSubd(
             { positions, faces: faces as number[][], ...(creases ? { creases: creases as [number, number][] } : {}) },
             { id: at, ...(steps !== undefined ? { steps } : {}) },
