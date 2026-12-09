@@ -44,6 +44,7 @@ import {
   trimSurfaceCommand,
   extendSurfaceCommand,
   boundaryFillCommand,
+  splitFaceCommand,
 } from './freeformSurfaceCommands';
 import { textReliefCommand } from './textReliefCommand';
 import { profileReliefCommand } from './profileReliefCommand';
@@ -688,6 +689,7 @@ const allCommands: Command[] = [
   extendSurfaceCommand,
   boundaryFillCommand,
   convertToSubdCommand,
+  splitFaceCommand,
   {
     id: 'box', label: 'Box', icon: 'cad-box', hint: 'A block by width, depth and height', shortcut: 'B', group: 'create', keywords: 'cube block plate',
     available: () => ok,
