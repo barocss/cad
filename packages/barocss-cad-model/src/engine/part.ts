@@ -666,6 +666,17 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.offsets ? { offsets: node.offsets } : {}),
       ...(node.flip ? { flip: true } : {}),
     };
+    case 'sheet-bend': return {
+      ...at,
+      kind: 'sheet-bend',
+      target: ref(node.parent),
+      edge: node.edges[0],
+      ...(node.distance !== undefined ? { distance: node.distance } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}),
+      ...(node.offsets ? { offsets: node.offsets } : {}),
+      ...(node.flip ? { flip: true } : {}),
+    };
     case 'sheet-path-flange': {
       const angle = node.angle ?? node.angleDegrees;
       return {

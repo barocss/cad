@@ -646,6 +646,23 @@ export function editFieldsMechanical(
       });
       return out;
     }
+    case 'sheet-bend': {
+      type B = Extract<ModelNode, { kind: 'sheet-bend' }>;
+      number('distance', 'Bend distance', 'mm', (n, ctx) => ctx.num((n as B).distance ?? 20), (n, v) => ({ ...(n as B), distance: v }));
+      number('angle', 'Bend angle', '°', n => (n as B).angle ?? 90, (n, v) => ({ ...(n as B), angle: v }));
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        get: n => self<B>(n).flip ? 'down' : 'up',
+        set: (n, v) => {
+          const next = { ...self<B>(n) };
+          if (v === 'down') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
+      return out;
+    }
     case 'sheet-path-flange': {
       type PF = Extract<ModelNode, { kind: 'sheet-path-flange' }>;
       if (node.height !== undefined) number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as PF).height ?? 20), (n, v) => ({ ...(n as PF), height: v }));

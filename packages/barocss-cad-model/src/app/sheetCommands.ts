@@ -933,4 +933,74 @@ export const sheetJogCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function sheetBendHandles(body: BodyResult, edge: DisplayEdge, v: Values): HandleSpec[] {
+  const frame = sheetFlangeFrame(body, edge);
+  if (!frame || !body.sheet) return [];
+  const T = body.sheet.thickness;
+  const R = body.sheet.bendRadius;
+  const K = body.sheet.kFactor ?? 0.44;
+  const distance = Number(v.distance ?? 20);
+  const angle = Number(v.angle ?? 90);
+  const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+  if (!Number.isFinite(distance) || !Number.isFinite(angle) || !Number.isFinite(o0) || !Number.isFinite(o1)) return [];
+  const th = Math.max(1, Math.min(175, angle)) * Math.PI / 180;
+  const ba = th * (R + K * T);
+  const minDist = +(ba + 0.5).toFixed(2);
+  const mid = scale(add(frame.a, frame.b), 0.5);
+  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const inward = cleanZero(scale(frame.m, -1));
+  const at = cleanZero(add(hingeMid, scale(inward, distance)));
+  if (!finite3(at) || !finite3(inward)) return [];
+  return [{ key: 'distance', at, dir: inward, min: minDist, step: 1, unit: 'mm' }];
+}
+
+const BEND_PICK = 'Pick one straight edge on the skin of a flat sheet-metal plate to fold inward.';
+export const sheetBendCommand: Command = {
+  id: 'sheet-bend', label: 'Bend', icon: 'cad-sheet-bend', group: 'modify', keywords: 'sheet metal sketched bend fold crease interior plate',
+  hint: 'Fold an existing flat sheet-metal plate along an interior bend line offset from a picked edge while preserving the flat blank length',
+  available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
+  fields: () => [
+    { key: 'distance', label: 'Bend distance', kind: 'mm', min: 1, step: 1 },
+    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 175, step: 5 },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
+    { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
+    { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+  ],
+  defaults: ctx => {
+    const p = sheetEdge(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    const R = p?.body.sheet?.bendRadius ?? 2;
+    const minNeeded = Math.ceil((Math.PI / 2) * (R + 0.5 * T) + 6);
+    return { distance: Math.max(20, minNeeded), angle: 90, direction: 'up', o0: 0, o1: 0 };
+  },
+  steps: ctx => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? BEND_PICK, done: !problem }];
+  },
+  handles: (ctx, v) => {
+    const p = sheetEdge(ctx);
+    if (!p || flangeEdgeProblem(p)) return [];
+    return sheetBendHandles(p.body, p.edge, v);
+  },
+  build: (ctx, v) => {
+    const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
+    if (!p || problem) throw refusal('SHEET_PICK', problem ?? BEND_PICK);
+    const distance = Number(v.distance ?? 20), angle = Number(v.angle ?? 90);
+    const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
+    if (!(distance > 0)) throw refusal('SHEET_VALUE', 'Give the bend a distance above 0 mm.');
+    if (!(angle >= 1 && angle <= 175)) throw refusal('SHEET_VALUE', 'A sheet bend must be between 1° and 175°.');
+    const partWidth = o0 > 0 || o1 > 0;
+    const node: ModelNode = {
+      kind: 'sheet-bend',
+      parent: refOf(p.body),
+      edges: [p.edge.names[0]],
+      distance,
+      ...(angle !== 90 ? { angle } : {}),
+      ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}),
+      ...(v.direction === 'down' ? { flip: true } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];

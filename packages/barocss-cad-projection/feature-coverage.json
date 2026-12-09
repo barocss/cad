@@ -106,6 +106,7 @@
     "sheet-flange": "test/operation-matrix.test.ts",
     "sheet-hem": "test/sheet-path-flange-beads.test.ts",
     "sheet-jog": "test/sheet-path-flange-beads.test.ts",
+    "sheet-bend": "test/sheet-path-flange-beads.test.ts",
     "sheet-path-flange": "test/sheet-path-flange-beads.test.ts",
     "sheet-bead": "test/sheet-path-flange-beads.test.ts",
     "sheet-perforate": "test/sheet-corner-overlap-perforate.test.ts",

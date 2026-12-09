@@ -37,6 +37,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'curve-body-pattern': 'cad-pattern-curve',
   'sheet-hem': 'cad-sheet-hem',
   'sheet-jog': 'cad-sheet-jog',
+  'sheet-bend': 'cad-sheet-bend',
   'sheet-corner-relief': 'cad-sheet-corner',
   'sheet-path-flange': 'cad-sheet-path-flange',
   'sheet-bead': 'cad-sheet-bead',
