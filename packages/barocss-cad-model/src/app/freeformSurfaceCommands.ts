@@ -3,7 +3,7 @@
 import { withNode } from '../doc/graph';
 import {
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
-  extendSurfaceNodeProblem, boundaryFillNodeProblem,
+  extendSurfaceNodeProblem, capSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -1286,5 +1286,54 @@ export const splitFaceCommand: Command = {
       parent = { node: doc.nodes.length - 1, side: 'solid' };
     }
     return captureSignatures(doc, [body]);
+  },
+};
+
+export const capSurfaceCommand: Command = {
+  id: 'cap-surface',
+  label: 'Cap holes',
+  icon: 'cad-cap-surface',
+  group: 'modify',
+  hint: 'Close all planar open boundary loops on an open surface body and convert fully enclosed shells into watertight solids.',
+  keywords: 'cap planar holes close openings solid fill ends surface sheet',
+  available: ctx => {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    return sheet
+      ? { ok: true }
+      : { ok: false, reason: 'Select an open sheet surface body to cap its planar openings.' };
+  },
+  steps: ctx => {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    return [{
+      label: 'Surface',
+      text: sheet ? `${sheet.key} selected` : 'Pick an open surface body',
+      done: Boolean(sheet),
+    }];
+  },
+  fields: () => [
+    {
+      key: 'mode',
+      label: 'Result',
+      kind: 'choice',
+      options: [
+        { value: 'solid', label: 'Solid (close volume)' },
+        { value: 'sheet', label: 'Sheet (keep surface)' },
+      ],
+    },
+  ],
+  defaults: () => ({ mode: 'solid' }),
+  build(ctx, values: Values) {
+    const sheet = selectedBodyList(ctx).find(isSheetBody);
+    if (!sheet) throw refusal('VALUE', 'Cap holes: select an open surface body first.');
+    const mode = values.mode === 'sheet' ? 'sheet' : 'solid';
+    const node: Extract<ModelNode, { kind: 'cap-surface' }> = {
+      kind: 'cap-surface',
+      version: 1,
+      parent: refOf(sheet),
+      ...(mode === 'sheet' ? { mode } : {}),
+    };
+    const problem = capSurfaceNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
   },
 };

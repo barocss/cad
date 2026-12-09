@@ -363,6 +363,12 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.mode ? { mode: node.mode } : {}),
       ...(node.edges ? expectOf(node, node.edges) : {}),
     };
+    case 'cap-surface': return {
+      ...at,
+      kind: 'cap-surface',
+      target: ref(node.parent),
+      ...(node.mode && node.mode !== 'solid' ? { mode: node.mode } : {}),
+    };
     case 'boundary-fill': return {
       ...at,
       kind: 'boundary-fill',

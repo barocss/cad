@@ -514,6 +514,10 @@ export {
   type SweepSurfaceSheetOptions, type SweepSurfaceSheetReport, type SweepSurfaceSheetResult,
 } from './features/surface-sweep.js';
 export {
+  capSurfaceSheet, CapSurfaceError,
+  type CapSurfaceMode, type CapSurfaceSheetOptions, type CapSurfaceSheetReport, type CapSurfaceSheetResult,
+} from './features/cap-surface.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';
