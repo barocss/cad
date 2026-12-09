@@ -498,7 +498,8 @@ export const offsetFaceCommand: Command = {
 /** A revolve's axis in the sketch's plane coordinates: through `o` along `d` (unit). */
 export function revolveAxis(v: Values): { o: [number, number]; d: [number, number] } {
   if (v.axis === 'edge') { const d: [number, number] = [Number(v.dx), Number(v.dy)], l = Math.hypot(d[0], d[1]) || 1; return { o: [Number(v.ox), Number(v.oy)], d: [d[0] / l, d[1] / l] }; }
-  return { o: [0, 0], d: v.axis === 'x' ? [1, 0] : [0, 1] };
+  const offset = Number(v.axisOffset) || 0;
+  return v.axis === 'x' ? { o: [0, offset], d: [1, 0] } : { o: [offset, 0], d: [0, 1] };
 }
 export function pickedRevolveAxisReference(doc: StudioDoc, sketch: number, values: Values, before = doc.nodes.length) {
   if (values.axis !== 'edge' || typeof values.sourceFeature !== 'string' || typeof values.edgeName !== 'string') return;
@@ -517,8 +518,9 @@ export const revolveCommand: Command = {
     return ok;
   },
   fields: (ctx, v?: Values) => { const p = oneProfile(ctx); return [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }, ...(v?.dx !== undefined ? [{ value: 'edge', label: 'Picked edge' }] : [])] },
+    { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1, when: vals => vals.axis !== 'edge' },
     { key: 'deg', label: 'Angle', kind: 'deg', min: 1, max: 360, step: 15 }, ...opFields(!!(p && baseOf(ctx, p.node)))]; },
-  defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', deg: 360, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
+  defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', axisOffset: 0, deg: 360, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
   steps: (ctx, v) => {
     const p = oneProfile(ctx);
     return [{ label: 'Profile', text: p ? `Sketch ${p.index + 1}` : 'pick a finished sketch', done: !!p },
@@ -544,7 +546,10 @@ export const revolveCommand: Command = {
   },
   build: (ctx, v) => {
     const p = oneProfile(ctx)!, ax = revolveAxis(v);
-    const node: ModelNode = v.axis === 'edge' ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: Number(v.deg) } : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', angle: Number(v.deg) };
+    const hasOffset = v.axis !== 'edge' && (ax.o[0] !== 0 || ax.o[1] !== 0);
+    const node: ModelNode = v.axis === 'edge'
+      ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: Number(v.deg) }
+      : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: Number(v.deg) };
     if (node.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
       const link = pickedRevolveAxisReference(ctx.doc, p.index, v);
       if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
@@ -552,7 +557,7 @@ export const revolveCommand: Command = {
     }
     return combine(withNode(ctx.doc, node), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },
-  // The angle: an arc about the axis, from the profile's middle.
+  // The angle: an arc about the axis, from the profile's middle; plus an offset handle when using Sketch X/Y.
   handles: (ctx, v) => {
     const p = oneProfile(ctx); if (!p) return [];
     const plane = planeOf(p.node), ax = revolveAxis(v);
@@ -560,8 +565,17 @@ export const revolveCommand: Command = {
     const t = (m[0] - ax.o[0]) * ax.d[0] + (m[1] - ax.o[1]) * ax.d[1], foot: [number, number] = [ax.o[0] + ax.d[0] * t, ax.o[1] + ax.d[1] * t];
     const centre = toWorld(plane, foot), from = toWorld(plane, m), tip = toWorld(plane, [foot[0] + ax.d[0], foot[1] + ax.d[1]]);
     const axis: [number, number, number] = [tip[0] - centre[0], tip[1] - centre[1], tip[2] - centre[2]];
-    if (Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]) < 1e-6) return [];
-    return [{ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } }];
+    const out: ReturnType<NonNullable<Command['handles']>> = [];
+    if (v.axis !== 'edge') {
+      const offsetDirLocal: [number, number] = v.axis === 'x' ? [0, 1] : [1, 0];
+      const offsetTip = toWorld(plane, [foot[0] + offsetDirLocal[0], foot[1] + offsetDirLocal[1]]);
+      const offsetDir: [number, number, number] = [offsetTip[0] - centre[0], offsetTip[1] - centre[1], offsetTip[2] - centre[2]];
+      out.push({ key: 'axisOffset', at: centre, dir: offsetDir, step: 1 });
+    }
+    if (Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]) >= 1e-6) {
+      out.push({ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } });
+    }
+    return out;
   },
 };
 
