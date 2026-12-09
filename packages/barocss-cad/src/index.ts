@@ -2116,3 +2116,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeApiClayAlpha,
+  computeMeyerhofPileNq,
+  computeConverseLabarreEfficiency,
+  analyzePileFoundationCapacity,
+  type PileSoilType,
+  type PileSoilLayer,
+  type PileFoundationInput,
+  type PileLayerContribution,
+  type PileFoundationResult,
+} from './analysis/pile-foundation-capacity.js';
