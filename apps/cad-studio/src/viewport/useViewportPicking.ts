@@ -80,8 +80,9 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
     const blocked = !!sectionRef.current || halvesShownRef.current;
     if (!blocked && hit.direct && retargetSweep({ path: hit.direct })) return;
     if (onReferenceFacePick(hit, blocked) || onRevolveAxisPick(hit, blocked) || onTransformFacePick(hit, blocked)) return;
-    // Family attempts retire queued Apply even when an instance was removed or hidden.
-    if (activeStore.get()?.fillet && onFilletPick?.(hit, additive)) return;
+    // Family and Chamfer attempts retire queued Apply even when an instance was removed or hidden.
+    const activeNow = activeStore.get();
+    if ((activeNow?.fillet || activeNow?.cmd.id === 'chamfer') && onFilletPick?.(hit, additive)) return;
     // (The section view shows cut copies of the bodies: picks wait until it is closed.)
     // (G19: a face for a section plane — its plane, the material behind it kept.)
     if (sectionRef.current && sectionFacePickRef.current !== null && hit.face) {
