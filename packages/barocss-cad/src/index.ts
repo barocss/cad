@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateVehicleBrakingDynamics,
+  type VehicleBrakingInput,
+  type VehicleBrakingResult,
+} from './analysis/vehicle-braking-dynamics.js';
