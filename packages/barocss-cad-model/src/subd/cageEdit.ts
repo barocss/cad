@@ -5,8 +5,8 @@ import { normalizedCageDirection } from './cageLocalDirection';
 // applied to the selection. Pure: the App holds a session and draws it; every drag or operation is one step of the
 // session's undo; Done writes the node once (one step of the document's undo, the same timeline feature).
 import {
-  bevelEdges, boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, halfCage, insertEdgeLoop, keepOnPlane,
-  mirrorCage, moveVertices, planarizeVertices, relaxVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, thickenCage, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type MirrorAxis, type SemiSharpSubdCage, type ThickenCageDirection,
+  bevelEdges, boundaryLoop, bridge, cageTopology, deleteFaces, edgeLoop, edgeRing, extrudeEdges, extrudeFaces, fillHole, flattenVertices, halfCage, insertEdgeLoop, keepOnPlane,
+  mirrorCage, moveVertices, planarizeVertices, relaxVertices, selectionVertices, setCreases, subdivideSemiSharpCage, SubdError, subdPreviewMesh, thickenCage, validateCage, weldVertices, weldWithin, type Cage, type CageValidation, type FlattenAxis, type MirrorAxis, type SemiSharpSubdCage, type ThickenCageDirection,
 } from '@barocss/cad';
 
 import { planCageEdgeSlide, slideEdgeLoop, type CageEdgeSlideDirections } from './cageEdgeSlide';
@@ -14,7 +14,8 @@ import { insetPlanarRegion } from './cageInset';
 
 import { emptyCageSel, type CageMode, type CageSelection, type CageSession, type StudioCage, type WeightedCageCrease } from './cageTypes';
 export { emptyCageSel };
-export type { CageMode, CageSelection, CageSession, StudioCage, ThickenCageDirection, WeightedCageCrease };
+export type { CageMode, CageSelection, CageSession, FlattenAxis, StudioCage, ThickenCageDirection, WeightedCageCrease };
+export type FlattenCageMode = 'average' | 'zero' | 'custom';
 export type CageHit = { kind: 'vertex'; v: number } | { kind: 'edge'; a: number; b: number } | { kind: 'face'; f: number };
 
 const MAX_SEMI_SHARP = 2;
@@ -504,6 +505,50 @@ export function thickenCageSession(
       ]
     : undefined;
   return step(s, plain(cage, nextWeighted), { ...emptyCageSel });
+}
+
+/** Flatten (SetPt) selected cage vertices/edges/faces onto an exact world X, Y, or Z plane. */
+export function flattenCageSelection(
+  s: CageSession,
+  axis: FlattenAxis,
+  mode: FlattenCageMode = 'average',
+  coordinate?: number,
+): CageSession {
+  const picked = selectedVertices(s);
+  if (picked.length === 0) {
+    throw new SubdError('INPUT', 'flatten: pick at least one vertex, edge, or face first');
+  }
+  if (mode === 'average' && picked.length < 2) {
+    throw new SubdError('INPUT', 'flatten: pick at least 2 vertices for Selection average, or choose Origin (0 mm) / Custom mm');
+  }
+  const target = mode === 'zero' ? 0 : mode === 'custom' ? coordinate : undefined;
+  if (mode === 'custom' && (target === undefined || !Number.isFinite(target))) {
+    throw new SubdError('INPUT', 'flatten: enter a finite coordinate in mm');
+  }
+  const c = s.cage;
+  const k = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const tol = 1e-6;
+  const onMirror = s.mirror === axis ? picked.filter(v => Math.abs(c.positions[3 * v + k]) <= tol) : [];
+  const offMirror = s.mirror === axis ? picked.filter(v => Math.abs(c.positions[3 * v + k]) > tol) : picked;
+  if (s.mirror === axis) {
+    const resolvedTarget = target !== undefined
+      ? target
+      : offMirror.length > 0
+        ? offMirror.reduce((sum, v) => sum + c.positions[3 * v + k], 0) / offMirror.length
+        : 0;
+    if (resolvedTarget < -tol) {
+      throw new SubdError('INPUT', `flatten: cannot move vertices across the active ${axis.toUpperCase()} mirror plane (use >= 0 mm or disable Mirror)`);
+    }
+  }
+  const vertsToMove = s.mirror === axis ? offMirror : picked;
+  let nextCage: Cage = c;
+  if (vertsToMove.length > 0) {
+    nextCage = flattenVertices(c, vertsToMove, axis, target).cage;
+  }
+  if (s.mirror === axis && onMirror.length > 0) {
+    nextCage = keepOnPlane(nextCage, s.mirror, onMirror);
+  }
+  return step(s, plain(nextCage, c.weightedCreases), s.sel);
 }
 
 export type CageSelectionTransform =

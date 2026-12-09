@@ -15,7 +15,7 @@ import { mirrorCage } from '@barocss/cad';
 import { Lanes } from '../engine/lanes';
 import { cageDoneReadiness, type CageBuildReceipt } from './cageCommitReadiness';
 import { previewCageTransform, type CageTransformInput } from './cageTransformDraft';
-import { previewCageBevel, previewCageInset, previewCageThicken, type CageThickenInput } from './cageInsetDraft';
+import { previewCageBevel, previewCageFlatten, previewCageInset, previewCageThicken, type CageFlattenInput, type CageThickenInput } from './cageInsetDraft';
 import { previewCageLoop, previewCageSlide } from './cageLoopDraft';
 import { cageBeginPolicy } from './cageBeginPolicy';
 import { useCageGizmo } from './useCageGizmo';
@@ -42,6 +42,9 @@ export interface CageEditor {
   readonly thickenDraft: { base: CageSession; input: CageThickenInput; error: string | null } | null;
   readonly thickenReady: boolean;
   previewThicken(input: CageThickenInput): void; applyThicken(): void; cancelThicken(): void;
+  readonly flattenDraft: { base: CageSession; input: CageFlattenInput; error: string | null } | null;
+  readonly flattenReady: boolean;
+  previewFlatten(input: CageFlattenInput): void; applyFlatten(): void; cancelFlatten(): void;
   readonly loopDraft: CageLoopDraft | null;
   readonly loopReady: boolean;
   readonly loopStatus: string;
@@ -69,7 +72,8 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
   const [insetDraft, setInsetDraft] = useState<CageEditor['insetDraft']>(null);
   const [bevelDraft, setBevelDraft] = useState<CageEditor['bevelDraft']>(null);
   const [thickenDraft, setThickenDraft] = useState<CageEditor['thickenDraft']>(null);
-  const previewActive = !!loopDraft || !!transformDraft || !!insetDraft || !!bevelDraft || !!thickenDraft;
+  const [flattenDraft, setFlattenDraft] = useState<CageEditor['flattenDraft']>(null);
+  const previewActive = !!loopDraft || !!transformDraft || !!insetDraft || !!bevelDraft || !!thickenDraft || !!flattenDraft;
   const slideSourceChanged = loopDraft?.kind === 'slide' && loopDraft.doc !== doc;
   const [pickDepth, setPickDepth] = useState<'front' | 'back'>('front');
   const from = useRef<ModelNode | null>(null);
@@ -107,7 +111,7 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
   useEffect(() => {
     if (!session) return;
     if (doc.nodes[session.node] !== from.current) {
-      cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null;
+      cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setFlattenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null;
       fail('Cage edit ended', 'The part changed while its cage was being edited; nothing was written. Edit the cage again.');
     } else if (slideSourceChanged) {
       setSession(loopDraft.base); setLoopDraft(null);
@@ -127,7 +131,7 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
     if (policy === 'refuse' || n?.kind !== 'subd') return false;
     if (policy === 'keep') return true;
     from.current = n;
-    resetDrag(); setPickDepth('front'); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null);
+    resetDrag(); setPickDepth('front'); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setFlattenDraft(null);
     setSession(startSession(node, n.cage, n.mirror)); setExact(null); setBuildReceipt(null); return true;
   }, [doc.nodes, session, resetDrag]);
   const guard = useCallback((f: (s: CageSession) => CageSession) => {
@@ -150,11 +154,11 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
   }, [session, doc, previewActive, isDragging, fail]);
   const previewLoop = useCallback((value: string) => {
     const base = loopDraft?.base ?? session;
-    if (!base || isDragging() || transformDraft || insetDraft || bevelDraft || thickenDraft || slideSourceChanged) return;
+    if (!base || isDragging() || transformDraft || insetDraft || bevelDraft || thickenDraft || flattenDraft || slideSourceChanged) return;
     const result = loopDraft?.kind === 'slide' ? previewCageSlide(base, value) : previewCageLoop(base, value);
     setLoopDraft({ ...(loopDraft ?? { kind: 'insert', base }), value, error: result.error });
     setSession(result.session);
-  }, [loopDraft, session, isDragging, transformDraft, insetDraft, bevelDraft, thickenDraft, slideSourceChanged]);
+  }, [loopDraft, session, isDragging, transformDraft, insetDraft, bevelDraft, thickenDraft, flattenDraft, slideSourceChanged]);
   const cancelLoop = useCallback(() => { if (loopDraft) { setSession(loopDraft.base); setLoopDraft(null); } }, [loopDraft]);
   const applyLoop = useCallback(() => {
     if (loopReady) setLoopDraft(null);
@@ -162,10 +166,10 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
 
   const previewTransform = useCallback((input: CageTransformInput) => {
     const base = transformDraft?.base ?? session;
-    if (!base || isDragging() || loopDraft || insetDraft || bevelDraft || thickenDraft) return;
+    if (!base || isDragging() || loopDraft || insetDraft || bevelDraft || thickenDraft || flattenDraft) return;
     const result = previewCageTransform(base, input);
     setTransformDraft({ base, input, error: result.error, pivot: result.pivot }); setSession(result.session);
-  }, [transformDraft, session, isDragging, loopDraft, insetDraft, bevelDraft, thickenDraft]);
+  }, [transformDraft, session, isDragging, loopDraft, insetDraft, bevelDraft, thickenDraft, flattenDraft]);
   const cancelTransform = useCallback(() => { if (transformDraft) { setSession(transformDraft.base); setTransformDraft(null); } }, [transformDraft]);
   const applyTransform = useCallback(() => {
     if (transformDraft && !transformDraft.error && exactReadiness.ok) setTransformDraft(null);
@@ -173,10 +177,10 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
 
   const previewInset = useCallback((value: string) => {
     const base = insetDraft?.base ?? session;
-    if (!base || isDragging() || loopDraft || transformDraft || bevelDraft || thickenDraft) return;
+    if (!base || isDragging() || loopDraft || transformDraft || bevelDraft || thickenDraft || flattenDraft) return;
     const result = previewCageInset(base, value);
     setInsetDraft({ base, value, error: result.error }); setSession(result.session);
-  }, [insetDraft, session, isDragging, loopDraft, transformDraft, bevelDraft, thickenDraft]);
+  }, [insetDraft, session, isDragging, loopDraft, transformDraft, bevelDraft, thickenDraft, flattenDraft]);
   const cancelInset = useCallback(() => { if (insetDraft) { setSession(insetDraft.base); setInsetDraft(null); } }, [insetDraft]);
   const applyInset = useCallback(() => {
     if (insetDraft && !insetDraft.error && exactReadiness.ok) setInsetDraft(null);
@@ -184,10 +188,10 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
 
   const previewBevel = useCallback((value: string) => {
     const base = bevelDraft?.base ?? session;
-    if (!base || isDragging() || loopDraft || transformDraft || insetDraft || thickenDraft) return;
+    if (!base || isDragging() || loopDraft || transformDraft || insetDraft || thickenDraft || flattenDraft) return;
     const result = previewCageBevel(base, value);
     setBevelDraft({ base, value, error: result.error }); setSession(result.session);
-  }, [bevelDraft, session, isDragging, loopDraft, transformDraft, insetDraft, thickenDraft]);
+  }, [bevelDraft, session, isDragging, loopDraft, transformDraft, insetDraft, thickenDraft, flattenDraft]);
   const cancelBevel = useCallback(() => { if (bevelDraft) { setSession(bevelDraft.base); setBevelDraft(null); } }, [bevelDraft]);
   const applyBevel = useCallback(() => {
     if (bevelDraft && !bevelDraft.error && exactReadiness.ok) setBevelDraft(null);
@@ -195,14 +199,25 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
 
   const previewThicken = useCallback((input: CageThickenInput) => {
     const base = thickenDraft?.base ?? session;
-    if (!base || isDragging() || loopDraft || transformDraft || insetDraft || bevelDraft) return;
+    if (!base || isDragging() || loopDraft || transformDraft || insetDraft || bevelDraft || flattenDraft) return;
     const result = previewCageThicken(base, input);
     setThickenDraft({ base, input, error: result.error }); setSession(result.session);
-  }, [thickenDraft, session, isDragging, loopDraft, transformDraft, insetDraft, bevelDraft]);
+  }, [thickenDraft, session, isDragging, loopDraft, transformDraft, insetDraft, bevelDraft, flattenDraft]);
   const cancelThicken = useCallback(() => { if (thickenDraft) { setSession(thickenDraft.base); setThickenDraft(null); } }, [thickenDraft]);
   const applyThicken = useCallback(() => {
     if (thickenDraft && !thickenDraft.error && exactReadiness.ok) setThickenDraft(null);
   }, [thickenDraft, exactReadiness.ok]);
+
+  const previewFlatten = useCallback((input: CageFlattenInput) => {
+    const base = flattenDraft?.base ?? session;
+    if (!base || isDragging() || loopDraft || transformDraft || insetDraft || bevelDraft || thickenDraft) return;
+    const result = previewCageFlatten(base, input);
+    setFlattenDraft({ base, input, error: result.error }); setSession(result.session);
+  }, [flattenDraft, session, isDragging, loopDraft, transformDraft, insetDraft, bevelDraft, thickenDraft]);
+  const cancelFlatten = useCallback(() => { if (flattenDraft) { setSession(flattenDraft.base); setFlattenDraft(null); } }, [flattenDraft]);
+  const applyFlatten = useCallback(() => {
+    if (flattenDraft && !flattenDraft.error && exactReadiness.ok) setFlattenDraft(null);
+  }, [flattenDraft, exactReadiness.ok]);
 
   // (A move keeps the topology: the session's validation stands; an extrusion's is the dragged cage's.)
   const baseValidation = useMemo(() => session ? validationOf(session) : null, [session]);
@@ -233,15 +248,15 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
     const v = validationOf(session);
     if (!v.valid) { fail('The cage is not a manifold', `${v.nonManifoldEdges.length} edges and ${v.nonManifoldVertices.length} vertices are marked red: undo, or weld or delete them.`); return; }
     // (The session ends before the document changes: the change is its own.)
-    cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null;
+    cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setFlattenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null;
     if (session.undo.length) commit(withCage(session));
   }, [session, doc, isDragging, buildReceipt, commit, withCage, fail, previewActive, cancelDrag]);
-  const cancel = useCallback(() => { cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null; }, [cancelDrag]);
+  const cancel = useCallback(() => { cancelDrag(); setLoopDraft(null); setTransformDraft(null); setInsetDraft(null); setBevelDraft(null); setThickenDraft(null); setFlattenDraft(null); setSession(null); setExact(null); setBuildReceipt(null); from.current = null; }, [cancelDrag]);
   const onKey = useCallback((e: KeyboardEvent): boolean => {
     if (!session) return false;
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
     if (previewActive) {
-      if (e.key === 'Escape') { e.preventDefault(); if (loopDraft) cancelLoop(); else if (transformDraft) cancelTransform(); else if (bevelDraft) cancelBevel(); else if (thickenDraft) cancelThicken(); else cancelInset(); return true; }
+      if (e.key === 'Escape') { e.preventDefault(); if (loopDraft) cancelLoop(); else if (transformDraft) cancelTransform(); else if (bevelDraft) cancelBevel(); else if (thickenDraft) cancelThicken(); else if (flattenDraft) cancelFlatten(); else cancelInset(); return true; }
       if (typing && !((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's')) return false;
       e.preventDefault(); return true;
     }
@@ -261,13 +276,14 @@ export function useCageEditor(doc: StudioDoc, preview: (d: StudioDoc) => Promise
     const op = ({ e: 'extrude', l: 'insert-loop', b: 'bridge', f: 'fill', w: 'weld', c: 'crease', Delete: 'delete', Backspace: 'delete' } as Record<string, CageOp>)[e.key];
     if (op && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (op === 'insert-loop') previewLoop('0.5'); else guard(s => runOp(s, op)); return true; }
     return false;
-  }, [session, done, cancel, guard, fail, previewActive, loopDraft, transformDraft, bevelDraft, thickenDraft, cancelLoop, cancelTransform, cancelBevel, cancelThicken, cancelInset, previewLoop, isDragging, cancelDrag, toggleSmooth, setMode]);
+  }, [session, done, cancel, guard, fail, previewActive, loopDraft, transformDraft, bevelDraft, thickenDraft, flattenDraft, cancelLoop, cancelTransform, cancelBevel, cancelThicken, cancelFlatten, cancelInset, previewLoop, isDragging, cancelDrag, toggleSmooth, setMode]);
 
   return {
     session, previewActive, dragging, dragSettings, doneReadiness, begin, overlay, gizmo, shown, previewMs, pickDepth, setPickDepth,
     insetDraft, insetReady: !!insetDraft && !insetDraft.error && exactReadiness.ok, previewInset, applyInset, cancelInset,
     bevelDraft, bevelReady: !!bevelDraft && !bevelDraft.error && exactReadiness.ok, previewBevel, applyBevel, cancelBevel,
     thickenDraft, thickenReady: !!thickenDraft && !thickenDraft.error && exactReadiness.ok, previewThicken, applyThicken, cancelThicken,
+    flattenDraft, flattenReady: !!flattenDraft && !flattenDraft.error && exactReadiness.ok, previewFlatten, applyFlatten, cancelFlatten,
     transformDraft, transformReady: !!transformDraft && !transformDraft.error && exactReadiness.ok, previewTransform, applyTransform, cancelTransform,
     loopDraft, loopStatus: exactReadiness.reason, loopReady, beginSlide, previewLoop, applyLoop, cancelLoop,
     onPick: (hit, additive, grow) => guard(s => select(s, hit, additive, grow)),

@@ -954,6 +954,48 @@ export function thickenCage(
   };
 }
 
+export type FlattenAxis = 'x' | 'y' | 'z';
+
+export interface FlattenVerticesResult {
+  readonly cage: Cage;
+  readonly coordinate: number;
+  readonly movedCount: number;
+}
+
+/**
+ * Flatten (SetPt) selected cage vertices onto an exact world coordinate plane (`axis = target`,
+ * defaulting to the arithmetic mean of the selected vertices along `axis`).
+ */
+export function flattenVertices(
+  c: Cage,
+  vertices: readonly number[],
+  axis: FlattenAxis,
+  target?: number,
+): FlattenVerticesResult {
+  const k = axis === 'x' ? 0 : axis === 'y' ? 1 : axis === 'z' ? 2 : -1;
+  if (k < 0) throw new SubdError('INPUT', `flatten: invalid axis "${String(axis)}" (expected x, y, or z)`);
+  if (target !== undefined && !Number.isFinite(target)) {
+    throw new SubdError('INPUT', 'flatten: target coordinate must be a finite number');
+  }
+  const nv = Math.floor(c.positions.length / 3);
+  const uniq = [...new Set(vertices)];
+  if (uniq.length === 0) throw new SubdError('INPUT', 'flatten: pick at least one vertex, edge, or face');
+  for (const v of uniq) {
+    if (!Number.isInteger(v) || v < 0 || v >= nv) throw new SubdError('INPUT', `flatten: invalid vertex index ${v}`);
+  }
+  const coordinate = target !== undefined
+    ? target
+    : uniq.reduce((sum, v) => sum + c.positions[3 * v + k], 0) / uniq.length;
+  const positions = [...c.positions];
+  let movedCount = 0;
+  for (const v of uniq) {
+    const prev = positions[3 * v + k];
+    if (Math.abs(prev - coordinate) > 1e-9) movedCount++;
+    positions[3 * v + k] = coordinate;
+  }
+  return { cage: { ...c, positions }, coordinate, movedCount };
+}
+
 // ---- Mirror ------------------------------------------------------------------------------------------------------------
 
 export type MirrorAxis = 'x' | 'y' | 'z';
