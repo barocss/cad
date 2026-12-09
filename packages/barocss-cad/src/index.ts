@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeJenikeMassFlowHalfAngleDeg,
+  analyzeSiloJanssen,
+  type BulkSolidMaterialSpec,
+  type SiloJanssenInput,
+  type SiloDepthPressureStation,
+  type SiloJanssenResult,
+} from './analysis/silo-bin-janssen.js';
