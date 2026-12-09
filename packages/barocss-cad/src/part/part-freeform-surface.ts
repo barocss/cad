@@ -20,6 +20,10 @@ import {
 import {
   offsetSurfaceSheet, OffsetSurfaceSheetError, type OffsetSurfaceSheetReport,
 } from '../features/offset-surface-sheet.js';
+import {
+  extrudeSurfaceSheet, frameNormalOf, sketchToWorldCurves, SurfaceExtrudeError,
+  type ExtrudeSurfaceSheetReport, type SurfaceExtrudeDirection,
+} from '../features/surface-extrude.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -36,10 +40,12 @@ export type {
   ExtendBoundarySide,
   ExtendSurfaceMode,
   ExtendSurfaceReport,
+  ExtrudeSurfaceSheetReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
   RuledDirectionMode,
   RuledSurfaceReport,
+  SurfaceExtrudeDirection,
   SurfacePatchReport,
   TrimKeepSide,
   TrimSurfaceReport,
@@ -377,6 +383,59 @@ export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknow
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, offsetSurface: out.report }] };
     } catch (cause) {
       if (cause instanceof OffsetSurfaceSheetError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const SURFACE_EXTRUDE_KEYS = new Set(['id', 'kind', 'sketch', 'distance', 'direction', 'distance2', 'draftAngle', 'flip', 'suppressed']);
+
+export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, dim, ref } = t;
+  for (const key of Object.keys(f)) {
+    if (!SURFACE_EXTRUDE_KEYS.has(key)) fail('INPUT', `surface-extrude has no field ${key}`);
+  }
+  if (typeof f.sketch !== 'string' || !f.sketch.length) {
+    fail('INPUT', 'surface-extrude requires sketch reference');
+  }
+  const sketchRes = ref(f.sketch, 'sketch').result;
+  if (sketchRes.kind !== 'sketch') {
+    return fail('REFERENCE', `${f.sketch} is not a sketch`);
+  }
+  const distance = dim(f.distance as CadPartDim, 'distance', true);
+  const direction = (f.direction ?? 'one') as SurfaceExtrudeDirection;
+  if (direction !== 'one' && direction !== 'symmetric' && direction !== 'two') {
+    fail('INPUT', 'surface-extrude direction must be one, symmetric, or two');
+  }
+  const distance2 = direction === 'two'
+    ? (f.distance2 !== undefined ? dim(f.distance2 as CadPartDim, 'distance2', true) : distance)
+    : undefined;
+  const draftAngle = f.draftAngle === undefined ? 0 : Number(f.draftAngle);
+  if (!Number.isFinite(draftAngle) || Math.abs(draftAngle) > 45) {
+    fail('PARAMETER', `surface-extrude draftAngle must be between -45° and 45° (got ${draftAngle}°)`);
+  }
+  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
+    fail('INPUT', 'surface-extrude flip must be true or false');
+  }
+  const flip = f.flip === true;
+
+  return () => {
+    try {
+      const curves = sketchToWorldCurves(at, sketchRes);
+      const axis = frameNormalOf(sketchRes.frame);
+      const out = extrudeSurfaceSheet({
+        id: at,
+        curves,
+        axis,
+        distance,
+        direction,
+        ...(distance2 !== undefined ? { distance2 } : {}),
+        draftAngle,
+        flip,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceExtrude: out.report }] };
+    } catch (cause) {
+      if (cause instanceof SurfaceExtrudeError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

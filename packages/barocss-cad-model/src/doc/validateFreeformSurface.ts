@@ -101,6 +101,49 @@ export function offsetSurfaceNodeProblem(
   return null;
 }
 
+const SURFACE_EXTRUDE_ALLOWED = new Set([
+  'kind', 'version', 'sketch', 'distance', 'direction', 'distance2', 'draftAngle', 'flip', ...NODE_EXTRA_FIELDS,
+]);
+
+export function surfaceExtrudeNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'surface-extrude') return 'Surface extrude: a surface-extrude node is required.';
+  const u = unknownFieldsProblem(input, SURFACE_EXTRUDE_ALLOWED, 'Surface extrude');
+  if (u) return u;
+  if (input.version !== 1) return 'Surface extrude: version must be 1.';
+  if (typeof input.sketch !== 'number' || !Number.isInteger(input.sketch) || input.sketch < 0 || input.sketch >= nodes.length) {
+    return 'Surface extrude: sketch must reference an existing sketch node.';
+  }
+  const sk = nodes[input.sketch];
+  if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
+    return 'Surface extrude: referenced node is not a sketch.';
+  }
+  const dist = textDimension(input.distance, parameters);
+  if (dist === null || !Number.isFinite(dist) || !(dist > 0) || dist > 10000) {
+    return 'Surface extrude: distance must resolve to a positive dimension up to 10000 mm.';
+  }
+  const dir = input.direction ?? 'one';
+  if (dir !== 'one' && dir !== 'symmetric' && dir !== 'two') {
+    return 'Surface extrude: direction must be one, symmetric, or two.';
+  }
+  if (dir === 'two' && input.distance2 !== undefined) {
+    const dist2 = textDimension(input.distance2, parameters);
+    if (dist2 === null || !Number.isFinite(dist2) || !(dist2 > 0) || dist2 > 10000) {
+      return 'Surface extrude: distance2 must resolve to a positive dimension up to 10000 mm.';
+    }
+  }
+  if (input.draftAngle !== undefined && (typeof input.draftAngle !== 'number' || !Number.isFinite(input.draftAngle) || Math.abs(input.draftAngle) > 45)) {
+    return 'Surface extrude: draftAngle must be between -45° and 45°.';
+  }
+  if (input.flip !== undefined && typeof input.flip !== 'boolean') {
+    return 'Surface extrude: flip must be a boolean.';
+  }
+  return null;
+}
+
 const RULED_ALLOWED = new Set([
   'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
   'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,

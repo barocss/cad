@@ -1204,6 +1204,60 @@ export function editFieldsCore(
       });
       number('bulge', 'Bulge', undefined, n => (n as typeof node).bulge ?? 0, (n, bulge) => ({ ...(n as typeof node), bulge }));
       break;
+    case 'surface-extrude':
+      number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
+      out.push({
+        kind: 'choice',
+        key: 'direction',
+        label: 'Extent',
+        options: [
+          { value: 'one', label: 'One side' },
+          { value: 'symmetric', label: 'Symmetric' },
+          { value: 'two', label: 'Two sides' },
+        ],
+        get: n => self<typeof node>(n).direction ?? 'one',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'one') {
+            delete next.direction;
+            delete next.distance2;
+          } else if (v === 'symmetric') {
+            next.direction = 'symmetric';
+            delete next.distance2;
+            delete next.flip;
+          } else {
+            next.direction = 'two';
+            next.distance2 ??= cur.distance;
+            delete next.flip;
+          }
+          return replace(n, i, next);
+        },
+      });
+      if (node.direction === 'two') {
+        number('distance2', 'Second side', 'mm', (n, ctx) => ctx.num((n as typeof node).distance2 ?? (n as typeof node).distance), (n, distance2) => ({ ...(n as typeof node), distance2 }));
+      }
+      number('draftAngle', 'Draft angle', '°', n => (n as typeof node).draftAngle ?? 0, (n, draftAngle) => ({ ...(n as typeof node), draftAngle }));
+      if (!node.direction || node.direction === 'one') {
+        out.push({
+          kind: 'choice',
+          key: 'flip',
+          label: 'Direction',
+          options: [
+            { value: 'normal', label: 'Along normal' },
+            { value: 'flip', label: 'Flipped' },
+          ],
+          get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
+          set: (n, v) => {
+            const cur = self<typeof node>(n);
+            const next = { ...cur };
+            if (v === 'flip') next.flip = true;
+            else delete next.flip;
+            return replace(n, i, next);
+          },
+        });
+      }
+      break;
     case 'offset-surface':
       number('distance', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance), (n, distance) => ({ ...(n as typeof node), distance }));
       out.push({

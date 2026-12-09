@@ -19,7 +19,7 @@ import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc 
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
   featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
-  surfacePatchNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
   profileReliefNodeProblem, weldBeadNodeProblem,
   textNodeProblem, textReliefNodeProblem,
@@ -116,6 +116,7 @@ const SPECS: Record<string, Spec> = {
   // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)
   'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
   'surface-patch': { version: 'any', 'sides?': 'any', 'curves?': 'any', 'continuity?': 'enum:C0|G1', 'bulge?': 'num' },
+  'surface-extrude': { version: 'any', sketch: 'sketch', distance: 'dim', 'direction?': 'enum:one|symmetric|two', 'distance2?': 'dim', 'draftAngle?': 'num', 'flip?': 'bool' },
   'offset-surface': { version: 'any', parent: 'ref', faces: 'names', distance: 'dim', 'flip?': 'bool' },
   'ruled-surface': { version: 'any', 'parent?': 'ref', 'edges?': 'any', 'referenceFace?': 'text', 'curves?': 'any', 'referenceNormal?': 'vec3', 'directionMode?': 'enum:normal|tangent|direction', length: 'dim', 'draftAngle?': 'num', 'direction?': 'vec3', 'flip?': 'bool', 'cornerMode?': 'enum:miter|split' },
   'trim-surface': { version: 'any', parent: 'ref', tool: 'any', 'keep?': 'any' },
@@ -350,6 +351,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'cylindrical-wrap') return cylindricalWrapNodeProblem(node, parameters);
   if (kind === 'band-surface') return bandSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'surface-patch') return surfacePatchNodeProblem(node, nodes, parameters);
+  if (kind === 'surface-extrude') return surfaceExtrudeNodeProblem(node, nodes, parameters);
   if (kind === 'offset-surface') return offsetSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'ruled-surface') return ruledSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'trim-surface') return trimSurfaceNodeProblem(node, nodes, parameters);

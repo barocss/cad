@@ -2,13 +2,16 @@
 // surface-patch, ruled-surface, trim-surface, extend-surface, boundary-fill.
 import { withNode } from '../doc/graph';
 import {
-  surfacePatchNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
+  surfacePatchNodeProblem, surfaceExtrudeNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import type { BodyResult } from '../engine/evaluate';
+import { toWorld } from '../sketch/plane';
+import { planeOf, profileMiddle } from './profiles';
+import { extrudeProfile } from './profileCommands';
 import { refOf } from './bodyRef';
 import type { Command, Ctx, HandleSpec, Values } from './commands';
 
@@ -166,6 +169,143 @@ export const surfacePatchCommand: Command = {
     const problem = surfacePatchNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
     if (problem) throw refusal('VALUE', problem);
     return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+  },
+};
+
+export const surfaceExtrudeCommand: Command = {
+  id: 'surface-extrude',
+  label: 'Extrude surface',
+  icon: 'cad-surface-extrude',
+  group: 'create',
+  hint: 'Extrude a closed or open sketch (or planar face boundary) into an open zero-thickness sheet surface.',
+  keywords: 'extrude surface sheet open hollow tube shroud shell wall sketch draft symmetric',
+  available: ctx => {
+    const p = extrudeProfile(ctx);
+    if (p) return { ok: true };
+    if ((ctx.selection.sketches?.length ?? 0) > 1) {
+      return { ok: false, reason: 'Select one open or closed sketch (or one planar face) for Extrude surface.' };
+    }
+    return { ok: false, reason: 'Finish an open or closed sketch (or pick a planar face) first.' };
+  },
+  steps(ctx) {
+    const p = extrudeProfile(ctx);
+    return [{
+      label: 'Profile',
+      text: p ? (p.fresh ? '1 planar face boundary' : `Sketch ${p.index + 1}`) : 'Pick a sketch or planar face',
+      done: !!p,
+    }];
+  },
+  fields: () => [
+    { key: 'distance', label: 'Distance', kind: 'mm', min: 0.1, max: 10000, step: 1 },
+    {
+      key: 'direction',
+      label: 'Extent',
+      kind: 'choice',
+      options: [
+        { value: 'one', label: 'One side' },
+        { value: 'symmetric', label: 'Symmetric' },
+        { value: 'two', label: 'Two sides' },
+      ],
+    },
+    { key: 'distance2', label: 'Second side', kind: 'mm', min: 0.1, max: 10000, step: 1, when: (v: Values) => v.direction === 'two' },
+    { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: -45, max: 45, step: 1 },
+    {
+      key: 'flip',
+      label: 'Direction',
+      kind: 'choice',
+      options: [
+        { value: 'normal', label: 'Along normal' },
+        { value: 'flip', label: 'Flipped' },
+      ],
+      when: (v: Values) => (v.direction ?? 'one') === 'one',
+    },
+  ],
+  defaults: () => ({ distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal' }),
+  handles(ctx, values: Values): HandleSpec[] {
+    const p = extrudeProfile(ctx);
+    if (!p) return [];
+    const plane = planeOf(p.node);
+    const nLen = Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2]);
+    if (nLen <= 1e-6) return [];
+    const nx = plane.normal[0] / nLen, ny = plane.normal[1] / nLen, nz = plane.normal[2] / nLen;
+    const mid2 = profileMiddle(p.node);
+    const base = toWorld(plane, mid2);
+    const dist = Number(values.distance ?? 20);
+    if (!Number.isFinite(dist) || !(dist > 0)) return [];
+    const mode = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
+    if (mode === 'one') {
+      const sign = values.flip === 'flip' ? -1 : 1;
+      const dir: [number, number, number] = [nx * sign, ny * sign, nz * sign];
+      return [{
+        key: 'distance',
+        at: [base[0] + dir[0] * dist, base[1] + dir[1] * dist, base[2] + dir[2] * dist],
+        dir,
+        min: 0.1,
+        max: 10000,
+        step: 1,
+        unit: 'mm',
+        flipOnZero: { key: 'flip', normal: 'normal', flipped: 'flip', minAbs: 0.1 },
+      }];
+    }
+    if (mode === 'symmetric') {
+      const half = dist / 2;
+      return [{
+        key: 'distance',
+        at: [base[0] + nx * half, base[1] + ny * half, base[2] + nz * half],
+        dir: [nx, ny, nz],
+        scale: 2,
+        min: 0.1,
+        max: 10000,
+        step: 1,
+        unit: 'mm',
+      }];
+    }
+    const dist2 = Number(values.distance2 ?? 10);
+    const out: HandleSpec[] = [{
+      key: 'distance',
+      at: [base[0] + nx * dist, base[1] + ny * dist, base[2] + nz * dist],
+      dir: [nx, ny, nz],
+      min: 0.1,
+      max: 10000,
+      step: 1,
+      unit: 'mm',
+    }];
+    if (Number.isFinite(dist2) && dist2 > 0) {
+      out.push({
+        key: 'distance2',
+        at: [base[0] - nx * dist2, base[1] - ny * dist2, base[2] - nz * dist2],
+        dir: [-nx, -ny, -nz],
+        min: 0.1,
+        max: 10000,
+        step: 1,
+        unit: 'mm',
+      });
+    }
+    return out;
+  },
+  build(ctx, values: Values) {
+    const p = extrudeProfile(ctx);
+    if (!p) throw refusal('VALUE', 'Extrude surface: finish a sketch or select a planar face first.');
+    const docWithSketch = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+    const sketchIndex = p.fresh ? docWithSketch.nodes.length - 1 : p.index;
+    const distance = Number(values.distance ?? 20);
+    const direction = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
+    const distance2 = Number(values.distance2 ?? 10);
+    const draftAngle = Number(values.draftAngle ?? 0);
+    const flip = direction === 'one' && values.flip === 'flip';
+    const node: Extract<ModelNode, { kind: 'surface-extrude' }> = {
+      kind: 'surface-extrude',
+      version: 1,
+      sketch: sketchIndex,
+      distance,
+      ...(direction !== 'one' ? { direction } : {}),
+      ...(direction === 'two' ? { distance2 } : {}),
+      ...(draftAngle !== 0 ? { draftAngle } : {}),
+      ...(flip ? { flip: true } : {}),
+    };
+    const problem = surfaceExtrudeNodeProblem(node, docWithSketch.nodes, docWithSketch.parameters);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(docWithSketch, node);
   },
 };
 

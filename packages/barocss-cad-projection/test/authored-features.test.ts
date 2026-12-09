@@ -308,3 +308,10 @@ test('authored offset-surface projects cleanly to SVG and PNG', async () => {
     { id: 'off', kind: 'offset-surface', target: 'box', faces: ['box.top'], distance: 5 },
   ]), 2);
 });
+
+test('authored surface-extrude projects cleanly to SVG and PNG', async () => {
+  await assertProjected('surface-extrude', doc([
+    { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 18 },
+    { id: 'shroud', kind: 'surface-extrude', sketch: 'sk', distance: 25, direction: 'symmetric' },
+  ]), 1);
+});
