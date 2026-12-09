@@ -909,12 +909,15 @@ const allCommands: Command[] = [
       return [{ key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.2, step: 0.05 }, ...(external ? [] : [{ key: 'd', label: 'Nominal Ø', kind: 'mm' as const, min: 1 }, { key: 'clear', label: 'Clearance on a bolt', kind: 'mm' as const, min: 0, step: 0.01 }]),
         { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] },
         { key: 'len', label: 'Length (0: whole face)', kind: 'mm', min: 0 }, { key: 'end', label: 'From', kind: 'choice', options: [{ value: '+', label: 'The + end' }, { value: '-', label: 'The − end' }] },
+        { key: 'startOffset', label: 'Lead-in offset', kind: 'mm', min: 0, step: 0.5 },
+        { key: 'flankAngle', label: 'Flank angle (60° ISO, 90° print)', kind: 'deg', min: 30, max: 120, step: 5 },
+        { key: 'toleranceClass', label: 'ISO class (e.g. 6g, 6H)', kind: 'text', maxLength: 16, optional: true },
         ...(external ? [{ key: 'relief', label: 'Relief groove', kind: 'mm' as const, min: 0 }] : [])]; },
     defaults: ctx => {
-      const t = threadFaceOf(ctx); if (typeof t === 'string') return { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right' };
+      const t = threadFaceOf(ctx); if (typeof t === 'string') return { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '' };
       // The person's size row when one fits; else a 1 mm pitch, and a hole's nominal its drill plus a pitch (d − P ≈ the tap drill).
       const s = threadSizeOf(ctx, t), pitch = s?.pitch ?? 1;
-      return { pitch, d: t.external ? 2 * t.radius : s?.d ?? +(2 * t.radius + pitch).toFixed(3), len: 0, end: '+', relief: pitch, hand: 'right', ...(t.external ? {} : { clear: THREAD_CLEARANCE }) };
+      return { pitch, d: t.external ? 2 * t.radius : s?.d ?? +(2 * t.radius + pitch).toFixed(3), len: 0, end: '+', relief: pitch, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '', ...(t.external ? {} : { clear: THREAD_CLEARANCE }) };
     },
     handles: (ctx, v) => {
       const t = threadFaceOf(ctx); if (typeof t === 'string') return [];
