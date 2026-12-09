@@ -2099,3 +2099,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  saturationVaporPressurePa,
+  analyzeMoistAirState,
+  mixMoistAirStreams,
+  analyzeCoolingCoilPsychrometrics,
+  type MoistAirStateInput,
+  type MoistAirStateResult,
+  type MoistAirMixStream,
+  type MoistAirMixResult,
+  type CoolingCoilPsychrometricsInput,
+  type CoolingCoilPsychrometricsResult,
+} from './analysis/psychrometrics-moist-air.js';
