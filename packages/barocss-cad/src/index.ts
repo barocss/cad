@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  classifyGrashofFourBar,
+  solveFourBarKinematics,
+  solveSliderCrankKinematics,
+  type GrashofClassKind,
+  type GrashofClassificationResult,
+  type FourBarLinkageSpec,
+  type FourBarPoseResult,
+  type FourBarKinematicsResult,
+  type SliderCrankSpec,
+  type SliderCrankPoseResult,
+  type SliderCrankKinematicsResult,
+} from './machine/linkage-kinematics.js';
