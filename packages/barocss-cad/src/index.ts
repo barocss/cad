@@ -2116,3 +2116,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeNafionConductivitySCm,
+  evaluatePemCellPolarization,
+  sweepPemPolarizationCurve,
+  analyzePemFuelCellStack,
+  type PemCellOperatingParams,
+  type PemCellPointResult,
+  type PemPolarizationCurveResult,
+  type PemStackInput,
+  type PemStackResult,
+} from './analysis/fuel-cell-pem-stack.js';
