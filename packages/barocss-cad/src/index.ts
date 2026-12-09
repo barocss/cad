@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAciSizeEffectLambdaS,
+  analyzeSlabPunchingShear,
+  type SlabColumnLocation,
+  type SlabPunchingShearInput,
+  type SlabPunchingShearResult,
+} from './analysis/concrete-slab-punching-shear.js';
