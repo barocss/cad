@@ -161,7 +161,7 @@ export function starterCommandForPrereq(commandId: string, rawReason: string, do
   const lower = rawReason.toLowerCase();
   if (
     (commandId === 'sheet-flange' || commandId === 'sheet-bend' || commandId === 'sheet-hem' || commandId === 'sheet-jog' || commandId === 'sheet-path-flange' || commandId === 'sheet-corner-relief'
-      || commandId === 'sheet-bead' || commandId === 'sheet-perforate')
+      || commandId === 'sheet-bead' || commandId === 'sheet-louver' || commandId === 'sheet-perforate')
     && /\bsheet\b/.test(lower)
   ) {
     return { commandId: 'sheet-profile', label: 'Create Sheet profile' };
