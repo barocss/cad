@@ -2104,3 +2104,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeSolarPosition,
+  computeTiltedPoaIrradiance,
+  evaluateSolarPvArray,
+  type SolarPositionInput,
+  type SolarPositionResult,
+  type TiltedPoaInput,
+  type TiltedPoaResult,
+  type SolarPvArrayInput,
+  type SolarPvArrayResult,
+} from './analysis/solar-pv-irradiance.js';
