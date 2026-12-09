@@ -341,24 +341,48 @@ function assemble(id: string, P: Float64Array, I: Uint32Array, across: Int32Arra
   for (let t = 0; t < nt; t++) tris[piece[t]].push(t);
   const used = new Uint8Array(3 * nt), inputs: BrepFaceInput[] = [];
   for (let f = 0; f < faces; f++) {
-    const loops: { uses: { edge: string; sense: 'forward' | 'reversed' }[]; length: number }[] = [];
+    // Compute the face's net outward vector area so outer loops (positive signed area) sort before inner holes (negative).
+    let fx = 0, fy = 0, fz = 0, fAreaSum = 0;
+    for (const t of tris[f]) {
+      const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+      const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+      const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      fx += nx; fy += ny; fz += nz;
+      fAreaSum += Math.hypot(nx, ny, nz);
+    }
+    const fNet = Math.hypot(fx, fy, fz);
+    const hasNetNormal = fNet > 1e-6 * fAreaSum;
+    const loops: { uses: { edge: string; sense: 'forward' | 'reversed' }[]; perimeter: number; signedArea: number }[] = [];
     for (const t of tris[f]) for (let k = 0; k < 3; k++) {
       const h0 = 3 * t + k;
       if (!boundary(w, h0) || used[h0] || !corner[I[h0]]) continue;
       const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
-      let h = h0, length = 0;
+      let h = h0, perimeter = 0, ax = 0, ay = 0, az = 0;
       for (let guard = 0; ; guard++) {
         if (guard > 3 * nt) throw meshBrepError('a region boundary does not close');
         const e = edgeOf[h];
         uses.push({ edge: edges[e].id, sense: edgeFace[e] === f ? 'forward' : 'reversed' });
-        do { used[h] = 1; length++; h = nextBoundary(w, h); } while (!corner[I[h]]);
+        do {
+          used[h] = 1;
+          const v0 = 3 * I[h], v1 = 3 * I[nextHalf(h)];
+          const x0 = P[v0], y0 = P[v0 + 1], z0 = P[v0 + 2];
+          const x1 = P[v1], y1 = P[v1 + 1], z1 = P[v1 + 2];
+          perimeter += Math.hypot(x1 - x0, y1 - y0, z1 - z0);
+          ax += y0 * z1 - z0 * y1;
+          ay += z0 * x1 - x0 * z1;
+          az += x0 * y1 - y0 * x1;
+          h = nextBoundary(w, h);
+        } while (!corner[I[h]]);
         if (h === h0) break;
       }
-      loops.push({ uses, length });
+      const signedArea = hasNetNormal ? (ax * fx + ay * fy + az * fz) / (2 * fNet) : 0;
+      loops.push({ uses, perimeter, signedArea });
     }
     if (!loops.length) throw meshBrepError(`region ${f} has no boundary`);
-    // (The longest boundary is the outer loop: on a facet face, which is "outer" is a convention only.)
-    loops.sort((a, b) => b.length - a.length);
+    // Outer loop encloses positive signed area about the face's outward normal (holes have negative signed area);
+    // for zero-net-normal closed bands (e.g. full cylinders), fall back to Euclidean perimeter rather than edge count.
+    loops.sort((a, b) => (hasNetNormal ? b.signedArea - a.signedArea : 0) || b.perimeter - a.perimeter);
     // (A repair's fill patch k keeps its own name: shown as what it is, a guess.)
     const g = G ? G[tris[f][0]] : -1, seen = g >= 0 && groupName ? (named.get(g) ?? 0) + 1 : 0;
     if (seen) named.set(g, seen);
