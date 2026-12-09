@@ -651,7 +651,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }
   | AlignNode
   | PlaceOnFaceNode
-  | { kind: 'scale'; parent: BodyRef; factor: number; pivot?: [Dim, Dim, Dim] }
+  | { kind: 'scale'; parent: BodyRef; factor: number; scaleX?: number; scaleY?: number; scaleZ?: number; pivot?: [Dim, Dim, Dim] }
   | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number }
   | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }
   | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }

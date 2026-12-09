@@ -1180,12 +1180,47 @@ const allCommands: Command[] = [
   moveCommand,
   rotateCommand,
   {
-    id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body about its centre: drag the gizmo’s cube or type the factor', group: 'modify', keywords: 'resize enlarge shrink factor',
+    id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body uniformly or per axis (X / Y / Z) about a pivot', group: 'modify', keywords: 'resize enlarge shrink factor nonuniform stretch',
     available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to scale.'),
-    fields: () => [{ key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000 },
-      { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' }],
-    defaults: ctx => { const c = centreOf(oneBody(ctx)); return { factor: 1, px: c[0], py: c[1], pz: c[2] }; },
-    build: (ctx, v) => withNode(ctx.doc, { kind: 'scale', parent: refOf(oneBody(ctx)!), factor: Number(v.factor), pivot: [Number(v.px), Number(v.py), Number(v.pz)] }),
+    fields: () => [
+      { key: 'mode', label: 'Scale type', kind: 'choice', options: [{ value: 'uniform', label: 'Uniform' }, { value: 'non-uniform', label: 'Non-uniform (X / Y / Z)' }] },
+      { key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000, when: v => v.mode !== 'non-uniform' },
+      { key: 'sx', label: 'Scale X', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+      { key: 'sy', label: 'Scale Y', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+      { key: 'sz', label: 'Scale Z', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+      { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' },
+    ],
+    defaults: ctx => { const c = centreOf(oneBody(ctx)); return { mode: 'uniform', factor: 1, sx: 1, sy: 1, sz: 1, px: c[0], py: c[1], pz: c[2] }; },
+    handles: (ctx, v) => {
+      if (v.mode !== 'non-uniform') return [];
+      const b = oneBody(ctx); if (!b) return [];
+      const { min, max } = b.mesh.bounds;
+      const p: [number, number, number] = [Number(v.px), Number(v.py), Number(v.pz)];
+      const factors = [Number(v.sx), Number(v.sy), Number(v.sz)];
+      const keys = ['sx', 'sy', 'sz'] as const;
+      const dirs: [number, number, number][] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      const out: HandleSpec[] = [];
+      for (let k = 0; k < 3; k++) {
+        const half = Math.max(1, (max[k] - min[k]) / 2);
+        const at: [number, number, number] = [...p];
+        at[k] = p[k] + half * (Number.isFinite(factors[k]) && factors[k] > 0 ? factors[k] : 1);
+        out.push({ key: keys[k], at, dir: dirs[k], scale: 1 / half, min: 0.05, max: 1000, step: 0.05, unit: '×' });
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const pivot: [number, number, number] = [Number(v.px), Number(v.py), Number(v.pz)];
+      if (v.mode === 'non-uniform') {
+        const sx = Number(v.sx), sy = Number(v.sy), sz = Number(v.sz);
+        for (const [label, val] of [['Scale X', sx], ['Scale Y', sy], ['Scale Z', sz]] as const) {
+          if (!Number.isFinite(val) || val <= 0 || val > 1000) {
+            throw refusal('VALUE', `${label} must be a positive number at most 1000.`);
+          }
+        }
+        return withNode(ctx.doc, { kind: 'scale', parent: refOf(oneBody(ctx)!), factor: 1, scaleX: sx, scaleY: sy, scaleZ: sz, pivot });
+      }
+      return withNode(ctx.doc, { kind: 'scale', parent: refOf(oneBody(ctx)!), factor: Number(v.factor), pivot });
+    },
   },
   alignCommand,
   distributeCommand,

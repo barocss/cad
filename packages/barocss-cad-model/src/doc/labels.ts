@@ -210,7 +210,9 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;
     case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;
-    case 'scale': return `Scale ×${node.factor}`;
+    case 'scale': return (node.scaleX !== undefined || node.scaleY !== undefined || node.scaleZ !== undefined)
+      ? `Scale ${node.scaleX ?? node.factor} × ${node.scaleY ?? node.factor} × ${node.scaleZ ?? node.factor}`
+      : `Scale ×${node.factor}`;
     case 'linear-pattern': return `Pattern ×${node.count}`;
     case 'linear-span-pattern': return `Pattern ×${node.count} · span ${n(node.span)}`;
     case 'linear-feature-pattern': return `Cut pattern ×${node.count}`;

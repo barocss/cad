@@ -409,7 +409,11 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (problem) throw refusal('SHEET_VALUE', problem);
       return { ...at, kind: 'mirror', target: ref(node.parent), plane: node.plane, keep: node.keep ?? true };
     }
-    case 'scale': return { ...at, kind: 'scale', target: ref(node.parent), factor: node.factor, ...(node.pivot ? { pivot: node.pivot } : {}) };
+    case 'scale': return { ...at, kind: 'scale', target: ref(node.parent), factor: node.factor,
+      ...(node.scaleX !== undefined ? { scaleX: node.scaleX } : {}),
+      ...(node.scaleY !== undefined ? { scaleY: node.scaleY } : {}),
+      ...(node.scaleZ !== undefined ? { scaleZ: node.scaleZ } : {}),
+      ...(node.pivot ? { pivot: node.pivot } : {}) };
     case 'linear-pattern': return { ...at, kind: 'linear-pattern', target: ref(node.parent), axis: node.axis, spacing: node.spacing, count: node.count };
     case 'linear-span-pattern': {
       const result = linearSpanPatternInput(node, index);
