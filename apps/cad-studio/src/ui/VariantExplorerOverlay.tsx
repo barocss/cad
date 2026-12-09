@@ -151,7 +151,7 @@ function VariantCard({
             <span className={`variant-delta ${deltaClass}`}>
               {formatDeltaPct(candidate.massDeltaPct)} · <strong className="variant-mass">{formatMassGrams(candidate.massG)}</strong>
             </span>
-            <span className="variant-vol-delta">{formatVolumeDelta(candidate.volumeDeltaMm3)}</span>
+            <span className="variant-vol-delta" title="Volume change relative to baseline">Δ {formatVolumeDelta(candidate.volumeDeltaMm3)}</span>
           </div>
 
           {topDiffs.length > 0 && (
