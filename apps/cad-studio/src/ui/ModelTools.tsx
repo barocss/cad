@@ -27,6 +27,7 @@ import {
   type RibbonSplitSpec,
 } from '../app/designRibbonDomains';
 import { SKETCH_TOOL_GROUPS, switchTool, TOOLS } from '../app/sketchControls';
+import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import { GROUP_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
 import type {
   DomainPackId,
@@ -38,6 +39,7 @@ import { commandIconName } from './commandIcons';
 import { CommandButtons, ToolButton, commandStates } from './ToolButton';
 
 const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve'] as const;
+const RIBBON_EXTRA_COMMANDS: readonly Command[] = [SKETCH3D_COMMAND];
 const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
   .map(id => commands.find(c => c.id === id))
   .filter((c): c is Command => Boolean(c));
@@ -486,7 +488,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
             ...PARTS_HARDWARE_CMDS,
             ...PARTS_MECHANISM_CMDS,
           ].filter((c): c is Command => Boolean(c))
-        : DOMAIN_RIBBON_GROUPS[effectiveDomain].flatMap(group => resolveCommandsById(group.ids))),
+        : DOMAIN_RIBBON_GROUPS[effectiveDomain].flatMap(group => resolveCommandsById(group.ids, RIBBON_EXTRA_COMMANDS))),
     ...sharedRibbonCommands,
   ];
 
@@ -760,7 +762,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
           {DOMAIN_RIBBON_GROUPS[effectiveDomain].map(group => (
             <div key={group.label} className="ribbon-group" role="group" aria-label={`${effectiveDomain} ${group.label} commands`}>
               <div className="ribbon-group-items">
-                {resolveCommandsById(group.ids).map(renderStackedTile)}
+                {resolveCommandsById(group.ids, RIBBON_EXTRA_COMMANDS).map(renderStackedTile)}
               </div>
               <div className="ribbon-group-footer">{group.label}</div>
             </div>

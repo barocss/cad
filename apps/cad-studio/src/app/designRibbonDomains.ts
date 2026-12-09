@@ -113,7 +113,7 @@ export interface DomainRibbonGroup {
 export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly DomainRibbonGroup[]> = {
   surface: [
     { label: 'Create', ids: ['surface-patch', 'ruled-surface', 'band-surface'] },
-    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'sew', 'thicken'] },
+    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'sew', 'thicken', 'boundary-fill'] },
     { label: 'Detail', ids: ['surface-emboss', 'project-curve'] },
   ],
   sheet: [
@@ -132,6 +132,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
     { label: 'Print Prep', ids: ['hollow', 'lattice', 'split-bed', 'cell-grid'] },
   ],
   frames: [
+    { label: 'Sketch', ids: ['sketch3d'] },
     { label: 'Members', ids: ['frame', 'frame-member'] },
     { label: 'Connections', ids: ['gusset', 'end-cap', 'weld-bead'] },
   ],
@@ -190,6 +191,8 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'extend-surface': 'Extend',
   'surface-emboss': 'Emboss',
   'project-curve': 'Project',
+  'boundary-fill': 'Boundary Fill',
+  sketch3d: '3D Sketch',
   'sheet-plate': 'Plate',
   'sheet-profile': 'Profile',
   'sheet-flange': 'Flange',
@@ -234,10 +237,11 @@ export function ribbonShortLabel(cmd: Command): string {
 
 const COMMAND_BY_ID = new Map<string, Command>(commands.map(c => [c.id, c]));
 
-export function resolveCommandsById(ids: readonly string[]): Command[] {
+export function resolveCommandsById(ids: readonly string[], extraCommands?: readonly Command[]): Command[] {
+  const extraById = extraCommands?.length ? new Map<string, Command>(extraCommands.map(c => [c.id, c])) : null;
   const out: Command[] = [];
   for (const id of ids) {
-    const cmd = COMMAND_BY_ID.get(id);
+    const cmd = COMMAND_BY_ID.get(id) ?? extraById?.get(id);
     if (cmd) out.push(cmd);
   }
   return out;
