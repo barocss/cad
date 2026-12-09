@@ -14,8 +14,8 @@ import { featureLabel } from '@barocss/cad-model/doc';
 import { constructionPlaneIndices, expressionParameterNames, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { commitDimension, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
-import { evaluateNumericExpressionDetailed, isFeatureExpressionTriggerKey } from '../app/mathExpression';
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { evaluateNumericExpressionDetailed, initialExpressionPrefix, isFeatureExpressionTriggerKey } from '../app/mathExpression';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
 import { arcOf, arcPairs, canBeTangent, inferredHV, radiusToBulge, samePair, type ArcPair, type P2 } from '@barocss/cad-model/sketch/profile';
 import { isSettled, solveShape, type EditRefusalClassification, type SketchPick } from '@barocss/cad-model/sketch/rules';
@@ -214,6 +214,9 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   useEffect(() => setSplineError(null), [s]);
   const liveNumber = (id: string, value: number, set: (v: number) => void, owner: SketchShape | SketchState | null = s) => ({
     value: blankField?.owner === owner && blankField?.id === id ? '' : round(value),
+    onFocus(event: FocusEvent<HTMLInputElement>) {
+      event.currentTarget.select();
+    },
     onChange(event: ChangeEvent<HTMLInputElement>) {
       const value = event.currentTarget.value;
       if (value === '') {
@@ -325,11 +328,12 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 title={exprSpec ? 'Enter number, or press = to create parameter / formula' : undefined}
                 {...liveNumber(id, value, set)}
                 onKeyDown={exprSpec ? e => {
-                  if (isFeatureExpressionTriggerKey(e.key)) {
+                  if (e.metaKey || e.ctrlKey || e.altKey) return;
+                  const curVal = e.currentTarget.value || String(round(value));
+                  if (isFeatureExpressionTriggerKey(e.key, curVal, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)) {
                     e.preventDefault();
                     e.stopPropagation();
-                    const prefix = e.key === '=' ? '' : `${e.currentTarget.value || round(value)}${e.key}`;
-                    openPanelExpr(id, exprSpec.exprKey, prefix);
+                    openPanelExpr(id, exprSpec.exprKey, initialExpressionPrefix(e.key, curVal));
                   }
                 } : undefined}
               />
@@ -668,12 +672,14 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                   readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
                   title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock · press = for formula` : `Type ${b ? 'radius' : 'length'} + Enter to lock · press = for name = value`}
                   onKeyDown={e => {
-                    if (s.closed && isFeatureExpressionTriggerKey(e.key)) {
-                      e.preventDefault();
-                      e.stopPropagation();
+                    if (s.closed && !e.metaKey && !e.ctrlKey && !e.altKey) {
                       const curVal = edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : String(driving ?? round(edge));
-                      openPanelExpr(dimKey, dimKey, e.key === '=' ? '' : `${curVal}${e.key}`);
-                      return;
+                      if (isFeatureExpressionTriggerKey(e.key, curVal, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openPanelExpr(dimKey, dimKey, initialExpressionPrefix(e.key, curVal));
+                        return;
+                      }
                     }
                     // Enter locks the value as shown instead of finishing the sketch.
                     if (e.key !== 'Enter' || !s.closed) return;

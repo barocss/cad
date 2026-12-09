@@ -50,7 +50,7 @@ import type { EdgeRef, FaceRef, SectionClip, ViewRenderer, ViewState } from './r
 import { renderFocusDistance } from './renderFocus';
 import type { CentreArcDraft, SketchOverlayDraft } from './sketchOverlay';
 import { orthographicSketchScale, pickSketchViewport, type SketchViewportPick } from './sketchOutlinePick';
-import { advanceSketchPointPress, hitRectangleCorner, outlineCornerPoint, pointDragOutline, type SketchPointPress } from './sketchPointDrag';
+import { advanceSketchPointPress, hitCircleHandle, hitRectangleCorner, outlineCornerPoint, pointDragOutline, type SketchPointPress } from './sketchPointDrag';
 import { isSketchDragDrawTool, shouldBeginSketchDragDraw, type SketchDragDrawState } from './sketchDragDraw';
 import { closedSplineOf, draggedSpline, sameSplineDef, splineDragStarted, splineHandleHit, type SplineHandleHit } from './splineHandles';
 import { arcExtensionPoint, uniqueArcTerminal } from '../sketch/arcExtension';
@@ -1446,10 +1446,12 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (outline && sk1) {
       const pointIndex = outline.kind === 'rectangle'
         ? hitRectangleCorner(outline, sketchProject(sk1.plane), x, y)
-        : (() => {
-            const hit = sketchHit(sk1, outline, x, y);
-            return hit?.kind === 'point' && !hit.done ? hit.i : null;
-          })();
+        : outline.kind === 'circle'
+          ? hitCircleHandle(outline, sketchProject(sk1.plane), x, y)
+          : (() => {
+              const hit = sketchHit(sk1, outline, x, y);
+              return hit?.kind === 'point' && !hit.done ? hit.i : null;
+            })();
       const at = pointIndex !== null ? sketchPoint(x, y, w, h, sk1.plane) : null;
       if (at && pointIndex !== null) {
         pointPress.current = { owner: sk1, outline, point: pointIndex, pointer: e.pointerId,
@@ -1704,7 +1706,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
           const vertex = dragOutline
             ? (dragOutline.kind === 'rectangle'
               ? hitRectangleCorner(dragOutline, sketchProject(sk.plane), x, y) !== null
-              : hit?.kind === 'point' && !hit.done)
+              : dragOutline.kind === 'circle'
+                ? hitCircleHandle(dragOutline, sketchProject(sk.plane), x, y) !== null
+                : hit?.kind === 'point' && !hit.done)
             : false;
           canvas.current!.style.cursor = handle || vertex ? 'grab' : '';
         }

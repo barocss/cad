@@ -242,10 +242,20 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     return;
   }
   if (key === 'Enter' && sketch.applyAction()) { event.preventDefault(); return; }
-  if (key === 'Enter' && target instanceof HTMLButtonElement && target.closest('[data-workspace-mode]')) return;
-  if (key === 'Enter' && !dialog.paletteOpen && !(target instanceof HTMLInputElement && target.type === 'file')) {
-    if (draft) { event.preventDefault(); sketch.finish(); }
-    else if (active) { event.preventDefault(); if (event.shiftKey) command.repeat(active.cmd); command.apply(); }
+  if (key === 'Enter' && typeof HTMLButtonElement !== 'undefined' && target instanceof HTMLButtonElement && target.closest('[data-workspace-mode]')) return;
+  if (key === 'Enter' && !dialog.paletteOpen && !(typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement && target.type === 'file')) {
+    if (draft) {
+      event.preventDefault();
+      if (typing) {
+        if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement) target.blur();
+      } else {
+        sketch.finish();
+      }
+    } else if (active) {
+      event.preventDefault();
+      if (event.shiftKey) command.repeat(active.cmd);
+      command.apply();
+    }
     return;
   }
   // A sketch tool letter can leave a number box. Other text input stays with the focused field.
