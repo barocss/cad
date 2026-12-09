@@ -2081,3 +2081,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCncMachinability,
+  type CncFeatureKind,
+  type CncMachinableFeature,
+  type CncDfmCode,
+  type CncDfmIssue,
+  type CncMachiningSetup,
+  type CncMachineClass,
+  type CncMachinabilityOptions,
+  type CncMachinabilityReport,
+} from './analysis/cnc-machinability.js';
