@@ -50,7 +50,7 @@ import type { EdgeRef, FaceRef, SectionClip, ViewRenderer, ViewState } from './r
 import { renderFocusDistance } from './renderFocus';
 import type { CentreArcDraft, SketchOverlayDraft } from './sketchOverlay';
 import { orthographicSketchScale, pickSketchViewport, type SketchViewportPick } from './sketchOutlinePick';
-import { advanceSketchPointPress, pointDragOutline, type SketchPointPress } from './sketchPointDrag';
+import { advanceSketchPointPress, hitRectangleCorner, outlineCornerPoint, pointDragOutline, type SketchPointPress } from './sketchPointDrag';
 import { isSketchDragDrawTool, shouldBeginSketchDragDraw, type SketchDragDrawState } from './sketchDragDraw';
 import { closedSplineOf, draggedSpline, sameSplineDef, splineDragStarted, splineHandleHit, type SplineHandleHit } from './splineHandles';
 import { arcExtensionPoint, uniqueArcTerminal } from '../sketch/arcExtension';
@@ -1249,7 +1249,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const started = press.active;
     let alignment: SketchAlignmentResult | null = null;
     if (p.sketchAlignmentGuides !== false && !fine && (press.active || Math.hypot(x - press.pixel[0], y - press.pixel[1]) > 5)) {
-      const from = press.outline.points[press.point];
+      const from = outlineCornerPoint(press.outline, press.point);
       const rawTarget: [number, number] = [from[0] + (at[0] - press.at[0]), from[1] + (at[1] - press.at[1])];
       const model = modelSnapCache.current = modelSketchSnaps(
         modelSnapCache.current, p.bodies, p.nonPickableBodies ?? p.hiddenBodies,
@@ -1260,11 +1260,13 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         modelPoints: model.points,
         parameters: p.sketchParameters,
         objectKinds: p.sketchSnaps?.objectKinds,
-        draggingVertex: {
-          outline: press.outline,
-          pointIndex: press.point,
-          currentPoints: press.last?.points,
-        },
+        ...(press.outline.kind === 'polygon' ? {
+          draggingVertex: {
+            outline: press.outline,
+            pointIndex: press.point,
+            currentPoints: press.last?.kind === 'polygon' ? press.last.points : undefined,
+          },
+        } : {}),
       });
       alignmentRegistry.current.prune(anchors);
       const project = (q: [number, number]): [number, number] => {
@@ -1284,7 +1286,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     advanceSketchPointPress(press, [x, y], at, p.snapStep ?? 1, fine, alignment);
     if (!press.active) return;
     if (alignment) {
-      const resolved = (press.last ?? press.outline).points[press.point];
+      const resolved = outlineCornerPoint(press.last ?? press.outline, press.point);
       const hMatch = alignment.horizontal && Math.abs(resolved[1] - alignment.horizontal.anchor.at[1]) <= 1e-6
         ? alignment.horizontal : null;
       const vMatch = alignment.vertical && Math.abs(resolved[0] - alignment.vertical.anchor.at[0]) <= 1e-6
@@ -1439,10 +1441,15 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const outline = e.button === 0 && !e.altKey && !e.shiftKey && !propsRef.current.sketchSnaps?.twoPoint.read()
       ? pointDragOutline(sk1) : null;
     if (outline && sk1) {
-      const hit = sketchHit(sk1, outline, x, y);
-      const at = hit?.kind === 'point' && !hit.done ? sketchPoint(x, y, w, h, sk1.plane) : null;
-      if (at && hit?.kind === 'point') {
-        pointPress.current = { owner: sk1, outline, point: hit.i, pointer: e.pointerId,
+      const pointIndex = outline.kind === 'rectangle'
+        ? hitRectangleCorner(outline, sketchProject(sk1.plane), x, y)
+        : (() => {
+            const hit = sketchHit(sk1, outline, x, y);
+            return hit?.kind === 'point' && !hit.done ? hit.i : null;
+          })();
+      const at = pointIndex !== null ? sketchPoint(x, y, w, h, sk1.plane) : null;
+      if (at && pointIndex !== null) {
+        pointPress.current = { owner: sk1, outline, point: pointIndex, pointer: e.pointerId,
           frame: pointerFrame(), pixel: [x, y], at, active: false };
         drag.current = { mode: null, x, y, moved: false };
         return;
@@ -1690,7 +1697,12 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         if (!d.mode && sk.tool === 'select' && e.buttons === 0) {
           const spline = closedSplineOf(s);
           const handle = spline && splineHandleHit(spline, sketchProject(sk.plane), x, y);
-          const vertex = hit?.kind === 'point' && !hit.done && pointDragOutline(sk);
+          const dragOutline = pointDragOutline(sk);
+          const vertex = dragOutline
+            ? (dragOutline.kind === 'rectangle'
+              ? hitRectangleCorner(dragOutline, sketchProject(sk.plane), x, y) !== null
+              : hit?.kind === 'point' && !hit.done)
+            : false;
           canvas.current!.style.cursor = handle || vertex ? 'grab' : '';
         }
       }
