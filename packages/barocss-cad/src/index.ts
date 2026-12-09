@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRingBaffleDampingRatio,
+  analyzeCylindricalTankSlosh,
+  analyzeSphericalTankSlosh,
+  type CylindricalTankSloshInput,
+  type SloshModeResult,
+  type CylindricalTankSloshResult,
+  type SphericalTankSloshInput,
+  type SphericalTankSloshResult,
+} from './analysis/liquid-slosh-pendulum.js';
