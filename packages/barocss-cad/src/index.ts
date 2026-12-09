@@ -2104,3 +2104,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCopvFilamentWinding,
+  type CopvFilamentWindingInput,
+  type CopvFilamentWindingResult,
+} from './analysis/copv-filament-winding.js';
