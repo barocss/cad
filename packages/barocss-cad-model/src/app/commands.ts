@@ -174,6 +174,8 @@ export interface HandleSpec {
   unit?: string;
   /** A puck that drags `key` along `dir` and `pair.key` along `pair.dir` at once (a centre on a face). */
   pair?: { key: string; dir: [number, number, number] };
+  /** When dragged across zero, flip a companion choice field (e.g. Extrude join ↔ cut) while keeping the scalar positive. */
+  flipOnZero?: { key: string; normal: string; flipped: string; minAbs?: number };
 }
 
 export { centreOf, refOf, selectedBodies };
