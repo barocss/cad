@@ -15736,7 +15736,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[ROW_UNKNOWN]` | `engine` | no … … to remove (…: …) |
 | `[SECTION_TABLE]` | `frames` | … |
 | `[SECTION_VIEW_INPUT]` | `engine` | …: … |
-| `[SHEET_PICK]` | `app` | Select a sheet-metal body for Reflected body only. |
+| `[SHEET_PICK]` | `app` | Select a non-sheet body for Separate bodies. |
 | `[SHEET_VALUE]` | `app`, `engine` | Give the sheet a thickness and a bend radius above 0. |
 | `[SHELL_DISCONNECTED]` | `app` | … |
 | `[SHOP_ROWS_FLATTEN_SCOPE]` | `engine` | nested part … references distinct … row …; flattening must retain its row context |

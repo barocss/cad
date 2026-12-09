@@ -9,14 +9,16 @@ export function mirrorRecipeValues(values: Values): { plane: 'xy' | 'xz' | 'yz';
   return { plane: values.plane as 'xy' | 'xz' | 'yz', at: Number(values.at) };
 }
 /** Fixed numeric plane, never a live face constraint. */
-export function appendMirrorRecipe(doc: StudioDoc, parent: BodyRef, values: Values, remember = true): StudioDoc {
+export function appendMirrorRecipe(doc: StudioDoc, parent: BodyRef, values: Values, remember = true, keep = true): StudioDoc {
   const { plane, at } = mirrorRecipeValues(values), start = doc.nodes.length;
   const axis = { yz: 0, xz: 1, xy: 2 }[plane];
   const shift = (d: number): [number, number, number] => { const v: [number, number, number] = [0, 0, 0]; v[axis] = d; return v; };
-  if (at === 0) doc = withNode(doc, { kind: 'mirror', parent, plane });
+  if (at === 0) doc = withNode(doc, keep ? { kind: 'mirror', parent, plane } : { kind: 'mirror', parent, plane, keep: false });
   else {
     doc = withNode(doc, { kind: 'translate', parent, offset: shift(-at) });
-    doc = withNode(doc, { kind: 'mirror', parent: { node: doc.nodes.length - 1, side: 'solid' }, plane });
+    doc = withNode(doc, keep
+      ? { kind: 'mirror', parent: { node: doc.nodes.length - 1, side: 'solid' }, plane }
+      : { kind: 'mirror', parent: { node: doc.nodes.length - 1, side: 'solid' }, plane, keep: false });
     doc = withNode(doc, { kind: 'translate', parent: { node: doc.nodes.length - 1, side: 'solid' }, offset: shift(at) });
   }
   if (!remember) return doc;
