@@ -756,6 +756,7 @@ const allCommands: Command[] = [
         { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind') },
         { key: 'drillDepth', label: 'Cylindrical depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind-drill' },
         { key: 'csd', label: 'Countersink Ø', kind: 'mm', min: 1, when: v => v.type === 'countersink' },
+        { key: 'csa', label: 'Countersink angle', kind: 'deg', min: 30, max: 150, step: 1, when: v => v.type === 'countersink' },
         { key: 'pat', label: 'Copies', kind: 'choice', options: [{ value: 'one', label: 'One hole' }, { value: 'row', label: 'In a row' }, { value: 'circle', label: 'On a circle' }], when: v => v.type !== 'blind-drill' },
         { key: 'pn', label: 'Count', kind: 'count', min: 2, max: 64, when: v => v.type !== 'blind-drill' && v.pat !== 'one' && v.pat !== undefined },
         { key: 'pa', label: 'Step ' + a.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' }, { key: 'pb', label: 'Step ' + b.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' },
@@ -770,7 +771,7 @@ const allCommands: Command[] = [
         ? ctx.holeSnapStep : 1;
       const coordinate = (value: number) => snap === 0 ? value : Math.round(value / snap) * snap;
       // (A bolt circle about the face's middle, a row along its first axis.)
-      return { type: 'through', d: 8, depth: 6, drillDepth: 6, cd: 14, ch: 4, csd: 16, thread: 'M6', tend: 'through', x: coordinate(p[a]), y: coordinate(p[b]), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
+      return { type: 'through', d: 8, depth: 6, drillDepth: 6, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(p[a]), y: coordinate(p[b]), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
     },
     // Tapped: the diameter is the thread's tap drill.
     derive: (ctx, v, changed) => {
@@ -789,7 +790,12 @@ const allCommands: Command[] = [
         : v.type === 'tapped' && !size ? [{ label: 'Thread', text: noSizeRow(String(v.thread)), done: false }]
         : v.type === 'tapped' && size ? [{ label: 'Thread', text: `${v.thread}×${size.pitch} right-hand, internal, cosmetic — drilled Ø${v.d}${Number(v.d) !== size.tap ? ` (the tap drill is Ø${size.tap})` : ''}`, done: Number(v.d) === size.tap }]
         : v.type === 'counterbore' ? [{ label: 'Counterbore', text: `Ø${v.cd} × ${v.ch} deep on a Ø${v.d}${v.tend === 'blind' ? ` × ${v.depth} deep` : ' through'} hole`, done: Number(v.cd) > Number(v.d) && (v.tend !== 'blind' || Number(v.depth) > Number(v.ch)) }]
-        : v.type === 'countersink' ? [{ label: 'Countersink', text: `Ø${v.csd} × 90° on a Ø${v.d}${v.tend === 'blind' ? ` × ${v.depth} deep` : ''} hole`, done: Number(v.csd) > Number(v.d) && (v.tend !== 'blind' || Number(v.depth) > (Number(v.csd) - Number(v.d)) / 2) }] : [];
+        : v.type === 'countersink' ? (() => {
+          const csa = v.csa === undefined ? 90 : Number(v.csa);
+          const validAngle = Number.isFinite(csa) && csa > 0 && csa < 180;
+          const cskDepth = validAngle ? (Number(v.csd) - Number(v.d)) / (2 * Math.tan((csa * Math.PI) / 360)) : Infinity;
+          return [{ label: 'Countersink', text: `Ø${v.csd} × ${validAngle ? csa : '?'}° on a Ø${v.d}${v.tend === 'blind' ? ` × ${v.depth} deep` : ''} hole`, done: validAngle && Number(v.csd) > Number(v.d) && (v.tend !== 'blind' || Number(v.depth) > cskDepth) }];
+        })() : [];
       return [{ label: 'Entry face', text: face.name.split('+')[0], done: true }, ...details];
     },
     // The centre (a puck that slides it on the face) and the diameter, at the rim along the face's first axis.
@@ -824,10 +830,13 @@ const allCommands: Command[] = [
       }
       if (v.type === 'counterbore' && !(Number(v.cd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The counterbore must be wider than the hole.');
       if (v.type === 'countersink' && !(Number(v.csd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The countersink must be wider than the hole.');
+      const csa = v.csa === undefined ? 90 : Number(v.csa);
+      if (v.type === 'countersink' && !(Number.isFinite(csa) && csa > 0 && csa < 180)) throw refusal('HOLE_SIZE', 'The countersink angle must be strictly between 0° and 180°.');
+      const cskDepth = v.type === 'countersink' ? (Number(v.csd) - Number(v.d)) / (2 * Math.tan((csa * Math.PI) / 360)) : 0;
       if (v.type === 'tapped' && !fastenerSizesOf(ctx.doc)[String(v.thread)]) throw coded('FASTENER_SIZE_ROW', noSizeRow(String(v.thread)));
       const tapped = v.type === 'tapped' && fastenerSizesOf(ctx.doc)[String(v.thread)], blind = v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind');
       if (v.type === 'counterbore' && blind && !(Number(v.depth) > Number(v.ch))) throw refusal('HOLE_SIZE', 'The hole depth must be greater than the counterbore depth.');
-      if (v.type === 'countersink' && blind && !(Number(v.depth) > (Number(v.csd) - Number(v.d)) / 2)) throw refusal('HOLE_SIZE', 'The hole depth must be greater than the 90° countersink depth.');
+      if (v.type === 'countersink' && blind && !(Number(v.depth) > cskDepth)) throw refusal('HOLE_SIZE', `The hole depth must be greater than the ${csa}° countersink depth.`);
       // Copies on the face: a row or a bolt circle (each a hole of the kernel's, one step in the history).
       const count = Number(v.pn);
       if (v.pat !== 'one' && v.pat !== undefined && !(Number.isInteger(count) && count >= 2 && count <= 64)) throw refusal('HOLE_PATTERN', 'Count must be a whole number from 2 to 64. Choose One hole for a single hole.');
@@ -837,7 +846,7 @@ const allCommands: Command[] = [
       const circleProblem = pattern && 'about' in pattern && holeCircleCentreProblem([Number(v.x), Number(v.y)], pattern.about);
       if (circleProblem) throw refusal('HOLE_PATTERN', circleProblem);
       const pat = pattern ? { pattern } : {};
-      const doc = withNode(ctx.doc, { kind: 'hole', parent: refOf(body), radius: Number(v.d) / 2, ...at, ...(blind ? { depth: Number(v.depth) } : {}), ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}), ...(v.type === 'countersink' ? { countersink: Number(v.csd) } : {}), ...pat });
+      const doc = withNode(ctx.doc, { kind: 'hole', parent: refOf(body), radius: Number(v.d) / 2, ...at, ...(blind ? { depth: Number(v.depth) } : {}), ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}), ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}), ...pat });
       if (v.type === 'counterbore') return withNode(doc, { kind: 'hole', parent: { node: doc.nodes.length - 1, side: 'solid' }, radius: Number(v.cd) / 2, depth: Number(v.ch), ...at, ...pat });
       return doc;
     },

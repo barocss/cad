@@ -1633,9 +1633,15 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const given = f.side;
       if (given !== undefined && given !== 'min' && given !== 'max') fail('INPUT', 'side must be min or max');
       const csk = f.countersink === undefined ? null : dim(f.countersink as CadPartDim, 'countersink', true);
+      const cskAngle = f.countersinkAngle === undefined ? 90 : dim(f.countersinkAngle as CadPartDim, 'countersinkAngle', true);
+      if (f.countersinkAngle !== undefined && !(cskAngle > 0 && cskAngle < 180)) {
+        fail('INPUT', 'countersinkAngle must be strictly between 0 and 180 degrees');
+      }
+      const cskTanHalf = Math.tan((cskAngle * Math.PI) / 360);
+      const cskDepth = csk === null ? 0 : (csk / 2 - r) / cskTanHalf;
       if (csk !== null && !(csk / 2 > r)) fail('INPUT', 'a countersink must be wider than the hole');
-      if (csk !== null && depth !== null && !(depth > csk / 2 - r))
-        fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the 90° countersink depth (${csk / 2 - r} mm)`);
+      if (csk !== null && depth !== null && !(depth > cskDepth))
+        fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the ${cskAngle}° countersink depth (${cskAngle === 90 ? csk / 2 - r : Number(cskDepth.toFixed(4))} mm)`);
       if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'hole cannot specify both plane and planeRef');
       let holePlaneFrame: Frame | null = null;
       if (f.planeRef !== undefined) {
@@ -1690,8 +1696,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ];
           const holeAxis: HoleAxisSpec = { origin: worldOffset, dir: side === 'max' ? scale(n, -1) : n };
           if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: toolSolid }], holeAxis, at, targetMeta);
-          const R = csk / 2, e = Math.min(0.5, R), tVal = R - r, down = side === 'max' ? -1 : 1;
-          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          const R = csk / 2, e = Math.min(0.5, R), tVal = cskDepth, down = side === 'max' ? -1 : 1;
+          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
           const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
           const mul = (A: readonly number[], B: readonly number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
           const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset: worldOffset }, name => name.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
@@ -1742,9 +1748,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ];
           const holeAxis: HoleAxisSpec = { origin: coneOffset, dir: scale(normal, -1) };
           if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
-          // 90° countersink cone aligned to the oblique face: cone local (x, y, z) -> (uAxis, -normal, vAxis), det = +1.
-          const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r;
-          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          // Countersink cone aligned to the oblique face: cone local (x, y, z) -> (uAxis, -normal, vAxis), det = +1.
+          const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = cskDepth;
+          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
           const coneMatrix: BrepAffine['matrix'] = [
             uAxis[0], -normal[0], vAxis[0],
             uAxis[1], -normal[1], vAxis[1],
@@ -1788,12 +1794,12 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             bindAuthoredPrismaticHole(p.solid.solid, out.solid, { center: c, radius: r });
           return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
         }
-        // The countersink: a 90° cone from Ø csk at the face down to the hole, its rim a little above the
+        // The countersink: a cone (default 90°) from Ø csk at the face down to the hole, its rim a little above the
         // face (so no face of it lies on the face). Revolved about its profile's Y (depth into the
         // material), then carried to the hole: s along local x, depth down local z from the face, the
         // revolve's z along ±local y (the map turning, not mirroring), then the hole's axis permutation.
-        const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r, down = side === 'max' ? -1 : 1;
-        const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+        const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = cskDepth, down = side === 'max' ? -1 : 1;
+        const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
         const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
         const mul = (A: number[], B: number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
         const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));

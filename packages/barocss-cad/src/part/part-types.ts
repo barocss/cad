@@ -325,7 +325,7 @@ export type CadPartFeature = Base & (
    * `face` (D148): the planar face it is drilled into, by name — the depth and the countersink measured from that face's
    * plane rather than the target's extreme on `side` (a boss's top inside a shell); its normal along ±axis gives the side.
    */
-  | { readonly kind: 'hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth?: CadPartDim; readonly axis?: CadPartAxis; readonly side?: 'min' | 'max'; /** A 90° countersink: its diameter at the face (wider than the hole). */ readonly countersink?: CadPartDim; readonly face?: string; readonly plane?: CadPartSketchPlane; readonly planeRef?: string }
+  | { readonly kind: 'hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth?: CadPartDim; readonly axis?: CadPartAxis; readonly side?: 'min' | 'max'; /** A countersink (default 90°): its diameter at the face (wider than the hole). */ readonly countersink?: CadPartDim; /** Countersink included angle in degrees (default 90; e.g. 82 ANSI, 90 ISO, 100 aerospace). */ readonly countersinkAngle?: CadPartDim; readonly face?: string; readonly plane?: CadPartSketchPlane; readonly planeRef?: string }
   /** Fixed 118° point below the required full-diameter depth, strictly blind in an original rectangular stock. */
   | { readonly kind: 'blind-drill-hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth: CadPartDim; readonly face: string }
   | { readonly kind: 'translate'; readonly target: string; readonly offset: CadPartPoint3 }

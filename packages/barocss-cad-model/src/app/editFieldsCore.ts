@@ -518,7 +518,10 @@ export function editFieldsCore(
       number('dia', 'Diameter', 'mm', (n, ctx) => ctx.num((n as typeof node).radius) * 2, (n, v) => ({ ...(n as typeof node), radius: v / 2 }));
       HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number('c' + k, 'Centre ' + axis.toUpperCase(), 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => { const c = [...(n as typeof node).center] as [Dim, Dim]; c[k] = v; return { ...(n as typeof node), center: c }; }));
       if (node.depth !== undefined) number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
-      if (node.countersink !== undefined) number('csk', 'Countersink Ø', 'mm', n => (n as typeof node).countersink ?? 0, (n, v) => ({ ...(n as typeof node), countersink: v }));
+      if (node.countersink !== undefined) {
+        number('csk', 'Countersink Ø', 'mm', n => (n as typeof node).countersink ?? 0, (n, v) => ({ ...(n as typeof node), countersink: v }));
+        number('csa', 'Countersink angle', '°', n => (n as typeof node).countersinkAngle ?? 90, (n, v) => ({ ...(n as typeof node), countersinkAngle: v }));
+      }
       if (node.pattern) {
         number('count', 'Copies', undefined, n => (n as typeof node).pattern?.count ?? 1, (n, v) => ({ ...(n as typeof node), pattern: { ...(n as typeof node).pattern!, count: v } }), { min: 1, max: 64 });
         const selector = 'step' in node.pattern ? 'step' : 'about';
