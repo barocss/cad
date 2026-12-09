@@ -2081,3 +2081,21 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ISO_METRIC_COARSE_THREADS,
+  ISO_BOLT_PROPERTY_CLASSES,
+  computeConicalFrustumStiffness,
+  analyzeBoltedJoint,
+  analyzeBoltGroupEccentricShear,
+  type IsoMetricThreadSize,
+  type IsoBoltPropertyClass,
+  type IsoMetricThreadSpec,
+  type IsoBoltPropertyClassSpec,
+  type ClampedMemberLayer,
+  type BoltedJointSpec,
+  type BoltedJointResult,
+  type BoltGroupMemberSpec,
+  type EccentricBoltGroupSpec,
+  type BoltGroupMemberResult,
+  type EccentricBoltGroupResult,
+} from './machine/bolted-joint.js';
