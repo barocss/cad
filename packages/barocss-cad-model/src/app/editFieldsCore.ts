@@ -1152,14 +1152,44 @@ export function editFieldsCore(
       number('bulge', 'Bulge', undefined, n => (n as typeof node).bulge ?? 0, (n, bulge) => ({ ...(n as typeof node), bulge }));
       break;
     case 'ruled-surface':
-      if (node.directionMode !== 'direction') {
-        out.push({
-          kind: 'choice',
-          key: 'directionMode',
-          label: 'Direction',
-          options: [{ value: 'normal', label: 'Normal' }, { value: 'tangent', label: 'Tangent' }],
-          get: n => self<typeof node>(n).directionMode === 'tangent' ? 'tangent' : 'normal',
-          set: (n, v) => replace(n, i, { ...self<typeof node>(n), directionMode: v === 'tangent' ? 'tangent' : 'normal' }),
+      out.push({
+        kind: 'choice',
+        key: 'directionMode',
+        label: 'Direction',
+        options: [
+          { value: 'normal', label: 'Normal' },
+          { value: 'tangent', label: 'Tangent' },
+          { value: 'direction', label: 'Direction vector' },
+        ],
+        get: n => {
+          const m = self<typeof node>(n).directionMode;
+          return m === 'direction' ? 'direction' : m === 'tangent' ? 'tangent' : 'normal';
+        },
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'direction') {
+            next.directionMode = 'direction';
+            if (!next.direction) next.direction = [0, 0, 1];
+          } else {
+            next.directionMode = v === 'tangent' ? 'tangent' : 'normal';
+            delete next.direction;
+          }
+          return replace(n, i, next);
+        },
+      });
+      if (node.directionMode === 'direction') {
+        number('dx', 'Dir X', undefined, n => (n as typeof node).direction?.[0] ?? 0, (n, dx) => {
+          const cur = n as typeof node; const d = cur.direction ?? [0, 0, 1];
+          return { ...cur, direction: [dx, d[1], d[2]] };
+        });
+        number('dy', 'Dir Y', undefined, n => (n as typeof node).direction?.[1] ?? 0, (n, dy) => {
+          const cur = n as typeof node; const d = cur.direction ?? [0, 0, 1];
+          return { ...cur, direction: [d[0], dy, d[2]] };
+        });
+        number('dz', 'Dir Z', undefined, n => (n as typeof node).direction?.[2] ?? 1, (n, dz) => {
+          const cur = n as typeof node; const d = cur.direction ?? [0, 0, 1];
+          return { ...cur, direction: [d[0], d[1], dz] };
         });
       }
       number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as typeof node).length), (n, length) => ({ ...(n as typeof node), length }));
