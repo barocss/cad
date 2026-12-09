@@ -52,7 +52,7 @@ export function hitSectionCutLine(
   views: DrawingViews,
   sections: readonly DrawingSection[],
   orientation: Orientation | undefined,
-  tolMm = 4,
+  tolMm = 5.5,
 ): SectionCutHit | null {
   let best: SectionCutHit | null = null;
   let bestDist = tolMm;
@@ -63,7 +63,7 @@ export function hitSectionCutLine(
     if (!showing) continue;
     const w = layout.views[showing], pr = views[showing];
     if (!w || !pr) continue;
-    const pad = 6 / w.scale, across = Math.abs(pr.up[k]) > 0.5, plane = sign * sec.at;
+    const pad = 11 / w.scale, across = Math.abs(pr.up[k]) > 0.5, plane = sign * sec.at;
     const a = across
       ? toSheet(w, [pr.min[0] - pad, pr.up[k] * plane])
       : toSheet(w, [pr.right[k] * plane, pr.max[1] + pad]);

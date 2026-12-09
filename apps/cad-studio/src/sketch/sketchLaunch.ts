@@ -1,8 +1,8 @@
 import { refOf, type Ctx } from '@barocss/cad-model/app/commands';
 import { faceProfile } from '@barocss/cad-model/app/faceProfile';
-import { evaluateDoc, type BodyResult } from '@barocss/cad-model/engine';
+import { constructionPlaneIndices, evaluateConstructionPlaneNode, evaluateDoc, partBreps, type BodyResult } from '@barocss/cad-model/engine';
 import { prefixDoc, type BodyRef, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import { featureId } from '@barocss/cad-model/engine/ids';
+import { bodyNodeOf, featureId } from '@barocss/cad-model/engine/ids';
 import { toPartDocument } from '@barocss/cad-model/engine/part';
 import { bindPocketFloor, canBindPocketFloor, type PocketFloorBinding } from '@barocss/cad-model/engine/pocketFloor';
 import { orderedVertexPlane, planeOfDisplayFace, xyPlane, type SketchPlane } from '@barocss/cad-model/sketch/plane';
@@ -37,16 +37,56 @@ interface SketchLaunch {
   ctx: Ctx;
   hasPlacedSelection: boolean;
   vertexPlane?: SketchPlane | null;
+  constructionPlaneRef?: number | null;
+}
+
+function resolveLaunchConstructionPlane(doc: StudioDoc, planeRef: number | null | undefined): { planeRef: number; plane: SketchPlane } | null {
+  if (planeRef === null || planeRef === undefined) return null;
+  const node = doc.nodes[planeRef];
+  if (!node || !constructionPlaneIndices(doc.nodes).includes(planeRef) || node.suppressed) return null;
+  try {
+    let brepMap: Map<string, ReturnType<typeof partBreps>[number]['brep']> | undefined;
+    try {
+      const items = partBreps(prefixDoc(doc, planeRef));
+      if (items.length) {
+        brepMap = new Map();
+        for (const item of items) {
+          const ref = bodyNodeOf(doc.nodes, item.key);
+          const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+          const outId = ref?.side === 'negative' ? `${feature}/0`
+            : ref?.side === 'positive' ? `${feature}/1`
+              : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
+                : feature;
+          brepMap.set(outId, item.brep);
+          brepMap.set(feature, item.brep);
+        }
+      }
+    } catch {
+      // Datum-based construction planes do not need upstream B-reps.
+    }
+    const evaluated = evaluateConstructionPlaneNode(doc, planeRef, undefined, brepMap).plane;
+    return {
+      planeRef,
+      plane: {
+        origin: [...evaluated.origin],
+        normal: [...evaluated.normal],
+        xAxis: [...evaluated.xAxis],
+      },
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Prepare the starting sketch and the bounds used to frame its plane. */
-export function prepareSketchLaunch({ command, doc, ctx, hasPlacedSelection, vertexPlane }: SketchLaunch) {
+export function prepareSketchLaunch({ command, doc, ctx, hasPlacedSelection, vertexPlane, constructionPlaneRef }: SketchLaunch) {
   const { bodies, selection } = ctx;
   if (hasPlacedSelection && !selection.faces.length) {
     return refuse('Placed face sketch unavailable', 'Use Edit part to sketch on a placed face, or clear the selection to start on XY.');
   }
   const pick = selection.faces[0], face = pick && bodies[pick.body]?.mesh.faces[pick.face];
-  const plane = vertexPlane ?? (face ? planeOfDisplayFace(face) : xyPlane());
+  const cp = !vertexPlane && !face ? resolveLaunchConstructionPlane(doc, constructionPlaneRef) : null;
+  const plane = vertexPlane ?? (face ? planeOfDisplayFace(face) : cp ? cp.plane : xyPlane());
   if (!plane) return refuse('Can’t sketch on this face', 'Pick a flat face, or clear the selection to sketch on XY.');
   const base = face ? refOf(bodies[pick.body]) : null;
   const make: Make | undefined = command === 'revolve' ? 'revolve-y' : command === 'pipe' ? 'pipe' : command === 'loft' ? 'loft' : undefined;
@@ -74,6 +114,7 @@ export function prepareSketchLaunch({ command, doc, ctx, hasPlacedSelection, ver
   const anchor: SketchAnchor = vertexPlane ? { kind: 'vertices', offset: 0, vertexPlane }
     : face ? { kind: 'face', offset: 0, face: { plane, base, ...(outline?.length ? { outline } : {}),
       ...(linkSource ? { linkSource } : {}), ...(linkSourceHint ? { linkSourceHint } : {}), ...(pocketFloor ? { pocketFloor } : {}) } }
+    : cp ? { kind: 'construction', offset: 0, planeRef: cp.planeRef, constructionPlane: cp.plane }
     : { kind: 'xy', offset: 0 };
   const sketch: SketchState = { plane, anchor, tool: make && make !== 'loft' ? 'circle' : 'rectangle', shape: null, base, ...(make ? { make } : {}) };
   const bounds = sketchRegion(base && pick ? [bodies[pick.body]] : bodies, plane);

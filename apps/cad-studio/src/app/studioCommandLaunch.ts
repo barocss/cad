@@ -41,6 +41,7 @@ interface StudioCommandLaunch {
     busy: boolean;
     nativeVertexReady: boolean;
     hasPlacedSelection: boolean;
+    activeConstructionPlane?: number | null;
     variant?: string | null;
   };
   owner: {
@@ -155,7 +156,7 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
   if (cmd.id === PEEK_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.peekHiddenUnderCursor?.(); return true; }
   if (cmd.id === ISOLATE_SELECTION_COMMAND.id) { entry.isolateSelection?.(); return true; }
   if (cmd.action === 'sketch') {
-    const sketch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: model.hasPlacedSelection, vertexPlane: vertices?.plane });
+    const sketch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: model.hasPlacedSelection, vertexPlane: vertices?.plane, constructionPlaneRef: model.activeConstructionPlane });
     if (sketch.ok) { entry.sketch(sketch); return true; }
     view.notice(sketch.notice);
     return false;

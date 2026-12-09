@@ -912,7 +912,7 @@ export function useStudioSessionController() {
     const launched = launchStudioCommand(cmd, initial, {
       model: {
         doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady,
-        hasPlacedSelection: instanceSel.length > 0, variant: variants.showing,
+        hasPlacedSelection: instanceSel.length > 0, activeConstructionPlane: editNode, variant: variants.showing,
       },
       owner: {
         begin: () => { const request = ++projectionRequest.current; cancelNativeReview(); return request; },
