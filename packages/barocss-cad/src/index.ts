@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBaghouseFabricFilter,
+  type BaghouseFilterInput,
+  type BaghouseFilterResult,
+} from './analysis/baghouse-fabric-filter.js';
