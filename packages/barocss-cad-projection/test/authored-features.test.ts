@@ -360,3 +360,11 @@ test('authored cap-surface projects cleanly to SVG and PNG', async () => {
     { id: 'solidDuct', kind: 'cap-surface', target: 'duct' },
   ]), 1);
 });
+
+test('authored reverse-surface projects cleanly to SVG and PNG', async () => {
+  await assertProjected('reverse-surface', doc([
+    { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+    { id: 'cyl', kind: 'surface-extrude', sketch: 'sk', distance: 25 },
+    { id: 'flipped', kind: 'reverse-surface', target: 'cyl' },
+  ]), 1);
+});

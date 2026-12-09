@@ -124,7 +124,7 @@ export interface DomainRibbonGroup {
 export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly DomainRibbonGroup[]> = {
   surface: [
     { label: 'Create', ids: ['surface-extrude', 'surface-revolve', 'surface-sweep', 'surface-loft', 'surface-patch', 'offset-surface', 'ruled-surface', 'band-surface'] },
-    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'split-face', 'sew', 'cap-surface', 'thicken', 'boundary-fill'] },
+    { label: 'Edit', ids: ['trim-surface', 'extend-surface', 'split-face', 'reverse-surface', 'sew', 'cap-surface', 'thicken', 'boundary-fill'] },
     { label: 'Detail', ids: ['surface-emboss', 'project-curve'] },
   ],
   sheet: [
@@ -206,6 +206,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'trim-surface': 'Trim',
   'extend-surface': 'Extend',
   'cap-surface': 'Cap',
+  'reverse-surface': 'Flip',
   'surface-emboss': 'Emboss',
   'project-curve': 'Project',
   'boundary-fill': 'Boundary Fill',

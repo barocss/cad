@@ -123,7 +123,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'surface-sweep': return [node.profile, node.path];
     case 'ruled-surface': return node.parent ? [node.parent.node] : [];
     case 'offset-surface': return [node.parent.node];
-    case 'trim-surface': case 'extend-surface': case 'cap-surface': return [node.parent.node];
+    case 'trim-surface': case 'extend-surface': case 'cap-surface': case 'reverse-surface': return [node.parent.node];
     case 'boundary-fill': return [...new Set(node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target.node))];
     case 'frame-member': return node.section.kind === 'sketch' ? [node.section.sketch] : [];
     case 'frame': return [...(node.follows && followsIndex(node.follows) !== null ? [followsIndex(node.follows)!] : []), ...[node.section, ...(node.overrides ?? []).map(o => o.section)].flatMap(sec => sec?.kind === 'sketch' ? [sec.sketch] : [])];
