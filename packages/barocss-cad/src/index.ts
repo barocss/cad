@@ -2081,3 +2081,22 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ISO_21940_BALANCE_GRADES,
+  computeIso21940PermissibleUnbalance,
+  solveTwoPlaneRotorBalancing,
+  analyzeVibrationIsolation,
+  sizeVibrationIsolatorMounts,
+  type Iso21940BalanceGrade,
+  type Iso21940GradeEntry,
+  type Iso21940UnbalanceSpec,
+  type Iso21940UnbalanceResult,
+  type PolarPhasor,
+  type RotorBalanceWeight,
+  type TwoPlaneBalancingInput,
+  type TwoPlaneBalancingResult,
+  type VibrationIsolationSpec,
+  type VibrationIsolationResult,
+  type IsolatorSizingSpec,
+  type IsolatorSizingResult,
+} from './analysis/vibration-balancing.js';
