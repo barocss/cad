@@ -2081,3 +2081,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  generateMillingToolpath,
+  exportToolpathGcode,
+  type CamXY,
+  type MillingOperationKind,
+  type CutDirection,
+  type EndMillToolSpec,
+  type MillingOperationSpec,
+  type ToolpathMoveKind,
+  type ToolpathMove,
+  type MillingToolpathReport,
+} from './io/cam-toolpath.js';
