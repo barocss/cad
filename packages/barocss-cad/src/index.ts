@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  waterVaporPressureBar,
+  analyzeWaterElectrolyzerStack,
+  type ElectrolyzerTechnology,
+  type WaterElectrolyzerInput,
+  type WaterElectrolyzerResult,
+} from './analysis/water-electrolyzer-stack.js';
