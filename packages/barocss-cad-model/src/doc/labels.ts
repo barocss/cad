@@ -120,6 +120,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return node.name ? `${verb} · ${node.name}` : node.text ? `${verb} · ${node.text.text}` : verb;
     }
     case 'surface-patch': return `Surface patch${node.continuity === 'G1' ? ' · G1' : ''}`;
+    case 'surface-extrude': {
+      const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${n(node.distance2 ?? node.distance)}` : '';
+      return `Extrude surface ${n(node.distance)}${dirTag}`;
+    }
     case 'offset-surface': {
       const dist = typeof node.distance === 'number' ? node.distance : Number(node.distance);
       return dist === 0 ? `Copy surface (${node.faces.length} ${node.faces.length === 1 ? 'face' : 'faces'})` : `Offset surface ${n(node.distance)}${node.flip ? ' (flipped)' : ''}`;

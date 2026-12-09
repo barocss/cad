@@ -495,6 +495,11 @@ export {
   type OffsetSurfaceSheetOptions, type OffsetSurfaceSheetReport, type OffsetSurfaceSheetResult,
 } from './features/offset-surface-sheet.js';
 export {
+  extrudeSurfaceSheet, sketchToWorldCurves, frameNormalOf, SurfaceExtrudeError,
+  type ExtrudeSurfaceSheetOptions, type ExtrudeSurfaceSheetReport, type ExtrudeSurfaceSheetResult,
+  type SurfaceExtrudeDirection, type SurfaceExtrudeFrame,
+} from './features/surface-extrude.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

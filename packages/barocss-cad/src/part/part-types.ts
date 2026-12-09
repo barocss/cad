@@ -14,7 +14,7 @@ import type { SubdSummary } from '../features/subd.js';
 import type { CadBandReport } from '../features/band-surface.js';
 import type {
   ExtendBoundarySide, ExtendSurfaceMode, ExtendSurfaceReport,
-  OffsetSurfaceSheetReport, PatchContinuity, RuledDirectionMode, RuledSurfaceReport,
+  ExtrudeSurfaceSheetReport, OffsetSurfaceSheetReport, PatchContinuity, RuledDirectionMode, RuledSurfaceReport,
   SurfacePatchReport, TrimKeepSide, TrimSurfaceReport,
 } from './part-freeform-surface.js';
 import type { BoundaryFillCellInfo, BoundaryFillSelect } from '../brep/boundary-fill.js';
@@ -516,6 +516,7 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'band-surface'; readonly a: { readonly target: string; readonly edges: readonly string[] }; readonly b: { readonly target: string; readonly edges: readonly string[] }; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'surface-patch'; readonly sides?: readonly { readonly target: string; readonly edges: readonly string[]; readonly face?: string }[]; readonly curves?: readonly Curve[]; readonly continuity?: PatchContinuity; readonly bulge?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'surface-extrude'; readonly sketch: string; readonly distance: CadPartDim; readonly direction?: 'one' | 'symmetric' | 'two'; readonly distance2?: CadPartDim; readonly draftAngle?: number; readonly flip?: boolean }
   | { readonly kind: 'offset-surface'; readonly target: string; readonly faces: readonly string[]; readonly distance: CadPartDim; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'ruled-surface'; readonly target?: string; readonly edges?: readonly string[]; readonly curves?: readonly Curve[]; readonly referenceFace?: string; readonly referenceNormal?: Point; readonly directionMode?: RuledDirectionMode; readonly length: CadPartDim; readonly draftAngle?: number; readonly direction?: Point; readonly flip?: boolean; readonly cornerMode?: 'miter' | 'split'; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'trim-surface'; readonly target: string; readonly tool: { readonly kind: 'plane'; readonly origin: Point; readonly normal: Point } | { readonly kind: 'target'; readonly target: string } | { readonly kind: 'curves'; readonly curves: readonly Curve[] }; readonly keep?: TrimKeepSide }
@@ -1015,6 +1016,7 @@ export interface CadPartOutput {
   /** Conformal surface emboss/deboss/split-face report. */
   readonly surfaceEmboss?: SurfaceEmbossReport;
   readonly surfacePatch?: SurfacePatchReport;
+  readonly surfaceExtrude?: ExtrudeSurfaceSheetReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;
@@ -1119,6 +1121,7 @@ export interface Part {
   /** Conformal surface emboss/deboss/split-face report. */
   readonly surfaceEmboss?: SurfaceEmbossReport;
   readonly surfacePatch?: SurfacePatchReport;
+  readonly surfaceExtrude?: ExtrudeSurfaceSheetReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;

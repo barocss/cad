@@ -8,7 +8,7 @@ import { isSketchNode, isSolidNode } from './types';
 export function rootOf(nodes: readonly ModelNode[], index: number): number {
   for (let i = index, guard = 0; guard < 4096; guard++) {
     const n = nodes[i]; if (!n) return index;
-    if (n.kind === 'band-surface' || n.kind === 'surface-patch' || n.kind === 'offset-surface' || n.kind === 'ruled-surface' || n.kind === 'boundary-fill') return i;
+    if (n.kind === 'band-surface' || n.kind === 'surface-patch' || n.kind === 'surface-extrude' || n.kind === 'offset-surface' || n.kind === 'ruled-surface' || n.kind === 'boundary-fill') return i;
     const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]));
     if (!solids.length) return i;
     i = solids[0];
@@ -46,7 +46,7 @@ export function lookKey(nodes: readonly ModelNode[], body: KeyedBody): string {
 
 function primaryParentOf(feature: ModelNode): BodyRef | undefined {
   if (feature.suppressed || !isSolidNode(feature)) return undefined;
-  if (feature.kind === 'band-surface' || feature.kind === 'surface-patch' || feature.kind === 'offset-surface' || feature.kind === 'ruled-surface' || feature.kind === 'boundary-fill') return undefined;
+  if (feature.kind === 'band-surface' || feature.kind === 'surface-patch' || feature.kind === 'surface-extrude' || feature.kind === 'offset-surface' || feature.kind === 'ruled-surface' || feature.kind === 'boundary-fill') return undefined;
   if (feature.kind === 'union' || feature.kind === 'intersect') return feature.left;
   if (feature.kind === 'library') return feature.addTo;
   if ('parent' in feature) return feature.parent;
