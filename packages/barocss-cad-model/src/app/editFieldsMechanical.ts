@@ -136,6 +136,31 @@ export function editFieldsMechanical(
       });
       number('r', 'Shoulder fillets', 'mm', n => g(n).steps.find(s => s.fillet)?.fillet ?? 0, (n, v) => ({ ...g(n), steps: g(n).steps.map((s, j) => { const x = { ...s }; if (v > 0 && j < g(n).steps.length - 1) x.fillet = v; else delete x.fillet; return x; }) }));
       number('c', 'End chamfers', 'mm', n => g(n).chamfers?.[0] ?? 0, (n, v) => { const x = { ...g(n) }; if (v > 0) x.chamfers = [v, v]; else delete x.chamfers; return x; });
+      if (node.holes?.length) {
+        node.holes.forEach((_, j) => {
+          const patchHole = (n: ModelNode, patch: Partial<NonNullable<typeof node.holes>[number]>) => {
+            const nextHoles = (g(n).holes ?? []).map((h, idx) => idx === j ? { ...h, ...patch } : h);
+            return { ...g(n), holes: nextHoles };
+          };
+          number(`h${j + 1}d`, `Cross hole ${j + 1} Ø`, 'mm', n => g(n).holes?.[j]?.diameter ?? 0, (n, v) => {
+            if (!(v > 0)) {
+              const rest = (g(n).holes ?? []).filter((_, idx) => idx !== j);
+              const next = { ...g(n) };
+              if (rest.length) next.holes = rest; else delete next.holes;
+              return next;
+            }
+            return patchHole(n, { diameter: v });
+          });
+          number(`h${j + 1}z`, `Cross hole ${j + 1} at Z`, 'mm', n => g(n).holes?.[j]?.at ?? 0, (n, v) => v > 0 ? patchHole(n, { at: v }) : g(n));
+          number(`h${j + 1}a`, `Cross hole ${j + 1} angle`, '°', n => g(n).holes?.[j]?.angle ?? 0, (n, v) => patchHole(n, { angle: v }));
+        });
+      } else {
+        number('hd', 'Cross hole Ø (0: none)', 'mm', () => 0, (n, v) => {
+          if (!(v > 0)) return g(n);
+          const totalLen = g(n).steps.reduce((acc, s) => acc + (typeof s.length === 'number' ? s.length : 0), 0);
+          return { ...g(n), holes: [{ diameter: v, at: Math.max(1, totalLen / 2) }] };
+        });
+      }
       number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
       return out;
     }
