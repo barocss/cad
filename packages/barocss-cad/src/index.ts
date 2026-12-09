@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHazenWilliamsFrictionBarPerM,
+  analyzeFireSprinklerHydraulics,
+  type NfpaHazardClass,
+  type FireSprinklerBranchInput,
+  type SprinklerHeadNodeResult,
+  type FireSprinklerHydraulicResult,
+} from './analysis/sprinkler-fire-hydraulics.js';
