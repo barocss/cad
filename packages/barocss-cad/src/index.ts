@@ -2116,3 +2116,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAsce7ExposureKz,
+  computeAsce7ElevationFactorKe,
+  computeWindVelocityPressure,
+  computeMwfrsExternalCp,
+  analyzeBuildingWindLoadAsce7,
+  type WindExposureCategory,
+  type BuildingEnclosureClass,
+  type WindVelocityPressureInput,
+  type WindVelocityPressureResult,
+  type BuildingWindLoadInput,
+  type WindHeightSlicePressure,
+  type BuildingWindLoadResult,
+} from './analysis/wind-load-asce7.js';
