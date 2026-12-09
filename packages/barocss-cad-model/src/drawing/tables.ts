@@ -33,8 +33,10 @@ export function bendTable(ctx: TableSourceContext, options?: BendTableOptions): 
   for (const b of sheets) {
     const f = b.flat!, T = f.thickness, feature = (n: string) => n.slice(0, Math.max(0, n.lastIndexOf('.'))), short = !many && f.bends.every(x => feature(x.name) === feature(f.bends[0].name));
     for (const x of f.bends) {
-      const th = x.angle * Math.PI / 180, ba = bendAllowance(th, x.radius, T, x.kFactor), bd = bendDeduction(th, x.radius, T, x.kFactor);
-      const incl = typeof x.includedAngle === 'number' ? x.includedAngle : includedBendAngle(x.angle);
+      const th = x.angle * Math.PI / 180, ba = bendAllowance(th, x.radius, T, x.kFactor);
+      const rawBd = bendDeduction(th, x.radius, T, x.kFactor);
+      const bd = Number.isFinite(rawBd) ? rawBd : null;
+      const incl = x.angle <= 180 + 1e-6 ? (typeof x.includedAngle === 'number' ? x.includedAngle : includedBendAngle(x.angle)) : null;
       const tableText = x.table ? `${x.table.table} ${x.table.how === 'exact' ? 'row' : 'rows'} ${x.table.rows.join(', ')}${x.table.how === 'interpolated' ? ', interpolated' : ''}${x.table.estimate ? ' (estimate)' : ''}` : null;
       rows.push(includeIncluded
         ? [`${many ? `${b.key} ` : ''}${label(x.name, short)}`, x.direction === 'up' ? 'UP' : 'DOWN', x.angle, incl, x.radius, x.kFactor, ba, bd, tableText]

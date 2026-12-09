@@ -166,12 +166,13 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
         <div role="list" aria-label="Flat bend angles" style={{ marginBottom: 6, fontSize: 11, opacity: 0.9 }}>
           {flat.bends.map((b, k) => {
             const th = b.angle * Math.PI / 180;
-            const incl = typeof b.includedAngle === 'number' ? b.includedAngle : includedBendAngle(b.angle);
+            const hasIncluded = b.angle <= 180 + 1e-6;
+            const incl = hasIncluded ? (typeof b.includedAngle === 'number' ? b.includedAngle : includedBendAngle(b.angle)) : null;
             const ba = bendAllowance(th, b.radius, flat.thickness, b.kFactor);
             const bd = bendDeduction(th, b.radius, flat.thickness, b.kFactor);
             return (
               <div key={k} role="listitem" data-bend-row={b.name}>
-                <b>{b.name}</b> · {b.direction.toUpperCase()} · Bend {fDeg(b.angle)}° · Included {fDeg(incl)}° · R{f2(b.radius)} · K {f2(b.kFactor)} · BA {f2(ba)} · BD {f2(bd)}
+                <b>{b.name}</b> · {b.direction.toUpperCase()} · Bend {fDeg(b.angle)}°{incl !== null ? ` · Included ${fDeg(incl)}°` : ''} · R{f2(b.radius)} · K {f2(b.kFactor)} · BA {f2(ba)}{Number.isFinite(bd) ? ` · BD ${f2(bd)}` : ''}
                 {b.table ? ` · ${b.table.table} row ${b.table.rows.join(', ')}${b.table.estimate ? ' (estimate)' : ''}` : ''}
               </div>
             );

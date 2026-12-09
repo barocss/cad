@@ -8,10 +8,15 @@ import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.j
 
 /** The developed length of a bend, θ (radians) at the neutral radius: BA = θ(R + K·T). */
 export const bendAllowance = (angle: number, radius: number, thickness: number, kFactor: number): number => angle * (radius + kFactor * thickness);
-/** The outside setback, from a bend's tangent line to its outer virtual sharp: OSSB = (R + T)·tan(θ/2) (θ < π). */
-export const outsideSetback = (angle: number, radius: number, thickness: number): number => (radius + thickness) * Math.tan(angle / 2);
-/** The bend deduction: BD = 2·OSSB − BA (the outside dimensions to the virtual sharps less BD is the flat length). */
-export const bendDeduction = (angle: number, radius: number, thickness: number, kFactor: number): number => 2 * outsideSetback(angle, radius, thickness) - bendAllowance(angle, radius, thickness, kFactor);
+/** The outside setback, from a bend's tangent line to its outer virtual sharp: OSSB = (R + T)·tan(θ/2) (undefined for θ >= π). */
+export const outsideSetback = (angle: number, radius: number, thickness: number): number => (
+  angle >= Math.PI - 1e-6 ? Number.NaN : (radius + thickness) * Math.tan(angle / 2)
+);
+/** The bend deduction: BD = 2·OSSB − BA (undefined for θ >= π where no outer virtual sharp exists, e.g. 180°/220°/250° hems). */
+export const bendDeduction = (angle: number, radius: number, thickness: number, kFactor: number): number => {
+  const ossb = outsideSetback(angle, radius, thickness);
+  return Number.isFinite(ossb) ? 2 * ossb - bendAllowance(angle, radius, thickness, kFactor) : Number.NaN;
+};
 
 /** One bend as built: its faces, inner radius, angle, axis and its allowance, setback and deduction. */
 export type CornerOverlapMode = 'butt' | 'partial' | 'full';
