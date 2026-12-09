@@ -43,11 +43,10 @@ test('#1072: draft, hollow, pipe, and text-relief expose valid viewport handles'
   assert.ok(res.ok && res.bodies.length === 1);
   const body = res.bodies[0];
 
-  // Hollow
+  // Hollow (wall thickness + drain hole diameter)
   const hollowCtx: Ctx = { doc, bodies: res.bodies, selection: { faces: [], edges: [], bodies: [0] } };
   const hollowHandles = cmd('hollow').handles?.(hollowCtx, cmd('hollow').defaults!(hollowCtx)) ?? [];
-  assert.equal(hollowHandles.length, 1);
-  assert.equal(hollowHandles[0].key, 't');
+  assert.deepEqual(hollowHandles.map(h => h.key), ['t', 'drain']);
   assert.deepEqual(hollowHandles[0].dir, [0, 0, -1]);
 
   // Draft on a side face
@@ -79,8 +78,7 @@ test('#1072: draft, hollow, pipe, and text-relief expose valid viewport handles'
   };
   const pipeCtx: Ctx = { doc: sketchDoc, bodies: [], selection: { faces: [], edges: [], bodies: [], sketches: [0] } };
   const pipeHandles = cmd('pipe').handles?.(pipeCtx, cmd('pipe').defaults!(pipeCtx)) ?? [];
-  assert.equal(pipeHandles.length, 2);
-  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend']);
+  assert.deepEqual(pipeHandles.map(h => h.key), ['h', 'bend', 'bendAngle']);
 });
 
 test('#1072: sheet-flange and thicken expose handles for flange length/angle and wall thickness', () => {
