@@ -2104,3 +2104,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  integratePsdProfileGrms,
+  interpolatePsdLogLog,
+  analyzeRandomVibrationMiles,
+  type PsdBreakpoint,
+  type PsdProfileSummary,
+  type RandomVibrationMilesInput,
+  type RandomVibrationMilesResult,
+} from './analysis/random-vibration-miles.js';
