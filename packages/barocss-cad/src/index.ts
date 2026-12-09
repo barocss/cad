@@ -2085,3 +2085,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeDuctBranchPressureLoss,
+  solveFanSystemOperatingPoint,
+  applyFanAffinityLaws,
+  type DuctSectionSpec,
+  type DuctBranchPressureSpec,
+  type DuctBranchPressureResult,
+  type FanCurvePoint,
+  type FanSystemOperatingSpec,
+  type FanSystemOperatingResult,
+  type FanAffinitySpec,
+  type FanAffinityResult,
+} from './analysis/hvac-fan-system.js';
