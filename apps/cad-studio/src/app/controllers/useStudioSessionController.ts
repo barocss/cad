@@ -1634,7 +1634,8 @@ export function useStudioSessionController() {
 
   const handleWorkspaceChanged = useCallback((nextWorkspace: StudioWorkspace) => {
     setPreviewMode(current => resolvePreviewModeForWorkspace(current, nextWorkspace, manufactureTab));
-  }, [manufactureTab, setPreviewMode]);
+    if (nextWorkspace === 'Simulate') setPickFilter('face');
+  }, [manufactureTab, setPickFilter, setPreviewMode]);
 
   const { showWorkspace, requestWorkspace, requestSketchWorkspace } = createWorkspaceNavigation({
     switchWhenReady: workspaceModeExit.switchWhenReady, readCommandDraft: commandDraft,
