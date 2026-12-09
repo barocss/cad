@@ -162,23 +162,27 @@ export function useDrawingSheet(active: boolean, { engine, doc: sourceDoc, bodie
   // (O147 B2: the BOM, when the BOM table or the balloons read it — every document evaluated in the engine worker.)
   const wantsBom = (!!settings.balloons && settings.sheetContext?.balloonsHere !== false) || !!settings.tables?.some(x => x.from === 'bom');
   const readBom = wantsBom || drawingSetWantsBom;
-  const [bomRead, setBomRead] = useState<{ doc: StudioDoc; title: string; result: { bom: Bom } | { error: string } } | null>(null);
-  const currentBom = readBom && bomRead?.doc === doc && bomRead.title === title ? bomRead.result : null;
+  const [bomRead, setBomRead] = useState<{ doc: StudioDoc; title: string; engine: EngineClient; workerSession: number | undefined; result: { bom: Bom } | { error: string } } | null>(null);
+  const currentBom = readBom && bomRead?.doc === doc && bomRead.title === title && bomRead.engine === engine && bomRead.workerSession === workerSession ? bomRead.result : null;
   const bom = currentBom && 'bom' in currentBom ? currentBom.bom : null;
   const bomError = currentBom && 'error' in currentBom ? currentBom.error : null;
+  const bomPending = active && readBom && !scoped.error && !currentBom;
   const bomRevision = useRef(1);
   useEffect(() => {
     if (!active || !readBom || scoped.error) { setBomRead(null); return; }
-    const t = setTimeout(() => {
-      void lanes.run('drawing-bom', { revision: 0, source: title }, async () => {
-        try { return { bom: (await bomPanelData(doc, d => engine.part(d, bomRevision.current++, 'read'), title)).bom }; }
-        catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
-      }).then(reply => { if (!reply.stale) setBomRead({ doc, title, result: reply.result }); });
-    }, 200);
-    return () => { lanes.cancel('drawing-bom'); clearTimeout(t); };
-  }, [active, readBom, doc, title, scoped.error]);
+    void lanes.run('drawing-bom', { revision: 0, source: title }, async () => {
+      try { return { bom: (await bomPanelData(doc, d => engine.part(d, bomRevision.current++, 'read'), title)).bom }; }
+      catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
+    }).then(reply => { if (!reply.stale) setBomRead({ doc, title, engine, workerSession, result: reply.result }); });
+    return () => { lanes.cancel('drawing-bom'); };
+  }, [active, readBom, doc, title, scoped.error, engine, workerSession, lanes]);
   // (Each sourced table's content once a document (O49): the bend table from the bodies' flat patterns.)
-  const sourced = useMemo(() => new Map((settings.tables ?? []).filter(x => x.from && x.from !== 'fits').map(x => [x.id, tableContent(x, { doc, ...(bodies ? { bodies } : {}), ...(bom ? { bom } : {}) })])), [settings.tables, doc, bodies, bom]);
+  const sourced = useMemo(() => new Map((settings.tables ?? []).filter(x => x.from && x.from !== 'fits').map(x => [
+    x.id,
+    x.from === 'bom' && !bom && bomPending
+      ? { title: x.title ?? 'BILL OF MATERIALS', columns: [{ key: 'status', label: 'STATUS' }], rows: [['Calculating BOM…']] }
+      : tableContent(x, { doc, ...(bodies ? { bodies } : {}), ...(bom ? { bom } : {}) }),
+  ])), [settings.tables, doc, bodies, bom, bomPending]);
   const tableContentOf = useCallback((x: DrawingTable, context?: { resolved: readonly Resolved[]; settings: DrawingSettings }) => {
     if (x.from === 'fits') {
       if (!projectionCurrent || !context) return { error: 'Fit dimension list is waiting for the current drawing projection.' };

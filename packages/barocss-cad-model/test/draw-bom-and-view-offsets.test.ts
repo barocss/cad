@@ -79,25 +79,39 @@ test('layoutSheet shifts standard views lower-left when auto-placed BOM is activ
       { key: 'no', label: 'NO.' },
       { key: 'item', label: 'ITEM' },
       { key: 'qty', label: 'QTY' },
+      { key: 'material', label: 'MATERIAL' },
+      { key: 'row', label: 'ROW' },
       { key: 'source', label: 'SOURCE' },
       { key: 'bought', label: 'BOUGHT' },
       { key: 'mass', label: 'MASS [g]' },
     ],
     rows: [
-      ['1', 'T-slot profile 20 20x20', 1, 'tslot-20@0.1.0/profile-2020', 'bought (library part)', 57.2],
-      ['2', 'Angle bracket 20', 1, 'tslot-20@0.1.0/angle-bracket', 'bought (library part)', 4.4],
-      ['3', 'b0', 1, null, 'made', 12723.5],
-      ['4', 'b1', 1, null, 'made', 6376.0],
-      ['5', 'b2', 1, null, 'made', 5122.1],
-      ['6', 'b3', 1, null, 'made', 3513.7],
-      ['7', 'b4', 1, null, 'made', 618.5],
-      ['8', 'b5', 1, null, 'made', 758.9],
-      ['9', 'b6', 1, null, 'made', 254.1],
+      ['1', 'T-slot profile 20 20x20', 1, 'Aluminium 6061', '—', 'tslot-20@0.1.0/profile:2020', 'bought (library part)', 57.2],
+      ['2', 'Angle bracket 20', 1, 'Aluminium 6061', '—', 'tslot-20@0.1.0/angle-bracket', 'bought (library part)', 4.4],
+      ['3', 'b0', 1, '—', '—', '—', 'made', 12723.5],
+      ['4', 'b1', 1, '—', '—', '—', 'made', 6376.0],
+      ['5', 'b2', 1, '—', '—', '—', 'made', 5122.1],
+      ['6', 'b3', 1, '—', '—', '—', 'made', 3513.7],
+      ['7', 'b4', 1, '—', '—', '—', 'made', 618.5],
+      ['8', 'b5', 1, '—', '—', '—', 'made', 758.9],
+      ['9', 'b6', 1, '—', '—', '—', 'made', 254.1],
     ],
-    notes: ['2 parts; the mass is each line\'s whole'],
+    notes: [
+      '2 parts; the mass is each line\'s whole (an element\'s is in its part\'s)',
+      'Rows and sources are yours (none built in); not validated for manufacturing',
+    ],
   };
 
   const { placed } = tableGroups(layout, settings, [], () => bomContent);
   assert.equal(placed.length, 1, `expected 1 intact BOM table (not split blocks), got ${placed.length}`);
   assert.equal(placed[0].part, undefined, 'BOM table should not be split into parts');
+  // Verify the intact table does not overlap any standard view or the title block
+  const [bx0, by0, bx1, by1] = placed[0].box;
+  for (const v of Object.values(layout.views)) {
+    if (!v || v.hidden) continue;
+    const overlap = bx0 < v.box[2] && bx1 > v.box[0] && by0 < v.box[3] && by1 > v.box[1];
+    assert.equal(overlap, false, `BOM box [${placed[0].box.join(',')}] overlaps view ${v.id} [${v.box.join(',')}]`);
+  }
+  const [tx0, ty0, tx1, ty1] = layout.title;
+  assert.equal(bx0 < tx1 && bx1 > tx0 && by0 < ty1 && by1 > ty0, false, 'BOM box must not overlap title block');
 });
