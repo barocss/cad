@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeNadalDerailmentLimit,
+  analyzeWheelRailContact,
+  type WheelRailContactInput,
+  type WheelRailContactResult,
+} from './analysis/railway-wheel-rail-hertz.js';
