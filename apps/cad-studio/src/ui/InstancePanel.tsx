@@ -5,11 +5,12 @@ import { boundsOf } from '@barocss/cad-model/doc';
 import { fmt } from '@barocss/cad-model/engine/doc';
 import { FIELD } from './panelStyles';
 import { resetInstancePlacement } from './instancePlacement';
+import { liveDraggedInstance, type LiveInstanceDrag } from '../assembly/liveInstanceDrag';
 import { Button } from '@/components/ui/button';
 
 /** A placed part: its name, position and rotation (applied on Enter or when a box is left), duplicate, hide, remove. */
-export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, onGround, shared = 0, pending, onEditPart, onIndependent, onRevision, onAccept, onDismiss, pattern, rigidity, joints, looks, notes, revisionNotes }: {
-  inst: PartInstance; bodies: BodyResult[] | undefined;
+export function InstancePanel({ inst, bodies, liveDrag, onChange, onDuplicate, onRemove, onGround, shared = 0, pending, onEditPart, onIndependent, onRevision, onAccept, onDismiss, pattern, rigidity, joints, looks, notes, revisionNotes }: {
+  inst: PartInstance; bodies: BodyResult[] | undefined; liveDrag?: LiveInstanceDrag | null;
   onChange(next: PartInstance): void; onDuplicate(): void; onRemove(): void;
   /** Fixes it in place (mates never move it) or frees it. */
   onGround?(on: boolean): void;
@@ -30,6 +31,7 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
   revisionNotes?: ReactNode;
 }) {
   const driven = !!inst.pattern;
+  const shown = liveDraggedInstance(inst, liveDrag);
   const volume = bodies?.reduce((v, b) => v + (b.volume ?? 0), 0);
   const worldBounds = bodies?.length ? boundsOf(bodies) : null;
   const roundMm = (x: number) => fmt(Math.round(x * 100) / 100);
@@ -69,9 +71,9 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
       {notes}
       {driven ? <div className="kv muted small">Placed by its pattern: move or hide the seed, or edit the pattern (Skip leaves this one out).</div> : <>
       <div className="card-title" style={{ marginTop: 8 }}>POSITION · MM</div>
-      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={inst.position[k]} onCommit={v => onChange({ ...inst, position: inst.position.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
+      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={shown.position[k]} onCommit={v => onChange({ ...inst, position: inst.position.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
       <div className="card-title" style={{ marginTop: 8 }}>ROTATION · ° (X, THEN Y, THEN Z)</div>
-      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={inst.rotation[k]} onCommit={v => onChange({ ...inst, rotation: inst.rotation.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
+      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={shown.rotation[k]} onCommit={v => onChange({ ...inst, rotation: inst.rotation.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
       <Button variant="ghost" aria-label="Reset instance placement" disabled={[...inst.position, ...inst.rotation].every(v => v === 0)}
         title="Set this instance’s position and rotation to zero in the assembly. Keeps its part definition; discards pending instance input. Undo restores the previous placement."
         onPointerDown={e => e.preventDefault()} onClick={() => { const next = resetInstancePlacement(inst); if (next !== inst) onChange(next); }}>Reset placement</Button>

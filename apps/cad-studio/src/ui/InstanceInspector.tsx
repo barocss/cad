@@ -14,6 +14,7 @@ import { heldLooksForInstance, heldLooks, resetInstanceLook, setInstanceLook } f
 import { setInstanceJoints } from '@barocss/cad-model/assembly/flexible';
 import { instanceRigidity, setInstanceRigidity } from '@barocss/cad-model/assembly';
 import type { Assembly } from '../assembly/useAssembly';
+import type { LiveInstanceDrag } from '../assembly/liveInstanceDrag';
 import type { BearingEditSession } from '../app/bearingEdit';
 import type { StudioNotice } from '../app/studioNotice';
 import { instanceLookRows } from '../state/useInstanceLooks';
@@ -27,7 +28,7 @@ import { Button } from '@/components/ui/button';
 import { ToolIconButton } from '@/components/ui/tool-button';
 
 interface Props {
-  model: { doc: StudioDoc; selectedId: string; entry: { bodies: BodyResult[] } | undefined };
+  model: { doc: StudioDoc; selectedId: string; entry: { bodies: BodyResult[] } | undefined; liveDrag?: LiveInstanceDrag | null };
   bearing: { selected: { session: BearingEditSession | null; error: string | null } | null;
     blocked: boolean; pending: boolean; close(): void; apply(session: BearingEditSession, nodes: ModelNode[]): Promise<void> };
   assembly: Pick<Assembly, 'ground' | 'without'>;
@@ -42,7 +43,7 @@ interface Props {
 }
 /** Composes placed-part controls. App retains selection and all accepted-document/undo ownership. */
 export function InstanceInspector({ model, bearing, assembly, changes, onNotice: setToast }: Props) {
-  const { doc, selectedId, entry } = model;
+  const { doc, selectedId, entry, liveDrag } = model;
   const { selected: selectedBearingEdit, blocked: bearingBlocked, pending: instanceEditPending,
     close: closeBearing, apply: applyInstanceBearing } = bearing;
   const { commitInstances, commitParts, commitAssembly, patternEdit, startInPlace, clearSelection } = changes;
@@ -67,7 +68,7 @@ export function InstanceInspector({ model, bearing, assembly, changes, onNotice:
         : <div className="empty warn" role="alert">{selectedBearingEdit.error}</div>}
     </aside>;
   }
-  return <InstancePanel inst={inst} bodies={entry?.bodies}
+  return <InstancePanel inst={inst} bodies={entry?.bodies} liveDrag={liveDrag}
     revisionNotes={<InstanceRevisionNotes doc={doc} id={inst.id} />}
     notes={<InstanceBriefNotes doc={doc} id={inst.id} blocked={bearingBlocked || instanceEditPending} commit={commitParts} onError={hint => setToast({ title: 'Notes not changed', hint, detail: '' })} />}
     onChange={next => commitInstances(list.map(i => i.id === inst.id ? next : i))}
