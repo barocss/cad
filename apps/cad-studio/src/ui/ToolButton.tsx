@@ -63,7 +63,7 @@ interface ListProps {
   activeId: string | null;
   showLabel?: boolean;
   showShortcut?: boolean;
-  onStart(c: Command): void;
+  onStart(c: Command, event: React.MouseEvent<HTMLButtonElement>): void;
   onDragStart(c: Command, e: React.DragEvent): void;
   onDragEnd(c: Command, e: React.DragEvent): void;
 }

@@ -18,6 +18,7 @@ import {
   SOLID_LOFT_SPLIT,
   SOLID_MODIFY_DIRECT_IDS,
   SOLID_PRIMITIVE_IDS,
+  SOLID_SKETCH_SPLIT,
   SOLID_THREAD_ID,
   SOLID_TRANSFORM_SPLIT,
   resolveCommandsById,
@@ -26,6 +27,8 @@ import {
   type DesignRibbonDomainId,
   type RibbonSplitSpec,
 } from '../app/designRibbonDomains';
+import { PROJECT_TO_SKETCH } from '../app/materialFootprint';
+import { SKETCH_AT_MIDPOINT } from '../app/midpointSketch';
 import { SKETCH_TOOL_GROUPS, switchTool, TOOLS } from '../app/sketchControls';
 import { SKETCH3D_COMMAND } from '../skeleton/useSkeletonEditor';
 import { GROUP_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
@@ -39,7 +42,11 @@ import { commandIconName } from './commandIcons';
 import { CommandButtons, ToolButton, commandStates } from './ToolButton';
 
 const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve'] as const;
-const RIBBON_EXTRA_COMMANDS: readonly Command[] = [SKETCH3D_COMMAND];
+const RIBBON_EXTRA_COMMANDS: readonly Command[] = [
+  SKETCH3D_COMMAND,
+  PROJECT_TO_SKETCH,
+  SKETCH_AT_MIDPOINT,
+];
 const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
   .map(id => commands.find(c => c.id === id))
   .filter((c): c is Command => Boolean(c));
@@ -127,7 +134,10 @@ const GROUP_BY_NAME: Record<(typeof TOOL_GROUPS)[number], readonly Command[]> = 
 
 const BOOLEAN_ID_SET = new Set<string>(BOOLEAN_COMMANDS.map(c => c.id));
 
-const findCmd = (id: string) => (id === 'fillet' ? FILLET_LAUNCHER : commands.find(c => c.id === id));
+const findCmd = (id: string) =>
+  id === 'fillet'
+    ? FILLET_LAUNCHER
+    : commands.find(c => c.id === id) ?? RIBBON_EXTRA_COMMANDS.find(c => c.id === id);
 
 const SKETCH_CMD = findCmd('sketch')!;
 const SOLID_CREATE_DIRECT_CMDS = resolveCommandsById(SOLID_CREATE_DIRECT_IDS);
@@ -154,8 +164,9 @@ interface SplitToolButtonProps {
   showPrimaryLabel?: boolean;
   unlocked?: boolean;
   onToggleMenu(id: string): void;
-  onStartPrimary(cmd: Command): void;
-  onStartFromMenu(cmd: Command): void;
+  onStartPrimary(cmd: Command, event: MouseEvent<HTMLButtonElement>): void;
+  onPrimaryPointerDown?(event: PointerEvent<HTMLButtonElement>): void;
+  onStartFromMenu(cmd: Command, event: MouseEvent<HTMLButtonElement>): void;
   toolDragStart(command: Command, event: DragEvent): void;
   toolDragEnd(command: Command, event: DragEvent): void;
 }
@@ -171,6 +182,7 @@ function SplitToolButton({
   unlocked = false,
   onToggleMenu,
   onStartPrimary,
+  onPrimaryPointerDown,
   onStartFromMenu,
   toolDragStart,
   toolDragEnd,
@@ -197,6 +209,7 @@ function SplitToolButton({
         focusHelp={!!help}
         helpText={help?.description}
         onStart={onStartPrimary}
+        onPointerDown={onPrimaryPointerDown}
         onDragStart={toolDragStart}
         onDragEnd={toolDragEnd}
       />
@@ -462,7 +475,6 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
   const isPatternActive = patternCmds.some(c => c.id === activeId);
   const isInspectActive = inspectCmds.some(c => c.id === activeId) || panels.bomOpen || panels.variantsOpen || panels.rebuildOpen;
 
-  const sketchAvail = SKETCH_CMD.available(ctx);
   const booleanPrereq = !booleanAvail.ok ? classifyCommandPrereq(booleanAvail.reason) : null;
 
   const sharedRibbonCommands: Command[] = [
@@ -611,17 +623,27 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
         <>
           <div className="ribbon-group" role="group" aria-label="Create commands">
             <div className="ribbon-group-items">
-              <ToolButton
-                c={SKETCH_CMD}
-                ok={sketchAvail.ok}
-                reason={sketchAvail.ok ? '' : sketchAvail.reason}
-                on={activeId === SKETCH_CMD.id}
+              <SplitToolButton
+                spec={SOLID_SKETCH_SPLIT}
+                ctx={ctx}
+                current={current}
+                activeId={activeId}
+                openMenu={openMenu}
                 stacked
-                unlocked={unlockedIds.has(SKETCH_CMD.id)}
-                displayLabel="Sketch"
-                {...handlers}
-                onStart={(_, event) => sketchWorkspace.request(event)}
-                onPointerDown={sketchWorkspace.rememberFocus}
+                unlocked={unlockedIds.has(SOLID_SKETCH_SPLIT.primaryId)}
+                onToggleMenu={toggleMenu}
+                onStartPrimary={(_, event) => sketchWorkspace.request(event)}
+                onPrimaryPointerDown={sketchWorkspace.rememberFocus}
+                onStartFromMenu={(cmd, event) => {
+                  setOpenMenu(null);
+                  if (cmd.id === 'sketch') {
+                    sketchWorkspace.request(event);
+                    return;
+                  }
+                  startTool(cmd);
+                }}
+                toolDragStart={toolDragStart}
+                toolDragEnd={toolDragEnd}
               />
               <SplitToolButton
                 spec={SOLID_EXTRUDE_SPLIT}
