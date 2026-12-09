@@ -35,7 +35,7 @@ const TEXT_FIELDS: readonly Field[] = [
   { key: 'tolerance', label: 'Curve tolerance', kind: 'mm', min: 1e-7, max: 1250 },
   { key: 'tracking', label: 'Tracking', kind: 'mm', min: -10000, max: 10000 },
 ];
-function creationFields(): Field[] { return [...TEXT_FIELDS]; }
+function creationFields(): readonly Field[] { return TEXT_FIELDS; }
 function defaults(): Values { return { text: '', font: '', size: 10, height: 2, tolerance: 0.01, tracking: 0 }; }
 function numberValue(value: number | string | undefined, label: string): number {
   if (value === undefined || typeof value === 'string' && !value.trim()) throw refusal('VALUE', `${label} is required.`);

@@ -3,7 +3,10 @@ import { withNode } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
+
+const EMPTY_FIELDS: readonly Field[] = [];
+const OK = { ok: true as const };
 import { captureOffsetPlane, offsetPlaneStep, pickReferencePlane, restoreOffsetPlaneValues } from './offsetPlanePick';
 
 const SOURCE = 'Select a supported extrusion face, through-bore cap, original Exact semicylinder upper cap, or original five-span paired sweep inlet or outlet. One prior replacement of the opposite cap is supported.';
@@ -33,8 +36,8 @@ export const replaceFaceCommand: Command = {
   id: 'replace-face', label: 'Replace face', icon: 'cad-offset-face', group: 'modify',
   hint: 'Replace a supported planar face with a tilted plane.',
   keywords: 'replace face plane tilt wall cap reextend direct edit',
-  available: ctx => pickedFace(ctx) ? { ok: true } : { ok: false, reason: SOURCE },
-  fields: () => [],
+  available: ctx => pickedFace(ctx) ? OK : { ok: false, reason: SOURCE },
+  fields: () => EMPTY_FIELDS,
   steps: (ctx, values) => {
     const picked = pickedFace(ctx);
     return [{ label: 'Face', text: picked?.face ?? SOURCE, done: !!picked }, offsetPlaneStep(values, undefined, ctx, REFERENCE)];
@@ -54,8 +57,8 @@ export function editSavedReplaceFaceCommand(doc: StudioDoc, index: number): Comm
   if (node?.kind !== 'replace-face' || node.suppressed || node.held || Object.keys(node.rematched ?? {}).length) return null;
   return {
     id: 'replace-face-edit', label: 'Edit Replace face', icon: 'cad-offset-face', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Replace face in History again.' },
-    fields: () => [],
+    available: ctx => ctx.doc === doc ? OK : { ok: false, reason: 'Open the current Replace face in History again.' },
+    fields: () => EMPTY_FIELDS,
     defaults: ctx => restoreOffsetPlaneValues(ctx, {}, node.target),
     steps: (ctx, values) => [{ label: 'Face', text: node.faces[0], done: true }, offsetPlaneStep(values, node.target, ctx, REFERENCE)],
     onPick: (ctx, values, hit) => pickReferencePlane(ctx, values, hit.face, node.parent, index),

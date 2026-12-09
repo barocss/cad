@@ -23,6 +23,8 @@ export const PREVIEW_TINT = '#7fb2f0';
 /** A history entry's time, local and short (as stored, if not a time). */
 export const whenOf = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? at : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }); };
 
+const OK = { ok: true as const };
+
 /** Where the Browser mounts (G12b): the dock's top section, or the stage's left as before. */
 export const BROWSER_PLACEMENT = 'dock' as 'dock' | 'left';
 
@@ -34,7 +36,7 @@ export const SHOW_HIDDEN_UNDER_CURSOR_COMMAND: Command = {
   group: 'inspect',
   keywords: 'show hidden ghost restore reveal unhide under cursor',
   hint: 'Restore the hidden or ghosted body or instance under the viewport cursor',
-  available: () => ({ ok: true }),
+  available: () => OK,
 };
 
 export const PEEK_HIDDEN_UNDER_CURSOR_COMMAND: Command = {
@@ -45,7 +47,7 @@ export const PEEK_HIDDEN_UNDER_CURSOR_COMMAND: Command = {
   group: 'inspect',
   keywords: 'peek preview hidden ghost body under cursor',
   hint: 'Toggle cursor hover preview and click-to-restore for hidden or ghosted parts',
-  available: () => ({ ok: true }),
+  available: () => OK,
 };
 
 export const ISOLATE_SELECTION_COMMAND: Command = {
@@ -55,7 +57,7 @@ export const ISOLATE_SELECTION_COMMAND: Command = {
   group: 'inspect',
   keywords: 'isolate focus hide ghost wireframe context restore view',
   hint: 'Isolate the selected bodies or instances, or restore all parts',
-  available: () => ({ ok: true }),
+  available: () => OK,
 };
 
 /** The studio's own commands in the palette, after the model's (G17's 3D sketch). */

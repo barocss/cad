@@ -33,6 +33,62 @@ function dogboneTargets(ctx: Ctx) {
   return { body, edgeNames, faceNames };
 }
 
+const TAB_AND_SLOT_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Tab length', kind: 'mm', min: 0.5, max: 1000, step: 0.5 },
+  { key: 'height', label: 'Tab height', kind: 'mm', min: 0.5, max: 500, step: 0.5 },
+  {
+    key: 'spacingMode', label: 'Spacing by', kind: 'choice',
+    options: [{ value: 'count', label: 'Count' }, { value: 'pitch', label: 'Pitch' }],
+  },
+  { key: 'count', label: 'Tab count', kind: 'count', min: 1, max: 64, step: 1, when: v => (v.spacingMode ?? 'count') === 'count' },
+  { key: 'pitch', label: 'Pitch', kind: 'mm', min: 1, max: 1000, step: 1, when: v => v.spacingMode === 'pitch' },
+  { key: 'edgeOffset', label: 'Edge offset', kind: 'mm', min: 0, max: 500, step: 0.5 },
+  { key: 'clearance', label: 'Slot clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
+  {
+    key: 'slotType', label: 'Slot type', kind: 'choice',
+    options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'Blind' }],
+  },
+  { key: 'slotDepth', label: 'Slot depth', kind: 'mm', min: 0.5, max: 500, step: 0.5, when: v => v.slotType === 'blind' },
+];
+const FINGER_JOINT_FIELDS: readonly Field[] = [
+  {
+    key: 'mode', label: 'Sizing', kind: 'choice',
+    options: [{ value: 'count', label: 'Finger count' }, { value: 'width', label: 'Finger width' }],
+  },
+  { key: 'fingerCount', label: 'Finger count', kind: 'count', min: 2, max: 128, step: 1, when: v => (v.mode ?? 'count') === 'count' },
+  { key: 'fingerWidth', label: 'Finger width', kind: 'mm', min: 1, max: 500, step: 0.5, when: v => v.mode === 'width' },
+  { key: 'clearance', label: 'Kerf clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
+  {
+    key: 'startWithTab', label: 'Plate A starts', kind: 'choice',
+    options: [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }],
+  },
+];
+const DOGBONE_FIELDS: readonly Field[] = [
+  { key: 'bitDiameter', label: 'Bit diameter', kind: 'mm', min: 0.2, max: 200, step: 0.5 },
+  {
+    key: 'style', label: 'Style', kind: 'choice',
+    options: [
+      { value: 'classic-dogbone', label: 'Classic dogbone' },
+      { value: 't-bone', label: 'T-bone' },
+      { value: 'minimal', label: 'Minimal' },
+    ],
+  },
+  {
+    key: 'flip', label: 'Flush wall', kind: 'choice',
+    options: [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }],
+    when: v => v.style === 't-bone',
+  },
+];
+
+const FINGER_JOINT_DEFAULTS: Values = {
+  mode: 'count',
+  fingerCount: 5,
+  fingerWidth: 12,
+  clearance: 0.1,
+  startWithTab: 'tab',
+};
+const DOGBONE_DEFAULTS: Values = { bitDiameter: 6, style: 'classic-dogbone', flip: 'auto' };
+
 export const joineryCommands: Command[] = [
   {
     id: 'tab-and-slot',
@@ -52,25 +108,7 @@ export const joineryCommands: Command[] = [
       if (!resolved) return { ok: false, reason: 'Pick a straight edge on plate A and a planar mating face on plate B' };
       return { ok: true };
     },
-    fields(): Field[] {
-      return [
-        { key: 'length', label: 'Tab length', kind: 'mm', min: 0.5, max: 1000, step: 0.5 },
-        { key: 'height', label: 'Tab height', kind: 'mm', min: 0.5, max: 500, step: 0.5 },
-        {
-          key: 'spacingMode', label: 'Spacing by', kind: 'choice',
-          options: [{ value: 'count', label: 'Count' }, { value: 'pitch', label: 'Pitch' }],
-        },
-        { key: 'count', label: 'Tab count', kind: 'count', min: 1, max: 64, step: 1, when: v => (v.spacingMode ?? 'count') === 'count' },
-        { key: 'pitch', label: 'Pitch', kind: 'mm', min: 1, max: 1000, step: 1, when: v => v.spacingMode === 'pitch' },
-        { key: 'edgeOffset', label: 'Edge offset', kind: 'mm', min: 0, max: 500, step: 0.5 },
-        { key: 'clearance', label: 'Slot clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
-        {
-          key: 'slotType', label: 'Slot type', kind: 'choice',
-          options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'Blind' }],
-        },
-        { key: 'slotDepth', label: 'Slot depth', kind: 'mm', min: 0.5, max: 500, step: 0.5, when: v => v.slotType === 'blind' },
-      ];
-    },
+    fields: () => TAB_AND_SLOT_FIELDS,
     defaults(ctx): Values {
       const hit = tabAndSlotEdgeFace(ctx);
       const Le = hit?.edgeLength || 60;
@@ -164,30 +202,8 @@ export const joineryCommands: Command[] = [
       const idxs = selectedBodies(ctx.selection);
       return idxs.length === 2 && ctx.bodies[idxs[0]] && ctx.bodies[idxs[1]] ? { ok: true } : { ok: false, reason: FINGER_JOINT_HELP };
     },
-    fields(): Field[] {
-      return [
-        {
-          key: 'mode', label: 'Sizing', kind: 'choice',
-          options: [{ value: 'count', label: 'Finger count' }, { value: 'width', label: 'Finger width' }],
-        },
-        { key: 'fingerCount', label: 'Finger count', kind: 'count', min: 2, max: 128, step: 1, when: v => (v.mode ?? 'count') === 'count' },
-        { key: 'fingerWidth', label: 'Finger width', kind: 'mm', min: 1, max: 500, step: 0.5, when: v => v.mode === 'width' },
-        { key: 'clearance', label: 'Kerf clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
-        {
-          key: 'startWithTab', label: 'Plate A starts', kind: 'choice',
-          options: [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }],
-        },
-      ];
-    },
-    defaults(): Values {
-      return {
-        mode: 'count',
-        fingerCount: 5,
-        fingerWidth: 12,
-        clearance: 0.1,
-        startWithTab: 'tab',
-      };
-    },
+    fields: () => FINGER_JOINT_FIELDS,
+    defaults: () => FINGER_JOINT_DEFAULTS,
     handles(ctx, values): HandleSpec[] {
       const idxs = selectedBodies(ctx.selection);
       if (idxs.length !== 2) return [];
@@ -251,27 +267,8 @@ export const joineryCommands: Command[] = [
     available(ctx) {
       return dogboneTargets(ctx) ? { ok: true } : { ok: false, reason: DOGBONE_HELP };
     },
-    fields(): Field[] {
-      return [
-        { key: 'bitDiameter', label: 'Bit diameter', kind: 'mm', min: 0.2, max: 200, step: 0.5 },
-        {
-          key: 'style', label: 'Style', kind: 'choice',
-          options: [
-            { value: 'classic-dogbone', label: 'Classic dogbone' },
-            { value: 't-bone', label: 'T-bone' },
-            { value: 'minimal', label: 'Minimal' },
-          ],
-        },
-        {
-          key: 'flip', label: 'Flush wall', kind: 'choice',
-          options: [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }],
-          when: v => v.style === 't-bone',
-        },
-      ];
-    },
-    defaults(): Values {
-      return { bitDiameter: 6, style: 'classic-dogbone', flip: 'auto' };
-    },
+    fields: () => DOGBONE_FIELDS,
+    defaults: () => DOGBONE_DEFAULTS,
     handles(ctx, values): HandleSpec[] {
       const hit = dogboneTargets(ctx);
       if (!hit) return [];

@@ -122,10 +122,10 @@ export type Field = (
   | { key: string; label: string; kind: 'mm' | 'count' | 'deg' | 'ratio' | 'number'; min?: number; max?: number; step?: number }
   | { key: string; label: string; kind: 'text'; maxLength: number; optional?: boolean }
   | { key: string; label: string; kind: 'file'; accept: string; maxLength: number; filename(value: number | string): string | null }
-  | { key: string; label: string; kind: 'choice'; options: { value: string; label: string }[]; /** Why there is nothing to choose, when the options are none (O7: no rows loaded). */ empty?: string;
+  | { key: string; label: string; kind: 'choice'; options: readonly { value: string; label: string }[]; /** Why there is nothing to choose, when the options are none (O7: no rows loaded). */ empty?: string;
       /** Why a value is none of them, when that has a typed refusal of its own (O14: no such row). */ unknown?: (value: string) => string }
 ) & { when?: (values: Values) => boolean };
-export const shownFields = (fields: Field[], values: Values) => fields.filter(f => !f.when || f.when(values));
+export const shownFields = (fields: readonly Field[], values: Values) => fields.filter(f => !f.when || f.when(values));
 
 export interface Command {
   id: string; label: string; icon: string; shortcut?: string; group: 'create' | 'modify' | 'pattern' | 'combine' | 'inspect';
@@ -134,7 +134,7 @@ export interface Command {
   hint?: string;
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string };
   /** Its fields (`values`: the current ones, when they decide what is offered). */
-  fields?(ctx: Ctx, values?: Values): Field[];
+  fields?(ctx: Ctx, values?: Values): readonly Field[];
   defaults?(ctx: Ctx): Values;
   build?(ctx: Ctx, values: Values): StudioDoc;
   /** Commands without a build run a UI action (sketch mode, measure, select, …). */
@@ -684,6 +684,76 @@ function oneModelBody(ctx: Ctx) {
   return b && b.family !== 'point-cloud' ? b : null;
 }
 
+const BOX_FIELDS: readonly Field[] = [
+  { key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 },
+  { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
+];
+const CYLINDER_FIELDS: readonly Field[] = [
+  { key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 1 },
+  { key: 'x', label: 'Centre X', kind: 'mm' }, { key: 'y', label: 'Centre Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
+];
+const FACE_FILLET_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.1 }];
+const FULL_ROUND_FIELDS: readonly Field[] = [
+  { key: 'along', label: 'Along', kind: 'choice', options: FULL_ROUND_ALONG.map(a => ({ value: a, label: a === 'auto' ? 'Longer side' : a.toUpperCase() })) },
+];
+const DECIMATE_FIELDS: readonly Field[] = [
+  { key: 'target', label: 'Target', kind: 'choice', options: [{ value: 'ratio', label: 'Keep %' }, { value: 'triangles', label: 'Target triangles' }] },
+  { key: 'keep', label: 'Keep %', kind: 'count', min: 1, max: 99, when: v => v.target !== 'triangles' },
+  { key: 'triangles', label: 'Target triangles', kind: 'count', min: 4, when: v => v.target === 'triangles' },
+  { key: 'maxError', label: 'Max error (0: none)', kind: 'mm', min: 0 },
+  { key: 'crease', label: 'Crease angle (0: regions only)', kind: 'deg', min: 0, max: 180 },
+];
+const CONVERT_MESH_TO_CAD_FIELDS: readonly Field[] = [
+  { key: 'planarAngle', label: 'Planar angle', kind: 'deg', min: 0.5, max: 15 },
+  { key: 'smoothAngle', label: 'Smooth angle', kind: 'deg', min: 10, max: 85 },
+  { key: 'keepUnrecognizedFacets', label: 'Unrecognized regions', kind: 'choice', options: [{ value: 'keep', label: 'Preserve facets' }, { value: 'planar', label: 'Triangulate planar' }] },
+];
+const FIT_MESH_SECTION_FIELDS: readonly Field[] = [
+  { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'xy', label: 'XY (Z axis)' }, { value: 'xz', label: 'XZ (Y axis)' }, { value: 'yz', label: 'YZ (X axis)' }] },
+  { key: 'offset', label: 'Offset', kind: 'mm' },
+];
+const SCALE_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Scale type', kind: 'choice', options: [{ value: 'uniform', label: 'Uniform' }, { value: 'non-uniform', label: 'Non-uniform (X / Y / Z)' }] },
+  { key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000, when: v => v.mode !== 'non-uniform' },
+  { key: 'sx', label: 'Scale X', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+  { key: 'sy', label: 'Scale Y', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+  { key: 'sz', label: 'Scale Z', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
+  { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' },
+];
+const DUPLICATE_FIELDS: readonly Field[] = [
+  { key: 'dx', label: 'Offset X', kind: 'mm' }, { key: 'dy', label: 'Offset Y', kind: 'mm' }, { key: 'dz', label: 'Offset Z', kind: 'mm' },
+];
+const SPLIT_FIELDS: readonly Field[] = [
+  { key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
+  { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
+  { key: 'at', label: 'At', kind: 'mm' },
+  { key: 'outputSide', label: 'Output side', kind: 'choice', options: [{ value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' }] },
+];
+const HOLLOW_FIELDS: readonly Field[] = [
+  { key: 't', label: 'Wall', kind: 'mm' }, { key: 'h', label: 'Voxel', kind: 'mm' }, { key: 'drain', label: 'Drain Ø', kind: 'mm' },
+];
+const LATTICE_FIELDS: readonly Field[] = [
+  { key: 'kind', label: 'TPMS type', kind: 'choice', options: [
+    { value: 'gyroid', label: 'Gyroid' },
+    { value: 'schwarz-p', label: 'Schwarz-P' },
+    { value: 'schwarz-d', label: 'Diamond (Schwarz-D)' },
+    { value: 'lidinoid', label: 'Lidinoid' },
+  ] },
+  { key: 'cell', label: 'Cell', kind: 'mm' },
+  { key: 'thickness', label: 'Band k', kind: 'number' },
+  { key: 'h', label: 'Voxel', kind: 'mm' },
+];
+
+const FACE_FILLET_DEFAULTS: Values = { r: 2 };
+const FULL_ROUND_DEFAULTS: Values = { along: 'auto' };
+const CHAMFER_DEFAULTS: Values = { profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no' };
+const FILLET_DEFAULTS: Values = { radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no' };
+const CONVERT_MESH_TO_CAD_DEFAULTS: Values = { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' };
+const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count: 3 };
+const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
+const HOLLOW_DEFAULTS: Values = { t: 2, h: 0.5, drain: 4 };
+const LATTICE_DEFAULTS: Values = { kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 };
+
 const allCommands: Command[] = [
   {
     id: 'sketch', label: 'Sketch', icon: 'cad-sketch', hint: 'Draw a profile on a plane or a flat face', shortcut: 'S', group: 'create', keywords: 'profile draw rectangle circle polygon',
@@ -730,10 +800,7 @@ const allCommands: Command[] = [
   {
     id: 'box', label: 'Box', icon: 'cad-box', hint: 'A block by width, depth and height', shortcut: 'B', group: 'create', keywords: 'cube block plate',
     available: () => ok,
-    fields: () => [
-      { key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 },
-      { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
-    ],
+    fields: () => BOX_FIELDS,
     defaults: ctx => {
       const top = ctx.selection.faces[0] && ctx.bodies[ctx.selection.faces[0].body]?.mesh.faces[ctx.selection.faces[0].face];
       if (top && top.normal[2] > 0.99) return { w: 16, d: 16, h: 16, x: r1(top.centroid[0] - 8), y: r1(top.centroid[1] - 8), z: r1(top.centroid[2]) };
@@ -756,8 +823,7 @@ const allCommands: Command[] = [
   {
     id: 'cylinder', label: 'Cylinder', icon: 'cad-cylinder', hint: 'A round bar by radius and height', shortcut: 'Y', group: 'create', keywords: 'rod shaft round boss',
     available: () => ok,
-    fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, { key: 'h', label: 'Height', kind: 'mm', min: 1 },
-      { key: 'x', label: 'Centre X', kind: 'mm' }, { key: 'y', label: 'Centre Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }],
+    fields: () => CYLINDER_FIELDS,
     defaults: ctx => {
       const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity);
       return { r: 8, h: 24, x: Number.isFinite(right) ? r1(right + 24) : 0, y: 16, z: 0 };
@@ -944,8 +1010,8 @@ const allCommands: Command[] = [
   {
     id: 'face-fillet', label: 'Face fillet', icon: 'cad-face-fillet', hint: 'Round between two picked faces that need not touch — two flat ones, a flat one and a round one across or along its axis (a boss on a plate, a rim, a hole\'s edge, a tube on a plate), two parallel round ones, cones, spheres and tori about one axis (a tapered boss, a countersink, a ball on a stem, a dome, a bead), or round faces at an angle (a pipe tee, a tilted pin or hole, by the rolling ball): a chamfer, step or groove between them is replaced by one round tangent to both (at each corner they make)', group: 'modify', keywords: 'face fillet blend round corner between faces',
     available: ctx => { const d = faceFilletOf(ctx); return typeof d === 'string' ? no(d) : ok; },
-    fields: () => [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.1 }],
-    defaults: () => ({ r: 2 }),
+    fields: () => FACE_FILLET_FIELDS,
+    defaults: () => FACE_FILLET_DEFAULTS,
     handles: (ctx, v) => {
       const d = faceFilletOf(ctx); if (typeof d === 'string') return [];
       const [p0, p1] = ctx.selection.faces;
@@ -1023,8 +1089,8 @@ const allCommands: Command[] = [
   {
     id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round the picked flat top of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',
     available: ctx => { const d = fullRoundOf(ctx); return typeof d === 'string' ? no(d) : ok; },
-    fields: () => [{ key: 'along', label: 'Along', kind: 'choice', options: FULL_ROUND_ALONG.map(a => ({ value: a, label: a === 'auto' ? 'Longer side' : a.toUpperCase() })) }],
-    defaults: () => ({ along: 'auto' }),
+    fields: () => FULL_ROUND_FIELDS,
+    defaults: () => FULL_ROUND_DEFAULTS,
     steps: ctx => { const d = fullRoundOf(ctx); return typeof d === 'string' ? [{ label: 'Faces', text: d, done: false }] : [{ label: 'Faces', text: `${d.faces.length} top face${d.faces.length === 1 ? '' : 's'}, each rounded across its width`, done: true }]; },
     build: buildFullRound,
   },
@@ -1047,7 +1113,7 @@ const allCommands: Command[] = [
       { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
       { key: 'flip', label: 'Direction', kind: 'choice', options: [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }], when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
     ],
-    defaults: () => ({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no' }),
+    defaults: () => CHAMFER_DEFAULTS,
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
     build: (ctx, v) => {
@@ -1107,7 +1173,7 @@ const allCommands: Command[] = [
         { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] },
       ];
     },
-    defaults: () => ({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no' }),
+    defaults: () => FILLET_DEFAULTS,
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'radius', Number(v.radius), 'fillet',
       Number(v.endRadius ?? 0) === 0 && (!v.stationMode || v.stationMode === 'ends') && (!v.shape || v.shape === 'circular')),
@@ -1154,13 +1220,7 @@ const allCommands: Command[] = [
   {
     id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan): target a keep percentage or exact triangle count while keeping region boundaries and open edges', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
     available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
-    fields: () => [
-      { key: 'target', label: 'Target', kind: 'choice', options: [{ value: 'ratio', label: 'Keep %' }, { value: 'triangles', label: 'Target triangles' }] },
-      { key: 'keep', label: 'Keep %', kind: 'count', min: 1, max: 99, when: v => v.target !== 'triangles' },
-      { key: 'triangles', label: 'Target triangles', kind: 'count', min: 4, when: v => v.target === 'triangles' },
-      { key: 'maxError', label: 'Max error (0: none)', kind: 'mm', min: 0 },
-      { key: 'crease', label: 'Crease angle (0: regions only)', kind: 'deg', min: 0, max: 180 },
-    ],
+    fields: () => DECIMATE_FIELDS,
     defaults: ctx => {
       const b = selectedBodies(ctx.selection);
       const tris = b.length === 1 && ctx.bodies[b[0]] ? Math.floor(ctx.bodies[b[0]].mesh.indices.length / 3) : 400;
@@ -1181,12 +1241,8 @@ const allCommands: Command[] = [
   {
     id: 'convert-mesh-to-cad', label: 'Convert to B-Rep', icon: 'cad-solid', hint: 'Recognize planar, cylindrical, conical, and spherical faces from a mesh body into a watertight editable B-rep solid exportable to STEP', group: 'modify', keywords: 'convert mesh to cad brep stl reverse engineer analytic cylinder plane step',
     available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
-    fields: () => [
-      { key: 'planarAngle', label: 'Planar angle', kind: 'deg', min: 0.5, max: 15 },
-      { key: 'smoothAngle', label: 'Smooth angle', kind: 'deg', min: 10, max: 85 },
-      { key: 'keepUnrecognizedFacets', label: 'Unrecognized regions', kind: 'choice', options: [{ value: 'keep', label: 'Preserve facets' }, { value: 'planar', label: 'Triangulate planar' }] },
-    ],
-    defaults: () => ({ planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' }),
+    fields: () => CONVERT_MESH_TO_CAD_FIELDS,
+    defaults: () => CONVERT_MESH_TO_CAD_DEFAULTS,
     build: (ctx, v) => {
       const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
       const planarAngle = Number(v.planarAngle);
@@ -1203,10 +1259,7 @@ const allCommands: Command[] = [
   {
     id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
     available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : no('Select one mesh or solid body to slice.'); },
-    fields: () => [
-      { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'xy', label: 'XY (Z axis)' }, { value: 'xz', label: 'XZ (Y axis)' }, { value: 'yz', label: 'YZ (X axis)' }] },
-      { key: 'offset', label: 'Offset', kind: 'mm' },
-    ],
+    fields: () => FIT_MESH_SECTION_FIELDS,
     defaults: ctx => {
       const b = ctx.bodies[selectedBodies(ctx.selection)[0]];
       const cz = b ? Math.round(((b.mesh.bounds.min[2] + b.mesh.bounds.max[2]) * 0.5) * 100) / 100 : 0;
@@ -1232,14 +1285,7 @@ const allCommands: Command[] = [
   {
     id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body uniformly or per axis (X / Y / Z) about a pivot', group: 'modify', keywords: 'resize enlarge shrink factor nonuniform stretch',
     available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to scale.'),
-    fields: () => [
-      { key: 'mode', label: 'Scale type', kind: 'choice', options: [{ value: 'uniform', label: 'Uniform' }, { value: 'non-uniform', label: 'Non-uniform (X / Y / Z)' }] },
-      { key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000, when: v => v.mode !== 'non-uniform' },
-      { key: 'sx', label: 'Scale X', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
-      { key: 'sy', label: 'Scale Y', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
-      { key: 'sz', label: 'Scale Z', kind: 'ratio', min: 0, max: 1000, when: v => v.mode === 'non-uniform' },
-      { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' },
-    ],
+    fields: () => SCALE_FIELDS,
     defaults: ctx => { const c = centreOf(oneBody(ctx)); return { mode: 'uniform', factor: 1, sx: 1, sy: 1, sz: 1, px: c[0], py: c[1], pz: c[2] }; },
     handles: (ctx, v) => {
       if (v.mode !== 'non-uniform') return [];
@@ -1356,7 +1402,7 @@ const allCommands: Command[] = [
   {
     id: 'duplicate', label: 'Duplicate', icon: 'cad-duplicate', hint: 'A copy of a body as a body of its own (⌘D): slide it with the puck or the arrow', group: 'pattern', keywords: 'copy clone paste duplicate',
     available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to copy.'),
-    fields: () => [{ key: 'dx', label: 'Offset X', kind: 'mm' }, { key: 'dy', label: 'Offset Y', kind: 'mm' }, { key: 'dz', label: 'Offset Z', kind: 'mm' }],
+    fields: () => DUPLICATE_FIELDS,
     defaults: ctx => { const b = oneBody(ctx); return { dx: b ? r1(b.mesh.bounds.max[0] - b.mesh.bounds.min[0] + 10) : 20, dy: 0, dz: 0 }; },
     // Where the copy stands: a puck under it, an arrow up.
     handles: (ctx, v) => {
@@ -1377,7 +1423,7 @@ const allCommands: Command[] = [
         { key: 'spacing', label: 'Spacing', kind: 'mm', min: earlier ? -10000 : 0, max: 10000 },
         { key: 'count', label: 'Count', kind: 'count', min: 2, max: 64 }];
     },
-    defaults: () => ({ axis: 'x', spacing: 20, count: 3 }),
+    defaults: () => LINEAR_FEATURE_PATTERN_DEFAULTS,
     handles: (ctx, v) => {
       const b = oneBody(ctx); if (!b) return [];
       const dir: V3 = v.axis === 'y' ? [0, 1, 0] : v.axis === 'z' ? [0, 0, 1] : [1, 0, 0];
@@ -1469,7 +1515,7 @@ const allCommands: Command[] = [
         { key: 'spacing2', label: 'Second spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count2', label: 'Second count', kind: 'count', min: 1, max: 64 },
       ];
     },
-    defaults: () => ({ axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 }),
+    defaults: () => RECT_FEATURE_PATTERN_DEFAULTS,
     handles: (ctx, v) => {
       const b = oneBody(ctx); if (!b) return [];
       const axisDir = (a: unknown): V3 => a === 'y' ? [0, 1, 0] : a === 'z' ? [0, 0, 1] : [1, 0, 0];
@@ -1505,10 +1551,7 @@ const allCommands: Command[] = [
       if (body.topology?.kind === 'sheet') return no('Select a solid or mesh body to split: use Trim for open surfaces.');
       return ok;
     },
-    fields: () => [{ key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
-      { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
-      { key: 'at', label: 'At', kind: 'mm' },
-      { key: 'outputSide', label: 'Output side', kind: 'choice', options: [{ value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' }] }],
+    fields: () => SPLIT_FIELDS,
     defaults: ctx => {
       const b = oneBody(ctx);
       return { axis: 'x', nx: 1, ny: 1, nz: 0, outputSide: 'both', at: b ? r1((b.mesh.bounds.min[0] + b.mesh.bounds.max[0]) / 2) : 0,
@@ -1553,8 +1596,8 @@ const allCommands: Command[] = [
     // AM7a (O53, O56): a part hollowed for printing — the kernel's exact closed shell, else an SDF voxel cavity — drained from the bottom.
     id: 'hollow', label: 'Hollow for printing', icon: 'cad-shell', hint: 'Hollow a solid part to a wall thickness, its outside kept exact, with a drain hole into each cavity', group: 'modify', keywords: 'print hollow shell wall cavity drain resin save material voxel sdf',
     available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to hollow for printing.' : 'There is no body to hollow.'),
-    fields: () => [{ key: 't', label: 'Wall', kind: 'mm' }, { key: 'h', label: 'Voxel', kind: 'mm' }, { key: 'drain', label: 'Drain Ø', kind: 'mm' }],
-    defaults: () => ({ t: 2, h: 0.5, drain: 4 }),
+    fields: () => HOLLOW_FIELDS,
+    defaults: () => HOLLOW_DEFAULTS,
     handles: (ctx, v) => {
       const target = singlePrintTargetBody(ctx);
       if (!target) return [];
@@ -1578,18 +1621,8 @@ const allCommands: Command[] = [
     // AM7b (O57): a gyroid lattice inside a part hollowed for printing — a separate mesh body, the shell's B-rep exact, drains for each empty region.
     id: 'lattice', label: 'Fill with a lattice', icon: 'cad-shell', hint: 'Fill a hollowed part with a TPMS lattice (Gyroid, Schwarz-P, Diamond, or Lidinoid): a separate mesh body inside the exact wall, with a drain into each empty region', group: 'modify', keywords: 'print lattice infill gyroid schwarz diamond lidinoid tpms hollow cavity strength light weight',
     available: ctx => ctx.bodies.length !== 1 ? no(ctx.bodies.length ? 'The part has several bodies: the lattice fills one hollowed body.' : 'There is no body to fill.') : isHollowed(ctx.doc) ? ok : no('Hollow the part for printing first: the lattice fills its closed shell.'),
-    fields: () => [
-      { key: 'kind', label: 'TPMS type', kind: 'choice', options: [
-        { value: 'gyroid', label: 'Gyroid' },
-        { value: 'schwarz-p', label: 'Schwarz-P' },
-        { value: 'schwarz-d', label: 'Diamond (Schwarz-D)' },
-        { value: 'lidinoid', label: 'Lidinoid' },
-      ] },
-      { key: 'cell', label: 'Cell', kind: 'mm' },
-      { key: 'thickness', label: 'Band k', kind: 'number' },
-      { key: 'h', label: 'Voxel', kind: 'mm' },
-    ],
-    defaults: () => ({ kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 }),
+    fields: () => LATTICE_FIELDS,
+    defaults: () => LATTICE_DEFAULTS,
     handles: (ctx, v) => {
       const target = ctx.bodies[0];
       const cell = Number(v.cell);

@@ -733,7 +733,7 @@ function fieldToSchema(field: Field, docText?: string): Record<string, unknown> 
 
 function commandSchemaEntry(cmd: Command, ctx: Ctx) {
   let defaults: Record<string, unknown> = {};
-  let fields: Field[] = [];
+  let fields: readonly Field[] = [];
   try {
     defaults = cmd.defaults ? { ...cmd.defaults(ctx) } : {};
   } catch {
