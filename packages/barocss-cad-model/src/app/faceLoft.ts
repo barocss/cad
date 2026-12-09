@@ -1,5 +1,5 @@
 import { CadNumericPolicy, type LoftSectionFrame } from '@barocss/cad';
-import type { BodyRef, LoopSegment, ModelNode, SketchNode } from '../doc/types';
+import type { BodyRef, LoopSegment, ModelNode, SketchNode, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { cross, dot, len, sub, unit, type Vec3 } from '../engine/vec3';
 import { loopOf } from '../sketch/loops';
@@ -8,6 +8,7 @@ import { resolveSketchDims } from '../sketch/reopen';
 import type { Ctx } from './commands';
 import { faceProfile } from './faceProfile';
 import { planeOf } from './profiles';
+import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import type { XY } from '../doc/drawingTypes';
 
 type Params = Readonly<Record<string, number>>;
@@ -274,9 +275,10 @@ export function resolveSelectionLoftSections(
     if (resolved.holes?.length || resolved.regions?.length) {
       return { error: `Sketch ${sketchIndex + 1} has holes or multiple regions: a loft section is one closed shape.` };
     }
+    const resolvedWithPlane = resolveSketchPlaneRef({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: { ...params }, nodes: [...nodes], outputs: {} }, resolved);
     entries.push({
-      segments: normalizeSegments(resolved),
-      plane: planeOf(resolved),
+      segments: normalizeSegments(resolvedWithPlane),
+      plane: planeOf(resolvedWithPlane),
       sourceNode: sketchIndex,
       label: `Sketch ${sketchIndex + 1}`,
     });
