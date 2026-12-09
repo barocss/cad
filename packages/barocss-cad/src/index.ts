@@ -2095,3 +2095,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeConvexHull2D,
+  analyzePolygonBoundingCalipers2D,
+  computeMinimumEnclosingCircle2D,
+  type CaliperPoint2D,
+  type OrientedBoundingBox2D,
+  type PolygonCalipersResult,
+  type MinimumEnclosingCircle2D,
+} from './sketch/polygon-bounding-calipers.js';
