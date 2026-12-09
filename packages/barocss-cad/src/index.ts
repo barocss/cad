@@ -2104,3 +2104,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluatePlanetaryGearset,
+  type PlanetaryOperatingMode,
+  type PlanetaryGearInput,
+  type PlanetaryGearResult,
+} from './machine/epicyclic-planetary-gear.js';
