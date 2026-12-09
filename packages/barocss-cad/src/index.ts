@@ -2095,3 +2095,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBatteryPackThermal,
+  type BatteryCellChemistry,
+  type BatteryPackThermalInput,
+  type BatteryPackThermalResult,
+} from './analysis/battery-pack-thermal.js';
