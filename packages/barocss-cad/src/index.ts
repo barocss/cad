@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  xyzRouteToLraTable,
+  lraTableToXyzRoute,
+  formatLraTableCsv,
+  buildBentTubeBrep,
+  type LraBendRow,
+  type TubeDfmIssue,
+  type TubeRouteOptions,
+  type TubeRouteReport,
+  type LraInputRow,
+  type LraToXyzOptions,
+  type BentTubeBrepOptions,
+} from './frame-sheet/tube-routing.js';
