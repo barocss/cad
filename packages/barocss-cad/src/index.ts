@@ -2116,3 +2116,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRollingSphereProtection,
+  computeLightningSeparationDistance,
+  analyzeEarthRodGrounding,
+  type LightningProtectionLevel,
+  type SeparationMedium,
+  type RollingSphereMastInput,
+  type RollingSphereMastResult,
+  type SeparationDistanceInput,
+  type SeparationDistanceResult,
+  type EarthRodGroundingInput,
+  type EarthRodGroundingResult,
+} from './analysis/lightning-protection-iec62305.js';
