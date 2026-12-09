@@ -796,7 +796,7 @@ export function useStudioSessionController() {
   const instanceGizmoSession = useMemo(() => ({}), [docGeneration, workerSession]);
   const instanceGizmoOpen = openIntent.current;
   const { instDrag, instancePreview: dragPreview, coupledTransforms: coupledInstanceTransforms, gizmo: instGizmo } = useInstanceGizmo({
-    doc, selectedId: selectedTopId, bodies, instanceBodies, freedom: assembly.freedom, tableFor: assembly.tableFor,
+    doc, selectedId: selectedTopId, bodies, instanceBodies, freedom: assembly.freedom, freedomAxes: assembly.freedomAxes, tableFor: assembly.tableFor,
     enabled: !active && !sketch && !rendering && !drawing && !measure && !assembly.draft && !exploded
       && (!selectedTopId || !stepsDisp?.hidden.has(selectedTopId)),
     documentSession: instanceGizmoSession, open: instanceGizmoOpen,
