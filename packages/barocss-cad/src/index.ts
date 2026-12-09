@@ -2095,3 +2095,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAiscBoltBearing,
+  analyzeAiscBlockShear,
+  analyzeAiscFilletWeld,
+  analyzeColumnBasePlateAisc,
+  type AiscBoltBearingInput,
+  type AiscBoltBearingResult,
+  type AiscBlockShearInput,
+  type AiscBlockShearResult,
+  type AiscFilletWeldInput,
+  type AiscFilletWeldResult,
+  type AiscColumnBasePlateInput,
+  type AiscColumnBasePlateResult,
+} from './frame-sheet/steel-connection-aisc.js';
