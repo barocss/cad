@@ -2081,3 +2081,14 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  POLYMER_SNAP_MATERIALS,
+  analyzeCantileverSnapFit,
+  analyzeAnnularSnapFit,
+  type PolymerSnapMaterialId,
+  type PolymerSnapMaterialSpec,
+  type CantileverSnapFitSpec,
+  type CantileverSnapFitResult,
+  type AnnularSnapFitSpec,
+  type AnnularSnapFitResult,
+} from './machine/snap-fit-mechanics.js';
