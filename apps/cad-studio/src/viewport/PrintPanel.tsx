@@ -274,16 +274,27 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
         )}
       </section>
     )}
-    <label>Direction <select aria-label="Print direction" value={!options.direction ? 'default' : direction >= 0 ? String(direction) : 'custom'} onChange={e => onDirection(e.target.value === 'default' ? undefined : directions[Number(e.target.value)].value)}>
-      <option value="default">Default +Z</option>{directions.map((x, i) => <option key={x.label} value={i}>{x.label}</option>)}{direction < 0 && options.direction && <option value="custom" disabled>Given [{options.direction.join(', ')}]</option>}
-    </select></label>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+    <div className="print-layer-row">
+      <label className="print-direction-field">
+        <span>Direction</span>
+        <select aria-label="Print direction" value={!options.direction ? 'default' : direction >= 0 ? String(direction) : 'custom'} onChange={e => onDirection(e.target.value === 'default' ? undefined : directions[Number(e.target.value)].value)}>
+          <option value="default">Default +Z</option>{directions.map((x, i) => <option key={x.label} value={i}>{x.label}</option>)}{direction < 0 && options.direction && <option value="custom" disabled>Given [{options.direction.join(', ')}]</option>}
+        </select>
+      </label>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
       <label><input type="checkbox" aria-label="Set layer height" checked={options.layerHeight !== undefined} onChange={e => onOptions({ layerHeight: e.target.checked ? estimatedHeight : undefined })} /> Set height</label>
       {options.layerHeight !== undefined
         ? <PrintLayerHeight value={options.layerHeight} resetKey={resetKey} onCommit={layerHeight => onOptions({ layerHeight })} />
         : <span className="muted" aria-label="Auto print layer height">auto {estimatedHeight} mm</span>}
     </div>
-    <div><label>Layer <input aria-label="Print layer" type="range" min={0} max={max} step={1} value={shown} disabled={!state.count || !!reason} onChange={e => onOptions({ layer: e.target.valueAsNumber })} /></label> {d && <span aria-label="Selected print layer">{d.layer.k + 1} of {d.summary.count}</span>}</div>
+    <div className="print-layer-row">
+      <label className="print-slider-field">
+        <span>Layer</span>
+        <input aria-label="Print layer" type="range" min={0} max={max} step={1} value={shown} disabled={!state.count || !!reason} onChange={e => onOptions({ layer: e.target.valueAsNumber })} />
+      </label>
+      {d && <span className="print-layer-count mono" aria-label="Selected print layer">{d.layer.k + 1} of {d.summary.count}</span>}
+    </div>
     {printFace && (
       <div className="print-face-controls" aria-label="Print Face" style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 0', borderTop: '1px solid var(--border, rgba(255,255,255,0.08))' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
