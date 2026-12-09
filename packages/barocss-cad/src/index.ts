@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeInfiniteSlopeFs,
+  evaluateBishopCircle,
+  analyzeSlopeStabilityBishop,
+  type SlopeStabilityInput,
+  type BishopCircleResult,
+  type SlopeStabilityResult,
+} from './analysis/slope-stability-bishop.js';
