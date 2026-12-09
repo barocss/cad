@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeElevatedFlareRadiation,
+  type FlareRadiationInput,
+  type FlareRadiationResult,
+} from './analysis/industrial-flare-radiation.js';
