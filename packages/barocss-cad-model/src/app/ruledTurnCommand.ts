@@ -6,7 +6,7 @@ import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
 import type { SketchPlane } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, HandleSpec } from './commands';
 import { planeOf } from './profiles';
 import { rectangularAxisClearance, rotateTurnCorners, rotateTurnPoints, triangleTurnCentre } from './smoothLoftTurn';
 import { isLineArcSource, lineArcGeometry, nativeLineArcScrew, nativeLineArcTurn, rotateLineArcSegments } from './lineArcScrew';
@@ -120,6 +120,24 @@ function turnCommand(smooth: boolean): Command {
       { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
     ],
     defaults: () => ({ height: 40, angle: 360 }),
+    handles: (ctx, v): HandleSpec[] => {
+      const source = turnSource(ctx, smooth);
+      if (!source) return [];
+      const { plane } = source;
+      const nrm = plane.normal, xAx = plane.xAxis, yAx = cross(nrm, xAx);
+      const height = Math.max(0.5, Number(v.height) || 40);
+      const angle = Number(v.angle) || 0;
+      const rad = angle * Math.PI / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const dir: Vec3 = [xAx[0] * cs + yAx[0] * sn, xAx[1] * cs + yAx[1] * sn, xAx[2] * cs + yAx[2] * sn];
+      const tan: Vec3 = [-xAx[0] * sn + yAx[0] * cs, -xAx[1] * sn + yAx[1] * cs, -xAx[2] * sn + yAx[2] * cs];
+      const top = add(plane.origin, scale(nrm, height));
+      const arcR = 20;
+      return [
+        { key: 'height', at: top, dir: nrm, min: 0.5, max: CadNumericPolicy.coordinateAbs, step: 1 },
+        { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: xAx } },
+      ];
+    },
     build: (ctx, { height, angle }) => {
       const source = turnSource(ctx, smooth);
       if (!source) throw refusal('VALUE', chooseSource);
@@ -184,6 +202,26 @@ export const smoothScrewCommand: Command = {
     { key: 'angle', label: 'Turn angle', kind: 'deg', min: -maximumAngle, max: maximumAngle },
   ],
   defaults: () => ({ axisX: 0, axisY: 0, pitch: 40, angle: 360 }),
+  handles: (ctx, v): HandleSpec[] => {
+    const source = screwSource(ctx);
+    if (!source) return [];
+    const { plane } = source;
+    const nrm = plane.normal, xAx = plane.xAxis, yAx = cross(nrm, xAx);
+    const axisX = Number(v.axisX) || 0, axisY = Number(v.axisY) || 0;
+    const pitch = Math.max(1, Number(v.pitch) || 40);
+    const angle = Number(v.angle) || 0;
+    const height = Math.max(1, Math.abs(angle) / 360 * pitch);
+    const base = add(plane.origin, add(scale(xAx, axisX), scale(yAx, axisY)));
+    const top = add(base, scale(nrm, height));
+    const rad = angle * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad);
+    const dir: Vec3 = [xAx[0] * cs + yAx[0] * sn, xAx[1] * cs + yAx[1] * sn, xAx[2] * cs + yAx[2] * sn];
+    const tan: Vec3 = [-xAx[0] * sn + yAx[0] * cs, -xAx[1] * sn + yAx[1] * cs, -xAx[2] * sn + yAx[2] * cs];
+    const arcR = 20;
+    return [
+      { key: 'pitch', at: top, dir: nrm, min: 1, max: CadNumericPolicy.coordinateAbs, step: 1 },
+      { key: 'angle', at: add(top, scale(dir, arcR)), dir: tan, min: -maximumAngle, max: maximumAngle, step: 5, arc: { centre: top, axis: nrm, from: xAx } },
+    ];
+  },
   build: (ctx, { axisX, axisY, pitch, angle }) => {
     const source = screwSource(ctx);
     if (!source) throw refusal('VALUE', selectScrewProfile);

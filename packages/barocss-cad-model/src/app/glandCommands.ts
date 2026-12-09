@@ -2,18 +2,29 @@
 // O-ring row; the groove and the ring as two nodes. The prefilled groove sizes come from target squeeze and fill taken in
 // O2's ranges (estimates, said so in the labels); the user's own sizes take their place.
 import { withNode } from '../doc/graph';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, HandleSpec, Values } from './commands';
+import type { Vec3 } from '../engine/mesh';
 import { r3Signed as r3 } from '../util/round';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
+const orthoBasis = (a: readonly number[]): [Vec3, Vec3] => {
+  const len = Math.hypot(a[0], a[1], a[2]) || 1;
+  const ax = a[0] / len, ay = a[1] / len, az = a[2] / len;
+  const ref: Vec3 = Math.abs(ax) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const ux = ay * ref[2] - az * ref[1], uy = az * ref[0] - ax * ref[2], uz = ax * ref[1] - ay * ref[0];
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  const u: Vec3 = [ux / ul, uy / ul, uz / ul];
+  const w: Vec3 = [ay * u[2] - az * u[1], az * u[0] - ax * u[2], ax * u[1] - ay * u[0]];
+  return [u, w];
+};
 /** The one picked face: its body's ref, name, the kind of gland it takes, its Ø and its extent along its axis. */
 function pickedFace(ctx: Ctx) {
   if (ctx.selection.faces.length !== 1) return null;
   const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body?.mesh.faces[f.face];
   if (!body?.ref || !face?.exact) return null;
   const e = face.exact;
-  if (e.kind === 'plane') return { ref: body.ref, name: face.name, kind: 'face' as const, diameter: 0, length: 0, centroid: face.centroid };
+  if (e.kind === 'plane') return { ref: body.ref, name: face.name, kind: 'face' as const, diameter: 0, length: 0, centroid: face.centroid, normal: face.normal, axis: face.normal, origin: face.centroid, minAlong: 0 };
   // (Its extent: its mesh vertices projected on the axis. Bore or shaft by one vertex's normal against its radial
   // direction: a whole cylinder's centroid lies on its axis, so the centroid's radial direction is none.)
   const m = body.mesh, at: number[] = [];
@@ -24,7 +35,8 @@ function pickedFace(ctx: Ctx) {
     at.push(along);
     if (bore === null) { const radial = [d[0] - e.a[0] * along, d[1] - e.a[1] * along, d[2] - e.a[2] * along]; bore = radial[0] * m.normals[3 * v] + radial[1] * m.normals[3 * v + 1] + radial[2] * m.normals[3 * v + 2] < 0; }
   }
-  return { ref: body.ref, name: face.name, kind: bore === true ? 'rod' as const : 'piston' as const, diameter: 2 * e.r, length: at.length ? Math.max(...at) - Math.min(...at) : 0, centroid: face.centroid };
+  const minAlong = at.length ? Math.min(...at) : 0;
+  return { ref: body.ref, name: face.name, kind: bore === true ? 'rod' as const : 'piston' as const, diameter: 2 * e.r, length: at.length ? Math.max(...at) - minAlong : 0, centroid: face.centroid, normal: face.normal, axis: [e.a[0], e.a[1], e.a[2]] as Vec3, origin: [e.c[0], e.c[1], e.c[2]] as Vec3, minAlong };
 }
 
 const glandCommand: Command = {
@@ -44,6 +56,30 @@ const glandCommand: Command = {
     if (!p || p.kind === 'face') { const h = 0.75 * CS; return { ring: row?.id ?? '', dg: r3(ID), w: r3(Math.PI * CS * CS / 4 / (0.8 * h)), h: r3(h) }; }
     const h = 0.8 * CS, seal = p.kind === 'piston' ? r3(p.diameter + 0.1) : r3(p.diameter - 0.1), dg = p.kind === 'piston' ? r3(seal - 2 * h) : r3(seal + 2 * h), w = r3(Math.PI * CS * CS / 4 / (0.8 * h));
     return { ring: row?.id ?? '', seal, dg, w, at: r3(Math.max(0, (p.length - w) / 2)) };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = pickedFace(ctx);
+    if (!p) return [];
+    const dg = Math.max(0.1, Number(v.dg) || 10), gw = Math.max(0.1, Number(v.w) || 3);
+    const [u, wAxis] = orthoBasis(p.axis);
+    if (p.kind === 'face') {
+      const h = Math.max(0.05, Number(v.h) || 2), c = p.centroid, nrm = p.normal;
+      return [
+        { key: 'dg', at: [c[0] + u[0] * (dg / 2), c[1] + u[1] * (dg / 2), c[2] + u[2] * (dg / 2)], dir: u, scale: 2, min: 0.1, step: 0.5 },
+        { key: 'w', at: [c[0] + wAxis[0] * (dg / 2 + gw), c[1] + wAxis[1] * (dg / 2 + gw), c[2] + wAxis[2] * (dg / 2 + gw)], dir: wAxis, min: 0.1, step: 0.2 },
+        { key: 'h', at: [c[0] - nrm[0] * h, c[1] - nrm[1] * h, c[2] - nrm[2] * h], dir: [-nrm[0], -nrm[1], -nrm[2]], min: 0.05, step: 0.1 },
+      ];
+    }
+    const atVal = Math.max(0, Number(v.at) || 0), r = p.diameter / 2, a = p.axis, o = p.origin;
+    const midAlong = p.minAlong + atVal + gw / 2;
+    const endAlong = p.minAlong + atVal + gw;
+    const gMid: Vec3 = [o[0] + a[0] * midAlong, o[1] + a[1] * midAlong, o[2] + a[2] * midAlong];
+    const gEnd: Vec3 = [o[0] + a[0] * endAlong, o[1] + a[1] * endAlong, o[2] + a[2] * endAlong];
+    return [
+      { key: 'at', at: [gMid[0] + u[0] * (r + 3), gMid[1] + u[1] * (r + 3), gMid[2] + u[2] * (r + 3)], dir: a, min: 0, step: 0.5 },
+      { key: 'w', at: [gEnd[0] - u[0] * (r + 3), gEnd[1] - u[1] * (r + 3), gEnd[2] - u[2] * (r + 3)], dir: a, min: 0.1, step: 0.2 },
+      { key: 'dg', at: [gMid[0] + wAxis[0] * (dg / 2), gMid[1] + wAxis[1] * (dg / 2), gMid[2] + wAxis[2] * (dg / 2)], dir: wAxis, scale: 2, min: 0.1, step: 0.2 },
+    ];
   },
   build: (ctx, v) => {
     const p = pickedFace(ctx)!, n = (k: string) => Number(v[k]);
