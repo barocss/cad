@@ -136,7 +136,7 @@ const SPECS: Record<string, Spec> = {
   shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
   'shell-corner': { version: 'num', parent: 'ref', thickness: 'dim', open: 'names', join: 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
   'shell-walls': { 'version?': 'num', parent: 'ref', 'opening?': 'any', 'secondOpening?': 'text', 'thirdOpening?': 'text', 'fourthOpening?': 'text', 'open?': 'names', walls: 'any', 'join?': 'enum:sharp|arc', 'sigs?': 'any' },
-  draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
+  draft: { parent: 'ref', faces: 'names1', angle: 'num', 'angle2?': 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
   'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim' },

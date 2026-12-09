@@ -2,6 +2,7 @@ import type { Command, Values } from './commands';
 import { followDraftCornerFillet } from './draftCornerFinish';
 import {
   decodeDraftPullValue,
+  draftAngle2,
   draftBodyEnd,
   draftInputs,
   draftNeutral,
@@ -118,7 +119,11 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
     return ends.get(cacheKey);
   };
   const defaults = (): Values => ({
-    deg: node.angle, pull: encodedPull, neutralMode: storedNeutral === undefined ? 'auto' : 'fixed',
+    sides: node.angle2 === undefined ? 'one' : node.angle2 === node.angle ? 'symmetric' : 'two',
+    deg: node.angle,
+    deg2: node.angle2 ?? node.angle,
+    pull: encodedPull,
+    neutralMode: storedNeutral === undefined ? 'auto' : 'fixed',
     ...(coordinate === undefined ? {} : { neutral: coordinate }),
   });
   return {
@@ -134,12 +139,15 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
       if (!selected) throw refusal('VALUE', 'Choose a signed Draft pull axis or direction.');
       if (typeof deg !== 'number' || !Number.isFinite(deg) || deg === 0 || Math.abs(deg) >= 45)
         throw refusal('DRAFT_ANGLE', 'Draft angle must be nonzero and below 45° in size.');
+      const angle2 = draftAngle2(values);
       const neutral = draftNeutral(values);
       const samePull = typeof selected !== 'string' && typeof pull !== 'string'
         ? selected.every((v, k) => v === pull[k])
         : selected === pull;
-      if (deg === node.angle && samePull && neutral === coordinate) return doc;
+      if (deg === node.angle && angle2 === node.angle2 && samePull && neutral === coordinate) return doc;
       const next = { ...node, angle: deg };
+      if (angle2 === undefined) delete next.angle2;
+      else next.angle2 = angle2;
       if (!samePull) {
         if (selected === 'z') delete next.pull;
         else next.pull = typeof selected === 'string' ? selected : [selected[0], selected[1], selected[2]];

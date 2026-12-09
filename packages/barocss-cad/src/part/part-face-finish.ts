@@ -15,6 +15,7 @@ import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
 import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
 import { draftPlanarWallGroup } from '../features/planar-group-draft.js';
 import { draftTangentCurvedWallGroup } from '../features/tangent-curved-draft.js';
+import { draftTwoSidedPartingPlane } from '../features/parting-draft.js';
 import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
@@ -340,7 +341,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       };
     }
     case 'draft': {
-      const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown, hinge = f.hingeEdge;
+      const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown, angle2 = f.angle2 as unknown, hinge = f.hingeEdge;
       if (!Array.isArray(requested) || !requested.length || requested.length > CadPartLimits.edges || !requested.every(x => typeof x === 'string')) fail('INPUT', 'faces must list 1 to 64 face names');
       const names = requested as string[];
       if (typeof angle !== 'number' || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= 45) fail('INPUT', 'angle must be a number of degrees, not 0, below 45 in size', {
@@ -351,6 +352,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         unit: 'deg',
         recoveryHint: 'Enter a finite angle greater than −45° and less than 45°, excluding 0°. Use a positive or negative angle to choose the taper direction.',
       });
+      if (angle2 !== undefined && (typeof angle2 !== 'number' || !Number.isFinite(angle2) || angle2 === 0 || Math.abs(angle2) >= 45)) {
+        fail('INPUT', 'angle2 must be a number of degrees, not 0, below 45 in size');
+      }
+      if (angle2 !== undefined && hinge !== undefined) {
+        fail('INPUT', 'Two-sided parting draft does not support hingeEdge');
+      }
       if (target.length !== 1) fail('REFERENCE', 'draft one part at a time (name it as id/k)');
       let rotatedStock: RotatedPivotStock | undefined;
       let polygonStock = false;
@@ -384,6 +391,29 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const cardinalCircle = !vectorPull && hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)');
+        if (angle2 !== undefined) {
+          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const pullVec: Point = vectorPull ?? (
+            pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
+              : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
+                : pull === '-z' ? [0, 0, -1] : [0, 0, 1]
+          );
+          const partingCoord = neutral === undefined ? undefined : (
+            !vectorPull && (pull === '-x' || pull === '-y' || pull === '-z') ? -neutral : neutral
+          );
+          const drafted = draftTwoSidedPartingPlane(
+            original,
+            names,
+            pullVec,
+            partingCoord,
+            (angle as number) * Math.PI / 180,
+            (angle2 as number) * Math.PI / 180,
+            at,
+            fail,
+          );
+          if (!drafted) return fail('CAPABILITY', 'Two-sided parting draft requires side faces perpendicular to the pull on a straight prism or cylinder.');
+          return one({ kind: 'brep', brep: drafted });
+        }
         if (vectorPull) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const origCoedges = new Map(original.coedges.map(c => [c.id, c]));
