@@ -82,7 +82,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
     groups.push(members);
   }
   // Edges: one per pair of vertices between two different faces; each face's boundary chained into loops.
-  const edgeId = new Map<string, string>(), edges: { id: string; curve: ReturnType<typeof lineCurve>; vertices: readonly [string, string] }[] = [];
+  const edgeId = new Map<string, string>(), edges: { id: string; name: string; curve: ReturnType<typeof lineCurve>; vertices: readonly [string, string] }[] = [];
   const vid = (v: number) => `v${v}`, used = new Set<number>(), named = new Map<string, number>();
   const nameOf = (g: number) => {
     if (!options.groupName || group[groups[g][0]] < 0) return `${id}.facet${g}`;
@@ -107,7 +107,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
       used.add(p); used.add(q);
       const lo = Math.min(p, q), hi = Math.max(p, q), key = `${lo}-${hi}`;
       let e = edgeId.get(key);
-      if (!e) { e = `${id}_e${edges.length}`; edgeId.set(key, e); edges.push({ id: e, curve: lineCurve(e, points[lo], points[hi]), vertices: [vid(lo), vid(hi)] }); }
+      if (!e) { e = `${id}_e${edges.length}`; edgeId.set(key, e); edges.push({ id: e, name: e, curve: lineCurve(e, points[lo], points[hi]), vertices: [vid(lo), vid(hi)] }); }
       return { edge: e, sense: (p === lo ? 'forward' : 'reversed') as 'forward' | 'reversed' };
     };
     return { id: `${id}_f${g}`, name: nameOf(g), surface: planeSurface(`${id}_p${g}`, nrm, loops.flat().map(v => points[v])), sense: 'forward',

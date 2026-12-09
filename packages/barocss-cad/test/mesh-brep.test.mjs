@@ -65,3 +65,16 @@ test('a mesh feature in a part: a solid with faces named after it, a hole drille
   assert.ok(out.brep.faces.some(f => /^m\.facet\d+$/.test(f.name ?? '')));
   assert.throws(() => evaluateCadPart(D([{ id: 'm', kind: 'mesh', positions, indices: indices.slice(0, -3) }])), /not closed/);
 });
+
+test('#2046 brepFromTriangles assigns persistent edge names so edges resolve in Fillet', async () => {
+  const { finishBrepEdges } = await import('../dist/index.js');
+  const { positions, indices } = readObj(BOX_OBJ);
+  const b = brepFromTriangles(positions, indices, { id: 'n1' });
+  assert.ok(b.edges.length === 12);
+  for (const edge of b.edges) {
+    assert.equal(edge.name, edge.id, 'every brepFromTriangles edge must have a persistent name matching its id');
+  }
+  const filleted = finishBrepEdges(b, [b.edges[0].name], 1, 'fillet', 'f1');
+  assert.ok(checkBrep(filleted).valid);
+  assert.ok(volume(filleted) < 1000 && volume(filleted) > 990);
+});
