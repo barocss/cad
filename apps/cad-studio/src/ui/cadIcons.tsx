@@ -321,6 +321,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // Rounded SubD forms retain visible quad loops, distinct from analytic primitives.
   'cad-subd-box': <><path d="M8 3h8q5 1 5 6v6q0 5-5 6H8q-5-1-5-6V9q0-5 5-6z" style={tone(TONE.right)} /><path d="M8 3q-3 9 0 18M16 3q3 9 0 18M3 8q9 3 18 0M3 16q9-3 18 0" strokeOpacity={0.55} /><path d="M8 8h8v8H8z" className="ac" /></>,
   'cad-subd-tube': <><path d="M4 6v12a8 3.5 0 0 0 16 0V6" style={tone(TONE.right)} /><ellipse cx="12" cy="6" rx="8" ry="3.5" style={tone(TONE.top)} /><ellipse cx="12" cy="6" rx="4.5" ry="1.7" style={dark} /><path d="M4 12a8 3.5 0 0 0 16 0M8 9v12M16 9v12" className="ac" /></>,
+  'cad-subd-plane': <>{face('M3 13.5L12 8.5L21 13.5L12 18.5z', TONE.top)}{line('M3 13.5L12 8.5L21 13.5L12 18.5z')}{ac('M7.5 11L16.5 16M16.5 11L7.5 16')}</>,
   'cad-subd-torus': <><ellipse cx="12" cy="12" rx="9.5" ry="7" style={tone(TONE.right)} /><ellipse cx="12" cy="12" rx="4" ry="2.6" style={dark} /><path d="M2.5 12h5.5m8 0h5.5M12 5v4.4m0 5.2V19M5.3 7.1l3.9 3.1m5.6 3.6 3.9 3.1M18.7 7.1l-3.9 3.1m-5.6 3.6-3.9 3.1" className="ac" /></>,
   // A control cage: wire edges and selected vertices, without a shaded body.
   'cad-subd-edit': <>{ghost('M5 7l9-4 6 5v9l-9 4-6-5zM5 7l6 5 9-4M11 12v9M14 3v9l6 5M5 16l9-4')}{ac('M5 7l6 5 9-4M11 12v9')}{dots([[5, 7], [11, 12], [20, 8], [11, 21]])}</>,

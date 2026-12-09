@@ -26,6 +26,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'fit-pair': 'cad-fit-pair',
   'subd-box': 'cad-subd-box',
   'subd-tube': 'cad-subd-tube',
+  'subd-plane': 'cad-subd-plane',
   'subd-torus': 'cad-subd-torus',
   'subd-edit': 'cad-subd-edit',
   mount: 'cad-mount',

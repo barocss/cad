@@ -103,7 +103,7 @@ export const DOMAIN_PACKS: readonly DomainPackMeta[] = [
     label: 'SubD Organic',
     shortLabel: 'SubD',
     icon: 'rounded_corner',
-    commandIds: ['subd-box', 'subd-tube', 'subd-torus', 'subd-edit'],
+    commandIds: ['subd-box', 'subd-tube', 'subd-torus', 'subd-plane', 'subd-edit'],
   },
   {
     id: 'developer',

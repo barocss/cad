@@ -292,6 +292,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   'subd-cylinder': { selection: 'none', values: { r: 'cylinder radius (mm)', h: 'height along Z (mm)', n: 'cap grid subdivisions per side (2–8; 2×n² cap quads + 4×n×nh wall quads)', nh: 'quad rings along height (1–16)', creased: 'no (smooth capsule) | yes (sharp creased end rims)', x: 'centre X', y: 'centre Y', z: 'Z it stands on' } },
   'subd-torus': { selection: 'none', values: { R: 'ring radius (axis to tube centre)', r: 'tube radius', nu: 'quads round the ring (4–64)', nv: 'quads round the tube (4–32)', x: 'centre X', y: 'centre Y', z: 'Z it lies on' } },
   'subd-tube': { selection: 'none', values: { r: 'outer radius', ri: 'inner radius', h: 'length along Z', nu: 'quads round (6–64; the first column centred on +X)', nh: 'quads along each wall (1–24)', x: 'axis X', y: 'axis Y', z: 'Z it starts at' } },
+  'subd-plane': { selection: 'none', values: { w: 'width along X', d: 'depth along Y', nx: 'quads along X (1–24)', ny: 'quads along Y (1–24)', x: 'centre X', y: 'centre Y', z: 'plane Z' } },
   tube: { selection: 'none', values: { r: 'outer radius', ri: 'inner radius', h: 'length', x: 'centre X', y: 'centre Y', z: 'base Z' } },
   wedge: { selection: 'none', values: { w: 'width X (high end at x)', d: 'depth Y', h: 'height Z', x: 'corner X', y: 'corner Y', z: 'base Z' } },
   prism: { selection: 'none', values: { n: 'sides (3–12)', s: 'size across the flats', h: 'height', x: 'centre X', y: 'centre Y', z: 'base Z' } },

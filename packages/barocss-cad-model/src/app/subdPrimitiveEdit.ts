@@ -13,9 +13,9 @@ export function subdPrimitiveHistoryEdit(doc: StudioDoc, index: number): Command
     || node.mirror !== undefined || node.held || node.suppressed || node.rematched || !node.id
     || doc.nodes.filter(n => n.id === node.id).length !== 1) return null;
   const made = node.made;
-  if (!made || made.nodes !== 1 || !['subd-torus', 'subd-tube'].includes(made.command)
+  if (!made || made.nodes !== 1 || !['subd-torus', 'subd-tube', 'subd-plane'].includes(made.command)
     || !made.values || typeof made.values !== 'object' || Array.isArray(made.values)) return null;
-  const kind = made.command as 'subd-torus' | 'subd-tube', command = primitives.find(c => c.id === kind)!;
+  const kind = made.command as 'subd-torus' | 'subd-tube' | 'subd-plane', command = primitives.find(c => c.id === kind)!;
   const rebuild = (values: Values): Extract<ModelNode, { kind: 'subd' }> => {
     const input = prefixDoc(doc, index);
     const ctx: Ctx = { doc: input, bodies: [], selection: { bodies: [], edges: [], faces: [] } };
