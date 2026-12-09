@@ -28,6 +28,7 @@ import {
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
 import { buildHistoryChipSummary } from './historyChipSummary';
+import { rollbackMarkerFromPointerX, type HistoryChipSpan } from './historyRollbackDrag';
 import { HISTORY_CHIP_STRIDE_PX, useHorizontalVirtualWindow, VIRTUALIZATION_THRESHOLD } from './useVirtualWindow';
 
 export type HistoryMenuTarget = { at: { x: number; y: number }; index: number; focus?: HTMLElement | null; opener: HTMLButtonElement };
@@ -81,6 +82,8 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [pendingJumpNode, setPendingJumpNode] = useState<number | null>(null);
+  const [draggingMarker, setDraggingMarker] = useState(false);
+  const markerDragRef = useRef<{ startX: number; moved: boolean } | null>(null);
   const barRootRef = useRef<HTMLDivElement | null>(null);
 
   // Keep range dropdown defaults valid when visible steps change.
@@ -252,7 +255,67 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
     );
   };
 
+  const readChipSpans = (): HistoryChipSpan[] => {
+    const bar = historyBar.current;
+    if (!bar) return [];
+    const spans: HistoryChipSpan[] = [];
+    bar.querySelectorAll<HTMLButtonElement>('button[data-node-index]').forEach(btn => {
+      const nodeIndex = Number(btn.dataset.nodeIndex);
+      if (!Number.isInteger(nodeIndex)) return;
+      const rect = btn.getBoundingClientRect();
+      spans.push({ nodeIndex, left: rect.left, right: rect.right });
+    });
+    return spans;
+  };
+
+  const handleMarkerPointerDown: PointerEventHandler<HTMLButtonElement> = e => {
+    if (busy || e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    markerDragRef.current = { startX: e.clientX, moved: false };
+    setDraggingMarker(true);
+  };
+
+  const handleMarkerPointerMove: PointerEventHandler<HTMLButtonElement> = e => {
+    const drag = markerDragRef.current;
+    if (!drag || busy) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) < 4) return;
+    drag.moved = true;
+    const next = rollbackMarkerFromPointerX(readChipSpans(), e.clientX, totalNodes);
+    if (next !== marker) setMarker(next);
+  };
+
+  const handleMarkerPointerEnd: PointerEventHandler<HTMLButtonElement> = e => {
+    const drag = markerDragRef.current;
+    if (!drag) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const wasMoved = drag.moved;
+    markerDragRef.current = null;
+    setDraggingMarker(false);
+    if (!wasMoved) setMarker(null);
+  };
+
+  const markerButton = (
+    <button
+      key="history-rollback-marker"
+      type="button"
+      className={'marker' + (marker !== null ? ' active' : '') + (draggingMarker ? ' dragging' : '')}
+      aria-label="Roll forward to the end"
+      title="Rollback marker · drag left/right to roll back or click to roll forward to the end"
+      onPointerDown={handleMarkerPointerDown}
+      onPointerMove={handleMarkerPointerMove}
+      onPointerUp={handleMarkerPointerEnd}
+      onPointerCancel={handleMarkerPointerEnd}
+      onClick={e => {
+        if (e.detail === 0) setMarker(null);
+      }}
+    />
+  );
+
   let chipElements;
+  let inlineMarkerRendered = false;
   if (hasGroupsOrFilter) {
     chipElements = projected.items.map(item => (item.kind === 'group' ? renderGroupItem(item) : renderChip(item.index)));
   } else if (virtualExpanded) {
@@ -265,6 +328,18 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
     );
   } else if (virtualCollapsed) {
     chipElements = visibleNodeIndices.slice(0, collapsedRenderLimit).map(renderChip);
+  } else if (marker !== null) {
+    const splitPos = visibleNodeIndices.findIndex(idx => idx >= markerAt);
+    if (splitPos >= 0) {
+      inlineMarkerRendered = true;
+      chipElements = [
+        ...visibleNodeIndices.slice(0, splitPos).map(renderChip),
+        markerButton,
+        ...visibleNodeIndices.slice(splitPos).map(renderChip),
+      ];
+    } else {
+      chipElements = visibleNodeIndices.map(renderChip);
+    }
   } else {
     chipElements = visibleNodeIndices.map(renderChip);
   }
@@ -424,7 +499,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
         {chipElements}
         {(displayedHidden > 0 || historyRows) && <button className="hs-more" aria-label={historyRows ? 'Fewer history steps' : `${displayedHidden} more history steps`} aria-expanded={historyRows}
           title={historyRows ? 'Show fewer steps' : 'Show every step'} onClick={() => setHistoryRows(o => !o)}>{historyRows ? 'Less' : '+' + displayedHidden}</button>}
-        <button className={'marker' + (marker !== null ? ' active' : '')} aria-label="Roll forward to the end" title="Rollback marker · click to roll forward" onClick={() => setMarker(null)} />
+        {!inlineMarkerRendered && markerButton}
         {marker !== null && (
           <div className="history-rollback-banner" role="status" aria-label="History rollback status">
             <span>Rolled back to step {markerAt} / {totalNodes}</span>
