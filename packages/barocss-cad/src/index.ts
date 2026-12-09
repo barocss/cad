@@ -2116,3 +2116,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  exponentialIntegralE1,
+  computeBoreholeThermalResistance,
+  analyzeGeothermalBoreholeGhx,
+  type BoreholeShankPlacement,
+  type GeothermalBoreholeSpec,
+  type GeothermalSoilSpec,
+  type GeothermalGhxInput,
+  type GeothermalGhxResult,
+} from './analysis/geothermal-borehole-ghx.js';
