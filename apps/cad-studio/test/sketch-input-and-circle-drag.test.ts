@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SketchState } from '@barocss/cad-model/sketch';
-import { initialExpressionPrefix } from '../src/app/mathExpression';
+import { initialExpressionPrefix, isDuplicatePromotedInput } from '../src/app/mathExpression';
 import { dispatchKey, type KeyboardBindings } from '../src/app/useStudioKeyboard';
 import {
   advanceSketchPointPress,
@@ -28,6 +28,20 @@ test('initialExpressionPrefix replaces digits for identifier letters and open-pa
   assert.equal(initialExpressionPrefix('+', '60'), '60+');
   assert.equal(initialExpressionPrefix('*', '60'), '60*');
   assert.equal(initialExpressionPrefix('/', '60'), '60/');
+});
+
+test('isDuplicatePromotedInput ignores stray duplicate trigger char right after promotion', () => {
+  const guard = { key: 'W', initial: 'W', at: 1000 };
+  // Stray char arriving 5ms after promotion without a new keydown
+  assert.equal(isDuplicatePromotedInput(guard, 'WW', 1005), true);
+  // Different character or after timeout is accepted normally
+  assert.equal(isDuplicatePromotedInput(guard, 'W=', 1005), false);
+  assert.equal(isDuplicatePromotedInput(guard, 'WW', 1100), false);
+  assert.equal(isDuplicatePromotedInput(null, 'WW', 1005), false);
+  // Binary operator promotion (`12+` -> stray `+` produces `12++`)
+  const opGuard = { key: '+', initial: '12+', at: 2000 };
+  assert.equal(isDuplicatePromotedInput(opGuard, '12++', 2010), true);
+  assert.equal(isDuplicatePromotedInput(opGuard, '12+5', 2010), false);
 });
 
 test('dispatchKey Enter inside a Sketch input blurs input instead of calling sketch.finish()', () => {
