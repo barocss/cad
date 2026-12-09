@@ -94,7 +94,7 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
             {holding && j.type !== 'fixed' && <div className="kv muted" aria-label={`Joint ${j.key} holding`}>holds {fmtTorque((holding[j.key] ?? 0) * (turn ? 1000 : 1))} {turn ? 'N·mm' : 'N'} against gravity</div>}
             {j.type !== 'fixed' && !j.mimic && <div className={FIELD} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="range" aria-label={`Joint ${j.key} value`} min={r.min} max={r.max} step="any" value={v} style={{ flex: 1 }}
-                onChange={e => onValue(j.key, Number(e.target.value))} />
+                onChange={e => onValue(j.key, snapJointSliderValue(Number(e.target.value), turn, r.min, r.max))} />
               <span className="muted" style={{ minWidth: 64, textAlign: 'right' }}>{shown.toFixed(1)} {turn ? '°' : 'mm'}</span>
               <Button variant="ghost" aria-label={`Play joint ${j.key}`} onClick={() => onPlay(playing === j.key ? null : j.key)}>{playing === j.key ? '■' : '▶'}</Button>
             </div>}
@@ -123,21 +123,21 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
         <NativeSelect className={CONTROL} aria-label="Motion speed" value={String(motion.speed)} onChange={e => motionControls.onSpeed(Number(e.target.value))} style={{ width: 64 }}>
           {SPEEDS.map(v => <option key={v} value={String(v)}>{v}×</option>)}
         </NativeSelect>
-        {motionControls.onExportVideo && <Button variant="ghost" aria-label="Export motion video" disabled={!ready || !(motion.duration > 0) || motionControls.exporting}
+        {motionControls.onExportVideo && <Button variant="secondary" size="sm" aria-label="Export motion video" disabled={!ready || !(motion.duration > 0) || motionControls.exporting}
           title="A WebM video of the motion from its start to its end, at its own timing (30 frames a second)" onClick={motionControls.onExportVideo}>{motionControls.exporting ? 'Recording…' : 'Video'}</Button>}
         {motion.contact && <div className="hud-error basis-full" role="status" aria-label="Motion contact">{motion.contact}</div>}
         {motionControls.choice === null && <MotionSave saved={motionControls.saved} disabled={!(motion.duration > 0)} onSave={motionControls.onSave} />}
       </div>}
       {path && <div className={path.contact || path.uncertified ? 'hud-error' : 'kv muted'} role="status" aria-label="Path check">{path.text}</div>}
       {workspacePanel}
-      <div className="flex flex-wrap gap-1">{tree.joints.some(j => j.type !== 'fixed') && <Button variant="ghost" aria-label="Joints home" onClick={() => { setHomeReset(previous => previous + 1); onHome(); }}>Home</Button>}
-        {onAddWaypoint && Object.values(values).some(v => v !== 0) && <Button variant="ghost" aria-label="Add waypoint" title="Record this pose as a waypoint: Check path goes through the waypoints in order, then to the pose shown" onClick={onAddWaypoint}>Add waypoint</Button>}
-        {onClearWaypoints && waypoints > 0 && <Button variant="ghost" aria-label="Clear waypoints" onClick={onClearWaypoints}>Clear {waypoints} waypoint{waypoints === 1 ? '' : 's'}</Button>}
-        {onCheckPath && (waypoints > 0 || Object.values(values).some(v => v !== 0)) && <Button variant="ghost" aria-label="Check path" disabled={!ready} title="Sweep the timed path from the solved pose (through the waypoints) to this one for collisions between links: the time of impact, or the whole path certified" onClick={onCheckPath}>Check path</Button>}
-        {onExportUrdf && <Button variant="ghost" aria-label="Export URDF" disabled={!ready} title={ready ? undefined : 'The parts are still being evaluated'} onClick={onExportUrdf}>Export URDF</Button>}
-        {onExportMjcf && <Button variant="ghost" aria-label="Export MJCF" disabled={!ready} title={ready ? undefined : 'The parts are still being evaluated'} onClick={onExportMjcf}>Export MJCF</Button>}
-        {onExportSdf && <Button variant="ghost" aria-label="Export SDF" disabled={!ready} title={ready ? 'SDFormat 1.11 (Gazebo): links, inertia, meshes, joints, a loop as a ball joint' : 'The parts are still being evaluated'} onClick={onExportSdf}>Export SDF</Button>}
-        {onExportUsd && <Button variant="ghost" aria-label="Export USD" disabled={!ready} title={ready ? 'A USD stage (.usda) with UsdPhysics rigid bodies and joints' : 'The parts are still being evaluated'} onClick={onExportUsd}>Export USD</Button>}</div>
+      <div className="flex flex-wrap gap-1">{tree.joints.some(j => j.type !== 'fixed') && <Button variant="secondary" size="sm" aria-label="Joints home" onClick={() => { setHomeReset(previous => previous + 1); onHome(); }}>Home</Button>}
+        {onAddWaypoint && Object.values(values).some(v => v !== 0) && <Button variant="secondary" size="sm" aria-label="Add waypoint" title="Record this pose as a waypoint: Check path goes through the waypoints in order, then to the pose shown" onClick={onAddWaypoint}>Add waypoint</Button>}
+        {onClearWaypoints && waypoints > 0 && <Button variant="secondary" size="sm" aria-label="Clear waypoints" onClick={onClearWaypoints}>Clear {waypoints} waypoint{waypoints === 1 ? '' : 's'}</Button>}
+        {onCheckPath && (waypoints > 0 || Object.values(values).some(v => v !== 0)) && <Button variant="secondary" size="sm" aria-label="Check path" disabled={!ready} title="Sweep the timed path from the solved pose (through the waypoints) to this one for collisions between links: the time of impact, or the whole path certified" onClick={onCheckPath}>Check path</Button>}
+        {onExportUrdf && <Button variant="secondary" size="sm" aria-label="Export URDF" disabled={!ready} title={ready ? undefined : 'The parts are still being evaluated'} onClick={onExportUrdf}>Export URDF</Button>}
+        {onExportMjcf && <Button variant="secondary" size="sm" aria-label="Export MJCF" disabled={!ready} title={ready ? undefined : 'The parts are still being evaluated'} onClick={onExportMjcf}>Export MJCF</Button>}
+        {onExportSdf && <Button variant="secondary" size="sm" aria-label="Export SDF" disabled={!ready} title={ready ? 'SDFormat 1.11 (Gazebo): links, inertia, meshes, joints, a loop as a ball joint' : 'The parts are still being evaluated'} onClick={onExportSdf}>Export SDF</Button>}
+        {onExportUsd && <Button variant="secondary" size="sm" aria-label="Export USD" disabled={!ready} title={ready ? 'A USD stage (.usda) with UsdPhysics rigid bodies and joints' : 'The parts are still being evaluated'} onClick={onExportUsd}>Export USD</Button>}</div>
       {/* (O75: the links' masses as one line, the list on demand — a 6-link arm's ran past the viewport; a link's problem stays shown.) */}
       {massLinks.length > 0 && <div className="kv" aria-label="Link masses">Links <b>{massLinks.length} · {mm1(massLinks.reduce((s, l) => s + l.massKg, 0) * 1000)} g</b>
         {massLinks.some(l => l.issues.some(i => i.code === 'MATERIAL_ASSUMED')) && <span className="muted"> · material assumed</span>}
@@ -156,6 +156,17 @@ export function JointsPanel({ tree, instances, onBase, values, onValue, onHome, 
       {!tree.joints.length && !tree.problems.length && <div className="empty">Mate parts to the base part to make joints.</div>}
     </aside>
   );
+}
+
+/** Snap joint slider drags to 0.1° (revolute) or 0.1 mm (prismatic) within [min, max] so Pose inputs stay clean. */
+export function snapJointSliderValue(raw: number, turn: boolean, min: number, max: number): number {
+  if (!Number.isFinite(raw)) return 0;
+  const clamped = Math.min(max, Math.max(min, raw));
+  const snapped = turn
+    ? (Math.round(clamped * DEG * 10) / 10) / DEG
+    : Math.round(clamped * 10) / 10;
+  const bounded = Math.min(max, Math.max(min, snapped));
+  return Object.is(bounded, -0) ? 0 : bounded;
 }
 
 /** Format displayed pose values without IEEE-754 radian↔degree round-trip noise (e.g. -59.99999999999999 → "-60"). */
@@ -199,8 +210,8 @@ function JointPoseInput({ joint, value, resetKey, onValue }: { joint: Joint; val
             else if (event.key === 'Escape') { event.preventDefault(); cancel(); }
           }} />
       </label>
-      <Button type="button" variant="ghost" aria-label={`Apply joint ${joint.key} pose`} onClick={apply}>Apply</Button>
-      <Button type="button" variant="ghost" aria-label={`Cancel joint ${joint.key} pose edit`} onClick={cancel}>Cancel</Button>
+      <Button type="button" variant="secondary" size="sm" aria-label={`Apply joint ${joint.key} pose`} onClick={apply}>Apply</Button>
+      <Button type="button" variant="ghost" size="sm" aria-label={`Cancel joint ${joint.key} pose edit`} onClick={cancel}>Cancel</Button>
     </div>
     {error && <div id={errorId} className="hud-error" role="alert">{error}</div>}
   </div>;
@@ -212,6 +223,6 @@ function MotionSave({ saved, disabled, onSave }: { saved: readonly string[]; dis
   const n = name.trim() || `Motion ${saved.length + 1}`;
   return <div className="flex basis-full items-center gap-1">
     <Input className="kv-input" aria-label="Motion name" placeholder={`Motion ${saved.length + 1}`} value={name} onChange={e => setName(e.target.value)} onKeyDown={e => e.stopPropagation()} style={{ flex: 1 }} />
-    <Button variant="ghost" aria-label="Save as motion" disabled={disabled} title={saved.includes(n) ? `Replace the saved motion “${n}”` : 'Keep this motion in the document, to play again'} onClick={() => { onSave(n); setName(''); }}>Save as motion</Button>
+    <Button variant="secondary" size="sm" aria-label="Save as motion" disabled={disabled} title={saved.includes(n) ? `Replace the saved motion “${n}”` : 'Keep this motion in the document, to play again'} onClick={() => { onSave(n); setName(''); }}>Save as motion</Button>
   </div>;
 }
