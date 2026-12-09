@@ -1455,7 +1455,7 @@ const allCommands: Command[] = [
     },
   })),
   { id: 'interference', label: 'Interference', icon: 'cad-interference', hint: 'Where bodies overlap, and by how much (the picked bodies, or all of them)', group: 'inspect', keywords: 'clash collision overlap check',
-    available: ctx => ctx.bodies.length > 1 ? ok : no('Interference needs two or more bodies.'), action: 'interference' },
+    available: ctx => (ctx.bodies.length + (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0)) > 1 ? ok : no('Interference needs two or more bodies.'), action: 'interference' },
   // (Roadmap 10 ⑤: a hole or pocket across placed parts, made in the assembly; the HUD is the studio's, the cut the model's, assembly/cuts.ts.)
   { id: 'assembly-cut', label: 'Assembly cut', icon: 'cad-hole', hint: 'A hole or pocket across placed parts, cut in the assembly: each part keeps its own definition', group: 'modify', keywords: 'cut hole pocket through across parts assembly occurrence',
     available: ctx => (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0) > 0 ? ok : no('Assembly cut needs placed parts: add a part to the assembly first.'), action: 'assembly-cut' },
