@@ -2090,3 +2090,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeWireRopeHoist,
+  analyzeHoistDrumCapacity,
+  type WireRopeConstruction,
+  type CraneDutyGroup,
+  type WireRopeHoistInput,
+  type WireRopeHoistResult,
+  type HoistDrumCapacityInput,
+  type HoistDrumCapacityResult,
+} from './machine/wire-rope-hoist.js';
