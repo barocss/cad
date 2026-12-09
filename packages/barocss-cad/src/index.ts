@@ -2081,3 +2081,20 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCurveCurvatureComb,
+  computeEdgeCurvatureComb,
+  evaluateSurfaceCurvatureField,
+  measureSeamContinuity,
+  auditBrepSeamContinuity,
+  type ClassACurvatureCombSample,
+  type ClassACurvatureCombReport,
+  type SurfaceCurvatureClass,
+  type SurfaceCurvatureSample,
+  type SurfaceCurvatureFieldReport,
+  type ContinuityGrade,
+  type SeamContinuitySample,
+  type SeamContinuityReport,
+  type SeamContinuityThresholds,
+  type BrepSeamContinuityAudit,
+} from './analysis/class-a-surfacing.js';
