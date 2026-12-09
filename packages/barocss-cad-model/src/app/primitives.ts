@@ -21,6 +21,18 @@ function turned(doc: StudioDoc, sketch: ModelNode): StudioDoc {
   const d = withNode(doc, sketch);
   return withNode(d, { kind: 'revolve', sketch: d.nodes.length - 1, axis: 'y', angle: 360 });
 }
+/** An open subdivided quad grid patch on Z = z, centred at (x, y), wound CCW (+Z normal). */
+function planeCage(w: number, d: number, nx: number, ny: number, [x, y, z]: [number, number, number]) {
+  const positions: number[] = [], faces: number[][] = [], round = (t: number) => Math.round(t * 1e9) / 1e9;
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+    positions.push(round(x - w / 2 + (w * i) / nx), round(y - d / 2 + (d * j) / ny), round(z));
+  }
+  const idx = (i: number, j: number) => j * (nx + 1) + i;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    faces.push([idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)]);
+  }
+  return { positions, faces };
+}
 /**
  * A regular torus cage (every vertex valence 4) of nu × nv quads standing on z, wound outward. Its radii are grown so
  * that the limit surface's points over the cage's vertices sit at the ring radius and, across the tube, the tube
@@ -493,6 +505,33 @@ export const primitives: Command[] = [
       if (!(Number.isFinite(r) && r > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder radius must be greater than 0 mm.');
       if (!(Number.isFinite(h) && h > 0)) throw refusal('PRIMITIVE_SIZE', 'SubD cylinder height must be greater than 0 mm.');
       return withNode(ctx.doc, { kind: 'subd', name: 'cylinder', cage: cylinderCage(r, h, segs, rings, [x, y, z], v.creased === 'yes') });
+    },
+  },
+  {
+    id: 'subd-plane', label: 'SubD plane', icon: 'cad-subd-plane', hint: 'An open subdivided quad patch (SubD) for freeform sculpting of panels, hoods, and shells; use Thicken in Cage Editor to solidify', group: 'create', keywords: 'subd subdivision plane grid patch sheet quad surface organic freeform sculpt',
+    available: () => ok,
+    fields: () => [
+      { key: 'w', label: 'Width X', kind: 'mm', min: 1 },
+      { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 },
+      { key: 'nx', label: 'Quads along X', kind: 'count', min: 1, max: 24 },
+      { key: 'ny', label: 'Quads along Y', kind: 'count', min: 1, max: 24 },
+      ...at,
+    ],
+    defaults: ctx => ({ w: 60, d: 40, nx: 4, ny: 4, ...beside(ctx, 36) }),
+    place: centred,
+    handles: (_, v) => {
+      const [w, d, x, y, z] = n(v, 'w', 'd', 'x', 'y', 'z');
+      return [
+        puck([x, y, z]),
+        arrow('w', [x + w / 2, y, z], X, { min: 1 }),
+        arrow('d', [x, y + d / 2, z], Y, { min: 1 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const values = subdPrimitiveValues('subd-plane', v), { w, d, nx, ny, x, y, z } = values;
+      const cage = planeCage(w, d, nx, ny, [x, y, z]);
+      if (!cage.positions.every(Number.isFinite)) throw refusal('PRIMITIVE_SIZE', 'SubD primitive coordinates must remain finite.');
+      return withNode(ctx.doc, { kind: 'subd', name: 'plane', cage, made: { command: 'subd-plane', values, nodes: 1 } });
     },
   },
   {
