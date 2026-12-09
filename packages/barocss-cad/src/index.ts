@@ -2095,3 +2095,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeFrictionPlateClutch,
+  analyzeCentrifugalClutch,
+  type ClutchPressureModel,
+  type FrictionPlateClutchInput,
+  type FrictionPlateClutchResult,
+  type CentrifugalClutchInput,
+  type CentrifugalClutchResult,
+} from './machine/clutch-mechanics.js';
