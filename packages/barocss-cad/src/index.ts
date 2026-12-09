@@ -2081,3 +2081,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeConvexHull3D,
+  buildConvexHullBrep,
+  computeMinimumOrientedBoundingBox,
+  type HullInput,
+  type ConvexHull3DResult,
+  type OrientedBoundingBoxReport,
+} from './mesh/convex-hull-obb.js';
