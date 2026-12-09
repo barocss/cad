@@ -258,6 +258,13 @@ export function ParametersPanel({
       setLockedBounds({});
       setSliderDrafts({});
       pendingSliderCommitRef.current = null;
+      setAdding({ name: '', value: '10' });
+      setConfigName('');
+      setFilterQuery('');
+      setAddError(null);
+      setDraft({});
+      setExprDraft({});
+      setEditingExpr({});
     }
   }, [resetScopeKey, paramKeysSig, params]);
 

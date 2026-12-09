@@ -345,3 +345,11 @@ export function shouldAutoExpandDockForWorkspace(
   if (previousWorkspace === nextWorkspace) return false;
   return nextWorkspace === 'Render' || nextWorkspace === 'Manufacture' || nextWorkspace === 'Simulate';
 }
+
+/** Entering Measure or Interference expands a collapsed right dock once so its readout is immediately visible. */
+export function shouldAutoExpandDockForInspect(
+  wasInspecting: boolean,
+  isInspecting: boolean,
+): boolean {
+  return !wasInspecting && isInspecting;
+}

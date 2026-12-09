@@ -912,7 +912,8 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
   --warn-soft: #fff1e6; color-scheme: light;
 }
 :root[data-theme='light'] .topbar { background: rgba(247, 248, 250, 0.94); }
-:root[data-theme='light'] .doc-tab, :root[data-theme='light'] .mode, :root[data-theme='light'] .chip, :root[data-theme='light'] .hs, :root[data-theme='light'] .status { background: #eef1f4; }
+:root[data-theme='light'] .doc-tab, :root[data-theme='light'] .mode, :root[data-theme='light'] .chip, :root[data-theme='light'] .hs, :root[data-theme='light'] .status, :root[data-theme='light'] .history-groups-btn, :root[data-theme='light'] .history-jump-issue-btn { background: #eef1f4; }
+:root[data-theme='light'] .history-groups-btn:hover, :root[data-theme='light'] .history-groups-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #7a5a08; }
 :root[data-theme='light'] .mode button.on { background: #ffffff; }
 :root[data-theme='light'] .tool:hover:not(:disabled), :root[data-theme='light'] .ol:hover, :root[data-theme='light'] .views button:hover, :root[data-theme='light'] .ctx-item:hover, :root[data-theme='light'] .select-other-item:hover, :root[data-theme='light'] .select-other-item.hot, :root[data-theme='light'] .palette-list .pl-item[data-selected='true'] { background: #e3e8ee; }
 :root[data-theme='light'] .ol.sel { background: var(--selection-soft); color: var(--selection); }
