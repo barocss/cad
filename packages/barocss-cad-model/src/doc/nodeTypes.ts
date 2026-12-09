@@ -793,7 +793,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'decimate'; parent: BodyRef; ratio?: number; triangles?: number; maxError?: number; featureAngle?: number }
   | { kind: 'convert-mesh-to-cad'; parent: BodyRef; planarAngle?: number; smoothAngle?: number; residualTolerance?: number; keepUnrecognizedFacets?: boolean }
   | { kind: 'fit-mesh-section'; target: BodyRef; plane?: 'xy' | 'xz' | 'yz' | DocPlane; planeRef?: number; offset?: Dim; lineTolerance?: number; arcTolerance?: number; minCircleVertices?: number }
-  | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string }
+  | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string; pointAngle?: number }
   | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; countersink?: number; countersinkAngle?: number; csk?: number; plane?: DocPlane; planeRef?: number };
 
 /** A fillet's section between its contacts (R10.5b, D103): a conic of rho in (0, 1), or G2 (tension in (0, 1), default 0.5). */

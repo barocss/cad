@@ -748,13 +748,14 @@ const allCommands: Command[] = [
     },
     fields: ctx => {
       const f = ctx.selection.faces[0], { axis, side } = holeAxis(ctx.bodies[f.body].mesh.faces[f.face].normal)!, [a, b] = HOLE_PLANE[axis];
-      const drill = axis === 'z' && side === 'max' ? [{ value: 'blind-drill', label: 'Blind with 118° drill point' }] : [];
+      const drill = axis === 'z' && side === 'max' ? [{ value: 'blind-drill', label: 'Blind with drill point' }] : [];
       return [{ key: 'type', label: 'Type', kind: 'choice', options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }, ...drill, { value: 'counterbore', label: 'Counterbored' }, { value: 'countersink', label: 'Countersunk' }, { value: 'tapped', label: 'Tapped' }] },
         { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
         { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
         { key: 'tend', label: 'Ends', kind: 'choice', options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }], when: v => v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink' },
         { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind') },
         { key: 'drillDepth', label: 'Cylindrical depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind-drill' },
+        { key: 'pointAngle', label: 'Drill point angle', kind: 'deg', min: 60, max: 170, step: 1, when: v => v.type === 'blind-drill' },
         { key: 'csd', label: 'Countersink Ø', kind: 'mm', min: 1, when: v => v.type === 'countersink' },
         { key: 'csa', label: 'Countersink angle', kind: 'deg', min: 30, max: 150, step: 1, when: v => v.type === 'countersink' },
         { key: 'pat', label: 'Copies', kind: 'choice', options: [{ value: 'one', label: 'One hole' }, { value: 'row', label: 'In a row' }, { value: 'circle', label: 'On a circle' }], when: v => v.type !== 'blind-drill' },
@@ -771,7 +772,7 @@ const allCommands: Command[] = [
         ? ctx.holeSnapStep : 1;
       const coordinate = (value: number) => snap === 0 ? value : Math.round(value / snap) * snap;
       // (A bolt circle about the face's middle, a row along its first axis.)
-      return { type: 'through', d: 8, depth: 6, drillDepth: 6, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(p[a]), y: coordinate(p[b]), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
+      return { type: 'through', d: 8, depth: 6, drillDepth: 6, pointAngle: 118, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(p[a]), y: coordinate(p[b]), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
     },
     // Tapped: the diameter is the thread's tap drill.
     derive: (ctx, v, changed) => {
@@ -782,11 +783,12 @@ const allCommands: Command[] = [
     steps: (ctx, v) => {
       const pick = ctx.selection.faces[0], face = ctx.bodies[pick.body].mesh.faces[pick.face];
       const size = fastenerSizesOf(ctx.doc)[String(v.thread)];
-      const radius = Number(v.d) / 2, drillDepth = Number(v.drillDepth);
-      const totalDepth = v.type === 'blind-drill' && radius > 0 && drillDepth > 0 && Number.isFinite(radius) && Number.isFinite(drillDepth)
-        ? drillDepth + blindDrillPointHeight(radius) : NaN;
+      const radius = Number(v.d) / 2, drillDepth = Number(v.drillDepth), pointAngle = v.pointAngle === undefined ? 118 : Number(v.pointAngle);
+      const validPoint = Number.isFinite(pointAngle) && pointAngle >= 60 && pointAngle <= 170;
+      const totalDepth = v.type === 'blind-drill' && radius > 0 && drillDepth > 0 && Number.isFinite(radius) && Number.isFinite(drillDepth) && validPoint
+        ? drillDepth + blindDrillPointHeight(radius, pointAngle) : NaN;
       const details = v.type === 'blind-drill' && Number.isFinite(totalDepth) && totalDepth > 0
-        ? [{ label: 'Total depth', text: `${totalDepth.toFixed(3)} mm including the 118° point`, done: true }]
+        ? [{ label: 'Total depth', text: `${totalDepth.toFixed(3)} mm including the ${pointAngle}° point`, done: true }]
         : v.type === 'tapped' && !size ? [{ label: 'Thread', text: noSizeRow(String(v.thread)), done: false }]
         : v.type === 'tapped' && size ? [{ label: 'Thread', text: `${v.thread}×${size.pitch} right-hand, internal, cosmetic — drilled Ø${v.d}${Number(v.d) !== size.tap ? ` (the tap drill is Ø${size.tap})` : ''}`, done: Number(v.d) === size.tap }]
         : v.type === 'counterbore' ? [{ label: 'Counterbore', text: `Ø${v.cd} × ${v.ch} deep on a Ø${v.d}${v.tend === 'blind' ? ` × ${v.depth} deep` : ' through'} hole`, done: Number(v.cd) > Number(v.d) && (v.tend !== 'blind' || Number(v.depth) > Number(v.ch)) }]
@@ -826,7 +828,11 @@ const allCommands: Command[] = [
       if (v.type === 'blind-drill') {
         if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select a flat +Z top face.');
         if (v.pat !== undefined && v.pat !== 'one') throw refusal('VALUE', 'A blind drill point supports one hole.');
-        return withNode(ctx.doc, { kind: 'blind-drill-hole', parent: refOf(body), center: at.center, radius: Number(v.d) / 2, depth: Number(v.drillDepth), face: at.face });
+        const pointAngle = v.pointAngle === undefined ? 118 : Number(v.pointAngle);
+        if (!Number.isFinite(pointAngle) || pointAngle < 60 || pointAngle > 170) {
+          throw refusal('VALUE', 'Drill point angle must be between 60° and 170°.');
+        }
+        return withNode(ctx.doc, { kind: 'blind-drill-hole', parent: refOf(body), center: at.center, radius: Number(v.d) / 2, depth: Number(v.drillDepth), face: at.face, ...(pointAngle !== 118 ? { pointAngle } : {}) });
       }
       if (v.type === 'counterbore' && !(Number(v.cd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The counterbore must be wider than the hole.');
       if (v.type === 'countersink' && !(Number(v.csd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The countersink must be wider than the hole.');
