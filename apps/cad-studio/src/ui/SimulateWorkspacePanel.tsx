@@ -116,7 +116,9 @@ export function SimulateWorkspacePanel({
   onClearResults,
 }: SimulateWorkspacePanelProps) {
   const study: SimulationStudyDoc = doc.simulation ?? defaultSimulationStudy();
-  const [draftForceN, setDraftForceN] = useState(250);
+  const [draftForceText, setDraftForceText] = useState('250');
+  const draftForceN = Number(draftForceText);
+  const validDraftForce = draftForceText.trim() !== '' && Number.isFinite(draftForceN) && draftForceN > 0;
   const [draftDirection, setDraftDirection] = useState<SimulationLoadDirection>('-z');
   const [draftSensorLabel, setDraftSensorLabel] = useState('Bearing Temp');
   const [draftSensorProtocol, setDraftSensorProtocol] = useState<SimulationTelemetryProtocol>('mqtt');
@@ -180,7 +182,7 @@ export function SimulateWorkspacePanel({
   };
 
   const addForceLoad = () => {
-    if (!picked || !(draftForceN > 0)) return;
+    if (!picked || !validDraftForce) return;
     const nextId = `load-${study.loads.length + 1}-${Date.now().toString(36).slice(-4)}`;
     const nextLoad: SimulationForceLoad = {
       id: nextId,
@@ -310,7 +312,7 @@ export function SimulateWorkspacePanel({
               )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 6, marginTop: 6 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 96px', gap: 6, marginTop: 6 }}>
               <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <span>Sensor Label</span>
                 <Input
@@ -324,7 +326,7 @@ export function SimulateWorkspacePanel({
               <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <span>Protocol</span>
                 <NativeSelect
-                  className={CONTROL}
+                  className="w-full max-w-full"
                   aria-label="Telemetry protocol"
                   value={draftSensorProtocol}
                   onChange={e => setDraftSensorProtocol(e.target.value as SimulationTelemetryProtocol)}
@@ -390,7 +392,7 @@ export function SimulateWorkspacePanel({
                         {ch.value}{ch.unit}
                       </span>
                     )}
-                    {anc && <span className="muted mono" style={{ fontSize: 9.5 }}>{anc.strategy}</span>}
+                    {anc && <span className="muted mono whitespace-nowrap shrink-0" style={{ fontSize: 9.5 }}>{anc.strategy}</span>}
                     <Button type="button" size="xs" variant="ghost" aria-label={`Remove sensor ${b.label}`} onClick={() => removeTelemetrySensor(b.id)}>
                       ×
                     </Button>
@@ -558,7 +560,7 @@ export function SimulateWorkspacePanel({
             size="xs"
             variant="secondary"
             data-simulate-add-load="true"
-            disabled={!picked}
+            disabled={!picked || !validDraftForce}
             onClick={addForceLoad}
           >
             + Force Load
@@ -573,8 +575,9 @@ export function SimulateWorkspacePanel({
               aria-label="Force magnitude Newtons"
               min={1}
               step={10}
-              value={draftForceN}
-              onChange={e => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setDraftForceN(v); }}
+              value={draftForceText}
+              onChange={e => setDraftForceText(e.target.value)}
+              onBlur={() => { if (validDraftForce) setDraftForceText(String(draftForceN)); }}
               onKeyDown={e => e.stopPropagation()}
             />
           </label>
