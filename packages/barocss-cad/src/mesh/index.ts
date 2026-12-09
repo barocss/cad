@@ -48,3 +48,10 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+export {
+  unwrapMeshConformalLscm,
+  unwrapBrepFaceConformalLscm,
+  type ConformalUnwrapMeshInput,
+  type ConformalUnwrapOptions,
+  type ConformalUnwrapResult,
+} from './conformal-unwrap.js';

@@ -2081,3 +2081,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  unwrapMeshConformalLscm,
+  unwrapBrepFaceConformalLscm,
+  type ConformalUnwrapMeshInput,
+  type ConformalUnwrapOptions,
+  type ConformalUnwrapResult,
+} from './mesh/conformal-unwrap.js';
