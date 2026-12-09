@@ -2112,3 +2112,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateVaporCompressionCycle,
+  type RefrigerantType,
+  type VaporCompressionInput,
+  type VaporCompressionResult,
+} from './analysis/refrigeration-vapor-compression.js';
