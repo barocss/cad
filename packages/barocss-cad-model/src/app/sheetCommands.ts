@@ -662,11 +662,12 @@ export const sheetPerforateCommand: Command = {
     { key: 'holeSize', label: 'Hole size', kind: 'mm', min: 0.2 },
     { key: 'slotLength', label: 'Slot length', kind: 'mm', min: 0.4, when: (v: Values) => v.pattern === 'slotted' },
     { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.3 },
+    { key: 'pitchY', label: 'Row pitch (0: match Pitch)', kind: 'mm', min: 0 },
     { key: 'margin', label: 'Margin', kind: 'mm', min: 0 },
     { key: 'bendMargin', label: 'Bend clearance', kind: 'mm', min: 0 },
     { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
   ],
-  defaults: () => ({ pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, margin: 2, bendMargin: 4, angle: 0 }),
+  defaults: () => ({ pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, pitchY: 0, margin: 2, bendMargin: 4, angle: 0 }),
   handles: (ctx, v): HandleSpec[] => {
     const p = sheetBeadPick(ctx);
     if (!p) return [];
@@ -703,9 +704,9 @@ export const sheetPerforateCommand: Command = {
     const p = sheetBeadPick(ctx);
     if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
     const pattern = v.pattern === 'round' || v.pattern === 'square' || v.pattern === 'slotted' ? v.pattern : 'hex';
-    const holeSize = Number(v.holeSize), slotLength = Number(v.slotLength), pitch = Number(v.pitch), margin = Number(v.margin), bendMargin = Number(v.bendMargin), angle = Number(v.angle);
-    if (!(holeSize > 0) || !(pitch > 0) || margin < 0 || bendMargin < 0 || !Number.isFinite(angle)) {
-      throw refusal('SHEET_VALUE', 'Give positive hole size and pitch, and non-negative clearances.');
+    const holeSize = Number(v.holeSize), slotLength = Number(v.slotLength), pitch = Number(v.pitch), pitchY = Number(v.pitchY ?? 0), margin = Number(v.margin), bendMargin = Number(v.bendMargin), angle = Number(v.angle);
+    if (!(holeSize > 0) || !(pitch > 0) || !(pitchY >= 0) || margin < 0 || bendMargin < 0 || !Number.isFinite(angle)) {
+      throw refusal('SHEET_VALUE', 'Give positive hole size and pitch, and non-negative row pitch and clearances.');
     }
     if (pattern === 'slotted' && !(slotLength > holeSize)) {
       throw refusal('SHEET_VALUE', 'Slot length must exceed hole size.');
@@ -719,6 +720,7 @@ export const sheetPerforateCommand: Command = {
       holeSize,
       ...(pattern === 'slotted' ? { slotLength } : {}),
       pitch,
+      ...(pitchY > 0 ? { pitchY } : {}),
       margin,
       bendMargin,
       ...(angle !== 0 ? { angle } : {}),
