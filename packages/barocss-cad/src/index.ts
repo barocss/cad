@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeInductionSkinDepthMM,
+  analyzeInductionHeating,
+  type InductionWorkpieceMaterial,
+  type InductionHeatingInput,
+  type InductionHeatingResult,
+} from './analysis/induction-heating-coil.js';
