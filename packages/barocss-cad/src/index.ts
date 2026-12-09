@@ -2081,3 +2081,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computePolygonMedialAxis2D,
+  type MedialXY2,
+  type MedialAxis2DOptions,
+  type MedialAxisNode,
+  type MedialAxisEdge,
+  type MedialAxisBranch,
+  type MedialAxis2DResult,
+} from './sketch/medial-axis-2d.js';
