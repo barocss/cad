@@ -297,20 +297,24 @@ function sheetFlangeHandles(body: BodyResult, edge: DisplayEdge, v: Values): Han
   const straight = Math.max(0, rawStraight);
   const trim = position === 'material-inside' ? ossb : position === 'material-outside' ? issb : 0;
 
+  const flip = v.direction === 'down';
+  const n = flip ? cleanZero(scale(frame.n, -1)) : frame.n;
+  const w = flip ? cleanZero(scale(frame.w, -1)) : frame.w;
   const mid = scale(add(frame.a, frame.b), 0.5);
-  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const baseMid = flip ? add(mid, scale(frame.n, -T)) : mid;
+  const hingeMid = cleanZero(o0 === o1 ? baseMid : add(baseMid, scale(frame.u, (o0 - o1) / 2)));
 
   // Exact flange leg unit direction and tip midpoint in the local (m, n) section frame (matches kernel flangeSection).
-  const flangeDir = cleanZero(add(scale(frame.m, cos), scale(frame.n, sin)));
+  const flangeDir = cleanZero(add(scale(frame.m, cos), scale(n, sin)));
   const xTip = -trim + (R + T / 2) * sin + straight * cos;
   const yTip = R - (R + T / 2) * cos + straight * sin;
-  const lengthAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(frame.n, yTip))));
+  const lengthAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(n, yTip))));
 
   // Bend-angle arc in the (m, n) plane about w = cross(m, n): starts at 0° (+m, flat continuation)
   // and sweeps positively through `angle` to `flangeDir(angle)` so dragging matches the signed bend.
   const rad = Math.max(8, Math.min(24, lengthVal * 0.6));
   const arcFrom = cleanZero(add(hingeMid, scale(frame.m, rad)));
-  const arcAxis = frame.w;
+  const arcAxis = w;
 
   if (![lengthAt, flangeDir, hingeMid, arcAxis, arcFrom].every(finite3)) return [];
 
@@ -340,6 +344,7 @@ export const sheetFlangeCommand: Command = {
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
   fields: () => [
     { key: 'length', label: 'Length', kind: 'mm', min: 0.1 }, { key: 'angle', label: 'Angle', kind: 'deg', min: 1, max: 179, step: 5 },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
     { key: 'position', label: 'Position', kind: 'choice', options: POSITIONS }, { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
     { key: 'r', label: 'Bend radius (0: the sheet\u2019s)', kind: 'mm', min: 0 },
     { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 }, { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
@@ -350,7 +355,7 @@ export const sheetFlangeCommand: Command = {
     { key: 'cornerGap', label: 'Corner gap', kind: 'mm', min: 0.01, when: (v: Values) => v.cornerOverlap !== undefined && v.cornerOverlap !== 'none' },
     { key: 'overlapRatio', label: 'Overlap ratio', kind: 'ratio', min: 0.05, max: 0.95, step: 0.05, when: (v: Values) => v.cornerOverlap === 'partial' },
   ],
-  defaults: () => ({ length: 20, angle: 90, position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0, cornerOverlap: 'none', cornerGap: 0.2, overlapRatio: 0.5 }),
+  defaults: () => ({ length: 20, angle: 90, direction: 'up', position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0, cornerOverlap: 'none', cornerGap: 0.2, overlapRatio: 0.5 }),
   steps: ctx => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? FLANGE_PICK, done: !problem }];
@@ -376,7 +381,8 @@ export const sheetFlangeCommand: Command = {
     const node: ModelNode = { kind: 'sheet-flange', parent: refOf(p.body), edges: [p.edge.names[0]], length,
       ...(angle !== 90 ? { angle: angle } : {}), ...(r > 0 ? { bendRadius: r } : {}), ...(v.measure !== 'outer' ? { measure: v.measure as 'inner' | 'tangent' } : {}),
       ...(v.position !== 'material-inside' ? { position: v.position as 'material-outside' | 'bend-outside' } : {}), ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}), ...(relief ? { relief } : {}),
-      ...(cornerOverlap ? { cornerOverlap, cornerGap, ...(cornerOverlap === 'partial' ? { overlapRatio } : {}) } : {}) };
+      ...(cornerOverlap ? { cornerOverlap, cornerGap, ...(cornerOverlap === 'partial' ? { overlapRatio } : {}) } : {}),
+      ...(v.direction === 'down' ? { flip: true } : {}) };
     return withNode(ctx.doc, node);
   },
 };
@@ -736,8 +742,11 @@ function sheetHemHandles(body: BodyResult, edge: DisplayEdge, v: Values): Handle
   const hemType = String(v.hemType ?? 'open');
   const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
   if (!Number.isFinite(o0) || !Number.isFinite(o1)) return [];
+  const flip = v.direction === 'down';
+  const n = flip ? cleanZero(scale(frame.n, -1)) : frame.n;
   const mid = scale(add(frame.a, frame.b), 0.5);
-  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const baseMid = flip ? add(mid, scale(frame.n, -T)) : mid;
+  const hingeMid = cleanZero(o0 === o1 ? baseMid : add(baseMid, scale(frame.u, (o0 - o1) / 2)));
   const out: HandleSpec[] = [];
   if (hemType === 'open' || hemType === 'closed') {
     const length = Number(v.length ?? 8);
@@ -745,26 +754,26 @@ function sheetHemHandles(body: BodyResult, edge: DisplayEdge, v: Values): Handle
     if (!Number.isFinite(length) || !Number.isFinite(gap)) return [];
     const R = gap / 2;
     const retDir = cleanZero(scale(frame.m, -1));
-    const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, -length), scale(frame.n, 2 * R + T / 2))));
+    const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, -length), scale(n, 2 * R + T / 2))));
     if (finite3(tipAt) && finite3(retDir)) out.push({ key: 'length', at: tipAt, dir: retDir, min: 0.5, step: 0.5 });
     if (hemType === 'open') {
-      const gapAt = cleanZero(add(hingeMid, add(scale(frame.m, -length / 2), scale(frame.n, 2 * R + T))));
-      if (finite3(gapAt) && finite3(frame.n)) out.push({ key: 'gap', at: gapAt, dir: frame.n, min: 0.2, step: 0.5 });
+      const gapAt = cleanZero(add(hingeMid, add(scale(frame.m, -length / 2), scale(n, 2 * R + T))));
+      if (finite3(gapAt) && finite3(n)) out.push({ key: 'gap', at: gapAt, dir: n, min: 0.2, step: 0.5 });
     }
   } else {
     const radius = Number(v.radius ?? (hemType === 'rolled' ? 2.5 : 2));
     const angle = Number(v.angle ?? (hemType === 'rolled' ? 250 : 220));
     if (!Number.isFinite(radius) || !Number.isFinite(angle)) return [];
-    const radAt = cleanZero(add(hingeMid, add(scale(frame.m, radius + T), scale(frame.n, radius))));
+    const radAt = cleanZero(add(hingeMid, add(scale(frame.m, radius + T), scale(n, radius))));
     if (finite3(radAt) && finite3(frame.m)) out.push({ key: 'radius', at: radAt, dir: frame.m, min: 0.5, step: 0.5 });
     if (hemType === 'teardrop') {
       const length = Number(v.length ?? 2);
       const th = angle * Math.PI / 180;
       const cos = Math.cos(th), sin = Math.sin(th);
-      const legDir = cleanZero(add(scale(frame.m, cos), scale(frame.n, sin)));
+      const legDir = cleanZero(add(scale(frame.m, cos), scale(n, sin)));
       const xTip = (radius + T / 2) * sin + length * cos;
       const yTip = radius - (radius + T / 2) * cos + length * sin;
-      const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(frame.n, yTip))));
+      const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xTip), scale(n, yTip))));
       if (Number.isFinite(length) && finite3(tipAt) && finite3(legDir)) {
         out.push({ key: 'length', at: tipAt, dir: legDir, min: 0.2, step: 0.5 });
       }
@@ -789,10 +798,11 @@ export const sheetHemCommand: Command = {
     { key: 'gap', label: 'Gap', kind: 'mm', min: 0.2, step: 0.5, when: (v: Values) => (v.hemType ?? 'open') === 'open' },
     { key: 'radius', label: 'Roll radius', kind: 'mm', min: 0.5, step: 0.5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
     { key: 'angle', label: 'Roll angle', kind: 'deg', min: 185, max: 270, step: 5, when: (v: Values) => v.hemType === 'teardrop' || v.hemType === 'rolled' },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
     { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
     { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
   ],
-  defaults: () => ({ hemType: 'open', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 }),
+  defaults: () => ({ hemType: 'open', direction: 'up', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 }),
   derive: (_ctx, v, changed) => {
     if (!changed.includes('hemType')) return v;
     if (v.hemType === 'teardrop') return { ...v, length: 2, radius: 2, angle: 220 };
@@ -832,6 +842,7 @@ export const sheetHemCommand: Command = {
       ...(hemType === 'open' ? { gap } : {}),
       ...(hemType === 'teardrop' || hemType === 'rolled' ? { radius, angle } : {}),
       ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}),
+      ...(v.direction === 'down' ? { flip: true } : {}),
     };
     return withNode(ctx.doc, node);
   },
@@ -847,19 +858,23 @@ function sheetJogHandles(body: BodyResult, edge: DisplayEdge, v: Values): Handle
   const angle = Number(v.angle ?? 90);
   const o0 = Number(v.o0 ?? 0), o1 = Number(v.o1 ?? 0);
   if (!Number.isFinite(offset) || !Number.isFinite(length) || !Number.isFinite(angle) || !Number.isFinite(o0) || !Number.isFinite(o1)) return [];
+  const flip = v.direction === 'down';
+  const n = flip ? cleanZero(scale(frame.n, -1)) : frame.n;
   const th = Math.max(15, Math.min(90, angle)) * Math.PI / 180;
   const s = Math.sin(th), k = Math.cos(th);
   const minOffset = (2 * R + T) * (1 - k);
+  const minAbs = +(minOffset + 0.2).toFixed(2);
   const riser = Math.max(0, (offset - minOffset) / s);
   const xStepEnd = (2 * R + T) * s + riser * k;
   const mid = scale(add(frame.a, frame.b), 0.5);
-  const hingeMid = cleanZero(o0 === o1 ? mid : add(mid, scale(frame.u, (o0 - o1) / 2)));
+  const baseMid = flip ? add(mid, scale(frame.n, -T)) : mid;
+  const hingeMid = cleanZero(o0 === o1 ? baseMid : add(baseMid, scale(frame.u, (o0 - o1) / 2)));
   const out: HandleSpec[] = [];
-  const offsetAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length * 0.5), scale(frame.n, offset))));
-  if (finite3(offsetAt) && finite3(frame.n)) {
-    out.push({ key: 'offset', at: offsetAt, dir: frame.n, min: +(minOffset + 0.2).toFixed(2), step: 0.5 });
+  const offsetAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length * 0.5), scale(n, offset))));
+  if (finite3(offsetAt) && finite3(n)) {
+    out.push({ key: 'offset', at: offsetAt, dir: n, min: minAbs, step: 0.5, flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs } });
   }
-  const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length), scale(frame.n, offset - T * 0.5))));
+  const tipAt = cleanZero(add(hingeMid, add(scale(frame.m, xStepEnd + length), scale(n, offset - T * 0.5))));
   if (finite3(tipAt) && finite3(frame.m)) {
     out.push({ key: 'length', at: tipAt, dir: frame.m, min: 0.5, step: 0.5 });
   }
@@ -875,6 +890,7 @@ export const sheetJogCommand: Command = {
     { key: 'offset', label: 'Step offset', kind: 'mm', min: 1, step: 0.5 },
     { key: 'length', label: 'Return length', kind: 'mm', min: 0.5, step: 0.5 },
     { key: 'angle', label: 'Bend angle', kind: 'deg', min: 15, max: 90, step: 5 },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
     { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 },
     { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
   ],
@@ -883,7 +899,7 @@ export const sheetJogCommand: Command = {
     const T = p?.body.sheet?.thickness ?? 1.5;
     const R = p?.body.sheet?.bendRadius ?? 2;
     const defaultOffset = Math.max(10, Math.ceil(2 * R + T + 4));
-    return { offset: defaultOffset, length: 15, angle: 90, o0: 0, o1: 0 };
+    return { offset: defaultOffset, length: 15, angle: 90, direction: 'up', o0: 0, o1: 0 };
   },
   steps: ctx => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
@@ -911,6 +927,7 @@ export const sheetJogCommand: Command = {
       length,
       ...(angle !== 90 ? { angle } : {}),
       ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}),
+      ...(v.direction === 'down' ? { flip: true } : {}),
     };
     return withNode(ctx.doc, node);
   },

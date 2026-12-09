@@ -602,6 +602,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...(node.cornerGap !== undefined ? { cornerGap: node.cornerGap } : {}),
         ...(node.gap !== undefined ? { gap: node.gap } : {}),
         ...(node.overlapRatio !== undefined ? { overlapRatio: node.overlapRatio } : {}),
+        ...(node.flip ? { flip: true } : {}),
       };
     }
     case 'sheet-hem': return {
@@ -615,6 +616,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.radius !== undefined ? { radius: node.radius } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.offsets ? { offsets: node.offsets } : {}),
+      ...(node.flip ? { flip: true } : {}),
     };
     case 'sheet-jog': return {
       ...at,
@@ -626,6 +628,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}),
       ...(node.offsets ? { offsets: node.offsets } : {}),
+      ...(node.flip ? { flip: true } : {}),
     };
     case 'sheet-path-flange': {
       const angle = node.angle ?? node.angleDegrees;

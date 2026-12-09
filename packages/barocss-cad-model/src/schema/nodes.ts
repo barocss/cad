@@ -605,6 +605,7 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   cornerGap: DimSchema.optional(),
   gap: DimSchema.optional(),
   overlapRatio: FiniteNumberSchema.optional(),
+  flip: z.boolean().optional(),
 });
 
 export const SheetHemNodeSchema = NodeExtrasSchema.extend({
@@ -617,6 +618,7 @@ export const SheetHemNodeSchema = NodeExtrasSchema.extend({
   radius: DimSchema.optional(),
   angle: FiniteNumberSchema.optional(),
   offsets: Dim2Schema.optional(),
+  flip: z.boolean().optional(),
 });
 
 export const SheetJogNodeSchema = NodeExtrasSchema.extend({
@@ -628,6 +630,7 @@ export const SheetJogNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
   bendRadius: DimSchema.optional(),
   offsets: Dim2Schema.optional(),
+  flip: z.boolean().optional(),
 });
 
 export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({

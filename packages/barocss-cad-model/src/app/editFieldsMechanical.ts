@@ -523,6 +523,17 @@ export function editFieldsMechanical(
       const measure = flangeMeasureEdit(scope?.doc, nodes, i); if (measure) out.push(measure);
       number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as F).length), (n, v) => ({ ...(n as F), length: v }));
       number('angle', 'Angle', '°', n => (n as F).angle ?? (n as F).angleDegrees ?? 90, (n, v) => { const next = { ...(n as F), angle: v }; delete next.angleDegrees; return next; });
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        get: n => self<F>(n).flip ? 'down' : 'up',
+        set: (n, v) => {
+          const next = { ...self<F>(n) };
+          if (v === 'down') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
       if (node.offsets) [0, 1].forEach(k => number('o' + k, k ? 'Offset at end' : 'Offset at start', 'mm', (n, ctx) => ctx.num((n as F).offsets![k]), (n, v) => { const o = [...(n as F).offsets!] as [Dim, Dim]; o[k] = v; return { ...(n as F), offsets: o }; }));
       if (node.cornerOverlap || scope?.doc) {
         out.push({
@@ -604,6 +615,17 @@ export function editFieldsMechanical(
         number('radius', 'Roll radius', 'mm', (n, ctx) => ctx.num((n as H).radius ?? (kind === 'rolled' ? 2.5 : 2)), (n, v) => ({ ...(n as H), radius: v }));
         number('angle', 'Roll angle', '°', n => (n as H).angle ?? (kind === 'rolled' ? 250 : 220), (n, v) => ({ ...(n as H), angle: v }));
       }
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        get: n => self<H>(n).flip ? 'down' : 'up',
+        set: (n, v) => {
+          const next = { ...self<H>(n) };
+          if (v === 'down') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
       return out;
     }
     case 'sheet-jog': {
@@ -611,6 +633,17 @@ export function editFieldsMechanical(
       number('offset', 'Step offset', 'mm', (n, ctx) => ctx.num((n as J).offset ?? 10), (n, v) => ({ ...(n as J), offset: v }));
       number('length', 'Return length', 'mm', (n, ctx) => ctx.num((n as J).length ?? 15), (n, v) => ({ ...(n as J), length: v }));
       number('angle', 'Bend angle', '°', n => (n as J).angle ?? 90, (n, v) => ({ ...(n as J), angle: v }));
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        get: n => self<J>(n).flip ? 'down' : 'up',
+        set: (n, v) => {
+          const next = { ...self<J>(n) };
+          if (v === 'down') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
+      });
       return out;
     }
     case 'sheet-path-flange': {
