@@ -159,8 +159,14 @@ export interface BuildVariantCandidatesOptions {
 
 interface LaneHandle {
   readonly index: number;
-  evaluate(doc: StudioDoc, revision: number): Promise<EvalResult | null>;
+  evaluate(doc: StudioDoc, revision: number, signal?: AbortSignal): Promise<EvalResult | null>;
   dispose(): void;
+}
+
+type ColdBootSerializer = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function isWorkerFailure(result: EvalResult | null): boolean {
+  return Boolean(result && !result.ok && result.error.title === 'Engine worker failed');
 }
 
 const DEFAULT_MAX_LANES = 4;
@@ -1134,14 +1140,61 @@ function computePhysicsSummary(doc: StudioDoc, bodies: readonly BodyResult[]): V
   };
 }
 
-function createDefaultLane(index: number, workerOptions?: EngineClientOptions): LaneHandle {
+function createDefaultLane(
+  index: number,
+  workerOptions: EngineClientOptions | undefined,
+  serializeColdBoot: ColdBootSerializer,
+): LaneHandle {
   if (workerOptions?.createWorker || typeof Worker === 'function') {
     const client = new EngineClient(workerOptions);
+    let warmed = false;
+    let needsRestart = false;
+    let disposed = false;
+    const stopFailure = client.onFailure(() => {
+      needsRestart = true;
+      warmed = false;
+    });
+
+    const runOnce = async (doc: StudioDoc, revision: number, signal?: AbortSignal): Promise<EvalResult | null> => {
+      if (disposed || signal?.aborted) return null;
+      if (needsRestart) {
+        needsRestart = false;
+        warmed = false;
+        if (!client.restart()) return null;
+      }
+      const res = await client.part(doc, revision, 'check');
+      if (isWorkerFailure(res)) {
+        needsRestart = true;
+        warmed = false;
+      } else {
+        warmed = true;
+      }
+      return res;
+    };
+
     return {
       index,
       // `part(..., 'check')` computes exact non-deferred B-Rep mass & volume immediately in the worker.
-      evaluate: (doc, revision) => client.part(doc, revision, 'check'),
-      dispose: () => client.dispose(),
+      // Serialize cold module-worker boots so launching 3–4 lanes does not stampede concurrent script
+      // fetches (`ERR_INSUFFICIENT_RESOURCES`), while warmed lanes execute fully in parallel.
+      evaluate: async (doc, revision, signal) => {
+        if (disposed || signal?.aborted) return null;
+        let res = warmed
+          ? await runOnce(doc, revision, signal)
+          : await serializeColdBoot(() => runOnce(doc, revision, signal));
+        if (isWorkerFailure(res) && !disposed && !signal?.aborted) {
+          // One serialized restart so a transient worker failure never permanently wedges a lane.
+          needsRestart = true;
+          warmed = false;
+          res = await serializeColdBoot(() => runOnce(doc, revision, signal));
+        }
+        return res;
+      },
+      dispose: () => {
+        disposed = true;
+        stopFailure();
+        client.dispose();
+      },
     };
   }
   let syncPortPromise: Promise<CadEnginePort> | null = null;
@@ -1172,6 +1225,7 @@ export class VariantWorkerPool {
   private readonly workerOptions?: EngineClientOptions;
   private readonly createPort?: (laneIndex: number) => CadEnginePort;
   private lanes: LaneHandle[] = [];
+  private coldBootTail: Promise<void> = Promise.resolve();
   private revision = 1;
   private disposed = false;
 
@@ -1185,13 +1239,20 @@ export class VariantWorkerPool {
     this.createPort = options?.createPort;
   }
 
+  private serializeColdBoot<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.coldBootTail;
+    let release!: () => void;
+    this.coldBootTail = new Promise<void>(resolve => { release = resolve; });
+    return prev.then(fn).finally(release);
+  }
+
   private ensureLanes(count: number): LaneHandle[] {
     const wanted = Math.max(1, Math.min(this.maxLanes, count));
     while (this.lanes.length < wanted) {
       const idx = this.lanes.length;
       const lane = this.createPort
         ? wrapPortAsLane(idx, this.createPort(idx))
-        : createDefaultLane(idx, this.workerOptions);
+        : createDefaultLane(idx, this.workerOptions, fn => this.serializeColdBoot(fn));
       this.lanes.push(lane);
     }
     return this.lanes.slice(0, wanted);
@@ -1210,6 +1271,7 @@ export class VariantWorkerPool {
       !candidate.guardValidity ||
       options.signal?.aborted ||
       this.disposed ||
+      (!primary.ok && primary.error?.startsWith('Engine worker failed')) ||
       (primary.ok && (options.skipDfm || primary.dfm.status !== 'fail'))
     ) {
       return primary;
@@ -1294,9 +1356,17 @@ export class VariantWorkerPool {
       };
     }
 
+    let activeLane = lane;
     let evalResult: EvalResult | null;
     try {
-      evalResult = await lane.evaluate(candidateDoc, this.revision++);
+      evalResult = await activeLane.evaluate(candidateDoc, this.revision++, options.signal);
+      if (isWorkerFailure(evalResult) && !options.signal?.aborted && !this.disposed) {
+        const fallbackLane = this.lanes.find(l => l.index !== activeLane.index);
+        if (fallbackLane) {
+          activeLane = fallbackLane;
+          evalResult = await activeLane.evaluate(candidateDoc, this.revision++, options.signal);
+        }
+      }
     } catch (cause) {
       evalResult = {
         ok: false,
@@ -1312,7 +1382,9 @@ export class VariantWorkerPool {
 
     if (!evalResult || !evalResult.ok) {
       const errorMsg = evalResult && !evalResult.ok
-        ? (evalResult.error.hint || evalResult.error.title || evalResult.error.detail)
+        ? (isWorkerFailure(evalResult) && evalResult.error.detail
+          ? `${evalResult.error.title}: ${evalResult.error.detail}`
+          : (evalResult.error.hint || evalResult.error.title || evalResult.error.detail))
         : 'Evaluation cancelled';
       return {
         id: candidate.id,
@@ -1357,7 +1429,7 @@ export class VariantWorkerPool {
       : null;
 
     const evalAdapter = async (probeDoc: StudioDoc) => {
-      const r = await lane.evaluate(probeDoc, this.revision++);
+      const r = await activeLane.evaluate(probeDoc, this.revision++, options.signal);
       return r ?? { ok: false as const, revision: this.revision, error: { title: 'Stopped', hint: '', detail: '' }, wallTime: 0 };
     };
 
@@ -1497,7 +1569,7 @@ export class VariantWorkerPool {
         volumeMm3: Number.isFinite(totals.volume) ? round3(totals.volume) : null,
       };
     } else if (!signal?.aborted) {
-      const baseEval = await activeLanes[0].evaluate(baseDoc, this.revision++);
+      const baseEval = await activeLanes[0].evaluate(baseDoc, this.revision++, signal);
       if (baseEval?.ok) {
         const totals = physicalTotalsOf(baseDoc, baseEval.bodies);
         baseline = {
