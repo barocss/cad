@@ -3,7 +3,7 @@
 import { withNode } from '../doc/graph';
 import {
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
-  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, boundaryFillNodeProblem,
+  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -1370,6 +1370,84 @@ export const reverseSurfaceCommand: Command = {
       parent: refOf(sheet),
     };
     const problem = reverseSurfaceNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};
+
+function unstitchTargetInfo(ctx: Ctx): { body: BodyResult; faceNames: string[] } | null {
+  if (ctx.selection.faces.length > 0) {
+    const firstBodyIdx = ctx.selection.faces[0].body;
+    const sameBody = ctx.selection.faces.every(f => f.body === firstBodyIdx);
+    const body = sameBody ? ctx.bodies[firstBodyIdx] : undefined;
+    if (body && body.mesh.faces.length >= 2) {
+      const names = [...new Set(
+        ctx.selection.faces
+          .map(p => body.mesh.faces[p.face]?.name)
+          .filter((n): n is string => Boolean(n && !n.includes('+'))),
+      )];
+      return { body, faceNames: names };
+    }
+  }
+  const body = selectedBodyList(ctx).find(b => b.mesh.faces.length >= 2);
+  return body ? { body, faceNames: [] } : null;
+}
+
+export const unstitchSurfaceCommand: Command = {
+  id: 'unstitch-surface',
+  label: 'Unstitch surface',
+  icon: 'cad-unstitch-surface',
+  group: 'modify',
+  hint: 'Split a solid or stitched multi-face surface into independent open sheet bodies (or detach selected faces).',
+  keywords: 'unstitch explode unjoin split faces sheet surface separate panels',
+  available: ctx => {
+    const target = unstitchTargetInfo(ctx);
+    return target
+      ? { ok: true }
+      : { ok: false, reason: 'Select a solid or multi-face surface body (2+ faces), or pick faces on one body to detach.' };
+  },
+  steps: ctx => {
+    const target = unstitchTargetInfo(ctx);
+    return [{
+      label: 'Target',
+      text: target
+        ? (target.faceNames.length ? `${target.body.key} (${target.faceNames.length} face${target.faceNames.length === 1 ? '' : 's'} picked)` : `${target.body.key} (${target.body.mesh.faces.length} faces)`)
+        : 'Pick a solid or multi-face surface',
+      done: Boolean(target),
+    }];
+  },
+  fields: ctx => {
+    const target = unstitchTargetInfo(ctx);
+    if (!target || !target.faceNames.length) return [];
+    return [
+      {
+        key: 'scope',
+        label: 'Scope',
+        kind: 'choice',
+        options: [
+          { value: 'selected', label: `Selected faces (${target.faceNames.length})` },
+          { value: 'all', label: `All faces (${target.body.mesh.faces.length})` },
+        ],
+      },
+    ];
+  },
+  defaults: ctx => {
+    const target = unstitchTargetInfo(ctx);
+    return { scope: target?.faceNames.length ? 'selected' : 'all' };
+  },
+  build(ctx, values: Values) {
+    const target = unstitchTargetInfo(ctx);
+    if (!target) throw refusal('VALUE', 'Unstitch surface: select a solid or multi-face surface body (2+ faces) first.');
+    const useSelected = values.scope === 'selected' && target.faceNames.length > 0 && target.faceNames.length < target.body.mesh.faces.length;
+    const pieces = useSelected ? target.faceNames.length + 1 : target.body.mesh.faces.length;
+    const node: Extract<ModelNode, { kind: 'unstitch-surface' }> = {
+      kind: 'unstitch-surface',
+      version: 1,
+      parent: refOf(target.body),
+      ...(useSelected ? { faces: target.faceNames } : {}),
+      ...(pieces > 1 ? { pieces } : {}),
+    };
+    const problem = unstitchSurfaceNodeProblem(node, ctx.doc.nodes);
     if (problem) throw refusal('VALUE', problem);
     return withNode(ctx.doc, node);
   },

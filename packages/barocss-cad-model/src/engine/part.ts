@@ -374,6 +374,12 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       kind: 'reverse-surface',
       target: ref(node.parent),
     };
+    case 'unstitch-surface': return {
+      ...at,
+      kind: 'unstitch-surface',
+      target: ref(node.parent),
+      ...(node.faces?.length ? { faces: node.faces } : {}),
+    };
     case 'boundary-fill': return {
       ...at,
       kind: 'boundary-fill',
@@ -1931,7 +1937,7 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
+  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'unstitch-surface' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 

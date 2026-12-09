@@ -64,6 +64,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'extend-surface': 'cad-extend-surface',
   'cap-surface': 'cad-cap-surface',
   'reverse-surface': 'cad-reverse-surface',
+  'unstitch-surface': 'cad-unstitch-surface',
   'boundary-fill': 'cad-boundary-fill',
   'smooth-screw': 'cad-smooth-screw',
   'fill-feature-pattern': 'cad-pattern-fill',

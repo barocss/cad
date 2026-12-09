@@ -407,6 +407,35 @@ export function reverseSurfaceNodeProblem(
   return null;
 }
 
+const UNSTITCH_SURFACE_ALLOWED = new Set(['kind', 'version', 'parent', 'faces', 'pieces', ...NODE_EXTRA_FIELDS]);
+
+export function unstitchSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'unstitch-surface') return 'Unstitch surface: an unstitch-surface node is required.';
+  const u = unknownFieldsProblem(input, UNSTITCH_SURFACE_ALLOWED, 'Unstitch surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Unstitch surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Unstitch surface parent');
+  if (parentProb) return parentProb;
+  if (input.pieces !== undefined && (!Number.isInteger(input.pieces) || (input.pieces as number) < 1)) {
+    return 'Unstitch surface: pieces must be a positive integer.';
+  }
+  if (input.faces !== undefined) {
+    if (!Array.isArray(input.faces) || input.faces.length > BAND_MAX_EDGES * 4) {
+      return `Unstitch surface: faces must be an array of up to ${BAND_MAX_EDGES * 4} face names.`;
+    }
+    for (const name of input.faces) {
+      if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) {
+        return 'Unstitch surface: exact individual face names are required.';
+      }
+    }
+  }
+  return null;
+}
+
 const BOUNDARY_FILL_ALLOWED = new Set(['kind', 'version', 'tools', 'select', 'consume', ...NODE_EXTRA_FIELDS]);
 
 export function boundaryFillNodeProblem(

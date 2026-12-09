@@ -167,6 +167,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'extend-surface': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}) };
     case 'cap-surface': return { ...node, parent: ref(node.parent) };
     case 'reverse-surface': return { ...node, parent: ref(node.parent) };
+    case 'unstitch-surface': return { ...node, parent: ref(node.parent), ...(node.faces ? { faces: node.faces.map(name) } : {}) };
     case 'boundary-fill': return { ...node, tools: node.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t) };
     // (R12c.6b, D161: the wheels a belt runs on.)
     case 'belt': return { ...node, wheels: [node.wheels[0] + k, node.wheels[1] + k] };

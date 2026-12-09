@@ -20,7 +20,7 @@ import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
   featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
-  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, boundaryFillNodeProblem,
+  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, boundaryFillNodeProblem,
   profileReliefNodeProblem, weldBeadNodeProblem,
   textNodeProblem, textReliefNodeProblem,
 } from '../doc/validate';
@@ -126,6 +126,7 @@ const SPECS: Record<string, Spec> = {
   'extend-surface': { version: 'any', parent: 'ref', 'edges?': 'any', 'side?': 'enum:u-min|u-max|v-min|v-max', distance: 'dim', 'mode?': 'enum:linear|natural' },
   'cap-surface': { version: 'any', parent: 'ref', 'mode?': 'enum:solid|sheet' },
   'reverse-surface': { version: 'any', parent: 'ref' },
+  'unstitch-surface': { version: 'any', parent: 'ref', 'faces?': 'any', 'pieces?': 'int' },
   'boundary-fill': { version: 'any', tools: 'any', 'select?': 'any', 'consume?': 'bool' },
   'text-relief': { parent: 'ref', faces: 'names1', text: 'text', font: 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', tolerance: 'num', 'tracking?': 'dim' },
   'profile-relief': { parent: 'ref', faces: 'names1', sketches: 'sketches1', depth: 'dim', mode: 'enum:emboss|engrave', 'clearance?': 'num' },
@@ -367,6 +368,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'extend-surface') return extendSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'cap-surface') return capSurfaceNodeProblem(node, nodes);
   if (kind === 'reverse-surface') return reverseSurfaceNodeProblem(node, nodes);
+  if (kind === 'unstitch-surface') return unstitchSurfaceNodeProblem(node, nodes);
   if (kind === 'boundary-fill') return boundaryFillNodeProblem(node, nodes, parameters);
   if (kind === 'text-relief') return textReliefNodeProblem(node, parameters);
   if (kind === 'profile-relief') return profileReliefNodeProblem(node, nodes, parameters);
