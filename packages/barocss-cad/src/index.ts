@@ -2081,3 +2081,16 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAssemblyClearanceMatrix,
+  sweepMotionClearance,
+  type RigidPlacement,
+  type ClearanceComponent,
+  type ClearanceStatus,
+  type ClearancePairReport,
+  type AssemblyClearanceOptions,
+  type AssemblyClearanceMatrixReport,
+  type MotionClearanceFrame,
+  type MotionFrameClearanceSummary,
+  type MotionClearanceSweepReport,
+} from './analysis/assembly-clearance.js';
