@@ -2116,3 +2116,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAashtoReliabilityZR,
+  evaluateAashto1993Log10W18,
+  solveRequiredStructuralNumber,
+  analyzeFlexiblePavementAashto,
+  type PavementLayerInput,
+  type FlexiblePavementInput,
+  type FlexiblePavementResult,
+} from './analysis/pavement-asphalt-aashto.js';
