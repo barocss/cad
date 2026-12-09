@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluatePowerTransformer,
+  type TransformerCoreMaterial,
+  type TransformerDesignInput,
+  type TransformerDesignResult,
+} from './analysis/transformer-core-winding.js';
