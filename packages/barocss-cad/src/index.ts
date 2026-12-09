@@ -2085,3 +2085,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  STRUCTURAL_ADHESIVES,
+  analyzeSingleLapAdhesiveJoint,
+  analyzeDoubleLapAdhesiveJoint,
+  type StructuralAdhesiveId,
+  type StructuralAdhesiveMaterial,
+  type AdhesiveStressProfilePoint,
+  type SingleLapAdhesiveJointSpec,
+  type SingleLapAdhesiveJointResult,
+  type DoubleLapAdhesiveJointSpec,
+  type DoubleLapAdhesiveJointResult,
+} from './analysis/adhesive-bonded-joint.js';
