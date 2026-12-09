@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computePlateGirderKv,
+  computePlateGirderCv2,
+  analyzePlateGirderShear,
+  type PlateGirderShearInput,
+  type PlateGirderShearResult,
+} from './analysis/steel-plate-girder-shear.js';
