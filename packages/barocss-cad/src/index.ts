@@ -2099,3 +2099,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCycloidalDrive,
+  type CycloidalDriveInput,
+  type CycloidalDriveResult,
+} from './machine/cycloidal-drive.js';
