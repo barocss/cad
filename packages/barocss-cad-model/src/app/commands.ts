@@ -72,7 +72,7 @@ import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { roundFaceAxis } from './measure';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
-import { isHollowed, planLattice } from '../print/lattice';
+import { isHollowed, planLattice, type TpmsKind } from '../print/lattice';
 import { allPrinterProfiles, printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
 import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
@@ -1441,10 +1441,20 @@ const allCommands: Command[] = [
   },
   {
     // AM7b (O57): a gyroid lattice inside a part hollowed for printing — a separate mesh body, the shell's B-rep exact, drains for each empty region.
-    id: 'lattice', label: 'Fill with a lattice', icon: 'cad-shell', hint: 'Fill a hollowed part with a gyroid lattice: a separate mesh body inside the exact wall, with a drain into each empty region', group: 'modify', keywords: 'print lattice infill gyroid tpms hollow cavity strength light weight',
+    id: 'lattice', label: 'Fill with a lattice', icon: 'cad-shell', hint: 'Fill a hollowed part with a TPMS lattice (Gyroid, Schwarz-P, Diamond, or Lidinoid): a separate mesh body inside the exact wall, with a drain into each empty region', group: 'modify', keywords: 'print lattice infill gyroid schwarz diamond lidinoid tpms hollow cavity strength light weight',
     available: ctx => ctx.bodies.length !== 1 ? no(ctx.bodies.length ? 'The part has several bodies: the lattice fills one hollowed body.' : 'There is no body to fill.') : isHollowed(ctx.doc) ? ok : no('Hollow the part for printing first: the lattice fills its closed shell.'),
-    fields: () => [{ key: 'cell', label: 'Cell', kind: 'mm' }, { key: 'thickness', label: 'Band k', kind: 'number' }, { key: 'h', label: 'Voxel', kind: 'mm' }],
-    defaults: () => ({ cell: 8, thickness: 0.6, h: 0.5 }),
+    fields: () => [
+      { key: 'kind', label: 'TPMS type', kind: 'choice', options: [
+        { value: 'gyroid', label: 'Gyroid' },
+        { value: 'schwarz-p', label: 'Schwarz-P' },
+        { value: 'schwarz-d', label: 'Diamond (Schwarz-D)' },
+        { value: 'lidinoid', label: 'Lidinoid' },
+      ] },
+      { key: 'cell', label: 'Cell', kind: 'mm' },
+      { key: 'thickness', label: 'Band k', kind: 'number' },
+      { key: 'h', label: 'Voxel', kind: 'mm' },
+    ],
+    defaults: () => ({ kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 }),
     handles: (ctx, v) => {
       const target = ctx.bodies[0];
       const cell = Number(v.cell);
@@ -1453,7 +1463,12 @@ const allCommands: Command[] = [
       const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
       return [{ key: 'cell', at: [cx + cell, cy, max[2]], dir: [1, 0, 0], min: 2, step: 1 }];
     },
-    build: (ctx, v) => planLattice(ctx.doc, ctx.bodies, { cell: Number(v.cell), k: Number(v.thickness), h: Number(v.h) }).doc,
+    build: (ctx, v) => planLattice(ctx.doc, ctx.bodies, {
+      kind: (v.kind === 'schwarz-p' || v.kind === 'schwarz-d' || v.kind === 'lidinoid' ? v.kind : 'gyroid') as TpmsKind,
+      cell: Number(v.cell),
+      k: Number(v.thickness),
+      h: Number(v.h),
+    }).doc,
   },
   {
     // AM6 (O51): a part too big for the printer's bed, cut into the fewest even pieces that fit, with dowels or plugs.
