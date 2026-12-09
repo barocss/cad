@@ -2104,3 +2104,17 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateAsce7EquivalentLateralForce,
+  computeRayleighPeriod,
+  cqcCorrelationCoefficient,
+  combineModalResponses,
+  type SeismicStoryInput,
+  type Asce7ElfInput,
+  type SeismicStoryForceResult,
+  type Asce7ElfResult,
+  type RayleighStoryPoint,
+  type RayleighPeriodResult,
+  type ModalResponseEntry,
+  type ModalCombinationResult,
+} from './analysis/structural-seismic-modal.js';
