@@ -148,6 +148,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'ruled-surface': return `Ruled surface ${n(node.length)}${node.draftAngle ? ` · ${node.draftAngle}°` : ''}`;
     case 'trim-surface': return 'Trim surface';
     case 'extend-surface': return `Extend surface ${n(node.distance)}`;
+    case 'cap-surface': return node.mode === 'sheet' ? 'Cap surface (sheet)' : 'Cap holes -> solid';
     case 'boundary-fill': return 'Boundary fill solid';
     case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
     case 'profile-relief': return `${node.mode === 'emboss' ? 'Profile emboss' : 'Profile engrave'} ${n(node.depth)} on ${node.faces[0]}`;

@@ -1543,6 +1543,25 @@ export function editFieldsCore(
         });
       }
       break;
+    case 'cap-surface':
+      out.push({
+        kind: 'choice',
+        key: 'mode',
+        label: 'Result',
+        options: [
+          { value: 'solid', label: 'Solid (close volume)' },
+          { value: 'sheet', label: 'Sheet (keep surface)' },
+        ],
+        get: n => (self<typeof node>(n).mode === 'sheet' ? 'sheet' : 'solid'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'sheet') next.mode = 'sheet';
+          else delete next.mode;
+          return replace(n, i, next);
+        },
+      });
+      break;
     case 'subd':
       out.push({
         kind: 'choice',

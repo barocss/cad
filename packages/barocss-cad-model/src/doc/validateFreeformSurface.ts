@@ -372,6 +372,25 @@ export function extendSurfaceNodeProblem(
   return null;
 }
 
+const CAP_SURFACE_ALLOWED = new Set(['kind', 'version', 'parent', 'mode', ...NODE_EXTRA_FIELDS]);
+
+export function capSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'cap-surface') return 'Cap surface: a cap-surface node is required.';
+  const u = unknownFieldsProblem(input, CAP_SURFACE_ALLOWED, 'Cap surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Cap surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Cap surface parent');
+  if (parentProb) return parentProb;
+  if (input.mode !== undefined && input.mode !== 'solid' && input.mode !== 'sheet') {
+    return 'Cap surface: mode must be "solid" or "sheet".';
+  }
+  return null;
+}
+
 const BOUNDARY_FILL_ALLOWED = new Set(['kind', 'version', 'tools', 'select', 'consume', ...NODE_EXTRA_FIELDS]);
 
 export function boundaryFillNodeProblem(

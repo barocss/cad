@@ -48,6 +48,7 @@ import {
   ruledSurfaceCommand,
   trimSurfaceCommand,
   extendSurfaceCommand,
+  capSurfaceCommand,
   boundaryFillCommand,
   splitFaceCommand,
 } from './freeformSurfaceCommands';
@@ -697,6 +698,7 @@ const allCommands: Command[] = [
   ruledSurfaceCommand,
   trimSurfaceCommand,
   extendSurfaceCommand,
+  capSurfaceCommand,
   boundaryFillCommand,
   convertToSubdCommand,
   splitFaceCommand,

@@ -61,6 +61,7 @@
     "surface-revolve": "test/authored-features.test.ts",
     "surface-loft": "test/authored-features.test.ts",
     "surface-sweep": "test/authored-features.test.ts",
+    "cap-surface": "test/authored-features.test.ts",
     "offset-surface": "test/authored-features.test.ts",
     "ruled-surface": "test/authored-features.test.ts",
     "trim-surface": "test/authored-features.test.ts",

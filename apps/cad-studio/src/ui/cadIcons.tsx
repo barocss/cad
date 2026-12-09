@@ -386,6 +386,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-trim-surface': <>{face('M3.5 15L11.5 5.5l2.5 2L6 17z', 0, true)}{ghost('M14 7.5l6.5 5-8 9.5-6.5-5')}{line('M3.5 15L11.5 5.5l2.5 2L6 17z')}{ac('M4.5 19L17.5 5.5')}</>,
   // Extend surface: an open sheet boundary extended smoothly outward.
   'cad-extend-surface': <>{face('M3.5 15.5l7.5-9 4 3-7.5 9z', TONE.left)}{face('M11 6.5c2.8 1.5 5.2 2.5 8 3l-4 5c-2.5-.8-5.2-1.8-7.5-3.5z', 0, true)}{line('M3.5 15.5l7.5-9 8 3-4 5-7.5 4z')}{ac('M15 9.5l5.5-2.5M18 6l2.5 1-1 2.5')}</>,
+  'cad-cap-surface': <>{face('M6 9.5V17.5C6 19.2 8.7 20.5 12 20.5C15.3 20.5 18 19.2 18 17.5V9.5', TONE.left)}{line('M6 9.5V17.5C6 19.2 8.7 20.5 12 20.5C15.3 20.5 18 19.2 18 17.5V9.5')}{face('M6 8.5C6 6.8 8.7 5.5 12 5.5C15.3 5.5 18 6.8 18 8.5C18 10.2 15.3 11.5 12 11.5C8.7 11.5 6 10.2 6 8.5z', 0, true)}{ac('M6 8.5C6 6.8 8.7 5.5 12 5.5C15.3 5.5 18 6.8 18 8.5C18 10.2 15.3 11.5 12 11.5C8.7 11.5 6 10.2 6 8.5z')}{ac('M12 2.5V6.5M10 4.8L12 6.5L14 4.8')}</>,
   // Boundary fill: intersecting surfaces materialized into a watertight solid core.
   'cad-boundary-fill': <>{ghost('M3 14.5C7 6 14 5.5 21 10.5')}{block(0.18, 0.25, 0.15, 0.78, 0.78, 0.72)}{face(isoPath([[0.18, 0.25, 0.72], [0.78, 0.25, 0.72], [0.78, 0.78, 0.72], [0.18, 0.78, 0.72]]), 0, true)}{ac('M5.5 11.5h13')}</>,
   // Smooth screw: a twisted helical loft shaft.

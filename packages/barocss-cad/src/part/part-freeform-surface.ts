@@ -36,6 +36,10 @@ import {
   sweepSurfaceSheet, SurfaceSweepError,
   type SurfaceSweepOrientation, type SweepSurfaceSheetReport,
 } from '../features/surface-sweep.js';
+import {
+  capSurfaceSheet, CapSurfaceError,
+  type CapSurfaceMode, type CapSurfaceSheetReport,
+} from '../features/cap-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -49,6 +53,8 @@ const isPoint3 = (v: unknown): v is Point =>
 export type {
   BoundaryFillResult,
   BoundaryFillSelect,
+  CapSurfaceMode,
+  CapSurfaceSheetReport,
   ExtendBoundarySide,
   ExtendSurfaceMode,
   ExtendSurfaceReport,
@@ -645,6 +651,33 @@ export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceSweep: out.report }] };
     } catch (cause) {
       if (cause instanceof SurfaceSweepError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const CAP_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'mode', 'suppressed']);
+
+export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!CAP_SURFACE_KEYS.has(key)) fail('INPUT', `cap-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string' || !f.target.length) {
+    fail('INPUT', 'cap-surface requires target: open sheet body id');
+  }
+  const mode = (f.mode ?? 'solid') as CapSurfaceMode;
+  if (mode !== 'solid' && mode !== 'sheet') {
+    fail('PARAMETER', 'cap-surface mode must be "solid" or "sheet"');
+  }
+  const targetBrep = singleBrepFromRef(t, f.target as string, 'cap-surface target', true);
+
+  return () => {
+    try {
+      const out = capSurfaceSheet({ id: at, brep: targetBrep, mode });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, capSurface: out.report }] };
+    } catch (cause) {
+      if (cause instanceof CapSurfaceError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

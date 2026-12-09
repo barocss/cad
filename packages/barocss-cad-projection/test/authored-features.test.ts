@@ -351,3 +351,12 @@ test('authored surface-sweep projects cleanly to SVG and PNG', async () => {
     { id: 'tube', kind: 'surface-sweep', profile: 'prof', path: 'spine', endScale: 0.7 },
   ]), 1);
 });
+
+test('authored cap-surface projects cleanly to SVG and PNG', async () => {
+  await assertProjected('cap-surface', doc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] },
+    { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'duct', kind: 'surface-loft', sections: ['s0', 's1'] },
+    { id: 'solidDuct', kind: 'cap-surface', target: 'duct' },
+  ]), 1);
+});
