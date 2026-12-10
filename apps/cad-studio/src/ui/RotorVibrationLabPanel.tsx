@@ -30,13 +30,14 @@ import {
   type PsdProfilePresetId,
   type ShockPresetId,
 } from './randomVibSrsPanelModel';
+import { MbdNvhSection } from './MbdNvhSection';
 
 export interface RotorVibrationLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type RotorVibTab = 'iso-rotor' | 'vibration-isolation' | 'psd-srs';
+type RotorVibTab = 'iso-rotor' | 'vibration-isolation' | 'psd-srs' | 'mbd-nvh';
 
 export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
   const [tab, setTab] = useState<RotorVibTab>('iso-rotor');
@@ -216,6 +217,13 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
           cadTabId="rotor-psd-srs"
         >
           PSD/SRS
+        </DockTab>
+        <DockTab
+          active={tab === 'mbd-nvh'}
+          onClick={() => setTab('mbd-nvh')}
+          cadTabId="rotor-mbd-nvh"
+        >
+          MBD/NVH
         </DockTab>
       </DockTabs>
 
@@ -455,7 +463,7 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'psd-srs' ? (
         <div className="flex flex-col gap-2.5" data-psd-srs-panel="true">
           <InspectorSection
             title="Random Vibration (Miles &amp; Steinberg)"
@@ -690,6 +698,8 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <MbdNvhSection />
       )}
     </div>
   );

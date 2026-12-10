@@ -43,6 +43,7 @@ import {
   runEmiEnclosureShieldingCalc,
   runRfTransmissionLineCalc,
 } from './ecadRfEmiPanelModel';
+import { FdtdAntennaSection } from './FdtdAntennaSection';
 
 export interface EcadMcadHarnessLabPanelProps {
   doc: StudioDoc;
@@ -819,6 +820,8 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
               </MetricGrid>
             )}
           </InspectorSection>
+
+          <FdtdAntennaSection />
         </div>
       )}
     </div>
