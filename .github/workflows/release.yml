@@ -45,11 +45,20 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify release manifest & SemVer
-        run: node scripts/release-notes.mjs --check
+        run: |
+          node scripts/release-notes.mjs --check
+          pnpm check:release
 
-      - name: Type-check and build workspace
+      - name: Type-check, build libraries & audit packed tarballs
         run: |
           pnpm type-check
+          pnpm --filter @barocss/cad build:library
+          pnpm --filter @barocss/cad-projection build:library
+          pnpm --filter @barocss/cad-projection test:consumer:smoke
+          pnpm --filter @barocss/gpu build:library
+          pnpm --filter @barocss/viewer build:library
+          pnpm --filter @barocss/cad-react build:library
+          pnpm check:release:pack
           pnpm build
 
       - name: Generate release notes
@@ -63,7 +72,7 @@ jobs:
       - name: Publish packages to npm (OIDC Trusted Publishing)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm == true }}
         run: |
-          for pkg in packages/barocss-cad packages/barocss-cad-model packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+          for pkg in packages/barocss-cad packages/barocss-cad-model packages/barocss-cad-projection packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
             pnpm --dir "$pkg" publish --access public --provenance --no-git-checks
           done
 

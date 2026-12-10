@@ -53,12 +53,22 @@ export function PartInspector({ initialDoc }) {
   const selection = useCadSelection();
   return (
     <>
-      <CadViewport snapshot={snapshot} width={640} height={480} />
+      <CadViewport
+        snapshot={snapshot}
+        width={640}
+        height={480}
+        autoFit
+        fallbackTo2D
+        budget="production"
+        onPick={hit => console.log(hit?.ref)}
+      />
       <CadDrawing snapshot={snapshot} view="iso" hiddenLines width={500} height={400} />
     </>
   );
 }
 ```
+
+`<CadViewport />` automatically falls back to `<CadDrawing view="iso" hiddenLines />` when WebGPU is unavailable (`fallbackTo2D={true}`), keeps the WebGPU context alive across theme/background and `interactive` toggles, and defaults snapshot uploads to the `'production'` display-mesh budget.
 
 ## Scripts
 
