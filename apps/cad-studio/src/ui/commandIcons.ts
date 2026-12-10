@@ -90,6 +90,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   handwheel: 'cad-handwheel',
   bellcrank: 'cad-bellcrank',
   'jaw-coupling': 'cad-jaw-coupling',
+  'wing-nut': 'cad-wing-nut',
   't-slot-nut': 'cad-t-slot-nut',
   turnbuckle: 'cad-turnbuckle',
   'surface-patch': 'cad-surface-patch',

@@ -377,7 +377,7 @@ export const PARTS_HARDWARE_SPLITS: readonly RibbonSplitSpec[] = [
     primaryId: 'fastener',
     label: 'Fasteners & Anchors',
     sectionTitle: 'Fasteners & Anchors',
-    menuIds: ['fastener', 'eye-bolt', 't-slot-nut'],
+    menuIds: ['fastener', 'eye-bolt', 't-slot-nut', 'wing-nut'],
   },
   {
     id: 'parts-handles',
@@ -515,6 +515,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   bellcrank: 'Bellcrank',
   turnbuckle: 'Turnbuckle',
   'jaw-coupling': 'Jaw Coupling',
+  'wing-nut': 'Wing Nut',
   'convert-mesh-to-cad': 'To B-Rep',
   'fit-mesh-section': 'Fit Section',
   decimate: 'Simplify',

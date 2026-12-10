@@ -25,6 +25,7 @@ import { buildClevisFork } from './clevis-fork.js';
 import { buildTurnbuckle, type TurnbuckleStyle } from './turnbuckle.js';
 import { buildJawCoupling } from './jaw-coupling.js';
 import { buildPillowBlock } from './pillow-block.js';
+import { buildWingNut } from './wing-nut.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -771,6 +772,46 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             boltHoleDiameter,
             boltSlotLength,
             greaseBossHeight,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'wing-nut': {
+      const boreDiameter = f.boreDiameter === undefined ? 8 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const boreDepth = f.boreDepth === undefined ? 0 : dim(f.boreDepth as CadPartDim, 'boreDepth');
+      const hubDiameter = dim(f.hubDiameter as CadPartDim, 'hubDiameter', true);
+      const hubHeight = dim(f.hubHeight as CadPartDim, 'hubHeight', true);
+      const flangeDiameter = f.flangeDiameter === undefined ? 22 : dim(f.flangeDiameter as CadPartDim, 'flangeDiameter');
+      const flangeHeight = f.flangeHeight === undefined ? 2.5 : dim(f.flangeHeight as CadPartDim, 'flangeHeight');
+      const wingSpan = dim(f.wingSpan as CadPartDim, 'wingSpan', true);
+      const wingHeight = dim(f.wingHeight as CadPartDim, 'wingHeight', true);
+      const wingThickness = dim(f.wingThickness as CadPartDim, 'wingThickness', true);
+      const wingTipRadius = f.wingTipRadius === undefined ? 6.5 : dim(f.wingTipRadius as CadPartDim, 'wingTipRadius', true);
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'wing-nut rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildWingNut(
+          {
+            boreDiameter,
+            boreDepth,
+            hubDiameter,
+            hubHeight,
+            flangeDiameter,
+            flangeHeight,
+            wingSpan,
+            wingHeight,
+            wingThickness,
+            wingTipRadius,
           },
           at,
           fail,

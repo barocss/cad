@@ -600,6 +600,34 @@ const CORNER_BRACKET_DEFAULTS_BASE: Readonly<Record<string, string | number>> = 
   rotation: 0,
 };
 
+const WING_NUT_FIELDS: readonly Field[] = [
+  { key: 'boreDiameter', label: 'Bore Ø (0: solid)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'boreDepth', label: 'Bore depth (0: thru)', kind: 'mm', min: 0, step: 1, when: v => Number(v.boreDiameter ?? 0) > 0 },
+  { key: 'hubDiameter', label: 'Hub Ø', kind: 'mm', min: 6 },
+  { key: 'hubHeight', label: 'Hub height', kind: 'mm', min: 4 },
+  { key: 'flangeHeight', label: 'Washer flange height (0: none)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'flangeDiameter', label: 'Washer flange Ø', kind: 'mm', min: 8, when: v => Number(v.flangeHeight ?? 0) > 0 },
+  { key: 'wingSpan', label: 'Wing span', kind: 'mm', min: 16 },
+  { key: 'wingHeight', label: 'Wing height', kind: 'mm', min: 6 },
+  { key: 'wingThickness', label: 'Wing thickness', kind: 'mm', min: 1.5, step: 0.5 },
+  { key: 'wingTipRadius', label: 'Wing tip radius', kind: 'mm', min: 1.5, step: 0.5 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const WING_NUT_DEFAULTS_BASE: Readonly<Record<string, number>> = {
+  boreDiameter: 8,
+  boreDepth: 0,
+  hubDiameter: 18,
+  hubHeight: 14,
+  flangeDiameter: 22,
+  flangeHeight: 2.5,
+  wingSpan: 42,
+  wingHeight: 22,
+  wingThickness: 5,
+  wingTipRadius: 6.5,
+  rotation: 0,
+};
+
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
 const TORUS_FIELDS: readonly Field[] = [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, ...at];
@@ -1729,6 +1757,64 @@ export const primitives: Command[] = [
         boltDiameter: boltD,
         slotLength: slotL,
         holesPerLeg,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'wing-nut',
+    label: 'Wing Nut',
+    icon: 'cad-wing-nut',
+    hint: 'An ergonomic butterfly wing nut with central tapped barrel, optional seating washer flange, and twin sweeping rounded grip wings',
+    group: 'create',
+    keywords: 'wing nut butterfly thumb nut fastener hand clamp quick release din 315 hardware',
+    available: () => ok,
+    fields: () => WING_NUT_FIELDS,
+    defaults: ctx => ({
+      ...WING_NUT_DEFAULTS_BASE,
+      ...beside(ctx, 28),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [hubD, hubH, span, wingH, _wingT, rotDeg, x, y, zz] = n(
+        v,
+        'hubDiameter', 'hubHeight', 'wingSpan', 'wingHeight', 'wingThickness', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const tipR = Number(v.wingTipRadius ?? 6.5);
+      return [
+        puck([x, y, zz]),
+        arrow('wingSpan', [x + rx[0] * (span / 2), y + rx[1] * (span / 2), zz + Math.max(4, wingH - tipR)], rx, { scale: 2, min: hubD + 8 }),
+        arrow('wingHeight', [x + rx[0] * (span / 2 - tipR), y + rx[1] * (span / 2 - tipR), zz + wingH], Z, { scale: 1, min: Math.ceil(hubH * 0.85) }),
+        arrow('hubDiameter', [x + ry[0] * (hubD / 2), y + ry[1] * (hubD / 2), zz + hubH * 0.5], ry, { scale: 2, min: 6 }),
+        arrow('hubHeight', [x, y, zz + hubH], Z, { scale: 1, min: 4 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const [boreD, boreDepth, hubD, hubH, flD, flH, span, wingH, wingT, tipR, rot, x, y, zz] = n(
+        v,
+        'boreDiameter', 'boreDepth', 'hubDiameter', 'hubHeight',
+        'flangeDiameter', 'flangeHeight', 'wingSpan', 'wingHeight', 'wingThickness', 'wingTipRadius',
+        'rotation', 'x', 'y', 'z',
+      );
+      if (!(hubD >= 6 && hubH >= 4 && span >= hubD + 8 && wingH >= hubH * 0.85 && wingT >= 1.5 && tipR >= 1.5)) {
+        throw refusal('PRIMITIVE_SIZE', 'Wing Nut requires hub Ø ≥ 6 mm, hub height ≥ 4 mm, span ≥ hub Ø + 8 mm, and wing thickness ≥ 1.5 mm.');
+      }
+      return withNode(ctx.doc, {
+        kind: 'wing-nut',
+        boreDiameter: boreD,
+        ...(boreD > 0 && boreDepth > 0 ? { boreDepth } : {}),
+        hubDiameter: hubD,
+        hubHeight: hubH,
+        ...(flH > 0 && flD > hubD + 0.4 ? { flangeDiameter: flD, flangeHeight: flH } : { flangeHeight: 0 }),
+        wingSpan: span,
+        wingHeight: wingH,
+        wingThickness: wingT,
+        wingTipRadius: tipR,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

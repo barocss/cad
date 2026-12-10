@@ -83,7 +83,8 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || (node?.kind === 'turnbuckle' && f.key === 'rotation')
     || (node?.kind === 'jaw-coupling' && (f.key === 'jawCount' || f.key === 'jawFillRatio' || f.key === 'rotation'))
     || (node?.kind === 'pillow-block' && f.key === 'rotation')
-    || (node?.kind === 'frame-corner-bracket' && f.key === 'rotation');
+    || (node?.kind === 'frame-corner-bracket' && f.key === 'rotation')
+    || (node?.kind === 'wing-nut' && f.key === 'rotation');
 }
 
 function samePath(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {
