@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeThieleEffectiveness,
+  analyzeFixedBedCatalyticReactor,
+  type CatalystPelletGeometry,
+  type DiffusionRegime,
+  type CatalyticReactorInput,
+  type CatalyticReactorResult,
+} from './analysis/fixed-bed-catalytic-reactor.js';
