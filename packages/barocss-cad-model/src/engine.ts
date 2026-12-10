@@ -136,3 +136,13 @@ export {
   type CodeCadEmitOptions,
   type CodeCadDiffReport,
 } from './io/codeCadDsl';
+
+export {
+  applyDirectEditToHistory,
+  promoteDirectEditToParameter,
+  freezeHistoryToBaseFeature,
+  type DirectHistoryAction,
+  type DirectHistoryOptions,
+  type DirectHistoryResult,
+  type FreezeHistoryResult,
+} from './engine/directHistoryBridge';
