@@ -433,6 +433,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sharp-edges': <>{block(0.08, 0.08, 0.08, 0.92, 0.92, 0.85)}{ac(isoPath([[0.08, 0.08, 0.85], [0.92, 0.08, 0.85], [0.92, 0.92, 0.85]]))}{dots([iso([0.92, 0.08, 0.85])])}</>,
   // Remove history: collapsing upstream feature steps into one standalone base solid.
   'cad-remove-history': <>{ghost('M3 6.5h4.2M3 10.5h4.2M3 14.5h3.5')}{arrow([7.2, 11.5], [10.8, 11.5])}<g transform="translate(7.4 4.2) scale(0.64)">{block(0, 0, 0, 1, 1, 1, { accent: () => true })}</g></>,
+  // Plastic rest: a flat raised/stepped mounting landing pad on an enclosure wall.
+  'cad-plastic-rest': <>{block(0, 0, 0, 1, 1, 0.34)}{block(0.2, 0.2, 0.34, 0.8, 0.8, 0.78, { accent: i => i === 2 })}{ac(isoPath([[0.32, 0.32, 0.78], [0.68, 0.32, 0.78], [0.68, 0.68, 0.78], [0.32, 0.68, 0.78]]))}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

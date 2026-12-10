@@ -87,3 +87,4 @@ export * from './app/pipingHvacStress';
 export * from './app/openCadScriptingStress';
 export * from './app/compositePlyDrapingStress';
 export * from './app/parametricShowcaseModels';
+export { PLACE_ON_FACE } from './app/placeOnFaceCommand';
