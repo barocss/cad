@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBoltedPryingAisc,
+  type PryingGoverningLimitState,
+  type BoltedPryingAiscInput,
+  type BoltedPryingAiscResult,
+} from './analysis/structural-steel-bolted-prying-aisc.js';
