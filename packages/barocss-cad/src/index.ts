@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeShrinkingCoreTimeS,
+  analyzeShrinkingCoreLeaching,
+  type ShrinkingCoreControlStep,
+  type ShrinkingCoreInput,
+  type ShrinkingCoreResult,
+} from './analysis/shrinking-core-leaching.js';
