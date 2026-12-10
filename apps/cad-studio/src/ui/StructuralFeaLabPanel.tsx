@@ -58,6 +58,7 @@ import {
   type CurvedBeamPresetId,
   type FlatPlatePresetId,
 } from './platesCurvedBeamsPanelModel';
+import { LiveHexFeaSection } from './LiveHexFeaSection';
 
 export interface StructuralFeaLabPanelProps {
   doc: StudioDoc;
@@ -65,9 +66,11 @@ export interface StructuralFeaLabPanelProps {
 }
 
 type StructuralLabTab = 'fea' | 'fatigue-fracture' | 'stress-rosette' | 'plates-beams';
+type FeaSubMode = 'scenarios' | 'live-hex';
 
-export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) {
+export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelProps) {
   const [tab, setTab] = useState<StructuralLabTab>('fea');
+  const [feaSubMode, setFeaSubMode] = useState<FeaSubMode>('scenarios');
   const [scenario, setScenario] = useState<StructuralFeaScenarioSpec>(STRUCTURAL_FEA_SCENARIOS[0]);
   const [report, setReport] = useState<StructuralFeaStressReport | null>(null);
 
@@ -315,6 +318,30 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
       </DockTabs>
 
       {tab === 'fea' ? (
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={feaSubMode === 'scenarios' ? 'secondary' : 'outline'}
+              onClick={() => setFeaSubMode('scenarios')}
+              data-cad-tab="fea-sub-scenarios"
+            >
+              Benchmarks
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={feaSubMode === 'live-hex' ? 'secondary' : 'outline'}
+              onClick={() => setFeaSubMode('live-hex')}
+              data-cad-tab="fea-sub-live-hex"
+            >
+              Live Hex FEA
+            </Button>
+          </div>
+          {feaSubMode === 'live-hex' ? (
+            <LiveHexFeaSection doc={doc} />
+          ) : (
         <InspectorSection title="Matrix-Free Structural FEA">
           <MetricGrid>
             <MetricCard
@@ -366,6 +393,8 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
             </div>
           )}
         </InspectorSection>
+          )}
+        </div>
       ) : tab === 'fatigue-fracture' ? (
         <div className="flex flex-col gap-2.5" data-cad-panel="fatigue-fracture">
           <InspectorSection title="ASTM E1049 Rainflow &amp; Paris Law Inputs">
