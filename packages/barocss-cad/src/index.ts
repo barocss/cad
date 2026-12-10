@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRockMassQValue,
+  analyzeTunnelSupportQSystem,
+  type TunnelSupportCategory,
+  type TunnelQSystemInput,
+  type TunnelQSystemResult,
+} from './analysis/tunnel-support-q-system.js';
