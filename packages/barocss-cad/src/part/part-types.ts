@@ -1019,6 +1019,8 @@ export type CadPartFeature = Base & (
     readonly rollOver?: boolean;
     readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
   }
+  /** Auto-Defeature (#2192 Item 3): batch removes small holes, fillets, chamfers, pockets, and bosses below thresholds while honoring `keepFaces`. */
+  | { readonly kind: 'defeature'; readonly target: string; readonly removeHoles?: boolean | { readonly maxDiameter?: number; readonly includeThrough?: boolean; readonly includeBlind?: boolean }; readonly removeFillets?: boolean | { readonly maxRadius?: number }; readonly removeChamfers?: boolean | { readonly maxWidth?: number }; readonly removePockets?: boolean | { readonly maxDepth?: number }; readonly removeBosses?: boolean | { readonly maxDiameter?: number }; readonly keepFaces?: readonly string[] }
 );
 /**
  * A sheet's K (R12.4, D120): one `kFactor` for every bend, or a `bendTable` (rows of T, R, angle → K, BA or BD, each
