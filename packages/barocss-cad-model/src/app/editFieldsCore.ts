@@ -170,6 +170,7 @@ const BLEND_SURFACE_CONTINUITY_OPTIONS = [
   { value: 'g2', label: 'G2 Curvature' },
   { value: 'g0', label: 'G0 Position' },
 ] as const;
+const NETWORK_SURFACE_MODE_OPTIONS = [{ value: 'smooth', label: 'Smooth (G2)' }, { value: 'ruled', label: 'Ruled (C0)' }] as const;
 const BLEND_SURFACE_TOGGLE_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
 const FACE_KNURL_PATTERN_OPTIONS = [
   { value: 'diamond', label: 'Diamond (RGE)' },
@@ -1977,6 +1978,38 @@ export function editFieldsCore(
         options: UNTRIM_SURFACE_MODE_OPTIONS,
         get: n => (self<typeof node>(n).mode === 'all' ? 'all' : 'internal'),
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'all' ? 'all' : 'internal' }),
+      });
+      break;
+    case 'network-surface':
+      if (!node.uCurves?.length && !node.uSides?.length) {
+        number('width', 'Width (U)', 'mm', (n, ctx) => ctx.num((n as typeof node).width ?? 80), (n, width) => ({ ...(n as typeof node), width: Math.max(2, width) }), { min: 2, max: 10000 });
+        number('depth', 'Depth (V)', 'mm', (n, ctx) => ctx.num((n as typeof node).depth ?? 60), (n, depth) => ({ ...(n as typeof node), depth: Math.max(2, depth) }), { min: 2, max: 10000 });
+        number('uCrown', 'U crown', 'mm', (n, ctx) => ctx.num((n as typeof node).uCrown ?? 12), (n, uCrown) => ({ ...(n as typeof node), uCrown }), { min: -500, max: 500 });
+        number('vCrown', 'V crown', 'mm', (n, ctx) => ctx.num((n as typeof node).vCrown ?? 8), (n, vCrown) => ({ ...(n as typeof node), vCrown }), { min: -500, max: 500 });
+        number('centerHeight', 'Center peak', 'mm', (n, ctx) => ctx.num((n as typeof node).centerHeight ?? 16), (n, centerHeight) => ({ ...(n as typeof node), centerHeight }), { min: -500, max: 500 });
+        number('twist', 'Twist', '°', n => (n as typeof node).twist ?? 0, (n, twist) => ({ ...(n as typeof node), twist: Math.max(-45, Math.min(45, twist)) }), { min: -45, max: 45 });
+      }
+      out.push({
+        kind: 'choice',
+        key: 'mode',
+        label: 'Blending',
+        options: NETWORK_SURFACE_MODE_OPTIONS,
+        get: n => (self<typeof node>(n).mode === 'ruled' ? 'ruled' : 'smooth'),
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'ruled' ? 'ruled' : 'smooth' }),
+      });
+      out.push({
+        kind: 'choice',
+        key: 'flip',
+        label: 'Flip normal',
+        options: BLEND_SURFACE_TOGGLE_OPTIONS,
+        get: n => (self<typeof node>(n).flip ? 'yes' : 'no'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'yes') next.flip = true;
+          else delete next.flip;
+          return replace(n, i, next);
+        },
       });
       break;
     case 'blend-surface':

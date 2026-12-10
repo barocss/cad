@@ -402,6 +402,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-band-surface': <>{face('M3.5 16.5C7 9 13 9 20.5 7.5L17.5 14C12 15.5 8 16 6.5 19.5z', 0, true)}{ac('M3.5 16.5C7 9 13 9 20.5 7.5M6.5 19.5C8 16 12 15.5 17.5 14')}{line('M3.5 16.5L6.5 19.5M20.5 7.5L17.5 14')}</>,
   // Blend surface: G1/G2 tangent S-curve surface smoothly bridging two separated faces.
   'cad-blend-surface': <>{face('M3 16.5L6.5 13.5L6.5 18.5L3 20.5Z', TONE.left)}{face('M17.5 5.5L21 3.5V8.5L17.5 10.5Z', TONE.right)}{face('M6.5 13.5C11 13.5 12.5 5.5 17.5 5.5V10.5C12.5 10.5 11 18.5 6.5 18.5Z', 0, true)}{line('M3 16.5L6.5 13.5M3 20.5L6.5 18.5M17.5 5.5L21 3.5M17.5 10.5L21 8.5')}{ac('M6.5 13.5C11 13.5 12.5 5.5 17.5 5.5M6.5 18.5C11 18.5 12.5 10.5 17.5 10.5')}</>,
+  // Network surface: Gordon transfinite NURBS surface sculpted over an intersecting U/V curve grid.
+  'cad-network-surface': <>{face('M3.5 15.5C8 8.5 14 7 20.5 9.5L18.5 17.5C13 15 8.5 16.5 3.5 15.5Z', 0, true)}{line('M3.5 15.5C8 8.5 14 7 20.5 9.5L18.5 17.5C13 15 8.5 16.5 3.5 15.5Z')}{ac('M4.5 12.5C9.5 10 14.5 10 19.5 13.5M11.5 8.5C11 11.5 10.8 14 11.2 16.2M15.8 8.7C15.2 11.8 14.8 14.2 15 16.6')}</>,
   // Surface patch: closed 3D boundary curves filled by a smooth C0/G1 sculpted surface patch.
   'cad-surface-patch': <>{face('M4 15.5C7 8.5 14 7 20 8.5L17.5 17C12 18.5 7.5 18 4 15.5z', 0, true)}{ac('M4 15.5C7 8.5 14 7 20 8.5M17.5 17C12 18.5 7.5 18 4 15.5')}{line('M4 15.5L17.5 17M20 8.5L17.5 17M7.5 11.2c3.5-1.2 7-.5 10.5 1.8')}</>,
   // Ruled surface: straight draft rulings swept along an edge chain.

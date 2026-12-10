@@ -115,6 +115,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'replace-face': return 'Replace face';
     case 'band-surface': return 'Band surface';
     case 'blend-surface': return `Blend surface ${(node.continuity ?? 'g1').toUpperCase()}`;
+    case 'network-surface': return node.mode === 'ruled' ? 'Network surface · ruled' : 'Network surface';
     case 'project-curve': return node.name ? `Project curve · ${node.name}` : `Project curve (${node.mode === 'closest-point' ? 'closest' : 'direction'})`;
     case 'surface-emboss': {
       const verb = node.mode === 'emboss' ? 'Surface emboss' : node.mode === 'deboss' ? 'Surface deboss' : 'Surface split';

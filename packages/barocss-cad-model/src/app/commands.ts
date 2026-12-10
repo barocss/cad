@@ -35,6 +35,7 @@ import { explodeTextCommand } from './explodeTextCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { blendSurfaceCommand } from './blendSurfaceCommand';
+import { networkSurfaceCommand } from './networkSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { surfaceEmbossCommand } from './surfaceEmbossCommand';
 import { convertToSubdCommand } from './subdConvertCommand';
@@ -1129,6 +1130,7 @@ const allCommands: Command[] = [
   cylindricalWrapCommand,
   bandSurfaceCommand,
   blendSurfaceCommand,
+  networkSurfaceCommand,
   projectCurveCommand,
   surfaceEmbossCommand,
   surfacePatchCommand,

@@ -59,6 +59,7 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || (node?.kind === 'cell-grid' && (f.key === 'draft' || f.key === 'angle' || f.key === 'maxCells'))
     || (node?.kind === 'profile-relief' && f.key === 'clearance')
     || (node?.kind === 'sheet-lofted-flange' && (f.key === 'height' || f.key === 'baseW' || f.key === 'baseD' || f.key === 'topD' || f.key === 'topDepth' || f.key === 'facetsPerQuarter' || f.key === 'kFactor'))
+    || (node?.kind === 'network-surface' && f.key === 'twist')
     || node?.kind === 'gusset'
     || node?.kind === 'end-cap'
     || (node?.kind === 'frame-base-plate' && f.key === 'angle')

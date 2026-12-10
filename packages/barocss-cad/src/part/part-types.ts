@@ -15,7 +15,7 @@ import type { CadBandReport } from '../features/band-surface.js';
 import type {
   BlendContinuity, BlendSurfaceReport,
   CapSurfaceMode, CapSurfaceSheetReport, ExtendBoundarySide, ExtendSurfaceMode, ExtendSurfaceReport,
-  ExtrudeSurfaceSheetReport, LoftSurfaceSheetReport, OffsetSurfaceSheetReport, PatchContinuity, ReverseSurfaceSheetReport, RevolveSurfaceSheetReport, RuledDirectionMode, RuledSurfaceReport, UnstitchSurfaceSheetReport, UntrimSurfaceMode, UntrimSurfaceSheetReport,
+  ExtrudeSurfaceSheetReport, LoftSurfaceSheetReport, NetworkSurfaceMode, NetworkSurfaceReport, OffsetSurfaceSheetReport, PatchContinuity, ReverseSurfaceSheetReport, RevolveSurfaceSheetReport, RuledDirectionMode, RuledSurfaceReport, UnstitchSurfaceSheetReport, UntrimSurfaceMode, UntrimSurfaceSheetReport,
   SurfacePatchReport, SurfaceSweepOrientation, SweepSurfaceSheetReport, TrimKeepSide, TrimSurfaceReport,
 } from './part-freeform-surface.js';
 import type { BoundaryFillCellInfo, BoundaryFillSelect } from '../brep/boundary-fill.js';
@@ -572,6 +572,7 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'band-surface'; readonly a: { readonly target: string; readonly edges: readonly string[] }; readonly b: { readonly target: string; readonly edges: readonly string[] }; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'blend-surface'; readonly a: { readonly target: string; readonly edges: readonly string[]; readonly face?: string }; readonly b: { readonly target: string; readonly edges: readonly string[]; readonly face?: string }; readonly continuity?: BlendContinuity; readonly bulge1?: number; readonly bulge2?: number; readonly flipA?: boolean; readonly flipB?: boolean; readonly reverse?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'network-surface'; readonly uCurves?: readonly Curve[]; readonly vCurves?: readonly Curve[]; readonly uSides?: readonly { readonly target: string; readonly edges: readonly string[] }[]; readonly vSides?: readonly { readonly target: string; readonly edges: readonly string[] }[]; readonly intersectionTolerance?: number; readonly width?: CadPartDim; readonly depth?: CadPartDim; readonly uCrown?: CadPartDim; readonly vCrown?: CadPartDim; readonly centerHeight?: CadPartDim; readonly twist?: number; readonly origin?: Point; readonly xAxis?: Point; readonly normal?: Point; readonly mode?: NetworkSurfaceMode; readonly uSamples?: number; readonly vSamples?: number; readonly flip?: boolean }
   | { readonly kind: 'surface-patch'; readonly sides?: readonly { readonly target: string; readonly edges: readonly string[]; readonly face?: string }[]; readonly curves?: readonly Curve[]; readonly continuity?: PatchContinuity; readonly bulge?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'surface-extrude'; readonly sketch: string; readonly distance: CadPartDim; readonly direction?: 'one' | 'symmetric' | 'two'; readonly distance2?: CadPartDim; readonly draftAngle?: number; readonly flip?: boolean }
   | { readonly kind: 'surface-revolve'; readonly sketch: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly direction?: 'one' | 'symmetric' | 'two'; readonly angle2?: number; readonly flip?: boolean }
@@ -1121,6 +1122,7 @@ export interface CadPartOutput {
   readonly unstitchSurface?: UnstitchSurfaceSheetReport;
   readonly untrimSurface?: UntrimSurfaceSheetReport;
   readonly blendSurface?: BlendSurfaceReport;
+  readonly networkSurface?: NetworkSurfaceReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;
@@ -1237,6 +1239,7 @@ export interface Part {
   readonly unstitchSurface?: UnstitchSurfaceSheetReport;
   readonly untrimSurface?: UntrimSurfaceSheetReport;
   readonly blendSurface?: BlendSurfaceReport;
+  readonly networkSurface?: NetworkSurfaceReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;

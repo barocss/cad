@@ -86,6 +86,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'boundary-fill',
   'band-surface',
   'blend-surface',
+  'network-surface',
 ]);
 
 /** Resolve a reported feature in the evaluated input and the command's accepted history. */

@@ -150,6 +150,69 @@ export function blendSurfaceNodeProblem(input: unknown, nodes: readonly ModelNod
   return null;
 }
 
+const NETWORK_SURFACE_ALLOWED_KEYS = new Set([
+  'kind', 'version', 'uCurves', 'vCurves', 'uSides', 'vSides', 'intersectionTolerance',
+  'width', 'depth', 'uCrown', 'vCrown', 'centerHeight', 'twist',
+  'origin', 'xAxis', 'normal', 'mode', 'uSamples', 'vSamples', 'flip', ...NODE_EXTRA_FIELDS,
+]);
+const NETWORK_MODES: readonly string[] = ['smooth', 'ruled'];
+
+/** Structural admission of a network-surface (Gordon transfinite NURBS) node (#2786). */
+export function networkSurfaceNodeProblem(input: unknown, nodes: readonly ModelNode[], parameters: Readonly<Record<string, number>>): string | null {
+  if (!textRecord(input) || input.kind !== 'network-surface') return 'Network surface: a network-surface node is required.';
+  for (const key of Object.keys(input)) if (!NETWORK_SURFACE_ALLOWED_KEYS.has(key)) return `Network surface: unknown field ${key}.`;
+  if (input.version !== 1) return 'Network surface: version must be 1.';
+  if (input.mode !== undefined && (typeof input.mode !== 'string' || !NETWORK_MODES.includes(input.mode))) {
+    return 'Network surface: mode must be smooth or ruled.';
+  }
+  if (input.flip !== undefined && typeof input.flip !== 'boolean') return 'Network surface: flip must be boolean.';
+  if (input.twist !== undefined && (typeof input.twist !== 'number' || !Number.isFinite(input.twist) || Math.abs(input.twist) > 45)) {
+    return 'Network surface: twist must be between -45 and 45 degrees.';
+  }
+  if (input.uSamples !== undefined && (typeof input.uSamples !== 'number' || !Number.isFinite(input.uSamples) || input.uSamples < 5 || input.uSamples > 25)) {
+    return 'Network surface: uSamples must be between 5 and 25.';
+  }
+  if (input.vSamples !== undefined && (typeof input.vSamples !== 'number' || !Number.isFinite(input.vSamples) || input.vSamples < 5 || input.vSamples > 25)) {
+    return 'Network surface: vSamples must be between 5 and 25.';
+  }
+  if (input.intersectionTolerance !== undefined && (typeof input.intersectionTolerance !== 'number' || !Number.isFinite(input.intersectionTolerance) || input.intersectionTolerance < 0)) {
+    return 'Network surface: intersectionTolerance must be a non-negative finite number.';
+  }
+  for (const k of ['width', 'depth'] as const) {
+    if (input[k] !== undefined) {
+      const val = textDimension(input[k], parameters);
+      if (val === null || val <= 0 || val > 10000) return `Network surface: ${k} must be between 0 and 10000 mm.`;
+    }
+  }
+  for (const k of ['uCrown', 'vCrown', 'centerHeight'] as const) {
+    if (input[k] !== undefined) {
+      const val = textDimension(input[k], parameters);
+      if (val === null || Math.abs(val) > 5000) return `Network surface: ${k} must be within ±5000 mm.`;
+    }
+  }
+  if (input.uSides !== undefined || input.vSides !== undefined) {
+    const leaves = leafBodies(nodes);
+    for (const sk of ['uSides', 'vSides'] as const) {
+      const sides = input[sk];
+      if (!Array.isArray(sides) || !sides.length) return `Network surface: ${sk} must list at least one body edge group.`;
+      for (const side of sides) {
+        if (!textRecord(side) || !textRecord(side.parent) || !Array.isArray(side.edges) || !side.edges.length) {
+          return `Network surface: each ${sk} entry needs a parent body and edges.`;
+        }
+        const p = side.parent;
+        if (!leaves.some(l => l.node === p.node && l.side === p.side)) {
+          return `Network surface: ${sk} references a missing or hidden body.`;
+        }
+      }
+    }
+  }
+  if (input.uCurves !== undefined || input.vCurves !== undefined) {
+    if (!Array.isArray(input.uCurves) || input.uCurves.length < 2) return 'Network surface: uCurves needs at least 2 curves.';
+    if (!Array.isArray(input.vCurves) || input.vCurves.length < 2) return 'Network surface: vCurves needs at least 2 curves.';
+  }
+  return null;
+}
+
 /** Structural admission; the kernel proves source identity, native margins and radial height bounds. */
 export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
   if (!textRecord(input) || input.kind !== 'cylindrical-wrap') return 'Cylindrical wrap: a rectangle modifier is required.';
