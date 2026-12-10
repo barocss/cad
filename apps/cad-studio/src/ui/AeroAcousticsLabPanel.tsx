@@ -33,6 +33,7 @@ import {
   type ObliqueShockPresetId,
 } from './supersonicShockPanelModel';
 import { QuarterWaveStubSection } from './QuarterWaveStubSection';
+import { LbmStreamlinesShellSection } from './LbmStreamlinesShellSection';
 
 export interface AeroAcousticsLabPanelProps {
   readonly doc: StudioDoc;
@@ -43,7 +44,7 @@ type AeroAcousticsTab = 'airfoil-wing' | 'acoustic-muffler' | 'supersonic';
 
 export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) {
   const [tab, setTab] = useState<AeroAcousticsTab>('airfoil-wing');
-  const [mufSubMode, setMufSubMode] = useState<'chamber' | 'quarter-wave'>('chamber');
+  const [mufSubMode, setMufSubMode] = useState<'chamber' | 'quarter-wave' | 'lbm-shell'>('chamber');
 
   // NACA 4-Digit Airfoil & Finite Wing Aero state
   const initWing = WING_AERO_PRESETS[0];
@@ -354,7 +355,7 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
         </div>
       ) : tab === 'acoustic-muffler' ? (
         <div className="flex flex-col gap-2.5" data-acoustic-muffler-panel="true">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -362,7 +363,7 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
               onClick={() => setMufSubMode('chamber')}
               data-cad-tab="muf-sub-chamber"
             >
-              Chamber / HH
+              Chamber
             </Button>
             <Button
               type="button"
@@ -371,11 +372,22 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
               onClick={() => setMufSubMode('quarter-wave')}
               data-cad-tab="muf-sub-qwave"
             >
-              1/4-Wave Stub
+              1/4-Wave
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={mufSubMode === 'lbm-shell' ? 'secondary' : 'outline'}
+              onClick={() => setMufSubMode('lbm-shell')}
+              data-cad-tab="muf-sub-lbm-shell"
+            >
+              LBM/Shell
             </Button>
           </div>
           {mufSubMode === 'quarter-wave' ? (
             <QuarterWaveStubSection />
+          ) : mufSubMode === 'lbm-shell' ? (
+            <LbmStreamlinesShellSection />
           ) : (
           <InspectorSection
             title="Reactive Muffler &amp; Helmholtz Resonator"
