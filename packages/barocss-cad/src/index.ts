@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateVleConstantAlpha,
+  computeRayleighRemainingFraction,
+  analyzeBatchDistillationRayleigh,
+  type BatchDistillationRayleighInput,
+  type BatchDistillationRayleighResult,
+} from './analysis/chemical-batch-distillation-rayleigh.js';
