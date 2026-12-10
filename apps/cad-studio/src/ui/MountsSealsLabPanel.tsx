@@ -37,6 +37,7 @@ import {
 } from './mountsSealsPanelModel';
 import { OringGlandSection } from './OringGlandSection';
 import { StandoffCouplingSection } from './StandoffCouplingSection';
+import { BushingAnnularSnapSection } from './BushingAnnularSnapSection';
 
 export interface MountsSealsLabPanelProps {
   readonly doc: StudioDoc;
@@ -44,7 +45,7 @@ export interface MountsSealsLabPanelProps {
 }
 
 type MountsSealsTab = 'elastomer' | 'flange' | 'hydrostatic' | 'gas-spring';
-type ElastomerSubMode = 'elastomer-cae' | 'hardware-3d';
+type ElastomerSubMode = 'elastomer-cae' | 'bushing-snap' | 'hardware-3d';
 type FlangeSealSubMode = 'asme-flange' | 'oring-gland';
 
 export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
@@ -240,7 +241,7 @@ export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
 
       {tab === 'elastomer' ? (
         <div className="flex flex-col gap-2.5" data-elastomer-mount-panel="true">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -248,7 +249,16 @@ export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
               onClick={() => setElastSubMode('elastomer-cae')}
               data-cad-tab="ms-sub-elastomer"
             >
-              Elastomer CAE
+              Pad CAE
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={elastSubMode === 'bushing-snap' ? 'secondary' : 'outline'}
+              onClick={() => setElastSubMode('bushing-snap')}
+              data-cad-tab="ms-sub-bushing-snap"
+            >
+              Bushing/Snap
             </Button>
             <Button
               type="button"
@@ -257,11 +267,13 @@ export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
               onClick={() => setElastSubMode('hardware-3d')}
               data-cad-tab="ms-sub-hardware"
             >
-              Standoff / Coupling
+              Hardware
             </Button>
           </div>
           {elastSubMode === 'hardware-3d' ? (
             <StandoffCouplingSection onCommit={onCommit} />
+          ) : elastSubMode === 'bushing-snap' ? (
+            <BushingAnnularSnapSection />
           ) : (
             <>
               <InspectorSection
