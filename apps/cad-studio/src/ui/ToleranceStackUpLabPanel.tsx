@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { ParametricToleranceReport, ToleranceDistributionKind } from '@barocss/cad-model/engine';
 import {
@@ -55,12 +55,17 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
   const [uslText, setUslText] = useState('');
   const [vsaReport, setVsaReport] = useState<ParametricToleranceReport | null>(null);
   const [vsaError, setVsaError] = useState<string | null>(null);
+  const skipNextResetRef = useRef(false);
 
   // Existing synthetic Assembly Stack benchmark state
   const [scenario, setScenario] = useState<ToleranceScenarioSpec>(TOLERANCE_SCENARIOS[1]);
   const [audit, setAudit] = useState<ToleranceStackUpStressReport | null>(null);
 
   useEffect(() => {
+    if (skipNextResetRef.current) {
+      skipNextResetRef.current = false;
+      return;
+    }
     setRows(seedVsaToleranceRows(doc));
     setVsaReport(null);
     setVsaError(null);
@@ -95,11 +100,18 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
         usl,
         monteCarloSamples: qmcSamples,
       });
-      setVsaReport(report);
       if (lsl === undefined && usl === undefined) {
         const suggested = suggestSpecLimits(report.nominalResponse, report.rss3SigmaHalfBand);
         setLslText(String(suggested.lsl));
         setUslText(String(suggested.usl));
+        const withLimits = executeParametricVsa(targetDoc, targetRows, metricKind, {
+          lsl: suggested.lsl,
+          usl: suggested.usl,
+          monteCarloSamples: qmcSamples,
+        });
+        setVsaReport(withLimits);
+      } else {
+        setVsaReport(report);
       }
     } catch (err) {
       setVsaError(err instanceof Error ? err.message : String(err));
@@ -108,6 +120,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
 
   const handleLoadDemoPart = () => {
     const demo = buildParametricVsaDemoDoc();
+    skipNextResetRef.current = true;
     onCommit(demo, true);
     const seeded = seedVsaToleranceRows(demo);
     setRows(seeded);

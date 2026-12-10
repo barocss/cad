@@ -242,9 +242,18 @@ export function runDesignTableEvaluation(
   return { report, audit };
 }
 
-/** Apply a configuration row onto the active StudioDoc (without mutating input). */
+/** Apply a configuration row onto the active StudioDoc (without mutating input), explicitly restoring unsuppressed features. */
 export function materializeDesignRow(doc: StudioDoc, row: DesignConfigurationRow): StudioDoc {
-  return applyDesignConfiguration(doc, row);
+  const fullSuppressed: Record<string, boolean> = { ...(row.suppressed ?? EMPTY_SUPPRESSED) };
+  for (const feat of extractSuppressibleFeatures(doc)) {
+    if (!Object.hasOwn(fullSuppressed, feat.key)) {
+      fullSuppressed[feat.key] = false;
+    }
+  }
+  return applyDesignConfiguration(doc, {
+    ...row,
+    suppressed: fullSuppressed,
+  });
 }
 
 /** Compare two evaluated configurations cleanly, returning null if either is absent. */

@@ -319,6 +319,7 @@ export function DesignTablePanel({
                       ? `${report.minMassG.toFixed(1)}–${report.maxMassG.toFixed(1)} g`
                       : '—'
                   }
+                  wide
                 />
               </MetricGrid>
               <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
