@@ -276,6 +276,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // Formed stiffening bead raised on a sheet metal plate.
   'cad-sheet-bead': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.36, 0.34], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.22, 0.64, 0.34]]), TONE.right)}{face(isoPath([[0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.72, 0.58, 0.56], [0.28, 0.58, 0.56]]), 0, true)}{ac(isoPath([[0.22, 0.36, 0.34], [0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.72, 0.58, 0.56], [0.72, 0.42, 0.56]], false))}</>,
   'cad-sheet-louver': <>{face('M3 6h18v12H3z', TONE.right)}{line('M3 6h18v12H3z')}{ac('M6 9.5h12l-1.5 2.5h-9zM6 14h12l-1.5 2.5h-9z')}</>,
+  // Sheet bridge lance: a raised U-bridge cable-tie loop punched out of a sheet face with a through tunnel.
+  'cad-sheet-bridge-lance': <>{face('M3 13.5l4-3h10l4 3-4 4.5H7z', TONE.right)}{line('M3 13.5l4-3h10l4 3-4 4.5H7z')}{face('M6.5 14l2.2-5.5h6.6l2.2 5.5H15l-1.2-3H10.2L9 14z', 0, true)}{ac('M6.5 14l2.2-5.5h6.6l2.2 5.5M9 14l1.2-3h3.6l1.2 3')}</>,
   // Stamped sheet-metal dimple / emboss frustum raised on a sheet plate.
   'cad-sheet-dimple': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.34, 0.34], [0.78, 0.34, 0.34], [0.78, 0.72, 0.34], [0.22, 0.72, 0.34]]), TONE.right)}{face(isoPath([[0.32, 0.42, 0.64], [0.68, 0.42, 0.64], [0.68, 0.64, 0.64], [0.32, 0.64, 0.64]]), 0, true)}{ac(isoPath([[0.22, 0.34, 0.34], [0.32, 0.42, 0.64], [0.68, 0.42, 0.64], [0.78, 0.34, 0.34], [0.78, 0.72, 0.34], [0.68, 0.64, 0.64], [0.32, 0.64, 0.64], [0.22, 0.72, 0.34]], true))}</>,
   // Sketch-bounded perforation pattern punched through a sheet metal face.

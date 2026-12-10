@@ -768,6 +768,20 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-bridge-lance';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      length: Dim;
+      width: Dim;
+      height: Dim;
+      legAngle?: number;
+      count?: number;
+      spacing?: Dim;
+      angle?: number;
+      direction?: 'up' | 'down';
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;
