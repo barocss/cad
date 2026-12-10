@@ -1113,6 +1113,34 @@ const SHEET_CARD_GUIDE_FIELDS: readonly Field[] = [
   { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
 ];
 
+const SHEET_HALF_SHEAR_SHAPE_OPTIONS = [
+  { value: 'round', label: 'Round dowel' },
+  { value: 'obround', label: 'Obround locator' },
+] as const;
+
+const SHEET_HALF_SHEAR_RECESS_OPTIONS = [
+  { value: 'yes', label: 'Stamped half-shear (with opposite recess)' },
+  { value: 'no', label: 'Solid projection boss (no recess)' },
+] as const;
+
+const SHEET_HALF_SHEAR_DIRECTION_OPTIONS = [
+  { value: 'up', label: 'Outward (+face normal)' },
+  { value: 'down', label: 'Opposite side (−face normal)' },
+] as const;
+
+const SHEET_HALF_SHEAR_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Shape', kind: 'choice', options: SHEET_HALF_SHEAR_SHAPE_OPTIONS },
+  { key: 'diameter', label: 'Dowel Ø / width', kind: 'mm', min: 1.5, max: 60, step: 0.5 },
+  { key: 'slotLength', label: 'Obround length', kind: 'mm', min: 3, max: 120, step: 1, when: v => v.shape === 'obround' },
+  { key: 'depth', label: 'Shear depth', kind: 'mm', min: 0.2, max: 10, step: 0.1 },
+  { key: 'chamfer', label: 'Tip chamfer', kind: 'mm', min: 0, max: 5, step: 0.1, when: v => v.shape !== 'obround' },
+  { key: 'recess', label: 'Opposite recess', kind: 'choice', options: SHEET_HALF_SHEAR_RECESS_OPTIONS },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: SHEET_HALF_SHEAR_DIRECTION_OPTIONS },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15, when: v => v.shape === 'obround' },
+  { key: 'u', label: 'Centre U', kind: 'mm', step: 1 },
+  { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
+];
+
 const SHEET_KNOCKOUT_FIELDS: readonly Field[] = [
   { key: 'diameter', label: 'Diameter', kind: 'mm', min: 6, step: 1 },
   { key: 'outerDiameter', label: 'Outer Ø (0: single)', kind: 'mm', min: 0, step: 1 },
@@ -1293,6 +1321,114 @@ export const sheetCardGuideCommand: Command = {
       railWidth,
       leadIn,
       ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+/**
+ * Sheet-Metal Half-Shear (#2853): stamped round or obround registration dowel with matching opposite-face recess.
+ */
+export const sheetHalfShearCommand: Command = {
+  id: 'sheet-half-shear', label: 'Half-Shear', icon: 'cad-sheet-half-shear', group: 'modify',
+  keywords: 'sheet metal half shear locator pin registration dowel dimple projection stamp emboss obround',
+  hint: 'Stamp a precision round or obround half-shear locating dowel with matching opposite-face recess on a sheet-metal face',
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_KNOCKOUT_NO_FACE,
+  fields: () => SHEET_HALF_SHEAR_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const t = p?.body.sheet?.thickness ?? 1.5;
+    const uv = p ? projectWorldToFaceUV(ctx.pick ?? p.face.centroid, p.face.normal).map(v => Math.round(v * 2) / 2) : [0, 0];
+    const defaultDepth = Math.max(0.3, Math.round(t * 0.55 * 10) / 10);
+    return {
+      shape: 'round',
+      diameter: 6,
+      slotLength: 14,
+      depth: defaultDepth,
+      chamfer: 0.2,
+      recess: 'yes',
+      direction: 'up',
+      angle: 0,
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const diameter = Number(v.diameter), depth = Number(v.depth);
+    const slotLength = Number(v.slotLength ?? diameter * 2);
+    const u = Number(v.u), vv = Number(v.v), ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![diameter, depth, slotLength, u, vv, ang].every(Number.isFinite)) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(p.face.normal);
+    const planeDist = dot(p.face.centroid, nAxis);
+    const c: Vec3 = [
+      u * uAxis[0] + vv * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + vv * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + vv * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cs + vAxis[0] * sn,
+      uAxis[1] * cs + vAxis[1] * sn,
+      uAxis[2] * cs + vAxis[2] * sn,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sn + vAxis[0] * cs,
+      -uAxis[1] * sn + vAxis[1] * cs,
+      -uAxis[2] * sn + vAxis[2] * cs,
+    ];
+    const t = p.body.sheet?.thickness ?? 1.5;
+    const up = v.direction !== 'down';
+    const dDir: Vec3 = up ? nAxis : [-nAxis[0], -nAxis[1], -nAxis[2]];
+    const tipZ = up ? depth : -(t + depth);
+    const tipAt = add(c, scale(nAxis, tipZ));
+    const maxDepth = v.recess === 'no' ? 10 : Math.max(0.3, Math.floor(t * 0.85 * 20) / 20);
+    const out: HandleSpec[] = [
+      { key: 'u', at: c, dir: uAxis, pair: { key: 'v', dir: vAxis } },
+      { key: 'depth', at: tipAt, dir: dDir, min: 0.2, max: maxDepth, step: 0.1, flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs: 0.2 } },
+      { key: 'diameter', at: add(tipAt, scale(rotV, diameter / 2)), dir: rotV, scale: 2, min: 1.5, step: 0.5 },
+    ];
+    if (v.shape === 'obround') {
+      out.push({ key: 'slotLength', at: add(tipAt, scale(rotU, slotLength / 2)), dir: rotU, scale: 2, min: diameter + 1, step: 1 });
+    } else {
+      const ch = Number(v.chamfer ?? 0);
+      out.push({ key: 'chamfer', at: add(tipAt, scale(rotU, Math.max(0.4, diameter / 2 - ch))), dir: [-rotU[0], -rotU[1], -rotU[2]], min: 0, max: Math.max(0.5, diameter * 0.2), step: 0.1 });
+    }
+    return out;
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const shape = v.shape === 'obround' ? 'obround' : 'round';
+    const diameter = Number(v.diameter);
+    const slotLength = Number(v.slotLength ?? diameter * 2);
+    const depth = Number(v.depth);
+    const chamfer = Number(v.chamfer ?? 0);
+    const recess = v.recess !== 'no';
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const angle = Number(v.angle ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(diameter >= 1.5 && depth >= 0.2)) {
+      throw refusal('SHEET_VALUE', 'Give valid half-shear diameter (≥ 1.5 mm) and depth (≥ 0.2 mm).');
+    }
+    const node: ModelNode = {
+      kind: 'sheet-half-shear',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      shape,
+      diameter,
+      ...(shape === 'obround' ? { slotLength } : {}),
+      depth,
+      ...(shape === 'round' && chamfer > 0 ? { chamfer } : {}),
+      recess,
+      direction,
+      ...(shape === 'obround' && angle !== 0 ? { angle } : {}),
     };
     return withNode(ctx.doc, node);
   },
@@ -1909,4 +2045,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetHalfShearCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

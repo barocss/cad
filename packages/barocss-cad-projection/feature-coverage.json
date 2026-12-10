@@ -146,6 +146,7 @@
     "keyhole-slot": "test/keyhole-slot.test.ts",
     "lobed-knob": "test/lobed-knob.test.ts",
     "sheet-card-guide": "test/sheet-card-guide.test.ts",
+    "sheet-half-shear": "test/sheet-half-shear.test.ts",
     "ratchet-wheel": "test/ratchet-wheel.test.ts",
     "frame-clamp": "test/frame-clamp.test.ts",
     "geneva-wheel": "test/geneva-wheel.test.ts",

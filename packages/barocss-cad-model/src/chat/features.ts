@@ -199,6 +199,7 @@ const SPECS: Record<string, Spec> = {
   'sheet-bridge-lance': { parent: 'ref', face: 'text', center: 'dim2', length: 'dim', width: 'dim', height: 'dim', 'legAngle?': 'num', 'count?': 'num', 'spacing?': 'dim', 'angle?': 'num', 'direction?': 'enum:up|down' },
   'sheet-knockout': { parent: 'ref', face: 'text', center: 'dim2', diameter: 'dim', 'outerDiameter?': 'dim', 'kerfWidth?': 'dim', 'tabCount?': 'num', 'tabWidth?': 'dim', 'angle?': 'num', 'depth?': 'dim' },
   'sheet-card-guide': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:lanced|embossed', length: 'dim', slotWidth: 'dim', railHeight: 'dim', 'railWidth?': 'dim', 'leadIn?': 'dim', 'angle?': 'num' },
+  'sheet-half-shear': { parent: 'ref', face: 'text', center: 'dim2', 'shape?': 'enum:round|obround', diameter: 'dim', 'slotLength?': 'dim', depth: 'dim', 'chamfer?': 'dim', 'recess?': 'bool', 'direction?': 'enum:up|down', 'angle?': 'num' },
   'sheet-dimple': { parent: 'ref', face: 'text', center: 'dim2', 'shape?': 'enum:round|rectangle|hex', size: 'dim', 'length?': 'dim', depth: 'dim', 'draftAngle?': 'num', 'holeDiameter?': 'dim', 'angle?': 'num', 'direction?': 'enum:up|down' },
   'sheet-convert': { parent: 'ref', face: 'text', 'thickness?': 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any' },
   'sheet-gusset': { parent: 'ref', face: 'text', width: 'dim', leg1: 'dim', 'leg2?': 'dim', 'profile?': 'enum:triangular|flat', 'stamped?': 'bool', 'count?': 'num', 'spacing?': 'dim', 'offset?': 'dim' },

@@ -938,6 +938,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.leadIn !== undefined ? { leadIn: structuredClone(node.leadIn) } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
     };
+    case 'sheet-half-shear': return {
+      ...at,
+      kind: 'sheet-half-shear',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      ...(node.shape !== undefined ? { shape: node.shape } : {}),
+      diameter: structuredClone(node.diameter),
+      ...(node.slotLength !== undefined ? { slotLength: structuredClone(node.slotLength) } : {}),
+      depth: structuredClone(node.depth),
+      ...(node.chamfer !== undefined ? { chamfer: structuredClone(node.chamfer) } : {}),
+      ...(node.recess !== undefined ? { recess: node.recess } : {}),
+      ...(node.direction !== undefined ? { direction: node.direction } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+    };
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',

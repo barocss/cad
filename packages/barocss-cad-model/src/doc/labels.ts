@@ -227,6 +227,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sheet-bridge-lance': return `Bridge lance ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
     case 'sheet-knockout': return `Knock-out Ø${n(node.diameter)}${node.outerDiameter ? ` / Ø${n(node.outerDiameter)}` : ''}`;
     case 'sheet-card-guide': return `Card guide (${node.style === 'embossed' ? 'embossed' : 'lanced'}) ${n(node.length)} × ${n(node.slotWidth)} mm`;
+    case 'sheet-half-shear': return `Half-shear (${node.shape === 'obround' ? 'obround' : 'round'}) Ø${n(node.diameter)} × ${n(node.depth)} mm`;
     case 'sheet-dimple': {
       const shape = node.shape ?? 'round';
       const span = shape === 'rectangle' ? `${n(node.size)}×${n(node.length ?? node.size)}` : shape === 'hex' ? `Hex ${n(node.size)}` : `Ø${n(node.size)}`;

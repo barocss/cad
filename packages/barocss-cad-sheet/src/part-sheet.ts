@@ -16,6 +16,7 @@ import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
 import { buildSheetDimple, type SheetDimpleShape } from './sheet-dimple.js';
 import { buildSheetConvert } from './sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from './sheet-gusset.js';
+import { buildSheetHalfShearTools, type SheetHalfShearDirection, type SheetHalfShearShape } from './sheet-half-shear.js';
 import {
   buildSheetLoftedFlange, SheetLoftedFlangeError,
   type LoftedFlangeForming, type LoftedFlangeSide,
@@ -772,6 +773,52 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         const check = checkBrep(outBrep, { strict: true });
         if (!check.valid || outBrep.bodies.length !== 1) {
           fail('GEOMETRY', `sheet-card-guide did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
+      };
+    }
+    case 'sheet-half-shear': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet half-shear takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const shape = (f.shape ?? 'round') as SheetHalfShearShape;
+      if (shape !== 'round' && shape !== 'obround') {
+        fail('PARAMETER', `sheet-half-shear shape must be round or obround (got ${String(shape)})`);
+      }
+      const diameter = dim(f.diameter as CadPartDim, 'diameter', true);
+      const slotLength = f.slotLength === undefined ? diameter * 2 : dim(f.slotLength as CadPartDim, 'slotLength', true);
+      const depth = dim(f.depth as CadPartDim, 'depth', true);
+      const chamfer = f.chamfer === undefined ? 0 : dim(f.chamfer as CadPartDim, 'chamfer', false);
+      const recess = f.recess !== false;
+      const direction = (f.direction ?? 'up') as SheetHalfShearDirection;
+      if (direction !== 'up' && direction !== 'down') {
+        fail('PARAMETER', `sheet-half-shear direction must be up or down (got ${String(direction)})`);
+      }
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-half-shear angle must be a finite number');
+      return () => {
+        const brep = brepOf({ solid: p.solid }, at);
+        const frame = resolveEnclosureFaceFrame(brep, f.face as string, fail);
+        const tools = buildSheetHalfShearTools(
+          frame,
+          { center, shape, diameter, slotLength, depth, chamfer, recess, direction, angleDeg, sheetThickness: sheet.thickness },
+          at,
+          fail,
+        );
+        let acc: Solid = p.solid;
+        for (let i = 0; i < tools.cutters.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.cutters[i] }, 'difference', `${at}_hsc${i}`);
+        }
+        for (let i = 0; i < tools.additions.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.additions[i] }, 'union', `${at}_hsa${i}`);
+        }
+        const outBrep = brepOf({ solid: acc }, at);
+        const check = checkBrep(outBrep, { strict: true });
+        if (!check.valid || outBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `sheet-half-shear did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: acc, sheet }] };
       };
