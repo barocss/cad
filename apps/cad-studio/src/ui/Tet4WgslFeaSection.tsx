@@ -99,7 +99,7 @@ export function Tet4WgslFeaSection() {
               >
                 {TET4_WORKGROUP_OPTIONS.map((wg) => (
                   <option key={wg} value={wg}>
-                    @workgroup_size({wg})
+                    WG {wg} threads
                   </option>
                 ))}
               </NativeSelect>

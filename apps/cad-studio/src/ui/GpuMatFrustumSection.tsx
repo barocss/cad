@@ -16,6 +16,7 @@ import {
   type GpuMatFrustumMode,
   type MaterialDslPresetId,
 } from './gpuMatFrustumPanelModel';
+import { GpuCurveUv01Section } from './GpuCurveUv01Section';
 
 export function GpuMatFrustumSection() {
   const [mode, setMode] = useState<GpuMatFrustumMode>('material-dsl');
@@ -67,7 +68,7 @@ export function GpuMatFrustumSection() {
 
   return (
     <div className="flex flex-col gap-2.5" data-gpu-mat-frustum-section="true">
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-3 gap-1">
         <Button
           type="button"
           size="xs"
@@ -75,7 +76,7 @@ export function GpuMatFrustumSection() {
           onClick={() => setMode('material-dsl')}
           data-cad-tab="gpu-sub-mat-dsl"
         >
-          Material DSL
+          Mat DSL
         </Button>
         <Button
           type="button"
@@ -84,11 +85,22 @@ export function GpuMatFrustumSection() {
           onClick={() => setMode('frustum-cull')}
           data-cad-tab="gpu-sub-frustum"
         >
-          Frustum Cull
+          Frustum
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={mode === 'curve-uv01' ? 'secondary' : 'outline'}
+          onClick={() => setMode('curve-uv01')}
+          data-cad-tab="gpu-sub-curve-uv01"
+        >
+          Curve/UV
         </Button>
       </div>
 
-      {mode === 'material-dsl' ? (
+      {mode === 'curve-uv01' ? (
+        <GpuCurveUv01Section />
+      ) : mode === 'material-dsl' ? (
         <InspectorSection
           title="GPU Material DSL → WGSL Compiler"
           meta={
