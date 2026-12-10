@@ -7,6 +7,7 @@ import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type Path
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
+import { buildSheetConvert } from '../frame-sheet/sheet-convert.js';
 import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -59,6 +60,32 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           allowance: bendAllowance(angle, R, T, k.kFactor), setback: outsideSetback(angle, R, T), deduction: bendDeduction(angle, R, T, k.kFactor), kFactor: k.kFactor, ...(k.use ? { table: k.use } : {}) };
       }) };
       return () => withSheet(placed(frame, () => one({ kind: 'upright', solid: prismaticFromProfile({ outer: section!.segments, height: width, from: 0, tag: at, names: { outer: section!.names, bottom: `${at}.front`, top: `${at}.back` } }) }))(), report);
+    }
+    case 'sheet-convert': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'convert to sheet metal takes one solid body');
+      const p = parts[0];
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const T = f.thickness === undefined ? undefined : dim(f.thickness as CadPartDim, 'thickness', true);
+      const R = dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const K = f.kFactor, table = f.bendTable as BendTable | undefined;
+      if ((K === undefined) === (table === undefined)) fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
+      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
+      const problem = table === undefined ? null : bendTableProblem(table);
+      if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
+      const rules = K !== undefined ? { kFactor: K as number } : { bendTable: table! };
+      return () => {
+        const converted = buildSheetConvert({
+          targetBrep: brepOf(p, `${at}_src`),
+          existingSheet: p.sheet,
+          faceName: f.face as string,
+          thickness: T,
+          bendRadius: R,
+          rules,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: p.solid, sheet: converted.sheet }] };
+      };
     }
     case 'sheet-corner-relief': {
       const parts = solids(f.target, 'target');

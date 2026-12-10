@@ -787,6 +787,15 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-convert': return {
+      ...at,
+      kind: 'sheet-convert',
+      target: ref(node.parent),
+      face: node.face,
+      ...(node.thickness !== undefined ? { thickness: node.thickness } : {}),
+      bendRadius: node.bendRadius,
+      ...(node.bendTable ? { bendTable: structuredClone(node.bendTable) } : { kFactor: node.kFactor ?? 0.5 }),
+    };
     case 'sheet-perforate': {
       const angle = node.angle ?? node.angleDegrees;
       return {

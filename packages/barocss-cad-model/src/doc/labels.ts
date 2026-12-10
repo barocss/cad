@@ -221,6 +221,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const hole = node.holeDiameter && Number(node.holeDiameter) > 0 ? ` · hole Ø${n(node.holeDiameter)}` : '';
       return `Dimple ${span} × ${n(node.depth)}${hole}`;
     }
+    case 'sheet-convert': return `Convert to Sheet${node.thickness !== undefined ? ` T${n(node.thickness)}` : ''} · R${n(node.bendRadius)}`;
     case 'sheet-perforate': return `Perforate (${node.pattern}) ${n(node.holeSize)} @ ${n(node.pitch)}`;
     case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
     case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;

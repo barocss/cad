@@ -26,6 +26,10 @@ const SHEET_PLATE_FIELDS: readonly Field[] = [
   ...ruleFields,
   { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'up', label: 'Along the normal' }, { value: 'down', label: 'Against it' }] },
 ];
+const SHEET_CONVERT_FIELDS: readonly Field[] = [
+  { key: 'r', label: 'Bend radius (inner)', kind: 'mm', min: 0.1, step: 0.5 },
+  { key: 'k', label: 'K-factor (0.5: estimate)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
+];
 const SHEET_PROFILE_FIELDS: readonly Field[] = [
   { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'l', label: 'L bracket' }, { value: 'u', label: 'U channel' }, { value: 'z', label: 'Z' }, { value: 'hat', label: 'Hat' }] },
   { key: 'a', label: 'Base (outside)', kind: 'mm', min: 1 }, { key: 'b', label: 'Leg (outside)', kind: 'mm', min: 1 },
@@ -1225,4 +1229,66 @@ export const sheetBendCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function sheetConvertPick(ctx: Parameters<Command['available']>[0]): { body: BodyResult; face: DisplayMesh['faces'][number]; faceName: string; detectedThickness: number | null } | null {
+  if (ctx.selection.faces.length !== 1) return null;
+  const pick = ctx.selection.faces[0];
+  const body = ctx.bodies[pick.body];
+  const face = body?.mesh.faces[pick.face];
+  if (!body || body.topology?.kind === 'sheet' || body.family === 'point-cloud' || !face || face.kind !== 'plane' || !face.name) return null;
+  const n = unitVec(face.exact?.kind === 'plane' ? face.exact.n : face.normal);
+  const o: Vec3 = face.exact?.kind === 'plane' ? [face.exact.o[0], face.exact.o[1], face.exact.o[2]] : [face.centroid[0], face.centroid[1], face.centroid[2]];
+  let bestSep: number | null = null;
+  for (const other of body.mesh.faces) {
+    if (other === face || other.kind !== 'plane') continue;
+    const on = unitVec(other.exact?.kind === 'plane' ? other.exact.n : other.normal);
+    if (dot(on, n) > -0.999) continue;
+    const oo: Vec3 = other.exact?.kind === 'plane' ? [other.exact.o[0], other.exact.o[1], other.exact.o[2]] : [other.centroid[0], other.centroid[1], other.centroid[2]];
+    const sep = dot(sub(o, oo), n);
+    if (sep > 1e-4 && (bestSep === null || sep < bestSep)) {
+      bestSep = sep;
+    }
+  }
+  const faceName = face.nativePlaneName ?? face.name.split('+')[0];
+  return { body, face, faceName, detectedThickness: bestSep !== null ? Math.round(bestSep * 100) / 100 : null };
+}
+
+/**
+ * Convert to Sheet Metal (#2612): attaches sheet-metal metadata (auto-detected thickness, bend radius, K-factor)
+ * to a planar-plate solid body so Flange, Bend, Hem, Jog, Louver, Dimple, Perforate, and Flat Pattern unlock immediately.
+ */
+export const sheetConvertCommand: Command = {
+  id: 'sheet-convert', label: 'Convert to sheet', icon: 'cad-sheet-convert', group: 'create', keywords: 'sheet metal convert solid plate thickness bend radius k-factor rule',
+  hint: 'Convert a planar-plate solid into Sheet Metal (auto-detecting plate thickness) so Flange, Bend, Louver, Dimple, and Flat Pattern work on it',
+  available: ctx => sheetConvertPick(ctx) ? ok : no('Pick one planar skin face of a solid plate to convert to sheet metal.'),
+  fields: () => SHEET_CONVERT_FIELDS,
+  defaults: ctx => {
+    const p = sheetConvertPick(ctx);
+    const t = p?.body.sheet?.thickness ?? p?.detectedThickness ?? 1.5;
+    return {
+      r: p?.body.sheet?.bendRadius ?? Math.min(4, Math.max(0.5, Math.round(t * 2) / 2)),
+      k: p?.body.sheet?.kFactor ?? 0.5,
+    };
+  },
+  steps: ctx => {
+    const p = sheetConvertPick(ctx);
+    const tText = p?.detectedThickness !== null && p?.detectedThickness !== undefined ? ` (T = ${p.detectedThickness} mm)` : '';
+    return [{ label: 'Face', text: p ? `${p.faceName}${tText}` : 'pick one planar skin face of a solid plate', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetConvertPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick one planar skin face of a solid plate to convert to sheet metal.');
+    const bendRadius = Number(v.r), kFactor = Number(v.k);
+    if (!(bendRadius > 0)) throw refusal('SHEET_VALUE', 'Give the sheet a bend radius above 0.');
+    if (!(kFactor >= 0 && kFactor <= 1)) throw refusal('SHEET_VALUE', 'The K-factor lies from 0 to 1; 0.3–0.5 is usual.');
+    const node: ModelNode = {
+      kind: 'sheet-convert',
+      parent: refOf(p.body),
+      face: p.faceName,
+      bendRadius,
+      kFactor,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

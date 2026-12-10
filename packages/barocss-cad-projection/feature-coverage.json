@@ -103,6 +103,7 @@
     "fit-mesh-section": "test/remaining-modeling.test.ts",
     "sheet-base": "test/operation-matrix.test.ts",
     "sheet-contour": "test/operation-matrix.test.ts",
+    "sheet-convert": "test/sheet-convert.test.ts",
     "frame": "test/operation-matrix.test.ts",
     "frame-member": "test/operation-matrix.test.ts",
     "sheet-corner-relief": "test/operation-matrix.test.ts",
