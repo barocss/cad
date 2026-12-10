@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeGratingDiffractionAngleDeg,
+  analyzeOpticalDiffractionGrating,
+  type DiffractionGratingInput,
+  type DiffractionGratingResult,
+} from './analysis/optical-diffraction-grating.js';
