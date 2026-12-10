@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeCompositeSteelDeckSdi,
+  type CompositeSteelDeckInput,
+  type CompositeSteelDeckResult,
+} from './analysis/structural-composite-steel-deck-sdi.js';
