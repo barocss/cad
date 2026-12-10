@@ -1839,6 +1839,42 @@ export function editFieldsMechanical(
       number('centerV', 'Flat Y', 'mm', (n, ctx) => ctx.num((n as FC).center[1]), (n, v) => ({ ...(n as FC), center: [(n as FC).center[0], v] }));
       return out;
     }
+    case 'defeature': {
+      type DF = Extract<ModelNode, { kind: 'defeature' }>;
+      const readLimit = (opt: boolean | Record<string, number | undefined> | undefined, key: string): number =>
+        typeof opt === 'object' && opt !== null ? Number(opt[key] ?? 0) : opt === true ? 999 : 0;
+      number('holeMaxDiameter', 'Max hole Ø (0: keep)', 'mm', n => readLimit((n as DF).removeHoles, 'maxDiameter'), (n, v) => {
+        const cur = { ...(n as DF) };
+        if (v > 0) cur.removeHoles = { maxDiameter: v };
+        else delete cur.removeHoles;
+        return cur;
+      });
+      number('filletMaxRadius', 'Max fillet R (0: keep)', 'mm', n => readLimit((n as DF).removeFillets, 'maxRadius'), (n, v) => {
+        const cur = { ...(n as DF) };
+        if (v > 0) cur.removeFillets = { maxRadius: v };
+        else delete cur.removeFillets;
+        return cur;
+      });
+      number('chamferMaxWidth', 'Max chamfer W (0: keep)', 'mm', n => readLimit((n as DF).removeChamfers, 'maxWidth'), (n, v) => {
+        const cur = { ...(n as DF) };
+        if (v > 0) cur.removeChamfers = { maxWidth: v };
+        else delete cur.removeChamfers;
+        return cur;
+      });
+      number('pocketMaxDepth', 'Max pocket depth (0: keep)', 'mm', n => readLimit((n as DF).removePockets, 'maxDepth'), (n, v) => {
+        const cur = { ...(n as DF) };
+        if (v > 0) cur.removePockets = { maxDepth: v };
+        else delete cur.removePockets;
+        return cur;
+      });
+      number('bossMaxDiameter', 'Max boss Ø (0: keep)', 'mm', n => readLimit((n as DF).removeBosses, 'maxDiameter'), (n, v) => {
+        const cur = { ...(n as DF) };
+        if (v > 0) cur.removeBosses = { maxDiameter: v };
+        else delete cur.removeBosses;
+        return cur;
+      });
+      return out;
+    }
     case 'sheet-dimple': {
       type D = Extract<ModelNode, { kind: 'sheet-dimple' }>;
       out.push({

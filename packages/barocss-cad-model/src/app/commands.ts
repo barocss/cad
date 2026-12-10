@@ -10,6 +10,7 @@ import { curveFeaturePatternProblem, eligibleCurvePatternPaths, type CurveFeatur
 // which fields its HUD shows, and how it changes the document.
 import { profileCommands, type ExtrudeJoinEvidence } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
+import { defeatureCommand } from './defeatureCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
@@ -1110,6 +1111,7 @@ const allCommands: Command[] = [
   },
   ...profileCommands,
   deleteFaceCommand,
+  defeatureCommand,
   replaceFaceCommand,
   pivotFaceCommand,
   ...sheetCommands,

@@ -1100,7 +1100,7 @@ export function resolveEntityAcrossLineage(
 
 /** Feature kinds in CadPartDocument that record operation-level topology lineage. */
 export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
-  'extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face',
+  'extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face', 'defeature',
   'union', 'difference', 'intersect', 'hole', 'blind-drill-hole',
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',

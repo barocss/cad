@@ -135,6 +135,16 @@ export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [str
   ({ distance: number; target?: never } | { target: OffsetPlaneRef; distance?: never });
 export type ReplaceFaceNode = { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef };
 export type DeleteFaceNode = { kind: 'delete-face'; parent: BodyRef; faces: [string] };
+export interface DefeatureNode {
+  kind: 'defeature';
+  parent: BodyRef;
+  removeHoles?: boolean | { maxDiameter?: number };
+  removeFillets?: boolean | { maxRadius?: number };
+  removeChamfers?: boolean | { maxWidth?: number };
+  removePockets?: boolean | { maxDepth?: number };
+  removeBosses?: boolean | { maxDiameter?: number };
+  keepFaces?: string[];
+}
 export type TransformFaceNode = Extract<ModelNode, { kind: 'transform-face' }>;
 
 /** Injection-molded enclosure DFM feature nodes (#1195). */
@@ -1053,7 +1063,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | CableGrommetNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {

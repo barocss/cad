@@ -259,6 +259,17 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'cylindrical-wrap', target: ref(node.parent), faces: [name], rectangle: structuredClone(node.rectangle), height: structuredClone(node.height), ...expectOf(node, node.faces) };
     }
     case 'delete-face': return { ...at, kind: 'delete-face', target: ref(node.parent), face: node.faces[0], ...expectOf(node, node.faces) };
+    case 'defeature': return {
+      ...at,
+      kind: 'defeature',
+      target: ref(node.parent),
+      ...(node.removeHoles !== undefined ? { removeHoles: structuredClone(node.removeHoles) } : {}),
+      ...(node.removeFillets !== undefined ? { removeFillets: structuredClone(node.removeFillets) } : {}),
+      ...(node.removeChamfers !== undefined ? { removeChamfers: structuredClone(node.removeChamfers) } : {}),
+      ...(node.removePockets !== undefined ? { removePockets: structuredClone(node.removePockets) } : {}),
+      ...(node.removeBosses !== undefined ? { removeBosses: structuredClone(node.removeBosses) } : {}),
+      ...(node.keepFaces?.length ? { keepFaces: [...node.keepFaces] } : {}),
+    };
     case 'transform-face': return {
       ...at,
       kind: 'transform-face',
