@@ -837,6 +837,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-extruded-hole': return {
+      ...at,
+      kind: 'sheet-extruded-hole',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      innerDiameter: node.innerDiameter,
+      height: node.height,
+      ...(node.wallThickness !== undefined ? { wallThickness: node.wallThickness } : {}),
+      ...(node.flare !== undefined ? { flare: node.flare } : {}),
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.spacing !== undefined ? { spacing: node.spacing } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.direction ? { direction: node.direction } : {}),
+    };
     case 'sheet-bridge-lance': return {
       ...at,
       kind: 'sheet-bridge-lance',

@@ -222,6 +222,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
     case 'sheet-louver': return `Louver ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
+    case 'sheet-extruded-hole': return `Extruded hole Ø${n(node.innerDiameter)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
     case 'sheet-bridge-lance': return `Bridge lance ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
     case 'sheet-knockout': return `Knock-out Ø${n(node.diameter)}${node.outerDiameter ? ` / Ø${n(node.outerDiameter)}` : ''}`;
     case 'sheet-card-guide': return `Card guide (${node.style === 'embossed' ? 'embossed' : 'lanced'}) ${n(node.length)} × ${n(node.slotWidth)} mm`;

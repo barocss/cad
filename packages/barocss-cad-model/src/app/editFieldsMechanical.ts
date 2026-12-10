@@ -1196,6 +1196,29 @@ export function editFieldsMechanical(
       });
       return out;
     }
+    case 'sheet-extruded-hole': {
+      type EH = Extract<ModelNode, { kind: 'sheet-extruded-hole' }>;
+      number('innerDiameter', 'Inner diameter', 'mm', (n, ctx) => ctx.num((n as EH).innerDiameter), (n, v) => ({ ...(n as EH), innerDiameter: Math.max(1.2, v) }));
+      number('height', 'Collar height', 'mm', (n, ctx) => ctx.num((n as EH).height), (n, v) => ({ ...(n as EH), height: Math.max(0.5, v) }));
+      number('wallThickness', 'Wall thickness', 'mm', (n, ctx) => ctx.num((n as EH).wallThickness ?? 1.2), (n, v) => ({ ...(n as EH), wallThickness: Math.max(0.3, v) }));
+      number('flare', 'Root flare', 'mm', (n, ctx) => ctx.num((n as EH).flare ?? 0.7), (n, v) => ({ ...(n as EH), flare: Math.max(0, v) }));
+      number('count', 'Collars', undefined, n => (n as EH).count ?? 1, (n, v) => {
+        const c = Math.max(1, Math.min(12, Math.round(v)));
+        const cur = n as EH;
+        return { ...cur, count: c, ...(c > 1 && cur.spacing === undefined ? { spacing: typeof cur.innerDiameter === 'number' ? cur.innerDiameter + 12 : 18 } : {}) };
+      }, { min: 1, max: 12 });
+      if ((node.count ?? 1) > 1) {
+        number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as EH).spacing ?? 18), (n, v) => ({ ...(n as EH), spacing: v }));
+        number('angle', 'Angle', '°', n => (n as EH).angle ?? 0, (n, v) => ({ ...(n as EH), angle: v }));
+      }
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: SHEET_DIRECTION_UP_DOWN_OPTIONS,
+        get: n => self<EH>(n).direction ?? 'up',
+        set: (n, v) => replace(n, i, { ...self<EH>(n), direction: v as 'up' | 'down' }),
+      });
+      return out;
+    }
     case 'sheet-bridge-lance': {
       type BL = Extract<ModelNode, { kind: 'sheet-bridge-lance' }>;
       number('length', 'Bridge length', 'mm', (n, ctx) => ctx.num((n as BL).length), (n, v) => ({ ...(n as BL), length: v }));

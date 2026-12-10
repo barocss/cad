@@ -944,6 +944,20 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-extruded-hole';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      innerDiameter: Dim;
+      height: Dim;
+      wallThickness?: Dim;
+      flare?: Dim;
+      count?: number;
+      spacing?: Dim;
+      angle?: number;
+      direction?: 'up' | 'down';
+    }
+  | {
       kind: 'sheet-bridge-lance';
       parent: BodyRef;
       face: string;

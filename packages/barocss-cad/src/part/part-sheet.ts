@@ -7,6 +7,7 @@ import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type Path
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetBridgeLance } from '../frame-sheet/sheet-bridge-lance.js';
+import { buildSheetExtrudedHole } from '../frame-sheet/sheet-extruded-hole.js';
 import { buildSheetCardGuideTools, type SheetCardGuideStyle } from '../frame-sheet/sheet-card-guide.js';
 import { buildSheetKnockoutTools } from '../frame-sheet/sheet-knockout.js';
 import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
@@ -598,6 +599,44 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           length,
           width,
           height,
+          count,
+          spacing,
+          angleDeg,
+          direction,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-extruded-hole': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'an extruded hole takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const innerDiameter = dim(f.innerDiameter as CadPartDim, 'innerDiameter', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const wallThickness = f.wallThickness === undefined ? undefined : dim(f.wallThickness as CadPartDim, 'wallThickness', true);
+      const flare = f.flare === undefined ? undefined : dim(f.flare as CadPartDim, 'flare');
+      const count = f.count === undefined ? 1 : Number(f.count);
+      if (!Number.isInteger(count)) fail('PARAMETER', 'extruded hole count must be an integer');
+      const spacing = f.spacing === undefined ? innerDiameter + 12 : dim(f.spacing as CadPartDim, 'spacing', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'extruded hole angle must be a finite number');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+      return () => {
+        const built = buildSheetExtrudedHole({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          center,
+          innerDiameter,
+          height,
+          ...(wallThickness !== undefined ? { wallThickness } : {}),
+          ...(flare !== undefined ? { flare } : {}),
           count,
           spacing,
           angleDeg,
