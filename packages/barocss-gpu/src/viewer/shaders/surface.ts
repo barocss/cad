@@ -421,13 +421,65 @@ fn draftShade(world: vec3f, n: vec3f) -> vec3f {
   return base * form;
 }
 
-// CAD Surface Curvature Heatmap (screen-space normal variation per world unit: blue flat -> cyan -> green -> yellow -> red tight fillet).
-// Must be called in uniform control flow before any discard so dpdx()/dpdy() are WGSL-valid.
+// CAD Surface Principal Curvature Heatmap via screen-space Weingarten shape operator S = N * J^-1 (#2872).
+// Metrics packed in (shadowActive.z >> 8u): 0=Mean |H|, 1=Signed Gaussian K (blue saddle / green developable / red dome),
+// 2=Max |k1|, 3=Min |k2|. Must be called in uniform control flow before any discard so dpdx()/dpdy() are WGSL-valid.
 fn curvatureShade(world: vec3f, n: vec3f) -> vec3f {
-  let dn = length(dpdx(n)) + length(dpdy(n));
-  let dp = max(length(dpdx(world)) + length(dpdy(world)), 1e-6);
+  let px = dpdx(world);
+  let py = dpdy(world);
+  let nx = dpdx(n);
+  let ny = dpdy(n);
+  let metricCode = (frame.shadowActive.z >> 8u) & 0xffu;
   let scale = max(f32(frame.shadowActive.w & 0xffffu) / 256.0, 1e-4);
-  let t = clamp((dn / dp) / scale, 0.0, 1.0);
+
+  let tpx = px - n * dot(px, n);
+  let tpy = py - n * dot(py, n);
+  let lenX = length(tpx);
+  let lenY = length(tpy);
+  let fallbackT1 = normalize(cross(n, select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+  let t1 = select(select(fallbackT1, tpy / max(lenY, 1e-6), lenY > 1e-6), tpx / max(lenX, 1e-6), lenX > 1e-6);
+  let t2 = cross(n, t1);
+
+  let j00 = dot(tpx, t1);
+  let j01 = dot(tpy, t1);
+  let j10 = dot(tpx, t2);
+  let j11 = dot(tpy, t2);
+  let detJ = j00 * j11 - j01 * j10;
+
+  var t = 0.0;
+  if (abs(detJ) > 1e-10) {
+    let invDet = 1.0 / detJ;
+    let n00 = dot(nx, t1);
+    let n01 = dot(ny, t1);
+    let n10 = dot(nx, t2);
+    let n11 = dot(ny, t2);
+    let s00 = (n00 * j11 - n01 * j10) * invDet;
+    let s01 = (-n00 * j01 + n01 * j00) * invDet;
+    let s10 = (n10 * j11 - n11 * j10) * invDet;
+    let s11 = (-n10 * j01 + n11 * j00) * invDet;
+    let sOff = 0.5 * (s01 + s10);
+    let meanH = 0.5 * (s00 + s11);
+    let gaussK = s00 * s11 - sOff * sOff;
+    let disc = sqrt(max(0.0, meanH * meanH - gaussK));
+    let k1 = meanH + disc;
+    let k2 = meanH - disc;
+    if (metricCode == 1u) {
+      t = clamp(0.5 + 0.5 * (gaussK / max(scale * scale, 1e-6)), 0.0, 1.0);
+    } else if (metricCode == 2u) {
+      t = clamp(max(abs(k1), abs(k2)) / scale, 0.0, 1.0);
+    } else if (metricCode == 3u) {
+      t = clamp(min(abs(k1), abs(k2)) / scale, 0.0, 1.0);
+    } else {
+      t = clamp(abs(meanH) / scale, 0.0, 1.0);
+    }
+  } else if (metricCode == 1u) {
+    t = 0.5;
+  } else {
+    let dn = length(nx) + length(ny);
+    let dp = max(length(px) + length(py), 1e-6);
+    t = clamp((dn / dp) / scale, 0.0, 1.0);
+  }
+
   let c0 = vec3f(0.04, 0.14, 0.62);
   let c1 = vec3f(0.03, 0.54, 0.68);
   let c2 = vec3f(0.09, 0.66, 0.22);

@@ -3,7 +3,23 @@ import { ViewerError } from './viewer-error.js';
 import type { Camera } from './camera.js';
 import { invert, normalize, srgbToLinear, sub, type Mat4, type Vec3 } from './math.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SPOT, MAX_SHADOWS, POINT_SHADOW_START, POINT_SHADOW_FACES, OUTPUT_BYTES } from './shaders.js';
-import type { SurfaceAnalysisOptions } from './viewer-types.js';
+import type { SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, SurfaceAnalysisPullAxis } from './viewer-types.js';
+
+const PULL_AXIS_CODE: Readonly<Record<SurfaceAnalysisPullAxis, number>> = {
+  z: 0,
+  '-z': 1,
+  x: 2,
+  '-x': 3,
+  y: 4,
+  '-y': 5,
+};
+
+const CURVATURE_METRIC_CODE: Readonly<Record<SurfaceAnalysisCurvatureMetric, number>> = {
+  mean: 0,
+  gaussian: 1,
+  max: 2,
+  min: 3,
+};
 
 /** sRGB colour, 0–1 per channel, or a CSS hex string. */
 export type Color = Vec3 | string;
@@ -209,14 +225,14 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
       u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8)) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = (stripesFixed | (contrastFixed << 16)) >>> 0;
     } else if (surfaceAnalysis.mode === 'draft') {
-      const pullMap = { z: 0, '-z': 1, x: 2, '-x': 3, y: 4, '-y': 5 } as const;
-      const pullCode = pullMap[surfaceAnalysis.pullAxis];
+      const pullCode = PULL_AXIS_CODE[surfaceAnalysis.pullAxis];
       const sinThreshFixed = Math.max(1, Math.min(0xffff, Math.round(Math.sin((surfaceAnalysis.draftAngle * Math.PI) / 180) * 65535)));
       u[shadowStart + MAX_SHADOWS * 20 + 2] = (2 | (pullCode << 8)) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = sinThreshFixed >>> 0;
     } else if (surfaceAnalysis.mode === 'curvature') {
+      const metricCode = CURVATURE_METRIC_CODE[surfaceAnalysis.curvatureMetric];
       const scaleFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.curvatureScale * 256)));
-      u[shadowStart + MAX_SHADOWS * 20 + 2] = 3;
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (3 | (metricCode << 8)) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = scaleFixed >>> 0;
     }
   }

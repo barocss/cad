@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import type { SurfaceAnalysisAxis, SurfaceAnalysisPullAxis } from '@barocss/gpu/viewer';
+import type { SurfaceAnalysisAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisPullAxis } from '@barocss/gpu/viewer';
 import type { SurfaceAnalysisSettings } from './analysis';
 import type { MapKind } from './scalarMaps';
 import type { GpuDfmSummary } from './useGpuMaps';
@@ -17,8 +17,14 @@ interface ClassACheckSnapshot {
 export type SurfaceAnalysis = 'zebra' | 'draft' | 'curvature' | 'overhang';
 export type AnalysisMap = MapKind | 'parting' | 'halves';
 
-const ZEBRA_AXES: [SurfaceAnalysisAxis, string][] = [['horizontal', 'Horiz'], ['vertical', 'Vert'], ['diagonal', 'Diag']];
-const PULL_AXES: [SurfaceAnalysisPullAxis, string][] = [['z', '+Z'], ['-z', '-Z'], ['y', '+Y'], ['-y', '-Y'], ['x', '+X'], ['-x', '-X']];
+const ZEBRA_AXES: readonly [SurfaceAnalysisAxis, string][] = [['horizontal', 'Horiz'], ['vertical', 'Vert'], ['diagonal', 'Diag']];
+const PULL_AXES: readonly [SurfaceAnalysisPullAxis, string][] = [['z', '+Z'], ['-z', '-Z'], ['y', '+Y'], ['-y', '-Y'], ['x', '+X'], ['-x', '-X']];
+const CURVATURE_METRICS: readonly [SurfaceAnalysisCurvatureMetric, string][] = [
+  ['mean', 'Mean H'],
+  ['gaussian', 'Gauss K'],
+  ['max', 'Max κ₁'],
+  ['min', 'Min κ₂'],
+];
 
 async function runQuickClassACheck(): Promise<ClassACheckSnapshot> {
   const { matchClassABoundary, buildCurvatureComb } = await import('@barocss/gpu');
@@ -110,12 +116,16 @@ export function AnalysisPanel({ analysis, onAnalysis, settings, onSettings, map,
           onChange={e => onSettings({ draftAngle: Number(e.target.value) })} />
         <span className="mono">{settings.draftAngle.toFixed(1)}°</span></label>
     </>}
-    {analysis === 'curvature' && settings && onSettings && (
+    {analysis === 'curvature' && settings && onSettings && <>
+      <div className="analysis-row"><span className="muted">Metric</span>
+        <ToggleGroup type="single" value={settings.curvatureMetric} onValueChange={v => { if (v) onSettings({ curvatureMetric: v as SurfaceAnalysisCurvatureMetric }); }} aria-label="Curvature metric">
+          {CURVATURE_METRICS.map(([id, label]) => <ToggleGroupItem key={id} value={id} aria-label={'Curvature metric: ' + label}>{label}</ToggleGroupItem>)}
+        </ToggleGroup></div>
       <label className="analysis-row"><span className="muted">Scale</span>
         <input type="range" min={0.2} max={5} step={0.1} value={settings.curvatureScale} aria-label="Curvature scale"
           onChange={e => onSettings({ curvatureScale: Number(e.target.value) })} />
         <span className="mono">{settings.curvatureScale.toFixed(1)}x</span></label>
-    )}
+    </>}
     {(analysis === 'zebra' || analysis === 'curvature') && (
       <div className="analysis-row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <span className="muted">Class-A</span>

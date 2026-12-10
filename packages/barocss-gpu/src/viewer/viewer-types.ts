@@ -43,6 +43,7 @@ export type SurfaceAnalysisAxis = 'horizontal' | 'vertical' | 'diagonal';
 
 /** Mold pull direction in world space (`mode: 'draft'`). */
 export type SurfaceAnalysisPullAxis = 'x' | 'y' | 'z' | '-x' | '-y' | '-z';
+export type SurfaceAnalysisCurvatureMetric = 'mean' | 'gaussian' | 'max' | 'min';
 
 /**
  * CAD surface analysis settings (Zebra stripes / Draft angle / Curvature heatmap).
@@ -63,6 +64,8 @@ export interface SurfaceAnalysisOptions {
   draftAngle?: number;
   /** Full-scale curvature sensitivity (1/world-unit) for `'curvature'` analysis (default 0.5, clamped to 0.01–100). */
   curvatureScale?: number;
+  /** Curvature metric for `'curvature'` analysis: `'mean'` (default H), `'gaussian'` (signed K), `'max'` (|κ₁|), or `'min'` (|κ₂|). */
+  curvatureMetric?: SurfaceAnalysisCurvatureMetric;
 }
 
 export const DEFAULT_SURFACE_ANALYSIS: Readonly<Required<SurfaceAnalysisOptions>> = Object.freeze({
@@ -73,9 +76,11 @@ export const DEFAULT_SURFACE_ANALYSIS: Readonly<Required<SurfaceAnalysisOptions>
   pullAxis: 'z',
   draftAngle: 3,
   curvatureScale: 0.5,
+  curvatureMetric: 'mean',
 });
 
 const PULL_AXES: readonly SurfaceAnalysisPullAxis[] = ['x', 'y', 'z', '-x', '-y', '-z'];
+const CURVATURE_METRICS: readonly SurfaceAnalysisCurvatureMetric[] = ['mean', 'gaussian', 'max', 'min'];
 
 export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefined): Readonly<Required<SurfaceAnalysisOptions>> => {
   if (input == null) return DEFAULT_SURFACE_ANALYSIS;
@@ -108,6 +113,10 @@ export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefin
   if (typeof rawCurvatureScale !== 'number' || !Number.isFinite(rawCurvatureScale) || rawCurvatureScale <= 0) {
     throw new ViewerError('MATERIAL_INVALID', 'surfaceAnalysis.curvatureScale must be a positive finite number');
   }
+  const curvatureMetric = input.curvatureMetric ?? 'mean';
+  if (!CURVATURE_METRICS.includes(curvatureMetric)) {
+    throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceAnalysis curvatureMetric: ${String(curvatureMetric)}`);
+  }
   return Object.freeze({
     mode,
     stripeCount: Math.max(1, Math.min(128, rawStripes)),
@@ -116,6 +125,7 @@ export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefin
     pullAxis,
     draftAngle: Math.max(0.1, Math.min(45, rawDraftAngle)),
     curvatureScale: Math.max(0.01, Math.min(100, rawCurvatureScale)),
+    curvatureMetric,
   });
 };
 
