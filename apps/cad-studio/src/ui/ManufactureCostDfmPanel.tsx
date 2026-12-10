@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
 import type { DfmMaterialId, ManufacturingProcessKind, VolumePriceCurvePoint } from '@barocss/cad-cae';
+import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import {
   evaluateStudioDfmCost,
   type StudioToleranceTier,
 } from '../viewport/manufactureLiveEngine';
 import { Button } from '@/components/ui/button';
+import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CONTROL, FIELD } from './panelStyles';
+import { ManufactureSustainabilityLcaSection } from './ManufactureSustainabilityLcaSection';
 import {
   formatWorkspaceReportCsv,
   WorkspaceKpiGrid,
@@ -27,6 +30,7 @@ export const DEFAULT_MANUFACTURE_COST_QUOTE: ManufactureCostQuoteState = {
 };
 
 export interface ManufactureCostDfmPanelProps {
+  doc?: StudioDoc;
   bodies: readonly BodyResult[];
   quote?: ManufactureCostQuoteState;
   onQuoteChange?(patch: Partial<ManufactureCostQuoteState>): void;
@@ -53,7 +57,8 @@ const PROCESS_LABELS: Record<ManufacturingProcessKind, string> = {
   'additive-dmls': 'Metal DMLS',
 };
 
-export function ManufactureCostDfmPanel({ bodies, quote, onQuoteChange }: ManufactureCostDfmPanelProps) {
+export function ManufactureCostDfmPanel({ doc, bodies, quote, onQuoteChange }: ManufactureCostDfmPanelProps) {
+  const [subTab, setSubTab] = useState<'cost-dfm' | 'lca'>('cost-dfm');
   const [localQuote, setLocalQuote] = useState<ManufactureCostQuoteState>(DEFAULT_MANUFACTURE_COST_QUOTE);
   const current = quote ?? localQuote;
   const { material, quantity, toleranceTier } = current;
@@ -95,6 +100,34 @@ export function ManufactureCostDfmPanel({ bodies, quote, onQuoteChange }: Manufa
 
   return (
     <div className="mfg-section" role="tabpanel" aria-label="Cost & DFM" data-mfg-cost-panel="true">
+      {doc && (
+        <div className="mb-2">
+          <DockTabs>
+            <DockTab
+              active={subTab === 'cost-dfm'}
+              onClick={() => setSubTab('cost-dfm')}
+              cadTabId="mfg-cost-dfm"
+            >
+              Cost &amp; DFM
+            </DockTab>
+            <DockTab
+              active={subTab === 'lca'}
+              onClick={() => setSubTab('lca')}
+              cadTabId="mfg-sustainability-lca"
+            >
+              Sustainability LCA
+            </DockTab>
+          </DockTabs>
+        </div>
+      )}
+      {doc && subTab === 'lca' ? (
+        <ManufactureSustainabilityLcaSection
+          doc={doc}
+          initialMaterial={material}
+          quantity={quantity}
+        />
+      ) : (
+      <>
       <div className="block">
         <div className="block-title">LIVE PART GEOMETRY &amp; QUOTE INPUTS</div>
         <div className="kv">
@@ -258,6 +291,8 @@ export function ManufactureCostDfmPanel({ bodies, quote, onQuoteChange }: Manufa
           })),
         )}
       />
+      </>
+      )}
     </div>
   );
 }

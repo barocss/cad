@@ -109,6 +109,7 @@ function QuickCommandButtons({
 export function ManufactureWorkspacePanel({
   tab,
   onTab,
+  doc,
   bodies,
   ctx,
   onStartCommand,
@@ -265,6 +266,7 @@ export function ManufactureWorkspacePanel({
 
       {tab === 'cost' && (
         <ManufactureCostDfmPanel
+          doc={doc}
           bodies={bodies}
           quote={costQuote}
           onQuoteChange={patch => setCostQuote(prev => ({ ...prev, ...patch }))}
