@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTalmageFitchUnitArea,
+  analyzeIndustrialThickener,
+  type ThickenerGoverningMode,
+  type IndustrialThickenerInput,
+  type IndustrialThickenerResult,
+} from './analysis/industrial-thickener-kynch-talmage.js';
