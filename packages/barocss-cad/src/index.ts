@@ -2124,3 +2124,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAluminumColumnAdm,
+  type AluminumStructuralAlloy,
+  type AluminumWeldCondition,
+  type AluminumColumnRegime,
+  type AluminumColumnAdmInput,
+  type AluminumColumnAdmResult,
+} from './analysis/structural-aluminum-column-aa-adm.js';
