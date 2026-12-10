@@ -7,6 +7,7 @@ import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type Path
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetBridgeLance } from '../frame-sheet/sheet-bridge-lance.js';
+import { buildSheetCardGuideTools, type SheetCardGuideStyle } from '../frame-sheet/sheet-card-guide.js';
 import { buildSheetKnockoutTools } from '../frame-sheet/sheet-knockout.js';
 import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
 import { booleanPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
@@ -692,6 +693,48 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail('GEOMETRY', `sheet-knockout did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: result, sheet }] };
+      };
+    }
+    case 'sheet-card-guide': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet card guide takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const style = (f.style ?? 'lanced') as SheetCardGuideStyle;
+      if (style !== 'lanced' && style !== 'embossed') {
+        fail('PARAMETER', `sheet-card-guide style must be lanced or embossed (got ${String(style)})`);
+      }
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const slotWidth = dim(f.slotWidth as CadPartDim, 'slotWidth', true);
+      const railHeight = dim(f.railHeight as CadPartDim, 'railHeight', true);
+      const railWidth = f.railWidth === undefined ? 3 : dim(f.railWidth as CadPartDim, 'railWidth', true);
+      const leadIn = f.leadIn === undefined ? 4 : dim(f.leadIn as CadPartDim, 'leadIn', false);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-card-guide angle must be a finite number');
+      return () => {
+        const brep = brepOf({ solid: p.solid }, at);
+        const frame = resolveEnclosureFaceFrame(brep, f.face as string, fail);
+        const tools = buildSheetCardGuideTools(
+          frame,
+          { center, style, length, slotWidth, railHeight, railWidth, leadIn, angleDeg, sheetThickness: sheet.thickness },
+          at,
+          fail,
+        );
+        let acc: Solid = p.solid;
+        for (let i = 0; i < tools.cutters.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.cutters[i] }, 'difference', `${at}_cgc${i}`);
+        }
+        for (let i = 0; i < tools.additions.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.additions[i] }, 'union', `${at}_cga${i}`);
+        }
+        const outBrep = brepOf({ solid: acc }, at);
+        const check = checkBrep(outBrep, { strict: true });
+        if (!check.valid || outBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `sheet-card-guide did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
       };
     }
     case 'sheet-dimple': {

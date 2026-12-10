@@ -92,6 +92,10 @@ const LOBED_KNOB_POCKET_OPTIONS = [
   { value: 'bottom', label: 'Bottom hex-nut pocket' },
   { value: 'none', label: 'None (plain bore)' },
 ] as const;
+const SHEET_CARD_GUIDE_STYLE_OPTIONS = [
+  { value: 'lanced', label: 'Lanced bridge rails' },
+  { value: 'embossed', label: 'Embossed sealed rails' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -1061,6 +1065,24 @@ export function editFieldsMechanical(
       });
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as KO).center[0]), (n, u) => ({ ...(n as KO), center: [u, (n as KO).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as KO).center[1]), (n, v) => ({ ...(n as KO), center: [(n as KO).center[0], v] }));
+      return out;
+    }
+    case 'sheet-card-guide': {
+      type CG = Extract<ModelNode, { kind: 'sheet-card-guide' }>;
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: SHEET_CARD_GUIDE_STYLE_OPTIONS,
+        get: n => self<CG>(n).style ?? 'lanced',
+        set: (n, v) => replace(n, i, { ...self<CG>(n), style: v === 'embossed' ? 'embossed' : 'lanced' }),
+      });
+      number('length', 'Guide length', 'mm', (n, ctx) => ctx.num((n as CG).length), (n, v) => ({ ...(n as CG), length: Math.max(10, v) }));
+      number('slotWidth', 'Card slot width', 'mm', (n, ctx) => ctx.num((n as CG).slotWidth), (n, v) => ({ ...(n as CG), slotWidth: Math.max(0.8, v) }));
+      number('railHeight', 'Rail height', 'mm', (n, ctx) => ctx.num((n as CG).railHeight), (n, v) => ({ ...(n as CG), railHeight: Math.max(1, v) }));
+      number('railWidth', 'Rail width', 'mm', (n, ctx) => ctx.num((n as CG).railWidth ?? 3.5), (n, v) => ({ ...(n as CG), railWidth: Math.max(1, v) }));
+      number('leadIn', 'Entry ramp', 'mm', (n, ctx) => ctx.num((n as CG).leadIn ?? 4), (n, v) => ({ ...(n as CG), leadIn: Math.max(0, v) }));
+      number('angle', 'Rotation', '°', n => (n as CG).angle ?? 0, (n, v) => ({ ...(n as CG), angle: v }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as CG).center[0]), (n, u) => ({ ...(n as CG), center: [u, (n as CG).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as CG).center[1]), (n, v) => ({ ...(n as CG), center: [(n as CG).center[0], v] }));
       return out;
     }
     case 'sheet-dimple': {

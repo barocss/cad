@@ -138,6 +138,7 @@
     "frame-lug": "test/frame-lug.test.ts",
     "pipe-flange": "test/pipe-flange.test.ts",
     "keyhole-slot": "test/keyhole-slot.test.ts",
-    "lobed-knob": "test/lobed-knob.test.ts"
+    "lobed-knob": "test/lobed-knob.test.ts",
+    "sheet-card-guide": "test/sheet-card-guide.test.ts"
   }
 }

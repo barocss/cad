@@ -727,6 +727,20 @@ export const SheetKnockoutNodeSchema = NodeExtrasSchema.extend({
   depth: DimSchema.optional(),
 });
 
+export const SheetCardGuideNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-card-guide'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['lanced', 'embossed']).optional(),
+  length: DimSchema,
+  slotWidth: DimSchema,
+  railHeight: DimSchema,
+  railWidth: DimSchema.optional(),
+  leadIn: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const SheetDimpleNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-dimple'),
   parent: BodyRefSchema,
@@ -1192,6 +1206,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetLouverNodeSchema,
   SheetBridgeLanceNodeSchema,
   SheetKnockoutNodeSchema,
+  SheetCardGuideNodeSchema,
   SheetDimpleNodeSchema,
   SheetConvertNodeSchema,
   SheetGussetNodeSchema,

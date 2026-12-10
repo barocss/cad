@@ -902,6 +902,19 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       depth?: Dim;
     }
   | {
+      kind: 'sheet-card-guide';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      style?: 'lanced' | 'embossed';
+      length: Dim;
+      slotWidth: Dim;
+      railHeight: Dim;
+      railWidth?: Dim;
+      leadIn?: Dim;
+      angle?: number;
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;
