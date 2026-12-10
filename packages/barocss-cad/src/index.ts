@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computePiezoStackProperties,
+  analyzePiezoelectricStackActuator,
+  type PiezoStackInput,
+  type PiezoStackResult,
+} from './analysis/piezoelectric-actuator-stack.js';
