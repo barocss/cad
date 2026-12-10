@@ -1197,22 +1197,22 @@ export const snapMoveCommand: Command = {
         return { error: 'Pick a vertex or edge on another body (or switch to Copy mode).' };
       }
       dst = vertexEndpoint(ctx, hit.vertex);
-      if (!dst) return { error: 'Pick a valid vertex.' };
+      if (!dst) return ERR_SNAP_VALID_VERTEX;
     } else if (hit.edge) {
       if (!copyMode && hit.edge.body === pair.source.body) {
-        return { error: 'Pick a vertex or edge on another body (or switch to Copy mode).' };
+        return ERR_SNAP_PICK_OTHER_BODY;
       }
       dst = edgeEndpoint(ctx, hit.edge, targetAnchor);
-      if (!dst) return { error: 'Pick a valid edge.' };
+      if (!dst) return ERR_SNAP_VALID_EDGE;
     } else {
-      return { error: 'Click a vertex or edge to snap to.' };
+      return ERR_SNAP_CLICK_TARGET;
     }
     const spec = endpointToSpec(dst);
     if (copyMode) {
       const prevTargets = parseSnapTargets(v.targets);
       const base = prevTargets.length ? prevTargets : (() => { const one = legacySingleTarget(v); return one ? [one] : []; })();
       if (len(sub(spec.point, pair.source.point)) <= 1e-6 && spec.body === pair.source.body) {
-        return { error: 'Pick a target point different from the source point.' };
+        return ERR_SNAP_SAME_POINT;
       }
       const nextTargets = base.some(existing => sameSnapTarget(existing, spec)) ? base : [...base, spec];
       return { ...v, mode: 'copy', ...syncTargetValues(nextTargets) };
@@ -1356,19 +1356,35 @@ function refHitsTarget(ref: CenterFaceRef, target: CenterTarget | null): boolean
   return false;
 }
 
+const ERR_SNAP_PICK_OTHER_BODY = { error: 'Pick a vertex or edge on another body (or switch to Copy mode).' } as const;
+const ERR_SNAP_VALID_VERTEX = { error: 'Pick a valid vertex.' } as const;
+const ERR_SNAP_VALID_EDGE = { error: 'Pick a valid edge.' } as const;
+const ERR_SNAP_CLICK_TARGET = { error: 'Click a vertex or edge to snap to.' } as const;
+const ERR_SNAP_SAME_POINT = { error: 'Pick a target point different from the source point.' } as const;
+const ERR_CENTER_PLANAR_FACES = { error: 'Center Between Faces requires two planar faces.' } as const;
+const ERR_CENTER_OPPOSING_PLANES = { error: 'Select two opposing parallel planar faces.' } as const;
+const ERR_CENTER_COPLANAR = { error: 'The two selected faces lie on the same plane with zero separation.' } as const;
+const ERR_CENTER_TARGET_DISTINCT = { error: 'Pick a target part distinct from the two reference faces.' } as const;
+const ERR_CENTER_BODY_DISTINCT = { error: 'Pick a target body distinct from the two reference faces.' } as const;
+const ERR_CENTER_CLICK_TARGET = { error: 'Click the body or placed part to center.' } as const;
+const ERR_CENTER_CLICK_FACE = { error: 'Click a planar face on a frame, housing, or wall.' } as const;
+const ERR_CENTER_FACE_ON_TARGET = { error: 'Reference face cannot belong to the part being centered.' } as const;
+const ERR_CENTER_FACE_DUPLICATE = { error: 'Pick a second opposing face different from Face 1.' } as const;
+const DEFAULT_CENTER_VALUES: Values = { lineUp: 'plane' };
+
 function opposingPlanesProblem(d1: FaceDatum, d2: FaceDatum): { u: V3; dMid: number } | { error: string } {
   if (d1.kind !== 'plane' || d2.kind !== 'plane') {
-    return { error: 'Center Between Faces requires two planar faces.' };
+    return ERR_CENTER_PLANAR_FACES;
   }
   if (dot(d1.dir, d2.dir) >= -(1 - 1e-4)) {
-    return { error: 'Select two opposing parallel planar faces.' };
+    return ERR_CENTER_OPPOSING_PLANES;
   }
   const diff = sub(d1.dir, d2.dir);
-  if (len(diff) < 1e-6) return { error: 'Select two opposing parallel planar faces.' };
+  if (len(diff) < 1e-6) return ERR_CENTER_OPPOSING_PLANES;
   const u = unit(diff);
   const p1 = dot(d1.point, u), p2 = dot(d2.point, u);
   if (Math.abs(p2 - p1) <= 1e-6) {
-    return { error: 'The two selected faces lie on the same plane with zero separation.' };
+    return ERR_CENTER_COPLANAR;
   }
   return { u, dMid: (p1 + p2) / 2 };
 }
@@ -1555,7 +1571,7 @@ export const centerBetweenFacesCommand: Command = {
         ...(init.face2 ? centerFaceValues(2, init.face2) : {}),
       };
     } catch {
-      return { lineUp: 'plane' };
+      return DEFAULT_CENTER_VALUES;
     }
   },
   steps: (ctx, v) => {
@@ -1587,16 +1603,16 @@ export const centerBetweenFacesCommand: Command = {
         catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
         const cand: CenterTarget = { kind: 'instance', id: found.instance.id, instance: found.instance, bodies, label };
         if ((face1 && refHitsTarget(face1, cand)) || (face2 && refHitsTarget(face2, cand))) {
-          return { error: 'Pick a target part distinct from the two reference faces.' };
+          return ERR_CENTER_TARGET_DISTINCT;
         }
         return { ...v, ...centerTargetValues(cand) };
       }
       const bIdx = hit.face?.body ?? hit.edge?.body ?? hit.vertex?.body;
-      if (bIdx === undefined || !ctx.bodies[bIdx]) return { error: 'Click the body or placed part to center.' };
+      if (bIdx === undefined || !ctx.bodies[bIdx]) return ERR_CENTER_CLICK_TARGET;
       const body = ctx.bodies[bIdx];
       const cand: CenterTarget = { kind: 'body', index: bIdx, body, bodies: [body], label: ctx.doc.bodies?.[body.key]?.name || body.key };
       if ((face1 && refHitsTarget(face1, cand)) || (face2 && refHitsTarget(face2, cand))) {
-        return { error: 'Pick a target body distinct from the two reference faces.' };
+        return ERR_CENTER_BODY_DISTINCT;
       }
       return { ...v, ...centerTargetValues(cand) };
     }
@@ -1617,18 +1633,18 @@ export const centerBetweenFacesCommand: Command = {
       const datum = extractFaceDatum(ctx.bodies[hit.face.body], hit.face.body, hit.face.face);
       if (datum) pickedRef = { kind: 'body', body: hit.face.body, face: hit.face.face, datum };
     }
-    if (!pickedRef) return { error: 'Click a planar face on a frame, housing, or wall.' };
+    if (!pickedRef) return ERR_CENTER_CLICK_FACE;
     if (refHitsTarget(pickedRef, target)) {
-      return { error: 'Reference face cannot belong to the part being centered.' };
+      return ERR_CENTER_FACE_ON_TARGET;
     }
     if (pickedRef.datum.kind !== 'plane') {
-      return { error: 'Center Between Faces requires two planar faces.' };
+      return ERR_CENTER_PLANAR_FACES;
     }
     if (!face1) {
       return { ...v, ...centerFaceValues(1, pickedRef) };
     }
     if (sameCenterFaceRef(face1, pickedRef)) {
-      return { error: 'Pick a second opposing face different from Face 1.' };
+      return ERR_CENTER_FACE_DUPLICATE;
     }
     const check = opposingPlanesProblem(face1.datum, pickedRef.datum);
     if ('error' in check) return { error: check.error };

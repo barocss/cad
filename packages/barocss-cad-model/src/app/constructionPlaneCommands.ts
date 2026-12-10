@@ -20,7 +20,36 @@ import { refusal } from '../engine/refusal';
 import { roundFaceAxis } from './measure';
 
 const ok = { ok: true as const };
-const no = (reason: string) => ({ ok: false as const, reason });
+const NO_CURVED_FACE = { ok: false as const, reason: 'Create a cylinder, cone, or sphere first.' };
+const TANGENT_MODE_OPTIONS = [
+  { value: 'angle', label: 'Angle (deg)' },
+  { value: 'point', label: 'Reference point' },
+  { value: 'parallel', label: 'Parallel to plane' },
+] as const;
+const ORIENTATION_FLIP_OPTIONS = [
+  { value: 'forward', label: 'Default' },
+  { value: 'flipped', label: 'Opposite / Flipped' },
+] as const;
+const DIRECTION_FLIP_OPTIONS = [
+  { value: 'forward', label: 'Forward (+angle)' },
+  { value: 'flipped', label: 'Reversed (−angle)' },
+] as const;
+const NORMAL_FLIP_OPTIONS = [
+  { value: 'forward', label: 'Default' },
+  { value: 'flipped', label: 'Flipped' },
+] as const;
+const MIDPLANE_BISECTOR_OPTIONS = [
+  { value: 'primary', label: 'Internal / primary' },
+  { value: 'alternate', label: 'Alternate (orthogonal)' },
+] as const;
+const CUSTOM_POINT_OPTION = { value: 'custom', label: 'Custom X, Y, Z' } as const;
+const CUSTOM_PICKED_POINT_OPTION = { value: 'custom', label: 'Custom / Picked X, Y, Z' } as const;
+const AUTO_PLANE_OPTION = { value: 'auto', label: 'Default reference' } as const;
+const DATUM_PLANE_OPTIONS = [
+  { value: 'datum:xy', label: 'XY (top datum)' },
+  { value: 'datum:xz', label: 'XZ (front datum)' },
+  { value: 'datum:yz', label: 'YZ (right datum)' },
+] as const;
 const bodyLabel = (doc: StudioDoc, body: BodyResult): string =>
   body.ref ? featureLabel(doc.nodes[body.ref.node], body.ref.node, doc.nodes) : body.key;
 const bodyRefOf = (body: BodyResult): BodyRef => body.ref!;
@@ -150,15 +179,13 @@ function collectPlanarOptions(ctx: Ctx, includeAuto = false): { options: { value
   const planes = collectFaceCandidates(ctx, 'plane');
   const planeRefs = constructionPlaneIndices(ctx.doc.nodes);
   const options: { value: string; label: string }[] = [
-    ...(includeAuto ? [{ value: 'auto', label: 'Default reference' }] : []),
+    ...(includeAuto ? [AUTO_PLANE_OPTION] : []),
     ...planes.map(p => ({ value: `face:${p.value}`, label: p.label })),
     ...planeRefs.map(idx => ({
       value: `plane:${idx}`,
       label: featureLabel(ctx.doc.nodes[idx], idx, ctx.doc.nodes),
     })),
-    { value: 'datum:xy', label: 'XY (top datum)' },
-    { value: 'datum:xz', label: 'XZ (front datum)' },
-    { value: 'datum:yz', label: 'YZ (right datum)' },
+    ...DATUM_PLANE_OPTIONS,
   ];
 
   const resolve = (value: string): PlanarFaceOrPlaneSource | undefined => {
@@ -293,7 +320,7 @@ export const tangentPlaneCommand: Command = {
   hint: 'Create a tangent construction plane on a cylindrical, conical, or spherical face',
   available: ctx => collectFaceCandidates(ctx, 'curved').length
     ? ok
-    : no('Create a cylinder, cone, or sphere first.'),
+    : NO_CURVED_FACE,
   onPick: (ctx, values, hit) => {
     const pt = pickedHitPoint(ctx, hit);
     if (!pt) return null;
@@ -315,11 +342,7 @@ export const tangentPlaneCommand: Command = {
         key: 'mode',
         label: 'Define by',
         kind: 'choice',
-        options: [
-          { value: 'angle', label: 'Angle (deg)' },
-          { value: 'point', label: 'Reference point' },
-          { value: 'parallel', label: 'Parallel to plane' },
-        ],
+        options: TANGENT_MODE_OPTIONS,
       },
       {
         key: 'angleDeg',
@@ -344,7 +367,7 @@ export const tangentPlaneCommand: Command = {
         label: 'Point pick',
         kind: 'choice',
         options: [
-          { value: 'custom', label: 'Custom X, Y, Z' },
+          CUSTOM_POINT_OPTION,
           ...pointCandidates.map(c => ({ value: c.value, label: c.label })),
         ],
         when: v => v.mode === 'point',
@@ -367,7 +390,7 @@ export const tangentPlaneCommand: Command = {
         key: 'flip',
         label: 'Orientation',
         kind: 'choice',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Opposite / Flipped' }],
+        options: ORIENTATION_FLIP_OPTIONS,
       },
     ];
   },
@@ -503,7 +526,7 @@ export const planeAtAngleCommand: Command = {
         key: 'flip',
         label: 'Direction',
         kind: 'choice',
-        options: [{ value: 'forward', label: 'Forward (+angle)' }, { value: 'flipped', label: 'Reversed (−angle)' }],
+        options: DIRECTION_FLIP_OPTIONS,
       },
     ];
   },
@@ -606,7 +629,7 @@ export const threePointPlaneCommand: Command = {
   fields: (ctx): Field[] => {
     const candidates = collectPointCandidates(ctx);
     const mkOptions = [
-      { value: 'custom', label: 'Custom / Picked X, Y, Z' },
+      CUSTOM_PICKED_POINT_OPTION,
       ...candidates.map(c => ({ value: c.value, label: c.label })),
     ];
     return [
@@ -620,7 +643,7 @@ export const threePointPlaneCommand: Command = {
         key: 'flip',
         label: 'Normal',
         kind: 'choice',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: NORMAL_FLIP_OPTIONS,
       },
     ];
   },
@@ -699,13 +722,13 @@ export const midplaneCommand: Command = {
         key: 'bisector',
         label: 'Bisector',
         kind: 'choice',
-        options: [{ value: 'primary', label: 'Internal / primary' }, { value: 'alternate', label: 'Alternate (orthogonal)' }],
+        options: MIDPLANE_BISECTOR_OPTIONS,
       },
       {
         key: 'flip',
         label: 'Normal',
         kind: 'choice',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: NORMAL_FLIP_OPTIONS,
       },
     ];
   },
@@ -780,7 +803,7 @@ export const constructPointCommand: Command = {
   fields: (ctx): Field[] => {
     const candidates = collectPointCandidates(ctx);
     return [
-      { key: 'pointSource', label: 'Point', kind: 'choice', options: [{ value: 'custom', label: 'Custom / Picked X, Y, Z' }, ...candidates.map(c => ({ value: c.value, label: c.label }))] },
+      { key: 'pointSource', label: 'Point', kind: 'choice', options: [CUSTOM_PICKED_POINT_OPTION, ...candidates.map(c => ({ value: c.value, label: c.label }))] },
       { key: 'pointText', label: 'X, Y, Z (mm)', kind: 'text', maxLength: 64, when: v => v.pointSource === 'custom' },
       { key: 'name', label: 'Name', kind: 'text', maxLength: 48 },
     ];
@@ -824,7 +847,7 @@ export const constructAxisCommand: Command = {
   available: () => ok,
   fields: (ctx): Field[] => {
     const candidates = collectPointCandidates(ctx);
-    const options = [{ value: 'custom', label: 'Custom / Picked X, Y, Z' }, ...candidates.map(c => ({ value: c.value, label: c.label }))];
+    const options = [CUSTOM_PICKED_POINT_OPTION, ...candidates.map(c => ({ value: c.value, label: c.label }))];
     return [
       { key: 'p1Source', label: 'Start point', kind: 'choice', options },
       { key: 'p1Text', label: 'P1 X, Y, Z', kind: 'text', maxLength: 64, when: v => v.p1Source === 'custom' },
@@ -954,7 +977,7 @@ export const offsetPlaneCommand: Command = {
         key: 'flip',
         label: 'Normal',
         kind: 'choice',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: NORMAL_FLIP_OPTIONS,
       },
     ];
   },
