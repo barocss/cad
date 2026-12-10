@@ -81,11 +81,10 @@ jobs:
             libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-${{ runner.os }}-
       - run: pnpm build:library
-      - name: Build apps and verify docs samples in parallel
+      - name: Build apps in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-studio::pnpm --filter @barocss/cad-studio-app exec vite build" \
-            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples" \
             "casual-studio::pnpm build:casual" \
             "cad-viewer::pnpm build:viewer"
 
@@ -104,7 +103,11 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @barocss/library-docs check:docs
+      - name: Verify docs links and runnable samples in parallel
+        run: |
+          node scripts/ci-parallel.mjs --concurrency=2 \
+            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples" \
+            "check-docs::pnpm --filter @barocss/library-docs check:docs"
       - name: Detect library-docs changes
         id: docs_changes
         env:

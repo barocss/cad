@@ -15,24 +15,24 @@ const allTests = readdirSync(join(root, 'test'))
  * and greedy balanced bin-packing across `--shard=k/n` CI matrix runners.
  */
 const TEST_WEIGHT_MS = Object.freeze({
-  'remaining-assemblies.test.ts': 60000,
-  'fills.test.ts': 45000,
+  'remaining-assemblies.test.ts': 53000,
+  'raster-fast-fill.test.ts': 46000,
   'compact-fills.test.ts': 41000,
   'complex-industrial-assembly.test.ts': 35000,
   'direct-builders.test.ts': 31000,
+  'hardware.test.ts': 28000,
   'reducer-robot.test.ts': 13000,
-  'worm-wheel-capacity.test.ts': 10500,
-  'face-guides.test.ts': 6500,
-  'racetrack-sweep-hlr.test.ts': 5000,
-  'spring-contour-hlr.test.ts': 5500,
-  'mixed-robot.test.ts': 4500,
-  'robot.test.ts': 3500,
+  'worm-wheel-capacity.test.ts': 11000,
+  'face-guides.test.ts': 7000,
   'authored-features.test.ts': 6000,
+  'spring-contour-hlr.test.ts': 6000,
+  'racetrack-sweep-hlr.test.ts': 5000,
+  'mixed-robot.test.ts': 4500,
   'remaining-modeling.test.ts': 4500,
+  'robot.test.ts': 3500,
   'direct.test.ts': 3500,
   'operations.test.ts': 3000,
   'adjacent-fillet-miter-hlr.test.ts': 2500,
-  'hardware.test.ts': 2500,
   'fill-render-validation.test.ts': 2500,
 });
 const DEFAULT_TEST_WEIGHT_MS = 1200;
