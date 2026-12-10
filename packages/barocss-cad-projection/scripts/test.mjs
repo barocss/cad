@@ -10,8 +10,33 @@ const allTests = readdirSync(join(root, 'test'))
   .filter(name => name.endsWith('.test.ts'))
   .sort();
 
-const GROUPS = {
-  core: [
+/**
+ * Longest-processing-time-first (LPT) ordering so heavy multi-body projection tests
+ * start at t=0 across parallel workers and distribute evenly across `--shard=k/n` shards.
+ */
+const HEAVY_TEST_ORDER = Object.freeze([
+  'remaining-assemblies.test.ts',
+  'fills.test.ts',
+  'compact-fills.test.ts',
+  'complex-industrial-assembly.test.ts',
+  'direct-builders.test.ts',
+  'reducer-robot.test.ts',
+  'worm-wheel-capacity.test.ts',
+  'face-guides.test.ts',
+  'racetrack-sweep-hlr.test.ts',
+  'mixed-robot.test.ts',
+  'robot.test.ts',
+  'spring-contour-hlr.test.ts',
+  'remaining-modeling.test.ts',
+  'authored-features.test.ts',
+  'direct.test.ts',
+  'operations.test.ts',
+]);
+
+const HEAVY_TEST_RANK = new Map(HEAVY_TEST_ORDER.map((name, index) => [name, index]));
+
+const BASE_GROUPS = Object.freeze({
+  core: Object.freeze([
     'projection.test.ts',
     'authored-features.test.ts',
     'operations.test.ts',
@@ -34,15 +59,15 @@ const GROUPS = {
     'explode-text.test.ts',
     'projection-modular-and-perf.test.ts',
     'complex-industrial-assembly.test.ts',
-  ],
-  fills: [
+  ]),
+  fills: Object.freeze([
     'fills.test.ts',
     'fill-render-validation.test.ts',
     'fill-single-color.test.ts',
     'fill-spur.test.ts',
     'fill-visibility.test.ts',
-  ],
-  assemblies: [
+  ]),
+  assemblies: Object.freeze([
     'compact-fills.test.ts',
     'assembly-scale.test.ts',
     'remaining-assemblies.test.ts',
@@ -50,15 +75,43 @@ const GROUPS = {
     'robot.test.ts',
     'mixed-robot.test.ts',
     'reducer-robot.test.ts',
-  ],
-};
-GROUPS.fast = [...new Set([...GROUPS.core, ...GROUPS.fills])];
-GROUPS.heavy = [...new Set([...GROUPS.assemblies, 'complex-industrial-assembly.test.ts'])];
+  ]),
+});
+
+const GROUPS = Object.freeze({
+  ...BASE_GROUPS,
+  fast: Object.freeze([...new Set([...BASE_GROUPS.core, ...BASE_GROUPS.fills])]),
+  heavy: Object.freeze([...new Set([...BASE_GROUPS.assemblies, 'complex-industrial-assembly.test.ts'])]),
+});
+
+const FILL_EXTRA_AFFECTED = Object.freeze([
+  'projection.test.ts',
+  'raster-coverage.test.ts',
+  'polygon-area.test.ts',
+  'compact-fills.test.ts',
+]);
+const HLR_EXTRA_AFFECTED = Object.freeze([
+  'worm-wheel-capacity.test.ts',
+  'remaining-modeling.test.ts',
+  'remaining-assemblies.test.ts',
+]);
+const TESSELLATE_EXTRA_AFFECTED = Object.freeze([
+  'remaining-modeling.test.ts',
+  'fills.test.ts',
+]);
 
 function parsePositiveInt(raw, label) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 1) throw new Error(`${label} must be a positive integer, got: ${raw}`);
   return n;
+}
+
+function sortByHeavyFirst(names) {
+  return [...names].sort((a, b) => {
+    const ra = HEAVY_TEST_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const rb = HEAVY_TEST_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
+    return ra !== rb ? ra - rb : a.localeCompare(b);
+  });
 }
 
 function changedRepoFiles(baseRef) {
@@ -88,7 +141,7 @@ function selectAffected(baseRef) {
     if (file.startsWith('packages/barocss-cad-projection/src/')) {
       if (file.includes('fill') || file.includes('raster')) {
         for (const t of GROUPS.fills) picked.add(t);
-        for (const t of ['projection.test.ts', 'raster-coverage.test.ts', 'polygon-area.test.ts', 'compact-fills.test.ts']) picked.add(t);
+        for (const t of FILL_EXTRA_AFFECTED) picked.add(t);
       } else {
         for (const t of GROUPS.fast) picked.add(t);
       }
@@ -96,14 +149,12 @@ function selectAffected(baseRef) {
     }
     if (file.startsWith('packages/barocss-cad/src/brep/brep-hidden') || file.startsWith('packages/barocss-cad/src/brep/brep-face-guides')) {
       for (const t of GROUPS.core) picked.add(t);
-      for (const t of ['worm-wheel-capacity.test.ts', 'remaining-modeling.test.ts', 'remaining-assemblies.test.ts']) {
-        picked.add(t);
-      }
+      for (const t of HLR_EXTRA_AFFECTED) picked.add(t);
       continue;
     }
     if (file.startsWith('packages/barocss-cad/src/brep/brep-tessellate') || file.startsWith('packages/barocss-cad/src/part/')) {
       for (const t of GROUPS.core) picked.add(t);
-      for (const t of ['remaining-modeling.test.ts', 'fills.test.ts']) picked.add(t);
+      for (const t of TESSELLATE_EXTRA_AFFECTED) picked.add(t);
       continue;
     }
     if (file === 'packages/barocss-cad-projection/scripts/test.mjs') {
@@ -182,6 +233,8 @@ if (excludedGroups.length) {
   tests = tests.filter(name => !excluded.has(name));
 }
 
+tests = sortByHeavyFirst(tests);
+
 if (shard) {
   tests = tests.filter((_, idx) => idx % shard.total === shard.index - 1);
 }
@@ -213,7 +266,7 @@ try {
     { cwd: root, stdio: 'inherit' },
   );
   if (result.signal) {
-    console.error(`cad-projection test runner terminated by signal ${result.signal}`);
+    process.stderr.write(`cad-projection test runner terminated by signal ${result.signal}\n`);
   }
   process.exitCode = result.status ?? 1;
 } finally {
