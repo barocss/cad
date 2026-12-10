@@ -33,6 +33,55 @@ const TWO_PI = 2 * Math.PI;
 const SWEEP_EPS = 1e-6;
 const SPAN_TOL = 1e-3;
 
+const ERR_SILHOUETTE: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'Silhouettes are not supported for arc length dimensions. Select a circular arc edge.',
+};
+const ERR_NOT_ARC: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'Select a partial circular arc edge. Straight lines, splines, and ellipses are not supported.',
+};
+const ERR_FULL_CIRCLE: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'Full circles are not supported for arc length dimensions. Use Diameter or Radius, or select a partial circular arc.',
+};
+const ERR_NOT_ROUND_IN_VIEW: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'This circular arc does not show round in this view. Dimension arc length where the arc shows true.',
+};
+const ERR_INVALID_ARC: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'The circular arc has an invalid radius or sweep angle.',
+};
+const ERR_NO_VISIBLE_SPAN: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'The circular arc has no visible circular span in this view.',
+};
+const ERR_CLIPPED_ARC: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'Only a whole, unclipped circular arc can be dimensioned for arc length.',
+};
+const ERR_ENDS_OFF_CIRCLE: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'The circular arc endpoints do not lie on its circle in this view.',
+};
+const ERR_ENDS_MISMATCH_SPAN: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'The circular arc endpoints do not match its projected arc span.',
+};
+const ERR_ORTHO_ONLY = {
+  ok: false,
+  reason: 'Arc length dimensions are supported only on ordinary front, top, and right views.',
+} as const;
+const ERR_ARC_MISSING: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'The circular arc it measured is no longer in the part.',
+};
+const ERR_ARC_OVERLAPPING: ArcLengthResolveResult = {
+  ok: false,
+  reason: 'Multiple circular arcs with the same reference overlap at this position.',
+};
+
 function norm2pi(angle: number): number {
   return ((angle % TWO_PI) + TWO_PI) % TWO_PI;
 }
@@ -87,21 +136,13 @@ export function extractArcLengthGeometry(
   edge: ProjectedEdge,
   showHidden = false,
 ): ArcLengthResolveResult {
-  if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for arc length dimensions. Select a circular arc edge.' };
-  }
-  if (edge.kind !== 'circle' || !edge.circle) {
-    return { ok: false, reason: 'Select a partial circular arc edge. Straight lines, splines, and ellipses are not supported.' };
-  }
-  if (edge.circle.full || !edge.ends || isPartOfFullCircle(pr, edge)) {
-    return { ok: false, reason: 'Full circles are not supported for arc length dimensions. Use Diameter or Radius, or select a partial circular arc.' };
-  }
-  if (!isRoundInView(pr, edge)) {
-    return { ok: false, reason: 'This circular arc does not show round in this view. Dimension arc length where the arc shows true.' };
-  }
+  if (edge.kind === 'silhouette') return ERR_SILHOUETTE;
+  if (edge.kind !== 'circle' || !edge.circle) return ERR_NOT_ARC;
+  if (edge.circle.full || !edge.ends || isPartOfFullCircle(pr, edge)) return ERR_FULL_CIRCLE;
+  if (!isRoundInView(pr, edge)) return ERR_NOT_ROUND_IN_VIEW;
   const { radius, sweep } = edge.circle;
   if (!Number.isFinite(radius) || radius <= 1e-9 || !Number.isFinite(sweep) || sweep <= SWEEP_EPS || sweep >= TWO_PI - SWEEP_EPS) {
-    return { ok: false, reason: 'The circular arc has an invalid radius or sweep angle.' };
+    return ERR_INVALID_ARC;
   }
   const center3: Vec3 = [edge.circle.center[0], edge.circle.center[1], edge.circle.center[2]];
   const center = projectPoint(pr, center3);
@@ -123,19 +164,15 @@ export function extractArcLengthGeometry(
       longestPiece = piece.curve;
     }
   }
-  if (!arcPieces.length || shownCount === 0 || !longestPiece) {
-    return { ok: false, reason: 'The circular arc has no visible circular span in this view.' };
-  }
-  if (Math.abs(totalSpan - sweep) > SPAN_TOL) {
-    return { ok: false, reason: 'Only a whole, unclipped circular arc can be dimensioned for arc length.' };
-  }
+  if (!arcPieces.length || shownCount === 0 || !longestPiece) return ERR_NO_VISIBLE_SPAN;
+  if (Math.abs(totalSpan - sweep) > SPAN_TOL) return ERR_CLIPPED_ARC;
 
   const endA = projectPoint(pr, edge.ends[0]);
   const endB = projectPoint(pr, edge.ends[1]);
   const radTol = 1e-3 * Math.max(1, radius);
   if (Math.abs(Math.hypot(endA[0] - center[0], endA[1] - center[1]) - radius) > radTol
     || Math.abs(Math.hypot(endB[0] - center[0], endB[1] - center[1]) - radius) > radTol) {
-    return { ok: false, reason: 'The circular arc endpoints do not lie on its circle in this view.' };
+    return ERR_ENDS_OFF_CIRCLE;
   }
 
   const angA = Math.atan2(endA[1] - center[1], endA[0] - center[0]);
@@ -168,7 +205,7 @@ export function extractArcLengthGeometry(
       ends = [endB, endA];
     }
   } else {
-    return { ok: false, reason: 'The circular arc endpoints do not match its projected arc span.' };
+    return ERR_ENDS_MISMATCH_SPAN;
   }
 
   const midAngle = startAngle + sweep / 2;
@@ -202,9 +239,7 @@ export function pickArcLengthEdge(
   view: DimView,
   showHidden = false,
 ): ArcLengthPickResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Arc length dimensions are supported only on ordinary front, top, and right views.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
   const result = extractArcLengthGeometry(pr, edge, showHidden);
   if (!result.ok) return result;
   return {
@@ -221,13 +256,9 @@ export function resolveArcLengthEdge(
   view: DimView,
   showHidden = false,
 ): ArcLengthResolveResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Arc length dimensions are supported only on ordinary front, top, and right views.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
   const named = pr.edges.filter(e => e.name === ref.edge);
-  if (!named.length) {
-    return { ok: false, reason: 'The circular arc it measured is no longer in the part.' };
-  }
+  if (!named.length) return ERR_ARC_MISSING;
   const valid: { geometry: ArcLengthGeometry; distance: number }[] = [];
   let firstError: string | null = null;
   for (const edge of named) {
@@ -246,9 +277,7 @@ export function resolveArcLengthEdge(
   if (valid.length > 1) {
     const second = valid[1];
     const tieTol = 1e-4 * Math.max(1, best.geometry.radius);
-    if (Math.abs(second.distance - best.distance) <= tieTol) {
-      return { ok: false, reason: 'Multiple circular arcs with the same reference overlap at this position.' };
-    }
+    if (Math.abs(second.distance - best.distance) <= tieTol) return ERR_ARC_OVERLAPPING;
   }
   return { ok: true, geometry: best.geometry };
 }
