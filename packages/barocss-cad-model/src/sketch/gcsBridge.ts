@@ -1,5 +1,7 @@
 // Bridge between @barocss/cad-model sketch shapes (Polygon) and @barocss/cad's general 2D GCS solver (#1546).
 import {
+  analyzeGcsDofNullspace,
+  diagnoseMinimalConflictGcs2D,
   solveGcs2D,
   type GcsArc2,
   type GcsConstraint2,
@@ -20,6 +22,13 @@ export interface GcsPolygonBridgeResult {
   readonly elapsedMs: number;
 }
 
+export interface GcsVertexFreedom {
+  readonly pointIndex: number;
+  readonly status: 'fixed' | 'fully-constrained' | 'under-constrained';
+  readonly freeDof: 0 | 1 | 2;
+  readonly freeDirections: readonly (readonly [number, number])[];
+}
+
 export interface GcsSketchDiagnostics {
   readonly status: GcsSolveStatus2;
   readonly dof: number;
@@ -31,7 +40,12 @@ export interface GcsSketchDiagnostics {
   readonly redundantConstraintIds: readonly string[];
   readonly conflictingConstraintIds: readonly string[];
   readonly underConstrainedPointIndices: readonly number[];
+  readonly vertexFreedoms: readonly GcsVertexFreedom[];
+  readonly minimalConflictingIds: readonly string[];
+  readonly singleRemovalFixes: readonly string[];
 }
+
+const EMPTY_STRING_LIST: readonly string[] = [];
 
 function arcFromBulge(a: P2, b: P2, bulge: number): { center: P2; radius: number } | null {
   const dx = b[0] - a[0], dy = b[1] - a[1];
@@ -213,24 +227,47 @@ export function solvePolygonWithGcs(
 export function diagnoseSketchWithGcs(shape: SketchShape | null): GcsSketchDiagnostics | null {
   if (shape?.kind !== 'polygon' || !shape.closed || shape.pending) return null;
   const sketch = polygonToGcsSketch(shape);
-  const gcs = solveGcs2D(sketch);
+  const nullspace = analyzeGcsDofNullspace(sketch);
+  const gcs = nullspace.solved;
+
+  const vertexFreedoms: GcsVertexFreedom[] = [];
   const underConstrainedPointIndices: number[] = [];
-  for (const pid of gcs.underConstrainedPointIds) {
-    if (pid.startsWith('p')) {
-      const idx = Number(pid.slice(1));
-      if (Number.isInteger(idx)) underConstrainedPointIndices.push(idx);
+  for (const ps of nullspace.pointStates) {
+    if (!ps.pointId.startsWith('p')) continue;
+    const idx = Number(ps.pointId.slice(1));
+    if (!Number.isInteger(idx)) continue;
+    vertexFreedoms.push({
+      pointIndex: idx,
+      status: ps.status,
+      freeDof: ps.freeDof,
+      freeDirections: ps.freeDirections,
+    });
+    if (ps.status === 'under-constrained') {
+      underConstrainedPointIndices.push(idx);
     }
   }
+
+  let minimalConflictingIds = EMPTY_STRING_LIST;
+  let singleRemovalFixes = EMPTY_STRING_LIST;
+  if (gcs.status === 'conflicting') {
+    const iis = diagnoseMinimalConflictGcs2D(sketch);
+    minimalConflictingIds = iis.minimalConflictingIds;
+    singleRemovalFixes = iis.singleRemovalFixes;
+  }
+
   return {
     status: gcs.status,
-    dof: gcs.dof,
-    rank: gcs.rank,
-    unknownCount: gcs.unknownCount,
+    dof: nullspace.dof,
+    rank: nullspace.rank,
+    unknownCount: nullspace.totalVars,
     componentCount: gcs.componentCount,
     converged: gcs.converged,
     maxResidual: gcs.maxResidual,
     redundantConstraintIds: gcs.redundantConstraintIds,
     conflictingConstraintIds: gcs.conflictingConstraintIds,
     underConstrainedPointIndices,
+    vertexFreedoms,
+    minimalConflictingIds,
+    singleRemovalFixes,
   };
 }

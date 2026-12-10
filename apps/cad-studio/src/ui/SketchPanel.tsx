@@ -13,7 +13,14 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
 import { constructionPlaneIndices, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
-import { commitDimension, detectSketchRegions, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
+import {
+  commitDimension,
+  detectSketchRegions,
+  diagnoseSketchWithGcs,
+  evaluateEquationCurveShape,
+  wellFormedEquationCurve,
+  type SketchPendingParam,
+} from '@barocss/cad-model/sketch';
 import { evaluateNumericExpressionDetailed, initialExpressionPrefix, isDuplicatePromotedInput, isFeatureExpressionTriggerKey, type PromotedExpressionGuard } from '../app/mathExpression';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
@@ -384,6 +391,13 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
     );
   };
   const solved = useMemo(() => isSettled(s) ? solveShape(s) : null, [s]);
+  const gcsDiagnostics = useMemo(() => {
+    try {
+      return isSettled(s) ? diagnoseSketchWithGcs(s) : null;
+    } catch {
+      return null;
+    }
+  }, [s]);
   const status = sketchStatus(s, solved, sketch.tool, constraintDocument.parameters);
   const profileSummary = useMemo(
     () => sketchProfileSummary(sketch, solved, constraintDocument.parameters),
@@ -853,7 +867,15 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
         <div className="card-title" style={{ marginTop: 10 }}>CONSTRAINTS · {constraints.length}</div>
         {constraints.map((c, i) => <div className="kv" key={i}>{c.label}<b>{c.detail}</b></div>)}
       </>}
-      {solved?.ok && <SketchSolverDiagnostics rank={solved.rank} dof={solved.dof} rows={solved.rows} diagnostics={solved.diagnostics} />}
+      {solved?.ok && (
+        <SketchSolverDiagnostics
+          rank={solved.rank}
+          dof={solved.dof}
+          rows={solved.rows}
+          diagnostics={solved.diagnostics}
+          gcsDiagnostics={gcsDiagnostics}
+        />
+      )}
       {textTools && (sketch.tool === 'text' || s?.kind === 'text') && (
         <SketchTextSection
           sketch={sketch}
