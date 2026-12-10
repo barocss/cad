@@ -18,10 +18,13 @@ import {
   PROJECTION_STANDARD_OPTIONS,
   evaluateLiveDocDrawingAndInterchange,
 } from './liveDrawingInterchangePanelModel';
+import { StepAp242PmiSection } from './StepAp242PmiSection';
 
 export interface LiveDrawingInterchangeSectionProps {
   readonly doc: StudioDoc;
 }
+
+type LiveDrawingSubMode = 'sheet-4view' | 'ap242-pmi';
 
 function triggerTextDownload(filename: string, text: string, mime: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -37,6 +40,7 @@ function triggerTextDownload(filename: string, text: string, mime: string) {
 export function LiveDrawingInterchangeSection({
   doc,
 }: LiveDrawingInterchangeSectionProps) {
+  const [subMode, setSubMode] = useState<LiveDrawingSubMode>('sheet-4view');
   const [sheetSize, setSheetSize] = useState<DrawingSheetSizeId>(
     LIVE_DRAWING_DEFAULTS.sheetSize,
   );
@@ -76,7 +80,31 @@ export function LiveDrawingInterchangeSection({
       className="flex flex-col gap-2.5"
       data-live-drawing-interchange-section="true"
     >
-      <InspectorSection
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'sheet-4view' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('sheet-4view')}
+          data-cad-tab="drawing-sub-sheet"
+        >
+          4-View Sheet
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'ap242-pmi' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('ap242-pmi')}
+          data-cad-tab="drawing-sub-pmi"
+        >
+          AP242 PMI
+        </Button>
+      </div>
+      {subMode === 'ap242-pmi' ? (
+        <StepAp242PmiSection doc={doc} />
+      ) : (
+        <>
+          <InspectorSection
         title="Active-Model 4-View Sheet &amp; DXF"
         meta={
           evalRes && (
@@ -213,6 +241,8 @@ export function LiveDrawingInterchangeSection({
             ))}
           </MetricGrid>
         </InspectorSection>
+      )}
+        </>
       )}
     </div>
   );
