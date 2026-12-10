@@ -45,6 +45,7 @@ import {
   type ExtrusionDiePresetId,
 } from './moldPolymerRheologyModel';
 import { CamToolpath25dSection } from './CamToolpath25dSection';
+import { FiveAxisCamSection } from './FiveAxisCamSection';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
@@ -52,7 +53,7 @@ export interface MoldDesignLabPanelProps {
 }
 
 type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser' | 'rheology';
-type MoldSplitSubMode = 'cooling' | 'cam-25d';
+type MoldSplitSubMode = 'cooling' | 'cam-25d' | 'cam-5axis';
 
 export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
@@ -223,7 +224,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
 
       {tab === 'mold-cooling' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -242,9 +243,20 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
             >
               2.5D CAM
             </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={splitSubMode === 'cam-5axis' ? 'secondary' : 'outline'}
+              onClick={() => setSplitSubMode('cam-5axis')}
+              data-cad-tab="mold-sub-cam5axis"
+            >
+              5-Axis
+            </Button>
           </div>
           {splitSubMode === 'cam-25d' ? (
             <CamToolpath25dSection doc={doc} />
+          ) : splitSubMode === 'cam-5axis' ? (
+            <FiveAxisCamSection />
           ) : (
         <div className="flex flex-col gap-1.5">
           <div className="block-title">MOLD &amp; DIE · CORE / CAVITY / SLIDER</div>
