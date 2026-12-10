@@ -64,6 +64,7 @@ import {
   type StagedDimensionPromotion,
 } from '../app/expressionReferenceBridge';
 import type { DimensionUnitKind } from '@barocss/cad-model/engine';
+import { detachNodeToFixedPlane, inspectPlaneAttachment } from '@barocss/cad-model/engine';
 
 export interface InlineParameterBatchItem {
   assignments: { name: string; value: number; expr: string | null }[];
@@ -198,6 +199,25 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       delete next.spacing;
       delete next.span;
       return next;
+    });
+  };
+  const planeAttachment = doc ? inspectPlaneAttachment({ ...doc, nodes: draft }, index) : null;
+  const applyFixedPlane = (explicitPlane?: { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] }) => {
+    if (!doc || pending || request.current) return;
+    retireEvaluation();
+    const res = detachNodeToFixedPlane({ ...doc, nodes: draft }, index, explicitPlane);
+    if ('error' in res) { setModeProblem(res.error); return; }
+    setDraft(res.doc.nodes);
+    const ticket = {};
+    request.current = ticket;
+    const ownsDraft = () => request.current === ticket;
+    const result = onApply(res.doc.nodes, ownsDraft);
+    if (!result) { retireEvaluation(); return; }
+    setEvaluation({ nodes, index });
+    void result.then(error => {
+      if (!ownsDraft()) return;
+      request.current = null;
+      setEvaluation(error ? { nodes, index, error } : null);
     });
   };
   const detach = async () => {
@@ -392,6 +412,16 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       </div>}
       {node?.kind === 'face-end-extrude' && readFaceEndDistance && <button className="ghost" type="button" disabled={pending || readingEnd || !!node.suppressed}
         onClick={() => void detach()}>Detach to Distance</button>}
+      {planeAttachment && <div role="group" aria-label="Plane attachment" data-plane-attachment-status={planeAttachment.status}>
+        <div className="field"><span>Plane</span><span>{planeAttachment.sourceLabel}</span></div>
+        {planeAttachment.status !== 'ok' && <div className="hud-error" role="status">{planeAttachment.reason}</div>}
+        <div className="row-actions">
+          {planeAttachment.canFreezeFixedPlane && <button className="ghost" type="button" data-action="use-fixed-plane" disabled={ordinaryLocked || changed}
+            onClick={() => applyFixedPlane()}>Use fixed plane</button>}
+          {planeAttachment.status !== 'ok' && !planeAttachment.canFreezeFixedPlane && <button className="ghost" type="button" data-action="rebind-xy-plane" disabled={ordinaryLocked || changed}
+            onClick={() => applyFixedPlane({ origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] })}>Use XY fixed plane</button>}
+        </div>
+      </div>}
       {savedFeatureEdit && <button className="ghost" type="button" disabled={pending || changed}
         onClick={() => { retireEvaluation(); savedFeatureEdit.start(); }}>{savedFeatureEdit.label}</button>}
       {savedPathEdit && <button className="ghost" type="button" disabled={pending || changed}

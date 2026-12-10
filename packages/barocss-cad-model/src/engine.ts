@@ -221,3 +221,13 @@ export {
   type DerivedLinkStatus,
   type WorkspaceSyncResult,
 } from './engine/derivedPart';
+
+export {
+  inspectPlaneAttachment,
+  detachNodeToFixedPlane,
+  rebindSketchPlaneRef,
+  type PlaneAttachmentStatus,
+  type PlaneAttachmentDiagnostic,
+  type InspectPlaneAttachmentOptions,
+  type DetachFixedPlaneResult,
+} from './engine/planeRepair';

@@ -7,7 +7,10 @@
 // segment renumbering.
 import {
   ancestorsOfEntity,
+  buildMergeAliasTable,
   resolveEntityAcrossLineage,
+  resolveFaceAlias,
+  resolveMergedEntityAlias,
   stripPieceSuffix,
   traceEntityLineage,
   type BrepLineageEntityKind,
@@ -135,6 +138,101 @@ export type LineageRematchResult =
   | { readonly kind: 'ambiguous'; readonly candidates: string[] }
   | { readonly kind: 'deleted' };
 
+export interface LineageRematchContext {
+  readonly beforeBody?: BodyResult;
+  readonly afterBody?: BodyResult;
+}
+
+/**
+ * Extracts per-face adjacent-face neighborhoods from a `BodyResult`'s display edge names (`<faceA>|<faceB>(#k)`),
+ * canonicalizing absorbed face aliases through the body's merge alias table when present.
+ */
+export function extractFaceAdjacencyFromBody(body: BodyResult | undefined): Map<string, Set<string>> {
+  const adj = new Map<string, Set<string>>();
+  if (!body?.mesh?.edges?.length) return adj;
+  const aliases = buildMergeAliasTable(body.lineage);
+  const addLink = (a: string, b: string) => {
+    const canonB = resolveFaceAlias(aliases, b);
+    if (!a || !canonB || a === canonB || stripPieceSuffix(a) === stripPieceSuffix(canonB)) return;
+    let set = adj.get(a);
+    if (!set) { set = new Set<string>(); adj.set(a, set); }
+    set.add(canonB);
+  };
+  for (const edge of body.mesh.edges) {
+    for (const rawName of edge.names) {
+      const stripped = rawName.replace(/#\d+$/, '');
+      const sep = stripped.indexOf('|');
+      if (sep <= 0 || sep >= stripped.length - 1 || stripped.indexOf('|', sep + 1) !== -1) continue;
+      const fA = stripped.slice(0, sep);
+      const fB = stripped.slice(sep + 1);
+      addLink(fA, fB);
+      addLink(fB, fA);
+    }
+  }
+  return adj;
+}
+
+function disambiguateSplitByBodyNeighborhood(
+  beforeBody: BodyResult | undefined,
+  afterBody: BodyResult | undefined,
+  beforeLineage: BrepLineageTable | undefined,
+  afterLineage: BrepLineageTable | undefined,
+  name: string,
+  candidates: readonly string[],
+  roots: readonly string[],
+): string | null {
+  if (!beforeBody || !afterBody || candidates.length < 2) return null;
+  const beforeAdj = extractFaceAdjacencyFromBody(beforeBody);
+  const afterAdj = extractFaceAdjacencyFromBody(afterBody);
+  const srcNeighbors = beforeAdj.get(name);
+  if (!srcNeighbors?.size) return null;
+
+  const afterAliases = buildMergeAliasTable(afterLineage);
+  const excludedBases = new Set<string>([stripPieceSuffix(name)]);
+  for (const r of roots) excludedBases.add(stripPieceSuffix(r));
+  for (const c of candidates) excludedBases.add(stripPieceSuffix(c));
+
+  const expectedBases = new Set<string>();
+  const addExpected = (faceId: string) => {
+    const canon = resolveFaceAlias(afterAliases, faceId);
+    const base = stripPieceSuffix(canon);
+    if (!base || excludedBases.has(base)) return;
+    expectedBases.add(base);
+  };
+  for (const nFace of srcNeighbors) {
+    const mapped = resolveEntityAcrossLineage(beforeLineage, afterLineage, nFace, 'face');
+    if (mapped.targets.length > 0) {
+      for (const t of mapped.targets) addExpected(t);
+    } else {
+      addExpected(nFace);
+    }
+  }
+  if (expectedBases.size === 0) return null;
+
+  const scored: { readonly id: string; readonly overlap: number; readonly hits: number }[] = [];
+  for (const cand of candidates) {
+    const candNeighbors = afterAdj.get(cand);
+    const candBases = new Set<string>();
+    let hits = 0;
+    if (candNeighbors) {
+      for (const nf of candNeighbors) {
+        const base = stripPieceSuffix(resolveFaceAlias(afterAliases, nf));
+        if (!base || excludedBases.has(base) || candBases.has(base)) continue;
+        candBases.add(base);
+        if (expectedBases.has(base)) hits++;
+      }
+    }
+    const union = expectedBases.size + candBases.size - hits;
+    const overlap = union > 0 ? hits / union : 0;
+    scored.push({ id: cand, overlap, hits });
+  }
+  scored.sort((a, b) => b.overlap - a.overlap || b.hits - a.hits || a.id.localeCompare(b.id));
+  const best = scored[0], second = scored[1];
+  if (!best || best.overlap <= 0) return null;
+  if (second && best.overlap - second.overlap < 0.15) return null;
+  return best.id;
+}
+
 /**
  * Primary (1st-priority) reference resolution for `rematchNames` using kernel B-Rep lineage tables.
  * Returns `null` when lineage does not track `name` or when untagged sketch renumbering invalidates
@@ -149,11 +247,23 @@ export function resolveRematchViaLineage(
   edge: boolean,
   untaggedSketchRenumbered: boolean,
   matchFallback: SignatureMatcher,
+  context?: LineageRematchContext,
 ): LineageRematchResult | null {
   if (untaggedSketchRenumbered || !afterLineage?.entries.length) return null;
   const kind: BrepLineageEntityKind = edge ? 'edge' : 'face';
   const resolution = resolveEntityAcrossLineage(beforeLineage, afterLineage, name, kind);
-  if (resolution.status === 'untracked') return null;
+  if (resolution.status === 'untracked') {
+    // Check merge alias resolution (absorbed face id or composite `<faceA>|<faceB>` edge whose face merged).
+    const liveKeys = new Set(candidates.keys());
+    const aliased = resolveMergedEntityAlias(afterLineage, name, kind, liveKeys);
+    if (aliased) {
+      const sig = candidates.get(aliased);
+      if (sig && compatibleLineageGeometry(oldSig, sig, edge)) {
+        return { kind: 'resolved', match: aliased };
+      }
+    }
+    return null;
+  }
   if (resolution.status === 'deleted') {
     return candidates.has(name) ? null : { kind: 'deleted' };
   }
@@ -164,7 +274,22 @@ export function resolveRematchViaLineage(
   if (distinct.length === 1) return { kind: 'resolved', match: distinct[0] };
 
   // Multiple surviving split pieces from the same root ancestor(s).
-  // If the pre-edit body already had the exact same set of split piece names for those root(s)
+  // 1. Disambiguate by discriminating adjacent-face neighborhood (survives parametric resize/translation
+  //    where piece numbering or centroid distance can flip `#1` <-> `#2`).
+  if (!edge && context?.beforeBody && context?.afterBody) {
+    const neighborhoodMatch = disambiguateSplitByBodyNeighborhood(
+      context.beforeBody,
+      context.afterBody,
+      beforeLineage,
+      afterLineage,
+      name,
+      distinct,
+      resolution.roots,
+    );
+    if (neighborhoodMatch) return { kind: 'resolved', match: neighborhoodMatch };
+  }
+
+  // 2. If the pre-edit body already had the exact same set of split piece names for those root(s)
   // and `name` is still live among them (e.g. resizing a box with a slot/split), preserve `name`
   // directly rather than letting distance matching flip `#1` <-> `#2`.
   if (beforeLineage?.entries.length && subset.has(name)) {
@@ -179,7 +304,7 @@ export function resolveRematchViaLineage(
     }
   }
 
-  // Otherwise (e.g. a newly introduced Boolean/Split partitioned the entity into multiple pieces),
+  // 3. Otherwise (e.g. a newly introduced Boolean/Split partitioned the entity into multiple pieces),
   // narrow geometric disambiguation strictly to the lineage-verified split descendants.
   const narrowed = matchFallback(oldSig, subset, edge);
   if (typeof narrowed === 'string') return { kind: 'resolved', match: narrowed };
@@ -252,7 +377,19 @@ export function resolveVerifyViaLineage(
     }
   }
 
-  if (!anyTracked) return null;
+  if (!anyTracked) {
+    const liveKeys = new Set(candidates.keys());
+    for (const lineage of lineages) {
+      const aliased = resolveMergedEntityAlias(lineage, name, kind, liveKeys);
+      if (aliased) {
+        const sig = candidates.get(aliased);
+        if (sig && compatibleLineageGeometry(oldSig, sig, edge) && !hasExactOtherOccupant(aliased, oldSig, candidates, edge)) {
+          return aliased;
+        }
+      }
+    }
+    return null;
+  }
   if (targets.size === 0) {
     return anyDeleted && !candidates.has(name) ? [] : null;
   }
