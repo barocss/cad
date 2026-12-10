@@ -35,6 +35,7 @@ import {
   runCopvWindingCalc,
   runSandwichPanelCalc,
 } from './compositeSandwichCopvModel';
+import { CfrpKinematicDxfSection } from './CfrpKinematicDxfSection';
 
 export interface CompositePlyDrapingLabPanelProps {
   doc: StudioDoc;
@@ -51,6 +52,7 @@ const PRESET_LIST: readonly CompositeDrapingPreset[] = [
 
 export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLabPanelProps) {
   const [tab, setTab] = useState<CompositeLabTab>('draping');
+  const [drapeSubMode, setDrapeSubMode] = useState<'suite' | 'kinematic-dxf'>('suite');
   const [preset, setPreset] = useState<CompositeDrapingPreset>('fairing-dart-relieved');
   const [result, setResult] = useState<CompositePlyDrapingSuiteResult | null>(null);
 
@@ -203,6 +205,30 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
 
       {tab === 'draping' ? (
         <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={drapeSubMode === 'suite' ? 'secondary' : 'outline'}
+              onClick={() => setDrapeSubMode('suite')}
+              data-cad-tab="cfrp-sub-suite"
+            >
+              Fairing Suite
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={drapeSubMode === 'kinematic-dxf' ? 'secondary' : 'outline'}
+              onClick={() => setDrapeSubMode('kinematic-dxf')}
+              data-cad-tab="cfrp-sub-kinematic-dxf"
+            >
+              Kinematic DXF
+            </Button>
+          </div>
+          {drapeSubMode === 'kinematic-dxf' ? (
+            <CfrpKinematicDxfSection />
+          ) : (
+          <>
           <div className="block-title">COMPOSITE CFRP · PLY LAYUP &amp; KINEMATIC DRAPING</div>
 
           <div className="flex flex-wrap gap-1">
@@ -269,6 +295,8 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
                 {result.solidCount} NURBS Solids · {result.negativeControlsPassed}/2 Controls
               </div>
             </>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'clt' ? (
