@@ -18,9 +18,10 @@ test('#1535 parseSemver and bumpSemver validate and increment semantic versions'
 
 test('#1535 readPublishableManifests verifies all core @barocss/* workspace packages', () => {
   const manifests = readPublishableManifests();
-  assert.equal(manifests.length, 5);
+  assert.equal(manifests.length, 6);
   assert.ok(manifests.some(m => m.name === '@barocss/cad'));
   assert.ok(manifests.some(m => m.name === '@barocss/cad-model'));
+  assert.ok(manifests.some(m => m.name === '@barocss/cad-projection'));
   assert.ok(manifests.some(m => m.name === '@barocss/gpu'));
   assert.ok(manifests.some(m => m.name === '@barocss/viewer'));
   assert.ok(manifests.some(m => m.name === '@barocss/cad-react'));

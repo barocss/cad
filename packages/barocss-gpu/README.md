@@ -42,9 +42,27 @@ Dispose of the returned viewer when removing the canvas. Submit new meshes after
 
 > **Backward compatibility**: The root `@barocss/gpu` entrypoint continues to re-export experimental helpers with `@deprecated` annotations so existing consumers remain unbroken. New code should import them from `@barocss/gpu/experimental`.
 
+### Runtime Capability Detection (SSR-Safe)
+
+Probe browser rendering capabilities safely before creating a WebGPU viewer:
+
+```ts
+import { detectGpuCapabilities, probeGpuCapabilities } from '@barocss/gpu/viewer';
+
+// Synchronous SSR-safe pre-check ('webgpu' | 'webgl2' | '2d-hlr')
+const syncCaps = detectGpuCapabilities();
+
+// Async WebGPU adapter probe with adapter limits summary
+const caps = await probeGpuCapabilities();
+if (caps.recommendedBackend === '2d-hlr') {
+  // Fall back cleanly to @barocss/cad-projection 2D HLR
+}
+```
+
 ## Commands
 
 ```sh
+pnpm --filter @barocss/gpu lint
 pnpm --filter @barocss/gpu type-check
 pnpm --filter @barocss/gpu build:library
 pnpm --filter @barocss/gpu test
