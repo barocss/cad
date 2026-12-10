@@ -623,6 +623,22 @@ export interface WingNutNode {
   from?: Dim;
   rotation?: number;
 }
+export interface RodEndNode {
+  kind: 'rod-end';
+  shankStyle?: 'male' | 'female';
+  boreDiameter: Dim;
+  ballWidth: Dim;
+  headDiameter: Dim;
+  headThickness: Dim;
+  centerToEnd: Dim;
+  shankDiameter: Dim;
+  shankBoreDiameter?: Dim;
+  shankBoreDepth?: Dim;
+  wrenchFlat?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1373,6 +1389,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | PillowBlockNode
   | FrameCornerBracketNode
   | WingNutNode
+  | RodEndNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

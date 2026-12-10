@@ -51,6 +51,7 @@ export const CAD_PARTS_MACHINE_KINDS = [
   'jaw-coupling',
   'pillow-block',
   'wing-nut',
+  'rod-end',
 ] as const;
 
 export const CAD_PARTS_REGISTERED_KINDS = [

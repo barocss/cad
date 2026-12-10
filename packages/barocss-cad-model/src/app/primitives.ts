@@ -627,6 +627,37 @@ const WING_NUT_DEFAULTS_BASE: Readonly<Record<string, number>> = {
   wingTipRadius: 6.5,
   rotation: 0,
 };
+const ROD_END_STYLE_OPTIONS = [
+  { value: 'male', label: 'Male threaded stud' },
+  { value: 'female', label: 'Female tapped barrel' },
+] as const;
+const ROD_END_FIELDS: readonly Field[] = [
+  { key: 'shankStyle', label: 'Shank style', kind: 'choice', options: ROD_END_STYLE_OPTIONS },
+  { key: 'boreDiameter', label: 'Eye bore Ø', kind: 'mm', min: 3, step: 0.5 },
+  { key: 'ballWidth', label: 'Ball width', kind: 'mm', min: 4, step: 0.5 },
+  { key: 'headDiameter', label: 'Eye outer Ø', kind: 'mm', min: 10 },
+  { key: 'headThickness', label: 'Eye thickness', kind: 'mm', min: 4, step: 0.5 },
+  { key: 'centerToEnd', label: 'Center to end', kind: 'mm', min: 18 },
+  { key: 'shankDiameter', label: 'Shank Ø', kind: 'mm', min: 4, step: 0.5 },
+  { key: 'shankBoreDiameter', label: 'Female bore Ø', kind: 'mm', min: 3, step: 0.5, when: v => v.shankStyle === 'female' },
+  { key: 'shankBoreDepth', label: 'Female bore depth', kind: 'mm', min: 4, when: v => v.shankStyle === 'female' },
+  { key: 'wrenchFlat', label: 'Hex wrench flat (0: none)', kind: 'mm', min: 0, step: 1 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const ROD_END_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
+  shankStyle: 'male',
+  boreDiameter: 8,
+  ballWidth: 12,
+  headDiameter: 22,
+  headThickness: 9,
+  centerToEnd: 42,
+  shankDiameter: 8,
+  shankBoreDiameter: 8,
+  shankBoreDepth: 16,
+  wrenchFlat: 12,
+  rotation: 0,
+};
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1815,6 +1846,64 @@ export const primitives: Command[] = [
         wingHeight: wingH,
         wingThickness: wingT,
         wingTipRadius: tipR,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'rod-end',
+    label: 'Rod End',
+    icon: 'cad-rod-end',
+    hint: 'An ISO 12240-4 spherical rod end bearing (Heim joint) with protruding inner ball race, forged eye, hex wrench collar, and male or female shank',
+    group: 'create',
+    keywords: 'rod end heim joint spherical bearing rose joint linkage tie rod clevis actuator robotics suspension',
+    available: () => ok,
+    fields: () => ROD_END_FIELDS,
+    defaults: ctx => ({
+      ...ROD_END_DEFAULTS_BASE,
+      ...beside(ctx, 26),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [boreD, ballW, headD, cToEnd, shankD, rotDeg, x, y, zz] = n(
+        v,
+        'boreDiameter', 'ballWidth', 'headDiameter', 'centerToEnd', 'shankDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const zMid = zz + ballW / 2;
+      return [
+        puck([x, y, zz]),
+        arrow('centerToEnd', [x + rx[0] * cToEnd, y + rx[1] * cToEnd, zMid], rx, { scale: 1, min: Math.ceil(headD / 2 + 10) }),
+        arrow('headDiameter', [x + ry[0] * (headD / 2), y + ry[1] * (headD / 2), zMid], ry, { scale: 2, min: boreD + 6 }),
+        arrow('ballWidth', [x, y, zz + ballW], Z, { scale: 1, min: 4 }),
+        arrow('shankDiameter', [x + rx[0] * (cToEnd - 4) + ry[0] * (shankD / 2), y + rx[1] * (cToEnd - 4) + ry[1] * (shankD / 2), zMid], ry, { scale: 2, min: 4 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const shankStyle = v.shankStyle === 'female' ? 'female' as const : 'male' as const;
+      const [boreD, ballW, headD, headT, cToEnd, shankD, shankBoreD, shankBoreDepth, wrenchFlat, rot, x, y, zz] = n(
+        v,
+        'boreDiameter', 'ballWidth', 'headDiameter', 'headThickness', 'centerToEnd', 'shankDiameter',
+        'shankBoreDiameter', 'shankBoreDepth', 'wrenchFlat', 'rotation', 'x', 'y', 'z',
+      );
+      if (!(boreD >= 3 && headT >= 4 && ballW >= headT && headD >= boreD + 6 && shankD >= 4 && cToEnd >= headD / 2 + 10)) {
+        throw refusal('PRIMITIVE_SIZE', 'Rod End requires eye bore ≥ 3 mm, ball width ≥ eye thickness, eye Ø ≥ bore + 6 mm, and center-to-end ≥ eye radius + 10 mm.');
+      }
+      return withNode(ctx.doc, {
+        kind: 'rod-end',
+        shankStyle,
+        boreDiameter: boreD,
+        ballWidth: ballW,
+        headDiameter: headD,
+        headThickness: headT,
+        centerToEnd: cToEnd,
+        shankDiameter: shankD,
+        ...(shankStyle === 'female' ? { shankBoreDiameter: shankBoreD, shankBoreDepth } : {}),
+        wrenchFlat,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

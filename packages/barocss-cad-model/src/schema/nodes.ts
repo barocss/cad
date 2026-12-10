@@ -1451,6 +1451,22 @@ export const WingNutNodeSchema = NodeExtrasSchema.extend({
   from: DimSchema.optional(),
   rotation: FiniteNumberSchema.optional(),
 });
+export const RodEndNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('rod-end'),
+  shankStyle: z.enum(['male', 'female']).optional(),
+  boreDiameter: DimSchema,
+  ballWidth: DimSchema,
+  headDiameter: DimSchema,
+  headThickness: DimSchema,
+  centerToEnd: DimSchema,
+  shankDiameter: DimSchema,
+  shankBoreDiameter: DimSchema.optional(),
+  shankBoreDepth: DimSchema.optional(),
+  wrenchFlat: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
 
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
@@ -1559,6 +1575,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   PillowBlockNodeSchema,
   FrameCornerBracketNodeSchema,
   WingNutNodeSchema,
+  RodEndNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

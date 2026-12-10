@@ -26,6 +26,7 @@ import { buildTurnbuckle, type TurnbuckleStyle } from './turnbuckle.js';
 import { buildJawCoupling } from './jaw-coupling.js';
 import { buildPillowBlock } from './pillow-block.js';
 import { buildWingNut } from './wing-nut.js';
+import { buildRodEnd, type RodEndShankStyle } from './rod-end.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -812,6 +813,46 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             wingHeight,
             wingThickness,
             wingTipRadius,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'rod-end': {
+      const shankStyle = (f.shankStyle ?? 'male') as RodEndShankStyle;
+      const boreDiameter = dim(f.boreDiameter as CadPartDim, 'boreDiameter', true);
+      const ballWidth = dim(f.ballWidth as CadPartDim, 'ballWidth', true);
+      const headDiameter = dim(f.headDiameter as CadPartDim, 'headDiameter', true);
+      const headThickness = dim(f.headThickness as CadPartDim, 'headThickness', true);
+      const centerToEnd = dim(f.centerToEnd as CadPartDim, 'centerToEnd', true);
+      const shankDiameter = dim(f.shankDiameter as CadPartDim, 'shankDiameter', true);
+      const shankBoreDiameter = f.shankBoreDiameter === undefined ? 8 : dim(f.shankBoreDiameter as CadPartDim, 'shankBoreDiameter');
+      const shankBoreDepth = f.shankBoreDepth === undefined ? 16 : dim(f.shankBoreDepth as CadPartDim, 'shankBoreDepth');
+      const wrenchFlat = f.wrenchFlat === undefined ? (shankStyle === 'male' ? 12 : 0) : dim(f.wrenchFlat as CadPartDim, 'wrenchFlat');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'rod-end rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildRodEnd(
+          {
+            shankStyle,
+            boreDiameter,
+            ballWidth,
+            headDiameter,
+            headThickness,
+            centerToEnd,
+            shankDiameter,
+            shankBoreDiameter,
+            shankBoreDepth,
+            wrenchFlat,
           },
           at,
           fail,
