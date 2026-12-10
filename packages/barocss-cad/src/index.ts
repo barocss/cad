@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeArrayFactorLinear,
+  analyzeAntennaArrayBeamforming,
+  type ArrayWindowType,
+  type AntennaArrayInput,
+  type AntennaArrayResult,
+} from './analysis/antenna-array-beamforming.js';
