@@ -39,7 +39,7 @@ if (!skipBuild) {
     VITE_STUDIO_URL: `${siteBase}app`,
     VITE_REVIEW_URL: `${siteBase}review`,
   });
-  run('pnpm', ['--filter', '@barocss/cad-studio-app', 'build'], { VITE_BASE: `${siteBase}app/` });
+  run('pnpm', ['--filter', '@barocss/cad-studio-app', 'exec', 'vite', 'build'], { VITE_BASE: `${siteBase}app/` });
   run('pnpm', ['--filter', '@barocss/cad-viewer-app', 'build']);
 }
 
