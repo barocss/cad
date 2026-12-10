@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeConcreteTorsionAci318,
+  type ConcreteTorsionType,
+  type ConcreteTorsionInput,
+  type ConcreteTorsionResult,
+} from './analysis/concrete-torsion-aci318.js';
