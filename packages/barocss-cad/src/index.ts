@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBlastScaledOverpressureKPa,
+  analyzeBlastAirblastKingery,
+  type BlastBurstType,
+  type BlastDamageClass,
+  type BlastAirblastInput,
+  type BlastAirblastResult,
+} from './analysis/blast-overpressure-kingery.js';
