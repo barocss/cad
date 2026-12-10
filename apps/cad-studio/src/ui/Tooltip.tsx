@@ -17,7 +17,72 @@ interface Tip {
   ready?: boolean;
   cta?: string;
   box: DOMRect;
-  side: 'right' | 'bottom';
+  side: 'left' | 'right' | 'bottom';
+}
+
+export interface TooltipRectLike {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface TooltipPlacement {
+  readonly box: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+  readonly side: Tip['side'];
+}
+
+const PORTAL_TOOLTIP_MAX_WIDTH_PX = 296;
+const LEFT_RAIL_MAX_X_PX = 80;
+const RIBBON_TOOLTIP_BOTTOM_GAP_PX = 4;
+
+/**
+ * Computes the floating anchor box and preferred side for the shared hover tooltip.
+ * Items inside a portaled ribbon dropdown (`[data-ribbon-portal="true"]`) anchor to the
+ * menu's horizontal edges so the card opens cleanly beside the menu instead of covering
+ * sibling commands underneath.
+ */
+export function computeTooltipPlacement(args: {
+  readonly rawBox: TooltipRectLike;
+  readonly portalMenuBox?: TooltipRectLike | null;
+  readonly ribbonBottom?: number | null;
+  readonly viewportWidth: number;
+}): TooltipPlacement {
+  const { rawBox, portalMenuBox, ribbonBottom, viewportWidth } = args;
+  if (portalMenuBox) {
+    const fitsRight = portalMenuBox.right + PORTAL_TOOLTIP_MAX_WIDTH_PX <= viewportWidth;
+    return {
+      box: {
+        left: portalMenuBox.left,
+        top: rawBox.top,
+        width: portalMenuBox.width,
+        height: rawBox.height,
+      },
+      side: fitsRight ? 'right' : 'left',
+    };
+  }
+  if (ribbonBottom !== null && ribbonBottom !== undefined) {
+    return {
+      box: {
+        left: rawBox.left,
+        top: rawBox.top,
+        width: rawBox.width,
+        height: Math.max(rawBox.height, ribbonBottom - rawBox.top + RIBBON_TOOLTIP_BOTTOM_GAP_PX),
+      },
+      side: 'bottom',
+    };
+  }
+  return {
+    box: {
+      left: rawBox.left,
+      top: rawBox.top,
+      width: rawBox.width,
+      height: rawBox.height,
+    },
+    side: rawBox.left < LEFT_RAIL_MAX_X_PX ? 'right' : 'bottom',
+  };
 }
 
 export function TooltipLayer() {
@@ -34,12 +99,14 @@ export function TooltipLayer() {
     };
     const show = (el: HTMLElement) => {
       const rawBox = el.getBoundingClientRect();
-      const ribbon = el.closest('.command-ribbon');
-      const inRibbon = Boolean(ribbon);
-      const ribbonBottom = ribbon ? ribbon.getBoundingClientRect().bottom : rawBox.bottom;
-      const box = inRibbon
-        ? new DOMRect(rawBox.left, rawBox.top, rawBox.width, Math.max(rawBox.height, ribbonBottom - rawBox.top + 4))
-        : rawBox;
+      const portalMenu = el.closest('[data-ribbon-portal="true"]');
+      const ribbon = portalMenu ? null : el.closest('.command-ribbon');
+      const placement = computeTooltipPlacement({
+        rawBox,
+        portalMenuBox: portalMenu ? portalMenu.getBoundingClientRect() : null,
+        ribbonBottom: ribbon ? ribbon.getBoundingClientRect().bottom : null,
+        viewportWidth: window.innerWidth,
+      });
       setTip({
         title: el.dataset.tip ?? '',
         key: el.dataset.tipKey || undefined,
@@ -48,8 +115,8 @@ export function TooltipLayer() {
         prereq: el.dataset.tipPrereq || undefined,
         ready: el.dataset.tipReady === '1',
         cta: el.dataset.tipCta || undefined,
-        box,
-        side: inRibbon ? 'bottom' : rawBox.left < 80 ? 'right' : 'bottom',
+        box: new DOMRect(placement.box.left, placement.box.top, placement.box.width, placement.box.height),
+        side: placement.side,
       });
     };
     const focusIn = (event: FocusEvent) => {
@@ -105,7 +172,7 @@ export function TooltipLayer() {
     <Tooltip open>
       {/* (The anchor: the hovered element's box, taking no pointer events.) */}
       <TooltipTrigger asChild><span className="tooltip-anchor" style={{ left: box.left, top: box.top, width: box.width, height: box.height }} /></TooltipTrigger>
-      <TooltipContent side={tip.side} className="tooltip pointer-events-none">
+      <TooltipContent side={tip.side} className="tooltip z-[80] pointer-events-none">
         <div id={descriptionId} className="tooltip-card">
           <div className="tooltip-head">
             <b>{tip.title}</b>
