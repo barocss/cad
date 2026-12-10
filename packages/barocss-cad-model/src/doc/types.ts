@@ -57,6 +57,45 @@ export interface DerivedPartLink {
   masterParameterOverrides?: Record<string, number>;
 }
 
+export type PartMateConnectorAnchor =
+  | {
+    readonly kind: 'explicit';
+    readonly origin: [number, number, number];
+    readonly zAxis?: [number, number, number];
+    readonly xAxis?: [number, number, number];
+  }
+  | {
+    readonly kind: 'entity';
+    /** Face, edge, or datum name in the part's FaceTable (e.g. 'n1.top', 'n1.side0|n1.top', 'origin:xy'). */
+    readonly ref: string;
+    readonly point?: 'centre' | 'start' | 'mid' | 'end' | 'apex';
+  }
+  | {
+    /** Onshape-style "Between Entities" Mate Connector centered midway between two faces/edges/datums. */
+    readonly kind: 'between';
+    readonly refA: string;
+    readonly refB: string;
+    readonly pointA?: 'centre' | 'start' | 'mid' | 'end' | 'apex';
+    readonly pointB?: 'centre' | 'start' | 'mid' | 'end' | 'apex';
+  };
+
+/** First-class part-level Mate Connector authored directly on a Part StudioDoc (#2173 Part 8). */
+export interface PartMateConnector {
+  readonly id: string;
+  readonly name: string;
+  readonly ownerBodyKey?: string;
+  readonly anchor: PartMateConnectorAnchor;
+  /** Local offset [dx, dy, dz] in mm applied in the connector's own (X, Y, Z) frame. */
+  readonly offset?: [number, number, number];
+  /** Rotation about the connector's Z axis in degrees. */
+  readonly turnDeg?: number;
+  /** Flip connector primary Z axis (-Z). */
+  readonly flipZ?: boolean;
+  /** Optional explicit axis realignment direction in part coordinates. */
+  readonly realignZ?: [number, number, number];
+  readonly realignX?: [number, number, number];
+}
+
 /** A drawing's reference underlay (O68): polylines and texts in its plane's coordinates (mm). */
 export interface DocUnderlay { id: string; name: string; plane?: DocPlane; draft?: string; hidden?: boolean; polylines: [number, number][][]; texts: { at: [number, number]; text: string; height: number; angle: number }[]; counts: Record<string, number> }
 /** Saved named inspection view: display-only camera and stable body visibility subset. */
@@ -248,6 +287,7 @@ export interface StudioDoc {
   pcbFitBinding?: PcbFitBinding;
   simulation?: SimulationStudyDoc;
   derivedLinks?: DerivedPartLink[];
+  mateConnectors?: PartMateConnector[];
 }
 
 /** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
@@ -297,7 +337,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });
