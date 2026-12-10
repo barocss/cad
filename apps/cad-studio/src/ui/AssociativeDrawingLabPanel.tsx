@@ -27,16 +27,17 @@ import {
   runGdtFastenerAllocationCalc,
   runGdtVirtualConditionCalc,
 } from './gdtY145PanelModel';
+import { LiveDrawingInterchangeSection } from './LiveDrawingInterchangeSection';
 
 export interface AssociativeDrawingLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type DrawingLabTab = 'drawing' | 'gdt-y145';
+type DrawingLabTab = 'live-sheet' | 'drawing' | 'gdt-y145';
 
-export function AssociativeDrawingLabPanel({ onCommit }: AssociativeDrawingLabPanelProps) {
-  const [tab, setTab] = useState<DrawingLabTab>('drawing');
+export function AssociativeDrawingLabPanel({ doc, onCommit }: AssociativeDrawingLabPanelProps) {
+  const [tab, setTab] = useState<DrawingLabTab>('live-sheet');
   const [variant, setVariant] = useState<FlangeDrawingVariant>(FLANGE_DRAWING_VARIANTS[1]);
   const [report, setReport] = useState<AssociativeDrawingStressReport | null>(null);
 
@@ -102,22 +103,31 @@ export function AssociativeDrawingLabPanel({ onCommit }: AssociativeDrawingLabPa
     <div className="flex flex-col gap-2.5" data-assoc-drawing-lab-panel="true">
       <DockTabs>
         <DockTab
+          active={tab === 'live-sheet'}
+          onClick={() => setTab('live-sheet')}
+          cadTabId="drawing-live-sheet"
+        >
+          Live Sheet
+        </DockTab>
+        <DockTab
           active={tab === 'drawing'}
           onClick={() => setTab('drawing')}
           cadTabId="drawing-sheet"
         >
-          2D Drawing
+          Flange 2D
         </DockTab>
         <DockTab
           active={tab === 'gdt-y145'}
           onClick={() => setTab('gdt-y145')}
           cadTabId="drawing-gdt-y145"
         >
-          GD&amp;T Y14.5
+          GD&amp;T
         </DockTab>
       </DockTabs>
 
-      {tab === 'drawing' ? (
+      {tab === 'live-sheet' ? (
+        <LiveDrawingInterchangeSection doc={doc} />
+      ) : tab === 'drawing' ? (
         <div className="flex flex-col gap-1.5">
           <div className="block-title">ASSOCIATIVE 2D DRAWING &amp; GD&amp;T</div>
           <div className="kv">
