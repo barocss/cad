@@ -22,6 +22,7 @@ import { buildShaftCollar, type ShaftCollarStyle } from './shaft-collar.js';
 import { buildBellcrank } from './bellcrank.js';
 import { buildTSlotNut, type TSlotNutStyle } from './t-slot-nut.js';
 import { buildClevisFork } from './clevis-fork.js';
+import { buildTurnbuckle, type TurnbuckleStyle } from './turnbuckle.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -655,6 +656,37 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             rodBoreDiameter,
             rodBoreDepth,
           },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'turnbuckle': {
+      const style = (f.style ?? 'open-body') as TurnbuckleStyle;
+      if (style !== 'open-body' && style !== 'hex-body') {
+        fail('PARAMETER', `turnbuckle style must be open-body or hex-body (got ${String(style)})`);
+      }
+      const bodyLength = dim(f.bodyLength as CadPartDim, 'bodyLength', true);
+      const bodyWidth = dim(f.bodyWidth as CadPartDim, 'bodyWidth', true);
+      const bodyHeight = f.bodyHeight === undefined ? 14 : dim(f.bodyHeight as CadPartDim, 'bodyHeight', style === 'open-body');
+      const windowLength = f.windowLength === undefined ? 44 : dim(f.windowLength as CadPartDim, 'windowLength', style === 'open-body');
+      const windowWidth = f.windowWidth === undefined ? (style === 'hex-body' ? 6 : 14) : dim(f.windowWidth as CadPartDim, 'windowWidth');
+      const bossDiameter = f.bossDiameter === undefined ? 18 : dim(f.bossDiameter as CadPartDim, 'bossDiameter', style === 'open-body');
+      const bossLength = f.bossLength === undefined ? 16 : dim(f.bossLength as CadPartDim, 'bossLength');
+      const boreDiameter = f.boreDiameter === undefined ? 10 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'turnbuckle rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildTurnbuckle(
+          { style, bodyLength, bodyWidth, bodyHeight, windowLength, windowWidth, bossDiameter, bossLength, boreDiameter },
           at,
           fail,
         );

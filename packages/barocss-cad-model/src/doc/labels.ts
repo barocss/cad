@@ -410,6 +410,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return `${tag} ${n(node.flangeWidth)}×${n(node.length)}`;
     }
     case 'clevis-fork': return `Clevis Fork ${n(node.slotWidth)}×${n(node.slotDepth)} · Ø${n(node.pinBoreDiameter ?? 10)}`;
+    case 'turnbuckle': return `${node.style === 'hex-body' ? 'Hex' : 'Open'} Turnbuckle ${n(node.bodyLength)} × Ø${n(node.boreDiameter ?? 10)}`;
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }

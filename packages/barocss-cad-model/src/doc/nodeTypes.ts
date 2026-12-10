@@ -527,6 +527,21 @@ export interface ClevisForkNode {
   from?: Dim;
   rotation?: number;
 }
+export interface TurnbuckleNode {
+  kind: 'turnbuckle';
+  style?: 'open-body' | 'hex-body';
+  bodyLength: Dim;
+  bodyWidth: Dim;
+  bodyHeight?: Dim;
+  windowLength?: Dim;
+  windowWidth?: Dim;
+  bossDiameter?: Dim;
+  bossLength?: Dim;
+  boreDiameter?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1260,6 +1275,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | BellcrankNode
   | TSlotNutNode
   | ClevisForkNode
+  | TurnbuckleNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

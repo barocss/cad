@@ -46,6 +46,10 @@ const INTERNAL_GEAR_ROOT_OPTIONS = [
   { value: 'internal-gear@1', label: 'Cut by a pinion-type cutter' },
   { value: 'internal-gear@0', label: 'Schematic' },
 ] as const;
+const TURNBUCKLE_STYLE_OPTIONS = [
+  { value: 'open-body', label: 'Open-body frame' },
+  { value: 'hex-body', label: 'Hex-body sleeve' },
+] as const;
 const SPUR_GEAR_ROOT_OPTIONS = [
   { value: 'spur-gear@1', label: 'Cut by the rack' },
   { value: 'spur-gear@0', label: 'Schematic' },
@@ -767,6 +771,48 @@ export function editFieldsMechanical(
         }
       }
       number('rotation', 'Rotation', '°', n => (n as CF).rotation ?? 0, (n, rotation) => ({ ...(n as CF), rotation }));
+      return out;
+    }
+    case 'turnbuckle': {
+      type TB = Extract<ModelNode, { kind: 'turnbuckle' }>;
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: TURNBUCKLE_STYLE_OPTIONS,
+        get: n => (self<TB>(n).style ?? 'open-body'),
+        set: (n, v) => {
+          const cur = self<TB>(n);
+          const style = v === 'hex-body' ? 'hex-body' : 'open-body';
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style === 'hex-body'
+              ? { windowWidth: cur.windowWidth !== undefined && dimNumber(cur.windowWidth, parameters) <= dimNumber(cur.bodyWidth, parameters) - 4 ? cur.windowWidth : 6 }
+              : {
+                  bodyHeight: cur.bodyHeight ?? 14,
+                  windowLength: cur.windowLength ?? 44,
+                  windowWidth: cur.windowWidth ?? 14,
+                  bossDiameter: cur.bossDiameter ?? 18,
+                  bossLength: cur.bossLength ?? 16,
+                }),
+          });
+        },
+      });
+      const isHex = node.style === 'hex-body';
+      number('bodyLength', 'Body length', 'mm', (n, ctx) => ctx.num((n as TB).bodyLength), (n, bodyLength) => ({ ...(n as TB), bodyLength }));
+      number('bodyWidth', isHex ? 'Hex across flats' : 'Frame width', 'mm', (n, ctx) => ctx.num((n as TB).bodyWidth), (n, bodyWidth) => ({ ...(n as TB), bodyWidth }));
+      if (!isHex) {
+        number('bodyHeight', 'Frame thickness', 'mm', (n, ctx) => ctx.num((n as TB).bodyHeight ?? 14), (n, bodyHeight) => ({ ...(n as TB), bodyHeight }));
+        number('windowLength', 'Window length', 'mm', (n, ctx) => ctx.num((n as TB).windowLength ?? 44), (n, windowLength) => ({ ...(n as TB), windowLength }));
+        number('windowWidth', 'Window width', 'mm', (n, ctx) => ctx.num((n as TB).windowWidth ?? 14), (n, windowWidth) => ({ ...(n as TB), windowWidth }));
+        number('bossLength', 'End boss length (0: flat)', 'mm', (n, ctx) => ctx.num((n as TB).bossLength ?? 16), (n, bossLength) => ({ ...(n as TB), bossLength: Math.max(0, bossLength) }));
+        if ((node.bossLength !== undefined ? dimNumber(node.bossLength, parameters) : 16) > 0) {
+          number('bossDiameter', 'End boss Ø', 'mm', (n, ctx) => ctx.num((n as TB).bossDiameter ?? 18), (n, bossDiameter) => ({ ...(n as TB), bossDiameter }));
+        }
+      } else {
+        number('windowWidth', 'Cross-hole Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as TB).windowWidth ?? 6), (n, windowWidth) => ({ ...(n as TB), windowWidth: Math.max(0, windowWidth) }));
+      }
+      number('boreDiameter', 'Axial bore Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as TB).boreDiameter ?? 10), (n, boreDiameter) => ({ ...(n as TB), boreDiameter: Math.max(0, boreDiameter) }));
+      number('rotation', 'Rotation', '°', n => (n as TB).rotation ?? 0, (n, rotation) => ({ ...(n as TB), rotation }));
       return out;
     }
 
