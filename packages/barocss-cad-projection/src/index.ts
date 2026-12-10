@@ -4,8 +4,10 @@ export type { FaceGuideStyle } from './face-guide-strokes.js';
 export { rasterSegment, rasterDepthTriangle, rasterFillPolygons, rasterFillMeshes, type ProjectedRasterFillMesh, type ProjectedRasterFillFace } from './raster.js';
 export {
   VIEW_IDS,
+  PRINCIPAL_VIEW_IDS,
   VIEWS,
   viewsFor,
+  principalViewsFor,
   ORIENTATIONS,
   AXONOMETRIC_VIEW_IDS,
   EXTENDED_VIEW_IDS,
@@ -16,6 +18,7 @@ export {
   viewProjectionMatrix,
   type Orientation,
   type ViewId,
+  type PrincipalViewId,
   type AxonometricViewId,
   type ExtendedViewId,
   type ViewProjectionMatrix,
@@ -41,9 +44,9 @@ export {
 export { curvePoints } from './curves.js';
 export { encodePng } from './png.js';
 export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@barocss/cad';
-export { projectBreps, projectFourViews } from './project.js';
-export type { FillMode, ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
-export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from './scene.js';
+export { projectBreps, projectFourViews, projectSixViews } from './project.js';
+export type { FillMode, MultiViewMode, ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
+export { projectGeometry, projectGeometryFourViews, projectGeometrySixViews, ProjectionSceneError } from './scene.js';
 export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
 export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';

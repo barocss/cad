@@ -3,7 +3,7 @@ import { preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fi
 import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';
 export type { FillSelectionReceipt, ProjectionFillSelection } from './fill-selection.js';
-import { allViewsFor, isExtendedViewId, VIEW_IDS, viewsFor, type ExtendedViewId, type Orientation } from './views.js';
+import { allViewsFor, isExtendedViewId, PRINCIPAL_VIEW_IDS, principalViewsFor, VIEW_IDS, viewsFor, type ExtendedViewId, type Orientation } from './views.js';
 export type FillMode = 'vector' | 'raster';
 export interface ProjectionCamera {
   /** Orthographic viewing direction is position - target. Distance does not set zoom. */
@@ -46,12 +46,24 @@ export function projectBreps(breps: readonly Brep[], options: ProjectionOptions 
   if (!breps.length && !options.curves?.length) throw new Error('There is no B-rep to project.');
   return projectSceneInputs(breps, options);
 }
+export type MultiViewMode = 'single' | 'four' | 'six';
 /** Internal scene entry point also permits deliberate empty/hidden-only input. */
-export function projectSceneInputs(breps: readonly Brep[], options: ProjectionOptions = {}, four = false, preparedFills?: ResolvedFillSelections): ProjectionDocument {
-  if (four) {
+export function projectSceneInputs(
+  breps: readonly Brep[],
+  options: ProjectionOptions = {},
+  mode: boolean | MultiViewMode = 'single',
+  preparedFills?: ResolvedFillSelections,
+): ProjectionDocument {
+  const layoutMode: MultiViewMode = mode === true ? 'four' : mode === false ? 'single' : mode;
+  if (layoutMode === 'four') {
     if (options.view !== undefined || options.camera !== undefined) throw new Error('Four-view projection does not accept a single view or camera.');
     const defs = viewsFor(options.orientation);
     return projectSelected(breps, VIEW_IDS.map(id => ({ id, view: defs[id] })), options, preparedFills);
+  }
+  if (layoutMode === 'six') {
+    if (options.view !== undefined || options.camera !== undefined) throw new Error('Six-view projection does not accept a single view or camera.');
+    const defs = principalViewsFor(options.orientation);
+    return projectSelected(breps, PRINCIPAL_VIEW_IDS.map(id => ({ id, view: defs[id] })), options, preparedFills);
   }
   if (options.camera !== undefined && options.view !== undefined) throw new Error('Choose camera or view, not both.');
   if (options.camera !== undefined) {
@@ -66,7 +78,7 @@ export function projectSceneInputs(breps: readonly Brep[], options: ProjectionOp
   }
   const id = options.view ?? 'iso';
   if (typeof id === 'string' && !isExtendedViewId(id)) {
-    throw new Error(`Unknown projection view "${id}". Expected front, top, right, iso, dimetric, trimetric, or a custom HiddenLineView.`);
+    throw new Error(`Unknown projection view "${id}". Expected front, back, top, bottom, right, left, iso, dimetric, trimetric, or a custom HiddenLineView.`);
   }
   const selected = typeof id === 'string' ? { id, view: allViewsFor(options.orientation)[id] } : { id: 'custom', view: id };
   return projectSelected(breps, [selected], options, preparedFills);
@@ -74,7 +86,12 @@ export function projectSceneInputs(breps: readonly Brep[], options: ProjectionOp
 /** Explicit four-view inspection sheet: front, top, right, and isometric. */
 export function projectFourViews(breps: readonly Brep[], options: Omit<ProjectionOptions, 'view' | 'camera'> = {}): ProjectionDocument {
   if (!breps.length && !options.curves?.length) throw new Error('There is no B-rep to project.');
-  return projectSceneInputs(breps, options, true);
+  return projectSceneInputs(breps, options, 'four');
+}
+/** Standard six-view orthographic inspection sheet: front, back, top, bottom, right, and left. */
+export function projectSixViews(breps: readonly Brep[], options: Omit<ProjectionOptions, 'view' | 'camera'> = {}): ProjectionDocument {
+  if (!breps.length && !options.curves?.length) throw new Error('There is no B-rep to project.');
+  return projectSceneInputs(breps, options, 'six');
 }
 function validVector(value: unknown): value is readonly [number, number, number] {
   return Array.isArray(value) && value.length === 3 && value.every(n => typeof n === 'number' && Number.isFinite(n));

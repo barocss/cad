@@ -46,14 +46,15 @@ export async function exportInspection(
 ### Scene & B-Rep Projection
 - `projectGeometry(items, options?)` — project mixed scenes (`brep`, `curve`, `surface` with UV trims, `mesh`, `hidden`, `empty`) with per-item `coverage` receipts and `complete` / `partial` flags.
 - `projectGeometryFourViews(items, options?)` — front, top, right, and isometric four-view projection of a mixed scene.
-- `projectBreps(breps, options?)` / `projectFourViews(breps, options?)` — direct B-rep projection returning unchanged kernel `BrepProjection` views and diagnostics.
+- `projectGeometrySixViews(items, options?)` — standard six-view orthographic projection (`front`, `back`, `top`, `bottom`, `right`, `left`) of a mixed scene (renders as a 3 × 2 sheet, default `1500 × 1000`).
+- `projectBreps(breps, options?)` / `projectFourViews(breps, options?)` / `projectSixViews(breps, options?)` — direct B-rep projection returning unchanged kernel `BrepProjection` views and diagnostics.
 - `projectDirectGeometry(data, options?)` / `projectModel(model, options?)` — compile Direct sources or native `Model` objects without importing CAD Model or Studio.
 - `projectionGeometryFromDirect(data)` / `projectionGeometryFromModel(model)` — convert sources into tagged `ProjectionItem[]` for composition.
 
 ### Rendering & Low-Level Helpers
 - `renderSvg(document, options?)` — standalone SVG string preserving exact kernel lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation).
 - `renderPng(document, options?)` — deterministic RGB PNG (`Promise<Uint8Array>`) rasterized purely on CPU using `CompressionStream`.
-- `viewsFor(orientation?)`, `VIEWS`, `VIEW_IDS`, `ORIENTATIONS` — standard third-angle orthographic and isometric view frames.
+- `viewsFor(orientation?)`, `principalViewsFor(orientation?)`, `allViewsFor(orientation?)`, `VIEWS`, `VIEW_IDS`, `PRINCIPAL_VIEW_IDS`, `EXTENDED_VIEW_IDS`, `ORIENTATIONS` — standard third-angle six-principal orthographic and axonometric (`iso`, `dimetric`, `trimetric`) view frames.
 - `curvePoints(curve)`, `curveSvg(curve)`, `rasterSegment(...)`, `rasterDepthTriangle(...)`, `encodePng(...)`, `compactFillPolygons(...)`.
 - `@barocss/cad-projection/compression` — shared `crc32`, `compress`, and `deflateZlib`.
 
