@@ -82,6 +82,9 @@ export function createViewerController({ canvas, stage, onChange }) {
   let lightingError = '';
   let surfaceAnalysis = { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1 };
   let surfaceAnalysisError = '';
+  let sectionPlane = null;
+  let sectionPlaneError = '';
+  let sectionGeneration = 0;
   let measurement = emptyMeasurement();
   let assemblyInspection = null;
   let assemblyPoints = [null, null];
@@ -98,6 +101,7 @@ export function createViewerController({ canvas, stage, onChange }) {
     return JSON.stringify({ review: loaded() ? viewer.captureReviewState() : null,
       materials: viewer?.getState().surfaceMaterials ?? [], lighting: viewer?.getState().lighting ?? null, measurement,
       assemblyPoints, assemblyDistance,
+      sectionPlane: viewer?.getSectionPlane?.() ?? sectionPlane, sectionGeneration,
       width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height });
   };
   function recordFrame() {
@@ -198,7 +202,10 @@ export function createViewerController({ canvas, stage, onChange }) {
       search, candidate: summary(candidate), admissionIds: [...admissionIds], admissionError,
       status, statusError, exportStatus, exportBusy, reviewBusy, viewPreset, appearanceTarget,
       appearancePreset, appearanceNote, lightingCapabilities: viewer?.getLightingCapabilities() ?? null,
-      lightingError, surfaceAnalysis: { ...surfaceAnalysis }, surfaceAnalysisError, measurement: structuredClone(measurement), measurementOverlay,
+      lightingError, surfaceAnalysis: { ...surfaceAnalysis }, surfaceAnalysisError,
+      sectionPlane: sectionPlane ? { normal: [...sectionPlane.normal], offsetMM: sectionPlane.offsetMM } : null,
+      sectionPlaneError,
+      measurement: structuredClone(measurement), measurementOverlay,
       pointMeasurementActions,
       assemblyInspection: assemblyInspection ? structuredClone(assemblyInspection) : null,
       assemblyPoints: structuredClone(assemblyPoints),
@@ -504,7 +511,7 @@ export function createViewerController({ canvas, stage, onChange }) {
       namedViews = []; namedGeneration++; namedOperation++; namedBusy = false; namedViewError = '';
       reviewBusy = false; reviewOperation++; documentEpoch++; reviewEpoch++; frameGeneration++;
       appearanceTarget = ''; appearancePreset = 'default'; appearanceBinding = undefined;
-      lightingError = ''; pickFilter = 'all'; search = '';
+      lightingError = ''; sectionPlane = null; sectionPlaneError = ''; sectionGeneration++; pickFilter = 'all'; search = '';
       png?.cancel();
       exportStatus = '';
       message('Document closed.'); refresh(); return true;
@@ -542,6 +549,7 @@ export function createViewerController({ canvas, stage, onChange }) {
         }
         active = candidate; admitted = ids; candidate = null; admissionIds = [];
         measurement = emptyMeasurement(); lightingError = '';
+        sectionPlane = null; sectionPlaneError = ''; sectionGeneration++;
         assemblyInspection = null;
         if (!sameDocument) { assemblyPoints = [null, null]; assemblyDistance = null; assemblyDistanceError = ''; }
         else {
@@ -736,6 +744,22 @@ export function createViewerController({ canvas, stage, onChange }) {
       refresh();
     },
     resetSurfaceAnalysis() { api.applySurfaceAnalysis(null); },
+    applySectionPlane(input) {
+      if (!loaded()) return;
+      try {
+        viewer.setSectionPlane(input);
+        sectionPlane = viewer.getSectionPlane();
+        sectionPlaneError = '';
+        sectionGeneration++;
+        frameGeneration++;
+        message(sectionPlane === null ? 'Display cut turned off.' : 'Display cut applied.');
+      } catch (error) {
+        sectionPlaneError = error?.message || String(error);
+        message(sectionPlaneError, true);
+      }
+      refresh();
+    },
+    clearSectionPlane() { api.applySectionPlane(null); },
     applyAppearance() { run(() => {
       if (active.kind === 'assembly') throw new Error('Material changes are unavailable for assembly instances.');
       const ref = viewer.getState().surfaces.find(ref => surfaceKey(ref) === appearanceTarget);

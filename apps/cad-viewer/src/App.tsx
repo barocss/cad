@@ -7,6 +7,8 @@ import type {
   SurfaceAnalysisState,
   Viewer,
   ViewerGeometryRef,
+  ViewerSectionPlaneInputV0,
+  ViewerSectionPlaneV0,
   ViewerState,
 } from '@barocss/viewer';
 import { createViewerController } from '../controller.js';
@@ -18,6 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from './compone
 import { DistancePanel, MeasurementOverlay } from './DistancePanel';
 import type { DistanceMeasurement, ProjectedMeasurementPoint } from './DistancePanel';
 import { LightingPanel } from './LightingPanel';
+import { SectionPlanePanel } from './SectionPlanePanel';
 import { AssemblyTree } from './AssemblyTree';
 import { AssemblyInspector, AssemblyPoints } from './AssemblyInspector';
 import type { AssemblyInspection, AssemblyPoint } from './AssemblyInspector';
@@ -122,6 +125,8 @@ type ViewModel = {
   lightingError: string;
   surfaceAnalysis: SurfaceAnalysisState;
   surfaceAnalysisError: string;
+  sectionPlane: ViewerSectionPlaneV0 | null;
+  sectionPlaneError: string;
   measurement: DistanceMeasurement;
   measurementOverlay: { width: number; height: number; points: ProjectedMeasurementPoint[] };
   assemblyInspection: AssemblyInspection | null;
@@ -144,6 +149,8 @@ const initialModel: ViewModel = {
   lightingCapabilities: null, lightingError: '',
   surfaceAnalysis: { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1, curvatureMetric: 'mean' },
   surfaceAnalysisError: '',
+  sectionPlane: null,
+  sectionPlaneError: '',
   measurement: { active: false, points: [], result: null, error: '' },
   measurementOverlay: { width: 0, height: 0, points: [] },
   assemblyInspection: null,
@@ -501,6 +508,12 @@ export function App() {
   const onClearMeasurement = useCallback(() => { controllerRef.current?.clearMeasurement(); measurementToolRef.current?.focus(); }, []);
   const onApplyLighting = useCallback((input: Parameters<NonNullable<ReturnType<typeof createViewerController>>['applyLighting']>[0]) => controllerRef.current?.applyLighting(input), []);
   const onResetLighting = useCallback(() => controllerRef.current?.resetLighting(), []);
+  const onApplySectionPlane = useCallback((plane: ViewerSectionPlaneInputV0) => {
+    controllerRef.current?.applySectionPlane(plane);
+  }, []);
+  const onClearSectionPlane = useCallback(() => {
+    controllerRef.current?.clearSectionPlane();
+  }, []);
   const toggleCompactPanel = (panel: CompactPanel, event: MouseEvent<HTMLButtonElement>) => {
     const openPanel = compactPanel === 'document' ? documentPanelRef.current : inspectorPanelRef.current;
     if (openPanel?.contains(document.activeElement)) event.currentTarget.focus({ preventScroll: true });
@@ -1118,6 +1131,13 @@ export function App() {
             </>}
             {model.surfaceAnalysisError && <p className="context-note error">{model.surfaceAnalysisError}</p>}
           </section>
+          <SectionPlanePanel
+            plane={model.sectionPlane}
+            disabled={!model.ready}
+            error={model.sectionPlaneError}
+            onApply={onApplySectionPlane}
+            onClear={onClearSectionPlane}
+          />
           <section className="inspector-section appearance-section">
             <div className="section-heading"><h3>Appearance</h3></div>
             <label className="field-label" htmlFor="appearance-target">Surface</label>
