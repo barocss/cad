@@ -3,13 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as React from 'react';
 import {JSDOM} from 'jsdom';
-import {build} from 'esbuild';
-import {createRequire} from 'node:module';
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
-import {fileURLToPath,pathToFileURL} from 'node:url';
-const require=createRequire(import.meta.url),root=fileURLToPath(new URL('../',import.meta.url));
+import {loadExampleRetryApp} from './compile.mjs';
 const dom=new JSDOM('<!doctype html><html><body></body></html>',{url:'http://localhost/'});
 globalThis.window=dom.window;globalThis.document=dom.window.document;
 Object.defineProperty(globalThis,'navigator',{value:dom.window.navigator,configurable:true});
@@ -20,17 +14,7 @@ const failure={title:'Worker stopped',hint:'Explicit retry is available.',detail
 const result=revision=>({ok:true,revision,wallTime:0,bodies:[{key:'b1',volume:1,mass:1,mesh:{positions:new Float64Array([0,0,0]),normals:new Float32Array([0,0,1]),indices:new Uint32Array(),bounds:{min:[0,0,0],max:[1,1,1]}}}]});
 async function flush(){await new Promise(resolve=>setImmediate(resolve));}
 async function fixture(t,{profile=false,restart=true,startupError=null}={}){
- const temp=await mkdtemp(join(tmpdir(),'cad-react-example-retry-'));t.after(()=>rm(temp,{recursive:true,force:true}));
- const outfile=join(temp,'app.mjs');
- await build({entryPoints:[join(root,profile?'examples/ProfileApp.tsx':'examples/App.tsx')],outfile,bundle:true,format:'esm',platform:'node',target:'es2022',logLevel:'silent',loader:{'.css':'empty'},plugins:[{
-  name:'actual-example-controlled-viewer',setup(builder){
-   builder.onResolve({filter:/^@barocss\/cad-model\/(.+)$/},args=>({path:resolve(root,'../barocss-cad-model/src',args.path.slice('@barocss/cad-model/'.length)+'.ts')}));
-   builder.onResolve({filter:/^react(?:\/.*)?$/},args=>({path:require.resolve(args.path),external:true}));
-   builder.onResolve({filter:/^\.\.\/src\/viewer\.js$/},()=>({path:'controlled-existing-viewer',namespace:'test'}));
-   builder.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const ExistingViewerHost={create:canvas=>globalThis.__cadExampleRetrySink.create(canvas)};',loader:'js'}));
-  }
- }]});
- const api=await import(pathToFileURL(outfile).href),App=profile?api.ProfileApp:api.App;
+ const api=await loadExampleRetryApp(profile),App=profile?api.ProfileApp:api.App;
  const intervals=new Map();let nextInterval=1;const set=window.setInterval,clear=window.clearInterval;
  window.setInterval=fn=>{const id=nextInterval++;intervals.set(id,fn);return id;};window.clearInterval=id=>intervals.delete(id);
  const requests=[],failures=new Set(),hosts=[];let restarts=0,sinks=0,disposed=0,host=null,failed=false;
