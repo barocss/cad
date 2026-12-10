@@ -40,6 +40,7 @@ import {
   type VoiceCoilPresetId,
 } from './roboticsMotorActuatorModel';
 import { RobotUrdfMjcfSection } from './RobotUrdfMjcfSection';
+import { BrepUrdfInertiaSection } from './BrepUrdfInertiaSection';
 
 export interface RoboticsUrdfIkLabPanelProps {
   doc: StudioDoc;
@@ -49,8 +50,9 @@ export interface RoboticsUrdfIkLabPanelProps {
 type RoboticsLabTab = 'urdf-ik' | 'dh-jacobian' | 'actuators' | 'mjcf-export';
 type ActuatorMode = 'solenoid' | 'vca';
 
-export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps) {
+export function RoboticsUrdfIkLabPanel({ doc, onCommit }: RoboticsUrdfIkLabPanelProps) {
   const [tab, setTab] = useState<RoboticsLabTab>('urdf-ik');
+  const [mjcfSubMode, setMjcfSubMode] = useState<'export' | 'brep-si'>('export');
   const [preset, setPreset] = useState<RobotPosePreset>(ROBOT_POSE_PRESETS[0]);
   const [audit, setAudit] = useState<RoboticsUrdfIkStressReport | null>(null);
 
@@ -236,7 +238,33 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
       </DockTabs>
 
       {tab === 'mjcf-export' ? (
-        <RobotUrdfMjcfSection />
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={mjcfSubMode === 'export' ? 'secondary' : 'outline'}
+              onClick={() => setMjcfSubMode('export')}
+              data-cad-tab="robotics-mjcf-sub-export"
+            >
+              MJCF Export
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={mjcfSubMode === 'brep-si' ? 'secondary' : 'outline'}
+              onClick={() => setMjcfSubMode('brep-si')}
+              data-cad-tab="robotics-mjcf-sub-brep"
+            >
+              B-Rep SI
+            </Button>
+          </div>
+          {mjcfSubMode === 'brep-si' ? (
+            <BrepUrdfInertiaSection doc={doc} />
+          ) : (
+            <RobotUrdfMjcfSection />
+          )}
+        </div>
       ) : tab === 'urdf-ik' ? (
         <div className="flex flex-col gap-1.5">
           <div className="block-title">ROBOTICS URDF/MJCF &amp; 6-DOF IK</div>
