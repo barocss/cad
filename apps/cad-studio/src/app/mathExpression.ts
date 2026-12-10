@@ -8,6 +8,9 @@ const SAFE_EXPR_OPTIONS = {
   maxTokens: 96,
   maxDepth: 16,
 } as const;
+const EMPTY_PARAMETERS: Readonly<Record<string, number>> = {};
+const EMPTY_EXPR_ERROR: NumericExpressionResult = { ok: false, error: 'Enter a number or formula.' };
+const EMPTY_PARAM_NAMES: readonly string[] = [];
 
 export type NumericExpressionResult =
   | { ok: true; value: number }
@@ -46,10 +49,10 @@ function mapSafeExpressionError(raw: string, text: string): string {
  */
 export function evaluateNumericExpressionDetailed(
   raw: string,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMETERS,
 ): NumericExpressionResult {
   const text = raw.trim().replace(/^=/, '').trim();
-  if (!text) return { ok: false, error: 'Enter a number or formula.' };
+  if (!text) return EMPTY_EXPR_ERROR;
   const result = evaluateSafeExpression(text, parameters, SAFE_EXPR_OPTIONS);
   if (!result.ok) return { ok: false, error: mapSafeExpressionError(result.error, text) };
   const rounded = Math.round(result.value * 1e9) / 1e9;
@@ -59,10 +62,10 @@ export function evaluateNumericExpressionDetailed(
 /** Returns unique document parameter names referenced by an expression string. */
 export function expressionReferencedParameters(
   raw: string,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMETERS,
 ): readonly string[] {
   const text = raw.trim().replace(/^=/, '').trim();
-  if (!text) return [];
+  if (!text) return EMPTY_PARAM_NAMES;
   return safeExpressionParameters(text, {
     ...SAFE_EXPR_OPTIONS,
     knownParameters: parameters,
@@ -75,7 +78,7 @@ export function expressionReferencedParameters(
  */
 export function evaluateNumericExpression(
   raw: string,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMETERS,
 ): number | null {
   const result = evaluateNumericExpressionDetailed(raw, parameters);
   return result.ok ? result.value : null;
