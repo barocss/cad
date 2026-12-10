@@ -11,7 +11,7 @@ import type {
   FemCantileverSolveResult,
   FemCantileverValidationReport,
   FemGridKey,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 

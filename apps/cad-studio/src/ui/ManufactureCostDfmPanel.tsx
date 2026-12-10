@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { DfmMaterialId, ManufacturingProcessKind, VolumePriceCurvePoint } from '@barocss/cad';
+import type { DfmMaterialId, ManufacturingProcessKind, VolumePriceCurvePoint } from '@barocss/cad-cae';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import {
   evaluateStudioDfmCost,

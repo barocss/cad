@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { FiveAxisRtcpDialect } from '@barocss/cad';
+import type { FiveAxisRtcpDialect } from '@barocss/cad-cae';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import { evaluateStudioWorkholdingAndCam } from '../viewport/manufactureLiveEngine';
 import { Button } from '@/components/ui/button';

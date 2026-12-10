@@ -3,7 +3,7 @@ import {
   reconstructFlangeBrepFromScanCloud,
   renderScanDeviationHeatmapSvg,
   type ScanToBrepReconstructionResult,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type ReverseScanPresetId = 'machined-flange-1m' | 'worn-housing-250k';

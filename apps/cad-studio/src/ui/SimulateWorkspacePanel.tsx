@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FEA_MATERIALS } from '@barocss/cad';
+import { FEA_MATERIALS } from '@barocss/cad-cae';
 import type {
   SimulationDisplayField,
   SimulationFaceTarget,

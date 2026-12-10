@@ -1,21 +1,23 @@
 // #1581: Composite CFRP Ply Layup, Doubly-Curved Fairing Kinematic Draping, Dart Relief & Flat Pattern Stress Fixture
 
 import {
-  buildCompositePlyDropOffSchedule,
   checkBrep,
   evaluateCadPart,
+  loftSolid,
+  type Brep,
+} from '@barocss/cad';
+import {
+  buildCompositePlyDropOffSchedule,
   evaluateCompositeLaminateAbd,
   exportLaserProjectionContours,
   exportPlyFlatPatternsDxf,
-  loftSolid,
   renderCompositeDrapingHeatmapSvg,
   simulatePinJointedDraping,
-  type Brep,
   type CompositePlySpec,
   type CompositePlyZoneSpec,
   type LaminateAbdSummary,
   type PinJointedDrapingResult,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type CompositeDrapingPreset = 'fairing-dart-relieved' | 'fairing-raw-wrinkled' | 'bias-45-ply';

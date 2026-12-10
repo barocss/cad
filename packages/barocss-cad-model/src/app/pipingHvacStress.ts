@@ -1,16 +1,18 @@
 import {
-  STANDARD_PIPE_SPECS,
   extrudeProfileWithHoles,
-  renderPipingIsometricSvg,
   revolveProfile,
-  routeSkidPipingNetwork,
   transformBrep,
   type Brep,
-  type PipeObstacleBox,
   type ProfileSegmentInput,
+} from '@barocss/cad';
+import {
+  STANDARD_PIPE_SPECS,
+  renderPipingIsometricSvg,
+  routeSkidPipingNetwork,
+  type PipeObstacleBox,
   type SkidBranchInput,
   type SkidPipingNetworkReport,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type PipingSkidPresetId = 'plant-skid-22' | 'hvac-exhaust-skid';

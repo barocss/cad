@@ -26,6 +26,7 @@
   "dependencies": {
     "@ai-sdk/react": "4.0.140",
     "@barocss/cad": "workspace:*",
+    "@barocss/cad-cae": "workspace:*",
     "@barocss/cad-model": "workspace:*",
     "@barocss/cad-worker": "workspace:*",
     "@barocss/gpu": "workspace:*",

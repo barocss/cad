@@ -47,6 +47,9 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../../packages/barocss-cad
+      '@barocss/cad-cae':
+        specifier: workspace:*
+        version: link:../../packages/barocss-cad-cae
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-model
@@ -227,6 +230,19 @@ importers:
 
   packages/barocss-cad: {}
 
+  packages/barocss-cad-cae:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/barocss-cad-cli:
     dependencies:
       '@barocss/cad':
@@ -273,6 +289,9 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+      '@barocss/cad-cae':
+        specifier: workspace:*
+        version: link:../barocss-cad-cae
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection

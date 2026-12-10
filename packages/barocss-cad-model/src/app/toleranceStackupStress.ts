@@ -1,17 +1,19 @@
 import {
-  analyzeToleranceStackUp1D,
-  analyzeToleranceStackUp3D,
   extrudeProfileWithHoles,
-  optimizeToleranceAllocation,
-  renderToleranceHistogramSvg,
   transformBrep,
   type Brep,
   type ProfileSegmentInput,
+} from '@barocss/cad';
+import {
+  analyzeToleranceStackUp1D,
+  analyzeToleranceStackUp3D,
+  optimizeToleranceAllocation,
+  renderToleranceHistogramSvg,
   type ToleranceAllocationItem,
   type ToleranceAllocationResult,
   type ToleranceSpecLimits,
   type ToleranceStackUpResult,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type ToleranceScenarioId = 'baseline-stack' | 'cost-optimal-cpk167';

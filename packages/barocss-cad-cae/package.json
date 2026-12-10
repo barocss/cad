@@ -1,0 +1,120 @@
+{
+  "name": "@barocss/cad-cae",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Engineering CAE, multiphysics simulation (FEA, Thermal/CFD, Optics, EMI, NVH, MBD), CAM toolpaths, DFM/cost, mold design, tolerance stackup, robotics URDF/IK, and manufacturing analysis built on @barocss/cad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-cae"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-cae#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./fea": {
+      "types": "./src/analysis/structural-fea.ts",
+      "import": "./src/analysis/structural-fea.ts"
+    },
+    "./thermal": {
+      "types": "./src/analysis/thermal-cfd.ts",
+      "import": "./src/analysis/thermal-cfd.ts"
+    },
+    "./cam": {
+      "types": "./src/cam/cam-toolpath.ts",
+      "import": "./src/cam/cam-toolpath.ts"
+    },
+    "./five-axis-cam": {
+      "types": "./src/analysis/five-axis-cam.ts",
+      "import": "./src/analysis/five-axis-cam.ts"
+    },
+    "./dfm": {
+      "types": "./src/analysis/dfm-cost-estimator.ts",
+      "import": "./src/analysis/dfm-cost-estimator.ts"
+    },
+    "./mold": {
+      "types": "./src/analysis/mold-design.ts",
+      "import": "./src/analysis/mold-design.ts"
+    },
+    "./tolerance": {
+      "types": "./src/analysis/tolerance-stackup.ts",
+      "import": "./src/analysis/tolerance-stackup.ts"
+    },
+    "./robotics": {
+      "types": "./src/analysis/robotics-urdf-ik.ts",
+      "import": "./src/analysis/robotics-urdf-ik.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./fea": {
+        "types": "./dist/analysis/structural-fea.d.ts",
+        "import": "./dist/analysis/structural-fea.js"
+      },
+      "./thermal": {
+        "types": "./dist/analysis/thermal-cfd.d.ts",
+        "import": "./dist/analysis/thermal-cfd.js"
+      },
+      "./cam": {
+        "types": "./dist/cam/cam-toolpath.d.ts",
+        "import": "./dist/cam/cam-toolpath.js"
+      },
+      "./five-axis-cam": {
+        "types": "./dist/analysis/five-axis-cam.d.ts",
+        "import": "./dist/analysis/five-axis-cam.js"
+      },
+      "./dfm": {
+        "types": "./dist/analysis/dfm-cost-estimator.d.ts",
+        "import": "./dist/analysis/dfm-cost-estimator.js"
+      },
+      "./mold": {
+        "types": "./dist/analysis/mold-design.d.ts",
+        "import": "./dist/analysis/mold-design.js"
+      },
+      "./tolerance": {
+        "types": "./dist/analysis/tolerance-stackup.d.ts",
+        "import": "./dist/analysis/tolerance-stackup.js"
+      },
+      "./robotics": {
+        "types": "./dist/analysis/robotics-urdf-ik.d.ts",
+        "import": "./dist/analysis/robotics-urdf-ik.js"
+      }
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-cae.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

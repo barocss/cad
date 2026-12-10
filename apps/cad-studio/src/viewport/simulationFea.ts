@@ -1,16 +1,18 @@
 import {
-  FEA_MATERIALS,
   pointTriangleDistance2,
   rayHit,
-  solveStructuralFea3D,
   triangleBvh,
+  type TriangleBvh,
+} from '@barocss/cad';
+import {
+  FEA_MATERIALS,
+  solveStructuralFea3D,
   type FeaFixedConstraint,
   type FeaMaterialSpec,
   type FeaMesh3D,
   type FeaNodalLoad,
   type FeaSolveResult,
-  type TriangleBvh,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type {
   SimulationDisplayField,
   SimulationFaceTarget,

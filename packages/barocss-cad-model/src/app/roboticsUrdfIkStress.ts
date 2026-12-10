@@ -1,23 +1,21 @@
+import { extrudeProfileWithHoles, transformBrep, type Brep } from '@barocss/cad';
 import {
   analyzeRobotSelfCollisionAndTorque,
   computeUrdfInertialFromBrep,
   exportMjcfXml,
   exportUrdfXml,
-  extrudeProfileWithHoles,
   parseMjcfInertials,
   parseUrdfXml,
   renderWorkspaceManipulabilitySvg,
   sampleWorkspaceManipulability,
   solveForwardKinematics,
   solveInverseKinematics,
-  transformBrep,
-  type Brep,
   type RobotDynamicsAudit,
   type RobotIkResult,
   type RobotVec3,
   type UrdfRobotModel,
   type WorkspaceManipulabilityReport,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type RobotPosePresetId = 'home-ready' | 'pick-station' | 'place-pallet' | 'high-inspect';
