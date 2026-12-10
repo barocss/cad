@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeGillespieBeattieConstants,
+  analyzeHaberAmmoniaEquilibrium,
+  type HaberAmmoniaEquilibriumInput,
+  type HaberAmmoniaEquilibriumResult,
+} from './analysis/chemical-ammonia-haber-equilibrium.js';
