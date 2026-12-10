@@ -1,0 +1,38 @@
+# @barocss/studio-ui
+
+Shared accessible React + Radix + Tailwind v4 UI primitives for BaroCSS CAD Studio and BaroCSS CAD Viewer.
+
+## Exported Primitives
+
+| Entrypoint | Exports |
+| --- | --- |
+| `@barocss/studio-ui` | Full barrel of all UI primitives and `cn()` |
+| `@barocss/studio-ui/button` | `Button`, `buttonVariants` |
+| `@barocss/studio-ui/tool-button` | `ToolIconButton`, `toolButtonVariants` |
+| `@barocss/studio-ui/unit-input` | `UnitInput` (tabular-nums CAD dimension input with accessible inline unit badge) |
+| `@barocss/studio-ui/input` | `Input` |
+| `@barocss/studio-ui/native-select` | `NativeSelect` |
+| `@barocss/studio-ui/badge` | `Badge`, `badgeVariants` |
+| `@barocss/studio-ui/dialog` | `Dialog`, `DialogContent`, `DialogTitle`, `DialogDescription`, `DialogClose` |
+| `@barocss/studio-ui/dropdown-menu` | `DropdownMenu`, `DropdownMenuTrigger`, `DropdownMenuGroup`, `DropdownMenuContent`, `DropdownMenuItem`, `DropdownMenuLabel`, `DropdownMenuSeparator` |
+| `@barocss/studio-ui/command` | `Command`, `CommandInput`, `CommandList`, `CommandEmpty`, `CommandItem` |
+| `@barocss/studio-ui/collapsible` | `Collapsible`, `CollapsibleTrigger`, `CollapsibleContent` |
+| `@barocss/studio-ui/scroll-area` | `ScrollArea`, `ScrollBar` |
+| `@barocss/studio-ui/table` | `Table`, `TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell` |
+| `@barocss/studio-ui/toggle-group` | `ToggleGroup`, `ToggleGroupItem`, `toggleVariants` |
+| `@barocss/studio-ui/tooltip` | `Tooltip`, `TooltipTrigger`, `TooltipContent`, `TooltipProvider` |
+| `@barocss/studio-ui/utils` | `cn` |
+
+## Accessibility Contract
+
+- Every interactive control exposes keyboard `focus-visible` ring styling and explicit `data-slot` markers.
+- `ToolIconButton` defaults to `type="button"` and supports `aria-pressed` stateful toggles.
+- `UnitInput` wires `aria-describedby` to its unit suffix badge and sets `aria-invalid` + `data-invalid` when invalid.
+
+## Commands
+
+```sh
+pnpm --filter @barocss/studio-ui lint
+pnpm --filter @barocss/studio-ui type-check
+pnpm --filter @barocss/studio-ui test
+```
