@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeStoppingSightDistanceM,
+  analyzeHighwayVerticalCurveAashto,
+  type VerticalCurveType,
+  type HighwayVerticalCurveInput,
+  type HighwayVerticalCurveResult,
+} from './analysis/highway-vertical-curve-aashto.js';
