@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCassonBloodViscosity,
+  analyzeBiomedicalBloodFlow,
+  type WomersleyFlowRegime,
+  type BiomedicalBloodFlowInput,
+  type BiomedicalBloodFlowResult,
+} from './analysis/biomedical-blood-flow-womersley.js';
