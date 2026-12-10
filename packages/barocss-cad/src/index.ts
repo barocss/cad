@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeClothoidSpiralOffsets,
+  analyzeHighwayHorizontalCurve,
+  type HighwayHorizontalCurveInput,
+  type ClothoidSpiralGeometry,
+  type HighwayHorizontalCurveResult,
+} from './analysis/highway-horizontal-curve-aashto.js';
