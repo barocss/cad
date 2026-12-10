@@ -63,11 +63,11 @@ interface StudioFeatureEntry {
 
 const AUTO_ISO_PULL_COMMAND_IDS: ReadonlySet<string> = new Set([
   'extrude', 'thin-extrude', 'revolve', 'pipe', 'loft',
-  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'cell-grid',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);
 
 const PICKED_FACE_NORMAL_COMMAND_IDS: ReadonlySet<string> = new Set([
-  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'cell-grid',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);
 
 /** Prepare a field command after the dispatcher admits its source and workspace. */

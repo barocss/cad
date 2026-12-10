@@ -5,6 +5,7 @@ import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
   buildEnclosureWebTools,
   buildLipGrooveTool,
+  buildLivingHingeTools,
   buildMountingBossTools,
   buildPlasticRestTools,
   buildSnapFitTool,
@@ -14,6 +15,7 @@ import {
   worldToFrame2D,
   type LipGrooveMode,
   type LipGrooveSide,
+  type LivingHingePattern,
   type PlasticRestMode,
   type PlasticRestShape,
   type VentPattern,
@@ -460,6 +462,61 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           patternSteps.push({ op: 'difference', solid: cutSolid });
         }
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'plastic-rest', fail), patternSteps }] };
+      };
+    }
+
+    case 'living-hinge': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'living-hinge target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'living-hinge requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const pattern = (f.pattern ?? 'staggered') as LivingHingePattern;
+      if (pattern !== 'staggered' && pattern !== 'straight' && pattern !== 'lattice') {
+        fail('PARAMETER', `living-hinge pattern must be staggered, straight, or lattice (got ${String(pattern)})`);
+      }
+      const hingeLength = dim(f.hingeLength as CadPartDim, 'hingeLength', true);
+      const hingeWidth = dim(f.hingeWidth as CadPartDim, 'hingeWidth', true);
+      const slitWidth = dim(f.slitWidth as CadPartDim, 'slitWidth', true);
+      const slitPitch = dim(f.slitPitch as CadPartDim, 'slitPitch', true);
+      const bridgeWidth = dim(f.bridgeWidth as CadPartDim, 'bridgeWidth', true);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'living-hinge angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'living-hinge target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const tools = buildLivingHingeTools(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          { center, pattern, hingeLength, hingeWidth, slitWidth, slitPitch, bridgeWidth, depth, angleDeg },
+          at,
+          fail,
+        );
+        let result: Solid;
+        let patternSteps: PatternStep[];
+        if (tools.upright && source.solid.kind === 'upright') {
+          const cutterSolid: Solid = { kind: 'upright', solid: tools.upright };
+          result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') };
+          patternSteps = [{ op: 'difference', solid: cutterSolid }];
+        } else {
+          let acc: Solid = source.solid;
+          const cutters = tools.general!;
+          patternSteps = [];
+          for (let i = 0; i < cutters.length; i++) {
+            const cutterSolid: Solid = { kind: 'brep', brep: cutters[i] };
+            acc = boolean(acc, cutterSolid, 'difference', `${at}_h${i}`);
+            patternSteps.push({ op: 'difference', solid: cutterSolid });
+          }
+          result = acc;
+        }
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'living-hinge', fail), patternSteps }] };
       };
     }
 

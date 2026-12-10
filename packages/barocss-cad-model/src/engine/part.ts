@@ -498,6 +498,19 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.recessDepth !== undefined ? { recessDepth: structuredClone(node.recessDepth) } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'living-hinge': return {
+      ...at, kind: 'living-hinge', target: ref(node.parent), face: node.face,
+      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+      ...(node.pattern !== undefined ? { pattern: node.pattern } : {}),
+      hingeLength: structuredClone(node.hingeLength),
+      hingeWidth: structuredClone(node.hingeWidth),
+      slitWidth: structuredClone(node.slitWidth),
+      slitPitch: structuredClone(node.slitPitch),
+      bridgeWidth: structuredClone(node.bridgeWidth),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

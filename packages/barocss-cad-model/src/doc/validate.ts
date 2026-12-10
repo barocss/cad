@@ -260,6 +260,7 @@ export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new 
   'vent',
   'web',
   'plastic-rest',
+  'living-hinge',
   'cell-grid',
 ]);
 

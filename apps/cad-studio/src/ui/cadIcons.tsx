@@ -437,6 +437,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-remove-history': <>{ghost('M3 6.5h4.2M3 10.5h4.2M3 14.5h3.5')}{arrow([7.2, 11.5], [10.8, 11.5])}<g transform="translate(7.4 4.2) scale(0.64)">{block(0, 0, 0, 1, 1, 1, { accent: () => true })}</g></>,
   // Plastic rest: a flat raised/stepped mounting landing pad on an enclosure wall.
   'cad-plastic-rest': <>{block(0, 0, 0, 1, 1, 0.34)}{block(0.2, 0.2, 0.34, 0.8, 0.8, 0.78, { accent: i => i === 2 })}{ac(isoPath([[0.32, 0.32, 0.78], [0.68, 0.32, 0.78], [0.68, 0.68, 0.78], [0.32, 0.68, 0.78]]))}</>,
+  // Living hinge: thin flat wall with alternating staggered kerf-bend flexure slits.
+  'cad-living-hinge': <>{block(0, 0, 0, 1, 1, 0.28)}{ac(isoPath([[0.28, 0.2, 0.28], [0.28, 0.8, 0.28]], false))}{ac(isoPath([[0.5, 0.05, 0.28], [0.5, 0.4, 0.28]], false))}{ac(isoPath([[0.5, 0.6, 0.28], [0.5, 0.95, 0.28]], false))}{ac(isoPath([[0.72, 0.2, 0.28], [0.72, 0.8, 0.28]], false))}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

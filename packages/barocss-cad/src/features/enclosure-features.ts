@@ -47,6 +47,7 @@ export type LipGrooveSide = 'outer' | 'inner';
 export type LipGrooveMode = 'lip' | 'groove';
 export type PlasticRestShape = 'rectangle' | 'stadium' | 'circle';
 export type PlasticRestMode = 'raised' | 'recessed' | 'stepped';
+export type LivingHingePattern = 'staggered' | 'straight' | 'lattice';
 
 export interface EnclosureFaceFrame {
   /** Point on the planar face (for cardinal faces: [0,0,z], [x,0,0], or [0,y,0]). */
@@ -1649,4 +1650,208 @@ export function buildPlasticRestTools(
     `${at}_rest_seat`,
   );
   return { additive, subtractive: transformBrep(localSeat, placement) };
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 7. Living Hinge (Compliant Kerf-Bend Flexure Pattern, #2776)
+// ----------------------------------------------------------------------------------------------------
+
+export interface LivingHingeParams {
+  readonly center: XY;
+  readonly pattern: LivingHingePattern;
+  readonly hingeLength: number;
+  readonly hingeWidth: number;
+  readonly slitWidth: number;
+  readonly slitPitch: number;
+  readonly bridgeWidth: number;
+  readonly depth: number | null;
+  readonly angleDeg: number;
+}
+
+export interface LivingHingeBuildResult {
+  readonly upright?: PrismaticSolid;
+  readonly general?: readonly Brep[];
+}
+
+function rotatedStadiumRing(
+  center: XY,
+  localX: number,
+  y0: number,
+  y1: number,
+  width: number,
+  angleRad: number,
+  tag: string,
+): CurveSegment2[] {
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const mapPt = (lx: number, ly: number): XY => [
+    center[0] + lx * cosA - ly * sinA,
+    center[1] + lx * sinA + ly * cosA,
+  ];
+  const r = width / 2;
+  const span = y1 - y0;
+  if (span <= width + 1e-4) {
+    return [{ kind: 'arc', c: mapPt(localX, (y0 + y1) / 2), r, t0: 0, sweep: TAU, tag }];
+  }
+  const yb = y0 + r;
+  const yt = y1 - r;
+  return [
+    { kind: 'arc', c: mapPt(localX, yb), r, t0: Math.PI + angleRad, sweep: Math.PI, tag: `${tag}.bot` },
+    { kind: 'line', a: mapPt(localX + r, yb), b: mapPt(localX + r, yt), tag: `${tag}.r` },
+    { kind: 'arc', c: mapPt(localX, yt), r, t0: angleRad, sweep: Math.PI, tag: `${tag}.top` },
+    { kind: 'line', a: mapPt(localX - r, yt), b: mapPt(localX - r, yb), tag: `${tag}.l` },
+  ];
+}
+
+/**
+ * Build exact prismatic/B-rep kerf-bend living hinge slit cutters on a planar wall (#2776).
+ *
+ * Cuts columns of rounded-end (stadium) flexure slits oriented along the bend axis (local Y),
+ * spaced across local X by `slitPitch`, leaving solid torsion/bending bridges of `bridgeWidth`.
+ */
+export function buildLivingHingeTools(
+  brep: Brep,
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  params: LivingHingeParams,
+  at: string,
+  fail: EnclosureFail,
+): LivingHingeBuildResult {
+  const { center, pattern, hingeLength, hingeWidth, slitWidth, slitPitch, bridgeWidth, depth, angleDeg } = params;
+
+  if (!(hingeLength >= 4)) fail('PARAMETER', 'living-hinge hingeLength must be at least 4 mm');
+  if (!(hingeWidth >= 2)) fail('PARAMETER', 'living-hinge hingeWidth must be at least 2 mm');
+  if (!(slitWidth >= 0.3)) fail('PARAMETER', 'living-hinge slitWidth must be at least 0.3 mm');
+  if (!(slitPitch >= slitWidth + 0.4)) {
+    fail('PARAMETER', `living-hinge slitPitch (${slitPitch} mm) must exceed slitWidth (${slitWidth} mm) by at least 0.4 mm`);
+  }
+  if (!(bridgeWidth >= 0.4)) fail('PARAMETER', 'living-hinge bridgeWidth must be at least 0.4 mm');
+  if (depth !== null && !(depth >= 0.1)) fail('PARAMETER', 'living-hinge depth must be at least 0.1 mm when specified');
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'living-hinge angle must be a finite number');
+
+  const halfLen = hingeLength / 2;
+  const minSlitLen = slitWidth + 0.1;
+
+  // Compute symmetrical column count across hingeWidth.
+  const rawCols = Math.floor((hingeWidth - slitWidth) / slitPitch) + 1;
+  if (rawCols < 2) {
+    fail('PARAMETER', 'living-hinge hingeWidth is too narrow for at least 2 slit columns at the requested slitPitch');
+  }
+  const colCount = Math.min(40, rawCols);
+  const angleRad = (angleDeg * Math.PI) / 180;
+
+  const slitSpecs: Array<{ x: number; y0: number; y1: number }> = [];
+  for (let k = 0; k < colCount; k++) {
+    const x = (k - (colCount - 1) / 2) * slitPitch;
+    if (pattern === 'straight') {
+      const y0 = -halfLen + bridgeWidth;
+      const y1 = halfLen - bridgeWidth;
+      if (y1 - y0 < minSlitLen) {
+        fail('PARAMETER', 'living-hinge hingeLength is too short for the requested bridgeWidth and slitWidth');
+      }
+      slitSpecs.push({ x, y0, y1 });
+    } else if (pattern === 'staggered') {
+      if (k % 2 === 0) {
+        const y0 = -halfLen + bridgeWidth;
+        const y1 = halfLen - bridgeWidth;
+        if (y1 - y0 < minSlitLen) {
+          fail('PARAMETER', 'living-hinge hingeLength is too short for the requested bridgeWidth and slitWidth');
+        }
+        slitSpecs.push({ x, y0, y1 });
+      } else {
+        const halfBridge = bridgeWidth / 2;
+        if (halfLen - halfBridge < minSlitLen) {
+          fail('PARAMETER', 'living-hinge hingeLength is too short for staggered split slits at this bridgeWidth');
+        }
+        slitSpecs.push({ x, y0: -halfLen, y1: -halfBridge });
+        slitSpecs.push({ x, y0: halfBridge, y1: halfLen });
+      }
+    } else {
+      // 'lattice': 2 slits on even columns (with outer rim bridges) + 3 slits on odd columns (reaching outer edges).
+      const halfBridge = bridgeWidth / 2;
+      if (k % 2 === 0) {
+        const segLen = halfLen - bridgeWidth - halfBridge;
+        if (segLen < minSlitLen) {
+          fail('PARAMETER', 'living-hinge hingeLength is too short for lattice pattern at this bridgeWidth');
+        }
+        slitSpecs.push({ x, y0: -halfLen + bridgeWidth, y1: -halfBridge });
+        slitSpecs.push({ x, y0: halfBridge, y1: halfLen - bridgeWidth });
+      } else {
+        const third = hingeLength / 3;
+        const innerHalf = third / 2 - halfBridge;
+        const outerStart = third / 2 + halfBridge;
+        if (2 * innerHalf < minSlitLen || halfLen - outerStart < minSlitLen) {
+          fail('PARAMETER', 'living-hinge hingeLength is too short for 3-segment lattice pattern at this bridgeWidth');
+        }
+        slitSpecs.push({ x, y0: -halfLen, y1: -outerStart });
+        slitSpecs.push({ x, y0: -innerHalf, y1: innerHalf });
+        slitSpecs.push({ x, y0: outerStart, y1: halfLen });
+      }
+    }
+  }
+
+  const loops = extractFaceLoops2D(brep, frame);
+  if (!loops.outer.length) fail('GEOMETRY', 'living-hinge host face has no outer boundary loop');
+  const outerCCW = loops.outer.map(ensureCCW);
+  const innerCCW = loops.inner.map(ensureCCW);
+  const tol = curveTolerance([...outerCCW, ...innerCCW]);
+  const faceRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', tol);
+  if (!faceRegions.length) fail('GEOMETRY', 'living-hinge host face has zero area');
+
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const mapPt = (lx: number, ly: number): XY => [
+    center[0] + lx * cosA - ly * sinA,
+    center[1] + lx * sinA + ly * cosA,
+  ];
+
+  const cutoutRegions: CurveRegion2[] = [];
+  const probes: Point[] = [];
+  let anyInside = false;
+  for (let i = 0; i < slitSpecs.length; i++) {
+    const s = slitSpecs[i];
+    const ring = rotatedStadiumRing(center, s.x, s.y0, s.y1, slitWidth, angleRad, `${at}.hinge.s${i}`);
+    cutoutRegions.push({ outer: ring, holes: [] });
+    const mid = mapPt(s.x, (s.y0 + s.y1) / 2);
+    if (pointInsideRegions2D(mid, faceRegions)) {
+      anyInside = true;
+      if (probes.length < 8) probes.push(frameToWorld(frame, mid[0], mid[1], 0));
+    }
+  }
+  if (!anyInside && !pointInsideRegions2D(center, faceRegions)) {
+    fail('PARAMETER', 'living-hinge slits do not overlap the selected planar face');
+  }
+  if (probes.length === 0) {
+    probes.push(frameToWorld(frame, center[0], center[1], 0));
+  }
+
+  let cutDepth: number;
+  if (depth !== null) {
+    cutDepth = depth;
+  } else {
+    const wallT = measureWallThickness(brep, probes[0], frame.normal, probes);
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'living-hinge could not determine local wall thickness; specify an explicit cut depth');
+    }
+    cutDepth = wallT + 0.25;
+  }
+
+  const over = 0.25;
+
+  if (targetIsUpright && frame.cardinalAxis === 'z') {
+    const zFace = frame.origin[2];
+    const sign = frame.cardinalSign;
+    const z0 = sign > 0 ? zFace - cutDepth : zFace - over;
+    const z1 = sign > 0 ? zFace + over : zFace + cutDepth;
+    return { upright: prismaticFromRegions(cutoutRegions, z0, z1, `${at}.hinge`) };
+  }
+
+  const localRegions = regionsToLocalFrame(cutoutRegions, frame.vSign);
+  const placement = frameAffine(frame, 0, 0, 0);
+  const cutters: Brep[] = localRegions.map((region, idx) => {
+    const prism = prismaticFromRegions([region], -cutDepth, over, `${at}.hinge${idx}`);
+    const localBrep = brepFromPrismatic(prism, { id: `${at}_hinge_${idx}` });
+    return transformBrep(localBrep, placement);
+  });
+  return { general: cutters };
 }

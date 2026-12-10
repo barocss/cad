@@ -47,6 +47,8 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'web' && key === 'margin') return 'nonnegative-mm';
   if (command === 'plastic-rest' && (key === 'width' || key === 'length' || key === 'height' || key === 'rimWidth' || key === 'recessDepth')) return 'positive';
   if (command === 'plastic-rest' && key === 'cornerRadius') return 'nonnegative-mm';
+  if (command === 'living-hinge' && (key === 'hingeLength' || key === 'hingeWidth' || key === 'slitWidth' || key === 'slitPitch' || key === 'bridgeWidth')) return 'positive';
+  if (command === 'living-hinge' && key === 'depth') return 'nonnegative-mm';
   if (command === 'cell-grid' && (key === 'pitch' || key === 'cellSize' || key === 'wallWidth' || key === 'ribWidth' || key === 'depth' || key === 'width' || key === 'height')) return 'positive';
   if (command === 'shell' && key.startsWith('wall:')) return 'positive';
   if (command === 'cell-grid' && key === 'margin') return 'nonnegative-mm';
@@ -79,7 +81,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'align' && key === 'gap') return 'align-gap';
   if (node?.kind === 'align' && key === 'spinDeg') return 'align-spin';
   if (node?.kind === 'blind-drill-hole' && (key === 'depth' || key === 'dia')) return 'positive';
-  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'cell-grid') {
+  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'living-hinge' || node?.kind === 'cell-grid') {
     return commandNumberRule(node.kind, key);
   }
   if (node?.kind === 'hole' && node.depth !== undefined && key === 'depth') return 'positive';

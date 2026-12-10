@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { LipGrooveNode, MountingBossNode, PlasticRestNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -625,6 +625,27 @@ const PLASTIC_REST_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Centre V', kind: 'mm' },
 ];
 
+const LIVING_HINGE_NO_FACE = no('Select one planar face to cut the living hinge on.');
+
+const LIVING_HINGE_PATTERN_OPTIONS = [
+  { value: 'staggered', label: 'Staggered kerf' },
+  { value: 'straight', label: 'Parallel slots' },
+  { value: 'lattice', label: 'Lattice (2-3 split)' },
+] as const;
+
+const LIVING_HINGE_FIELDS: readonly Field[] = [
+  { key: 'pattern', label: 'Pattern', kind: 'choice', options: LIVING_HINGE_PATTERN_OPTIONS },
+  { key: 'hingeLength', label: 'Bend length', kind: 'mm', min: 4 },
+  { key: 'hingeWidth', label: 'Zone width', kind: 'mm', min: 2 },
+  { key: 'slitWidth', label: 'Slit kerf', kind: 'mm', min: 0.3, step: 0.1 },
+  { key: 'slitPitch', label: 'Slit pitch', kind: 'mm', min: 0.8, step: 0.2 },
+  { key: 'bridgeWidth', label: 'Bridge width', kind: 'mm', min: 0.4, step: 0.2 },
+  { key: 'depth', label: 'Depth (0 = through)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -753,6 +774,109 @@ export const plasticRestCommand: Command = {
   },
 };
 
+export const livingHingeCommand: Command = {
+  id: 'living-hinge',
+  label: 'Living Hinge',
+  icon: 'cad-living-hinge',
+  group: 'create',
+  keywords: 'plastic living hinge kerf bend flexure slit compliant laser fold staggered lattice enclosure',
+  hint: 'Cut a compliant kerf-bend living hinge slit array through or into a planar wall',
+  available: ctx => selectedPlanarFace(ctx) ? ok : LIVING_HINGE_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    const bounds = picked ? faceUVBounds(picked) : null;
+    const defLen = bounds ? Math.min(48, Math.max(18, rHalf(bounds.spanV * 0.85))) : 36;
+    const defWid = bounds ? Math.min(24, Math.max(10, rHalf(bounds.spanU * 0.25))) : 18;
+    return {
+      pattern: 'staggered',
+      hingeLength: defLen,
+      hingeWidth: defWid,
+      slitWidth: 1.2,
+      slitPitch: 3,
+      bridgeWidth: 3,
+      depth: 0,
+      angle: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => LIVING_HINGE_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y), hw = Number(v.hingeWidth), hl = Number(v.hingeLength);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, hw, hl, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'hingeWidth',
+        at: [base[0] + rotU[0] * (hw / 2), base[1] + rotU[1] * (hw / 2), base[2] + rotU[2] * (hw / 2)] as Vec3,
+        dir: rotU,
+        min: 2,
+        scale: 2,
+      },
+      {
+        key: 'hingeLength',
+        at: [base[0] + rotV[0] * (hl / 2), base[1] + rotV[1] * (hl / 2), base[2] + rotV[2] * (hl / 2)] as Vec3,
+        dir: rotV,
+        min: 4,
+        scale: 2,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the living hinge on.');
+    const pattern = v.pattern === 'straight' || v.pattern === 'lattice' ? v.pattern : 'staggered';
+    const hingeLength = Number(v.hingeLength);
+    const hingeWidth = Number(v.hingeWidth);
+    const slitWidth = Number(v.slitWidth);
+    const slitPitch = Number(v.slitPitch);
+    const bridgeWidth = Number(v.bridgeWidth);
+    const depth = Number(v.depth ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: LivingHingeNode = {
+      kind: 'living-hinge',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      pattern,
+      hingeLength,
+      hingeWidth,
+      slitWidth,
+      slitPitch,
+      bridgeWidth,
+      ...(depth > 0 ? { depth } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
@@ -760,4 +884,5 @@ export const enclosureCommands: Command[] = [
   ventCommand,
   webCommand,
   plasticRestCommand,
+  livingHingeCommand,
 ];
