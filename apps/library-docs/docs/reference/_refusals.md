@@ -607,7 +607,7 @@
 | `[NO_PIN]` | `robot` | the loop … has no concentric mate to close on |
 | `[NO_PRINTER]` | `print` | choose a printer first: the split is for its build volume |
 | `[NO_RANGE]` | `robot` | slide … has no limits: its range is not known |
-| `[NO_REFERENCE]` | `chat` | … has no face …; its faces: … |
+| `[NO_REFERENCE]` | `app`, `chat`, `engine` | Select one or more faces on a solid body for Split Line. |
 | `[NO_ROOM]` | `app`, `print` | Not enough room along … for equal clear gaps: … mm available span vs. … mm required for the interior …. Move the outer ends farther apart or use Equal centers. |
 | `[NO_ROW]` | `standards` | … … has no field …; fields: … |
 | `[NO_RUN]` | `team` | … is not a run for … … |

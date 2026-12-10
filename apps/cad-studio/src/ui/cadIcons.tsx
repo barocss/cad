@@ -441,6 +441,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-delete-face': <>{block(0, 0, 0, 1, 1, 0.85)}{face(isoPath([[0, 0, 0.85], [1, 0, 0.85], [1, 1, 0.85], [0, 1, 0.85]]), 0, true)}{ac('M9.2 6.8l5.6 4.4M14.8 6.8l-5.6 4.4')}</>,
   // Auto-Defeature: clean solid block with amber sweep clearing a small bore/detail for FEA/IP simplification.
   'cad-defeature': <>{block(0, 0, 0, 1, 1, 0.85)}<circle cx="12" cy="8.5" r="2.2" fill="none" stroke="var(--accent)" strokeWidth={1.3} strokeDasharray="1.8 1.4" />{ac('M9.6 10.6 L14.4 6.4')}</>,
+  // Split Line: solid face cleanly divided into two sub-faces by an amber parting / intersection seam.
+  'cad-split-line': <>{block(0, 0, 0, 1, 1, 0.85)}{ac(isoPath([[0.5, 0, 0.85], [0.5, 1, 0.85]]))}{ac(isoPath([[0.5, 0, 0.85], [0.5, 0, 0.15]]))}</>,
   // Place on face: a sloped/vertical surface with a block snapping flush along its outward normal.
   'cad-place-on-face': <>{face('M3.5 18.5L11.5 5.5l8 4-8 13z', TONE.right)}{line('M3.5 18.5L11.5 5.5l8 4-8 13z')}{face('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z', 0, true)}{ac('M12.5 9.2l4.2 2.1-2.1 4.2-4.2-2.1z')}{arrow([17.5, 5.2], [14.5, 8.6])}</>,
   // Center between faces: two opposing walls with a centered part placed on their midpoint plane.

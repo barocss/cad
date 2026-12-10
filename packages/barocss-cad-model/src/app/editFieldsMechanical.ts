@@ -155,6 +155,16 @@ const SHEET_FLAT_CUT_SHAPE_CHOICE_OPTIONS = [
   { value: 'rectangle', label: 'Rectangle cutout' },
   { value: 'slot', label: 'Stadium slot' },
 ] as const;
+const SPLIT_LINE_MODE_CHOICE_OPTIONS = [
+  { value: 'intersection', label: 'Plane intersection' },
+  { value: 'silhouette', label: 'Silhouette parting line' },
+  { value: 'projection', label: 'Sketch projection' },
+] as const;
+const SPLIT_LINE_AXIS_CHOICE_OPTIONS = [
+  { value: 'x', label: 'X axis' },
+  { value: 'y', label: 'Y axis' },
+  { value: 'z', label: 'Z axis' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -1873,6 +1883,36 @@ export function editFieldsMechanical(
         else delete cur.removeBosses;
         return cur;
       });
+      return out;
+    }
+    case 'split-line': {
+      type SL = Extract<ModelNode, { kind: 'split-line' }>;
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Split mode',
+        options: SPLIT_LINE_MODE_CHOICE_OPTIONS,
+        get: n => self<SL>(n).mode,
+        set: (n, v) => {
+          const cur = self<SL>(n);
+          const mode = (v === 'silhouette' || v === 'projection' ? v : 'intersection') as SL['mode'];
+          return replace(n, i, { ...cur, mode });
+        },
+      });
+      if (node.mode === 'intersection') {
+        out.push({
+          kind: 'choice', key: 'planeAxis', label: 'Cut plane axis',
+          options: SPLIT_LINE_AXIS_CHOICE_OPTIONS,
+          get: n => self<SL>(n).planeAxis ?? 'x',
+          set: (n, v) => replace(n, i, { ...self<SL>(n), planeAxis: (v === 'y' || v === 'z' ? v : 'x') }),
+        });
+        number('planeOffset', 'Plane position', 'mm', (n, ctx) => ctx.num((n as SL).planeOffset ?? 0), (n, v) => ({ ...(n as SL), planeOffset: v }));
+      } else {
+        out.push({
+          kind: 'choice', key: 'pullAxis', label: 'Pull direction',
+          options: SPLIT_LINE_AXIS_CHOICE_OPTIONS,
+          get: n => self<SL>(n).pullAxis ?? 'z',
+          set: (n, v) => replace(n, i, { ...self<SL>(n), pullAxis: (v === 'x' || v === 'y' ? v : 'z') }),
+        });
+      }
       return out;
     }
     case 'sheet-dimple': {

@@ -270,6 +270,45 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.removeBosses !== undefined ? { removeBosses: structuredClone(node.removeBosses) } : {}),
       ...(node.keepFaces?.length ? { keepFaces: [...node.keepFaces] } : {}),
     };
+    case 'split-line': {
+      const axisVec = (ax: 'x' | 'y' | 'z' | undefined): [number, number, number] =>
+        ax === 'x' ? [1, 0, 0] : ax === 'y' ? [0, 1, 0] : [0, 0, 1];
+      if (node.mode === 'silhouette') {
+        return {
+          ...at,
+          kind: 'split-line',
+          target: ref(node.parent),
+          faces: [...node.faces],
+          mode: 'silhouette',
+          pull: axisVec(node.pullAxis ?? 'z'),
+        };
+      }
+      if (node.mode === 'projection') {
+        const skId = node.sketch !== undefined ? id(node.sketch) : undefined;
+        if (!skId) throw refusal('NO_REFERENCE', 'Split line projection mode requires a valid sketch reference.');
+        return {
+          ...at,
+          kind: 'split-line',
+          target: ref(node.parent),
+          faces: [...node.faces],
+          mode: 'projection',
+          sketch: skId,
+          ...(node.pullAxis ? { direction: axisVec(node.pullAxis) } : {}),
+        };
+      }
+      const ax = node.planeAxis ?? 'x';
+      const off = structuredClone(node.planeOffset ?? 0);
+      const origin: [Dim, Dim, Dim] =
+        ax === 'x' ? [off, 0, 0] : ax === 'y' ? [0, off, 0] : [0, 0, off];
+      return {
+        ...at,
+        kind: 'split-line',
+        target: ref(node.parent),
+        faces: [...node.faces],
+        mode: 'intersection',
+        plane: { origin, normal: axisVec(ax) },
+      };
+    }
     case 'transform-face': return {
       ...at,
       kind: 'transform-face',

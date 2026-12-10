@@ -186,6 +186,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       if (node.removeBosses) parts.push(typeof node.removeBosses === 'object' && node.removeBosses.maxDiameter !== undefined ? `Bosses ≤${fmt(node.removeBosses.maxDiameter)}` : 'Bosses');
       return parts.length ? `Defeature (${parts.join(', ')})` : 'Defeature';
     }
+    case 'split-line': {
+      if (node.mode === 'silhouette') return `Split line · Silhouette (${(node.pullAxis ?? 'z').toUpperCase()})`;
+      if (node.mode === 'projection') return 'Split line · Sketch projection';
+      return `Split line · ${(node.planeAxis ?? 'x').toUpperCase()} = ${n(node.planeOffset ?? 0)} mm`;
+    }
     case 'transform-face': return node.mode === 'normal-offset'
       ? `Offset faces ${n(node.distance ?? 0)} mm` : node.mode === 'resize-cylinder'
       ? `Resize cylinder R${n(node.radius ?? 0)} mm` : node.mode === 'translate'

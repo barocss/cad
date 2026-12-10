@@ -1102,7 +1102,7 @@ export function resolveEntityAcrossLineage(
 export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face', 'defeature',
   'union', 'difference', 'intersect', 'hole', 'blind-drill-hole',
-  'split', 'split-face',
+  'split', 'split-face', 'split-line',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
   'shell', 'shell-walls',
   'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'plastic-rest', 'living-hinge', 'cell-grid', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'sheet-knockout', 'sheet-card-guide', 'sheet-half-shear', 'sheet-lance-tab', 'sheet-flat-cut', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel', 'handwheel', 'eye-bolt', 'shaft-collar', 'bellcrank', 't-slot-nut', 'clevis-fork', 'turnbuckle', 'jaw-coupling', 'pillow-block', 'frame-corner-bracket', 'wing-nut', 'rod-end',

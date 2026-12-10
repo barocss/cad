@@ -422,9 +422,20 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       }
     }
   }
+  const splitFaceNames = new Set<string>();
+  for (const entry of brep.lineage?.entries ?? []) {
+    if ((entry.opKind === 'split-face' || entry.opKind === 'split-line') && entry.relation === 'split') {
+      for (const tid of entry.targetEntityIds) splitFaceNames.add(tid);
+    }
+  }
+  const isSplitPair = (a: string, b: string) => {
+    if (!splitFaceNames.size) return false;
+    const na = nameOf.get(a), nb = nameOf.get(b);
+    return Boolean(na && nb && na !== nb && (splitFaceNames.has(na) || splitFaceNames.has(nb)));
+  };
   const sameNamed = (a: string, b: string) => baseName(nameOf.get(a)) !== '' && baseName(nameOf.get(a)) === baseName(nameOf.get(b))
     && !sharpPairs.has(a < b ? `${a}\0${b}` : `${b}\0${a}`);
-  for (const [, fs] of facesOfEdge) if (fs.length === 2 && fs[0] !== fs[1] && (coplanar(fs[0], fs[1]) || sameNamed(fs[0], fs[1]))) parent.set(find(fs[0]), find(fs[1]));
+  for (const [, fs] of facesOfEdge) if (fs.length === 2 && fs[0] !== fs[1] && !isSplitPair(fs[0], fs[1]) && (coplanar(fs[0], fs[1]) || sameNamed(fs[0], fs[1]))) parent.set(find(fs[0]), find(fs[1]));
   const groups = new Map<string, string[]>();
   for (const f of brep.faces) { const r = find(f.id), l = groups.get(r); if (l) l.push(f.id); else groups.set(r, [f.id]); }
   const faceById = new Map(brep.faces.map(f => [f.id, f]));
@@ -597,7 +608,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
         if (kept && kept.length === 0) continue; // smooth interior facet seam
       } else {
         const mid = pts[Math.floor(pts.length / 2)], na = normalAt(fs[0], mid), nb = normalAt(fs[1], mid);
-        if (!sharpCreaseEdges.has(e.edgeId) && na && nb && dot(na, nb) > CREASE_COS) continue; // tangent joint
+        if (!sharpCreaseEdges.has(e.edgeId) && !isSplitPair(fs[0], fs[1]) && na && nb && dot(na, nb) > CREASE_COS) continue; // tangent joint
       }
     }
     const emitSegments = (edgeIndex: number) => {

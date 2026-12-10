@@ -299,6 +299,12 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       parent: ref(node.parent),
       ...(node.keepFaces?.length ? { keepFaces: node.keepFaces.map(name) } : {}),
     };
+    case 'split-line': return {
+      ...node,
+      parent: ref(node.parent),
+      faces: node.faces.map(name),
+      ...(node.sketch !== undefined ? { sketch: node.sketch } : {}),
+    };
     case 'profile-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) };
     case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };

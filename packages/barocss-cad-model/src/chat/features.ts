@@ -176,6 +176,7 @@ const SPECS: Record<string, Spec> = {
   'profile-relief': { parent: 'ref', faces: 'names1', sketches: 'sketches1', depth: 'dim', mode: 'enum:emboss|engrave', 'clearance?': 'num' },
   split: { parent: 'ref', at: 'dim', axis: 'enum:x|y|z' },
   defeature: { parent: 'ref', 'removeHoles?': 'any', 'removeFillets?': 'any', 'removeChamfers?': 'any', 'removePockets?': 'any', 'removeBosses?': 'any', 'keepFaces?': 'names' },
+  'split-line': { parent: 'ref', faces: 'names1', mode: 'enum:intersection|silhouette|projection', 'planeAxis?': 'enum:x|y|z', 'planeOffset?': 'dim', 'pullAxis?': 'enum:x|y|z', 'sketch?': 'sketch' },
   sew: { names: 'any', surfaces: 'any', 'tolerance?': 'num' },
   thicken: { name: 'text', surface: 'any', thickness: 'dim', 'side?': 'enum:normal|reverse|both', 'mode?': 'enum:sampled|exact-planar|exact-cylinder' },
   shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
