@@ -138,7 +138,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
   ],
   plastic: [
     { label: 'Enclosure', ids: ['rib', 'web', 'lip-groove', 'snap-fit', 'mounting-boss', 'plastic-rest'] },
-    { label: 'Openings', ids: ['vent', 'connector', 'oring-gland'] },
+    { label: 'Openings', ids: ['vent', 'living-hinge', 'connector', 'oring-gland'] },
     { label: 'Detail', ids: ['text-relief', 'cylindrical-wrap', 'profile-relief', 'explode-text'] },
   ],
   mesh: [
@@ -243,6 +243,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'snap-fit': 'Snap-fit',
   'mounting-boss': 'Boss',
   'plastic-rest': 'Rest',
+  'living-hinge': 'Living Hinge',
   web: 'Web',
   connector: 'Connector',
   'oring-gland': 'O-Ring',

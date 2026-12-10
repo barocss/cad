@@ -962,6 +962,21 @@ export const PlasticRestNodeSchema = NodeExtrasSchema.extend({
   recessDepth: DimSchema.optional(),
 });
 
+export const LivingHingeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('living-hinge'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  pattern: z.enum(['staggered', 'straight', 'lattice']).optional(),
+  hingeLength: DimSchema,
+  hingeWidth: DimSchema,
+  slitWidth: DimSchema,
+  slitPitch: DimSchema,
+  bridgeWidth: DimSchema,
+  depth: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1039,6 +1054,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   VentNodeSchema,
   WebNodeSchema,
   PlasticRestNodeSchema,
+  LivingHingeNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

@@ -1078,7 +1078,7 @@ function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail
 /** A point of a sketch's own XYZ in the part. */
 const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
 const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
-  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'cell-grid',
+  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);
 
 function coaxialHoleAxes(a: HoleAxisSpec | undefined, b: HoleAxisSpec): boolean {
@@ -1414,7 +1414,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       };
     }
     case 'rib': case 'profile-relief': case 'rectangular-relief': return prismaticDetailOperation(f, t, PRISMATIC_DETAIL_HELPERS);
-    case 'mounting-boss': case 'lip-groove': case 'snap-fit': case 'vent': case 'web': case 'plastic-rest': return enclosureOperation(f, t, ENCLOSURE_HELPERS);
+    case 'mounting-boss': case 'lip-groove': case 'snap-fit': case 'vent': case 'web': case 'plastic-rest': case 'living-hinge': return enclosureOperation(f, t, ENCLOSURE_HELPERS);
     case 'cell-grid': return cellGridPartOperation(f, t);
     case 'cylindrical-wrap': {
       const target = solids(f.target, 'target'), selected = f.faces, rectangle = f.rectangle as { u?: unknown; v?: unknown } | undefined;

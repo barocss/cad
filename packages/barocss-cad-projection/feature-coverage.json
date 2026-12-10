@@ -130,6 +130,7 @@
     "blend-surface": "test/blend-surface.test.ts",
     "sheet-lofted-flange": "test/sheet-lofted-flange.test.ts",
     "plastic-rest": "test/plastic-rest.test.ts",
-    "sheet-bridge-lance": "test/sheet-bridge-lance.test.ts"
+    "sheet-bridge-lance": "test/sheet-bridge-lance.test.ts",
+    "living-hinge": "test/living-hinge.test.ts"
   }
 }

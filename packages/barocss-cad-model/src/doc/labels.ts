@@ -272,6 +272,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const dims = s === 'circle' ? `Ø${n(node.width)}` : `${n(node.width)} × ${n(node.length ?? node.width)}`;
       return `Rest (${m}) ${dims} × ${n(node.height)} mm`;
     }
+    case 'living-hinge': {
+      const p = node.pattern ?? 'staggered';
+      return `Living hinge (${p}) ${n(node.hingeLength)} × ${n(node.hingeWidth)} mm`;
+    }
     case 'cell-grid': return `Cell grid (${node.mode} ${node.cellShape})`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;

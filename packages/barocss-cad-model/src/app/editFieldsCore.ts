@@ -105,6 +105,11 @@ const PLASTIC_REST_SHAPE_OPTIONS = [
   { value: 'stadium', label: 'Stadium / slot' },
   { value: 'circle', label: 'Circle' },
 ] as const;
+const LIVING_HINGE_PATTERN_OPTIONS = [
+  { value: 'staggered', label: 'Staggered kerf' },
+  { value: 'straight', label: 'Parallel slots' },
+  { value: 'lattice', label: 'Lattice (2-3 split)' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1329,6 +1334,32 @@ export function editFieldsCore(
         number('rimWidth', 'Rim width', 'mm', (n, ctx) => ctx.num((n as typeof node).rimWidth ?? 2), (n, rimWidth) => ({ ...(n as typeof node), rimWidth }));
         number('recessDepth', 'Seat depth', 'mm', (n, ctx) => ctx.num((n as typeof node).recessDepth ?? 1.5), (n, recessDepth) => ({ ...(n as typeof node), recessDepth }));
       }
+      number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'living-hinge':
+      out.push({
+        kind: 'choice', key: 'pattern', label: 'Pattern',
+        options: LIVING_HINGE_PATTERN_OPTIONS,
+        get: n => self<typeof node>(n).pattern ?? 'staggered',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const pattern = v === 'straight' || v === 'lattice' ? v : 'staggered';
+          return replace(n, i, { ...cur, pattern });
+        },
+      });
+      number('hingeLength', 'Bend length', 'mm', (n, ctx) => ctx.num((n as typeof node).hingeLength), (n, hingeLength) => ({ ...(n as typeof node), hingeLength }));
+      number('hingeWidth', 'Zone width', 'mm', (n, ctx) => ctx.num((n as typeof node).hingeWidth), (n, hingeWidth) => ({ ...(n as typeof node), hingeWidth }));
+      number('slitWidth', 'Slit kerf', 'mm', (n, ctx) => ctx.num((n as typeof node).slitWidth), (n, slitWidth) => ({ ...(n as typeof node), slitWidth }));
+      number('slitPitch', 'Slit pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).slitPitch), (n, slitPitch) => ({ ...(n as typeof node), slitPitch }));
+      number('bridgeWidth', 'Bridge width', 'mm', (n, ctx) => ctx.num((n as typeof node).bridgeWidth), (n, bridgeWidth) => ({ ...(n as typeof node), bridgeWidth }));
+      number('depth', 'Depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
       number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));

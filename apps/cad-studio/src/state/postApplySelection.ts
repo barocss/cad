@@ -30,6 +30,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'vent',
   'web',
   'plastic-rest',
+  'living-hinge',
   'attached-rib',
   'rib',
   'thicken',
