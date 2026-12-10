@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeConcreteCircularTank,
+  type CircularTankBaseCondition,
+  type ConcreteCircularTankInput,
+  type ConcreteCircularTankResult,
+} from './analysis/concrete-water-tank-pca-circular.js';
