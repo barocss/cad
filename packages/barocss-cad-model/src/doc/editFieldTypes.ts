@@ -15,7 +15,7 @@ export type EditField =
       expr?(nodes: Nodes): string | null;
       bindExpr?(nodes: Nodes, expr: string | null): ModelNode[] | null;
     }
-  | { kind: 'choice'; key: string; label: string; options: { value: string; label: string }[]; get(nodes: Nodes): string; set(nodes: Nodes, value: string): ModelNode[] }
+  | { kind: 'choice'; key: string; label: string; options: readonly { readonly value: string; readonly label: string }[]; get(nodes: Nodes): string; set(nodes: Nodes, value: string): ModelNode[] }
   | { kind: 'toggle'; key: string; label: string; get(nodes: Nodes): boolean; set(nodes: Nodes, value: boolean): ModelNode[] };
 
 /**

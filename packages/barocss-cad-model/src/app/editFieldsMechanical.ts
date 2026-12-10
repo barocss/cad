@@ -12,16 +12,123 @@ import { flangeRadiusEdit } from './flangeRadiusEdit';
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 import { bearingHousingOptions, bearingHousingPatch, bearingHousingValue } from './shaftCommands';
 
-const UP_DOWN_CHOICE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'up', label: 'Up' },
-  { value: 'down', label: 'Down' },
-];
-
-const DIMPLE_SHAPE_CHOICE_OPTIONS: { value: string; label: string }[] = [
+const DIMPLE_SHAPE_CHOICE_OPTIONS = [
   { value: 'round', label: 'Round' },
   { value: 'rectangle', label: 'Rectangle' },
   { value: 'hex', label: 'Hexagon' },
-];
+] as const;
+const RACK_ROOT_OPTIONS = [
+  { value: 'spur-rack@1', label: 'Filleted' },
+  { value: 'spur-rack@0', label: 'Schematic' },
+] as const;
+const INTERNAL_GEAR_ROOT_OPTIONS = [
+  { value: 'internal-gear@1', label: 'Cut by a pinion-type cutter' },
+  { value: 'internal-gear@0', label: 'Schematic' },
+] as const;
+const SPUR_GEAR_ROOT_OPTIONS = [
+  { value: 'spur-gear@1', label: 'Cut by the rack' },
+  { value: 'spur-gear@0', label: 'Schematic' },
+] as const;
+const HAND_RIGHT_LEFT_OPTIONS = [
+  { value: 'right', label: 'Right' },
+  { value: 'left', label: 'Left' },
+] as const;
+const HAND_LEFT_RIGHT_OPTIONS = [
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
+] as const;
+const CHAIN_LINKS_OPTIONS = [
+  { value: 'whole', label: 'Whole' },
+  { value: 'even', label: 'Even' },
+] as const;
+const SPRING_HOOKS_OPTIONS = [
+  { value: 'machine-loop', label: 'Machine loops' },
+  { value: 'crossover', label: 'Crossover' },
+] as const;
+const SPRING_ENDS_OPTIONS = [
+  { value: 'closed-ground', label: 'Closed and ground' },
+  { value: 'closed', label: 'Closed' },
+  { value: 'open', label: 'Open' },
+] as const;
+const FRAME_CORNERS_OPTIONS = [
+  { value: 'mitre', label: 'Mitre' },
+  { value: 'butt', label: 'Butt' },
+  { value: 'none', label: 'None' },
+] as const;
+const FRAME_MULTI_OPTIONS = [
+  { value: 'order', label: 'Ordered trim' },
+  { value: 'none', label: 'None' },
+] as const;
+const FRAME_TEE_OPTIONS = [
+  { value: 'butt', label: 'Butt' },
+  { value: 'cope', label: 'Cope' },
+  { value: 'none', label: 'None' },
+] as const;
+const FRAME_NOTCH_OPTIONS = [
+  { value: 'none', label: 'None' },
+  { value: 'holesaw', label: 'Hole saw' },
+  { value: 'v', label: 'V notch' },
+] as const;
+const MEMBER_DIRECTION_OPTIONS = [
+  { value: '1', label: 'Its own direction' },
+  { value: '-1', label: 'The other way' },
+] as const;
+const MEMBER_END_OPTIONS = [
+  { value: 'end', label: 'Its end' },
+  { value: 'start', label: 'Its start' },
+] as const;
+const END_CAP_FIT_OPTIONS = [
+  { value: 'over', label: 'Over the end' },
+  { value: 'inset', label: 'In the bore (a plug)' },
+] as const;
+const END_START_OPTIONS = [
+  { value: 'end', label: 'End' },
+  { value: 'start', label: 'Start' },
+] as const;
+const SHEET_DIRECTION_NORMAL_OPTIONS = [
+  { value: 'up', label: 'Up (normal)' },
+  { value: 'down', label: 'Down (reverse)' },
+] as const;
+const SHEET_DIRECTION_UP_DOWN_OPTIONS = [
+  { value: 'up', label: 'Up' },
+  { value: 'down', label: 'Down' },
+] as const;
+const CORNER_OVERLAP_OPTIONS = [
+  { value: 'none', label: 'None' },
+  { value: 'butt', label: 'Butt' },
+  { value: 'partial', label: 'Partial overlap' },
+  { value: 'full', label: 'Full overlap' },
+] as const;
+const SHEET_HEM_TYPE_OPTIONS = [
+  { value: 'open', label: 'Open (180° + gap)' },
+  { value: 'closed', label: 'Closed (flat 180°)' },
+  { value: 'teardrop', label: 'Teardrop' },
+  { value: 'rolled', label: 'Rolled' },
+] as const;
+const SHEET_BEAD_END_OPTIONS = [
+  { value: 'rounded', label: 'Rounded' },
+  { value: 'lance', label: 'Lance' },
+  { value: 'flat', label: 'Flat' },
+] as const;
+const SHEET_PERFORATE_PATTERN_OPTIONS = [
+  { value: 'hex', label: 'Hexagonal' },
+  { value: 'round', label: 'Round' },
+  { value: 'square', label: 'Square' },
+  { value: 'slotted', label: 'Slotted' },
+] as const;
+const FINGER_JOINT_START_OPTIONS = [
+  { value: 'tab', label: 'Tab' },
+  { value: 'slot', label: 'Slot' },
+] as const;
+const DOGBONE_STYLE_OPTIONS = [
+  { value: 'classic-dogbone', label: 'Classic dogbone' },
+  { value: 't-bone', label: 'T-bone' },
+  { value: 'minimal', label: 'Minimal' },
+] as const;
+const DOGBONE_FLUSH_WALL_OPTIONS = [
+  { value: 'auto', label: 'Longer wall' },
+  { value: 'flip', label: 'Adjacent wall' },
+] as const;
 
 /** Returns raw edit fields for mechanical / sheet-metal / structural-frame nodes, or null if handled by core. */
 export function editFieldsMechanical(
@@ -46,7 +153,7 @@ export function editFieldsMechanical(
       number('h', 'Height', 'mm', (n, ctx) => ctx.num(k(n).height), (n, v) => ({ ...k(n), height: v }));
       number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(k(n).thicknessReduction ?? 0), (n, v) => ({ ...k(n), thicknessReduction: v }));
       out.push({
-        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-rack@1', label: 'Filleted' }, { value: 'spur-rack@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+        kind: 'choice', key: 'root', label: 'Root', options: RACK_ROOT_OPTIONS, get: n => self<typeof node>(n).generator,
         set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-rack@0' | 'spur-rack@1' }; if (v !== 'spur-rack@1') delete next.rootFillet; return replace(n, i, next); },
       });
       const rootDefault = (n: Nodes) => {
@@ -70,7 +177,7 @@ export function editFieldsMechanical(
       const g = (n: ModelNode) => n as typeof node;
       number('m', node.helixAngle ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
       number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
-      if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
       number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
       number('rim', 'Rim Ø', 'mm', (n, ctx) => ctx.num(g(n).rim), (n, v) => ({ ...g(n), rim: v }));
@@ -79,7 +186,7 @@ export function editFieldsMechanical(
       number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
       if (!node.helixAngle) {
         out.push({
-          kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'internal-gear@1', label: 'Cut by a pinion-type cutter' }, { value: 'internal-gear@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+          kind: 'choice', key: 'root', label: 'Root', options: INTERNAL_GEAR_ROOT_OPTIONS, get: n => self<typeof node>(n).generator,
           set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'internal-gear@0' | 'internal-gear@1' }; if (v === 'internal-gear@1') next.cutter ??= { teeth: 24 }; else delete next.cutter; return replace(n, i, next); },
         });
         if (node.cutter) {
@@ -189,7 +296,7 @@ export function editFieldsMechanical(
         const rows = scope.doc.drives?.rows.filter(row => row.id === belt.row) ?? [];
         return rows.length === 1 && rows[0].kind === 'chain';
       };
-      if (node.kind === 'belt' && chainLinksEditable(nodes)) out.push({ kind: 'choice', key: 'links', label: 'Links (a chain)', options: [{ value: 'whole', label: 'Whole' }, { value: 'even', label: 'Even' }], get: n => self<typeof node>(n).rounding ?? 'whole', set: (n, v) => chainLinksEditable(n) ? replace(n, i, { ...self<typeof node>(n), rounding: v as 'whole' | 'even' }) : [...n] });
+      if (node.kind === 'belt' && chainLinksEditable(nodes)) out.push({ kind: 'choice', key: 'links', label: 'Links (a chain)', options: CHAIN_LINKS_OPTIONS, get: n => self<typeof node>(n).rounding ?? 'whole', set: (n, v) => chainLinksEditable(n) ? replace(n, i, { ...self<typeof node>(n), rounding: v as 'whole' | 'even' }) : [...n] });
       if (node.kind !== 'belt') keyed('rot', 'Rotation', '°', 'rotation');
       return out;
     }
@@ -211,7 +318,7 @@ export function editFieldsMechanical(
       if (node.type) {
         number('p', 'Pitch (0: close-wound)', 'mm', (n, ctx) => ctx.num(g(n).pitch ?? 0), (n, v) => { const next = { ...g(n) }; if (v > 0) next.pitch = v; else delete next.pitch; return next; });
         if (node.type === 'extension') {
-          out.push({ kind: 'choice', key: 'hooks', label: 'Hooks', options: [{ value: 'machine-loop', label: 'Machine loops' }, { value: 'crossover', label: 'Crossover' }], get: n => self<typeof node>(n).hooks ?? 'machine-loop', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hooks: v as 'machine-loop' | 'crossover' }) });
+          out.push({ kind: 'choice', key: 'hooks', label: 'Hooks', options: SPRING_HOOKS_OPTIONS, get: n => self<typeof node>(n).hooks ?? 'machine-loop', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hooks: v as 'machine-loop' | 'crossover' }) });
           number('Fi', 'Initial tension (N, yours)', undefined, n => g(n).initialTension ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.initialTension = v; else delete next.initialTension; return next; });
         } else {
           number('L0', 'Start leg', 'mm', n => (g(n).legLengths ?? [20, 20])[0], (n, v) => ({ ...g(n), legLengths: [v, (g(n).legLengths ?? [20, 20])[1]] }));
@@ -219,8 +326,8 @@ export function editFieldsMechanical(
         }
       } else if (node.freeLength !== undefined) number('L0', 'Free length', 'mm', (n, ctx) => ctx.num(g(n).freeLength ?? 0), (n, v) => ({ ...g(n), freeLength: v }));
       else number('p', 'Pitch', 'mm', (n, ctx) => ctx.num(g(n).pitch ?? 0), (n, v) => ({ ...g(n), pitch: v }));
-      if (!node.type) out.push({ kind: 'choice', key: 'ends', label: 'Ends', options: [{ value: 'closed-ground', label: 'Closed and ground' }, { value: 'closed', label: 'Closed' }, { value: 'open', label: 'Open' }], get: n => self<typeof node>(n).ends ?? 'closed-ground', set: (n, v) => replace(n, i, { ...self<typeof node>(n), ends: v as typeof node.ends }) });
-      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      if (!node.type) out.push({ kind: 'choice', key: 'ends', label: 'Ends', options: SPRING_ENDS_OPTIONS, get: n => self<typeof node>(n).ends ?? 'closed-ground', set: (n, v) => replace(n, i, { ...self<typeof node>(n), ends: v as typeof node.ends }) });
+      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       if (node.type === 'torsion') {
         number('E', "Young's modulus E (MPa)", undefined, n => g(n).youngsModulus ?? 0, (n, v) => { const next = { ...g(n) }; delete next.youngsModulusEstimate; if (v > 0) next.youngsModulus = v; else delete next.youngsModulus; return next; });
         number('M', 'Working moment (N·mm)', undefined, n => g(n).moment ?? 0, (n, v) => { const next = { ...g(n) }; if (v > 0) next.moment = v; else delete next.moment; return next; });
@@ -236,7 +343,7 @@ export function editFieldsMechanical(
       number('m', 'Axial module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
       number('starts', 'Worm starts', undefined, n => g(n).starts, (n, v) => ({ ...g(n), starts: Math.max(1, Math.min(4, Math.round(v))) }));
       number('d1', 'Worm reference Ø', 'mm', (n, ctx) => ctx.num(g(n).diameter), (n, v) => ({ ...g(n), diameter: v }));
-      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand, set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
       number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
       number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
@@ -271,7 +378,7 @@ export function editFieldsMechanical(
         number('sigma', 'Shaft angle Σ', '°', n => g(n).shaftAngle ?? 90, (n, v) => { const next = { ...g(n) }; if (v === 90) delete next.shaftAngle; else next.shaftAngle = v; return next; });
         number('beta', 'Spiral angle β', '°', n => g(n).spiral?.angle ?? 0, (n, v, ctx) => { const next = { ...g(n) }; if (v > 0) next.spiral = next.spiral ? { ...next.spiral, angle: v } : { hand: 'left', cutterRadius: meanConeDistance(next, ctx), cutterEstimate: true, angle: v }; else delete next.spiral; return next; });
         if (node.spiral) {
-          out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }], get: n => self<typeof node>(n).spiral?.hand ?? 'left', set: (n, v) => replace(n, i, { ...self<typeof node>(n), spiral: { ...self<typeof node>(n).spiral!, hand: v as 'right' | 'left' } }) });
+          out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_LEFT_RIGHT_OPTIONS, get: n => self<typeof node>(n).spiral?.hand ?? 'left', set: (n, v) => replace(n, i, { ...self<typeof node>(n), spiral: { ...self<typeof node>(n).spiral!, hand: v as 'right' | 'left' } }) });
           number('rc', 'Cutter radius', 'mm', (n, ctx) => ctx.num(g(n).spiral!.cutterRadius), (n, v) => { const s = { ...g(n).spiral!, cutterRadius: v }; delete s.cutterEstimate; return { ...g(n), spiral: s }; });
         }
       }
@@ -290,7 +397,7 @@ export function editFieldsMechanical(
       number('m', helix ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
       if (!node.mesh) {
         number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
-        if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+        if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       }
       number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
       number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
@@ -298,7 +405,7 @@ export function editFieldsMechanical(
       number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
       number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
       out.push({
-        kind: 'choice', key: 'root', label: 'Root', options: [{ value: 'spur-gear@1', label: 'Cut by the rack' }, { value: 'spur-gear@0', label: 'Schematic' }], get: n => self<typeof node>(n).generator,
+        kind: 'choice', key: 'root', label: 'Root', options: SPUR_GEAR_ROOT_OPTIONS, get: n => self<typeof node>(n).generator,
         set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-gear@0' | 'spur-gear@1' }; if (v !== 'spur-gear@1') delete next.toolTipRadius; return replace(n, i, next); },
       });
       if (node.generator === 'spur-gear@1') number('rho', 'Tool tip radius', 'mm', (n, ctx) => ctx.num(g(n).toolTipRadius ?? 0.38 * ctx.num(g(n).module)), (n, v, ctx) => { const next = { ...g(n) }; if (Math.abs(v - 0.38 * ctx.num(next.module)) < 1e-12) delete next.toolTipRadius; else next.toolTipRadius = v; return next; });
@@ -349,16 +456,16 @@ export function editFieldsMechanical(
       }
       number('roll', 'Roll', '°', n => (n as F).roll ?? 0, (n, v) => { const f = { ...(n as F) }; if (v) f.roll = v; else delete f.roll; return f; });
       out.push({
-        kind: 'choice', key: 'corners', label: 'Corners', options: [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'none', label: 'None' }],
+        kind: 'choice', key: 'corners', label: 'Corners', options: FRAME_CORNERS_OPTIONS,
         get: n => { const c = self<F>(n).corners; return c ? c.default ?? 'mitre' : 'none'; },
         set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, default: v as 'mitre' | 'butt' | 'none' } }); },
       });
       out.push({
-        kind: 'choice', key: 'multi', label: 'Three or more members', options: [{ value: 'order', label: 'Ordered trim' }, { value: 'none', label: 'None' }],
+        kind: 'choice', key: 'multi', label: 'Three or more members', options: FRAME_MULTI_OPTIONS,
         get: n => self<F>(n).corners?.multi ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, multi: v as 'order' | 'none' } }); },
       });
       out.push({
-        kind: 'choice', key: 'tee', label: 'T-joints', options: [{ value: 'butt', label: 'Butt' }, { value: 'cope', label: 'Cope' }, { value: 'none', label: 'None' }],
+        kind: 'choice', key: 'tee', label: 'T-joints', options: FRAME_TEE_OPTIONS,
         get: n => self<F>(n).corners?.tee ?? 'none', set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, tee: v as 'butt' | 'cope' | 'none' } }); },
       });
       number('gap', 'Weld end gap', 'mm', (n, ctx) => ctx.num((n as F).corners?.gap ?? 0), (n, v) => {
@@ -387,7 +494,7 @@ export function editFieldsMechanical(
         const put = (f: F, entry: Entry): F => ({ ...f, corners: { ...f.corners, at: [...(f.corners?.at ?? []).filter(x => x.point !== p), entry] } });
         number(`corner${p}.gap`, `Point ${p + 1} weld gap`, 'mm', (n, ctx) => ctx.num(entryOf(n as F).gap ?? (n as F).corners?.gap ?? 0), (n, v) => put(n as F, { ...entryOf(n as F), gap: v }));
         out.push({
-          kind: 'choice', key: `corner${p}.notch`, label: `Point ${p + 1} notch`, options: [{ value: 'none', label: 'None' }, { value: 'holesaw', label: 'Hole saw' }, { value: 'v', label: 'V notch' }],
+          kind: 'choice', key: `corner${p}.notch`, label: `Point ${p + 1} notch`, options: FRAME_NOTCH_OPTIONS,
           get: n => entryOf(self<F>(n)).notch?.kind ?? 'none', set: (n, v) => {
             const f = self<F>(n), entry = { ...entryOf(f) };
             if (v === 'none') delete entry.notch;
@@ -453,7 +560,7 @@ export function editFieldsMechanical(
       if (node.along !== undefined) {
         out.push({
           kind: 'choice', key: 'along', label: 'Along through member',
-          options: [{ value: '1', label: 'Its own direction' }, { value: '-1', label: 'The other way' }],
+          options: MEMBER_DIRECTION_OPTIONS,
           get: n => String(self<G>(n).along ?? 1),
           set: (n, v) => replace(n, i, { ...self<G>(n), along: v === '-1' ? -1 : 1 }),
         });
@@ -464,13 +571,13 @@ export function editFieldsMechanical(
       type C = Extract<ModelNode, { kind: 'end-cap' }>;
       out.push({
         kind: 'choice', key: 'end', label: 'Member end',
-        options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }],
+        options: MEMBER_END_OPTIONS,
         get: n => self<C>(n).end,
         set: (n, v) => replace(n, i, { ...self<C>(n), end: v === 'start' ? 'start' : 'end' }),
       });
       out.push({
         kind: 'choice', key: 'fit', label: 'Fit',
-        options: [{ value: 'over', label: 'Over the end' }, { value: 'inset', label: 'In the bore (a plug)' }],
+        options: END_CAP_FIT_OPTIONS,
         get: n => self<C>(n).fit,
         set: (n, v) => replace(n, i, { ...self<C>(n), fit: v === 'inset' ? 'inset' : 'over' }),
       });
@@ -483,7 +590,7 @@ export function editFieldsMechanical(
       if ('member' in node.on) {
         out.push({
           kind: 'choice', key: 'end', label: 'Member end',
-          options: [{ value: 'end', label: 'End' }, { value: 'start', label: 'Start' }],
+          options: END_START_OPTIONS,
           get: n => { const on = self<W>(n).on; return 'member' in on ? on.end : 'end'; },
           set: (n, v) => {
             const cur = self<W>(n);
@@ -536,7 +643,7 @@ export function editFieldsMechanical(
       number('angle', 'Angle', '°', n => (n as F).angle ?? (n as F).angleDegrees ?? 90, (n, v) => { const next = { ...(n as F), angle: v }; delete next.angleDegrees; return next; });
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        options: SHEET_DIRECTION_NORMAL_OPTIONS,
         get: n => self<F>(n).flip ? 'down' : 'up',
         set: (n, v) => {
           const next = { ...self<F>(n) };
@@ -549,7 +656,7 @@ export function editFieldsMechanical(
       if (node.cornerOverlap || scope?.doc) {
         out.push({
           kind: 'choice', key: 'cornerOverlap', label: 'Corner overlap',
-          options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }],
+          options: CORNER_OVERLAP_OPTIONS,
           get: n => self<F>(n).cornerOverlap ?? 'none',
           set: (n, v) => {
             const next = { ...self<F>(n) };
@@ -581,12 +688,7 @@ export function editFieldsMechanical(
       type H = Extract<ModelNode, { kind: 'sheet-hem' }>;
       out.push({
         kind: 'choice', key: 'hemType', label: 'Hem type',
-        options: [
-          { value: 'open', label: 'Open (180° + gap)' },
-          { value: 'closed', label: 'Closed (flat 180°)' },
-          { value: 'teardrop', label: 'Teardrop' },
-          { value: 'rolled', label: 'Rolled' },
-        ],
+        options: SHEET_HEM_TYPE_OPTIONS,
         get: n => self<H>(n).hemType ?? 'open',
         set: (n, v) => {
           const cur = self<H>(n);
@@ -628,7 +730,7 @@ export function editFieldsMechanical(
       }
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        options: SHEET_DIRECTION_NORMAL_OPTIONS,
         get: n => self<H>(n).flip ? 'down' : 'up',
         set: (n, v) => {
           const next = { ...self<H>(n) };
@@ -646,7 +748,7 @@ export function editFieldsMechanical(
       number('angle', 'Bend angle', '°', n => (n as J).angle ?? 90, (n, v) => ({ ...(n as J), angle: v }));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        options: SHEET_DIRECTION_NORMAL_OPTIONS,
         get: n => self<J>(n).flip ? 'down' : 'up',
         set: (n, v) => {
           const next = { ...self<J>(n) };
@@ -663,7 +765,7 @@ export function editFieldsMechanical(
       number('angle', 'Bend angle', '°', n => (n as B).angle ?? 90, (n, v) => ({ ...(n as B), angle: v }));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }],
+        options: SHEET_DIRECTION_NORMAL_OPTIONS,
         get: n => self<B>(n).flip ? 'down' : 'up',
         set: (n, v) => {
           const next = { ...self<B>(n) };
@@ -693,13 +795,13 @@ export function editFieldsMechanical(
       number('filletRadius', 'Fillet radius', 'mm', (n, ctx) => ctx.num((n as B).filletRadius ?? 0), (n, v) => ({ ...(n as B), filletRadius: v }));
       out.push({
         kind: 'choice', key: 'endCondition', label: 'End condition',
-        options: [{ value: 'rounded', label: 'Rounded' }, { value: 'lance', label: 'Lance' }, { value: 'flat', label: 'Flat' }],
+        options: SHEET_BEAD_END_OPTIONS,
         get: n => self<B>(n).endCondition ?? 'rounded',
         set: (n, v) => replace(n, i, { ...self<B>(n), endCondition: v as 'rounded' | 'lance' | 'flat' }),
       });
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up' }, { value: 'down', label: 'Down' }],
+        options: SHEET_DIRECTION_UP_DOWN_OPTIONS,
         get: n => self<B>(n).direction ?? 'up',
         set: (n, v) => replace(n, i, { ...self<B>(n), direction: v as 'up' | 'down' }),
       });
@@ -721,7 +823,7 @@ export function editFieldsMechanical(
       number('angle', 'Angle', '°', n => (n as L).angle ?? 0, (n, v) => ({ ...(n as L), angle: v }));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: UP_DOWN_CHOICE_OPTIONS,
+        options: SHEET_DIRECTION_UP_DOWN_OPTIONS,
         get: n => self<L>(n).direction ?? 'up',
         set: (n, v) => replace(n, i, { ...self<L>(n), direction: v as 'up' | 'down' }),
       });
@@ -760,7 +862,7 @@ export function editFieldsMechanical(
       }
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: UP_DOWN_CHOICE_OPTIONS,
+        options: SHEET_DIRECTION_UP_DOWN_OPTIONS,
         get: n => self<D>(n).direction ?? 'up',
         set: (n, v) => replace(n, i, { ...self<D>(n), direction: v as 'up' | 'down' }),
       });
@@ -770,7 +872,7 @@ export function editFieldsMechanical(
       type PF = Extract<ModelNode, { kind: 'sheet-perforate' }>;
       out.push({
         kind: 'choice', key: 'pattern', label: 'Pattern',
-        options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }],
+        options: SHEET_PERFORATE_PATTERN_OPTIONS,
         get: n => self<PF>(n).pattern,
         set: (n, v) => {
           const pat = v as PF['pattern'];
@@ -820,7 +922,7 @@ export function editFieldsMechanical(
       number('clearance', 'Kerf clearance', 'mm', (n, ctx) => ctx.num((n as FJ).clearance ?? 0), (n, v) => ({ ...(n as FJ), clearance: v }));
       out.push({
         kind: 'choice', key: 'startWithTab', label: 'Plate A starts',
-        options: [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }],
+        options: FINGER_JOINT_START_OPTIONS,
         get: n => self<FJ>(n).startWithTab === false ? 'slot' : 'tab',
         set: (n, v) => replace(n, i, { ...self<FJ>(n), startWithTab: v !== 'slot' }),
       });
@@ -831,7 +933,7 @@ export function editFieldsMechanical(
       number('bitDiameter', 'Bit diameter', 'mm', (n, ctx) => ctx.num((n as DB).bitDiameter), (n, v) => ({ ...(n as DB), bitDiameter: v }));
       out.push({
         kind: 'choice', key: 'style', label: 'Relief style',
-        options: [{ value: 'classic-dogbone', label: 'Classic dogbone' }, { value: 't-bone', label: 'T-bone' }, { value: 'minimal', label: 'Minimal' }],
+        options: DOGBONE_STYLE_OPTIONS,
         get: n => self<DB>(n).style ?? 'classic-dogbone',
         set: (n, v) => {
           const next = { ...self<DB>(n), style: v as 'classic-dogbone' | 't-bone' | 'minimal' };
@@ -842,7 +944,7 @@ export function editFieldsMechanical(
       if ((node.style ?? 'classic-dogbone') === 't-bone') {
         out.push({
           kind: 'choice', key: 'flip', label: 'Flush wall',
-          options: [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }],
+          options: DOGBONE_FLUSH_WALL_OPTIONS,
           get: n => self<DB>(n).flip ? 'flip' : 'auto',
           set: (n, v) => {
             const next = { ...self<DB>(n) };
