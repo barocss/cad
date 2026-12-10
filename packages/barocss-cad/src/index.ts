@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeColdRoomHeatLoad,
+  type ColdRoomHeatLoadInput,
+  type ColdRoomHeatLoadResult,
+} from './analysis/refrigeration-cold-room-heat-load.js';
