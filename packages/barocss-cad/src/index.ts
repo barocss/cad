@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeIsaAirDensityKgM3,
+  analyzeRotorHoverMomentum,
+  type RotorHoverInput,
+  type RotorHoverResult,
+} from './analysis/helicopter-rotor-hover-momentum.js';
