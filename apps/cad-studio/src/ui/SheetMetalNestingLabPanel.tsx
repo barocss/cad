@@ -28,6 +28,7 @@ import {
 import { LiveSheetNestSection } from './LiveSheetNestSection';
 import { PressBrakeSeqSection } from './PressBrakeSeqSection';
 import { SheetBendTreeSection } from './SheetBendTreeSection';
+import { SheetCornerReliefSection } from './SheetCornerReliefSection';
 
 export interface SheetMetalNestingLabPanelProps {
   doc: StudioDoc;
@@ -35,7 +36,7 @@ export interface SheetMetalNestingLabPanelProps {
 }
 
 type SheetLabTab = 'nesting' | 'springback' | 'deep-draw' | 'press-brake';
-type NestSubMode = 'enclosure' | 'live-nest';
+type NestSubMode = 'enclosure' | 'live-nest' | 'corner-relief';
 
 export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPanelProps) {
   const [tab, setTab] = useState<SheetLabTab>('nesting');
@@ -141,7 +142,7 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
 
       {tab === 'nesting' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -149,7 +150,7 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
               onClick={() => setNestSubMode('enclosure')}
               data-cad-tab="sheet-nest-enclosure"
             >
-              Enclosure Kit
+              Enclosure
             </Button>
             <Button
               type="button"
@@ -158,11 +159,22 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
               onClick={() => setNestSubMode('live-nest')}
               data-cad-tab="sheet-nest-live"
             >
-              Live 2D Nest
+              2D Nest
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={nestSubMode === 'corner-relief' ? 'secondary' : 'outline'}
+              onClick={() => setNestSubMode('corner-relief')}
+              data-cad-tab="sheet-nest-relief"
+            >
+              Relief
             </Button>
           </div>
           {nestSubMode === 'live-nest' ? (
             <LiveSheetNestSection />
+          ) : nestSubMode === 'corner-relief' ? (
+            <SheetCornerReliefSection />
           ) : (
         <div className="flex flex-col gap-2">
           <div className="block-title">SHEET METAL RELIEF &amp; 2D NESTING</div>
