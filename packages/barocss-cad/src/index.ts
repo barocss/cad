@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  buildDhTransform4x4,
+  analyzeRobotManipulator,
+  type RobotJointKind,
+  type DhJointParam,
+  type RobotManipulatorInput,
+  type RobotManipulatorResult,
+} from './analysis/industrial-robot-manipulator.js';
