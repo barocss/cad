@@ -28,6 +28,7 @@ import {
 } from './additiveLpbfPanelModel';
 import { DfmShouldCostSection } from './DfmShouldCostSection';
 import { VoxelSdfSection } from './VoxelSdfSection';
+import { BrepOverhangSection } from './BrepOverhangSection';
 
 export interface AdditiveTpmsSimpLabPanelProps {
   doc: StudioDoc;
@@ -38,6 +39,7 @@ type AdditiveLabTab = 'tpms-simp' | 'metal-lpbf' | 'voxel-sdf' | 'dfm-cost';
 
 export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabPanelProps) {
   const [tab, setTab] = useState<AdditiveLabTab>('tpms-simp');
+  const [lpbfSubMode, setLpbfSubMode] = useState<'window' | 'brep-overhang'>('window');
   const [preset, setPreset] = useState<AdditiveLatticePreset>(ADDITIVE_LATTICE_PRESETS[0]);
   const [report, setReport] = useState<AdditiveTpmsStressReport | null>(null);
 
@@ -191,6 +193,30 @@ export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabP
         </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-additive-lpbf-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={lpbfSubMode === 'window' ? 'secondary' : 'outline'}
+              onClick={() => setLpbfSubMode('window')}
+              data-cad-tab="lpbf-sub-window"
+            >
+              LPBF Window
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={lpbfSubMode === 'brep-overhang' ? 'secondary' : 'outline'}
+              onClick={() => setLpbfSubMode('brep-overhang')}
+              data-cad-tab="lpbf-sub-brep-overhang"
+            >
+              B-Rep Overhang
+            </Button>
+          </div>
+          {lpbfSubMode === 'brep-overhang' ? (
+            <BrepOverhangSection doc={doc} />
+          ) : (
+          <>
           <InspectorSection title="LPBF Rosenthal Melt-Pool Window">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
               <span>Metal Powder Alloy</span>
@@ -358,6 +384,8 @@ export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabP
               </div>
             )}
           </InspectorSection>
+          </>
+          )}
         </div>
       )}
     </div>
