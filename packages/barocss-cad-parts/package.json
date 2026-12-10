@@ -1,0 +1,112 @@
+{
+  "name": "@barocss/cad-parts",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Standard mechanical parts & hardware generators (gears, drives, shafts, bearings, springs, cams, O-rings, connectors, ISO fits, hex standoffs) with PartOperationRegistry plugin support built on @barocss/cad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-parts"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-parts#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./gears": {
+      "types": "./src/gears.ts",
+      "import": "./src/gears.ts"
+    },
+    "./drives": {
+      "types": "./src/drives.ts",
+      "import": "./src/drives.ts"
+    },
+    "./shafts": {
+      "types": "./src/shafts.ts",
+      "import": "./src/shafts.ts"
+    },
+    "./hardware": {
+      "types": "./src/hardware.ts",
+      "import": "./src/hardware.ts"
+    },
+    "./mechanisms": {
+      "types": "./src/mechanisms.ts",
+      "import": "./src/mechanisms.ts"
+    },
+    "./fits": {
+      "types": "./src/fits.ts",
+      "import": "./src/fits.ts"
+    },
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./gears": {
+        "types": "./dist/gears.d.ts",
+        "import": "./dist/gears.js"
+      },
+      "./drives": {
+        "types": "./dist/drives.d.ts",
+        "import": "./dist/drives.js"
+      },
+      "./shafts": {
+        "types": "./dist/shafts.d.ts",
+        "import": "./dist/shafts.js"
+      },
+      "./hardware": {
+        "types": "./dist/hardware.d.ts",
+        "import": "./dist/hardware.js"
+      },
+      "./mechanisms": {
+        "types": "./dist/mechanisms.d.ts",
+        "import": "./dist/mechanisms.js"
+      },
+      "./fits": {
+        "types": "./dist/fits.d.ts",
+        "import": "./dist/fits.js"
+      },
+      "./registry": {
+        "types": "./dist/registry.d.ts",
+        "import": "./dist/registry.js"
+      }
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-parts.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

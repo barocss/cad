@@ -1,0 +1,17 @@
+export {
+  fitTableProblem,
+  lookupFit,
+  fitLimits,
+  checkFit,
+  isHoleClass,
+  FitError,
+  type FitErrorCode,
+  type FitSource,
+  type FitRow,
+  type FitTable,
+  type FitLimit,
+  type FitLimits,
+  type FitFace,
+  type FitCondition,
+  type FitCheck,
+} from '@barocss/cad';

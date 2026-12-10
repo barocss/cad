@@ -37,6 +37,7 @@ const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 const LIBRARIES = [
   { id: 'barocss-cad', dir: 'packages/barocss-cad', tsconfig: 'tsconfig.json', deps: [] },
   { id: 'barocss-cad-cae', dir: 'packages/barocss-cad-cae', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
+  { id: 'barocss-cad-parts', dir: 'packages/barocss-cad-parts', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-studio-ui', dir: 'packages/barocss-studio-ui', tsconfig: 'tsconfig.json', deps: [] },
   { id: 'barocss-cad-projection', dir: 'packages/barocss-cad-projection', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-physics', dir: 'packages/barocss-physics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },

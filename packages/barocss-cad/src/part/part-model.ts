@@ -85,6 +85,7 @@ import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from 
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
+import { getPartOperation, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
 import { shellOperation, brepBodies } from './part-shell.js';
 import { bandOperation } from './part-band.js';
@@ -1999,7 +2000,38 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'chamfer': case 'fillet': return finishOperation(f, t, HELPERS);
   }
-  return fail('INPUT', `unknown feature kind ${String((f as { kind?: unknown }).kind)}`);
+  const kind = String((f as { kind?: unknown }).kind);
+  const registered = getPartOperation(kind);
+  if (registered) {
+    const ctx: PartOperationContext = {
+      id: f.id,
+      at,
+      dim,
+      xy,
+      xyz,
+      targetBreps: (refValue, name) => solids(refValue, name).map(p => brepOf(p, at)),
+      referencedBreps: (refValue, name) => {
+        const looked = ref(refValue, name);
+        if (looked.result.kind !== 'solid') {
+          return fail('REFERENCE', `${name}: ${looked.id} is a ${looked.result.kind}, not a solid`);
+        }
+        const parts = looked.part === null ? looked.result.parts : [looked.result.parts[looked.part]];
+        return parts.filter(p => !empty(p.solid)).map(p => brepOf(p, at));
+      },
+      isRecord,
+      fail,
+    };
+    const run = registered.handler(f, ctx);
+    return () => {
+      const produced = run();
+      const breps = 'breps' in produced ? produced.breps : [produced.brep];
+      if (!breps.length) {
+        return fail('GEOMETRY', `registered feature ${kind} produced no solid bodies`);
+      }
+      return { kind: 'solid', parts: breps.map(brep => ({ solid: { kind: 'brep' as const, brep } })) };
+    };
+  }
+  return fail('INPUT', `unknown feature kind ${kind}`);
 }
 
 function draftSectionEdge(outer: CurveSegment2[], a: XY, b: XY, tag: string): void {

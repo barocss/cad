@@ -315,6 +315,19 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
 
+  packages/barocss-cad-parts:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/barocss-cad-projection:
     dependencies:
       '@barocss/cad':
