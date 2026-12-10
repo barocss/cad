@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InspectorSection, MetricCard, MetricGrid } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -10,8 +11,10 @@ import {
   getFdtdPreset,
   type FdtdPresetId,
 } from './spectralFdtdMbdPanelModel';
+import { Fdtd2dAntennaSection } from './Fdtd2dAntennaSection';
 
 export function FdtdAntennaSection() {
+  const [fdtdMode, setFdtdMode] = useState<'1d-yee' | '2d-fdtd'>('1d-yee');
   const initFdtd = FDTD_PRESETS[0];
   const [presetId, setPresetId] = useState<FdtdPresetId>(initFdtd.id);
   const [sigma, setSigma] = useState<number>(initFdtd.spec.shieldConductivitySPerM);
@@ -56,6 +59,30 @@ export function FdtdAntennaSection() {
   }, []);
 
   return (
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={fdtdMode === '1d-yee' ? 'secondary' : 'outline'}
+          onClick={() => setFdtdMode('1d-yee')}
+          data-cad-tab="fdtd-sub-1d"
+        >
+          1D Yee
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={fdtdMode === '2d-fdtd' ? 'secondary' : 'outline'}
+          onClick={() => setFdtdMode('2d-fdtd')}
+          data-cad-tab="fdtd-sub-2d-patch"
+        >
+          2D FDTD &amp; Patch
+        </Button>
+      </div>
+      {fdtdMode === '2d-fdtd' ? (
+        <Fdtd2dAntennaSection />
+      ) : (
     <InspectorSection
       title="1D Yee-FDTD Maxwell &amp; Dipole Pattern"
       meta={
@@ -154,5 +181,7 @@ export function FdtdAntennaSection() {
         </MetricGrid>
       )}
     </InspectorSection>
+      )}
+    </div>
   );
 }
