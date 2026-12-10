@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeGeometricBucklingCm2,
+  analyzeNuclearNeutronicsDiffusion,
+  type ReactorCoreGeometry,
+  type CriticalityState,
+  type NuclearDiffusionInput,
+  type NuclearDiffusionResult,
+} from './analysis/nuclear-neutronics-diffusion.js';
