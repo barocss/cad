@@ -25,13 +25,14 @@ import {
   runSheetDeepDrawCalculation,
   runSheetSpringbackCalculation,
 } from './sheetFormingPanelModel';
+import { PressBrakeSeqSection } from './PressBrakeSeqSection';
 
 export interface SheetMetalNestingLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type SheetLabTab = 'nesting' | 'springback' | 'deep-draw';
+type SheetLabTab = 'nesting' | 'springback' | 'deep-draw' | 'press-brake';
 
 export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPanelProps) {
   const [tab, setTab] = useState<SheetLabTab>('nesting');
@@ -108,21 +109,28 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
           onClick={() => setTab('nesting')}
           cadTabId="sheet-nesting"
         >
-          Nesting
+          Nest
         </DockTab>
         <DockTab
           active={tab === 'springback'}
           onClick={() => setTab('springback')}
           cadTabId="sheet-springback"
         >
-          Springback
+          Spring
         </DockTab>
         <DockTab
           active={tab === 'deep-draw'}
           onClick={() => setTab('deep-draw')}
           cadTabId="sheet-deep-draw"
         >
-          Deep Draw
+          Draw
+        </DockTab>
+        <DockTab
+          active={tab === 'press-brake'}
+          onClick={() => setTab('press-brake')}
+          cadTabId="sheet-press-brake"
+        >
+          Brake
         </DockTab>
       </DockTabs>
 
@@ -325,7 +333,7 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
             </InspectorSection>
           )}
         </div>
-      ) : (
+      ) : tab === 'deep-draw' ? (
         <div className="flex flex-col gap-2.5" data-sheet-deep-draw-panel="true">
           <InspectorSection title="Deep-Drawing Cup &amp; Multi-Stage Redraw">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -464,6 +472,8 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
             </InspectorSection>
           )}
         </div>
+      ) : (
+        <PressBrakeSeqSection />
       )}
     </div>
   );
