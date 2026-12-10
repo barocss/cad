@@ -28,13 +28,14 @@ import {
   runGdtVirtualConditionCalc,
 } from './gdtY145PanelModel';
 import { LiveDrawingInterchangeSection } from './LiveDrawingInterchangeSection';
+import { BrepRevisionDiffSection } from './BrepRevisionDiffSection';
 
 export interface AssociativeDrawingLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type DrawingLabTab = 'live-sheet' | 'drawing' | 'gdt-y145';
+type DrawingLabTab = 'live-sheet' | 'drawing' | 'gdt-y145' | 'rev-diff';
 
 export function AssociativeDrawingLabPanel({ doc, onCommit }: AssociativeDrawingLabPanelProps) {
   const [tab, setTab] = useState<DrawingLabTab>('live-sheet');
@@ -107,14 +108,14 @@ export function AssociativeDrawingLabPanel({ doc, onCommit }: AssociativeDrawing
           onClick={() => setTab('live-sheet')}
           cadTabId="drawing-live-sheet"
         >
-          Live Sheet
+          Live
         </DockTab>
         <DockTab
           active={tab === 'drawing'}
           onClick={() => setTab('drawing')}
           cadTabId="drawing-sheet"
         >
-          Flange 2D
+          Flange
         </DockTab>
         <DockTab
           active={tab === 'gdt-y145'}
@@ -122,6 +123,13 @@ export function AssociativeDrawingLabPanel({ doc, onCommit }: AssociativeDrawing
           cadTabId="drawing-gdt-y145"
         >
           GD&amp;T
+        </DockTab>
+        <DockTab
+          active={tab === 'rev-diff'}
+          onClick={() => setTab('rev-diff')}
+          cadTabId="drawing-rev-diff"
+        >
+          Diff
         </DockTab>
       </DockTabs>
 
@@ -183,6 +191,8 @@ export function AssociativeDrawingLabPanel({ doc, onCommit }: AssociativeDrawing
             </div>
           )}
         </div>
+      ) : tab === 'rev-diff' ? (
+        <BrepRevisionDiffSection doc={doc} onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-2.5" data-gdt-y145-panel="true">
           <InspectorSection title="Feature of Size Virtual Condition">
