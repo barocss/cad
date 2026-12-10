@@ -1,5 +1,10 @@
 import { useMemo, useState } from 'react';
-import type { BatteryCellChemistry, HeatExchangerLmtdSpec } from '@barocss/cad-cae/multiphysics';
+import type {
+  BatteryCellChemistry,
+  HeatExchangerLmtdSpec,
+  HeatPipeFluid,
+  HeatPipeWickType,
+} from '@barocss/cad-cae/multiphysics';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -19,13 +24,25 @@ import {
   runBatteryPackThermalCalc,
   runHeatExchangerLmtdCalc,
 } from './batteryHxThermalPanelModel';
+import {
+  HEAT_PIPE_FLUID_OPTIONS,
+  HEAT_PIPE_PRESETS,
+  HEAT_PIPE_WICK_OPTIONS,
+  TEC_PRESETS,
+  evaluateHeatPipePanel,
+  evaluateTecPanel,
+  getHeatPipePreset,
+  getTecPreset,
+  type HeatPipePresetId,
+  type TecPresetId,
+} from './tecHeatPipePanelModel';
 
 export interface BatteryHxThermalLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type ThermalTab = 'battery-pack' | 'heat-exchanger';
+type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe';
 
 export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) {
   const [tab, setTab] = useState<ThermalTab>('battery-pack');
@@ -60,6 +77,43 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
   const [heatDutyKw, setHeatDutyKw] = useState<number>(initHx.heatDutyKw);
   const [uClean, setUClean] = useState<number>(initHx.overallUValueWPerM2K);
   const [foulingM2KPerW, setFoulingM2KPerW] = useState<number>(initHx.foulingFactorM2KPerW);
+
+  // Thermoelectric Peltier Cooler (TEC) & Heat Pipe inputs (#3088)
+  const initTec = TEC_PRESETS[0];
+  const [tecPresetId, setTecPresetId] = useState<TecPresetId>(initTec.id);
+  const [tecCurrentA, setTecCurrentA] = useState<number>(initTec.currentA);
+  const [tecLoadW, setTecLoadW] = useState<number>(initTec.coldSideLoadW);
+  const [tecAmbientC, setTecAmbientC] = useState<number>(initTec.ambientTempC);
+  const [tecHeatsinkKW, setTecHeatsinkKW] = useState<number>(initTec.heatsinkResistanceKPerW);
+
+  const initPipe = HEAT_PIPE_PRESETS[0];
+  const [pipePresetId, setPipePresetId] = useState<HeatPipePresetId>(initPipe.id);
+  const [pipeFluid, setPipeFluid] = useState<HeatPipeFluid>(initPipe.input.fluid);
+  const [pipeWick, setPipeWick] = useState<HeatPipeWickType>(initPipe.input.wickType);
+  const [pipeLoadW, setPipeLoadW] = useState<number>(initPipe.input.appliedHeatLoadW);
+  const [pipeTempC, setPipeTempC] = useState<number>(initPipe.input.operatingTempC);
+  const [pipeOdMm, setPipeOdMm] = useState<number>(initPipe.input.outerDiameterMM);
+  const [pipeTiltDeg, setPipeTiltDeg] = useState<number>(initPipe.input.tiltAngleDeg ?? 0);
+
+  const applyTecPreset = (id: TecPresetId) => {
+    const p = getTecPreset(id);
+    setTecPresetId(p.id);
+    setTecCurrentA(p.currentA);
+    setTecLoadW(p.coldSideLoadW);
+    setTecAmbientC(p.ambientTempC);
+    setTecHeatsinkKW(p.heatsinkResistanceKPerW);
+  };
+
+  const applyPipePreset = (id: HeatPipePresetId) => {
+    const p = getHeatPipePreset(id);
+    setPipePresetId(p.id);
+    setPipeFluid(p.input.fluid);
+    setPipeWick(p.input.wickType);
+    setPipeLoadW(p.input.appliedHeatLoadW);
+    setPipeTempC(p.input.operatingTempC);
+    setPipeOdMm(p.input.outerDiameterMM);
+    setPipeTiltDeg(p.input.tiltAngleDeg ?? 0);
+  };
 
   const applyBatPreset = (id: string) => {
     setBatPresetId(id);
@@ -141,6 +195,39 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
     }
   }, [arrangement, hotInC, hotOutC, coldInC, coldOutC, heatDutyKw, uClean, foulingM2KPerW]);
 
+  const tecRes = useMemo(() => {
+    try {
+      const p = getTecPreset(tecPresetId);
+      return evaluateTecPanel(
+        p.datasheet,
+        Math.max(0.1, tecCurrentA),
+        Math.max(0, tecLoadW),
+        tecAmbientC,
+        Math.max(0.05, tecHeatsinkKW),
+        p.maxHotSideTempC,
+      );
+    } catch {
+      return null;
+    }
+  }, [tecPresetId, tecCurrentA, tecLoadW, tecAmbientC, tecHeatsinkKW]);
+
+  const pipeRes = useMemo(() => {
+    try {
+      const base = getHeatPipePreset(pipePresetId).input;
+      return evaluateHeatPipePanel({
+        ...base,
+        fluid: pipeFluid,
+        wickType: pipeWick,
+        appliedHeatLoadW: Math.max(1, pipeLoadW),
+        operatingTempC: pipeTempC,
+        outerDiameterMM: Math.max(4, pipeOdMm),
+        tiltAngleDeg: pipeTiltDeg,
+      });
+    } catch {
+      return null;
+    }
+  }, [pipePresetId, pipeFluid, pipeWick, pipeLoadW, pipeTempC, pipeOdMm, pipeTiltDeg]);
+
   return (
     <div className="flex flex-col gap-2.5" data-cad-panel="battery-hx-thermal">
       <DockTabs>
@@ -149,14 +236,21 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
           onClick={() => setTab('battery-pack')}
           cadTabId="thermal-battery-pack"
         >
-          EV Battery Pack
+          Battery
         </DockTab>
         <DockTab
           active={tab === 'heat-exchanger'}
           onClick={() => setTab('heat-exchanger')}
           cadTabId="thermal-heat-exchanger"
         >
-          Heat Exchanger LMTD
+          HX LMTD
+        </DockTab>
+        <DockTab
+          active={tab === 'tec-pipe'}
+          onClick={() => setTab('tec-pipe')}
+          cadTabId="thermal-tec-pipe"
+        >
+          TEC/Pipe
         </DockTab>
       </DockTabs>
 
@@ -307,7 +401,7 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'heat-exchanger' ? (
         <div className="flex flex-col gap-2.5" data-hx-lmtd-panel="true">
           <InspectorSection
             title="ASME TEMA Heat Exchanger LMTD"
@@ -436,6 +530,243 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
                 />
                 <MetricCard label="Clean Area" value={`${hxRes.cleanAreaM2.toFixed(2)} m²`} />
                 <MetricCard label="TEMA F-Factor" value={hxRes.correctionFactorF.toFixed(3)} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-tec-heatpipe-panel="true">
+          <InspectorSection
+            title="Peltier TEC + Coupled Heatsink"
+            meta={
+              tecRes && (
+                <Badge
+                  variant={tecRes.coupled.withinHotSideLimit ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {tecRes.coupled.withinHotSideLimit
+                    ? `COP ${tecRes.coupled.cop.toFixed(2)}`
+                    : 'OVER-TEMP'}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                TEC Module Preset
+                <NativeSelect
+                  aria-label="TEC Module Preset"
+                  value={tecPresetId}
+                  onChange={(e) => applyTecPreset(e.target.value as TecPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {TEC_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Drive I (A)
+                  <Input
+                    type="number"
+                    min="0.1"
+                    step="0.4"
+                    value={tecCurrentA}
+                    onChange={(e) => setTecCurrentA(Math.max(0.1, Number(e.target.value) || 2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Cold Load (W)
+                  <Input
+                    type="number"
+                    min="0"
+                    step="2"
+                    value={tecLoadW}
+                    onChange={(e) => setTecLoadW(Math.max(0, Number(e.target.value) || 0))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Ambient (°C)
+                  <Input
+                    type="number"
+                    step="2"
+                    value={tecAmbientC}
+                    onChange={(e) => setTecAmbientC(Number(e.target.value) || 25)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Sink R_hs (K/W)
+                  <Input
+                    type="number"
+                    min="0.05"
+                    step="0.05"
+                    value={tecHeatsinkKW}
+                    onChange={(e) => setTecHeatsinkKW(Math.max(0.05, Number(e.target.value) || 0.5))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {tecRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Cold / Hot Side"
+                  value={`${tecRes.coupled.coldSideTempC.toFixed(1)} / ${tecRes.coupled.hotSideTempC.toFixed(1)} °C`}
+                  wide
+                />
+                <MetricCard label="Delta-T" value={`${tecRes.coupled.deltaTK.toFixed(1)} K`} />
+                <MetricCard
+                  label="Elec V / P"
+                  value={`${tecRes.coupled.voltageV.toFixed(1)} V · ${tecRes.coupled.electricalPowerW.toFixed(1)} W`}
+                />
+                <MetricCard
+                  label="Hot Reject Q_h"
+                  value={`${tecRes.coupled.hotSideRejectionW.toFixed(1)} W`}
+                />
+                <MetricCard label="Module ZT_ref" value={tecRes.params.ztAtRef.toFixed(2)} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Heat Pipe 5-Limit Transport Solver"
+            meta={
+              pipeRes && (
+                <Badge
+                  variant={pipeRes.withinTransportLimits ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {pipeRes.withinTransportLimits
+                    ? `SF ${pipeRes.safetyFactor.toFixed(2)}× · ${pipeRes.governingLimit}`
+                    : `DRYOUT (${pipeRes.governingLimit})`}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Heat Pipe Preset
+                <NativeSelect
+                  aria-label="Heat Pipe Preset"
+                  value={pipePresetId}
+                  onChange={(e) => applyPipePreset(e.target.value as HeatPipePresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {HEAT_PIPE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Working Fluid
+                <NativeSelect
+                  aria-label="Heat Pipe Working Fluid"
+                  value={pipeFluid}
+                  onChange={(e) => setPipeFluid(e.target.value as HeatPipeFluid)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {HEAT_PIPE_FLUID_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Wick Structure
+                <NativeSelect
+                  aria-label="Heat Pipe Wick Structure"
+                  value={pipeWick}
+                  onChange={(e) => setPipeWick(e.target.value as HeatPipeWickType)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {HEAT_PIPE_WICK_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Heat Load (W)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="5"
+                    value={pipeLoadW}
+                    onChange={(e) => setPipeLoadW(Math.max(1, Number(e.target.value) || 30))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Op. Temp (°C)
+                  <Input
+                    type="number"
+                    step="5"
+                    value={pipeTempC}
+                    onChange={(e) => setPipeTempC(Number(e.target.value) || 60)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Outer Ø (mm)
+                  <Input
+                    type="number"
+                    min="4"
+                    step="1"
+                    value={pipeOdMm}
+                    onChange={(e) => setPipeOdMm(Math.max(4, Number(e.target.value) || 8))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Tilt (° +up)
+                  <Input
+                    type="number"
+                    min="-90"
+                    max="90"
+                    step="5"
+                    value={pipeTiltDeg}
+                    onChange={(e) => setPipeTiltDeg(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {pipeRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Max Transport Q"
+                  value={`${pipeRes.maxHeatTransportW.toFixed(1)} W`}
+                />
+                <MetricCard
+                  label="Capillary Limit"
+                  value={`${pipeRes.capillaryLimitW.toFixed(1)} W`}
+                />
+                <MetricCard
+                  label="Thermal Drop / R"
+                  value={`${pipeRes.temperatureDropC.toFixed(1)} °C · ${pipeRes.thermalResistanceKPerW.toFixed(3)} K/W`}
+                  wide
+                />
+                <MetricCard
+                  label="Eff. Axial k_eff"
+                  value={`${(pipeRes.effectiveAxialConductivityWPerMK / 1000).toFixed(1)}k W/mK`}
+                />
+                <MetricCard
+                  label="Boiling Limit"
+                  value={`${pipeRes.boilingLimitW.toFixed(0)} W`}
+                />
               </MetricGrid>
             )}
           </InspectorSection>
