@@ -13,7 +13,8 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 12px var(--sans); overflow: hidden; }
+html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 12px var(--sans); overflow: hidden; user-select: none; -webkit-user-select: none; }
+input, textarea, [contenteditable='true'], pre, code, .chat-msg, .instant-user-bubble, .selectable-text { user-select: text; -webkit-user-select: text; }
 button { font: inherit; color: inherit; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .ui-icon { display: inline-block; vertical-align: middle; flex: none; width: 19px; height: 19px; }
@@ -24,7 +25,25 @@ button { font: inherit; color: inherit; }
 .grow { flex-grow: 1; }
 .kbd { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 3px; border: 1px solid #4a4d53; background: #2a2c30; font: 500 10px var(--mono); color: #b7bbc2; }
 
-.studio { position: relative; width: 100vw; height: 100vh; display: flex; }
+.studio {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.studio input,
+.studio textarea,
+.studio [contenteditable='true'],
+.studio pre,
+.studio code,
+.studio .chat-msg,
+.studio .instant-user-bubble,
+.studio .selectable-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
 /* (G12a: the three columns — the chat column, then the stage: the top bar, the viewport and everything placed over it,
    positioned in the stage as they were in the window.) */
 .stage { position: relative; flex: 1 1 auto; min-width: 0; height: 100vh; overflow: hidden; }
