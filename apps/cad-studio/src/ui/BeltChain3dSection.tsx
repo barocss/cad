@@ -226,8 +226,8 @@ export function BeltChain3dSection({ onCommit }: BeltChain3dSectionProps) {
 
         <MetricGrid>
           <MetricCard
-            label="Pitch Ø1 / Ø2"
-            value={`${evalRes.driverPitchDiaMM.toFixed(1)} / ${evalRes.drivenPitchDiaMM.toFixed(1)} mm`}
+            label="Pitch Ø1 / Ø2 (mm)"
+            value={`${evalRes.driverPitchDiaMM.toFixed(1)} / ${evalRes.drivenPitchDiaMM.toFixed(1)}`}
           />
           <MetricCard
             label="Wrap θ₁ / θ₂"

@@ -167,7 +167,7 @@ export function buildCamMotionSvg(spec: CamSpec, report: CamReport): string {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 108" width="300" height="108">
   <rect x="0" y="0" width="300" height="108" rx="4" fill="#14171c" />
-  <text x="12" y="14" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="8.8">Follower Lift s(θ) [Blue] &amp; Vel v(θ) [Cyan] · φ_max ${report.pressureAngle.max.toFixed(1)}°</text>
+  <text x="12" y="14" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="8.6">Lift s(θ) [Blue] · Vel v(θ) [Cyan] · φ_max ${report.pressureAngle.max.toFixed(1)}°</text>
   <line x1="${x0}" y1="56" x2="${x0 + plotW}" y2="56" stroke="#334155" stroke-dasharray="3,2" stroke-width="0.9" />
   <line x1="${x0}" y1="86" x2="${x0 + plotW}" y2="86" stroke="#334155" stroke-width="1" />
   <polyline fill="none" stroke="#38bdf8" stroke-width="1.2" stroke-opacity="0.7" points="${vPoly}" />

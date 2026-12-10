@@ -288,8 +288,8 @@ export function SteppedShaft3dSection({ onCommit }: SteppedShaft3dSectionProps) 
             value={`${evalResult.report?.keyseats.length ?? 0} key · ${evalResult.report?.grooves.length ?? 0} grv`}
           />
           <MetricCard
-            label="Holes / Shoulders"
-            value={`${evalResult.report?.holes.length ?? 0} hole · ${evalResult.report?.shoulders.length ?? 0} shld`}
+            label="Holes / Shld"
+            value={`${evalResult.report?.holes.length ?? 0}H · ${evalResult.report?.shoulders.length ?? 0}S`}
           />
           <MetricCard
             label="Est. Steel Mass"

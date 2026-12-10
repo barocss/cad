@@ -211,7 +211,7 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
           onClick={() => setTab('bevel-ring')}
           cadTabId="bc-bevel-ring"
         >
-          Bevel/Ring
+          Bevel
         </DockTab>
       </DockTabs>
 

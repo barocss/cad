@@ -79,9 +79,9 @@ export function KicadPcbSection({ onCommit }: KicadPcbSectionProps) {
 
         <div className="rounded-md border border-[var(--line-soft)] bg-[var(--panel-2)] p-2">
           <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--muted)]">
-            <span>2D Board Outline · Copper · Drills</span>
-            <span className="font-mono text-[var(--ink)]">
-              {evalRes.widthMM.toFixed(1)}×{evalRes.heightMM.toFixed(1)}×{evalRes.thicknessMM.toFixed(1)} mm
+            <span>2D PCB · Copper · Drills</span>
+            <span className="whitespace-nowrap font-mono text-[var(--ink)]">
+              {evalRes.widthMM.toFixed(0)}×{evalRes.heightMM.toFixed(0)}×{evalRes.thicknessMM.toFixed(1)} mm
             </span>
           </div>
           <svg
@@ -161,7 +161,7 @@ export function KicadPcbSection({ onCommit }: KicadPcbSectionProps) {
           />
           <MetricCard
             label="Drills / Parts"
-            value={`${evalRes.holeCount} drill · ${evalRes.componentCount} cmp`}
+            value={`${evalRes.holeCount}d · ${evalRes.componentCount} cmp`}
           />
           <MetricCard
             label="GLB Payload"
