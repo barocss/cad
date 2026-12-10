@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAci318CorbelMaxShearKN,
+  analyzeConcreteCorbelAci318,
+  type ConcreteCorbelInput,
+  type ConcreteCorbelResult,
+} from './analysis/concrete-corbel-bracket-aci318.js';
