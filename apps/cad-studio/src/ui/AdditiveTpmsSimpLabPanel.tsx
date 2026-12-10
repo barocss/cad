@@ -26,6 +26,7 @@ import {
   getLpbfAlloyOption,
   runLpbfProcessAnalysis,
 } from './additiveLpbfPanelModel';
+import { DfmShouldCostSection } from './DfmShouldCostSection';
 import { VoxelSdfSection } from './VoxelSdfSection';
 
 export interface AdditiveTpmsSimpLabPanelProps {
@@ -33,7 +34,7 @@ export interface AdditiveTpmsSimpLabPanelProps {
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type AdditiveLabTab = 'tpms-simp' | 'metal-lpbf' | 'voxel-sdf';
+type AdditiveLabTab = 'tpms-simp' | 'metal-lpbf' | 'voxel-sdf' | 'dfm-cost';
 
 export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabPanelProps) {
   const [tab, setTab] = useState<AdditiveLabTab>('tpms-simp');
@@ -110,18 +111,27 @@ export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabP
           onClick={() => setTab('metal-lpbf')}
           cadTabId="additive-metal-lpbf"
         >
-          LPBF DfAM
+          LPBF
         </DockTab>
         <DockTab
           active={tab === 'voxel-sdf'}
           onClick={() => setTab('voxel-sdf')}
           cadTabId="additive-voxel-sdf"
         >
-          Voxel SDF
+          Voxel
+        </DockTab>
+        <DockTab
+          active={tab === 'dfm-cost'}
+          onClick={() => setTab('dfm-cost')}
+          cadTabId="additive-dfm-cost"
+        >
+          Cost
         </DockTab>
       </DockTabs>
 
-      {tab === 'voxel-sdf' ? (
+      {tab === 'dfm-cost' ? (
+        <DfmShouldCostSection doc={doc} />
+      ) : tab === 'voxel-sdf' ? (
         <VoxelSdfSection doc={doc} onCommit={onCommit} />
       ) : tab === 'tpms-simp' ? (
         <div className="flex flex-col gap-2">
