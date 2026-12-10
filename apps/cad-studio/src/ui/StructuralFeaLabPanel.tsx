@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type {
   FractureCrackGeometryKind,
   MeanStressCorrectionKind,
+  PlateSupportKind,
   StrainRosetteKind,
 } from '@barocss/cad-cae/structural';
 import {
@@ -43,13 +44,27 @@ import {
   runStrainRosetteDecode,
   runStressTensorAnalysis,
 } from './stressRosettePanelModel';
+import {
+  BREDT_TORSION_PRESETS,
+  CURVED_BEAM_PRESETS,
+  FLAT_PLATE_PRESETS,
+  evaluateBredtTorsionPanel,
+  evaluateCurvedBeamPanel,
+  evaluateFlatPlatePanel,
+  getBredtTorsionPreset,
+  getCurvedBeamPreset,
+  getFlatPlatePreset,
+  type BredtTorsionPresetId,
+  type CurvedBeamPresetId,
+  type FlatPlatePresetId,
+} from './platesCurvedBeamsPanelModel';
 
 export interface StructuralFeaLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type StructuralLabTab = 'fea' | 'fatigue-fracture' | 'stress-rosette';
+type StructuralLabTab = 'fea' | 'fatigue-fracture' | 'stress-rosette' | 'plates-beams';
 
 export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) {
   const [tab, setTab] = useState<StructuralLabTab>('fea');
@@ -84,6 +99,49 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
   const [epsA, setEpsA] = useState<number>(initRosette.epsA_uE);
   const [epsB, setEpsB] = useState<number>(initRosette.epsB_uE);
   const [epsC, setEpsC] = useState<number>(initRosette.epsC_uE);
+
+  // Roark Plates, Winkler-Bach Curved Beam & Bredt Torsion state (#3098)
+  const initPlate = FLAT_PLATE_PRESETS[0];
+  const [platePresetId, setPlatePresetId] = useState<FlatPlatePresetId>(initPlate.id);
+  const [plateSupport, setPlateSupport] = useState<PlateSupportKind>(initPlate.spec.support);
+  const [plateThickMM, setPlateThickMM] = useState<number>(initPlate.spec.thicknessMM);
+  const [platePressMPa, setPlatePressMPa] = useState<number>(initPlate.spec.pressureMPa ?? 0.4);
+
+  const initCurve = CURVED_BEAM_PRESETS[0];
+  const [curvePresetId, setCurvePresetId] = useState<CurvedBeamPresetId>(initCurve.id);
+  const [curveRiMM, setCurveRiMM] = useState<number>(initCurve.spec.innerRadiusMM);
+  const [curveMomentNm, setCurveMomentNm] = useState<number>(initCurve.spec.bendingMomentNmm / 1000);
+  const [curveAxialKN, setCurveAxialKN] = useState<number>((initCurve.spec.axialForceN ?? 0) / 1000);
+
+  const initBredt = BREDT_TORSION_PRESETS[0];
+  const [bredtPresetId, setBredtPresetId] = useState<BredtTorsionPresetId>(initBredt.id);
+  const [bredtWallMM, setBredtWallMM] = useState<number>(initBredt.wallThicknessMM);
+  const [bredtTorqueNm, setBredtTorqueNm] = useState<number>(initBredt.torqueNm);
+  const [bredtLenMM, setBredtLenMM] = useState<number>(initBredt.lengthMM);
+
+  const applyPlatePreset = (id: FlatPlatePresetId) => {
+    const p = getFlatPlatePreset(id);
+    setPlatePresetId(p.id);
+    setPlateSupport(p.spec.support);
+    setPlateThickMM(p.spec.thicknessMM);
+    setPlatePressMPa(p.spec.pressureMPa ?? 0.35);
+  };
+
+  const applyCurvePreset = (id: CurvedBeamPresetId) => {
+    const p = getCurvedBeamPreset(id);
+    setCurvePresetId(p.id);
+    setCurveRiMM(p.spec.innerRadiusMM);
+    setCurveMomentNm(p.spec.bendingMomentNmm / 1000);
+    setCurveAxialKN((p.spec.axialForceN ?? 0) / 1000);
+  };
+
+  const applyBredtPreset = (id: BredtTorsionPresetId) => {
+    const p = getBredtTorsionPreset(id);
+    setBredtPresetId(p.id);
+    setBredtWallMM(p.wallThicknessMM);
+    setBredtTorqueNm(p.torqueNm);
+    setBredtLenMM(p.lengthMM);
+  };
 
   const applyStressPreset = (id: string) => {
     setStressPresetId(id);
@@ -173,6 +231,46 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
     }
   }, [rosetteType, rosetteMaterialId, epsA, epsB, epsC]);
 
+  const plateRes = useMemo(() => {
+    try {
+      return evaluateFlatPlatePanel(
+        platePresetId,
+        plateSupport,
+        Math.max(0.2, plateThickMM),
+        Math.max(0.01, platePressMPa),
+      );
+    } catch {
+      return null;
+    }
+  }, [platePresetId, plateSupport, plateThickMM, platePressMPa]);
+
+  const curveRes = useMemo(() => {
+    try {
+      return evaluateCurvedBeamPanel(
+        curvePresetId,
+        Math.max(5, curveRiMM),
+        curveMomentNm,
+        curveAxialKN,
+      );
+    } catch {
+      return null;
+    }
+  }, [curvePresetId, curveRiMM, curveMomentNm, curveAxialKN]);
+
+  const bredtRes = useMemo(() => {
+    try {
+      const p = getBredtTorsionPreset(bredtPresetId);
+      return evaluateBredtTorsionPanel(
+        p,
+        Math.max(0.3, bredtWallMM),
+        Math.max(1, bredtTorqueNm),
+        Math.max(50, bredtLenMM),
+      );
+    } catch {
+      return null;
+    }
+  }, [bredtPresetId, bredtWallMM, bredtTorqueNm, bredtLenMM]);
+
   const loadScenario = (next: StructuralFeaScenarioSpec) => {
     setScenario(next);
     onCommit(buildStructuralFeaStudioDoc(next), true);
@@ -205,7 +303,14 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
           onClick={() => setTab('stress-rosette')}
           cadTabId="structural-stress-rosette"
         >
-          Stress &amp; Rosette
+          Stress
+        </DockTab>
+        <DockTab
+          active={tab === 'plates-beams'}
+          onClick={() => setTab('plates-beams')}
+          cadTabId="structural-plates-beams"
+        >
+          Plates
         </DockTab>
       </DockTabs>
 
@@ -436,7 +541,7 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
             </>
           )}
         </div>
-      ) : (
+      ) : tab === 'stress-rosette' ? (
         <div className="flex flex-col gap-2.5" data-stress-rosette-panel="true">
           <InspectorSection
             title="3D Cauchy Stress Tensor"
@@ -699,6 +804,271 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
                 <MetricCard
                   label="Plane-Stress σvm"
                   value={`${rosetteReport.result.vonMisesStressMPa.toFixed(1)} MPa`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-plates-beams-panel="true">
+          <InspectorSection
+            title="Roark Flat Plate Bending"
+            meta={
+              plateRes && (
+                <Badge
+                  variant={
+                    plateRes.yieldSafetyFactor >= 1.5 && plateRes.validSmallDeflectionRegime
+                      ? 'secondary'
+                      : 'warn'
+                  }
+                  className="font-mono text-[10px]"
+                >
+                  SF {plateRes.yieldSafetyFactor.toFixed(2)}×
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Plate Preset
+                <NativeSelect
+                  aria-label="Flat Plate Preset"
+                  value={platePresetId}
+                  onChange={(e) => applyPlatePreset(e.target.value as FlatPlatePresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {FLAT_PLATE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="flex gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={plateSupport === 'clamped' ? 'secondary' : 'outline'}
+                  onClick={() => setPlateSupport('clamped')}
+                  className="flex-1"
+                >
+                  Clamped
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={plateSupport === 'simply-supported' ? 'secondary' : 'outline'}
+                  onClick={() => setPlateSupport('simply-supported')}
+                  className="flex-1"
+                >
+                  Simply Supp.
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Thick t (mm)
+                  <Input
+                    type="number"
+                    min="0.2"
+                    step="1"
+                    value={plateThickMM}
+                    onChange={(e) => setPlateThickMM(Math.max(0.2, Number(e.target.value) || 5))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Pressure q (MPa)
+                  <Input
+                    type="number"
+                    min="0.01"
+                    step="0.05"
+                    value={platePressMPa}
+                    onChange={(e) => setPlatePressMPa(Math.max(0.01, Number(e.target.value) || 0.2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+            {plateRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Max Defl w_max"
+                  value={`${plateRes.maxDeflectionMM.toFixed(3)} mm`}
+                />
+                <MetricCard
+                  label="Peak Bending σ"
+                  value={`${plateRes.maxBendingStressMPa.toFixed(1)} MPa`}
+                />
+                <MetricCard
+                  label="w/t Ratio · Loc"
+                  value={`${plateRes.deflectionToThicknessRatio.toFixed(3)} · ${plateRes.peakStressLocation}`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Winkler-Bach Curved Beam"
+            meta={
+              curveRes && (
+                <Badge
+                  variant={curveRes.yieldSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  K_i {curveRes.innerStressFactorKi.toFixed(2)}× · SF {curveRes.yieldSafetyFactor.toFixed(2)}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Curved Member Preset
+                <NativeSelect
+                  aria-label="Curved Beam Preset"
+                  value={curvePresetId}
+                  onChange={(e) => applyCurvePreset(e.target.value as CurvedBeamPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {CURVED_BEAM_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  r_i (mm)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={curveRiMM}
+                    onChange={(e) => setCurveRiMM(Math.max(5, Number(e.target.value) || 40))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  M (N·m)
+                  <Input
+                    type="number"
+                    step="250"
+                    value={curveMomentNm}
+                    onChange={(e) => setCurveMomentNm(Number(e.target.value) || 1000)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  F (kN)
+                  <Input
+                    type="number"
+                    step="5"
+                    value={curveAxialKN}
+                    onChange={(e) => setCurveAxialKN(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+            {curveRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Inner / Outer σ"
+                  value={`${curveRes.innerFiberStressMPa.toFixed(0)} / ${curveRes.outerFiberStressMPa.toFixed(0)} MPa`}
+                  wide
+                />
+                <MetricCard
+                  label="NA Shift e"
+                  value={`${curveRes.eccentricityMM.toFixed(2)} mm`}
+                />
+                <MetricCard
+                  label="Straight σ_in"
+                  value={`${curveRes.straightBeamInnerBendingMPa.toFixed(0)} MPa`}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Bredt-Batho Thin-Walled Torsion"
+            meta={
+              bredtRes && (
+                <Badge
+                  variant={bredtRes.shearSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  SF {bredtRes.shearSafetyFactor.toFixed(2)}× · {(bredtRes.totalTwistDeg ?? 0).toFixed(2)}°
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Closed-Cell Section Preset
+                <NativeSelect
+                  aria-label="Closed-Cell Torsion Preset"
+                  value={bredtPresetId}
+                  onChange={(e) => applyBredtPreset(e.target.value as BredtTorsionPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {BREDT_TORSION_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wall (mm)
+                  <Input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={bredtWallMM}
+                    onChange={(e) => setBredtWallMM(Math.max(0.5, Number(e.target.value) || 2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  T (N·m)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="100"
+                    value={bredtTorqueNm}
+                    onChange={(e) => setBredtTorqueNm(Math.max(10, Number(e.target.value) || 500))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Len (mm)
+                  <Input
+                    type="number"
+                    min="50"
+                    step="100"
+                    value={bredtLenMM}
+                    onChange={(e) => setBredtLenMM(Math.max(50, Number(e.target.value) || 1000))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+            {bredtRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Shear Stress τ"
+                  value={`${bredtRes.maxShearStressMPa.toFixed(1)} MPa`}
+                />
+                <MetricCard
+                  label="Shear Flow q"
+                  value={`${bredtRes.shearFlowNPerMM.toFixed(1)} N/mm`}
+                />
+                <MetricCard
+                  label="Torsion J"
+                  value={`${(bredtRes.torsionalConstantJMM4 / 1e6).toFixed(2)}×10⁶ mm⁴`}
                   wide
                 />
               </MetricGrid>
