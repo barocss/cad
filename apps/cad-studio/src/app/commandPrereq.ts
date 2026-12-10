@@ -53,6 +53,7 @@ const PREREQ_RULES: readonly PrereqRule[] = [
   { pattern: /\btwo bodies\b|\b2\+ bodies\b|\banother body\b|\bmultiple bodies\b|\btwo solids\b/, meta: { kind: 'bodies', badge: '2+B', pill: 'Requires: 2+ Bodies', action: 'pick' } },
   { pattern: /\bframe member\b|\bgusset\b/, meta: { kind: 'frame', badge: 'Frame', pill: 'Requires: Frame member', action: 'pick' } },
   { pattern: /\bplanar face\b.*\bwall\b|\bouter wall\b.*\bthrough-bore\b/, meta: { kind: 'face', badge: 'Face', pill: 'Requires: Face', action: 'pick' } },
+  { pattern: /\bplanar face\b.*\bsnap groove\b/, meta: { kind: 'flat-face', badge: 'Flat', pill: 'Requires: Flat face', action: 'pick' } },
   { pattern: /\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/, meta: { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', action: 'pick' } },
   { pattern: /\bplanar skin face\b/, meta: { kind: 'face', badge: 'Face', pill: 'Requires: Sheet face', action: 'pick' } },
   { pattern: /\bconnected edges\b.*\bsketch\b/, meta: { kind: 'edge', badge: 'Ed/Sk', pill: 'Requires: Edge or Sketch', action: 'pick' } },
