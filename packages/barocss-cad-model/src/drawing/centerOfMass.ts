@@ -106,6 +106,19 @@ export function resolveCenterOfMassPoint(
   return [src.centroid[0], src.centroid[1], src.centroid[2]];
 }
 
+const COM_UNSUPPORTED_VIEW: CenterOfMassResolution = {
+  ok: false,
+  reason: 'Center of mass is supported only on ordinary front, top, and right views.',
+};
+const COM_MISSING_BODY_KEY: CenterOfMassResolution = {
+  ok: false,
+  reason: 'Center of mass requires an explicit body key.',
+};
+const COM_UNAVAILABLE_SOURCES: CenterOfMassResolution = {
+  ok: false,
+  reason: 'Qualified body mass properties are unavailable for this sheet.',
+};
+
 /** Resolve a persisted `DrawingCenterOfMass` marker in an ordinary orthographic view. */
 export function resolveCenterOfMass(
   pr: BrepProjection,
@@ -114,15 +127,9 @@ export function resolveCenterOfMass(
   sources?: ReadonlyMap<string, DrawingBodyMassSource>,
   diameter?: number,
 ): CenterOfMassResolution {
-  if (!SECTION_VIEWS.includes(view as SectionViewId)) {
-    return { ok: false, reason: 'Center of mass is supported only on ordinary front, top, and right views.' };
-  }
-  if (!bodyKey) {
-    return { ok: false, reason: 'Center of mass requires an explicit body key.' };
-  }
-  if (!sources) {
-    return { ok: false, reason: 'Qualified body mass properties are unavailable for this sheet.' };
-  }
+  if (!SECTION_VIEWS.includes(view as SectionViewId)) return COM_UNSUPPORTED_VIEW;
+  if (!bodyKey) return COM_MISSING_BODY_KEY;
+  if (!sources) return COM_UNAVAILABLE_SOURCES;
   const src = sources.get(bodyKey);
   if (!src) {
     return { ok: false, reason: `Body ${bodyKey} is unavailable, excluded, or pending exact mass calculation.` };

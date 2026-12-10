@@ -194,23 +194,64 @@ export function datumTargetEndpoint(ends: readonly Vec3[] | null, at: Vec3): 'mi
   return null;
 }
 
+const DATUM_TARGET_INVALID: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_INVALID',
+  reason: 'The datum target input is invalid.',
+};
+const DATUM_TARGET_LOST: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_LOST',
+  reason: 'The datum target edge is not in the current projection.',
+};
+const DATUM_TARGET_AMBIGUOUS_NAME: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_AMBIGUOUS',
+  reason: 'The datum target edge name has more than one current candidate.',
+};
+const DATUM_TARGET_UNSUPPORTED_EDGE: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_UNSUPPORTED',
+  reason: 'The datum target needs a straight B-rep edge with finite 3D endpoints.',
+};
+const DATUM_TARGET_NO_ENDPOINTS: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_AMBIGUOUS',
+  reason: 'The current edge has no distinct endpoint pair.',
+};
+const DATUM_TARGET_UNVERIFIED_RESELECT: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_UNVERIFIED',
+  reason: 'Select the endpoint again to record its endpoint identity and current edge signature.',
+};
+const DATUM_TARGET_ZERO_LENGTH: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_UNSUPPORTED',
+  reason: 'The current straight edge has no finite positive length.',
+};
+const DATUM_TARGET_CHANGED_GEOMETRY: DatumTargetResolution = {
+  ok: false,
+  code: 'DATUM_TARGET_UNVERIFIED',
+  reason: 'The source edge geometry changed. Select the endpoint again; the saved target is retained.',
+};
+
 /** No fallback to another name, the old hint, a circle, or a changed source edge. */
 export function resolveDatumTarget(projection: BrepProjection, target: DrawingDatumTarget): DatumTargetResolution {
-  if (!targetOk(target)) return { ok: false, code: 'DATUM_TARGET_INVALID', reason: 'The datum target input is invalid.' };
+  if (!targetOk(target)) return DATUM_TARGET_INVALID;
   if (target.kind === 'line' || target.kind === 'area') return { ok: true, at: freePoint(projection, target) };
   const edges = projection.edges.filter(e => e.name === target.point.edge);
-  if (!edges.length) return { ok: false, code: 'DATUM_TARGET_LOST', reason: 'The datum target edge is not in the current projection.' };
-  if (edges.length !== 1) return { ok: false, code: 'DATUM_TARGET_AMBIGUOUS', reason: 'The datum target edge name has more than one current candidate.' };
+  if (!edges.length) return DATUM_TARGET_LOST;
+  if (edges.length !== 1) return DATUM_TARGET_AMBIGUOUS_NAME;
   const edge = edges[0], ends = edge.ends;
   // The projector assigns line only to straight B-rep edges; silhouettes have their own kind.
-  if (edge.kind !== 'line' || edge.circle !== null || !Array.isArray(ends) || ends.length !== 2 || !tuple(ends[0], 3) || !tuple(ends[1], 3)) return { ok: false, code: 'DATUM_TARGET_UNSUPPORTED', reason: 'The datum target needs a straight B-rep edge with finite 3D endpoints.' };
+  if (edge.kind !== 'line' || edge.circle !== null || !Array.isArray(ends) || ends.length !== 2 || !tuple(ends[0], 3) || !tuple(ends[1], 3)) return DATUM_TARGET_UNSUPPORTED_EDGE;
   const pair = orderedEnds(ends);
-  if (!pair) return { ok: false, code: 'DATUM_TARGET_AMBIGUOUS', reason: 'The current edge has no distinct endpoint pair.' };
-  if (!target.point.endpoint || !target.point.sig || target.point.was !== undefined) return { ok: false, code: 'DATUM_TARGET_UNVERIFIED', reason: 'Select the endpoint again to record its endpoint identity and current edge signature.' };
+  if (!pair) return DATUM_TARGET_NO_ENDPOINTS;
+  if (!target.point.endpoint || !target.point.sig || target.point.was !== undefined) return DATUM_TARGET_UNVERIFIED_RESELECT;
   const d: Vec3 = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]], length = Math.hypot(...d);
-  if (!Number.isFinite(length) || length <= 0) return { ok: false, code: 'DATUM_TARGET_UNSUPPORTED', reason: 'The current straight edge has no finite positive length.' };
+  if (!Number.isFinite(length) || length <= 0) return DATUM_TARGET_ZERO_LENGTH;
   const current = toSig({ kind: 'line', at: [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2, (ends[0][2] + ends[1][2]) / 2], dir: [d[0] / length, d[1] / length, d[2] / length], size: length });
-  if (!sameDatumTargetSourceSig(target.point.sig, current)) return { ok: false, code: 'DATUM_TARGET_UNVERIFIED', reason: 'The source edge geometry changed. Select the endpoint again; the saved target is retained.' };
+  if (!sameDatumTargetSourceSig(target.point.sig, current)) return DATUM_TARGET_CHANGED_GEOMETRY;
   const at = pair[target.point.endpoint === 'min' ? 0 : 1];
   return { ok: true, at: [at[0], at[1], at[2]], edge: edge.name };
 }
