@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeStoneColumnPriebe,
+  type StoneColumnGridPattern,
+  type StoneColumnPriebeInput,
+  type StoneColumnPriebeResult,
+} from './analysis/geotechnical-stone-column-priebe.js';
