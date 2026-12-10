@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import type { BusbarConductorId } from '@barocss/cad-cae/multiphysics';
+import type {
+  BusbarConductorId,
+  EmiFieldMode,
+  ShieldMetalPresetId,
+} from '@barocss/cad-cae/multiphysics';
 import {
   ECAD_MCAD_SCENARIOS,
   buildEcadMcadStudioDoc,
@@ -29,13 +33,23 @@ import {
   runBusbarAmpacityCalc,
   runPcbTraceAmpacityCalc,
 } from './ecadAmpacityPanelModel';
+import {
+  EMI_ENCLOSURE_PRESETS,
+  EMI_FIELD_OPTIONS,
+  EMI_MECHANISM_LABELS,
+  EMI_METAL_OPTIONS,
+  RF_LINE_PRESETS,
+  RF_TOPOLOGY_OPTIONS,
+  runEmiEnclosureShieldingCalc,
+  runRfTransmissionLineCalc,
+} from './ecadRfEmiPanelModel';
 
 export interface EcadMcadHarnessLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type EcadLabTab = 'harness' | 'pcb-trace' | 'busbar';
+type EcadLabTab = 'harness' | 'pcb-trace' | 'busbar' | 'rf-emi';
 
 export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelProps) {
   const [tab, setTab] = useState<EcadLabTab>('harness');
@@ -58,6 +72,55 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
   const [busCurrentA, setBusCurrentA] = useState<number>(450);
   const [busFreqHz, setBusFreqHz] = useState<number>(60);
   const [busAmbientC, setBusAmbientC] = useState<number>(35);
+
+  // RF Microstrip & Schelkunoff EMI Enclosure inputs
+  const initRf = RF_LINE_PRESETS[0];
+  const [rfPresetId, setRfPresetId] = useState<string>(initRf.id);
+  const [rfTopology, setRfTopology] = useState<'microstrip' | 'stripline'>(initRf.topology);
+  const [rfWidthMM, setRfWidthMM] = useState<number>(initRf.traceWidthMM);
+  const [rfDielectricMM, setRfDielectricMM] = useState<number>(initRf.dielectricMM);
+  const [rfEr, setRfEr] = useState<number>(initRf.relativePermittivity);
+  const [rfTanD, setRfTanD] = useState<number>(initRf.lossTangent);
+  const [rfFreqGHz, setRfFreqGHz] = useState<number>(initRf.frequencyGHz);
+
+  const initEmi = EMI_ENCLOSURE_PRESETS[0];
+  const [emiPresetId, setEmiPresetId] = useState<string>(initEmi.id);
+  const [emiMetal, setEmiMetal] = useState<ShieldMetalPresetId>(initEmi.metal);
+  const [emiField, setEmiField] = useState<EmiFieldMode>(initEmi.fieldMode);
+  const [emiFreqMHz, setEmiFreqMHz] = useState<number>(initEmi.frequencyMHz);
+  const [emiWallMM, setEmiWallMM] = useState<number>(initEmi.wallThicknessMM);
+  const [emiSlotMM, setEmiSlotMM] = useState<number>(initEmi.slotLengthMM);
+  const [emiSlotCount, setEmiSlotCount] = useState<number>(initEmi.slotCount);
+  const [emiVentDiaMM, setEmiVentDiaMM] = useState<number>(initEmi.ventApertureMM);
+  const [emiVentDepthMM, setEmiVentDepthMM] = useState<number>(initEmi.ventDepthMM);
+  const [emiTargetDb, setEmiTargetDb] = useState<number>(initEmi.targetSeDb);
+
+  const applyRfPreset = (id: string) => {
+    setRfPresetId(id);
+    const p = RF_LINE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setRfTopology(p.topology);
+    setRfWidthMM(p.traceWidthMM);
+    setRfDielectricMM(p.dielectricMM);
+    setRfEr(p.relativePermittivity);
+    setRfTanD(p.lossTangent);
+    setRfFreqGHz(p.frequencyGHz);
+  };
+
+  const applyEmiPreset = (id: string) => {
+    setEmiPresetId(id);
+    const p = EMI_ENCLOSURE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setEmiMetal(p.metal);
+    setEmiField(p.fieldMode);
+    setEmiFreqMHz(p.frequencyMHz);
+    setEmiWallMM(p.wallThicknessMM);
+    setEmiSlotMM(p.slotLengthMM);
+    setEmiSlotCount(p.slotCount);
+    setEmiVentDiaMM(p.ventApertureMM);
+    setEmiVentDepthMM(p.ventDepthMM);
+    setEmiTargetDb(p.targetSeDb);
+  };
   const [busSpacingMM, setBusSpacingMM] = useState<number>(50);
   const [busFaultKA, setBusFaultKA] = useState<number>(25);
 
@@ -110,6 +173,39 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
     busFaultKA,
   ]);
 
+  const rfResult = useMemo(() => {
+    try {
+      return runRfTransmissionLineCalc({
+        topology: rfTopology,
+        traceWidthMM: rfWidthMM,
+        dielectricMM: rfDielectricMM,
+        relativePermittivity: rfEr,
+        lossTangent: rfTanD,
+        frequencyGHz: rfFreqGHz,
+      });
+    } catch {
+      return null;
+    }
+  }, [rfTopology, rfWidthMM, rfDielectricMM, rfEr, rfTanD, rfFreqGHz]);
+
+  const emiResult = useMemo(() => {
+    try {
+      return runEmiEnclosureShieldingCalc({
+        metal: emiMetal,
+        fieldMode: emiField,
+        frequencyMHz: emiFreqMHz,
+        wallThicknessMM: emiWallMM,
+        slotLengthMM: emiSlotMM,
+        slotCount: emiSlotCount,
+        ventApertureMM: emiVentDiaMM,
+        ventDepthMM: emiVentDepthMM,
+        targetSeDb: emiTargetDb,
+      });
+    } catch {
+      return null;
+    }
+  }, [emiMetal, emiField, emiFreqMHz, emiWallMM, emiSlotMM, emiSlotCount, emiVentDiaMM, emiVentDepthMM, emiTargetDb]);
+
   const loadScenario = (next: EcadScenarioSpec) => {
     setScenario(next);
     onCommit(buildEcadMcadStudioDoc(next), true);
@@ -135,14 +231,21 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
           onClick={() => setTab('pcb-trace')}
           cadTabId="ecad-pcb-trace"
         >
-          IPC Trace
+          Trace
         </DockTab>
         <DockTab
           active={tab === 'busbar'}
           onClick={() => setTab('busbar')}
           cadTabId="ecad-busbar"
         >
-          Busbar
+          Bus
+        </DockTab>
+        <DockTab
+          active={tab === 'rf-emi'}
+          onClick={() => setTab('rf-emi')}
+          cadTabId="ecad-rf-emi"
+        >
+          RF/EMI
         </DockTab>
       </DockTabs>
 
@@ -324,7 +427,7 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
             </InspectorSection>
           )}
         </div>
-      ) : (
+      ) : tab === 'busbar' ? (
         <div className="flex flex-col gap-2.5" data-ecad-busbar-panel="true">
           <InspectorSection title="Power Busbar Thermal &amp; Fault Force">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -483,6 +586,239 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
               </MetricGrid>
             </InspectorSection>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-ecad-rf-emi-panel="true">
+          <InspectorSection
+            title="RF Controlled-Impedance Line"
+            meta={
+              rfResult ? (
+                <Badge
+                  variant={
+                    Math.abs(rfResult.characteristicImpedanceOhm - 50) <= 5
+                      ? 'secondary'
+                      : 'destructive'
+                  }
+                  className="font-mono text-[10px]"
+                >
+                  Z0 {rfResult.characteristicImpedanceOhm.toFixed(1)} Ω
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                RF Stackup Preset
+                <NativeSelect
+                  aria-label="RF Transmission Line Preset"
+                  value={rfPresetId}
+                  onChange={(e) => applyRfPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {RF_LINE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Topology
+                <NativeSelect
+                  aria-label="RF Line Topology"
+                  value={rfTopology}
+                  onChange={(e) => setRfTopology(e.target.value as 'microstrip' | 'stripline')}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {RF_TOPOLOGY_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  W (mm)
+                  <Input
+                    type="number"
+                    min="0.05"
+                    step="0.02"
+                    value={rfWidthMM}
+                    onChange={(e) => setRfWidthMM(Math.max(0.05, Number(e.target.value) || 0.25))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  {rfTopology === 'stripline' ? 'b (mm)' : 'h (mm)'}
+                  <Input
+                    type="number"
+                    min="0.05"
+                    step="0.05"
+                    value={rfDielectricMM}
+                    onChange={(e) => setRfDielectricMM(Math.max(0.05, Number(e.target.value) || 0.2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  f (GHz)
+                  <Input
+                    type="number"
+                    min="0.1"
+                    step="1"
+                    value={rfFreqGHz}
+                    onChange={(e) => setRfFreqGHz(Math.max(0.1, Number(e.target.value) || 1))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {rfResult && (
+              <MetricGrid>
+                <MetricCard
+                  label="Effective ε_eff"
+                  value={rfResult.effectivePermittivity.toFixed(2)}
+                />
+                <MetricCard
+                  label="Prop. Delay"
+                  value={`${rfResult.propagationDelayPsPerMM.toFixed(2)} ps/mm`}
+                />
+                <MetricCard
+                  label="Total Loss (αc + αd)"
+                  value={`${rfResult.totalLossDbPerM.toFixed(2)} dB/m (${rfResult.conductorLossDbPerM.toFixed(1)}+${rfResult.dielectricLossDbPerM.toFixed(1)})`}
+                  wide
+                />
+                <MetricCard
+                  label="Guided λg"
+                  value={`${rfResult.guidedWavelengthMM.toFixed(1)} mm`}
+                />
+                <MetricCard
+                  label="Skin Depth δ"
+                  value={`${rfResult.skinDepthUm.toFixed(2)} μm`}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Schelkunoff EMI Enclosure SE"
+            meta={
+              emiResult ? (
+                <Badge
+                  variant={emiResult.meetsTarget ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {emiResult.overallShieldingDB.toFixed(1)} dB · {EMI_MECHANISM_LABELS[emiResult.governingMechanism]}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Enclosure Preset
+                <NativeSelect
+                  aria-label="EMI Enclosure Preset"
+                  value={emiPresetId}
+                  onChange={(e) => applyEmiPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EMI_ENCLOSURE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Chassis Metal
+                <NativeSelect
+                  aria-label="EMI Chassis Metal"
+                  value={emiMetal}
+                  onChange={(e) => setEmiMetal(e.target.value as ShieldMetalPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EMI_METAL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Field Regime
+                <NativeSelect
+                  aria-label="EMI Field Regime"
+                  value={emiField}
+                  onChange={(e) => setEmiField(e.target.value as EmiFieldMode)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EMI_FIELD_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  f (MHz)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="100"
+                    value={emiFreqMHz}
+                    onChange={(e) => setEmiFreqMHz(Math.max(1, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Seam (mm)
+                  <Input
+                    type="number"
+                    min="0"
+                    step="2"
+                    value={emiSlotMM}
+                    onChange={(e) => setEmiSlotMM(Math.max(0, Number(e.target.value) || 0))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wall (mm)
+                  <Input
+                    type="number"
+                    min="0.1"
+                    step="0.5"
+                    value={emiWallMM}
+                    onChange={(e) => setEmiWallMM(Math.max(0.1, Number(e.target.value) || 1))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {emiResult && (
+              <MetricGrid>
+                <MetricCard
+                  label="Solid Wall SE"
+                  value={`${emiResult.solidWall.totalSolidShieldingDB.toFixed(1)} dB`}
+                />
+                <MetricCard
+                  label="Slot Leakage SE"
+                  value={emiResult.worstSlotSeDB !== null ? `${emiResult.worstSlotSeDB.toFixed(1)} dB` : 'None'}
+                />
+                <MetricCard
+                  label="Vent SE / Cutoff"
+                  value={
+                    emiResult.worstVentSeDB !== null && emiResult.worstVentCutoffFreqHz !== null
+                      ? `${emiResult.worstVentSeDB.toFixed(1)} dB · ${(emiResult.worstVentCutoffFreqHz / 1e9).toFixed(1)} GHz`
+                      : 'None'
+                  }
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
