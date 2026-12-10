@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeEffectiveCavityReflectance,
+  analyzeLightingLumenMethod,
+  type LightingLumenMethodInput,
+  type LightingLumenMethodResult,
+} from './analysis/lighting-lumen-method-iesna.js';
