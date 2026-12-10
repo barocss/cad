@@ -76,8 +76,8 @@ export const FIVE_AXIS_DIALECT_OPTIONS: readonly {
   readonly value: FiveAxisRtcpDialect;
   readonly label: string;
 }[] = [
-  { value: 'fanuc-g43.4', label: 'Fanuc G43.4 RTCP' },
-  { value: 'siemens-traori', label: 'Siemens 840D TRAORI' },
+  { value: 'fanuc-g43.4', label: 'Fanuc G43.4' },
+  { value: 'siemens-traori', label: 'Siemens 840D' },
 ];
 
 export interface FiveAxisCamInput {
