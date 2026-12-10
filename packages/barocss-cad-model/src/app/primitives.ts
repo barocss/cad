@@ -422,6 +422,35 @@ const BELLCRANK_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const T_SLOT_NUT_STYLE_OPTIONS = [
+  { value: 'din-508', label: 'DIN 508 (machined)' },
+  { value: 'extrusion', label: 'Extrusion (2020/4040)' },
+] as const;
+const T_SLOT_NUT_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: T_SLOT_NUT_STYLE_OPTIONS },
+  { key: 'flangeWidth', label: 'Flange width', kind: 'mm', min: 8 },
+  { key: 'flangeThickness', label: 'Flange thickness', kind: 'mm', min: 2 },
+  { key: 'neckWidth', label: 'Neck width', kind: 'mm', min: 4 },
+  { key: 'neckHeight', label: 'Neck height', kind: 'mm', min: 1.5 },
+  { key: 'length', label: 'Length', kind: 'mm', min: 8 },
+  { key: 'boreDiameter', label: 'Bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'boreDepth', label: 'Bore depth (0: thru)', kind: 'mm', min: 0, when: v => Number(v.boreDiameter ?? 0) > 0 },
+  { key: 'neckBevel', label: 'Top neck bevel', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const T_SLOT_NUT_DEFAULTS_BASE = {
+  style: 'din-508',
+  flangeWidth: 28,
+  flangeThickness: 8,
+  neckWidth: 14,
+  neckHeight: 6,
+  length: 28,
+  boreDiameter: 8.5,
+  boreDepth: 0,
+  neckBevel: 1.2,
+  rotation: 0,
+} as const;
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1204,6 +1233,67 @@ export const primitives: Command[] = [
         hubHeight: hubH,
         ...(sLen > 0 ? { slotLength: sLen, slotWidth: sW } : {}),
         ...(pBore > 0 && kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 't-slot-nut',
+    label: 'T-Slot Nut',
+    icon: 'cad-t-slot-nut',
+    hint: 'A DIN 508 machined T-slot nut or 2020/4040 aluminum extrusion profile drop-in T-nut with locating neck and coaxial center bore',
+    group: 'create',
+    keywords: 't-slot nut t nut tnut din 508 extrusion 2020 3030 4040 aluminum profile slot fastener fixture table',
+    available: () => ok,
+    fields: () => T_SLOT_NUT_FIELDS,
+    defaults: ctx => ({
+      ...T_SLOT_NUT_DEFAULTS_BASE,
+      ...beside(ctx, 20),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [fw, ft, nw, nh, len, boreD, rotDeg, x, y, zz] = n(
+        v,
+        'flangeWidth', 'flangeThickness', 'neckWidth', 'neckHeight', 'length', 'boreDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: [number, number, number] = [cs, sn, 0];
+      const ry: [number, number, number] = [-sn, cs, 0];
+      const zFlangeMid = zz + Math.max(1, ft / 2);
+      const zTop = zz + ft + nh;
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('flangeWidth', [x + rx[0] * (fw / 2), y + rx[1] * (fw / 2), zFlangeMid], rx, { scale: 2, min: 8 }),
+        arrow('length', [x + ry[0] * (len / 2), y + ry[1] * (len / 2), zFlangeMid], ry, { scale: 2, min: 8 }),
+        arrow('neckHeight', [x, y, zTop], Z, { scale: 1, min: 1.5 }),
+      ];
+      if (boreD > 0) {
+        out.push(arrow('boreDiameter', [x + rx[0] * (boreD / 2), y + rx[1] * (boreD / 2), zTop], rx, { scale: 2, min: 0 }));
+      } else {
+        out.push(arrow('neckWidth', [x + rx[0] * (nw / 2), y + rx[1] * (nw / 2), zz + ft + nh / 2], rx, { scale: 2, min: 4 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const style = v.style === 'extrusion' ? 'extrusion' as const : 'din-508' as const;
+      const [fw, ft, nw, nh, len, boreD, boreDep, bev, rot, x, y, zz] = n(
+        v,
+        'flangeWidth', 'flangeThickness', 'neckWidth', 'neckHeight', 'length',
+        'boreDiameter', 'boreDepth', 'neckBevel', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 't-slot-nut',
+        style,
+        flangeWidth: fw,
+        flangeThickness: ft,
+        neckWidth: nw,
+        neckHeight: nh,
+        length: len,
+        boreDiameter: boreD,
+        ...(boreD > 0 && boreDep > 0 ? { boreDepth: boreDep } : {}),
+        neckBevel: bev,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

@@ -16,6 +16,10 @@ const SHEET_GUSSET_PROFILE_CHOICE_OPTIONS = [
   { value: 'triangular', label: 'Triangular' },
   { value: 'flat', label: 'Flat back' },
 ] as const;
+const T_SLOT_NUT_STYLE_CHOICE_OPTIONS = [
+  { value: 'din-508', label: 'DIN 508 (machined)' },
+  { value: 'extrusion', label: 'Extrusion (2020/4040)' },
+] as const;
 const SHEET_GUSSET_STYLE_CHOICE_OPTIONS = [
   { value: 'stamped', label: 'Stamped (hollow back)' },
   { value: 'solid', label: 'Solid rib' },
@@ -735,6 +739,35 @@ export function editFieldsMechanical(
       return out;
     }
 
+    case 't-slot-nut': {
+      type T = Extract<ModelNode, { kind: 't-slot-nut' }>;
+      out.push({
+        kind: 'choice',
+        key: 'style',
+        label: 'Style',
+        options: T_SLOT_NUT_STYLE_CHOICE_OPTIONS,
+        get: n => self<T>(n).style ?? 'din-508',
+        set: (n, v) => replace(n, i, { ...self<T>(n), style: v === 'extrusion' ? 'extrusion' : 'din-508' }),
+      });
+      number('flangeWidth', 'Flange width', 'mm', (n, ctx) => ctx.num((n as T).flangeWidth), (n, flangeWidth) => ({ ...(n as T), flangeWidth }));
+      number('flangeThickness', 'Flange thickness', 'mm', (n, ctx) => ctx.num((n as T).flangeThickness), (n, flangeThickness) => ({ ...(n as T), flangeThickness }));
+      number('neckWidth', 'Neck width', 'mm', (n, ctx) => ctx.num((n as T).neckWidth), (n, neckWidth) => ({ ...(n as T), neckWidth }));
+      number('neckHeight', 'Neck height', 'mm', (n, ctx) => ctx.num((n as T).neckHeight), (n, neckHeight) => ({ ...(n as T), neckHeight }));
+      number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as T).length), (n, length) => ({ ...(n as T), length }));
+      number('boreDiameter', 'Bore Ø (0: solid)', 'mm', (n, ctx) => (n as T).boreDiameter !== undefined ? ctx.num((n as T).boreDiameter!) : 8.5, (n, boreDiameter) => {
+        const cur = n as T;
+        if (boreDiameter > 0) return { ...cur, boreDiameter };
+        const next: T = { ...cur, boreDiameter: 0 };
+        delete next.boreDepth;
+        return next;
+      });
+      if ((node.boreDiameter !== undefined ? dimNumber(node.boreDiameter, parameters) : 8.5) > 0) {
+        number('boreDepth', 'Bore depth (0: thru)', 'mm', (n, ctx) => (n as T).boreDepth !== undefined ? ctx.num((n as T).boreDepth!) : 0, (n, boreDepth) => ({ ...(n as T), boreDepth }));
+      }
+      number('neckBevel', 'Top neck bevel', 'mm', (n, ctx) => (n as T).neckBevel !== undefined ? ctx.num((n as T).neckBevel!) : 1.2, (n, neckBevel) => ({ ...(n as T), neckBevel }));
+      number('rotation', 'Rotation', '°', n => (n as T).rotation ?? 0, (n, rotation) => ({ ...(n as T), rotation }));
+      return out;
+    }
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
       number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));

@@ -1290,6 +1290,22 @@ export const BellcrankNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const TSlotNutNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('t-slot-nut'),
+  style: z.enum(['din-508', 'extrusion']).optional(),
+  flangeWidth: DimSchema,
+  flangeThickness: DimSchema,
+  neckWidth: DimSchema,
+  neckHeight: DimSchema,
+  length: DimSchema,
+  boreDiameter: DimSchema.optional(),
+  boreDepth: DimSchema.optional(),
+  neckBevel: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1388,6 +1404,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   EyeBoltNodeSchema,
   ShaftCollarNodeSchema,
   BellcrankNodeSchema,
+  TSlotNutNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

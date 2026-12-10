@@ -485,6 +485,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-eye-bolt': <><circle cx="12" cy="8.2" r="5.2" fill="none" stroke="currentColor" strokeWidth={2.2} /><circle cx="12" cy="8.2" r="2.7" fill="none" stroke="var(--accent)" strokeWidth={1.1} /><rect x="7.8" y="13.2" width="8.4" height="3.2" rx="0.8" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><path d="M10 16.4v4.2l1 1h2l1-1v-4.2" fill="currentColor" fillOpacity={TONE.left} stroke="currentColor" strokeWidth={1.3} strokeLinejoin="round" /></>,
   // Shaft collar: split clamping shaft collar ring with radial slit and tangential clamping screw.
   'cad-shaft-collar': <><path d="M19.8 10.4 A8 8 0 1 0 19.8 13.6 L15.4 13.6 A3.8 3.8 0 1 1 15.4 10.4 Z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.4} strokeLinejoin="round" /><path d="M17.4 6.5 V17.5" stroke="var(--accent)" strokeWidth={1.5} strokeLinecap="round" /><circle cx="17.4" cy="6.2" r="1.4" fill="var(--accent)" stroke="none" /></>,
+  // T-Slot Nut: DIN 508 / aluminum extrusion stepped inverted-T nut with highlighted coaxial center bore.
+  'cad-t-slot-nut': <><path d="M3 19.2h18v-5.6h-4.6V7.6l-1.4-1.4H9l-1.4 1.4v6H3z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" /><line x1="9.6" y1="6.6" x2="9.6" y2="19.0" stroke="var(--accent)" strokeWidth={1.4} strokeDasharray="2.2 1.6" /><line x1="14.4" y1="6.6" x2="14.4" y2="19.0" stroke="var(--accent)" strokeWidth={1.4} strokeDasharray="2.2 1.6" /></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

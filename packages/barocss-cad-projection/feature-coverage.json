@@ -154,6 +154,7 @@
     "captive-nut-slot": "test/captive-nut-slot.test.ts",
     "eye-bolt": "test/eye-bolt.test.ts",
     "shaft-collar": "test/shaft-collar.test.ts",
-    "bellcrank": "test/bellcrank.test.ts"
+    "bellcrank": "test/bellcrank.test.ts",
+    "t-slot-nut": "test/t-slot-nut.test.ts"
   }
 }

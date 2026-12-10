@@ -65,6 +65,11 @@ export {
   type ShaftCollarSpec,
 } from './shaft-collar.js';
 export {
+  buildTSlotNut,
+  type TSlotNutStyle,
+  type TSlotNutSpec,
+} from './t-slot-nut.js';
+export {
   buildHexStandoff,
   type HexStandoffStyle,
   type HexStandoffSpec,

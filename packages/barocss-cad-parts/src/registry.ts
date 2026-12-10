@@ -45,6 +45,7 @@ export const CAD_PARTS_MACHINE_KINDS = [
   'eye-bolt',
   'shaft-collar',
   'bellcrank',
+  't-slot-nut',
 ] as const;
 
 export const CAD_PARTS_REGISTERED_KINDS = [
