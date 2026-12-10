@@ -16,6 +16,19 @@ type Chamfer = {
   turn: number; lengthPerSetback: number; twoDistances: boolean; joint: Extract<SketchRule, { kind: 'angle' }>;
 };
 
+const ERR_SELECT_SAVED_CHAMFERS = { error: 'Select saved Chamfers between constrained straight lines.' } as const;
+const ERR_SELECT_ONE_CHAMFER = { error: 'Select a saved Chamfer between constrained straight lines.' } as const;
+const ERR_SELECT_TWO_DIST_CHAMFER = { error: 'Select one saved two-distance Chamfer between perpendicular straight lines.' } as const;
+const ERR_POSITIVE_CHAMFER_DIST = { error: 'Enter a positive chamfer distance that the sketch can resolve.' } as const;
+const ERR_SATISFY_CONSTRAINTS = { error: 'The saved sketch must satisfy its current constraints before editing the Chamfer.' } as const;
+const ERR_MOVE_ANCHOR = { error: 'This Chamfer would move the sketch anchor.' } as const;
+const ERR_COLLAPSE_OR_CROSS = { error: 'The chamfer distance would collapse or cross an edge.' } as const;
+const ERR_CHAMFER_NOT_SETTLED = { error: 'The Chamfer could not be settled.' } as const;
+const ERR_MOVE_OTHER_GEOMETRY = { error: 'The Chamfer would move other sketch geometry or change its local solution.' } as const;
+const ERR_CHANGE_OTHER_CHAMFER = { error: 'The edit would change another saved Chamfer.' } as const;
+const ERR_CHANGE_CIRCLE_REGION = { error: 'The Chamfer would change a circle or its region.' } as const;
+const ERR_SETTLED_CROSS_REVERSE = { error: 'The settled Chamfer would cross an edge or reverse the outline.' } as const;
+
 function inspect(source: Polygon, bevel: number): Chamfer | undefined {
   const n = source.points.length;
   if (!source.closed || source.pending || source.construction || n < 4 || !Number.isInteger(bevel) || bevel < 0 || bevel >= n
@@ -95,10 +108,10 @@ export function editChamferSetbacks(source: Polygon, edges: readonly number[], v
   const selected: { edge: number; setback: number }[] = [];
   for (const edge of new Set(edges)) {
     const setback = savedChamferSetback(source, edge);
-    if (setback === undefined) return { error: 'Select saved Chamfers between constrained straight lines.' };
+    if (setback === undefined) return ERR_SELECT_SAVED_CHAMFERS;
     selected.push({ edge, setback });
   }
-  if (!selected.length) return { error: 'Select saved Chamfers between constrained straight lines.' };
+  if (!selected.length) return ERR_SELECT_SAVED_CHAMFERS;
   // Shrink larger setbacks before growing smaller ones on a shared carrier. Equal sizes retain selection order.
   selected.sort((a, b) => b.setback - a.setback);
   let shape = source;
@@ -113,33 +126,33 @@ export function editChamferSetbacks(source: Polygon, edges: readonly number[], v
 /** Resize one saved Chamfer; all other geometry and authored constraints stay in place. */
 export function editChamferSetback(source: Polygon, bevel: number, value: number): { shape: Polygon } | { error: string } {
   const plan = inspect(source, bevel);
-  if (!plan || plan.twoDistances) return { error: 'Select a saved Chamfer between constrained straight lines.' };
+  if (!plan || plan.twoDistances) return ERR_SELECT_ONE_CHAMFER;
   return editSetbacks(source, bevel, plan, value, value);
 }
 
 /** Resize either setback of one saved two-distance Chamfer. */
 export function editTwoDistanceChamfer(source: Polygon, bevel: number, incoming: number, outgoing: number): { shape: Polygon } | { error: string } {
   const plan = inspect(source, bevel);
-  if (!plan?.twoDistances) return { error: 'Select one saved two-distance Chamfer between perpendicular straight lines.' };
+  if (!plan?.twoDistances) return ERR_SELECT_TWO_DIST_CHAMFER;
   return editSetbacks(source, bevel, plan, incoming, outgoing);
 }
 
 function editSetbacks(source: Polygon, bevel: number, plan: Chamfer, value: number, outgoing: number): { shape: Polygon } | { error: string } {
   if (!Number.isFinite(value) || value <= tolerance || !Number.isFinite(outgoing) || outgoing <= tolerance)
-    return { error: 'Enter a positive chamfer distance that the sketch can resolve.' };
+    return ERR_POSITIVE_CHAMFER_DIST;
   if (value === plan.setback && outgoing === plan.outgoingSetback) return { shape: source };
   const previous = solveShape(source);
   if (!previous.ok || previous.points.some((p, i) => distance(p, source.points[i]) > tolerance)
     || source.bulges?.some((b, i) => Math.abs(b - previous.bulges[i]) > 1e-9)
     || source.circles?.some((circle, i) => !previous.circles[i] || distance(circle.c, previous.circles[i]) > tolerance))
-    return { error: 'The saved sketch must satisfy its current constraints before editing the Chamfer.' };
+    return ERR_SATISFY_CONSTRAINTS;
   const n = source.points.length, next = (bevel + 1) % n;
   const points = source.points.map(p => [...p] as P2);
   points[bevel] = [plan.corner[0] - plan.incoming[0] * value, plan.corner[1] - plan.incoming[1] * value];
   points[next] = [plan.corner[0] + plan.outgoing[0] * outgoing, plan.corner[1] + plan.outgoing[1] * outgoing];
   // Point 0 is the sketch's implicit anchor. A local setback edit cannot re-anchor it.
   if (distance(points[0], source.points[0]) > tolerance)
-    return { error: 'This Chamfer would move the sketch anchor.' };
+    return ERR_MOVE_ANCHOR;
   const equal = value === outgoing;
   const length = equal ? value * plan.lengthPerSetback : Math.hypot(value, outgoing);
   const candidate: Polygon = { ...source, points, hv: hvOf(source), lengths: { ...source.lengths, [bevel]: length } };
@@ -150,19 +163,19 @@ function editSetbacks(source: Polygon, bevel: number, plan: Chamfer, value: numb
   }
   const built = loop(candidate), original = loop(source);
   if (!built || !original || built.reversed !== original.reversed || !keepsDirections(source, candidate))
-    return { error: 'The chamfer distance would collapse or cross an edge.' };
+    return ERR_COLLAPSE_OR_CROSS;
   const edited = checkEdit(candidate, source, 'Chamfer');
   if (!edited.ok) return { error: edited.reason };
   // Use the same settlement path as Studio. The preview is already the final shape.
   const settled = settleShape(edited.shape, source);
-  if (settled.error || settled.shape?.kind !== 'polygon') return { error: settled.error ?? 'The Chamfer could not be settled.' };
+  if (settled.error || settled.shape?.kind !== 'polygon') return settled.error ? { error: settled.error } : ERR_CHAMFER_NOT_SETTLED;
   const shape = settled.shape, actual = inspect(shape, bevel);
   if (!actual || Math.abs(actual.setback - value) > tolerance || Math.abs(actual.outgoingSetback - outgoing) > tolerance
     || actual.turn !== plan.turn
     || distance(actual.corner, plan.corner) > tolerance || !keepsDirections(source, shape)
     || shape.points.some((p, i) => distance(p, candidate.points[i]) > tolerance)
     || source.bulges?.some((b, i) => Math.abs(b - (shape.bulges?.[i] ?? 0)) > 1e-9))
-    return { error: 'The Chamfer would move other sketch geometry or change its local solution.' };
+    return ERR_MOVE_OTHER_GEOMETRY;
   for (let i = 0; i < n; i++) {
     if (i === bevel) continue;
     const sibling = inspect(source, i);
@@ -170,15 +183,15 @@ function editSetbacks(source: Polygon, bevel: number, plan: Chamfer, value: numb
     const after = inspect(shape, i);
     if (!after || after.turn !== sibling.turn || Math.abs(after.setback - sibling.setback) > tolerance
       || Math.abs(after.outgoingSetback - sibling.outgoingSetback) > tolerance || distance(after.corner, sibling.corner) > tolerance)
-      return { error: 'The edit would change another saved Chamfer.' };
+      return ERR_CHANGE_OTHER_CHAMFER;
   }
   if (source.circles?.some((circle, i) => !shape.circles?.[i]
     || distance(circle.c, shape.circles[i].c) > tolerance || circle.r !== shape.circles[i].r
     || circleRelation(source, circle) !== circleRelation(shape, shape.circles[i])))
-    return { error: 'The Chamfer would change a circle or its region.' };
+    return ERR_CHANGE_CIRCLE_REGION;
   const finalLoop = loop(shape);
   if (!finalLoop || finalLoop.reversed !== original.reversed)
-    return { error: 'The settled Chamfer would cross an edge or reverse the outline.' };
+    return ERR_SETTLED_CROSS_REVERSE;
   return { shape };
 }
 
