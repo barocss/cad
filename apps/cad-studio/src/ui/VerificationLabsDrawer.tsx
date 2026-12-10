@@ -56,6 +56,9 @@ const AssemblyPreviewScalingPanel = lazy(() =>
 const GpuEngineShowcaseLabPanel = lazy(() =>
   import('./GpuEngineShowcaseLabPanel').then(m => ({ default: m.GpuEngineShowcaseLabPanel })),
 );
+const BehavioralModelingLabPanel = lazy(() =>
+  import('./BehavioralModelingLabPanel').then(m => ({ default: m.BehavioralModelingLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -159,6 +162,7 @@ export type VerificationLabId =
   | 'fem-solid-validation'
   | 'assembly-preview-scaling'
   | 'gpu-physics-xr'
+  | 'behavioral-modeling'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -209,6 +213,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'fem-solid-validation', label: 'FEM Solid Validation', category: 'simulation' },
   { id: 'assembly-preview-scaling', label: 'Preview & LOD Scaling', category: 'simulation' },
   { id: 'gpu-physics-xr', label: 'WebGPU Physics & XR', category: 'simulation' },
+  { id: 'behavioral-modeling', label: 'Goal-Seek & BMX', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -370,6 +375,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'gpu-physics-xr' && (
                 <GpuEngineShowcaseLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'behavioral-modeling' && (
+                <BehavioralModelingLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
