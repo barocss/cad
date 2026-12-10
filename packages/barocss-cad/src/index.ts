@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTwoLayerTravelTimes,
+  analyzeSeismicRefraction,
+  type RockRippabilityClass,
+  type SeismicRefractionInput,
+  type SeismicRefractionResult,
+} from './analysis/geophysics-seismic-refraction-snell.js';
