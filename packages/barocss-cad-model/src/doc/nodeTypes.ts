@@ -766,6 +766,15 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-convert';
+      parent: BodyRef;
+      face: string;
+      thickness?: Dim;
+      bendRadius: Dim;
+      kFactor?: number;
+      bendTable?: BendTable;
+    }
+  | {
       kind: 'sheet-perforate';
       parent: BodyRef;
       face: string;

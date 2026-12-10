@@ -868,6 +868,12 @@ export function editFieldsMechanical(
       });
       return out;
     }
+    case 'sheet-convert': {
+      type C = Extract<ModelNode, { kind: 'sheet-convert' }>;
+      number('bendRadius', 'Bend radius', 'mm', (n, ctx) => ctx.num((n as C).bendRadius), (n, v) => ({ ...(n as C), bendRadius: Math.max(0.1, v) }));
+      number('kFactor', 'K-factor', undefined, n => (n as C).kFactor ?? 0.5, (n, v) => ({ ...(n as C), kFactor: Math.max(0, Math.min(1, v)) }));
+      return out;
+    }
     case 'sheet-perforate': {
       type PF = Extract<ModelNode, { kind: 'sheet-perforate' }>;
       out.push({

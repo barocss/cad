@@ -1228,6 +1228,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)`, `frame-sheet` | … is not a frame member |
 | `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | could not find opposing skin face … mm from … |
 | `[NOT_FINITE]` | `core/error-codes.ts (declared)` | — |
+| `[NO_OPPOSING_SKIN]` | `frame-sheet` | could not find a parallel opposing skin face behind …; pick a planar skin face of a uniform-thickness plate |
 | `[NUMBER]` | `core/error-codes.ts (declared)` | — |
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
@@ -1301,6 +1302,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[SELF_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
 | `[SEW]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[SHAFT_STEPS]` | `core/error-codes.ts (declared)` | — |
+| `[SHEET_CONVERT_FACE]` | `frame-sheet` | selected face … must be planar to convert to sheet metal |
 | `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead centerline folds over itself within its own width |
 | `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
 | `[SHELL]` | `core/error-codes.ts (declared)` | — |
@@ -1360,6 +1362,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[TANGENT_PLANE_SURFACE]` | `core/error-codes.ts (declared)`, `features` | Tangent plane requires a cylindrical, conical, or spherical face; '…' is …. |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |
 | `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
+| `[THICKNESS_MISMATCH]` | `frame-sheet` | requested thickness … mm does not match the detected plate thickness of … mm on … |
 | `[THREAD_FLANK_ANGLE]` | `core/error-codes.ts (declared)`, `machine`, `part` | flankAngleDeg …° makes root diameter non-positive for diameter … and pitch … |
 | `[THREAD_START_OFFSET]` | `core/error-codes.ts (declared)`, `machine`, `part` | startOffset must be a non-negative finite number |
 | `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `machine`, `part` | invalid ISO metric tolerance class "…" |

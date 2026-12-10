@@ -249,6 +249,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
     const pts: XY[] = [[0, 0], ...arc(c, r + t, 270, 360, 6), [1, 0.95], [1 - t, 0.95], ...arc(c, r, 0, -90, 6), [0, t]];
     return prism(pts, 0, 1, { accent: i => i >= 1 && i < 10 });
   })()}</>,
+  // Solid plate converted into a sheet-metal base with accent top skin and conversion chevron.
+  'cad-sheet-convert': <>{prism([[0, 0.2], [1, 0.2], [1, 0.38], [0, 0.38]], 0, 1)}{face(isoPath([[0.08, 0.1, 0.38], [0.92, 0.1, 0.38], [0.92, 0.9, 0.38], [0.08, 0.9, 0.38]]), 0, true)}{ac('M14.5 6.5l3 2.5-3 2.5M17.5 9H11a2 2 0 0 0-2 2v1')}</>,
   // A plate with a 180° folded safety hem curled back over its edge in the accent colour.
   'cad-sheet-hem': <>{(() => {
     const t = 0.12, r = 0.13, c: XY = [0.76, t + r];
