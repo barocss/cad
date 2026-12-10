@@ -39,6 +39,7 @@ import {
 } from './tecHeatPipePanelModel';
 import { PheRadiationThermalSection } from './PheRadiationThermalSection';
 import { ThermalLbmCfdSection } from './ThermalLbmCfdSection';
+import { ThermalNtuNetSection } from './ThermalNtuNetSection';
 
 export interface BatteryHxThermalLabPanelProps {
   readonly doc: StudioDoc;
@@ -49,7 +50,7 @@ type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe' | 'phe-rad';
 
 export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) {
   const [tab, setTab] = useState<ThermalTab>('battery-pack');
-  const [hxSubMode, setHxSubMode] = useState<'lmtd' | 'thermal-cfd'>('lmtd');
+  const [hxSubMode, setHxSubMode] = useState<'lmtd' | 'ntu-net' | 'thermal-cfd'>('lmtd');
 
   // EV Battery Pack inputs
   const initBat = BATTERY_PACK_PRESETS[0];
@@ -414,7 +415,7 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
         </div>
       ) : tab === 'heat-exchanger' ? (
         <div className="flex flex-col gap-2.5" data-hx-lmtd-panel="true">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -422,7 +423,16 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
               onClick={() => setHxSubMode('lmtd')}
               data-cad-tab="hx-sub-lmtd"
             >
-              HX LMTD
+              LMTD
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={hxSubMode === 'ntu-net' ? 'secondary' : 'outline'}
+              onClick={() => setHxSubMode('ntu-net')}
+              data-cad-tab="hx-sub-ntu-net"
+            >
+              ε-NTU/Rth
             </Button>
             <Button
               type="button"
@@ -431,11 +441,13 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
               onClick={() => setHxSubMode('thermal-cfd')}
               data-cad-tab="hx-sub-thermal-cfd"
             >
-              3D Thermal / CFD
+              3D/CFD
             </Button>
           </div>
           {hxSubMode === 'thermal-cfd' ? (
             <ThermalLbmCfdSection />
+          ) : hxSubMode === 'ntu-net' ? (
+            <ThermalNtuNetSection />
           ) : (
             <InspectorSection
             title="ASME TEMA Heat Exchanger LMTD"
