@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { OrificeTappingType } from '@barocss/cad-cae/multiphysics';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -28,6 +29,7 @@ import {
   type SurgePresetId,
 } from './fluidHvacPanelModel';
 import { HvacFanMixSection } from './HvacFanMixSection';
+import { OrificeRhgSection } from './OrificeRhgSection';
 
 export interface FluidHvacLabPanelProps {
   readonly doc: StudioDoc;
@@ -38,6 +40,7 @@ type FluidHvacTab = 'orifice' | 'psychro' | 'surge' | 'fan-mix';
 
 export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
   const [tab, setTab] = useState<FluidHvacTab>('orifice');
+  const [orifSubMode, setOrifSubMode] = useState<'flowmeter' | 'rhg-curve'>('flowmeter');
 
   // ISO 5167-2 Orifice Plate state
   const initOrif = ORIFICE_PRESETS[0];
@@ -186,6 +189,30 @@ export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
 
       {tab === 'orifice' ? (
         <div className="flex flex-col gap-2.5" data-orifice-iso5167-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={orifSubMode === 'flowmeter' ? 'secondary' : 'outline'}
+              onClick={() => setOrifSubMode('flowmeter')}
+              data-cad-tab="orif-sub-flowmeter"
+            >
+              Flowmeter
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={orifSubMode === 'rhg-curve' ? 'secondary' : 'outline'}
+              onClick={() => setOrifSubMode('rhg-curve')}
+              data-cad-tab="orif-sub-rhg"
+            >
+              C(β, Re)
+            </Button>
+          </div>
+          {orifSubMode === 'rhg-curve' ? (
+            <OrificeRhgSection />
+          ) : (
+          <>
           <InspectorSection
             title="ISO 5167-2 Orifice Flowmeter"
             meta={
@@ -369,6 +396,8 @@ export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
                 value={`${orifRes.orificeVelocityMPerS.toFixed(1)} m/s`}
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'psychro' ? (
