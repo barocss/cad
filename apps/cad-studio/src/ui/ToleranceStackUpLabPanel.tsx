@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AdhesiveLapJointKind } from '@barocss/cad-cae/mechanical';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { ParametricToleranceReport, ToleranceDistributionKind } from '@barocss/cad-model/engine';
 import {
@@ -32,13 +33,24 @@ import {
   type VsaParameterTolRow,
   type VsaStandardMetricKind,
 } from './toleranceVsaPanelModel';
+import {
+  ADHESIVE_JOINT_KIND_OPTIONS,
+  ADHESIVE_MODE_LABELS,
+  ADHESIVE_PRESETS,
+  KEY_ENDS_OPTIONS,
+  KEY_MODE_LABELS,
+  PARALLEL_KEY_PRESETS,
+  buildVolkersenShearLagSvg,
+  runAdhesiveLapJointCalc,
+  runParallelKeyCalc,
+} from './toleranceAdhesiveKeyModel';
 
 export interface ToleranceStackUpLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type ToleranceLabTab = 'parametric-vsa' | 'assembly-stack';
+type ToleranceLabTab = 'parametric-vsa' | 'assembly-stack' | 'adhesive-key';
 
 export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabPanelProps) {
   const paramKeysSig = useMemo(
@@ -61,6 +73,61 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
   const [scenario, setScenario] = useState<ToleranceScenarioSpec>(TOLERANCE_SCENARIOS[1]);
   const [audit, setAudit] = useState<ToleranceStackUpStressReport | null>(null);
 
+  // Adhesive Bonded Lap-Shear & DIN 6885 Parallel Key inputs
+  const initAdh = ADHESIVE_PRESETS[0];
+  const [adhPresetId, setAdhPresetId] = useState<string>(initAdh.id);
+  const [adhKind, setAdhKind] = useState<AdhesiveLapJointKind>(initAdh.jointKind);
+  const [adhModE, setAdhModE] = useState<number>(initAdh.adherendModulusMPa);
+  const [adhThickT, setAdhThickT] = useState<number>(initAdh.adherendThicknessMM);
+  const [adhYield, setAdhYield] = useState<number>(initAdh.adherendYieldMPa);
+  const [glueE, setGlueE] = useState<number>(initAdh.adhesiveModulusMPa);
+  const [glueG, setGlueG] = useState<number>(initAdh.adhesiveShearModulusMPa);
+  const [glueTa, setGlueTa] = useState<number>(initAdh.bondlineThicknessMM);
+  const [glueTau, setGlueTau] = useState<number>(initAdh.adhesiveShearStrengthMPa);
+  const [gluePeel, setGluePeel] = useState<number>(initAdh.adhesivePeelStrengthMPa);
+  const [overlapL, setOverlapL] = useState<number>(initAdh.overlapLengthMM);
+  const [bondW, setBondW] = useState<number>(initAdh.bondWidthMM);
+  const [bondLoadN, setBondLoadN] = useState<number>(initAdh.appliedLoadN);
+
+  const initKey = PARALLEL_KEY_PRESETS[0];
+  const [keyPresetId, setKeyPresetId] = useState<string>(initKey.id);
+  const [keyShaftD, setKeyShaftD] = useState<number>(initKey.shaftDiameterMM);
+  const [keyTorque, setKeyTorque] = useState<number>(initKey.torqueNm);
+  const [keyLenL, setKeyLenL] = useState<number>(initKey.keyLengthMM);
+  const [keyEnds, setKeyEnds] = useState<'round' | 'square'>(initKey.keyEnds);
+  const [keyCount, setKeyCount] = useState<1 | 2>(initKey.keyCount);
+  const [keySy, setKeySy] = useState<number>(initKey.keyYieldMPa);
+
+  const applyAdhPreset = (id: string) => {
+    setAdhPresetId(id);
+    const p = ADHESIVE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setAdhKind(p.jointKind);
+    setAdhModE(p.adherendModulusMPa);
+    setAdhThickT(p.adherendThicknessMM);
+    setAdhYield(p.adherendYieldMPa);
+    setGlueE(p.adhesiveModulusMPa);
+    setGlueG(p.adhesiveShearModulusMPa);
+    setGlueTa(p.bondlineThicknessMM);
+    setGlueTau(p.adhesiveShearStrengthMPa);
+    setGluePeel(p.adhesivePeelStrengthMPa);
+    setOverlapL(p.overlapLengthMM);
+    setBondW(p.bondWidthMM);
+    setBondLoadN(p.appliedLoadN);
+  };
+
+  const applyKeyPreset = (id: string) => {
+    setKeyPresetId(id);
+    const p = PARALLEL_KEY_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setKeyShaftD(p.shaftDiameterMM);
+    setKeyTorque(p.torqueNm);
+    setKeyLenL(p.keyLengthMM);
+    setKeyEnds(p.keyEnds);
+    setKeyCount(p.keyCount);
+    setKeySy(p.keyYieldMPa);
+  };
+
   useEffect(() => {
     if (skipNextResetRef.current) {
       skipNextResetRef.current = false;
@@ -80,6 +147,47 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
   );
   const mc = live.stackResult.monteCarlo;
   const cpk = live.stackResult.rss.capability.cpk ?? 0;
+
+  const adhRes = useMemo(() => {
+    try {
+      return runAdhesiveLapJointCalc({
+        jointKind: adhKind,
+        adherendModulusMPa: adhModE,
+        adherendThicknessMM: adhThickT,
+        adherendYieldMPa: adhYield,
+        adhesiveModulusMPa: glueE,
+        adhesiveShearModulusMPa: glueG,
+        bondlineThicknessMM: glueTa,
+        adhesiveShearStrengthMPa: glueTau,
+        adhesivePeelStrengthMPa: gluePeel,
+        overlapLengthMM: overlapL,
+        bondWidthMM: bondW,
+        appliedLoadN: bondLoadN,
+      });
+    } catch {
+      return null;
+    }
+  }, [adhKind, adhModE, adhThickT, adhYield, glueE, glueG, glueTa, glueTau, gluePeel, overlapL, bondW, bondLoadN]);
+
+  const volkersenSvgUri = useMemo(() => {
+    if (!adhRes) return null;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildVolkersenShearLagSvg(adhRes))}`;
+  }, [adhRes]);
+
+  const keyRes = useMemo(() => {
+    try {
+      return runParallelKeyCalc({
+        shaftDiameterMM: keyShaftD,
+        torqueNm: keyTorque,
+        keyLengthMM: keyLenL,
+        keyEnds,
+        keyCount,
+        keyYieldMPa: keySy,
+      });
+    } catch {
+      return null;
+    }
+  }, [keyShaftD, keyTorque, keyLenL, keyEnds, keyCount, keySy]);
 
   const unit = vsaMetricUnit(metricKind);
 
@@ -164,14 +272,21 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
           onClick={() => setTab('parametric-vsa')}
           cadTabId="vsa-parametric"
         >
-          Live B-rep VSA
+          B-rep VSA
         </DockTab>
         <DockTab
           active={tab === 'assembly-stack'}
           onClick={() => setTab('assembly-stack')}
           cadTabId="vsa-assembly"
         >
-          Assembly 100k MC
+          100k MC
+        </DockTab>
+        <DockTab
+          active={tab === 'adhesive-key'}
+          onClick={() => setTab('adhesive-key')}
+          cadTabId="vsa-adhesive-key"
+        >
+          Joints
         </DockTab>
       </DockTabs>
 
@@ -423,7 +538,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
             </>
           )}
         </div>
-      ) : (
+      ) : tab === 'assembly-stack' ? (
         <div className="flex flex-col gap-2">
           <InspectorSection title="Assembly Shaft-Bearing Stack (100k MC)">
             <MetricGrid>
@@ -473,6 +588,220 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
                 value={`${audit.qualified ? 'QUALIFIED' : 'FAILED'} · ${audit.summary}`}
                 wide
               />
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-adhesive-key-panel="true">
+          <InspectorSection
+            title="Adhesive Bonded Lap-Shear Joint"
+            meta={
+              adhRes ? (
+                <Badge
+                  variant={adhRes.hartSmithSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  HS {adhRes.hartSmithSafetyFactor.toFixed(2)}× · {ADHESIVE_MODE_LABELS[adhRes.governingMode]}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Bonding Preset
+                <NativeSelect
+                  aria-label="Adhesive Joint Preset"
+                  value={adhPresetId}
+                  onChange={(e) => applyAdhPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {ADHESIVE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Lap Configuration
+                <NativeSelect
+                  aria-label="Adhesive Lap Configuration"
+                  value={adhKind}
+                  onChange={(e) => setAdhKind(e.target.value as AdhesiveLapJointKind)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {ADHESIVE_JOINT_KIND_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Overlap (mm)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={overlapL}
+                    onChange={(e) => setOverlapL(Math.max(5, Number(e.target.value) || 20))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Width (mm)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={bondW}
+                    onChange={(e) => setBondW(Math.max(5, Number(e.target.value) || 25))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Load P (N)
+                  <Input
+                    type="number"
+                    min="100"
+                    step="500"
+                    value={bondLoadN}
+                    onChange={(e) => setBondLoadN(Math.max(100, Number(e.target.value) || 3000))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {adhRes && (
+              <>
+                <MetricGrid>
+                  <MetricCard
+                    label="Hart-Smith P_ult"
+                    value={`${(adhRes.hartSmithUltimateLoadN / 1000).toFixed(1)} kN`}
+                  />
+                  <MetricCard
+                    label="Shear SCF (τmax/τavg)"
+                    value={`${adhRes.shearConcentrationFactor.toFixed(2)}×`}
+                  />
+                  <MetricCard
+                    label="Peak Shear / Peel"
+                    value={`${adhRes.peakVolkersenShearMPa.toFixed(1)} / ${adhRes.peakPeelStressMPa.toFixed(1)} MPa`}
+                    wide
+                  />
+                </MetricGrid>
+                {volkersenSvgUri && (
+                  <div className="overflow-hidden rounded-md border border-border/60 bg-[var(--studio-field)]">
+                    <img
+                      src={volkersenSvgUri}
+                      alt="Volkersen shear-lag stress distribution along adhesive overlap"
+                      className="block w-full"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="DIN 6885 / 6892 Parallel Key"
+            meta={
+              keyRes ? (
+                <Badge
+                  variant={keyRes.governingSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  SF {keyRes.governingSafetyFactor.toFixed(2)}× · {KEY_MODE_LABELS[keyRes.governingMode]}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Shaft-Hub Preset
+                <NativeSelect
+                  aria-label="DIN 6885 Parallel Key Preset"
+                  value={keyPresetId}
+                  onChange={(e) => applyKeyPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {PARALLEL_KEY_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Key End Form
+                <NativeSelect
+                  aria-label="Parallel Key End Form"
+                  value={keyEnds}
+                  onChange={(e) => setKeyEnds(e.target.value as 'round' | 'square')}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {KEY_ENDS_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Shaft Ø (mm)
+                  <Input
+                    type="number"
+                    min="6"
+                    max="150"
+                    step="5"
+                    value={keyShaftD}
+                    onChange={(e) => setKeyShaftD(Math.max(6, Math.min(150, Number(e.target.value) || 35)))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Torque (N·m)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="20"
+                    value={keyTorque}
+                    onChange={(e) => setKeyTorque(Math.max(5, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Length (mm)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="5"
+                    value={keyLenL}
+                    onChange={(e) => setKeyLenL(Math.max(10, Number(e.target.value) || 40))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {keyRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="DIN 6885 Key b×h"
+                  value={`${keyRes.widthMM} × ${keyRes.heightMM} mm`}
+                />
+                <MetricCard
+                  label="Min Req. Length"
+                  value={`${keyRes.minRequiredLengthMM.toFixed(1)} mm`}
+                />
+                <MetricCard
+                  label="Shear / Hub Bearing"
+                  value={`${keyRes.keyShearStressMPa.toFixed(1)} / ${keyRes.hubBearingStressMPa.toFixed(1)} MPa`}
+                  wide
+                />
+              </MetricGrid>
             )}
           </InspectorSection>
         </div>
