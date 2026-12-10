@@ -890,6 +890,11 @@ function loftGuideField(ctx: Ctx, second = false): Field {
   };
 }
 
+const LOFT_SMOOTH_FIELD: Field = { key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice', options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] };
+const LOFT_FACE_SMOOTH_FIELDS: readonly Field[] = [LOFT_SMOOTH_FIELD];
+const LOFT_EMPTY_FIELDS: readonly Field[] = [];
+const LOFT_DEFAULTS = { smooth: 'no', guide: '', guideB: '' } as const;
+
 export const loftCommand: Command = {
   id: 'loft', label: 'Loft', icon: 'cad-loft', group: 'create', keywords: 'taper transition blend sections ruled',
   hint: 'A solid through two or more solid flat faces or sketches on planes (Shift-click to pick them)',
@@ -907,16 +912,13 @@ export const loftCommand: Command = {
     const faceCount = ctx.selection.faces.length;
     const sketchCount = ctx.selection.sketches?.length ?? 0;
     if (faceCount > 0) {
-      return faceCount + sketchCount >= 3
-        ? [{ key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice' as const, options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] }]
-        : [];
+      return faceCount + sketchCount >= 3 ? LOFT_FACE_SMOOTH_FIELDS : LOFT_EMPTY_FIELDS;
     }
     return [loftGuideField(ctx),
       ...([2, 3].includes(sketchCount) ? [loftGuideField(ctx, true)] : []),
-      ...(!values?.guide && !values?.guideB && sketchCount >= 3
-        ? [{ key: 'smooth', label: 'Smooth (through the middle sections)', kind: 'choice' as const, options: [{ value: 'no', label: 'Ruled' }, { value: 'yes', label: 'Smooth' }] }] : [])];
+      ...(!values?.guide && !values?.guideB && sketchCount >= 3 ? LOFT_FACE_SMOOTH_FIELDS : LOFT_EMPTY_FIELDS)];
   },
-  defaults: () => ({ smooth: 'no', guide: '', guideB: '' }),
+  defaults: () => LOFT_DEFAULTS,
   steps: (ctx, values) => {
     if (ctx.selection.faces.length) {
       const resolved = attempt(() => resolveSelectionLoftSections(ctx, loftSourceNodes(ctx), ctx.doc.parameters)!);

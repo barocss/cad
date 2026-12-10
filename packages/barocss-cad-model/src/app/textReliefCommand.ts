@@ -56,12 +56,13 @@ function build(ctx: Ctx, values: Values): StudioDoc {
     tracking: numberValue(values.tracking, 'Tracking'), at: [numberValue(values.x, 'Baseline X'), numberValue(values.y, 'Baseline Y')], mode: modeValue(values.mode) };
   return captureSignatures(withNode(ctx.doc, checked(node, ctx.doc)), ctx.bodies);
 }
+const TEXT_RELIEF_DEFAULTS: Values = { text: '', font: '', size: 10, depth: 2, tolerance: 0.01, tracking: 0, x: 5, y: 5, mode: 'emboss' };
 /** Every generated stroke must be supported by the selected native face; admission runs in the kernel. */
 export const textReliefCommand: Command = {
   id: 'text-relief', label: 'Text relief', icon: 'text_fields', group: 'modify',
   hint: 'Emboss or engrave text inside a flat top face', keywords: 'text letters font emboss engrave ttf',
   available: ctx => { const top = pickedTop(ctx); return typeof top === 'string' ? { ok: false, reason: top } : OK; },
-  fields, defaults: () => ({ text: '', font: '', size: 10, depth: 2, tolerance: 0.01, tracking: 0, x: 5, y: 5, mode: 'emboss' }),
+  fields, defaults: () => TEXT_RELIEF_DEFAULTS,
   handles: (ctx, values) => {
     const top = pickedTop(ctx);
     if (typeof top === 'string') return [];

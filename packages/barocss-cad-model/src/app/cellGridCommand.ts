@@ -36,6 +36,36 @@ function explicitSelectedSketch(ctx: Ctx): number | null {
   return resolved.length === 1 ? resolved[0] : null;
 }
 
+const CELL_GRID_MODE_OPTIONS = [
+  { value: 'raised', label: 'Raised (knurl / grip)' },
+  { value: 'cut', label: 'Cut (pocket / through)' },
+] as const;
+const CELL_GRID_SHAPE_OPTIONS = [
+  { value: 'diamond', label: 'Diamond' },
+  { value: 'hex', label: 'Hexagon' },
+  { value: 'square', label: 'Square' },
+  { value: 'circle', label: 'Circle' },
+] as const;
+const CELL_GRID_THROUGH_OPTIONS = [
+  { value: 'no', label: 'No (blind pocket)' },
+  { value: 'yes', label: 'Yes (through wall)' },
+] as const;
+const CELL_GRID_DEFAULTS_BASE = {
+  mode: 'raised',
+  cellShape: 'diamond',
+  cellSize: 3.5,
+  wallWidth: 1.5,
+  depth: 1.2,
+  through: 'no',
+  draft: 0,
+  margin: 2,
+  angle: 0,
+  width: 30,
+  height: 30,
+} as const;
+const CELL_GRID_DEFAULTS_FACE: Values = { ...CELL_GRID_DEFAULTS_BASE, boundary: 'face' };
+const CELL_GRID_DEFAULTS_SKETCH: Values = { ...CELL_GRID_DEFAULTS_BASE, boundary: 'sketch' };
+
 export const cellGridCommand: Command = {
   id: 'cell-grid',
   label: 'Cell Grid',
@@ -49,20 +79,7 @@ export const cellGridCommand: Command = {
   defaults: (ctx): Values => {
     const picked = selectedCellGridFace(ctx);
     const hasSketch = explicitSelectedSketch(ctx) !== null && picked?.face.kind === 'plane';
-    return {
-      mode: 'raised',
-      cellShape: 'diamond',
-      cellSize: 3.5,
-      wallWidth: 1.5,
-      depth: 1.2,
-      through: 'no',
-      draft: 0,
-      margin: 2,
-      angle: 0,
-      boundary: hasSketch ? 'sketch' : 'face',
-      width: 30,
-      height: 30,
-    };
+    return hasSketch ? CELL_GRID_DEFAULTS_SKETCH : CELL_GRID_DEFAULTS_FACE;
   },
   handles: (ctx, values): HandleSpec[] => {
     const picked = selectedCellGridFace(ctx);
@@ -149,21 +166,13 @@ export const cellGridCommand: Command = {
         key: 'mode',
         label: 'Mode',
         kind: 'choice',
-        options: [
-          { value: 'raised', label: 'Raised (knurl / grip)' },
-          { value: 'cut', label: 'Cut (pocket / through)' },
-        ],
+        options: CELL_GRID_MODE_OPTIONS,
       },
       {
         key: 'cellShape',
         label: 'Cell shape',
         kind: 'choice',
-        options: [
-          { value: 'diamond', label: 'Diamond' },
-          { value: 'hex', label: 'Hexagon' },
-          { value: 'square', label: 'Square' },
-          { value: 'circle', label: 'Circle' },
-        ],
+        options: CELL_GRID_SHAPE_OPTIONS,
       },
       { key: 'cellSize', label: 'Cell size', kind: 'mm', min: 0.2, step: 0.5 },
       { key: 'wallWidth', label: 'Wall / rib width', kind: 'mm', min: 0.1, step: 0.25 },
@@ -171,7 +180,7 @@ export const cellGridCommand: Command = {
         key: 'through',
         label: 'Cut through',
         kind: 'choice',
-        options: [{ value: 'no', label: 'No (blind pocket)' }, { value: 'yes', label: 'Yes (through wall)' }],
+        options: CELL_GRID_THROUGH_OPTIONS,
         when: () => mode === 'cut',
       },
       {

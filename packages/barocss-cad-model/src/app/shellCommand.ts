@@ -8,6 +8,18 @@ import { buildPerFaceWallShell, perFaceShellSelection } from './perFaceShellSele
 import type { Command, Field, Values } from './commands';
 import { canSetClosedShellCaps, canSetClosedShellCorner, canSetShellCorner, separateShellCap, shellCornerOptions, shellOpenFaces } from './shellCorner';
 
+const OK = { ok: true as const };
+const NO_SHELL_SELECTION = { ok: false as const, reason: 'Select the faces to open (Shift-click for more), or a body to hollow closed.' };
+const NO_SHELL_SHEET = { ok: false as const, reason: 'Select a solid body to shell: open surfaces cannot be hollowed (use Thicken instead).' };
+const wall: Field = { key: 't', label: 'Wall', kind: 'mm', min: 0.1 };
+const WALL_ONLY_FIELDS: readonly Field[] = [wall];
+const SHELL_PER_FACE_MODE_FIELD: Field = {
+  key: 'wallMode',
+  label: 'Wall thickness',
+  kind: 'choice',
+  options: [{ value: 'uniform', label: 'Uniform' }, { value: 'per-face', label: 'Per face' }],
+};
+const SHELL_FALLBACK_DEFAULTS: Values = { t: 2 };
 const floorField: Field = { key: 'floorThickness', label: 'Floor thickness', kind: 'mm', min: 0.1 };
 const ceilingField: Field = { key: 'ceilingThickness', label: 'Ceiling thickness', kind: 'mm', min: 0.1 };
 
@@ -15,24 +27,23 @@ export const shellCommand: Command = {
   id: 'shell', label: 'Shell', icon: 'cad-shell', hint: 'Hollow a body, leaving the picked faces open', group: 'modify', keywords: 'hollow wall thickness case enclosure',
   available: ctx => {
     const picked = selectedBodies(ctx.selection);
-    if (picked.length !== 1) return { ok: false, reason: 'Select the faces to open (Shift-click for more), or a body to hollow closed.' };
+    if (picked.length !== 1) return NO_SHELL_SELECTION;
     if (ctx.bodies[picked[0]]?.topology?.kind === 'sheet') {
-      return { ok: false, reason: 'Select a solid body to shell: open surfaces cannot be hollowed (use Thicken instead).' };
+      return NO_SHELL_SHEET;
     }
-    return { ok: true };
+    return OK;
   },
   fields: (ctx, values) => {
-    const wall: Field = { key: 't', label: 'Wall', kind: 'mm', min: 0.1 };
     const target = boxShellSelection(ctx, 'shell');
     if (!target) {
       const body = oneBody(ctx);
-      if (!body) return [wall];
+      if (!body) return WALL_ONLY_FIELDS;
       const parent = refOf(body), open = shellOpenFaces(ctx, body);
       const hasCorner = canSetShellCorner(ctx.doc.nodes, parent, open);
       const cap = separateShellCap(ctx.doc.nodes, parent, open);
       const canCaps = !open.length && canSetClosedShellCaps(ctx.doc.nodes, parent);
       const perFace = perFaceShellSelection(ctx);
-      if (!hasCorner && !cap && !canCaps && !perFace) return [wall];
+      if (!hasCorner && !cap && !canCaps && !perFace) return WALL_ONLY_FIELDS;
       const corner: Field = { key: 'join', label: 'Inner corner', kind: 'choice', options: shellCornerOptions };
       const separate = cap ? `separate-${cap}` : cap === undefined && canCaps ? 'separate-caps' : undefined;
       const mode: Field = {
@@ -55,16 +66,14 @@ export const shellCommand: Command = {
       const caps = cap === 'floor' ? [floorField] : cap === 'ceiling' ? [ceilingField] : [floorField, ceilingField];
       return [mode, wall, ...(hasCorner ? [corner] : []), ...(separate && values?.wallMode === separate ? caps : [])];
     }
-    const mode: Field = { key: 'wallMode', label: 'Wall thickness', kind: 'choice',
-      options: [{ value: 'uniform', label: 'Uniform' }, { value: 'per-face', label: 'Per face' }] };
-    return [mode, ...(values?.wallMode === 'per-face' ? target.walls.map(side =>
+    return [SHELL_PER_FACE_MODE_FIELD, ...(values?.wallMode === 'per-face' ? target.walls.map(side =>
       ({ key: side.key, label: side.label, kind: 'mm' as const, min: 0.1 })) : [wall])];
   },
   defaults: (ctx): Values => {
     const target = boxShellSelection(ctx, 'shell');
     if (target) return { t: 2, wallMode: 'uniform', ...Object.fromEntries(target.walls.map(side => [side.key, 2])) };
     const body = oneBody(ctx);
-    if (!body) return { t: 2 };
+    if (!body) return SHELL_FALLBACK_DEFAULTS;
     const parent = refOf(body), open = shellOpenFaces(ctx, body);
     const cap = separateShellCap(ctx.doc.nodes, parent, open);
     const canCaps = !open.length && canSetClosedShellCaps(ctx.doc.nodes, parent);
