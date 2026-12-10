@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeReaderHarrisGallagherC,
+  analyzeOrificePlateIso5167,
+  type OrificeTappingType,
+  type OrificeFluidPhase,
+  type OrificePlateIso5167Input,
+  type OrificePlateIso5167Result,
+} from './analysis/fluid-orifice-plate-iso5167.js';
