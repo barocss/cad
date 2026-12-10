@@ -39,7 +39,7 @@
   border: 1px solid var(--line);
   background: var(--panel-solid);
   color: var(--text-2);
-  font: 600 10.5px var(--mono);
+  font: 600 11px var(--mono);
   white-space: nowrap;
 }
 
@@ -78,7 +78,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font: 600 10.5px var(--mono);
+  font: 600 11px var(--mono);
   color: var(--text-2);
 }
 
@@ -89,7 +89,7 @@
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  font: 700 10px var(--mono);
+  font: 700 11px var(--mono);
   flex: none;
 }
 
@@ -189,7 +189,7 @@
   border-radius: 4px;
   background: rgba(16, 18, 22, 0.78);
   color: #f3f4f6;
-  font: 600 9.5px var(--mono);
+  font: 600 11px var(--mono);
   line-height: 15px;
 }
 
@@ -199,7 +199,7 @@
   left: 3px;
   padding: 0 5px;
   border-radius: 4px;
-  font: 700 9.5px var(--mono);
+  font: 700 11px var(--mono);
   line-height: 15px;
 }
 
@@ -344,7 +344,7 @@
 }
 
 .render-compare-label-sub {
-  font: 400 10px var(--mono);
+  font: 400 11px var(--mono);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -389,7 +389,7 @@
   border: 1.5px solid var(--accent);
   background: var(--panel-solid);
   color: var(--text);
-  font: 600 10.5px var(--mono);
+  font: 600 11px var(--mono);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
   cursor: ew-resize;
   touch-action: none;

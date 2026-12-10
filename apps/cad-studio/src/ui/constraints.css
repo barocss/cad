@@ -38,8 +38,8 @@
 .vp-overlay .dim-ext.ref { stroke: #9aa3b2; opacity: 0.5; }
 :root[data-theme='light'] .vp-overlay .dim.ref .dim-chip { fill: #f2f4f8; stroke: #647082; }
 :root[data-theme='light'] .vp-overlay .dim.ref .dim-text { fill: #445064; }
-.cons-row .ref-btn { height: 20px; padding: 0 5px; border: 1px solid #4a4d53; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font: 500 10px var(--mono); line-height: 1; }
-.cons-row .ref-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.cons-row .ref-btn { height: 22px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--ui-secondary); color: var(--text-2); cursor: pointer; font: 500 11px var(--mono); line-height: 1; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.cons-row .ref-btn:hover { border-color: var(--accent); color: var(--accent-text, var(--accent)); background: var(--accent-soft); }
 .vp-overlay .cons-glyph .cons-text { font-size: 11px; }
 .vp-overlay .cons-leader { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 2; pointer-events: none; }
 .dim-edit::-webkit-inner-spin-button, .dim-edit::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -57,25 +57,25 @@
 :root[data-theme='light'] .vp-overlay .dim.driving .dim-text { fill: #13325f; }
 :root[data-theme='light'] .dim-edit { background: #fff; color: var(--text); border-color: #2f6fd6; }
 
-.cons-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 6px; }
-.cons-tools button { height: 38px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; border-radius: 5px; border: 1px solid #4a4d53;
-  background: transparent; color: var(--text-2); cursor: pointer; padding: 0 2px; min-width: 0; }
-.cons-tools button b { font: 600 13px var(--mono); color: var(--accent); line-height: 1.1; }
-.cons-tools button span { font: 500 9.5px var(--sans); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.cons-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
+.cons-tools button { height: 42px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--ui-secondary); color: var(--text-2); cursor: pointer; padding: 0 3px; min-width: 0; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.cons-tools button b { font: 600 14px var(--mono); color: var(--accent-text, var(--accent)); line-height: 1.1; }
+.cons-tools button span { font: 500 10.5px var(--sans); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .cons-tools button.comparing,
-.cons-tools button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
-.cons-tools button:disabled { opacity: 0.38; cursor: default; }
-.cons-sel { font: 400 11px var(--mono); color: var(--muted); margin: 0 0 6px; }
-.cons-sel b { color: var(--text); font-weight: 500; }
-.cons-row { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.cons-tools button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.cons-tools button:disabled { opacity: 0.45; cursor: default; }
+.cons-sel { font: 400 11.5px var(--mono); color: var(--text-2); margin: 0 0 6px; }
+.cons-sel b { color: var(--text); font-weight: 600; }
+.cons-row { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .cons-row .kv { flex: 1; }
-.cons-row.hit .kv { color: var(--accent); }
-.cons-row.inspecting { background: var(--accent-soft); }
+.cons-row.hit .kv { color: var(--accent-text, var(--accent)); }
+.cons-row.inspecting { background: var(--accent-soft); border-radius: 4px; }
 .cons-row:focus-visible { outline: 1px solid currentColor; outline-offset: -1px; }
-.cons-row .x { width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font: 500 13px var(--mono); line-height: 1; padding: 0; }
+.cons-row .x { width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font: 500 13px var(--mono); line-height: 1; padding: 0; }
 .cons-row .x:hover { background: var(--warn-soft); color: var(--warn); }
 .cons-row .x.off { visibility: hidden; }
-:root[data-theme='light'] .cons-tools button { border-color: #c9ccd2; }
+:root[data-theme='light'] .cons-tools button { border-color: var(--line); background: var(--studio-field); }
 /* The mono face has no ∥ / ⊥ glyphs: symbols use the system face. */
 .vp-overlay .cons-glyph .cons-text, .cons-tools button b { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
 .sk-object-snaps { margin-bottom: 8px; color: var(--text-2); font-size: 12px; }

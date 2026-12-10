@@ -14,13 +14,29 @@ function TooltipTrigger(props: ComponentProps<typeof TooltipPrimitive.Trigger>) 
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
 }
 
-function TooltipContent({ className, sideOffset = 8, collisionPadding = 8, children, ...props }: ComponentProps<typeof TooltipPrimitive.Content>) {
-  return <TooltipPrimitive.Portal>
-    <TooltipPrimitive.Content data-slot="tooltip-content" sideOffset={sideOffset} collisionPadding={collisionPadding}
-      className={cn('z-50 max-w-[260px] rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11px] text-popover-foreground shadow-md', className)} {...props}>
-      {children}
-    </TooltipPrimitive.Content>
-  </TooltipPrimitive.Portal>;
+function TooltipContent({
+  className,
+  sideOffset = 8,
+  collisionPadding = 8,
+  children,
+  ...props
+}: ComponentProps<typeof TooltipPrimitive.Content>) {
+  return (
+    <TooltipPrimitive.Portal>
+      <TooltipPrimitive.Content
+        data-slot="tooltip-content"
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        className={cn(
+          'z-50 max-w-[280px] rounded-lg border border-border bg-[var(--studio-elevated)] px-3 py-2 text-[12px] text-popover-foreground shadow-xl',
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </TooltipPrimitive.Content>
+    </TooltipPrimitive.Portal>
+  );
 }
 
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };

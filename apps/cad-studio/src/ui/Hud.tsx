@@ -63,8 +63,8 @@ import { ContactStopHudRow } from './ContactStopControl';
 import { awaitingSelectionGuidance } from '../app/useFeatureDiagnostic';
 import type { ContactStopController } from '../viewport/useContactStopController';
 
-/** The HUD's field box: 26 px, the studio's mono type, the accent ring when focused. */
-const FIELD = 'h-[26px]! w-full px-1.5! text-xs! font-medium [font-family:var(--mono)] bg-[var(--bg)] focus-visible:ring-1 focus-visible:ring-primary';
+/** The HUD's field box: unified 28 px height, recessed studio field surface, crisp focus ring. */
+const FIELD = 'h-7! w-full px-2! text-[12px]! font-medium bg-[var(--studio-field)] border-[var(--studio-border)] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35';
 
 interface Props {
   filletEndpoints?: FilletEndpoints | null;
@@ -464,7 +464,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
         <span className="grow" />
         {/* Keep native button activation from also reaching the window's Apply shortcut. */}
         {active.cmd.id === 'retaining-ring' && onFramePreview && <Button variant="ghost" disabled={preview !== 'ok'} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={() => onFramePreview(active)}>View preview</Button>}
-        <Button variant="ghost" onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={onCancel}>Cancel</Button>
+        <Button variant="secondary" onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={onCancel}>Cancel</Button>
         <Button variant="default" disabled={applyShownBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
       </div>
     </div>

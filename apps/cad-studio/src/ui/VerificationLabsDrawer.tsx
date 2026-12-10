@@ -240,6 +240,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
 export interface VerificationLabsDrawerProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
+  defaultOpen?: boolean;
 }
 
 /**
@@ -247,8 +248,8 @@ export interface VerificationLabsDrawerProps {
  * keeps all QA/qualification workbenches, fixture loaders, and benchmarks completely out of
  * the default Design inspector and renders at most one active workbench at a time.
  */
-export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawerProps) {
-  const [open, setOpen] = useState(false);
+export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: VerificationLabsDrawerProps) {
+  const [open, setOpen] = useState(defaultOpen);
   const [category, setCategory] = useState<VerificationLabCategoryId>('domain');
   const [activeLab, setActiveLab] = useState<VerificationLabId>('assembly-kinematics');
 
@@ -265,26 +266,27 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
       className="block"
       data-verification-labs-drawer="true"
       style={{
-        marginTop: 8,
-        padding: open ? '10px 12px' : '6px 12px',
-        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
-        opacity: open ? 1 : 0.72,
+        marginTop: defaultOpen ? 0 : 8,
+        padding: defaultOpen ? '10px 12px' : open ? '10px 12px' : '8px 12px',
+        borderTop: defaultOpen ? '0' : '1px solid var(--line-soft)',
       }}
     >
       <div
         className="block-title"
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10.5 }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.05em', color: 'var(--muted)' }}
       >
-        <span>VERIFICATION LABS</span>
-        <Button
-          type="button"
-          size="xs"
-          variant={open ? 'outline' : 'ghost'}
-          data-verification-labs-toggle="true"
-          onClick={() => setOpen(v => !v)}
-        >
-          {open ? 'Hide Labs' : `Open (${VERIFICATION_LAB_ENTRIES.length})`}
-        </Button>
+        <span>VERIFICATION LABS · {VERIFICATION_LAB_ENTRIES.length}</span>
+        {!defaultOpen && (
+          <Button
+            type="button"
+            size="xs"
+            variant={open ? 'secondary' : 'outline'}
+            data-verification-labs-toggle="true"
+            onClick={() => setOpen(v => !v)}
+          >
+            {open ? 'Hide Labs' : `Open (${VERIFICATION_LAB_ENTRIES.length})`}
+          </Button>
+        )}
       </div>
 
       {open && (

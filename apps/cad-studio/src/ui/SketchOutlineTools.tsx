@@ -363,11 +363,11 @@ export function SketchOutlineTools({
       </>}
       {hasSketchText && onExplodeText && <>
         <div className="card-title" style={{ marginTop: 10 }}>TEXT</div>
-        <Button variant="ghost" aria-label="Explode text to curves" data-tip="Explode text" data-tip-focus data-tip-desc="Convert sketch text entities into editable closed curves (outer contours and holes)" onClick={onExplodeText}>Explode text to curves</Button>
+        <Button variant="secondary" size="sm" className="w-full" aria-label="Explode text to curves" data-tip="Explode text" data-tip-focus data-tip-desc="Convert sketch text entities into editable closed curves (outer contours and holes)" onClick={onExplodeText}>Explode text to curves</Button>
       </>}
       {onToCurves && <>
-        <div className="card-title" style={{ marginTop: 10 }}>CURVES</div>
-        <Button variant="ghost" aria-label="Make curves" data-tip="Make curves" data-tip-focus data-tip-desc={MAKE_CURVES_HELP} onClick={onToCurves}>Make curves of the sketch</Button>
+        <div className="card-title" style={{ marginTop: 12 }}>CURVES</div>
+        <Button variant="secondary" size="sm" className="w-full" aria-label="Make curves" data-tip="Make curves" data-tip-focus data-tip-desc={MAKE_CURVES_HELP} onClick={onToCurves}>Make curves of the sketch</Button>
       </>}
     </>;
 }

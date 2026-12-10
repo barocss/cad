@@ -236,15 +236,21 @@ export function SimulateWorkspacePanel({
           className="mono"
           data-simulate-status={statusBadge}
           style={{
-            fontSize: 10,
-            padding: '1px 6px',
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '2px 7px',
             borderRadius: 99,
-            background: badgeGood
-              ? 'rgba(34,197,94,0.18)'
+            border: badgeGood
+              ? '1px solid color-mix(in srgb, var(--ok) 35%, transparent)'
               : badgeWarn
-                ? 'rgba(239,68,68,0.2)'
-                : 'rgba(148,163,184,0.16)',
-            color: badgeGood ? '#4ade80' : badgeWarn ? '#f87171' : '#cbd5e1',
+                ? '1px solid color-mix(in srgb, var(--studio-danger) 35%, transparent)'
+                : '1px solid var(--line-soft)',
+            background: badgeGood
+              ? 'color-mix(in srgb, var(--ok) 14%, transparent)'
+              : badgeWarn
+                ? 'color-mix(in srgb, var(--studio-danger) 14%, transparent)'
+                : 'var(--studio-field)',
+            color: badgeGood ? 'var(--ok)' : badgeWarn ? 'var(--studio-danger)' : 'var(--text-2)',
           }}
         >
           {statusBadge}
@@ -296,10 +302,10 @@ export function SimulateWorkspacePanel({
               className="muted small"
               style={{
                 marginTop: 4,
-                padding: '5px 7px',
+                padding: '6px 8px',
                 borderRadius: 6,
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+                background: 'var(--studio-field)',
+                border: '1px solid var(--line-soft)',
               }}
               data-simulate-picked-face={picked ? picked.target.face : ''}
             >
@@ -388,11 +394,11 @@ export function SimulateWorkspacePanel({
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     {ch && (
-                      <span className="mono" style={{ fontSize: 11, color: ch.severity === 'critical' ? '#f87171' : ch.severity === 'warning' ? '#facc15' : '#4ade80' }}>
+                      <span className="mono" style={{ fontSize: 11, color: ch.severity === 'critical' ? 'var(--studio-danger)' : ch.severity === 'warning' ? 'var(--warn)' : 'var(--ok)' }}>
                         {ch.value}{ch.unit}
                       </span>
                     )}
-                    {anc && <span className="muted mono whitespace-nowrap shrink-0" style={{ fontSize: 9.5 }}>{anc.strategy}</span>}
+                    {anc && <span className="muted mono whitespace-nowrap shrink-0" style={{ fontSize: 11 }}>{anc.strategy}</span>}
                     <Button type="button" size="xs" variant="ghost" aria-label={`Remove sensor ${b.label}`} onClick={() => removeTelemetrySensor(b.id)}>
                       ×
                     </Button>
@@ -421,7 +427,7 @@ export function SimulateWorkspacePanel({
               </label>
               <div className="kv" style={{ marginTop: 4 }}>
                 <span>Peak Surface Temp</span>
-                <span className="mono" style={{ color: activeTwinFrame.hasAnomaly ? '#f87171' : '#4ade80' }}>
+                <span className="mono" style={{ color: activeTwinFrame.hasAnomaly ? 'var(--studio-danger)' : 'var(--ok)' }}>
                   {activeTwinFrame.maxTempC.toFixed(1)} °C · {digitalTwinSession.anomalyCount} alerts
                 </span>
               </div>
@@ -429,15 +435,15 @@ export function SimulateWorkspacePanel({
                 <span>Ring Buffer</span>
                 <span className="mono">{digitalTwinSession.packetsIngested} pkts · TNP v3 anchored</span>
               </div>
-              <div style={{ marginTop: 6, background: '#0f172a', borderRadius: 4, padding: 6, border: '1px solid rgba(255,255,255,0.14)' }}>
+              <div style={{ marginTop: 6, background: 'var(--studio-field)', borderRadius: 6, padding: 6, border: '1px solid var(--line-soft)' }}>
                 <svg viewBox="0 0 300 58" width="100%" height="58" aria-label="Digital twin thermal replay sparkline">
-                  <text x="8" y="10" fill="#cbd5e1" fontFamily="ui-monospace, monospace" fontSize="8.2">
+                  <text x="8" y="10" fill="var(--text-2)" fontFamily="ui-monospace, monospace" fontSize="8.5">
                     Primary Sensor Thermal History (°C) · 2.0s Duty Cycle
                   </text>
-                  <polyline fill="none" stroke="#f97316" strokeWidth="1.8" points={digitalTwinSession.sparklinePoints} />
+                  <polyline fill="none" stroke="var(--warn)" strokeWidth="1.8" points={digitalTwinSession.sparklinePoints} />
                   {(() => {
                     const px = 8 + (twinReplayIndex / Math.max(1, digitalTwinSession.frames.length - 1)) * 284;
-                    return <line x1={px.toFixed(1)} y1="14" x2={px.toFixed(1)} y2="52" stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="3,2" />;
+                    return <line x1={px.toFixed(1)} y1="14" x2={px.toFixed(1)} y2="52" stroke="var(--accent)" strokeWidth="1.4" strokeDasharray="3,2" />;
                   })()}
                 </svg>
               </div>
@@ -528,10 +534,10 @@ export function SimulateWorkspacePanel({
           className="muted small"
           style={{
             marginTop: 4,
-            padding: '5px 7px',
+            padding: '6px 8px',
             borderRadius: 6,
-            background: 'rgba(255,255,255,0.03)',
-            border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+            background: 'var(--studio-field)',
+            border: '1px solid var(--line-soft)',
           }}
           data-simulate-picked-face={picked ? picked.target.face : ''}
         >
@@ -621,14 +627,14 @@ export function SimulateWorkspacePanel({
                 <Input
                   type="number"
                   aria-label={`Load magnitude for ${load.target.face}`}
-                  style={{ width: 64, height: 22, fontSize: 11 }}
+                  className="w-16 text-right"
                   min={1}
                   step={10}
                   value={load.magnitudeN}
                   onChange={e => updateLoadMagnitude(load.id, Number(e.target.value))}
                   onKeyDown={e => e.stopPropagation()}
                 />
-                <span className="mono" style={{ fontSize: 10 }}>N</span>
+                <span className="mono" style={{ fontSize: 11 }}>N</span>
                 <Button type="button" size="xs" variant="ghost" aria-label={`Remove load ${load.id}`} onClick={() => removeLoad(load.id)}>
                   ×
                 </Button>
@@ -727,7 +733,7 @@ export function SimulateWorkspacePanel({
             </div>
             <div className="kv">
               <span>Min Safety Factor</span>
-              <span className="mono" style={{ color: outcome.passesTargetSf ? '#4ade80' : '#f87171' }}>
+              <span className="mono" style={{ color: outcome.passesTargetSf ? 'var(--ok)' : 'var(--studio-danger)' }}>
                 {outcome.fea.minSafetyFactor.toFixed(2)}× (target {outcome.targetSafetyFactor.toFixed(1)}×)
               </span>
             </div>

@@ -1,0 +1,161 @@
+/* BaroCSS Studio UI — Precision Graphite & Cobalt Design System Tokens (Dark + Light) */
+
+:root,
+:root[data-theme='dark'] {
+  /* 4-tier Surface Hierarchy */
+  --studio-canvas: #111317;
+  --studio-panel: #181b21;
+  --studio-panel-translucent: rgba(24, 27, 33, 0.94);
+  --studio-elevated: #20242d;
+  --studio-field: #12151a;
+  --studio-surface-secondary: #232833;
+  --studio-surface-muted: #1e222b;
+  --studio-surface-hover: #2a303d;
+  --studio-surface-active: #323a4a;
+
+  /* Crisp Borders */
+  --studio-border-subtle: #262c37;
+  --studio-border: #363e4d;
+  --studio-border-strong: #4d586d;
+
+  /* High-Contrast Ink Hierarchy (WCAG AA+ on --studio-panel) */
+  --studio-ink: #f1f4f9;
+  --studio-ink-secondary: #cbd2de;
+  --studio-ink-muted: #96a1b3;
+  --studio-ink-disabled: #6c768a;
+
+  /* Unified Brand Accent — Precision Cobalt */
+  --studio-accent: #3b82f6;
+  --studio-accent-hover: #5596ff;
+  --studio-accent-ink: #ffffff;
+  --studio-accent-soft: rgba(59, 130, 246, 0.16);
+  --studio-accent-border: rgba(59, 130, 246, 0.48);
+  --studio-accent-text: #7db4ff;
+
+  /* 3D Viewport Selection — Harmonized Sky-Blue */
+  --studio-selection: #38bdf8;
+  --studio-selection-hover: #60a5fa;
+  --studio-selection-soft: rgba(56, 189, 248, 0.15);
+  --studio-selection-ring: #0c1f2e;
+
+  /* Semantic Status (Strictly Functional) */
+  --studio-ok: #34d399;
+  --studio-ok-soft: rgba(52, 211, 153, 0.14);
+  --studio-warn: #f59e0b;
+  --studio-warn-soft: rgba(245, 158, 11, 0.14);
+  --studio-danger: #ef4444;
+  --studio-danger-soft: rgba(239, 68, 68, 0.15);
+
+  /* CAD Axes */
+  --studio-axis-x: #f05d56;
+  --studio-axis-y: #4dc470;
+  --studio-axis-z: #4f94ff;
+
+  /* Typography & Radii */
+  --studio-font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --studio-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --studio-radius-sm: 5px;
+  --studio-radius-md: 7px;
+  --studio-radius-lg: 10px;
+  --studio-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --studio-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.56);
+
+  /* Compatibility Aliases for apps/cad-studio & apps/cad-viewer */
+  --bg: var(--studio-canvas);
+  --panel: var(--studio-panel-translucent);
+  --panel-solid: var(--studio-panel);
+  --bg-elev: var(--studio-elevated);
+  --line: var(--studio-border);
+  --line-soft: var(--studio-border-subtle);
+  --text: var(--studio-ink);
+  --text-2: var(--studio-ink-secondary);
+  --muted: var(--studio-ink-muted);
+  --accent: var(--studio-accent);
+  --accent-ink: var(--studio-accent-ink);
+  --accent-soft: var(--studio-accent-soft);
+  --accent-text: var(--studio-accent-text);
+  --selection: var(--studio-selection);
+  --selection-hover: var(--studio-selection-hover);
+  --selection-soft: var(--studio-selection-soft);
+  --selection-ring: var(--studio-selection-ring);
+  --warn: var(--studio-warn);
+  --warn-soft: var(--studio-warn-soft);
+  --ok: var(--studio-ok);
+  --x: var(--studio-axis-x);
+  --y: var(--studio-axis-y);
+  --z: var(--studio-axis-z);
+  --sans: var(--studio-font-sans);
+  --mono: var(--studio-font-mono);
+  --ui-secondary: var(--studio-surface-secondary);
+  --ui-muted: var(--studio-surface-muted);
+  --ui-hover: var(--studio-surface-hover);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --studio-canvas: #e8ecf2;
+  --studio-panel: #f7f9fc;
+  --studio-panel-translucent: rgba(247, 249, 252, 0.95);
+  --studio-elevated: #ffffff;
+  --studio-field: #ffffff;
+  --studio-surface-secondary: #edf1f7;
+  --studio-surface-muted: #eef2f6;
+  --studio-surface-hover: #e4eaf3;
+  --studio-surface-active: #d9e2ef;
+
+  --studio-border-subtle: #dfe5ee;
+  --studio-border: #c5cedc;
+  --studio-border-strong: #94a3b8;
+
+  --studio-ink: #111827;
+  --studio-ink-secondary: #334155;
+  --studio-ink-muted: #5a667a;
+  --studio-ink-disabled: #8b95a6;
+
+  --studio-accent: #2563eb;
+  --studio-accent-hover: #1d4ed8;
+  --studio-accent-ink: #ffffff;
+  --studio-accent-soft: rgba(37, 99, 235, 0.10);
+  --studio-accent-border: rgba(37, 99, 235, 0.36);
+  --studio-accent-text: #1d4ed8;
+
+  --studio-selection: #0284c7;
+  --studio-selection-hover: #0369a1;
+  --studio-selection-soft: rgba(2, 132, 199, 0.12);
+  --studio-selection-ring: #ffffff;
+
+  --studio-ok: #059669;
+  --studio-ok-soft: rgba(5, 150, 105, 0.12);
+  --studio-warn: #d97706;
+  --studio-warn-soft: rgba(217, 119, 6, 0.12);
+  --studio-danger: #dc2626;
+  --studio-danger-soft: rgba(220, 38, 38, 0.10);
+
+  --studio-shadow-md: 0 6px 20px rgba(15, 23, 42, 0.12);
+  --studio-shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.18);
+
+  --bg: var(--studio-canvas);
+  --panel: var(--studio-panel-translucent);
+  --panel-solid: var(--studio-panel);
+  --bg-elev: var(--studio-elevated);
+  --line: var(--studio-border);
+  --line-soft: var(--studio-border-subtle);
+  --text: var(--studio-ink);
+  --text-2: var(--studio-ink-secondary);
+  --muted: var(--studio-ink-muted);
+  --accent: var(--studio-accent);
+  --accent-ink: var(--studio-accent-ink);
+  --accent-soft: var(--studio-accent-soft);
+  --accent-text: var(--studio-accent-text);
+  --selection: var(--studio-selection);
+  --selection-hover: var(--studio-selection-hover);
+  --selection-soft: var(--studio-selection-soft);
+  --selection-ring: var(--studio-selection-ring);
+  --warn: var(--studio-warn);
+  --warn-soft: var(--studio-warn-soft);
+  --ok: var(--studio-ok);
+  --ui-secondary: var(--studio-surface-secondary);
+  --ui-muted: var(--studio-surface-muted);
+  --ui-hover: var(--studio-surface-hover);
+  color-scheme: light;
+}

@@ -181,11 +181,11 @@ export function NamedSectionViews({
         )}
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
         <Input
           aria-label="Named section view name"
           placeholder="Section view name…"
-          className="h-[26px]! flex-1 px-1.5! text-xs!"
+          className="flex-1"
           value={name}
           maxLength={MAX_SECTION_NAME_LENGTH}
           disabled={!sectionViews.canCreate}
@@ -202,7 +202,7 @@ export function NamedSectionViews({
           }}
         />
         <Button
-          size="xs"
+          size="sm"
           variant="default"
           type="button"
           aria-label={sectionViews.hasLiveSection ? 'Save active section view' : 'Create section view'}

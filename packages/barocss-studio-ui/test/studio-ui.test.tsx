@@ -7,7 +7,13 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  DockTab,
+  DockTabs,
   Input,
+  InspectorAccordion,
+  InspectorSection,
+  MetricCard,
+  MetricGrid,
   NativeSelect,
   Table,
   TableBody,
@@ -17,6 +23,8 @@ import {
   TableRow,
   ToggleGroup,
   ToggleGroupItem,
+  TogglePill,
+  TogglePillBar,
   ToolIconButton,
   UnitInput,
   cn,
@@ -121,4 +129,34 @@ test('Table, Collapsible, and ToggleGroup render accessible ARIA structures', ()
   assert.match(toggleHtml, /role="radio"/);
   assert.match(toggleHtml, /aria-checked="true"/);
   assert.match(toggleHtml, /aria-label="Units"/);
+});
+
+test('CAD Inspector primitives render semantic tabs, metric grids, toggle pills, and accordions', () => {
+  const html = renderToStaticMarkup(
+    <div>
+      <DockTabs aria-label="Inspector sections">
+        <DockTab active cadTabId="inspect">Properties</DockTab>
+        <DockTab cadTabId="display" badge={2}>Display</DockTab>
+      </DockTabs>
+      <InspectorSection title="Material & Mass" meta={<span>2.7 g/cm³</span>}>
+        <MetricGrid>
+          <MetricCard label="Mass" value="43.2 g" />
+          <MetricCard label="Bounds" value="64 × 32 × 8 mm" wide />
+        </MetricGrid>
+        <TogglePillBar aria-label="Body visibility">
+          <TogglePill label="Visible" checked onChange={() => {}} />
+          <TogglePill label="Ghost" checked={false} onChange={() => {}} />
+        </TogglePillBar>
+        <InspectorAccordion summary="Inertia details">
+          <span>Ixx 100</span>
+        </InspectorAccordion>
+      </InspectorSection>
+    </div>,
+  );
+  assert.match(html, /role="tablist"/);
+  assert.match(html, /data-cad-tab="inspect"/);
+  assert.match(html, /data-slot="dock-tab-badge"[^>]*>2</);
+  assert.match(html, /data-slot="metric-card" data-wide="true"/);
+  assert.match(html, /data-slot="toggle-pill" data-state="on"/);
+  assert.match(html, /data-slot="inspector-accordion"/);
 });
