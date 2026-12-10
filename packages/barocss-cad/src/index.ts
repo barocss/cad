@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeSelbergFlutterSpeed,
+  analyzeBridgeAerodynamicFlutter,
+  type BridgeFlutterInput,
+  type BridgeFlutterResult,
+} from './analysis/bridge-aerodynamic-flutter.js';
