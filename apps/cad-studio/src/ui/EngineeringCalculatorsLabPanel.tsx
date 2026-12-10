@@ -50,6 +50,7 @@ import {
   type JournalBearingPresetId,
 } from './journalFlywheelPanelModel';
 import { TaperedBeltSection } from './TaperedBeltSection';
+import { SeatedBearingAsmSection } from './SeatedBearingAsmSection';
 
 export interface EngineeringCalculatorsLabPanelProps {
   readonly doc: StudioDoc;
@@ -58,9 +59,11 @@ export interface EngineeringCalculatorsLabPanelProps {
 
 type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear' | 'iso-bearing';
 type BearingSubMode = 'rolling' | 'journal' | 'flywheel' | 'tapered-belt';
+type RollingViewMode = 'life-l10h' | 'seat-3d';
 
 export function EngineeringCalculatorsLabPanel({ onCommit }: EngineeringCalculatorsLabPanelProps) {
   const [tab, setTab] = useState<CalcTab>('bolted-joint');
+  const [rollingView, setRollingView] = useState<RollingViewMode>('life-l10h');
 
   // VDI 2230 Bolted Joint inputs
   const [thread, setThread] = useState<IsoMetricThreadSize>('M8');
@@ -831,12 +834,36 @@ export function EngineeringCalculatorsLabPanel({ onCommit }: EngineeringCalculat
               onClick={() => setBearingSubMode('tapered-belt')}
               className="flex-1"
             >
-              Taper/Belt
+              Taper
             </Button>
           </div>
 
           {bearingSubMode === 'rolling' ? (
             <>
+              <div className="grid grid-cols-2 gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={rollingView === 'life-l10h' ? 'secondary' : 'outline'}
+                  onClick={() => setRollingView('life-l10h')}
+                  data-cad-tab="bearing-sub-life"
+                >
+                  ISO 281 Life
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={rollingView === 'seat-3d' ? 'secondary' : 'outline'}
+                  onClick={() => setRollingView('seat-3d')}
+                  data-cad-tab="bearing-sub-3d"
+                >
+                  3D Seat Asm
+                </Button>
+              </div>
+              {rollingView === 'seat-3d' ? (
+                <SeatedBearingAsmSection onCommit={onCommit} />
+              ) : (
+                <>
           <InspectorSection title="ISO 281 Rolling-Element Bearing">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
               <span>Catalog Preset</span>
@@ -1006,6 +1033,8 @@ export function EngineeringCalculatorsLabPanel({ onCommit }: EngineeringCalculat
               </MetricGrid>
             </InspectorSection>
           )}
+                </>
+              )}
             </>
           ) : bearingSubMode === 'journal' ? (
             <div className="flex flex-col gap-2.5" data-journal-bearing-panel="true">
