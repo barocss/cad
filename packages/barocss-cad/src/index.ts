@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSteelWebCripplingAisc,
+  type WebLimitStateName,
+  type SteelWebCripplingInput,
+  type SteelWebCripplingResult,
+} from './analysis/steel-plate-girder-web-crippling.js';
