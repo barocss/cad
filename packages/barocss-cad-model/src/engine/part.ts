@@ -800,6 +800,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-bridge-lance': return {
+      ...at,
+      kind: 'sheet-bridge-lance',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      length: node.length,
+      width: node.width,
+      height: node.height,
+      ...(node.legAngle !== undefined ? { legAngle: node.legAngle } : {}),
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.spacing !== undefined ? { spacing: node.spacing } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.direction ? { direction: node.direction } : {}),
+    };
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',

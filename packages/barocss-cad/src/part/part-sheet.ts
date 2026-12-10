@@ -6,6 +6,7 @@ import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
+import { buildSheetBridgeLance } from '../frame-sheet/sheet-bridge-lance.js';
 import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
 import { buildSheetConvert } from '../frame-sheet/sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from '../frame-sheet/sheet-gusset.js';
@@ -594,6 +595,45 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           length,
           width,
           height,
+          count,
+          spacing,
+          angleDeg,
+          direction,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-bridge-lance': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a bridge lance takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const legAngleDeg = f.legAngle === undefined ? 60 : Number(f.legAngle);
+      if (!Number.isFinite(legAngleDeg)) fail('PARAMETER', 'bridge lance legAngle must be a finite number');
+      const count = f.count === undefined ? 1 : Number(f.count);
+      if (!Number.isInteger(count)) fail('PARAMETER', 'bridge lance count must be an integer');
+      const spacing = f.spacing === undefined ? width + 6 : dim(f.spacing as CadPartDim, 'spacing', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'bridge lance angle must be a finite number');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+      return () => {
+        const built = buildSheetBridgeLance({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          center,
+          length,
+          width,
+          height,
+          legAngleDeg,
           count,
           spacing,
           angleDeg,
