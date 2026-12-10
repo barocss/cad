@@ -25,13 +25,14 @@ import {
   type BimPresetId,
   type DigitalTwinPresetId,
 } from './bimErgoTwinPanelModel';
+import { WebXrSpatialSection } from './WebXrSpatialSection';
 
 export interface BimErgoTwinLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type BimErgoTwinTab = 'bim-ifc' | 'ergonomics' | 'digital-twin';
+type BimErgoTwinTab = 'bim-ifc' | 'ergonomics' | 'digital-twin' | 'webxr';
 
 export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
   const [tab, setTab] = useState<BimErgoTwinTab>('bim-ifc');
@@ -99,21 +100,28 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
     <div className="flex flex-col gap-2.5" data-bim-ergo-twin-lab-panel="true">
       <DockTabs>
         <DockTab active={tab === 'bim-ifc'} onClick={() => setTab('bim-ifc')} cadTabId="bet-bim">
-          BIM IFC
+          BIM
         </DockTab>
         <DockTab
           active={tab === 'ergonomics'}
           onClick={() => setTab('ergonomics')}
           cadTabId="bet-ergo"
         >
-          Ergonomics
+          Ergo
         </DockTab>
         <DockTab
           active={tab === 'digital-twin'}
           onClick={() => setTab('digital-twin')}
           cadTabId="bet-twin"
         >
-          Digital Twin
+          Twin
+        </DockTab>
+        <DockTab
+          active={tab === 'webxr'}
+          onClick={() => setTab('webxr')}
+          cadTabId="bet-webxr"
+        >
+          WebXR
         </DockTab>
       </DockTabs>
 
@@ -320,6 +328,8 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
             )}
           </MetricGrid>
         </div>
+      ) : tab === 'webxr' ? (
+        <WebXrSpatialSection />
       ) : (
         <div className="flex flex-col gap-2.5" data-digital-twin-iot-panel="true">
           <InspectorSection
