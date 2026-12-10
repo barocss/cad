@@ -73,6 +73,12 @@ export {
 } from './frame-splice.js';
 
 export {
+  buildFrameCornerBracket,
+  type FrameCornerBracketGussetStyle,
+  type FrameCornerBracketSpec,
+} from './frame-corner-bracket.js';
+
+export {
   CAD_FRAMES_OPERATION_KINDS,
   registerCadFramesOperations,
 } from './registry.js';

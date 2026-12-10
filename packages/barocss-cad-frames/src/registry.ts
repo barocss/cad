@@ -20,6 +20,7 @@ export const CAD_FRAMES_OPERATION_KINDS = [
   'frame-lug',
   'frame-clamp',
   'frame-splice',
+  'frame-corner-bracket',
 ] as const;
 
 let registered = false;

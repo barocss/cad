@@ -1081,7 +1081,7 @@ export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
   'shell', 'shell-walls',
-  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'vent', 'plastic-rest', 'living-hinge', 'cell-grid', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'sheet-knockout', 'sheet-card-guide', 'sheet-half-shear', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel', 'handwheel', 'eye-bolt', 'shaft-collar', 'bellcrank', 't-slot-nut', 'clevis-fork', 'turnbuckle', 'jaw-coupling', 'pillow-block',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'vent', 'plastic-rest', 'living-hinge', 'cell-grid', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'sheet-knockout', 'sheet-card-guide', 'sheet-half-shear', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel', 'handwheel', 'eye-bolt', 'shaft-collar', 'bellcrank', 't-slot-nut', 'clevis-fork', 'turnbuckle', 'jaw-coupling', 'pillow-block', 'frame-corner-bracket',
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 
