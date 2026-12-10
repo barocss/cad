@@ -2120,3 +2120,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHankinsonBearingStrength,
+  analyzeTimberBoltedConnection,
+  type TimberShearPlaneConfig,
+  type TimberYieldModeName,
+  type TimberBoltedConnectionInput,
+  type TimberYieldModeCapacity,
+  type TimberBoltedConnectionResult,
+} from './analysis/structural-timber-bolted-yield.js';
