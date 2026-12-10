@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBuriedTwinPipeResistances,
+  analyzeDistrictHeatingPipeLoss,
+  type DistrictHeatingPipeInput,
+  type BuriedTwinPipeResistances,
+  type DistrictHeatingPipeResult,
+} from './analysis/district-heating-pipe-loss.js';
