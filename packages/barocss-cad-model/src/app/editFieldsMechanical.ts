@@ -150,6 +150,11 @@ const SHEET_HALF_SHEAR_DIRECTION_OPTIONS = [
   { value: 'down', label: 'Opposite side (−face normal)' },
 ] as const;
 const SHEET_LANCE_TAB_DIRECTION_OPTIONS = SHEET_HALF_SHEAR_DIRECTION_OPTIONS;
+const SHEET_FLAT_CUT_SHAPE_CHOICE_OPTIONS = [
+  { value: 'circle', label: 'Round hole' },
+  { value: 'rectangle', label: 'Rectangle cutout' },
+  { value: 'slot', label: 'Stadium slot' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -1799,6 +1804,39 @@ export function editFieldsMechanical(
       number('angle', 'Rotation', '°', n => (n as LT).angle ?? 0, (n, v) => ({ ...(n as LT), angle: v }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as LT).center[0]), (n, u) => ({ ...(n as LT), center: [u, (n as LT).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as LT).center[1]), (n, v) => ({ ...(n as LT), center: [(n as LT).center[0], v] }));
+      return out;
+    }
+    case 'sheet-flat-cut': {
+      type FC = Extract<ModelNode, { kind: 'sheet-flat-cut' }>;
+      out.push({
+        kind: 'choice', key: 'shape', label: 'Cut shape',
+        options: SHEET_FLAT_CUT_SHAPE_CHOICE_OPTIONS,
+        get: n => self<FC>(n).shape,
+        set: (n, v) => {
+          const cur = self<FC>(n);
+          const shape = (v === 'rectangle' || v === 'slot' ? v : 'circle') as FC['shape'];
+          if (shape === 'circle') {
+            return replace(n, i, { ...cur, shape, diameter: cur.diameter ?? cur.width ?? 12 });
+          }
+          if (shape === 'rectangle') {
+            return replace(n, i, { ...cur, shape, width: cur.width ?? cur.diameter ?? 12, height: cur.height ?? cur.width ?? 10 });
+          }
+          return replace(n, i, { ...cur, shape, length: cur.length ?? 18, width: cur.width ?? cur.diameter ?? 8 });
+        },
+      });
+      if (node.shape === 'circle') {
+        number('diameter', 'Diameter', 'mm', (n, ctx) => ctx.num((n as FC).diameter ?? 12), (n, v) => ({ ...(n as FC), diameter: Math.max(2, v) }));
+      } else if (node.shape === 'rectangle') {
+        number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as FC).width ?? 12), (n, v) => ({ ...(n as FC), width: Math.max(2, v) }));
+        number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as FC).height ?? 10), (n, v) => ({ ...(n as FC), height: Math.max(2, v) }));
+        number('angleDeg', 'Rotation', '°', n => (n as FC).angleDeg ?? 0, (n, v) => ({ ...(n as FC), angleDeg: v }));
+      } else {
+        number('length', 'Slot length', 'mm', (n, ctx) => ctx.num((n as FC).length ?? 18), (n, v) => ({ ...(n as FC), length: Math.max(4, v) }));
+        number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as FC).width ?? 8), (n, v) => ({ ...(n as FC), width: Math.max(2, v) }));
+        number('angleDeg', 'Rotation', '°', n => (n as FC).angleDeg ?? 0, (n, v) => ({ ...(n as FC), angleDeg: v }));
+      }
+      number('centerU', 'Flat X', 'mm', (n, ctx) => ctx.num((n as FC).center[0]), (n, u) => ({ ...(n as FC), center: [u, (n as FC).center[1]] }));
+      number('centerV', 'Flat Y', 'mm', (n, ctx) => ctx.num((n as FC).center[1]), (n, v) => ({ ...(n as FC), center: [(n as FC).center[0], v] }));
       return out;
     }
     case 'sheet-dimple': {

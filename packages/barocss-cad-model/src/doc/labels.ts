@@ -229,6 +229,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sheet-card-guide': return `Card guide (${node.style === 'embossed' ? 'embossed' : 'lanced'}) ${n(node.length)} × ${n(node.slotWidth)} mm`;
     case 'sheet-half-shear': return `Half-shear (${node.shape === 'obround' ? 'obround' : 'round'}) Ø${n(node.diameter)} × ${n(node.depth)} mm`;
     case 'sheet-lance-tab': return `Lance tab ${n(node.length)}×${n(node.width)} mm (${node.bendAngle ?? 90}°${node.holeDiameter ? `, Ø${n(node.holeDiameter)}` : ''})`;
+    case 'sheet-flat-cut': {
+      if (node.shape === 'rectangle') return `Flat cut ${n(node.width ?? 12)}×${n(node.height ?? 8)} mm`;
+      if (node.shape === 'slot') return `Flat cut slot ${n(node.length ?? 16)}×${n(node.width ?? 8)} mm`;
+      return `Flat cut Ø${n(node.diameter ?? 10)} mm`;
+    }
     case 'sheet-dimple': {
       const shape = node.shape ?? 'round';
       const span = shape === 'rectangle' ? `${n(node.size)}×${n(node.length ?? node.size)}` : shape === 'hex' ? `Hex ${n(node.size)}` : `Ø${n(node.size)}`;

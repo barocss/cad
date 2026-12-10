@@ -994,6 +994,47 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.direction !== undefined ? { direction: node.direction } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
     };
+    case 'sheet-flat-cut': {
+      const center = structuredClone(node.center);
+      const cut = node.shape === 'rectangle'
+        ? {
+            kind: 'rectangle' as const,
+            center,
+            width: structuredClone(node.width ?? 12),
+            height: structuredClone(node.height ?? 8),
+            ...(node.angleDeg !== undefined ? { angleDeg: node.angleDeg } : {}),
+          }
+        : node.shape === 'slot'
+          ? {
+              kind: 'slot' as const,
+              center,
+              length: structuredClone(node.length ?? 16),
+              width: structuredClone(node.width ?? 8),
+              ...(node.angleDeg !== undefined ? { angleDeg: node.angleDeg } : {}),
+            }
+          : {
+              kind: 'circle' as const,
+              center,
+              radius: node.diameter === undefined
+                ? 5
+                : typeof node.diameter === 'number'
+                  ? node.diameter / 2
+                  : 'expr' in node.diameter
+                    ? { expr: `(${node.diameter.expr}) / 2` }
+                    : {
+                        parameter: node.diameter.parameter,
+                        scale: (node.diameter.scale ?? 1) / 2,
+                        ...(node.diameter.offset !== undefined ? { offset: node.diameter.offset / 2 } : {}),
+                      },
+            };
+      return {
+        ...at,
+        kind: 'sheet-flat-cut',
+        target: ref(node.parent),
+        cut,
+        ...(node.fixedFace ? { fixedFace: node.fixedFace } : {}),
+      };
+    }
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',

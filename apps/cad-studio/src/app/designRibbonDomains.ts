@@ -226,7 +226,7 @@ const SHEET_FORM_ITEMS: readonly DomainRibbonItem[] = [
     primaryId: 'sheet-louver',
     label: 'Punches & Lances',
     sectionTitle: 'Louvers, Lances & Punches',
-    menuIds: ['sheet-louver', 'sheet-bridge-lance', 'sheet-lance-tab', 'sheet-extruded-hole', 'sheet-knockout', 'sheet-perforate'],
+    menuIds: ['sheet-louver', 'sheet-bridge-lance', 'sheet-lance-tab', 'sheet-flat-cut', 'sheet-extruded-hole', 'sheet-knockout', 'sheet-perforate'],
   },
 ];
 
@@ -473,6 +473,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'sheet-card-guide': 'Card Guide',
   'sheet-half-shear': 'Half-Shear',
   'sheet-lance-tab': 'Lance Tab',
+  'sheet-flat-cut': 'Flat Cut',
   'sheet-dimple': 'Dimple',
   'sheet-perforate': 'Perforate',
   'tab-and-slot': 'Tab & Slot',
