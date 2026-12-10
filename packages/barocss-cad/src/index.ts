@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBundleConductorGeometry,
+  analyzePowerLineCoronaPeek,
+  type CoronaWeatherCondition,
+  type PowerLineCoronaInput,
+  type PowerLineCoronaResult,
+} from './analysis/power-line-corona-peek.js';
