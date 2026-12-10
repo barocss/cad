@@ -6,7 +6,9 @@ export type FilletInteriorProblems = Partial<Record<FilletInteriorKey, string>>;
 // Mirror commands.ts and native part-finish.ts. Compare fractions, not a
 // percentage difference: binary64 division and subtraction do not commute.
 const MARGIN = 1e-9;
-const keys: FilletInteriorKey[] = ['stationAt', 'station2At'];
+const keys: readonly FilletInteriorKey[] = ['stationAt', 'station2At'];
+const SINGLE_KEY: readonly FilletInteriorKey[] = ['stationAt'];
+const EMPTY_FILLET_INTERIOR_PROBLEMS: FilletInteriorProblems = {};
 function problems(fractions: readonly number[]): FilletInteriorProblems {
   const out: FilletInteriorProblems = {};
   fractions.forEach((fraction, index) => {
@@ -27,10 +29,10 @@ const fractionOf = (percent: string | number | undefined) => percent === undefin
 
 /** Only controls shown for this creation mode participate. Hidden drafts stay local. */
 export function filletInteriorProblems(active: Pick<Active, 'cmd' | 'values' | 'fillet'>): FilletInteriorProblems {
-  if (active.cmd.id !== 'fillet' || active.fillet?.radiusMode === 'constant') return {};
+  if (active.cmd.id !== 'fillet' || active.fillet?.radiusMode === 'constant') return EMPTY_FILLET_INTERIOR_PROBLEMS;
   const mode = active.values.stationMode;
-  if (mode !== 'interior' && mode !== 'two-interior') return {};
-  return problems((mode === 'two-interior' ? keys : keys.slice(0, 1)).map(key => fractionOf(active.values[key])));
+  if (mode !== 'interior' && mode !== 'two-interior') return EMPTY_FILLET_INTERIOR_PROBLEMS;
+  return problems((mode === 'two-interior' ? keys : SINGLE_KEY).map(key => fractionOf(active.values[key])));
 }
 export function hasFilletInteriorProblem(active: Pick<Active, 'cmd' | 'values' | 'fillet'>): boolean {
   return Object.keys(filletInteriorProblems(active)).length > 0;
@@ -38,8 +40,8 @@ export function hasFilletInteriorProblem(active: Pick<Active, 'cmd' | 'values' |
 
 /** Unedited fractions are native data: never round-trip them through the UI's percentage. */
 export function historyFilletInteriorProblems(node: ModelNode | undefined, typed: Readonly<Record<string, string>> = {}): FilletInteriorProblems {
-  if (node?.kind !== 'fillet' || !node.radii) return {};
+  if (node?.kind !== 'fillet' || !node.radii) return EMPTY_FILLET_INTERIOR_PROBLEMS;
   const interior = node.radii.slice(1, -1);
-  if ((interior.length !== 1 && interior.length !== 2) || interior.some(point => point.fraction === undefined)) return {};
+  if ((interior.length !== 1 && interior.length !== 2) || interior.some(point => point.fraction === undefined)) return EMPTY_FILLET_INTERIOR_PROBLEMS;
   return problems(interior.map((point, index) => typed[keys[index]] === undefined ? point.fraction! : fractionOf(typed[keys[index]])));
 }

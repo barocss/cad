@@ -36,6 +36,7 @@ export type EmbedChildToHost =
 
 const VALID_DEMOS = new Set<string>(['spatial-pin', 'variants', 'health']);
 const VALID_PRESETS = new Set<string>(['enclosure', 'nema17', 'adapter']);
+const FIT_CAMERA_HOST_MESSAGE: EmbedHostToChild = { channel: EMBED_CHANNEL, type: 'fitCamera' };
 
 /** Parses `?embed=1` query options for iframe embedding inside documentation or partner pages. */
 export function parseEmbedUrl(search: string): ParsedEmbedUrl {
@@ -97,7 +98,7 @@ export function parseHostMessage(data: unknown): EmbedHostToChild | null {
     return { channel: EMBED_CHANNEL, type: 'setTheme', theme: msg.theme };
   }
   if (msg.type === 'fitCamera') {
-    return { channel: EMBED_CHANNEL, type: 'fitCamera' };
+    return FIT_CAMERA_HOST_MESSAGE;
   }
   return null;
 }

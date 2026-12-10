@@ -26,11 +26,62 @@ function embossTextPlane(face: { normal: readonly [number, number, number]; cent
   return { origin: [face.centroid[0], face.centroid[1], face.centroid[2]], normal: n, xAxis };
 }
 
+const DEFAULT_EMBOSS_TEXT_PLACEMENT = { size: 6, textX: 0, textY: 0 } as const;
+
+const EMBOSS_IS_TEXT = (v: Values) => v.source === 'text';
+
+const EMBOSS_SOURCE_FIELD: Field = {
+  key: 'source',
+  label: 'Source',
+  kind: 'choice',
+  options: [
+    { value: 'sketch', label: 'Sketch' },
+    { value: 'text', label: 'Text' },
+  ],
+};
+
+const EMBOSS_TEXT_FIELD: Field = { key: 'text', label: 'Text', kind: 'text', maxLength: 64, when: EMBOSS_IS_TEXT };
+
+const EMBOSS_TEXT_DETAIL_FIELDS: readonly Field[] = [
+  { key: 'size', label: 'Text size', kind: 'mm', min: 0.5, max: 1000, when: EMBOSS_IS_TEXT },
+  { key: 'tracking', label: 'Tracking', kind: 'mm', min: -50, max: 50, when: EMBOSS_IS_TEXT },
+  { key: 'textX', label: 'Origin X', kind: 'mm', min: -10000, max: 10000, when: EMBOSS_IS_TEXT },
+  { key: 'textY', label: 'Origin Y', kind: 'mm', min: -10000, max: 10000, when: EMBOSS_IS_TEXT },
+  { key: 'tolerance', label: 'Curve tolerance', kind: 'mm', min: 0.001, max: 5, step: 0.01, when: EMBOSS_IS_TEXT },
+];
+
+const EMBOSS_TAIL_FIELDS: readonly Field[] = [
+  {
+    key: 'mode',
+    label: 'Mode',
+    kind: 'choice',
+    options: [
+      { value: 'emboss', label: 'Emboss' },
+      { value: 'deboss', label: 'Deboss' },
+      { value: 'split-face', label: 'Split face' },
+    ],
+  },
+  { key: 'depth', label: 'Depth', kind: 'mm', min: 0.05, max: 10000, when: v => v.mode !== 'split-face' },
+  {
+    key: 'projection',
+    label: 'Projection',
+    kind: 'choice',
+    options: [
+      { value: 'along-direction', label: 'Along sketch normal / vector' },
+      { value: 'closest-point', label: 'Closest surface normal' },
+    ],
+  },
+  { key: 'dx', label: 'Dir X (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
+  { key: 'dy', label: 'Dir Y (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
+  { key: 'dz', label: 'Dir Z (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
+  { key: 'name', label: 'Name (optional)', kind: 'text', maxLength: 64, optional: true },
+];
+
 function defaultEmbossTextPlacement(ctx: Ctx): { size: number; textX: number; textY: number } {
   const pick = ctx.selection.faces[0];
   const body = pick ? ctx.bodies[pick.body] : undefined;
   const face = pick ? body?.mesh.faces[pick.face] : undefined;
-  if (!body || !face) return { size: 6, textX: 0, textY: 0 };
+  if (!body || !face) return DEFAULT_EMBOSS_TEXT_PLACEMENT;
   const { min, max } = body.mesh.bounds;
   const plane = embossTextPlane(face);
   if (plane) {
@@ -86,54 +137,15 @@ function resolveSketchPick(ctx: Ctx, values: Values): number | string {
   return 'Finish a closed 2D sketch first or select one in the History / viewport.';
 }
 
-function fields(ctx: Ctx, includeSource = true): Field[] {
-  const isText = (v: Values) => v.source === 'text';
+function fields(ctx: Ctx, includeSource = true): readonly Field[] {
+  if (!includeSource) return EMBOSS_TAIL_FIELDS;
   const fontField = textCommand.fields?.(ctx)?.find(f => f.key === 'font');
   return [
-    ...(includeSource
-      ? [
-          {
-            key: 'source',
-            label: 'Source',
-            kind: 'choice' as const,
-            options: [
-              { value: 'sketch', label: 'Sketch' },
-              { value: 'text', label: 'Text' },
-            ],
-          },
-          { key: 'text', label: 'Text', kind: 'text' as const, maxLength: 64, when: isText },
-          ...(fontField ? [{ ...fontField, when: isText }] : []),
-          { key: 'size', label: 'Text size', kind: 'mm' as const, min: 0.5, max: 1000, when: isText },
-          { key: 'tracking', label: 'Tracking', kind: 'mm' as const, min: -50, max: 50, when: isText },
-          { key: 'textX', label: 'Origin X', kind: 'mm' as const, min: -10000, max: 10000, when: isText },
-          { key: 'textY', label: 'Origin Y', kind: 'mm' as const, min: -10000, max: 10000, when: isText },
-          { key: 'tolerance', label: 'Curve tolerance', kind: 'mm' as const, min: 0.001, max: 5, step: 0.01, when: isText },
-        ]
-      : []),
-    {
-      key: 'mode',
-      label: 'Mode',
-      kind: 'choice',
-      options: [
-        { value: 'emboss', label: 'Emboss' },
-        { value: 'deboss', label: 'Deboss' },
-        { value: 'split-face', label: 'Split face' },
-      ],
-    },
-    { key: 'depth', label: 'Depth', kind: 'mm', min: 0.05, max: 10000, when: v => v.mode !== 'split-face' },
-    {
-      key: 'projection',
-      label: 'Projection',
-      kind: 'choice',
-      options: [
-        { value: 'along-direction', label: 'Along sketch normal / vector' },
-        { value: 'closest-point', label: 'Closest surface normal' },
-      ],
-    },
-    { key: 'dx', label: 'Dir X (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
-    { key: 'dy', label: 'Dir Y (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
-    { key: 'dz', label: 'Dir Z (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
-    { key: 'name', label: 'Name (optional)', kind: 'text', maxLength: 64, optional: true },
+    EMBOSS_SOURCE_FIELD,
+    EMBOSS_TEXT_FIELD,
+    ...(fontField ? [{ ...fontField, when: EMBOSS_IS_TEXT }] : []),
+    ...EMBOSS_TEXT_DETAIL_FIELDS,
+    ...EMBOSS_TAIL_FIELDS,
   ];
 }
 
