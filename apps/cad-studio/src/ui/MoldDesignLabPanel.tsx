@@ -47,6 +47,7 @@ import {
 import { CamToolpath25dSection } from './CamToolpath25dSection';
 import { FiveAxisCamSection } from './FiveAxisCamSection';
 import { MoldPullCoolingSection } from './MoldPullCoolingSection';
+import { MoldCoreCavitySection } from './MoldCoreCavitySection';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
@@ -59,7 +60,7 @@ type MoldSplitSubMode = 'cooling' | 'cam-25d' | 'cam-5axis';
 export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
   const [splitSubMode, setSplitSubMode] = useState<MoldSplitSubMode>('cooling');
-  const [moldView, setMoldView] = useState<'tooling-split' | 'live-pull'>('tooling-split');
+  const [moldView, setMoldView] = useState<'tooling-split' | 'live-pull' | 'core-cavity'>('tooling-split');
   const [preset, setPreset] = useState<MoldDesignPreset>(MOLD_DESIGN_PRESETS[0]);
   const [audit, setAudit] = useState<MoldDesignStressReport | null>(null);
 
@@ -261,7 +262,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
             <FiveAxisCamSection />
           ) : (
         <div className="flex flex-col gap-1.5">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -269,7 +270,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
               onClick={() => setMoldView('tooling-split')}
               data-cad-tab="mold-split-tooling"
             >
-              Tooling Split
+              Tooling
             </Button>
             <Button
               type="button"
@@ -278,11 +279,22 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
               onClick={() => setMoldView('live-pull')}
               data-cad-tab="mold-split-live-pull"
             >
-              Live Pull &amp; Cool
+              Pull &amp; Cool
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={moldView === 'core-cavity' ? 'secondary' : 'outline'}
+              onClick={() => setMoldView('core-cavity')}
+              data-cad-tab="mold-split-core-cavity"
+            >
+              Core/Cav
             </Button>
           </div>
           {moldView === 'live-pull' ? (
             <MoldPullCoolingSection doc={doc} />
+          ) : moldView === 'core-cavity' ? (
+            <MoldCoreCavitySection doc={doc} />
           ) : (
           <>
           <div className="block-title">MOLD &amp; DIE · CORE / CAVITY / SLIDER</div>

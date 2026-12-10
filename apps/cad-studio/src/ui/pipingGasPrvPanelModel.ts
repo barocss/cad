@@ -15,12 +15,12 @@ export const GAS_MEDIA_OPTIONS: readonly {
   readonly id: IndustrialGasId;
   readonly label: string;
 }[] = [
-  { id: 'air', label: 'Dry Air (γ=1.40)' },
-  { id: 'nitrogen', label: 'Nitrogen N₂ (γ=1.40)' },
-  { id: 'methane', label: 'Methane CH₄ (γ=1.31)' },
-  { id: 'co2', label: 'CO₂ (γ=1.29)' },
-  { id: 'argon', label: 'Argon Ar (γ=1.67)' },
-  { id: 'oxygen', label: 'Oxygen O₂ (γ=1.40)' },
+  { id: 'air', label: 'Dry Air' },
+  { id: 'nitrogen', label: 'Nitrogen N₂' },
+  { id: 'methane', label: 'Methane CH₄' },
+  { id: 'co2', label: 'CO₂ Gas' },
+  { id: 'argon', label: 'Argon Ar' },
+  { id: 'oxygen', label: 'Oxygen O₂' },
 ] as const;
 
 export const GAS_VALVE_BODY_OPTIONS: readonly {
@@ -103,7 +103,7 @@ function renderGasPrvSvg(
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">`,
     `<rect width="100%" height="100%" fill="#0f172a"/>`,
-    `<text x="${x0}" y="16" fill="#f8fafc" font-family="monospace" font-size="9.5" font-weight="bold">ISA-75.01 GAS EXPANSION (Y=${gasValve.expansionFactorY.toFixed(3)}) &amp; API 526</text>`,
+    `<text x="${x0}" y="16" fill="#f8fafc" font-family="monospace" font-size="9.2" font-weight="bold">ISA-75.01 GAS (Y=${gasValve.expansionFactorY.toFixed(3)}) · API 526</text>`,
     // Gas ΔP/P1 bar
     `<text x="${x0}" y="34" fill="#cbd5e1" font-family="monospace" font-size="8.2">x = ΔP/P₁ = ${gasValve.pressureDropRatioX.toFixed(2)}  (Choked xT·Fγ = ${gasValve.chokedThresholdX.toFixed(2)})</text>`,
     `<rect x="${x0}" y="40" width="${barW}" height="12" rx="3" fill="#1e293b"/>`,
