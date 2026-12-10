@@ -22,13 +22,14 @@ import {
   type CycloidalPresetId,
   type HarmonicPresetId,
 } from './precisionDrivesPanelModel';
+import { RackPinionSection } from './RackPinionSection';
 
 export interface PrecisionDrivesLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type DrivesTab = 'cycloidal' | 'harmonic';
+type DrivesTab = 'cycloidal' | 'harmonic' | 'rack-pinion';
 
 export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelProps) {
   const [tab, setTab] = useState<DrivesTab>('cycloidal');
@@ -137,7 +138,14 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
           onClick={() => setTab('harmonic')}
           cadTabId="drives-harmonic"
         >
-          Harmonic Drive
+          Harmonic
+        </DockTab>
+        <DockTab
+          active={tab === 'rack-pinion'}
+          onClick={() => setTab('rack-pinion')}
+          cadTabId="drives-rack-pinion"
+        >
+          Rack &amp; Pinion
         </DockTab>
       </DockTabs>
 
@@ -290,7 +298,7 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'harmonic' ? (
         <div className="flex flex-col gap-2.5" data-harmonic-drive-panel="true">
           <InspectorSection
             title="Harmonic Strain-Wave Gear (Flexspline)"
@@ -397,6 +405,8 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <RackPinionSection onCommit={onCommit} />
       )}
     </div>
   );
