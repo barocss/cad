@@ -20,13 +20,14 @@ import {
   type CoatingPresetId,
   type LensPresetId,
 } from './opticsPhotonicsPanelModel';
+import { SpectralDispersionSection } from './SpectralDispersionSection';
 
 export interface OpticsPhotonicsLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type OpticsTab = 'abcd-lens' | 'thin-film';
+type OpticsTab = 'abcd-lens' | 'thin-film' | 'dispersion';
 
 export function OpticsPhotonicsLabPanel(_props: OpticsPhotonicsLabPanelProps) {
   const [tab, setTab] = useState<OpticsTab>('abcd-lens');
@@ -124,6 +125,13 @@ export function OpticsPhotonicsLabPanel(_props: OpticsPhotonicsLabPanelProps) {
           cadTabId="optics-thin-film"
         >
           Thin-Film TMM
+        </DockTab>
+        <DockTab
+          active={tab === 'dispersion'}
+          onClick={() => setTab('dispersion')}
+          cadTabId="optics-dispersion"
+        >
+          Dispersion
         </DockTab>
       </DockTabs>
 
@@ -250,7 +258,7 @@ export function OpticsPhotonicsLabPanel(_props: OpticsPhotonicsLabPanelProps) {
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'thin-film' ? (
         <div className="flex flex-col gap-2.5" data-optics-thin-film-panel="true">
           <InspectorSection
             title="Multilayer Thin-Film Coating (TMM)"
@@ -351,6 +359,8 @@ export function OpticsPhotonicsLabPanel(_props: OpticsPhotonicsLabPanelProps) {
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <SpectralDispersionSection />
       )}
     </div>
   );
