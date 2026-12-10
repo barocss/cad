@@ -723,6 +723,20 @@ export const SheetConvertNodeSchema = NodeExtrasSchema.extend({
   bendTable: z.unknown().optional(),
 });
 
+export const SheetGussetNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-gusset'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  width: DimSchema,
+  leg1: DimSchema,
+  leg2: DimSchema.optional(),
+  profile: z.enum(['triangular', 'flat']).optional(),
+  stamped: z.boolean().optional(),
+  count: NonNegativeIntSchema.optional(),
+  spacing: DimSchema.optional(),
+  offset: DimSchema.optional(),
+});
+
 export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-perforate'),
   parent: BodyRefSchema,
@@ -997,6 +1011,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetLouverNodeSchema,
   SheetDimpleNodeSchema,
   SheetConvertNodeSchema,
+  SheetGussetNodeSchema,
   SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,

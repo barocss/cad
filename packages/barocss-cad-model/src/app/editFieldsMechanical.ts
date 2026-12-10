@@ -12,6 +12,14 @@ import { flangeRadiusEdit } from './flangeRadiusEdit';
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 import { bearingHousingOptions, bearingHousingPatch, bearingHousingValue } from './shaftCommands';
 
+const SHEET_GUSSET_PROFILE_CHOICE_OPTIONS = [
+  { value: 'triangular', label: 'Triangular' },
+  { value: 'flat', label: 'Flat back' },
+] as const;
+const SHEET_GUSSET_STYLE_CHOICE_OPTIONS = [
+  { value: 'stamped', label: 'Stamped (hollow back)' },
+  { value: 'solid', label: 'Solid rib' },
+] as const;
 const DIMPLE_SHAPE_CHOICE_OPTIONS = [
   { value: 'round', label: 'Round' },
   { value: 'rectangle', label: 'Rectangle' },
@@ -872,6 +880,34 @@ export function editFieldsMechanical(
       type C = Extract<ModelNode, { kind: 'sheet-convert' }>;
       number('bendRadius', 'Bend radius', 'mm', (n, ctx) => ctx.num((n as C).bendRadius), (n, v) => ({ ...(n as C), bendRadius: Math.max(0.1, v) }));
       number('kFactor', 'K-factor', undefined, n => (n as C).kFactor ?? 0.5, (n, v) => ({ ...(n as C), kFactor: Math.max(0, Math.min(1, v)) }));
+      return out;
+    }
+    case 'sheet-gusset': {
+      type G = Extract<ModelNode, { kind: 'sheet-gusset' }>;
+      out.push({
+        kind: 'choice', key: 'profile', label: 'Profile',
+        options: SHEET_GUSSET_PROFILE_CHOICE_OPTIONS,
+        get: n => self<G>(n).profile ?? 'triangular',
+        set: (n, v) => replace(n, i, { ...self<G>(n), profile: v === 'flat' ? 'flat' : 'triangular' }),
+      });
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: SHEET_GUSSET_STYLE_CHOICE_OPTIONS,
+        get: n => self<G>(n).stamped === false ? 'solid' : 'stamped',
+        set: (n, v) => replace(n, i, { ...self<G>(n), stamped: v !== 'solid' }),
+      });
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as G).width), (n, v) => ({ ...(n as G), width: Math.max(1, v) }));
+      number('leg1', 'Leg 1 length', 'mm', (n, ctx) => ctx.num((n as G).leg1), (n, v) => ({ ...(n as G), leg1: Math.max(2, v) }));
+      number('leg2', 'Leg 2 length', 'mm', (n, ctx) => ctx.num((n as G).leg2 ?? (n as G).leg1), (n, v) => ({ ...(n as G), leg2: Math.max(2, v) }));
+      number('count', 'Gussets', undefined, n => (n as G).count ?? 1, (n, v) => {
+        const c = Math.max(1, Math.min(8, Math.round(v)));
+        const cur = n as G;
+        return { ...cur, count: c, ...(c > 1 && cur.spacing === undefined ? { spacing: typeof cur.width === 'number' ? cur.width + 6 : 16 } : {}) };
+      }, { min: 1, max: 8 });
+      if ((node.count ?? 1) > 1) {
+        number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as G).spacing ?? 16), (n, v) => ({ ...(n as G), spacing: Math.max(2, v) }));
+      }
+      number('offset', 'Offset', 'mm', (n, ctx) => (n as G).offset !== undefined ? ctx.num((n as G).offset!) : 0, (n, v) => ({ ...(n as G), offset: v }));
       return out;
     }
     case 'sheet-perforate': {

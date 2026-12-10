@@ -1175,7 +1175,9 @@ when it is raised. A code raised in several places has more messages than the on
 | `[GLOBAL]` | `core/error-codes.ts (declared)` | — |
 | `[GRAPH]` | `core/error-codes.ts (declared)` | — |
 | `[GROOVE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
-| `[GUSSET_FIT]` | `core/error-codes.ts (declared)`, `part` | member … meets the gusset at an edge of its section, not a face (turn the member a quarter, or leave the gusset out) |
+| `[GUSSET_ANGLE]` | `frame-sheet` | cannot place a gusset across a 180° fold (…) |
+| `[GUSSET_BEND_FACE]` | `frame-sheet` | face … is not a cylindrical bend face of this sheet-metal body |
+| `[GUSSET_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | gusset span (… mm) exceeds bend width (… mm) |
 | `[HIERARCHY]` | `core/error-codes.ts (declared)` | — |
 | `[HOLE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[IDEAL_MODEL]` | `core/error-codes.ts (declared)` | — |
