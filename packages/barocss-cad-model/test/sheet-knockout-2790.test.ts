@@ -31,7 +31,13 @@ test('Sheet -> Form -> Knock-out builds single and dual concentric conduit knock
 
   assert.equal(cmd.available(ctx).ok, true);
   const defaults = cmd.defaults(ctx);
-  assert.deepEqual((cmd.handles?.(ctx, defaults) ?? []).map(h => h.key), ['u', 'diameter']);
+  // Regression (#2803): centered plate [-40..40, -30..30] must default to world-UV [0, 0] and place handles at (0, 0, 1.5) & (10, 0, 1.5).
+  assert.equal(defaults.u, 0, 'centered plate default u must be 0');
+  assert.equal(defaults.v, 0, 'centered plate default v must be 0');
+  const defaultHandles = cmd.handles?.(ctx, defaults) ?? [];
+  assert.deepEqual(defaultHandles.map(h => h.key), ['u', 'diameter']);
+  assert.deepEqual(defaultHandles[0].at, [0, 0, 1.5]);
+  assert.deepEqual(defaultHandles[1].at, [10, 0, 1.5]);
   assert.deepEqual((cmd.handles?.(ctx, { ...defaults, outerDiameter: 28 }) ?? []).map(h => h.key), ['u', 'diameter', 'outerDiameter']);
 
   // Build single M20 knockout
