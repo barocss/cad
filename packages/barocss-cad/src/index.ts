@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  OCTAVE_BANDS_HZ,
+  analyzeDuctSilencerAcoustic,
+  type DuctSilencerInput,
+  type DuctSilencerOctaveBandResult,
+  type DuctSilencerResult,
+} from './analysis/acoustic-duct-silencer-attenuation.js';
