@@ -14,7 +14,7 @@ import { curveFeaturePatternProblem } from '../engine/curveFeaturePattern';
 import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
 import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
-import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '../doc/nodeTypes';
+import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from '../doc/nodeTypes';
 import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
@@ -33,6 +33,19 @@ import { remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { shellNodeFieldsProblem } from '../engine/shellCornerPolicy';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
+
+const FRAME_SEGMENT_KEYS: readonly string[] = ['from', 'to', 'through', 'center'];
+const FRAME_BEND_KEYS: readonly string[] = ['point', 'radius'];
+const FRAME_FOLLOW_PART_KEYS: readonly string[] = ['part', 'sketch', 'revision'];
+const FRAME_OVERRIDE_KEYS: readonly string[] = ['member', 'section', 'anchor', 'offset', 'roll', 'mirror'];
+const FRAME_CORNER_KINDS: readonly string[] = ['mitre', 'butt', 'cope', 'order', 'none'];
+const FRAME_CORNER_HOLESAW_KEYS: readonly string[] = ['kind', 'diameter', 'offset'];
+const FRAME_CORNER_V_KEYS: readonly string[] = ['kind', 'depth', 'angle'];
+const FRAME_CORNER_TOP_KEYS: readonly string[] = ['default', 'multi', 'tee', 'at', 'gap'];
+const FRAME_CORNER_DEFAULT_KINDS: readonly string[] = ['mitre', 'butt', 'none'];
+const FRAME_CORNER_MULTI_KINDS: readonly string[] = ['order', 'none'];
+const FRAME_CORNER_TEE_KINDS: readonly string[] = ['butt', 'cope', 'none'];
+const FRAME_CORNER_ENTRY_KEYS: readonly string[] = ['point', 'kind', 'through', 'trim', 'order', 'gap', 'notch'];
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import {
   dimWithParametersSchema,
@@ -504,14 +517,14 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
         if (Array.isArray(g)) return g.length === 2 && Array.from(g).every(index);
         if (!isObj(g) || !index(g.from) || !index(g.to)) return false;
         if (Object.hasOwn(g, 'through') === Object.hasOwn(g, 'center')) return false;
-        return Object.keys(g).every(k => ['from', 'to', 'through', 'center'].includes(k)) &&
+        return Object.keys(g).every(k => FRAME_SEGMENT_KEYS.includes(k)) &&
           (Object.hasOwn(g, 'through') ? index(g.through) : Array.isArray(g.center) && g.center.length === 3 && Array.from(g.center).every(strictDim));
       };
       return Array.isArray(v) && v.length >= 1 && v.length <= 256 && Array.from(v).every(segment) ? null : '1 to 256 [from,to], {from,to,center:[x,y,z]} or {from,to,through:point}; no extra fields';
     }
     case 'frame-bends': {
       const entry = (b: unknown) => {
-        if (!isObj(b) || !Number.isInteger(b.point) || (b.point as number) < 0 || !dim(b.radius) || Object.keys(b).some(k => !['point', 'radius'].includes(k))) return false;
+        if (!isObj(b) || !Number.isInteger(b.point) || (b.point as number) < 0 || !dim(b.radius) || Object.keys(b).some(k => !FRAME_BEND_KEYS.includes(k))) return false;
         const value = resolveDim(b.radius, parameters);
         return value !== null && value > 0;
       };
@@ -521,7 +534,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'frame-follows': {
       // (FRf2, O125: a placed part's sketch by its stable id — the base part's frames only; the revision pinned when linked.)
       if (isObj(v) && typeof v.part === 'string') {
-        if (typeof v.sketch !== 'string' || Object.keys(v).some(k => !['part', 'sketch', 'revision'].includes(k)) || (v.revision !== undefined && typeof v.revision !== 'string')) return 'a frame follows a placed part\'s sketch as {"part": id, "sketch": its feature id, "revision"?: the part\'s revision}';
+        if (typeof v.sketch !== 'string' || Object.keys(v).some(k => !FRAME_FOLLOW_PART_KEYS.includes(k)) || (v.revision !== undefined && typeof v.revision !== 'string')) return 'a frame follows a placed part\'s sketch as {"part": id, "sketch": its feature id, "revision"?: the part\'s revision}';
         const g = frameGeometry(nodes, { kind: 'frame', follows: v, points: [], segments: [] } as never, parameters, ctx.parts);
         return 'code' in g ? `[${g.code}] ${g.error}` : null;
       }
@@ -535,7 +548,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       if (!Array.isArray(v)) return 'a list of {"member": k, …}';
       for (const o of v) {
         if (!isObj(o) || !Number.isInteger(o.member) || (o.member as number) < 0) return 'each override names its "member" (the segment\'s index)';
-        const extra = Object.keys(o).find(k => !['member', 'section', 'anchor', 'offset', 'roll', 'mirror'].includes(k));
+        const extra = Object.keys(o).find(k => !FRAME_OVERRIDE_KEYS.includes(k));
         if (extra) return `an override has no "${extra}"`;
         const why = (o.section !== undefined && checkValue(o.section, 'member-section', nodes, parameters, leaves, ctx)) || (o.anchor !== undefined && checkValue(o.anchor, SPECS.frame['anchor?'], nodes, parameters, leaves, ctx)) || (o.offset !== undefined && checkValue(o.offset, 'dim2', nodes, parameters, leaves, ctx)) || (o.roll !== undefined && checkValue(o.roll, 'num', nodes, parameters, leaves, ctx)) || (o.mirror !== undefined && checkValue(o.mirror, 'bool', nodes, parameters, leaves, ctx));
         if (why) return `override of member ${o.member}: ${why}`;
@@ -543,20 +556,19 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       return null;
     }
     case 'frame-corners': {
-      const kinds = ['mitre', 'butt', 'cope', 'order', 'none'];
       const resolved = (x: unknown) => resolveDim(x, parameters) ?? NaN;
       const length = (x: unknown, positive = false) => dim(x) && Number.isFinite(resolved(x)) && (positive ? resolved(x) > 0 : resolved(x) >= 0);
       const notch = (x: unknown) => {
         if (!isObj(x)) return false;
-        if (x.kind === 'holesaw') return Object.keys(x).every(k => ['kind', 'diameter', 'offset'].includes(k)) && length(x.diameter, true) && (x.offset === undefined || dim(x.offset) && Number.isFinite(resolved(x.offset)));
-        return x.kind === 'v' && Object.keys(x).every(k => ['kind', 'depth', 'angle'].includes(k)) && length(x.depth, true) && length(x.angle, true) && resolved(x.angle) < 180;
+        if (x.kind === 'holesaw') return Object.keys(x).every(k => FRAME_CORNER_HOLESAW_KEYS.includes(k)) && length(x.diameter, true) && (x.offset === undefined || dim(x.offset) && Number.isFinite(resolved(x.offset)));
+        return x.kind === 'v' && Object.keys(x).every(k => FRAME_CORNER_V_KEYS.includes(k)) && length(x.depth, true) && length(x.angle, true) && resolved(x.angle) < 180;
       };
-      if (!isObj(v) || Object.keys(v).some(k => !['default', 'multi', 'tee', 'at', 'gap'].includes(k))) return 'corners has default, multi, tee, gap and at only';
-      if (v.default !== undefined && !['mitre', 'butt', 'none'].includes(String(v.default))) return 'corners.default: mitre, butt or none';
-      if (v.multi !== undefined && !['order', 'none'].includes(String(v.multi))) return 'corners.multi: order or none';
-      if (v.tee !== undefined && !['butt', 'cope', 'none'].includes(String(v.tee))) return 'corners.tee: butt, cope or none';
+      if (!isObj(v) || Object.keys(v).some(k => !FRAME_CORNER_TOP_KEYS.includes(k))) return 'corners has default, multi, tee, gap and at only';
+      if (v.default !== undefined && !FRAME_CORNER_DEFAULT_KINDS.includes(String(v.default))) return 'corners.default: mitre, butt or none';
+      if (v.multi !== undefined && !FRAME_CORNER_MULTI_KINDS.includes(String(v.multi))) return 'corners.multi: order or none';
+      if (v.tee !== undefined && !FRAME_CORNER_TEE_KINDS.includes(String(v.tee))) return 'corners.tee: butt, cope or none';
       if (v.gap !== undefined && !length(v.gap)) return 'corners.gap: a nonnegative finite length or parameter';
-      const entry = (e: unknown) => isObj(e) && Number.isInteger(e.point) && (e.point as number) >= 0 && kinds.includes(String(e.kind)) && (e.through === undefined || Number.isInteger(e.through) && (e.through as number) >= 0) && (e.trim === undefined || e.trim === 'face' || e.trim === 'envelope') && (e.order === undefined || Array.isArray(e.order) && Array.from(e.order).every(m => Number.isInteger(m))) && (e.gap === undefined || length(e.gap)) && (e.notch === undefined || e.kind === 'cope' && notch(e.notch) && resolved(e.gap ?? v.gap ?? 0) === 0) && Object.keys(e).every(k => ['point', 'kind', 'through', 'trim', 'order', 'gap', 'notch'].includes(k));
+      const entry = (e: unknown) => isObj(e) && Number.isInteger(e.point) && (e.point as number) >= 0 && FRAME_CORNER_KINDS.includes(String(e.kind)) && (e.through === undefined || Number.isInteger(e.through) && (e.through as number) >= 0) && (e.trim === undefined || e.trim === 'face' || e.trim === 'envelope') && (e.order === undefined || Array.isArray(e.order) && Array.from(e.order).every(m => Number.isInteger(m))) && (e.gap === undefined || length(e.gap)) && (e.notch === undefined || e.kind === 'cope' && notch(e.notch) && resolved(e.gap ?? v.gap ?? 0) === 0) && Object.keys(e).every(k => FRAME_CORNER_ENTRY_KEYS.includes(k));
       if (v.at !== undefined && (!Array.isArray(v.at) || !Array.from(v.at).every(entry))) return 'corners.at: exact point/kind/through/trim/order/gap/notch records; notch needs cope and zero gap, holesaw diameter/offset in mm or V depth mm/included angle 0–180 exclusive';
       if (Array.isArray(v.at) && new Set(v.at.map(e => (e as { point: number }).point)).size !== v.at.length) return 'corners.at: each point occurs once';
       return null;

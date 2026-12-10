@@ -25,6 +25,7 @@ import { r3 } from '../util/round';
 import { boundsOf } from '../engine/bounds';
 
 export type Family = 'metal' | 'plastic';
+const TURNING_HOLE_KINDS = ['on-axis', 'axial', 'radial', 'angled'] as const;
 
 /** The machining report for a milling or turning profile. */
 export function machinability(doc: StudioDoc, all: readonly BodyResult[], profile: ProcessProfile) {
@@ -209,7 +210,7 @@ function turningRules(doc: StudioDoc, bodies: readonly BodyResult[], profile: Pr
     ...(narrow[0] || deep[0] ? { entities: (narrow[0] ?? deep[0]).faces } : {}), source: src(deep.length && !narrow.length ? 'grooveDepthMaxMM' : soft ? 'grooveWidthMinSoftMM' : 'grooveWidthMinMM') });
   const rMin = t(soft ? 'holeMinRadialSoftMM' : 'holeMinRadialMM'), hBad = tu.holes.flatMap(h => (h.kind === 'on-axis' || h.kind === 'axial') && h.diameter < t('holeMinAxialMM') - 1e-9 ? [`an ${h.kind} hole Ø${r3(h.diameter)} (under ${t('holeMinAxialMM')})`]
     : h.kind === 'radial' && h.diameter < rMin - 1e-9 ? [`a radial hole Ø${r3(h.diameter)} (under ${rMin}${soft ? ', aluminium and brass' : ''})`] : h.kind === 'angled' && !soft ? [`a hole at an angle to the axis (in ${material ?? 'an unset material'}: only aluminium and brass)`] : []);
-  const kinds = ['on-axis', 'axial', 'radial', 'angled'].map(k => [k, tu.holes.filter(h => h.kind === k).length] as const).filter(([, n]) => n);
+  const kinds = TURNING_HOLE_KINDS.map(k => [k, tu.holes.filter(h => h.kind === k).length] as const).filter(([, n]) => n);
   rules.push({ id: 'holes', level: 'recommended', status: hBad.length ? 'warn' : 'pass', message: tu.holes.length ? `${kinds.map(([k, n]) => `${n} ${k}`).join(', ')}${hBad.length ? `; ${hBad.join('; ')}` : ''}${tu.holes.some(h => h.kind !== 'on-axis') ? '; off the axis: live tools' : ''}` : 'no holes', source: src('holeMinRadialMM') });
   const sharp = tu.points.filter(p => p.includedAngle < t('pointAngleMinDeg') - 1e-9);
   rules.push({ id: 'point', level: 'recommended', status: sharp.length ? 'warn' : 'pass', message: tu.points.length ? `${tu.points.length} point${tu.points.length === 1 ? '' : 's'}; ${sharp.length ? `${r3(sharp[0].includedAngle)}° included, under ${t('pointAngleMinDeg')}°` : `the sharpest ${r3(Math.min(...tu.points.map(p => p.includedAngle)))}°`}` : 'no points', source: src('pointAngleMinDeg'), ...(sharp.length ? { entities: [sharp[0].face] } : {}) });

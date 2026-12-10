@@ -119,11 +119,15 @@ export function validateScrewOptions(kind: unknown, value: object, requireRequir
   assertOptionalHome(o.home);
 }
 
+const FORBIDDEN_PATH_MATE_KEYS = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits'] as const;
+const FORBIDDEN_SLOT_MATE_KEYS = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'orientation', 'upVector'] as const;
+const FORBIDDEN_ORIENTED_MATE_KEYS = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'flip'] as const;
+
 /** Validate path mate options (`pathDistance`, `pathRatio`, `orientation`, `upVector`). */
 export function validatePathOptions(kind: unknown, value: object): void {
   if (kind !== 'path') return;
   const o = value as Record<string, unknown>;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits'].find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
+  const forbidden = FORBIDDEN_PATH_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
   if (forbidden) throw refusal('VALUE', `A path mate cannot carry ${forbidden}; use pathDistance (mm), pathRatio (0..1), orientation, upVector, or flip.`);
   if (o.pathDistance !== undefined && o.pathDistance !== null && (typeof o.pathDistance !== 'number' || !Number.isFinite(o.pathDistance))) {
     throw refusal('VALUE', 'pathDistance must be a finite number in mm.');
@@ -149,7 +153,7 @@ export function validatePathOptions(kind: unknown, value: object): void {
 export function validateSlotOptions(kind: unknown, value: object): void {
   if (kind !== 'slot') return;
   const o = value as Record<string, unknown>;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'orientation', 'upVector'].find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
+  const forbidden = FORBIDDEN_SLOT_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined);
   if (forbidden) throw refusal('VALUE', `A slot mate cannot carry ${forbidden}; use pathDistance (mm), pathRatio (0..1), or flip.`);
   if (o.pathDistance !== undefined && o.pathDistance !== null && (typeof o.pathDistance !== 'number' || !Number.isFinite(o.pathDistance))) {
     throw refusal('VALUE', 'pathDistance must be a finite number in mm.');
@@ -165,28 +169,28 @@ export function validateSlotOptions(kind: unknown, value: object): void {
 /** The fixed connector joint has no distance, angle, limits or captured relative pose. Check raw fields before projection. */
 export function validateFastenedOptions(kind: unknown, value: object): void {
   if (kind !== 'fastened') return;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits'].find(key => Object.prototype.hasOwnProperty.call(value, key));
+  const forbidden = FORBIDDEN_PATH_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(value, key));
   if (forbidden) throw refusal('VALUE', `A fastened mate cannot carry ${forbidden}; its two connector frames fix all six motions.`);
 }
 
 /** Ball mates hold connector origins only; mate-level direction/limit options cannot be applied silently. */
 export function validateBallOptions(kind: unknown, value: object): void {
   if (kind !== 'ball') return;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'flip'].find(key => Object.prototype.hasOwnProperty.call(value, key));
+  const forbidden = FORBIDDEN_ORIENTED_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(value, key));
   if (forbidden) throw refusal('VALUE', `A ball mate cannot carry ${forbidden}; its connector origins coincide and all three turns remain free.`);
 }
 
 /** Universal holds origins together and a.Z perpendicular to b.X. Limits/alternate angles are not implemented. */
 export function validateUniversalOptions(kind: unknown, value: object): void {
   if (kind !== 'universal') return;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'flip'].find(key => Object.prototype.hasOwnProperty.call(value, key));
+  const forbidden = FORBIDDEN_ORIENTED_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(value, key));
   if (forbidden) throw refusal('VALUE', `A universal mate cannot carry ${forbidden}; its connector origins coincide and a.Z stays perpendicular to b.X, leaving two turns.`);
 }
 
 /** Cylindrical aligns connector Z axes; rotation and travel along Z have no mate-level limits in this slice. */
 export function validateCylindricalOptions(kind: unknown, value: object): void {
   if (kind !== 'cylindrical') return;
-  const forbidden = ['distance', 'angle', 'pitch', 'ratio', 'rel', 'limits', 'flip'].find(key => Object.prototype.hasOwnProperty.call(value, key));
+  const forbidden = FORBIDDEN_ORIENTED_MATE_KEYS.find(key => Object.prototype.hasOwnProperty.call(value, key));
   if (forbidden) throw refusal('VALUE', `A cylindrical mate cannot carry ${forbidden}; its connector Z axes align with one free turn and one free axial slide.`);
 }
 

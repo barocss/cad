@@ -411,6 +411,16 @@ export const encodePngBytes = png;
 
 export type PictureViewId = 'front' | 'top' | 'right' | 'isometric' | 'back' | 'left' | 'opposite-isometric' | 'sheet';
 
+const PICTURE_VIEW_SPEC_MAP: Readonly<Record<Exclude<PictureViewId, 'sheet'>, { readonly id: ViewId; readonly opposite: boolean; readonly label: string }>> = {
+  front: { id: 'front', opposite: false, label: 'front' },
+  top: { id: 'top', opposite: false, label: 'top' },
+  right: { id: 'right', opposite: false, label: 'right' },
+  isometric: { id: 'iso', opposite: false, label: 'isometric' },
+  back: { id: 'front', opposite: true, label: 'back' },
+  left: { id: 'right', opposite: true, label: 'left' },
+  'opposite-isometric': { id: 'iso', opposite: true, label: 'opposite-isometric' },
+};
+
 export interface PictureCamera {
   readonly position: readonly [number, number, number];
   readonly target?: readonly [number, number, number];
@@ -492,16 +502,7 @@ export async function renderPictureView(
       frameCells: true,
     });
   } else {
-    const viewSpecMap: Record<Exclude<PictureViewId, 'sheet'>, { id: ViewId; opposite: boolean; label: string }> = {
-      front: { id: 'front', opposite: false, label: 'front' },
-      top: { id: 'top', opposite: false, label: 'top' },
-      right: { id: 'right', opposite: false, label: 'right' },
-      isometric: { id: 'iso', opposite: false, label: 'isometric' },
-      back: { id: 'front', opposite: true, label: 'back' },
-      left: { id: 'right', opposite: true, label: 'left' },
-      'opposite-isometric': { id: 'iso', opposite: true, label: 'opposite-isometric' },
-    };
-    const spec = viewSpecMap[viewChoice];
+    const spec = PICTURE_VIEW_SPEC_MAP[viewChoice];
     const defs = spec.opposite ? OPPOSITE_VIEWS : VIEWS;
     inspected = await renderInspectionSheet(inspectionMeshes, breps, {
       views: [{

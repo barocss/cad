@@ -19,6 +19,7 @@ type V = readonly number[];
 const AXES: readonly V[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
 export type FeatureKind = 'pocket' | 'slot' | 'step' | 'hole' | 'boss';
+const FEATURE_KIND_ORDER: readonly FeatureKind[] = ['pocket', 'slot', 'step', 'hole', 'boss'];
 export interface Feature {
   readonly id: string; readonly kind: FeatureKind; readonly body: string;
   /** The setups that reach it (DIRECTION_NAMES): the direction the tool comes from. */
@@ -129,8 +130,7 @@ export function featuresOf(doc: StudioDoc, bodies: readonly BodyResult[], holes:
       ...(t ? { thread: t.thread } : {}), ...(cb ? { counterbore: { diameter: r6(cb.diameter), depth: r6(cb.to - cb.from) } } : {}) });
   }
   for (const b of bodies) for (const x of bossesOf(b)) out.push({ kind: 'boss', body: b.key, setups: [DIRECTION_NAMES[x.dir]], faces: [x.face], depth: r6(x.height), diameter: r6(x.diameter) });
-  const order: FeatureKind[] = ['pocket', 'slot', 'step', 'hole', 'boss'];
-  out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || (b.depth - a.depth) || a.faces[0].localeCompare(b.faces[0]));
+  out.sort((a, b) => FEATURE_KIND_ORDER.indexOf(a.kind) - FEATURE_KIND_ORDER.indexOf(b.kind) || (b.depth - a.depth) || a.faces[0].localeCompare(b.faces[0]));
   const count = new Map<FeatureKind, number>();
   return out.map(f => { const k = (count.get(f.kind) ?? 0) + 1; count.set(f.kind, k); return { id: `${f.kind}${k}`, ...f }; });
 }

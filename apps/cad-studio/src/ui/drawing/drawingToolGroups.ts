@@ -83,15 +83,17 @@ export function isFlyoutGroup(group: DrawingToolGroup): boolean {
   return group.tools.length > 1;
 }
 
+const DEFAULT_LAST_TOOL_BY_GROUP: Readonly<Record<DrawingToolGroupId, Tool>> = {
+  select: 'select',
+  dimension: 'linear',
+  gdt: 'datum-target',
+  marks: 'bisector-centerline',
+  views: 'detail',
+  note: 'note',
+};
+
 export function defaultLastToolByGroup(): Record<DrawingToolGroupId, Tool> {
-  return {
-    select: 'select',
-    dimension: 'linear',
-    gdt: 'datum-target',
-    marks: 'bisector-centerline',
-    views: 'detail',
-    note: 'note',
-  };
+  return { ...DEFAULT_LAST_TOOL_BY_GROUP };
 }
 
 export function rememberGroupTool(

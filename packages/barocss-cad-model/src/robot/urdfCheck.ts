@@ -11,6 +11,7 @@ import type { Vec3 as V3 } from '../doc/refTypes';
 export const xmlError = (message: string, at: number) => refusal('XML_MALFORMED', `XML at ${at}: ${message}`, { at });
 export interface XmlNode { name: string; attrs: Record<string, string>; children: XmlNode[]; /** Its text, trimmed (with `{ text: true }`: SDF keeps its values there). */ text?: string }
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const URDF_INERTIA_KEYS = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'] as const;
 const unescape = (s: string, at: number) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (_, e: string) => {
   if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
   if (!(e in ENTITIES)) throw xmlError(`unknown entity &${e};`, at);
@@ -80,7 +81,7 @@ export function readUrdf(text: string, files?: ReadonlySet<string>): { model: Ur
     let inertial: UrdfLink['inertial'];
     if (inert) {
       const o = child(inert, 'origin'), m = numAttr(child(inert, 'mass'), 'value', `${name} mass`), I = child(inert, 'inertia');
-      const ks = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'].map(k => numAttr(I, k, `${name} inertia`));
+      const ks = URDF_INERTIA_KEYS.map(k => numAttr(I, k, `${name} inertia`));
       if (m === undefined || ks.some(x => x === undefined)) issues.push(`${name}: <inertial> needs <mass value> and <inertia ixx … izz>`);
       else inertial = { xyz: vec(o?.attrs.xyz, `${name} inertial xyz`), rpy: vec(o?.attrs.rpy, `${name} inertial rpy`), mass: m, I: ks as [number, number, number, number, number, number] };
     }

@@ -267,10 +267,14 @@ function RibbonVariantsButton({ variantsLauncher }: Pick<ModelToolsProps, 'varia
   );
 }
 
+const SIMULATE_RAIL_CMD_IDS = ['measure', 'interference'] as const;
+const ASSEMBLE_RAIL_CMD_IDS = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'center-between-faces', 'snap-move', 'place-on-face'] as const;
+const MANUFACTURE_RAIL_CMD_IDS = ['hollow', 'lattice', 'split-bed', 'sheet-plate', 'draft', 'measure'] as const;
+
 function SimulateCommandRail({ command, openPalette, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'openPalette' | 'variantsLauncher'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
-  const railCommands = ['measure', 'interference'].map(findCmd).filter((c): c is Command => !!c);
+  const railCommands = SIMULATE_RAIL_CMD_IDS.map(findCmd).filter((c): c is Command => !!c);
   return (
     <div className="model-command-rail" data-rail-workspace="Simulate">
       <div className="model-commands" role="group" aria-label="Simulate commands">
@@ -303,7 +307,7 @@ function SimulateCommandRail({ command, openPalette, variantsLauncher }: Pick<Mo
 function AssembleCommandRail({ command, panels, assembleActions, domainPacks, openPalette, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'panels' | 'assembleActions' | 'domainPacks' | 'openPalette' | 'variantsLauncher'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
-  const railCommands = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'center-between-faces', 'snap-move', 'place-on-face'].map(findCmd).filter((c): c is Command => !!c);
+  const railCommands = ASSEMBLE_RAIL_CMD_IDS.map(findCmd).filter((c): c is Command => !!c);
   const jointsActive = !!domainPacks?.active.has('robotics');
   return (
     <div className="model-command-rail" data-rail-workspace="Assemble">
@@ -390,7 +394,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
 function ManufactureCommandRail({ command, openPalette, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'openPalette' | 'variantsLauncher'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
-  const railCommands = ['hollow', 'lattice', 'split-bed', 'sheet-plate', 'draft', 'measure'].map(findCmd).filter((c): c is Command => !!c);
+  const railCommands = MANUFACTURE_RAIL_CMD_IDS.map(findCmd).filter((c): c is Command => !!c);
   return (
     <div className="model-command-rail" data-rail-workspace="Manufacture">
       <div className="model-commands" role="group" aria-label="Manufacture commands">

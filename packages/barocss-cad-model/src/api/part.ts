@@ -26,6 +26,11 @@ import { bindParameter } from '../engine/parameters';
 import { fontSourceError, type FontSource } from '../engine/font/source';
 import { resolveSelectionLoftSections } from '../app/faceLoft';
 
+const RECT_RELIEF_OPTION_KEYS = ['min', 'max', 'depth', 'mode'] as const;
+const DRAFT_AXIS_PULL_NAMES: readonly string[] = ['x', 'y', 'z', '-x', '-y', '-z'];
+const THREAD_OPTION_KEYS: readonly string[] = ['pitch', 'diameter', 'length', 'end', 'relief', 'clearance', 'hand', 'flankAngle', 'toleranceClass', 'startOffset'];
+const THREAD_NUMERIC_OPTION_KEYS = ['pitch', 'diameter', 'length', 'relief', 'clearance', 'flankAngle', 'startOffset'] as const;
+
 /** A closed sketch at a legacy height or in an explicit world-mm section frame, never both. */
 export type StudioLoftSection = { readonly sketch: Sketch } & (
   | { readonly z: number; readonly frame?: never }
@@ -175,8 +180,7 @@ export class StudioPart extends Part<StudioDoc> {
 
   /** One line-only upright slab only; no text, general faces or curved embossing. */
   rectangularRelief(options: StudioRectangularReliefOptions): this {
-    const keys = ['min', 'max', 'depth', 'mode'];
-    if (!options || typeof options !== 'object' || Array.isArray(options) || Reflect.ownKeys(options).some(k => typeof k !== 'string' || !keys.includes(k)) || keys.some(k => !Object.hasOwn(options, k))) throw refuse('VALUE', 'rectangular relief takes min, max, depth and mode');
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Reflect.ownKeys(options).some(k => typeof k !== 'string' || !(RECT_RELIEF_OPTION_KEYS as readonly string[]).includes(k)) || RECT_RELIEF_OPTION_KEYS.some(k => !Object.hasOwn(options, k))) throw refuse('VALUE', 'rectangular relief takes min, max, depth and mode');
     let copied: StudioRectangularReliefOptions;
     try { copied = structuredClone(options); } catch { throw refuse('VALUE', 'rectangular relief options must be copied plain values'); }
     if (copied.mode !== 'emboss' && copied.mode !== 'engrave') throw refuse('VALUE', 'rectangular relief mode is emboss or engrave');
@@ -243,7 +247,7 @@ export class StudioPart extends Part<StudioDoc> {
     try { copied = structuredClone(options); } catch { throw refuse('VALUE', 'draft options must be plain copied values'); }
     if (typeof copied.angle !== 'number' || !Number.isFinite(copied.angle)) throw refuse('VALUE', 'draft angle must be a finite number of degrees');
     const validPull = copied.pull === undefined
-      || (typeof copied.pull === 'string' && ['x', 'y', 'z', '-x', '-y', '-z'].includes(copied.pull))
+      || (typeof copied.pull === 'string' && DRAFT_AXIS_PULL_NAMES.includes(copied.pull))
       || (Array.isArray(copied.pull) && copied.pull.length === 3 && copied.pull.every(v => typeof v === 'number' && Number.isFinite(v))
         && Math.hypot(copied.pull[0], copied.pull[1], copied.pull[2]) > 1e-12);
     if (!validPull) throw refuse('VALUE', 'draft pull is x, y, z, -x, -y, -z, or a nonzero [dx, dy, dz] vector');
@@ -307,9 +311,8 @@ export class StudioPart extends Part<StudioDoc> {
 
   /** A modelled thread on the selected round face (a shaft, or a hole at `diameter`) through the Studio builder; refusal preserves this part. */
   thread(face: (body: BodyQuery) => FaceQuery, options: StudioThreadOptions): this {
-    const keys = ['pitch', 'diameter', 'length', 'end', 'relief', 'clearance', 'hand', 'flankAngle', 'toleranceClass', 'startOffset'];
-    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(k => !keys.includes(k))) throw refuse('VALUE', 'thread options are pitch, diameter, length, end, relief, clearance, hand, flankAngle, toleranceClass and startOffset');
-    for (const k of ['pitch', 'diameter', 'length', 'relief', 'clearance', 'flankAngle', 'startOffset'] as const) if (options[k] !== undefined && !(typeof options[k] === 'number' && Number.isFinite(options[k]))) throw refuse('VALUE', `thread ${k} is a finite number`);
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(k => !THREAD_OPTION_KEYS.includes(k))) throw refuse('VALUE', 'thread options are pitch, diameter, length, end, relief, clearance, hand, flankAngle, toleranceClass and startOffset');
+    for (const k of THREAD_NUMERIC_OPTION_KEYS) if (options[k] !== undefined && !(typeof options[k] === 'number' && Number.isFinite(options[k]))) throw refuse('VALUE', `thread ${k} is a finite number`);
     if (options.toleranceClass !== undefined && typeof options.toleranceClass !== 'string') throw refuse('VALUE', 'thread toleranceClass is a string');
     if (options.end !== undefined && options.end !== '+' && options.end !== '-') throw refuse('VALUE', 'thread end is + or -');
     if (options.hand !== undefined && options.hand !== 'right' && options.hand !== 'left') throw refuse('VALUE', 'thread hand is right or left');

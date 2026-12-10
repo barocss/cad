@@ -13,7 +13,7 @@ export interface DrawingDimensionChanges { changes: DimensionChange[]; incomplet
 type Obj = Record<string, unknown>;
 const object = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const own = (v: Obj, k: string) => Object.hasOwn(v, k);
-const keys = (v: Obj, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
+const keys = (v: Obj, allowed: readonly string[]) => Object.keys(v).every(k => allowed.includes(k));
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const vector = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every(finite);
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -32,23 +32,42 @@ function canonical(value: unknown, seen = new Set<object>(), depth = 0): string 
   }
   seen.delete(value); return out;
 }
+const SECTION_KEYS = ['id', 'view', 'at', 'dir', 'half', 'steps', 'along', 'removed', 'revolved'] as const;
+const SECTION_VIEWS: readonly string[] = ['front', 'top', 'right'];
+const SECTION_ALONG_VALUES: readonly string[] = ['horizontal', 'vertical'];
+const SIGNATURE_KEYS = ['k', 'p', 'd', 's', 'r', 'n'] as const;
+const SIGNATURE_NUM_KEYS = ['r', 'n'] as const;
+const REF_KEYS = ['edge', 'near', 'sig', 'was'] as const;
+const POINT_REF_KEYS = ['edge', 'near', 'sig', 'was', 'at', 'ring', 'second', 'virtualSharpId', 'bodyKey', 'comId'] as const;
+const POINT_REF_AT_VALUES: readonly string[] = ['end', 'center', 'pcd', 'virtual-sharp', 'com'];
+const DIM_COMMON_KEYS = ['id', 'kind', 'view', 'place', 'tol', 'count', 'auto', 'basic', 'template'] as const;
+const DIM_BOOL_KEYS = ['basic', 'auto'] as const;
+const TOL_SYM_KEYS = ['kind', 'value'] as const;
+const TOL_DEV_KEYS = ['kind', 'upper', 'lower'] as const;
+const TOL_FIT_KEYS = ['kind', 'code'] as const;
+const DIM_LINEAR_KEYS = [...DIM_COMMON_KEYS, 'a', 'b', 'orient'] as const;
+const DIM_LINEAR_ORIENT_VALUES: readonly string[] = ['horizontal', 'vertical', 'aligned'];
+const DIM_ANGLE_KEYS = [...DIM_COMMON_KEYS, 'a', 'b'] as const;
+const DIM_RADIAL_KEYS = [...DIM_COMMON_KEYS, 'edge', 'near', 'sig', 'was'] as const;
+const DIM_PCD_KEYS = [...DIM_COMMON_KEYS, 'ring'] as const;
+
 function sectionOk(v: unknown): boolean {
-  if (!object(v) || !keys(v,['id','view','at','dir','half','steps','along','removed','revolved'])
-    || typeof v.id!=='string' || !/^[A-Z]{1,2}$/.test(v.id) || !['front','top','right'].includes(String(v.view)) || !finite(v.at)) return false;
+  if (!object(v) || !keys(v, SECTION_KEYS)
+    || typeof v.id!=='string' || !/^[A-Z]{1,2}$/.test(v.id) || !SECTION_VIEWS.includes(String(v.view)) || !finite(v.at)) return false;
   if (own(v,'dir') && !sectionDirOk(v.dir) || own(v,'half') && !halfOk(v.half) || own(v,'steps') && !stepsOk(v.steps)
     || own(v,'removed') && !removedOk(v.removed) || own(v,'revolved') && v.revolved!==true
-    || own(v,'along') && !['horizontal','vertical'].includes(String(v.along))) return false;
+    || own(v,'along') && !SECTION_ALONG_VALUES.includes(String(v.along))) return false;
   return [v.dir,v.half,v.steps].filter(x=>x!==undefined).length<=1
     && !(v.removed && v.revolved) && !((v.removed||v.revolved)&&(v.half||v.steps));
 }
-const signature = (v: unknown) => object(v) && keys(v, ['k','p','d','s','r','n']) && text(v.k) && vector(v.p,3) && finite(v.s)
-  && (!own(v,'d') || vector(v.d,3)) && ['r','n'].every(k => !own(v,k) || finite(v[k]));
+const signature = (v: unknown) => object(v) && keys(v, SIGNATURE_KEYS) && text(v.k) && vector(v.p,3) && finite(v.s)
+  && (!own(v,'d') || vector(v.d,3)) && SIGNATURE_NUM_KEYS.every(k => !own(v,k) || finite(v[k]));
 function reference(v: unknown, point = false): boolean {
   const isCom = point && object(v) && v.at === 'com';
-  return object(v) && keys(v,point?['edge','near','sig','was','at','ring','second','virtualSharpId','bodyKey','comId']:['edge','near','sig','was'])
+  return object(v) && keys(v, point ? POINT_REF_KEYS : REF_KEYS)
     && (isCom ? typeof v.edge === 'string' : text(v.edge)) && vector(v.near,3)
     && (!own(v,'sig') || signature(v.sig)) && (!own(v,'was') || typeof v.was === 'string')
-    && (!point || ['end','center','pcd','virtual-sharp','com'].includes(String(v.at)))
+    && (!point || POINT_REF_AT_VALUES.includes(String(v.at)))
     && (!own(v,'ring') || Array.isArray(v.ring) && v.ring.length >= 3 && v.ring.every(x=>reference(x)))
     && (!own(v,'second') || reference(v.second))
     && (!own(v,'virtualSharpId') || text(v.virtualSharpId))
@@ -60,18 +79,17 @@ function reference(v: unknown, point = false): boolean {
 }
 function validDimension(v: unknown): v is Obj {
   if (!object(v) || !text(v.id) || !isDimView(v.view) || !vector(v.place,2)) return false;
-  const common = ['id','kind','view','place','tol','count','auto','basic','template'];
-  if (['basic','auto'].some(k=>own(v,k) && typeof v[k] !== 'boolean') || own(v,'count') && (!Number.isSafeInteger(v.count) || Number(v.count)<1) || own(v,'template') && typeof v.template !== 'string') return false;
+  if (DIM_BOOL_KEYS.some(k=>own(v,k) && typeof v[k] !== 'boolean') || own(v,'count') && (!Number.isSafeInteger(v.count) || Number(v.count)<1) || own(v,'template') && typeof v.template !== 'string') return false;
   if (own(v,'tol')) {
     const t=v.tol;
-    if (!object(t) || !(t.kind==='symmetric' && keys(t,['kind','value']) && finite(t.value) && t.value>=0
-      || t.kind==='deviation' && keys(t,['kind','upper','lower']) && finite(t.upper) && finite(t.lower) && t.upper>=t.lower
-      || t.kind==='fit' && keys(t,['kind','code']) && typeof t.code==='string' && /^[A-Za-z]{1,2}\d{1,2}$/.test(t.code))) return false;
+    if (!object(t) || !(t.kind==='symmetric' && keys(t,TOL_SYM_KEYS) && finite(t.value) && t.value>=0
+      || t.kind==='deviation' && keys(t,TOL_DEV_KEYS) && finite(t.upper) && finite(t.lower) && t.upper>=t.lower
+      || t.kind==='fit' && keys(t,TOL_FIT_KEYS) && typeof t.code==='string' && /^[A-Za-z]{1,2}\d{1,2}$/.test(t.code))) return false;
   }
-  if (v.kind==='linear') return keys(v,[...common,'a','b','orient']) && reference(v.a,true) && reference(v.b,true) && ['horizontal','vertical','aligned'].includes(String(v.orient));
-  if (v.kind==='angle') return keys(v,[...common,'a','b']) && reference(v.a) && reference(v.b);
-  if (v.kind==='diameter' || v.kind==='radius') return keys(v,[...common,'edge','near','sig','was']) && reference(Object.fromEntries(['edge','near','sig','was'].filter(k=>own(v,k)).map(k=>[k,v[k]])));
-  return v.kind==='pcd' && keys(v,[...common,'ring']) && Array.isArray(v.ring) && v.ring.length>=3 && v.ring.every(x=>reference(x));
+  if (v.kind==='linear') return keys(v,DIM_LINEAR_KEYS) && reference(v.a,true) && reference(v.b,true) && DIM_LINEAR_ORIENT_VALUES.includes(String(v.orient));
+  if (v.kind==='angle') return keys(v,DIM_ANGLE_KEYS) && reference(v.a) && reference(v.b);
+  if (v.kind==='diameter' || v.kind==='radius') return keys(v,DIM_RADIAL_KEYS) && reference(Object.fromEntries(REF_KEYS.filter(k=>own(v,k)).map(k=>[k,v[k]])));
+  return v.kind==='pcd' && keys(v,DIM_PCD_KEYS) && Array.isArray(v.ring) && v.ring.length>=3 && v.ring.every(x=>reference(x));
 }
 function read(doc: StudioDoc, side: string, incomplete: string[]) {
   const result = new Map<string,DimensionSnapshot>(), rejected = new Set<string>();
