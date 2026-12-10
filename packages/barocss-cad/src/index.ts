@@ -2120,3 +2120,15 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  buildYBusMatrix,
+  solvePowerFlowNewtonRaphson,
+  type PowerFlowBusType,
+  type PowerFlowBusInput,
+  type PowerFlowBranchInput,
+  type PowerFlowInput,
+  type YBusMatrix,
+  type PowerFlowBusResult,
+  type PowerFlowBranchResult,
+  type PowerFlowResult,
+} from './analysis/power-flow-newton-raphson.js';
