@@ -42,6 +42,9 @@ const OpenCadScriptingLabPanel = lazy(() =>
 const CompositePlyDrapingLabPanel = lazy(() =>
   import('./CompositePlyDrapingLabPanel').then(m => ({ default: m.CompositePlyDrapingLabPanel })),
 );
+const BimErgoTwinLabPanel = lazy(() =>
+  import('./BimErgoTwinLabPanel').then(m => ({ default: m.BimErgoTwinLabPanel })),
+);
 
 // Simulation & CAE Labs
 const StructuralFeaLabPanel = lazy(() =>
@@ -212,6 +215,7 @@ export type VerificationLabId =
   | 'piping-hvac'
   | 'open-cad-scripting'
   | 'composite-ply-draping'
+  | 'bim-ergo-twin'
   | 'structural-fea'
   | 'fem-solid-validation'
   | 'assembly-preview-scaling'
@@ -279,6 +283,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'piping-hvac', label: 'Piping & HVAC ISO', category: 'domain' },
   { id: 'open-cad-scripting', label: 'Node Scripting & SDK', category: 'domain' },
   { id: 'composite-ply-draping', label: 'CFRP Ply & Draping', category: 'domain' },
+  { id: 'bim-ergo-twin', label: 'BIM, Ergo & Twin', category: 'domain' },
 
   // Simulation & CAE
   { id: 'structural-fea', label: 'Structural FEA', category: 'simulation' },
@@ -456,6 +461,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               {activeLab === 'open-cad-scripting' && <OpenCadScriptingLabPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'composite-ply-draping' && (
                 <CompositePlyDrapingLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'bim-ergo-twin' && (
+                <BimErgoTwinLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'structural-fea' && <StructuralFeaLabPanel doc={doc} onCommit={onCommit} />}
