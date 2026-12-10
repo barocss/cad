@@ -15,6 +15,48 @@ export * from './nodeTypes';
 export * from './dim';
 export * from './canvasTypes';
 
+export interface DerivedTransform {
+  mirror?: 'xy' | 'xz' | 'yz';
+  scale?: number;
+  rotateDeg?: [number, number, number];
+  translate?: [number, number, number];
+}
+
+export interface DerivedBodyBinding {
+  masterOutputKey: string;
+  localNodeId: string;
+  localOutputKey?: string;
+  name?: string;
+}
+
+export interface DerivedSketchBinding {
+  masterNodeId: string;
+  localNodeId: string;
+}
+
+export interface DerivedPlaneBinding {
+  masterNodeId: string;
+  localNodeId: string;
+}
+
+export interface DerivedParameterBinding {
+  masterName: string;
+  localName: string;
+}
+
+export interface DerivedPartLink {
+  id: string;
+  masterId: string;
+  masterLabel?: string;
+  masterFingerprint: string;
+  transform?: DerivedTransform;
+  bodies: DerivedBodyBinding[];
+  sketches: DerivedSketchBinding[];
+  planes: DerivedPlaneBinding[];
+  parameters: DerivedParameterBinding[];
+  masterParameterOverrides?: Record<string, number>;
+}
+
 /** A drawing's reference underlay (O68): polylines and texts in its plane's coordinates (mm). */
 export interface DocUnderlay { id: string; name: string; plane?: DocPlane; draft?: string; hidden?: boolean; polylines: [number, number][][]; texts: { at: [number, number]; text: string; height: number; angle: number }[]; counts: Record<string, number> }
 /** Saved named inspection view: display-only camera and stable body visibility subset. */
@@ -205,6 +247,7 @@ export interface StudioDoc {
   pcb?: KicadPcbDocState;
   pcbFitBinding?: PcbFitBinding;
   simulation?: SimulationStudyDoc;
+  derivedLinks?: DerivedPartLink[];
 }
 
 /** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
@@ -254,7 +297,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });
