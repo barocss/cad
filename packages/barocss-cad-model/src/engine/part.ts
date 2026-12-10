@@ -772,6 +772,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-dimple': return {
+      ...at,
+      kind: 'sheet-dimple',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      ...(node.shape ? { shape: node.shape } : {}),
+      size: node.size,
+      ...(node.length !== undefined ? { length: node.length } : {}),
+      depth: node.depth,
+      ...(node.draftAngle !== undefined ? { draftAngle: node.draftAngle } : {}),
+      ...(node.holeDiameter !== undefined ? { holeDiameter: node.holeDiameter } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.direction ? { direction: node.direction } : {}),
+    };
     case 'sheet-perforate': {
       const angle = node.angle ?? node.angleDegrees;
       return {

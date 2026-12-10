@@ -213,6 +213,23 @@ const SHEET_LOUVER_FIELDS: readonly Field[] = [
   { key: 'u', label: 'Centre U', kind: 'mm' },
   { key: 'v', label: 'Centre V', kind: 'mm' },
 ];
+const SHEET_DIMPLE_SHAPE_OPTIONS = [
+  { value: 'round', label: 'Round' },
+  { value: 'rectangle', label: 'Rectangle' },
+  { value: 'hex', label: 'Hexagon' },
+] as const;
+const SHEET_DIMPLE_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Shape', kind: 'choice', options: SHEET_DIMPLE_SHAPE_OPTIONS },
+  { key: 'size', label: 'Diameter / Width', kind: 'mm', min: 4 },
+  { key: 'length', label: 'Length', kind: 'mm', min: 4, when: (v: Values) => v.shape === 'rectangle' },
+  { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5 },
+  { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: 0, max: 60, step: 5 },
+  { key: 'holeDiameter', label: 'Pilot hole Ø (0: closed)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15, when: (v: Values) => v.shape !== 'round' },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_OUTWARD_OPTIONS },
+  { key: 'u', label: 'Centre U', kind: 'mm' },
+  { key: 'v', label: 'Centre V', kind: 'mm' },
+];
 const SHEET_PERFORATE_FIELDS: readonly Field[] = [
   { key: 'pattern', label: 'Pattern', kind: 'choice', options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }] },
   { key: 'holeSize', label: 'Hole size', kind: 'mm', min: 0.2 },
@@ -812,6 +829,94 @@ export const sheetLouverCommand: Command = {
   },
 };
 
+/**
+ * Stamped Sheet-Metal Dimple / Emboss / Standoff (#2594): presses a round, rectangular, or hex constant-thickness emboss with optional central pilot hole.
+ */
+export const sheetDimpleCommand: Command = {
+  id: 'sheet-dimple', label: 'Dimple', icon: 'cad-sheet-dimple', group: 'modify', keywords: 'sheet metal dimple emboss standoff boss stamp form punch pilot hole',
+  hint: 'Stamp a constant-thickness round, rectangular, or hex dimple / emboss (with optional central pilot hole) on a planar sheet-metal face',
+  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  fields: () => SHEET_DIMPLE_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+    return {
+      shape: 'round',
+      size: 16,
+      length: 22,
+      depth: Math.max(3, Math.ceil((T + 1.5) * 2) / 2),
+      draftAngle: 15,
+      holeDiameter: 0,
+      angle: 0,
+      direction: 'up',
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const size = Number(v.size), depth = Number(v.depth);
+    const u = Number(v.u), vv = Number(v.v);
+    if (![size, depth, u, vv].every(Number.isFinite)) return [];
+    const f = sheetFaceFrame(p.face);
+    const c = add(f.origin, add(scale(f.uAxis, u), scale(f.vAxis, vv)));
+    const sign = v.direction === 'down' ? -1 : 1;
+    const hDir: Vec3 = [f.normal[0] * sign, f.normal[1] * sign, f.normal[2] * sign];
+    const out: HandleSpec[] = [
+      { key: 'u', at: c, dir: f.uAxis, pair: { key: 'v', dir: f.vAxis } },
+      { key: 'depth', at: add(c, scale(hDir, depth)), dir: hDir, min: 0.5, step: 0.5, flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs: 0.5 } },
+      { key: 'size', at: add(c, scale(f.uAxis, size / 2)), dir: f.uAxis, scale: 2, min: 4, step: 1 },
+    ];
+    if (v.shape === 'rectangle') {
+      const length = Number(v.length ?? size);
+      if (Number.isFinite(length)) {
+        out.push({ key: 'length', at: add(c, scale(f.vAxis, length / 2)), dir: f.vAxis, scale: 2, min: 4, step: 1 });
+      }
+    }
+    return out;
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const shape = v.shape === 'rectangle' || v.shape === 'hex' ? v.shape : 'round';
+    const size = Number(v.size);
+    const length = shape === 'rectangle' ? Number(v.length ?? size) : undefined;
+    const depth = Number(v.depth);
+    const draftAngle = Number(v.draftAngle ?? 15);
+    const holeDiameter = Number(v.holeDiameter ?? 0);
+    const angle = shape !== 'round' ? Number(v.angle ?? 0) : 0;
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(size > 0 && depth > 0)) {
+      throw refusal('SHEET_VALUE', 'Give positive dimple size and depth.');
+    }
+    if (shape === 'rectangle' && !(length && length > 0)) {
+      throw refusal('SHEET_VALUE', 'Give a positive rectangular dimple length.');
+    }
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const node: ModelNode = {
+      kind: 'sheet-dimple',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      shape,
+      size,
+      ...(length !== undefined ? { length } : {}),
+      depth,
+      ...(draftAngle !== 0 ? { draftAngle } : {}),
+      ...(holeDiameter > 0 ? { holeDiameter } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      direction,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const sheetPerforateCommand: Command = {
   id: 'sheet-perforate', label: 'Perforate', icon: 'cad-sheet-perforate', group: 'modify', keywords: 'sheet metal perforate pattern hole hex round square slot vent grille',
   hint: 'Perforate a planar sheet face with a hex, round, square, or slotted pattern strictly inside an optional closed sketch boundary',
@@ -1120,4 +1225,4 @@ export const sheetBendCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

@@ -752,6 +752,20 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-dimple';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      shape?: 'round' | 'rectangle' | 'hex';
+      size: Dim;
+      length?: Dim;
+      depth: Dim;
+      draftAngle?: number;
+      holeDiameter?: Dim;
+      angle?: number;
+      direction?: 'up' | 'down';
+    }
+  | {
       kind: 'sheet-perforate';
       parent: BodyRef;
       face: string;
