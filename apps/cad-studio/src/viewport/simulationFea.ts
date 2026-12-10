@@ -53,6 +53,30 @@ export type StudioSimulationOutcome = StudioSimulationResult | StudioSimulationE
 
 const PROBE_DIR = new Float64Array([0.813733471206735, 0.488240082724041, 0.315493388482694]);
 const RAY_ORIGIN = new Float64Array(3);
+const AXIS_LOAD_VECTOR: Readonly<Record<Exclude<SimulationLoadDirection, 'normal'>, Vec3>> = {
+  '+x': [1, 0, 0],
+  '-x': [-1, 0, 0],
+  '+y': [0, 1, 0],
+  '-y': [0, -1, 0],
+  '+z': [0, 0, 1],
+  '-z': [0, 0, -1],
+};
+const VOXEL_SUB_OFFSETS: readonly [number, number, number][] = [
+  [0, 0, 0],
+  [-0.28, -0.28, -0.28],
+  [0.28, 0.28, -0.28],
+  [-0.28, 0.28, 0.28],
+  [0.28, -0.28, 0.28],
+];
+const GRAVITY_Z_M_PER_S2: [number, number, number] = [0, 0, -9.80665];
+
+const ERR_NO_SOLID_BODY: StudioSimulationError = { ok: false, message: 'No solid body is available to simulate.' };
+const ERR_NO_FIXED_SUPPORT: StudioSimulationError = { ok: false, message: 'Select at least one B-Rep face as a Fixed Support.' };
+const ERR_NO_LOAD_OR_GRAVITY: StudioSimulationError = { ok: false, message: 'Add at least one Force Load or enable Gravity.' };
+const ERR_NO_CLOSED_MESH: StudioSimulationError = { ok: false, message: 'Target body has no closed mesh geometry.' };
+const ERR_HEX8_MESH_FAILED: StudioSimulationError = { ok: false, message: 'Failed to generate 3D Hex8 FEA mesh from body.' };
+const ERR_INSUFFICIENT_FIXED_NODES: StudioSimulationError = { ok: false, message: 'Fixed support faces did not match enough FEA boundary nodes.' };
+const ERR_NO_FREE_LOAD_NODES: StudioSimulationError = { ok: false, message: 'Load faces overlap fixed supports or did not match any free FEA nodes.' };
 
 function isPointInsideClosedMesh(bvh: TriangleBvh, x: number, y: number, z: number): boolean {
   let ox = x, oy = y, oz = z;
@@ -92,20 +116,11 @@ export function resolveSimulationFace(body: BodyResult, target: SimulationFaceTa
 }
 
 export function loadDirectionVector(direction: SimulationLoadDirection, faceNormal: Vec3): Vec3 {
-  switch (direction) {
-    case '+x': return [1, 0, 0];
-    case '-x': return [-1, 0, 0];
-    case '+y': return [0, 1, 0];
-    case '-y': return [0, -1, 0];
-    case '+z': return [0, 0, 1];
-    case '-z': return [0, 0, -1];
-    case 'normal': {
-      const len = Math.hypot(faceNormal[0], faceNormal[1], faceNormal[2]);
-      if (len <= 1e-9) return [0, 0, -1];
-      // Pressing inward onto the picked face (-normal) matches standard structural pressure/force intuition.
-      return [-faceNormal[0] / len, -faceNormal[1] / len, -faceNormal[2] / len];
-    }
-  }
+  if (direction !== 'normal') return AXIS_LOAD_VECTOR[direction];
+  const len = Math.hypot(faceNormal[0], faceNormal[1], faceNormal[2]);
+  if (len <= 1e-9) return AXIS_LOAD_VECTOR['-z'];
+  // Pressing inward onto the picked face (-normal) matches standard structural pressure/force intuition.
+  return [-faceNormal[0] / len, -faceNormal[1] / len, -faceNormal[2] / len];
 }
 
 /** Auto-detects a clean cantilever study (min-X fixed face + max-X/top downward force) on any live B-Rep body. */
@@ -218,13 +233,6 @@ function buildVoxelHexMeshFromDisplay(mesh: DisplayMesh, maxAxisDivisions: numbe
   const cellIdx = (ix: number, iy: number, iz: number) => (iz * ny + iy) * nx + ix;
   let activeCount = 0;
 
-  const subOffsets: readonly [number, number, number][] = [
-    [0, 0, 0],
-    [-0.28, -0.28, -0.28],
-    [0.28, 0.28, -0.28],
-    [-0.28, 0.28, 0.28],
-    [0.28, -0.28, 0.28],
-  ];
   for (let iz = 0; iz < nz; iz++) {
     const cz = bMin[2] + (iz + 0.5) * dz;
     for (let iy = 0; iy < ny; iy++) {
@@ -232,8 +240,8 @@ function buildVoxelHexMeshFromDisplay(mesh: DisplayMesh, maxAxisDivisions: numbe
       for (let ix = 0; ix < nx; ix++) {
         const cx = bMin[0] + (ix + 0.5) * dx;
         let inside = false;
-        for (let s = 0; s < subOffsets.length; s++) {
-          const [ox, oy, oz] = subOffsets[s];
+        for (let s = 0; s < VOXEL_SUB_OFFSETS.length; s++) {
+          const [ox, oy, oz] = VOXEL_SUB_OFFSETS[s];
           if (isPointInsideClosedMesh(bvh, cx + ox * dx, cy + oy * dy, cz + oz * dz)) {
             inside = true;
             break;
@@ -611,22 +619,18 @@ export function solveStudioSimulation(
   bodies: readonly BodyResult[],
   study: SimulationStudyDoc,
 ): StudioSimulationOutcome {
-  if (!bodies.length) return { ok: false, message: 'No solid body is available to simulate.' };
-  if (!study.fixedFaces.length) return { ok: false, message: 'Select at least one B-Rep face as a Fixed Support.' };
-  if (!study.loads.length && !study.gravity) return { ok: false, message: 'Add at least one Force Load or enable Gravity.' };
+  if (!bodies.length) return ERR_NO_SOLID_BODY;
+  if (!study.fixedFaces.length) return ERR_NO_FIXED_SUPPORT;
+  if (!study.loads.length && !study.gravity) return ERR_NO_LOAD_OR_GRAVITY;
 
   const targetBodyKey = study.fixedFaces[0].bodyKey;
   const body = bodies.find(b => b.key === targetBodyKey) ?? bodies.find(b => b.mesh.indices.length > 0);
-  if (!body || !body.mesh.indices.length) {
-    return { ok: false, message: 'Target body has no closed mesh geometry.' };
-  }
+  if (!body || !body.mesh.indices.length) return ERR_NO_CLOSED_MESH;
 
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const material = FEA_MATERIALS[study.material];
   const grid = buildVoxelHexMeshFromDisplay(body.mesh, study.meshDivisions ?? 10);
-  if (!grid || grid.mesh.elementCount < 1) {
-    return { ok: false, message: 'Failed to generate 3D Hex8 FEA mesh from body.' };
-  }
+  if (!grid || grid.mesh.elementCount < 1) return ERR_HEX8_MESH_FAILED;
 
   const fixedNodeSet = new Set<number>();
   const resolvedFixed: { target: SimulationFaceTarget; face: DisplayFace }[] = [];
@@ -636,9 +640,7 @@ export function solveStudioSimulation(
     resolvedFixed.push({ target, face });
     for (const ni of selectFeaNodesForFace(grid, body.mesh, face.index)) fixedNodeSet.add(ni);
   }
-  if (fixedNodeSet.size < 3) {
-    return { ok: false, message: 'Fixed support faces did not match enough FEA boundary nodes.' };
-  }
+  if (fixedNodeSet.size < 3) return ERR_INSUFFICIENT_FIXED_NODES;
 
   const constraints: FeaFixedConstraint[] = [...fixedNodeSet].map(nodeIndex => ({
     nodeIndex,
@@ -663,16 +665,14 @@ export function solveStudioSimulation(
     for (const nodeIndex of faceNodes) loads.push({ nodeIndex, forceN: perNode });
   }
 
-  if (!loads.length && !study.gravity) {
-    return { ok: false, message: 'Load faces overlap fixed supports or did not match any free FEA nodes.' };
-  }
+  if (!loads.length && !study.gravity) return ERR_NO_FREE_LOAD_NODES;
 
   const fea = solveStructuralFea3D({
     mesh: grid.mesh,
     material,
     constraints,
     loads,
-    gravityMPerS2: study.gravity ? [0, 0, -9.80665] : undefined,
+    gravityMPerS2: study.gravity ? GRAVITY_Z_M_PER_S2 : undefined,
     formulation: 'sri',
     tolerance: 1e-6,
     maxIterations: 2500,

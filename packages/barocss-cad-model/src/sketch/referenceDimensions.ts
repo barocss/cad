@@ -43,6 +43,44 @@ const finitePoint = (point: readonly number[] | undefined): point is P2 =>
   Array.isArray(point) && point.length === 2 && Number.isFinite(point[0]) && Number.isFinite(point[1]);
 
 const REF_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+const EMPTY_REFS: readonly SketchReferenceDimension[] = [];
+
+const ERR_CLOSE_OUTLINE_ADD: ReferenceEditResult = {
+  ok: false,
+  reason: 'Close the outline before adding a reference dimension.',
+};
+const ERR_DISTINCT_POINTS: ReferenceEditResult = {
+  ok: false,
+  reason: 'Select two distinct points on the closed outline.',
+};
+const ERR_FINITE_COORDS: ReferenceEditResult = {
+  ok: false,
+  reason: 'Selected points must have finite coordinates.',
+};
+const ERR_DUPLICATE_REF: ReferenceEditResult = {
+  ok: false,
+  reason: 'That reference dimension already exists.',
+};
+const ERR_CLOSE_OUTLINE_CONVERT_DRIVING: ReferenceEditResult = {
+  ok: false,
+  reason: 'Close the outline before converting a dimension.',
+};
+const ERR_UNCONVERTIBLE_DRIVING: ReferenceEditResult = {
+  ok: false,
+  reason: 'Only numeric straight edge lengths and point-to-point distances can be converted to reference dimensions.',
+};
+const ERR_CLOSE_OUTLINE_CONVERT_REF: EditResult = {
+  ok: false,
+  reason: 'Close the outline before converting a reference dimension.',
+};
+const ERR_UNKNOWN_REF: EditResult = {
+  ok: false,
+  reason: 'Unknown reference dimension.',
+};
+const ERR_ZERO_LENGTH_REF: EditResult = {
+  ok: false,
+  reason: 'Cannot convert a zero-length reference dimension into a driving constraint.',
+};
 
 export function isValidReferenceDimension(ref: unknown): ref is SketchReferenceDimension {
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return false;
@@ -63,7 +101,7 @@ function ensurePolygonIds(s: Polygon): Polygon {
 
 function nextReferenceId(refs: readonly SketchReferenceDimension[] | undefined): string {
   let max = 0;
-  for (const r of refs ?? []) {
+  for (const r of refs ?? EMPTY_REFS) {
     const m = /^ref(\d+)$/.exec(r.id);
     if (m) max = Math.max(max, Number(m[1]));
   }
@@ -152,32 +190,31 @@ export function addReferenceDimension(
   b: number,
   kind: ReferenceDimensionKind,
 ): ReferenceEditResult {
-  if (!isSettled(s)) return { ok: false, reason: 'Close the outline before adding a reference dimension.' };
+  if (!isSettled(s)) return ERR_CLOSE_OUTLINE_ADD;
   const n = s.points.length;
   if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a >= n || b >= n || a === b) {
-    return { ok: false, reason: 'Select two distinct points on the closed outline.' };
+    return ERR_DISTINCT_POINTS;
   }
-  if (!finitePoint(s.points[a]) || !finitePoint(s.points[b])) {
-    return { ok: false, reason: 'Selected points must have finite coordinates.' };
-  }
+  if (!finitePoint(s.points[a]) || !finitePoint(s.points[b])) return ERR_FINITE_COORDS;
   const tagged = ensurePolygonIds(s);
   const aId = tagged.ids![a], bId = tagged.ids![b];
-  if ((tagged.references ?? []).some(r => r.kind === kind && samePair(r.aId, r.bId, aId, bId))) {
-    return { ok: false, reason: 'That reference dimension already exists.' };
+  if ((tagged.references ?? EMPTY_REFS).some(r => r.kind === kind && samePair(r.aId, r.bId, aId, bId))) {
+    return ERR_DUPLICATE_REF;
   }
   const refId = nextReferenceId(tagged.references);
   const next: SketchReferenceDimension = { id: refId, kind, aId, bId };
   return {
     ok: true,
-    shape: { ...tagged, references: [...(tagged.references ?? []), next] },
+    shape: { ...tagged, references: [...(tagged.references ?? EMPTY_REFS), next] },
     refId,
   };
 }
 
 /** Remove one stored reference dimension by its stable ID without modifying any constraints or geometry. */
 export function removeReferenceDimension(s: Polygon, refId: string): Polygon {
-  const remaining = (s.references ?? []).filter(r => r.id !== refId);
-  if (remaining.length === (s.references ?? []).length) return s;
+  const current = s.references ?? EMPTY_REFS;
+  const remaining = current.filter(r => r.id !== refId);
+  if (remaining.length === current.length) return s;
   const out: Polygon = { ...s };
   if (remaining.length) out.references = remaining;
   else delete out.references;
@@ -189,7 +226,7 @@ export function renameReferenceDimension(s: Polygon, refId: string, name?: strin
   const trimmed = name?.trim();
   if (trimmed !== undefined && trimmed !== '' && !REF_NAME.test(trimmed)) return s;
   let changed = false;
-  const next = (s.references ?? []).map(r => {
+  const next = (s.references ?? EMPTY_REFS).map(r => {
     if (r.id !== refId) return r;
     changed = true;
     const copy: SketchReferenceDimension = { id: r.id, kind: r.kind, aId: r.aId, bId: r.bId };
@@ -221,7 +258,7 @@ export function isConvertibleToReference(s: Polygon, constraintId: string): bool
  * constraints/IDs identical, and records the reference by stable vertex side IDs.
  */
 export function convertDrivingToReference(s: Polygon, constraintId: string): ReferenceEditResult {
-  if (!isSettled(s)) return { ok: false, reason: 'Close the outline before converting a dimension.' };
+  if (!isSettled(s)) return ERR_CLOSE_OUTLINE_CONVERT_DRIVING;
   const [kind, arg = ''] = constraintId.split(':');
   const i = Number(arg);
   const n = s.points.length;
@@ -238,18 +275,16 @@ export function convertDrivingToReference(s: Polygon, constraintId: string): Ref
       refKind = r.kind;
     }
   }
-  if (refKind === null || a < 0 || b < 0 || a >= n || b >= n || a === b) {
-    return { ok: false, reason: 'Only numeric straight edge lengths and point-to-point distances can be converted to reference dimensions.' };
-  }
+  if (refKind === null || a < 0 || b < 0 || a >= n || b >= n || a === b) return ERR_UNCONVERTIBLE_DRIVING;
   const tagged = ensurePolygonIds(s);
   const aId = tagged.ids![a], bId = tagged.ids![b];
   const unlocked = removeConstraint(tagged, constraintId);
-  const existing = (unlocked.references ?? []).find(r => r.kind === refKind && samePair(r.aId, r.bId, aId, bId));
+  const existing = (unlocked.references ?? EMPTY_REFS).find(r => r.kind === refKind && samePair(r.aId, r.bId, aId, bId));
   if (existing) return { ok: true, shape: unlocked, refId: existing.id };
   const refId = nextReferenceId(unlocked.references);
   return {
     ok: true,
-    shape: { ...unlocked, references: [...(unlocked.references ?? []), { id: refId, kind: refKind, aId, bId }] },
+    shape: { ...unlocked, references: [...(unlocked.references ?? EMPTY_REFS), { id: refId, kind: refKind, aId, bId }] },
     refId,
   };
 }
@@ -260,14 +295,12 @@ export function convertDrivingToReference(s: Polygon, constraintId: string): Ref
  * conflict, zero length, unresolved endpoints) leaves the sketch and reference record unchanged.
  */
 export function convertReferenceToDriving(s: Polygon, refId: string): EditResult {
-  if (!isSettled(s)) return { ok: false, reason: 'Close the outline before converting a reference dimension.' };
-  const ref = (s.references ?? []).find(r => r.id === refId);
-  if (!ref) return { ok: false, reason: 'Unknown reference dimension.' };
+  if (!isSettled(s)) return ERR_CLOSE_OUTLINE_CONVERT_REF;
+  const ref = (s.references ?? EMPTY_REFS).find(r => r.id === refId);
+  if (!ref) return ERR_UNKNOWN_REF;
   const resolved = resolveReferenceDimension(s, ref);
   if (!resolved.ok) return { ok: false, reason: resolved.message };
-  if (!Number.isFinite(resolved.value) || resolved.value < 0.001) {
-    return { ok: false, reason: 'Cannot convert a zero-length reference dimension into a driving constraint.' };
-  }
+  if (!Number.isFinite(resolved.value) || resolved.value < 0.001) return ERR_ZERO_LENGTH_REF;
   const lo = Math.min(resolved.a, resolved.b), hi = Math.max(resolved.a, resolved.b);
   const key = ref.kind === 'distance'
     ? distanceKey(s, resolved.a, resolved.b)

@@ -36,6 +36,48 @@ export type RadialThicknessEdgePickResult =
 
 const TWO_PI = 2 * Math.PI;
 const NORMAL_TOL = 1e-6;
+const FALLBACK_DIR: XY = [1, 0];
+
+const ERR_ORTHO_ONLY = {
+  ok: false,
+  reason: 'Radial thickness dimensions are supported only on ordinary front, top, and right views.',
+} as const;
+const ERR_SILHOUETTE = {
+  ok: false,
+  reason: 'Silhouettes are not supported for radial thickness dimensions. Select two concentric full circles.',
+} as const;
+const ERR_NOT_CIRCLE = {
+  ok: false,
+  reason: 'Select a full circular edge. Straight lines and non-circular curves are not supported.',
+} as const;
+const ERR_NOT_VISIBLE = {
+  ok: false,
+  reason: 'Select a visible circular edge in this view.',
+} as const;
+const ERR_NOT_ROUND_IN_VIEW = {
+  ok: false,
+  reason: 'This circle does not show round in this view. Dimension radial thickness where both circles show true.',
+} as const;
+const ERR_INVALID_RADIUS = {
+  ok: false,
+  reason: 'The selected circle has an invalid radius.',
+} as const;
+const ERR_PARTIAL_ARC = {
+  ok: false,
+  reason: 'Partial arcs are not supported for radial thickness dimensions. Select two full concentric circles.',
+} as const;
+const ERR_NOT_PARALLEL_PLANES: RadialThicknessResolveResult = {
+  ok: false,
+  reason: 'The two circles do not lie in parallel planes.',
+};
+const ERR_NOT_CONCENTRIC_COPLANAR: RadialThicknessResolveResult = {
+  ok: false,
+  reason: 'The two circles are not concentric in the same 3D plane.',
+};
+const ERR_SAME_RADIUS: RadialThicknessResolveResult = {
+  ok: false,
+  reason: 'Select two distinct concentric circles with different radii.',
+};
 
 
 
@@ -71,27 +113,13 @@ export function pickRadialThicknessCircle(
   edge: ProjectedEdge,
   view: DimView,
 ): RadialThicknessEdgePickResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Radial thickness dimensions are supported only on ordinary front, top, and right views.' };
-  }
-  if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for radial thickness dimensions. Select two concentric full circles.' };
-  }
-  if (edge.kind !== 'circle' || !edge.circle) {
-    return { ok: false, reason: 'Select a full circular edge. Straight lines and non-circular curves are not supported.' };
-  }
-  if (!edge.pieces.some(p => p.visible)) {
-    return { ok: false, reason: 'Select a visible circular edge in this view.' };
-  }
-  if (!isRoundInView(pr, edge)) {
-    return { ok: false, reason: 'This circle does not show round in this view. Dimension radial thickness where both circles show true.' };
-  }
-  if (!Number.isFinite(edge.circle.radius) || edge.circle.radius <= 1e-6) {
-    return { ok: false, reason: 'The selected circle has an invalid radius.' };
-  }
-  if (!isFullCircleInProjection(pr, edge)) {
-    return { ok: false, reason: 'Partial arcs are not supported for radial thickness dimensions. Select two full concentric circles.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
+  if (edge.kind === 'silhouette') return ERR_SILHOUETTE;
+  if (edge.kind !== 'circle' || !edge.circle) return ERR_NOT_CIRCLE;
+  if (!edge.pieces.some(p => p.visible)) return ERR_NOT_VISIBLE;
+  if (!isRoundInView(pr, edge)) return ERR_NOT_ROUND_IN_VIEW;
+  if (!Number.isFinite(edge.circle.radius) || edge.circle.radius <= 1e-6) return ERR_INVALID_RADIUS;
+  if (!isFullCircleInProjection(pr, edge)) return ERR_PARTIAL_ARC;
   const center3: Vec3 = [edge.circle.center[0], edge.circle.center[1], edge.circle.center[2]];
   return {
     ok: true,
@@ -163,9 +191,7 @@ export function resolveRadialThicknessEdges(
   view: DimView,
   place: XY,
 ): RadialThicknessResolveResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Radial thickness dimensions are supported only on ordinary front, top, and right views.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
   const r1 = resolveUniqueFullCircle(pr, firstRef, 'first');
   if (!r1.ok) return r1;
   const r2 = resolveUniqueFullCircle(pr, secondRef, 'second');
@@ -177,19 +203,13 @@ export function resolveRadialThicknessEdges(
   const centerTol = 1e-4 * Math.max(1, maxR);
 
   // Strict 3D center and plane-normal match (rejects screen-only concentricity at different depths).
-  if (Math.abs(dot(c1.normal, c2.normal)) < 1 - NORMAL_TOL) {
-    return { ok: false, reason: 'The two circles do not lie in parallel planes.' };
-  }
-  if (dist3(c1.center, c2.center) > centerTol) {
-    return { ok: false, reason: 'The two circles are not concentric in the same 3D plane.' };
-  }
+  if (Math.abs(dot(c1.normal, c2.normal)) < 1 - NORMAL_TOL) return ERR_NOT_PARALLEL_PLANES;
+  if (dist3(c1.center, c2.center) > centerTol) return ERR_NOT_CONCENTRIC_COPLANAR;
 
   const innerRadius = Math.min(c1.radius, c2.radius);
   const outerRadius = Math.max(c1.radius, c2.radius);
   const thickness = outerRadius - innerRadius;
-  if (thickness <= 1e-4) {
-    return { ok: false, reason: 'Select two distinct concentric circles with different radii.' };
-  }
+  if (thickness <= 1e-4) return ERR_SAME_RADIUS;
 
   const center3: Vec3 = [
     (c1.center[0] + c2.center[0]) / 2,
@@ -200,7 +220,7 @@ export function resolveRadialThicknessEdges(
   const dx = place[0] - center[0];
   const dy = place[1] - center[1];
   const dist = Math.hypot(dx, dy);
-  const dir: XY = dist > 1e-6 ? [dx / dist, dy / dist] : [1, 0];
+  const dir: XY = dist > 1e-6 ? [dx / dist, dy / dist] : FALLBACK_DIR;
   const innerPoint: XY = [center[0] + dir[0] * innerRadius, center[1] + dir[1] * innerRadius];
   const outerPoint: XY = [center[0] + dir[0] * outerRadius, center[1] + dir[1] * outerRadius];
 
