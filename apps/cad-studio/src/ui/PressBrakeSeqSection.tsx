@@ -296,7 +296,7 @@ export function PressBrakeSeqSection() {
                 className="w-full"
                 data-cad-action="apply-recommended-bend-order"
               >
-                Apply Recommended Order ({evalRes.simulation.recommendedOrder.join(' → ')})
+                Apply Safe Order ({evalRes.simulation.recommendedOrder.map((s) => s[0].toUpperCase()).join('→')})
               </Button>
             )}
 
