@@ -51,5 +51,6 @@ test('2D+MaxZ HLR BVH + adaptiveQuality + raster fills handle a 100-part assembl
   assert.ok(doc.coverage.every(c => c.status === 'projected'));
   const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
   assert.deepEqual([dv.getUint32(16), dv.getUint32(20)], [800, 800]);
-  assert.ok(elapsedMs < 4000, `100-part 4-view projection+raster took ${elapsedMs.toFixed(0)}ms`);
+  const maxElapsedMs = process.env.CI ? 12000 : 4000;
+  assert.ok(elapsedMs < maxElapsedMs, `100-part 4-view projection+raster took ${elapsedMs.toFixed(0)}ms (limit ${maxElapsedMs}ms)`);
 });

@@ -30,6 +30,10 @@ const GROUPS = {
     'spring-contour-hlr.test.ts',
     'adjacent-fillet-miter-hlr.test.ts',
     'six-views.test.ts',
+    'detail-dimetric-trimetric.test.ts',
+    'explode-text.test.ts',
+    'projection-modular-and-perf.test.ts',
+    'complex-industrial-assembly.test.ts',
   ],
   fills: [
     'fills.test.ts',
@@ -117,7 +121,7 @@ let affectedMode = false;
 let affectedBase = '';
 let concurrency = process.env.TEST_CONCURRENCY
   ? parsePositiveInt(process.env.TEST_CONCURRENCY, 'TEST_CONCURRENCY')
-  : Math.max(1, Math.min(4, availableParallelism()));
+  : Math.max(1, Math.min(process.env.CI ? 2 : 4, availableParallelism()));
 
 for (const arg of args) {
   if (arg === '--list') {
@@ -182,6 +186,9 @@ try {
     ['--test', `--test-concurrency=${effectiveConcurrency}`, ...tests.map(name => join(out, name.replace(/\.ts$/, '.mjs')))],
     { cwd: root, stdio: 'inherit' },
   );
+  if (result.signal) {
+    console.error(`cad-projection test runner terminated by signal ${result.signal}`);
+  }
   process.exitCode = result.status ?? 1;
 } finally {
   rmSync(out, { recursive: true, force: true });
