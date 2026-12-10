@@ -31,7 +31,7 @@ export function StepAp242PmiSection({ doc }: StepAp242PmiSectionProps) {
   const faceOptions = useMemo(() => listActivePmiFaces(doc), [doc]);
   const [targetFaceId, setTargetFaceId] = useState<string>(() => faceOptions[0]?.faceId ?? '');
   const [toleranceMM, setToleranceMM] = useState<number>(0.025);
-  const [datumName, setDatumName] = useState<string>('Datum A Flatness');
+  const [datumName, setDatumName] = useState<string>('Datum A Flat');
   const [includeNamedUcs, setIncludeNamedUcs] = useState<boolean>(true);
 
   useEffect(() => {
@@ -133,7 +133,7 @@ export function StepAp242PmiSection({ doc }: StepAp242PmiSectionProps) {
         <MetricGrid>
           <MetricCard
             label="STEP Schema"
-            value={audit.isAp242 ? 'AP242 (ISO 10303)' : audit.schema ?? 'None'}
+            value={audit.isAp242 ? 'AP242-242' : audit.schema ?? 'None'}
           />
           <MetricCard
             label="Flatness Binding"

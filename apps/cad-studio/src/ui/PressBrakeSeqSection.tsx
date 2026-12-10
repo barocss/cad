@@ -234,8 +234,8 @@ export function PressBrakeSeqSection() {
           <>
             <div className="rounded-md border border-[var(--line-soft)] bg-[var(--panel-2)] p-2">
               <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--muted)]">
-                <span>Step Clearance vs Gooseneck (mm)</span>
-                <span className="font-mono text-[var(--ink)]">
+                <span>Gooseneck Clearance</span>
+                <span className="font-mono text-foreground">
                   Min {evalRes.simulation.minClearanceMM.toFixed(1)} mm
                 </span>
               </div>
@@ -274,7 +274,7 @@ export function PressBrakeSeqSection() {
                         x={216}
                         y={y + 10}
                         textAnchor="end"
-                        fill="var(--ink)"
+                        fill={st.collision ? '#fca5a5' : '#e2e8f0'}
                         fontSize={8.5}
                         fontFamily="ui-monospace, monospace"
                       >

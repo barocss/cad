@@ -18,13 +18,14 @@ import {
   PROJECTION_STANDARD_OPTIONS,
   evaluateLiveDocDrawingAndInterchange,
 } from './liveDrawingInterchangePanelModel';
+import { IgesInterchangeSection } from './IgesInterchangeSection';
 import { StepAp242PmiSection } from './StepAp242PmiSection';
 
 export interface LiveDrawingInterchangeSectionProps {
   readonly doc: StudioDoc;
 }
 
-type LiveDrawingSubMode = 'sheet-4view' | 'ap242-pmi';
+type LiveDrawingSubMode = 'sheet-4view' | 'ap242-pmi' | 'iges-matrix';
 
 function triggerTextDownload(filename: string, text: string, mime: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -80,7 +81,7 @@ export function LiveDrawingInterchangeSection({
       className="flex flex-col gap-2.5"
       data-live-drawing-interchange-section="true"
     >
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-3 gap-1">
         <Button
           type="button"
           size="xs"
@@ -88,7 +89,7 @@ export function LiveDrawingInterchangeSection({
           onClick={() => setSubMode('sheet-4view')}
           data-cad-tab="drawing-sub-sheet"
         >
-          4-View Sheet
+          4-View
         </Button>
         <Button
           type="button"
@@ -99,9 +100,20 @@ export function LiveDrawingInterchangeSection({
         >
           AP242 PMI
         </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'iges-matrix' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('iges-matrix')}
+          data-cad-tab="drawing-sub-iges"
+        >
+          IGES 5.3
+        </Button>
       </div>
       {subMode === 'ap242-pmi' ? (
         <StepAp242PmiSection doc={doc} />
+      ) : subMode === 'iges-matrix' ? (
+        <IgesInterchangeSection />
       ) : (
         <>
           <InspectorSection
