@@ -107,3 +107,5 @@ export * from './bom/ecoDiff';
 export * from './assembly/hingeCable';
 export * from './assembly/batchFasteners';
 export * from './io/stepNamedUcs';
+export * from './assembly/partMateConnectors';
+export * from './assembly/mechanismSolver';
