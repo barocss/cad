@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCoaxImpedanceAndCutoff,
+  analyzeCoaxialTransmissionLine,
+  type CoaxialLineInput,
+  type CoaxialLineResult,
+} from './analysis/coaxial-rf-transmission-line.js';
