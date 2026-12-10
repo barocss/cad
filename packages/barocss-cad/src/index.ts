@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeErnstEquivalentModulusMPa,
+  analyzeCableStayedTendon,
+  type CableStayedTendonInput,
+  type CableStayedTendonResult,
+} from './analysis/cable-stayed-bridge-tendons.js';
