@@ -25,7 +25,13 @@ export type {
   SurfaceAnalysisMode,
   SurfaceAnalysisOptions,
   SurfaceAnalysisPullAxis,
+  GpuRecommendedBackend,
+  GpuAdapterLimitsSummary,
+  GpuCapabilities,
+  GpuCapabilityEnvironment,
+  ProbeGpuCapabilitiesOptions,
 } from '@barocss/gpu/viewer';
+export { detectGpuCapabilities, probeGpuCapabilities } from '@barocss/gpu/viewer';
 export type SurfaceAnalysisState = Required<SurfaceAnalysisOptions>;
 import { Presenter, itemsOf, DEFAULT_LIGHTING } from './presenter.js';
 import type { Drawing, DrawnItem } from './presenter.js';
@@ -177,7 +183,7 @@ export class Viewer {
   private geometryMotion: ViewerGeometryMotionState | null = null;
   private sceneRequest = 0;
   private disposed = false;
-  constructor(private readonly canvas: HTMLCanvasElement, private readonly options: ViewerOptions,
+  constructor(private readonly canvas: HTMLCanvasElement, private options: ViewerOptions,
     private readonly presenter: Presenter) {
     check(canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
     this.dimensions(canvas.width, canvas.height);
@@ -1112,6 +1118,20 @@ export class Viewer {
     this.selected = selected;
     this.selectedGeometry = selection;
   }
+  /** Update the viewport background color live without recreating the WebGPU device (#2883). */
+  setBackground(background: readonly [number, number, number]): void {
+    this.gpuLive();
+    check(
+      Array.isArray(background)
+      && background.length === 3
+      && background.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1),
+      'Viewer background must be three finite RGB numbers in [0, 1]',
+    );
+    const next: Vec3 = [background[0], background[1], background[2]];
+    this.options = { ...this.options, background: next };
+    this.presenter.setBackground(next);
+  }
+
   fit(): void {
     this.gpuLive();
     if (this.displayMeshes) { const bounds = this.displayMeshes.boundsScene;
