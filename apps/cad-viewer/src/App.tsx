@@ -328,7 +328,7 @@ export function App() {
     const request = beginFileOpen();
     if (exchangeFormat(file.name)) {
       try {
-        const next = await readExchangePreview(file, request);
+        const next = await readExchangePreview(file, request, { budget: 'production' });
         if (request !== studioEpochRef.current) return;
         const fallback = model.startupState === 'available' ? null : prepareWebGL2ExchangeViewport(next);
         if (model.ready && !api()?.closeDocument()) {

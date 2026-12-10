@@ -9,8 +9,8 @@ const root = new URL('../../../', import.meta.url);
 const built = await build({
   stdin: {
     contents: `
-export { Viewer } from './packages/barocss-viewer/src/index.ts';
-export { prepareViewerDisplayMeshes, DISPLAY_MESH_LIMITS } from './packages/barocss-viewer/src/display-mesh.ts';
+export { Viewer, DISPLAY_MESH_LIMITS, DISPLAY_MESH_PRODUCTION_LIMITS } from './packages/barocss-viewer/src/index.ts';
+export { prepareViewerDisplayMeshes } from './packages/barocss-viewer/src/display-mesh.ts';
 `,
     resolveDir: root.pathname,
   },
@@ -234,4 +234,37 @@ test('Viewer.loadDisplayMeshes preserves accepted display state when a replaceme
   assert.deepEqual(viewer.getState(), accepted);
   assert.equal(presenter.drawings.length, drawCalls);
   viewer.dispose();
+});
+
+test('prepareViewerDisplayMeshes supports opt-in production budget while keeping bounded default strict', () => {
+  assert.deepEqual(api.DISPLAY_MESH_LIMITS, { bodies: 4, vertices: 4096, indices: 24576 });
+  assert.deepEqual(api.DISPLAY_MESH_PRODUCTION_LIMITS, { bodies: 256, vertices: 524288, indices: 1572864 });
+
+  // 8 bodies exceed default 'bounded' (4 bodies), pass under 'production' (256 bodies).
+  const eightBodies = Array.from({ length: 8 }, (_, idx) => makeBody(`body-${idx}`));
+  assert.throws(() => api.prepareViewerDisplayMeshes(makeInput({ bodies: eightBodies }), 0.1), /Display body count exceeds profile/);
+
+  const prodMultiBody = api.prepareViewerDisplayMeshes(makeInput({ budget: 'production', bodies: eightBodies }), 0.1);
+  assert.equal(prodMultiBody.bodies.length, 8);
+
+  // 6,000 vertices (2,000 triangles) exceed default 'bounded' (4,096 vertices), pass under 'production' (524,288 vertices).
+  const vertexCount = 6000;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const indices = new Uint32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i += 3) {
+    positions[i * 3] = 0; positions[i * 3 + 1] = 0; positions[i * 3 + 2] = 0;
+    positions[(i + 1) * 3] = 1; positions[(i + 1) * 3 + 1] = 0; positions[(i + 1) * 3 + 2] = 0;
+    positions[(i + 2) * 3] = 0; positions[(i + 2) * 3 + 1] = 1; positions[(i + 2) * 3 + 2] = 0;
+    normals[i * 3 + 2] = 1; normals[(i + 1) * 3 + 2] = 1; normals[(i + 2) * 3 + 2] = 1;
+    indices[i] = i; indices[i + 1] = i + 1; indices[i + 2] = i + 2;
+  }
+  const largeBody = { bodyId: 'dense-part', positions, normals, indices };
+  assert.throws(() => api.prepareViewerDisplayMeshes(makeInput({ bodies: [largeBody] }), 0.1), /separate profile budget/);
+  const prodDense = api.prepareViewerDisplayMeshes(makeInput({ budget: 'production', bodies: [largeBody] }), 0.1);
+  assert.equal(prodDense.bodies[0].positions.length / 3, vertexCount);
+  assert.equal(prodDense.bodies[0].indices.length / 3, vertexCount / 3);
+
+  // Unknown budget profiles are rejected.
+  assert.throws(() => api.prepareViewerDisplayMeshes(makeInput({ budget: 'unlimited' }), 0.1), /budget/);
 });

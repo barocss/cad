@@ -1,6 +1,7 @@
-import { prepareViewerDisplayMeshes } from './display-mesh.js';
+import { prepareViewerDisplayMeshes, DISPLAY_MESH_LIMITS, DISPLAY_MESH_PRODUCTION_LIMITS } from './display-mesh.js';
 import type { ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
-export type { ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
+export { DISPLAY_MESH_LIMITS, DISPLAY_MESH_PRODUCTION_LIMITS };
+export type { DisplayMeshBudgetProfile, ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
 import type { ViewerReviewSceneV1, ViewerReviewStateV1 } from './review-state.js';
 export type { ViewerReviewSceneV1, ViewerReviewStateV1, ViewerMeasuredReviewStateV1 } from './review-state.js';
 import { queryCadAssemblyInstancePoint } from '@barocss/cad';
