@@ -27,3 +27,4 @@ export { prepareStraightCornerBatch } from './sketch/cornerBatch';
 export { editFilletRadii, savedFilletRadius } from './sketch/filletEdit';
 export * from './sketch/conicBlend';
 export * from './sketch/autoConstrain';
+export * from './sketch/autoRegions';

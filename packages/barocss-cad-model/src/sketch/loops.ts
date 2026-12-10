@@ -20,6 +20,7 @@ import {
 import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem } from './linearPattern';
+import { profileOfRegions } from './autoRegions';
 
 export function isConvex(points: [number, number][]) {
   let sign = 0; const n = points.length;
@@ -398,8 +399,12 @@ export function openProfileOf(
 export function profileOf(
   all: SketchShape[],
   parameters: Readonly<Record<string, number>> = {},
-  options?: { allowNested?: boolean },
+  options?: { allowNested?: boolean; autoRegions?: boolean; selectedRegionIds?: readonly string[] },
 ): { node: SketchNode } | { error: string } {
+  if (options?.selectedRegionIds?.length) {
+    const res = profileOfRegions(all, options.selectedRegionIds);
+    return 'error' in res ? res : { node: res.node };
+  }
   // (Construction shapes, Bézier curves, and unexploded text entities make no profile geometry until exploded. Every side has its id, R10a.)
   let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text');
   for (const s of shapes) {
@@ -420,6 +425,10 @@ export function profileOf(
   const joinedClosed = joinOpenEquationChains(shapes, parameters);
   const closed = [...directClosed, ...joinedClosed];
   if (!closed.length) {
+    if (options?.autoRegions) {
+      const auto = profileOfRegions(all);
+      if (!('error' in auto)) return { node: auto.node };
+    }
     const eq = shapes.find((s): s is Extract<SketchShape, { kind: 'equation-curve' }> => s.kind === 'equation-curve');
     if (eq) {
       if (!wellFormedEquationCurve(eq)) return { error: 'Equation curve has incomplete or non-finite bounds or formulas.' };
@@ -429,11 +438,24 @@ export function profileOf(
     }
     return { error: 'Draw a closed rectangle, circle, slot or outline on the sketch plane.' };
   }
-  if (closed.length === 1) return { node: tagged(closed[0].node, closed[0].s, [], [], parameters) };
+  if (closed.length === 1) {
+    if (options?.autoRegions && shapes.some(s => s.kind === 'polygon' && !s.closed)) {
+      const auto = profileOfRegions(all);
+      if (!('error' in auto) && auto.regions.length > 1) return { node: auto.node };
+    }
+    return { node: tagged(closed[0].node, closed[0].s, [], [], parameters) };
+  }
   const rings = closed.map(x => x.ring ?? shapeOutline(x.s, parameters));
-  // Overlapping shapes would silently become a cut or a bump depending on where each starts: refuse them.
+  // Overlapping shapes would silently become a cut or a bump depending on where each starts: refuse them
+  // unless trim-free auto-region profile extraction (`options.autoRegions`) is explicitly requested.
   for (let i = 0; i < rings.length; i++) for (let j = i + 1; j < rings.length; j++)
-    if (ringsOverlap(rings[i], rings[j])) return { error: `Shapes ${i + 1} and ${j + 1} overlap: draw them as one outline, or put one in its own sketch.` };
+    if (ringsOverlap(rings[i], rings[j])) {
+      if (options?.autoRegions) {
+        const auto = profileOfRegions(all);
+        if (!('error' in auto)) return { node: auto.node };
+      }
+      return { error: `Shapes ${i + 1} and ${j + 1} overlap: draw them as one outline, or put one in its own sketch.` };
+    }
   // (Tested at a point of the ring off the other's boundary: a hole touching the outline's edge from inside
   // has its first sample on that edge.)
   const within = (ring: P2[], other: P2[]) => inside(ring.find(p => ringDistance(p, other) > 1e-6) ?? ring[0], other);

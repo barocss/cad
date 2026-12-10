@@ -35,7 +35,7 @@ export { booleanPolyhedra } from './polyhedral-boolean.js';
 export type { PolyhedralBooleanOperation } from './polyhedral-boolean.js';
 export {
   booleanCurveRegions, curveArrangementVertices, curvedArrangementError, isCurvedArrangementError,
-  regionArea as curveRegionArea, regionMoments, curveFaceRegions, locateInRegion, regionInteriorPoint,
+  regionArea as curveRegionArea, regionMoments, curveFaceRegions, extractMinimalCurveRegions, mergeCurveRegions, locateInRegion, regionInteriorPoint,
 } from './curved-arrangement.js';
 export type { CurveSegment2, CurveRegion2, CurveBooleanOperation } from './curved-arrangement.js';
 export { booleanAnalytic, faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from './analytic-boolean.js';

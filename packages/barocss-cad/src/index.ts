@@ -631,7 +631,7 @@ export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
 export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';
 export type { AnalyticBooleanOperation } from './brep/analytic-boolean.js';
-export { curveFaceRegions, locateInRegion, regionInteriorPoint } from './brep/curved-arrangement.js';
+export { curveFaceRegions, extractMinimalCurveRegions, mergeCurveRegions, locateInRegion, regionInteriorPoint } from './brep/curved-arrangement.js';
 export { revolveProfile, revolveMassProperties } from './features/revolve.js';
 export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
