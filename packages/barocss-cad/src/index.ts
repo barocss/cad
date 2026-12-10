@@ -1573,3 +1573,6 @@ export {
 export { pointInPolygon, ringArea, sampleRing, segAt, segEnd, segStart } from './brep/curved-arrangement.js';
 export { triangulatePolygon } from './brep/polygon-triangulate.js';
 export type { SideTags } from './document/side-names.js';
+
+export { queryFaces, queryEdges, queryVertices, evaluateTopologyQuery, FaceQuery, EdgeQuery, VertexQuery } from './brep/topology-query.js';
+export type { AxisName, SignedAxisName, AxisSpec, FaceSurfaceFilter, EdgeCurveKind, EdgeConvexity, QueriedFace, QueriedEdge, QueriedVertex, TopologyQuerySpec } from './brep/topology-query.js';
