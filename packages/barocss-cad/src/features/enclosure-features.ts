@@ -48,6 +48,7 @@ export type LipGrooveMode = 'lip' | 'groove';
 export type PlasticRestShape = 'rectangle' | 'stadium' | 'circle';
 export type PlasticRestMode = 'raised' | 'recessed' | 'stepped';
 export type LivingHingePattern = 'staggered' | 'straight' | 'lattice';
+export type SnapGrooveStyle = 'pocket' | 'window' | 'loop';
 
 export interface EnclosureFaceFrame {
   /** Point on the planar face (for cardinal faces: [0,0,z], [x,0,0], or [0,y,0]). */
@@ -1854,4 +1855,142 @@ export function buildLivingHingeTools(
     return transformBrep(localBrep, placement);
   });
   return { general: cutters };
+}
+
+// ----------------------------------------------------------------------------------------------------
+// 8. Snap-Fit Groove / Catch (Mating Pocket, Through-Window, or Raised Bridge Loop, #2797)
+// ----------------------------------------------------------------------------------------------------
+
+export interface SnapGrooveParams {
+  readonly center: XY;
+  readonly style: SnapGrooveStyle;
+  readonly width: number;
+  readonly height: number;
+  readonly depth: number;
+  readonly wallThickness: number;
+  readonly leadIn: number;
+  readonly angleDeg: number;
+}
+
+export interface SnapGrooveBuildResult {
+  readonly operation: 'union' | 'difference';
+  readonly tool: Brep;
+}
+
+const SNAP_GROOVE_CUTTER_MATRIX: readonly [number, number, number, number, number, number, number, number, number] = [
+  0, 0, 1,
+  1, 0, 0,
+  0, 1, 0,
+];
+
+const SNAP_GROOVE_LOOP_MATRIX: readonly [number, number, number, number, number, number, number, number, number] = [
+  1, 0, 0,
+  0, 0, -1,
+  0, 1, 0,
+];
+
+const ZERO_OFFSET: Point = [0, 0, 0];
+
+/**
+ * Build exact analytical B-rep tool for a mating snap-fit catch groove/window/loop (#2797).
+ * - `pocket`: blind recessed catch pocket with sharp +V retention ledge and optional -V entry lead-in ramp.
+ * - `window`: through-wall rectangular catch window with optional -V entry lead-in bevel.
+ * - `loop`: raised inverted-U catch bridge projecting off the wall face to receive a cantilever hook.
+ */
+export function buildSnapGrooveTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: SnapGrooveParams,
+  at: string,
+  fail: EnclosureFail,
+): SnapGrooveBuildResult {
+  const { center, style, width, height, depth, wallThickness, leadIn, angleDeg } = params;
+
+  if (!(width >= 0.8)) fail('PARAMETER', 'snap-groove width must be at least 0.8 mm');
+  if (!(height >= 0.8)) fail('PARAMETER', 'snap-groove height must be at least 0.8 mm');
+  if (!(depth >= 0.2)) fail('PARAMETER', 'snap-groove depth must be at least 0.2 mm');
+  if (!(leadIn >= 0)) fail('PARAMETER', 'snap-groove leadIn must be non-negative');
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'snap-groove angle must be a finite number');
+
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const wallT = measureWallThickness(brep, center3D, frame.normal);
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+
+  if (style === 'loop') {
+    if (!(wallThickness >= 0.4)) fail('PARAMETER', 'snap-groove wallThickness must be at least 0.4 mm in loop style');
+    const embed = Number.isFinite(wallT) && wallT > 0.2 ? Math.min(0.45, wallT * 0.35) : 0.25;
+    const hw = width / 2;
+    const t = wallThickness;
+    const clearH = depth;
+    const pts: readonly XY[] = [
+      [-hw - t, -embed],
+      [-hw, -embed],
+      [-hw, clearH],
+      [hw, clearH],
+      [hw, -embed],
+      [hw + t, -embed],
+      [hw + t, clearH + t],
+      [-hw - t, clearH + t],
+    ];
+    const profile: ProfileSegmentInput[] = pts.map(p => ({ kind: 'line', start: p }));
+    const prism = prismaticFromProfile({
+      outer: profile,
+      from: -height / 2,
+      height,
+      tag: `${at}.snap_loop`,
+    });
+    const rawBrep = brepFromPrismatic(prism, { id: `${at}_snap_loop_raw` });
+    const localBrep = transformBrep(rawBrep, { matrix: SNAP_GROOVE_LOOP_MATRIX, offset: ZERO_OFFSET });
+    const placed = transformBrep(localBrep, placement);
+    const check = checkBrep(placed, { strict: true });
+    if (!check.valid) fail('GEOMETRY', `snap-groove loop geometry is invalid: ${check.issues[0]}`);
+    return { operation: 'union', tool: placed };
+  }
+
+  const over = 0.4;
+  const hh = height / 2;
+  let cutDepth: number;
+  if (style === 'window') {
+    if (Number.isFinite(wallT) && wallT > CadNumericPolicy.linearTolerance) {
+      cutDepth = wallT + 0.35;
+    } else {
+      cutDepth = depth;
+    }
+  } else {
+    cutDepth = depth;
+  }
+
+  const pts: XY[] = [
+    [-hh, -cutDepth],
+    [hh, -cutDepth],
+    [hh, over],
+  ];
+  if (leadIn > 1e-4) {
+    if (style === 'window' && Number.isFinite(wallT) && wallT > 0.6) {
+      const rampDepth = Math.min(leadIn, Math.max(0.25, wallT * 0.45), cutDepth - 0.15);
+      pts.push([-hh - leadIn, over], [-hh - leadIn, 0]);
+      if (rampDepth > 0.05 && rampDepth < cutDepth - 0.05) {
+        pts.push([-hh, -rampDepth]);
+      }
+    } else {
+      pts.push([-hh - leadIn, over], [-hh - leadIn, 0]);
+    }
+  } else {
+    pts.push([-hh, over]);
+  }
+
+  const profile: ProfileSegmentInput[] = pts.map(p => ({ kind: 'line', start: p }));
+  const prism = prismaticFromProfile({
+    outer: profile,
+    from: -width / 2,
+    height: width,
+    tag: `${at}.snap_groove`,
+  });
+  const rawBrep = brepFromPrismatic(prism, { id: `${at}_snap_groove_raw` });
+  const localBrep = transformBrep(rawBrep, { matrix: SNAP_GROOVE_CUTTER_MATRIX, offset: ZERO_OFFSET });
+  const placed = transformBrep(localBrep, placement);
+  const check = checkBrep(placed, { strict: true });
+  if (!check.valid) fail('GEOMETRY', `snap-groove cutter geometry is invalid: ${check.issues[0]}`);
+  return { operation: 'difference', tool: placed };
 }

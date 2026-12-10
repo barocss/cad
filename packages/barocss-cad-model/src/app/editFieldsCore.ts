@@ -110,6 +110,11 @@ const LIVING_HINGE_PATTERN_OPTIONS = [
   { value: 'straight', label: 'Parallel slots' },
   { value: 'lattice', label: 'Lattice (2-3 split)' },
 ] as const;
+const SNAP_GROOVE_STYLE_OPTIONS = [
+  { value: 'pocket', label: 'Recessed pocket' },
+  { value: 'window', label: 'Through window' },
+  { value: 'loop', label: 'Raised catch loop' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1360,6 +1365,31 @@ export function editFieldsCore(
         else delete next.depth;
         return next;
       });
+      number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'snap-groove':
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: SNAP_GROOVE_STYLE_OPTIONS,
+        get: n => self<typeof node>(n).style ?? 'pocket',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const style = v === 'window' || v === 'loop' ? v : 'pocket';
+          return replace(n, i, { ...cur, style });
+        },
+      });
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as typeof node).width), (n, width) => ({ ...(n as typeof node), width }));
+      number('height', 'Length', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
+      if (node.style !== 'window') {
+        number('depth', 'Depth / clearance', 'mm', (n, ctx) => ctx.num((n as typeof node).depth ?? 2.5), (n, depth) => ({ ...(n as typeof node), depth }));
+      }
+      if (node.style === 'loop') {
+        number('wallThickness', 'Loop thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).wallThickness ?? 2), (n, wallThickness) => ({ ...(n as typeof node), wallThickness }));
+      } else {
+        number('leadIn', 'Entry lead-in', 'mm', (n, ctx) => ctx.num((n as typeof node).leadIn ?? 1.5), (n, leadIn) => ({ ...(n as typeof node), leadIn }));
+      }
       number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));

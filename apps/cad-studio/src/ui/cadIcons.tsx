@@ -443,6 +443,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-living-hinge': <>{block(0, 0, 0, 1, 1, 0.28)}{ac(isoPath([[0.28, 0.2, 0.28], [0.28, 0.8, 0.28]], false))}{ac(isoPath([[0.5, 0.05, 0.28], [0.5, 0.4, 0.28]], false))}{ac(isoPath([[0.5, 0.6, 0.28], [0.5, 0.95, 0.28]], false))}{ac(isoPath([[0.72, 0.2, 0.28], [0.72, 0.8, 0.28]], false))}</>,
   // Frame base plate: wide bolted steel mounting footplate supporting a centered structural column.
   'cad-frame-base-plate': <>{block(0, 0, 0, 1, 1, 0.26, { accent: i => i === 2 })}{dots([iso([0.16, 0.16, 0.26]), iso([0.84, 0.16, 0.26]), iso([0.84, 0.84, 0.26]), iso([0.16, 0.84, 0.26])])}{block(0.32, 0.32, 0.26, 0.68, 0.68, 0.96)}</>,
+  // Snap groove: mating recessed catch pocket with sloped lead-in on an enclosure wall.
+  'cad-snap-groove': <>{block(0, 0, 0, 1, 1, 0.36)}{ac(isoPath([[0.22, 0.24, 0.36], [0.78, 0.24, 0.36], [0.78, 0.76, 0.36], [0.22, 0.76, 0.36]]))}{ac(isoPath([[0.22, 0.24, 0.36], [0.22, 0.24, 0.14], [0.78, 0.24, 0.14], [0.78, 0.24, 0.36]], false))}{ac(isoPath([[0.22, 0.76, 0.36], [0.22, 0.24, 0.14]], false))}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {
