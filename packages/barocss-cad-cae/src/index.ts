@@ -477,3 +477,5 @@ export * from './mechanical.js';
 export * from './structural.js';
 
 export * from './manufacturing.js';
+
+export * from './geometry-cam.js';

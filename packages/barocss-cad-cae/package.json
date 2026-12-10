@@ -69,6 +69,10 @@
     "./manufacturing": {
       "types": "./src/manufacturing.ts",
       "import": "./src/manufacturing.ts"
+    },
+    "./geometry-cam": {
+      "types": "./src/geometry-cam.ts",
+      "import": "./src/geometry-cam.ts"
     }
   },
   "publishConfig": {
@@ -127,6 +131,10 @@
       "./manufacturing": {
         "types": "./dist/manufacturing.d.ts",
         "import": "./dist/manufacturing.js"
+      },
+      "./geometry-cam": {
+        "types": "./dist/geometry-cam.d.ts",
+        "import": "./dist/geometry-cam.js"
       }
     }
   },
