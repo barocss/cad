@@ -30,13 +30,14 @@ import {
   type ClutchPresetId,
   type WormGearPresetId,
 } from './brakesClutchesPanelModel';
+import { BevelInternalGearSection } from './BevelInternalGearSection';
 
 export interface BrakesClutchesLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type BrakesClutchesTab = 'clutch' | 'brake' | 'worm-gear';
+type BrakesClutchesTab = 'clutch' | 'brake' | 'worm-gear' | 'bevel-ring';
 
 export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps) {
   const [tab, setTab] = useState<BrakesClutchesTab>('clutch');
@@ -203,7 +204,14 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
           onClick={() => setTab('worm-gear')}
           cadTabId="bc-worm-gear"
         >
-          Worm Gear
+          Worm
+        </DockTab>
+        <DockTab
+          active={tab === 'bevel-ring'}
+          onClick={() => setTab('bevel-ring')}
+          cadTabId="bc-bevel-ring"
+        >
+          Bevel/Ring
         </DockTab>
       </DockTabs>
 
@@ -516,7 +524,7 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
             </MetricGrid>
           )}
         </div>
-      ) : (
+      ) : tab === 'worm-gear' ? (
         <div className="flex flex-col gap-2.5" data-worm-gear-rating-panel="true">
           <InspectorSection
             title="AGMA 6034 Worm Gear &amp; 3D Mesh"
@@ -678,6 +686,8 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
             </MetricGrid>
           )}
         </div>
+      ) : (
+        <BevelInternalGearSection onCommit={onCommit} />
       )}
     </div>
   );
