@@ -2124,3 +2124,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  classifyHcmSignalLos,
+  analyzeTrafficSignalWebster,
+  type IntersectionLosGrade,
+  type SignalPhaseInput,
+  type TrafficSignalWebsterInput,
+  type SignalPhaseResult,
+  type TrafficSignalWebsterResult,
+} from './analysis/civil-traffic-signal-webster-delay.js';
