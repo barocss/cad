@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSteelHardenabilityGrossmann,
+  type SteelHardenabilityGrossmannInput,
+  type SteelHardenabilityGrossmannResult,
+} from './analysis/metallurgy-hardenability-grossmann.js';
