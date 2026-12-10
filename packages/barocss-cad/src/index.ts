@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateRosinRammlerPassing,
+  analyzeMineBlastingKuzRam,
+  type MineBlastingKuzRamInput,
+  type MineBlastingKuzRamResult,
+} from './analysis/mine-blasting-kuz-ram-fragmentation.js';
