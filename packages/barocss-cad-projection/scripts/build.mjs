@@ -1,7 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
+const cadDts = resolve(root, '../barocss-cad/dist/index.d.ts');
+if (!existsSync(cadDts)) {
+  console.error('Missing @barocss/cad declarations at packages/barocss-cad/dist/index.d.ts.\nRun `pnpm --filter @barocss/cad build:library` first.');
+  process.exit(1);
+}
 const config = JSON.parse(readFileSync(resolve(root, 'tsconfig.json'), 'utf8'));
 config.compilerOptions.rootDir = './src';
 config.compilerOptions.paths = { '@barocss/cad': ['../barocss-cad/dist/index.d.ts'] };

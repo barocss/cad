@@ -296,9 +296,10 @@ export class EngineeringStage {
   /** Clears a scalar heatmap overlay from a part. */
   clearScalarOverlay(partId: string): this {
     const existing = this.parts.get(partId);
-    if (existing) {
-      const { scalarOverlay: _omit, ...rest } = existing;
-      this.parts.set(partId, rest);
+    if (existing && existing.scalarOverlay !== undefined) {
+      const next = { ...existing };
+      delete next.scalarOverlay;
+      this.parts.set(partId, next);
     }
     return this;
   }
