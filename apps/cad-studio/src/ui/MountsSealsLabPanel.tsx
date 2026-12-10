@@ -36,6 +36,7 @@ import {
   type HydrostaticPresetId,
 } from './mountsSealsPanelModel';
 import { OringGlandSection } from './OringGlandSection';
+import { StandoffCouplingSection } from './StandoffCouplingSection';
 
 export interface MountsSealsLabPanelProps {
   readonly doc: StudioDoc;
@@ -43,10 +44,12 @@ export interface MountsSealsLabPanelProps {
 }
 
 type MountsSealsTab = 'elastomer' | 'flange' | 'hydrostatic' | 'gas-spring';
+type ElastomerSubMode = 'elastomer-cae' | 'hardware-3d';
 type FlangeSealSubMode = 'asme-flange' | 'oring-gland';
 
 export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
   const [tab, setTab] = useState<MountsSealsTab>('elastomer');
+  const [elastSubMode, setElastSubMode] = useState<ElastomerSubMode>('elastomer-cae');
   const [flangeSubMode, setFlangeSubMode] = useState<FlangeSealSubMode>('asme-flange');
 
   // Elastomer Mount state
@@ -237,7 +240,31 @@ export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
 
       {tab === 'elastomer' ? (
         <div className="flex flex-col gap-2.5" data-elastomer-mount-panel="true">
-          <InspectorSection
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={elastSubMode === 'elastomer-cae' ? 'secondary' : 'outline'}
+              onClick={() => setElastSubMode('elastomer-cae')}
+              data-cad-tab="ms-sub-elastomer"
+            >
+              Elastomer CAE
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={elastSubMode === 'hardware-3d' ? 'secondary' : 'outline'}
+              onClick={() => setElastSubMode('hardware-3d')}
+              data-cad-tab="ms-sub-hardware"
+            >
+              Standoff / Coupling
+            </Button>
+          </div>
+          {elastSubMode === 'hardware-3d' ? (
+            <StandoffCouplingSection onCommit={onCommit} />
+          ) : (
+            <>
+              <InspectorSection
             title="Gent-Lindley Bonded Elastomer Mount"
             meta={
               elastRes && (
@@ -359,6 +386,8 @@ export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
                 }
               />
             </MetricGrid>
+          )}
+            </>
           )}
         </div>
       ) : tab === 'flange' ? (
