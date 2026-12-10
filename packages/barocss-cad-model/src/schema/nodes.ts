@@ -1339,6 +1339,22 @@ export const ClevisForkNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const TurnbuckleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('turnbuckle'),
+  style: z.enum(['open-body', 'hex-body']).optional(),
+  bodyLength: DimSchema,
+  bodyWidth: DimSchema,
+  bodyHeight: DimSchema.optional(),
+  windowLength: DimSchema.optional(),
+  windowWidth: DimSchema.optional(),
+  bossDiameter: DimSchema.optional(),
+  bossLength: DimSchema.optional(),
+  boreDiameter: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1440,6 +1456,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   BellcrankNodeSchema,
   TSlotNutNodeSchema,
   ClevisForkNodeSchema,
+  TurnbuckleNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

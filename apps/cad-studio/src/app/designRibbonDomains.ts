@@ -192,7 +192,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
 ];
 
 export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob', 'handwheel', 'eye-bolt', 'shaft-collar', 't-slot-nut', 'clevis-fork'] as const;
-export const PARTS_MECHANISM_IDS = ['spring', 'cam', 'ratchet-wheel', 'geneva-wheel', 'bellcrank'] as const;
+export const PARTS_MECHANISM_IDS = ['spring', 'cam', 'ratchet-wheel', 'geneva-wheel', 'bellcrank', 'turnbuckle'] as const;
 export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
 
 /** Concise display labels for stacked 2-tier ribbon tiles (accessible aria-label keeps full command.label). */
@@ -282,6 +282,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'geneva-wheel': 'Geneva',
   handwheel: 'Handwheel',
   bellcrank: 'Bellcrank',
+  turnbuckle: 'Turnbuckle',
   'convert-mesh-to-cad': 'To B-Rep',
   'fit-mesh-section': 'Fit Section',
   decimate: 'Simplify',

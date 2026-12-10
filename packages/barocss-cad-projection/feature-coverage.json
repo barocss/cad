@@ -157,6 +157,7 @@
     "shaft-collar": "test/shaft-collar.test.ts",
     "bellcrank": "test/bellcrank.test.ts",
     "t-slot-nut": "test/t-slot-nut.test.ts",
-    "clevis-fork": "test/clevis-fork.test.ts"
+    "clevis-fork": "test/clevis-fork.test.ts",
+    "turnbuckle": "test/turnbuckle.test.ts"
   }
 }

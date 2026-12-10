@@ -478,6 +478,35 @@ const CLEVIS_FORK_DEFAULTS_BASE: Readonly<Record<string, number>> = {
   rodBoreDepth: 14,
   rotation: 0,
 };
+const TURNBUCKLE_STYLE_OPTIONS = [
+  { value: 'open-body', label: 'Open-body frame' },
+  { value: 'hex-body', label: 'Hex-body sleeve' },
+] as const;
+const TURNBUCKLE_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: TURNBUCKLE_STYLE_OPTIONS },
+  { key: 'bodyLength', label: 'Body length', kind: 'mm', min: 32 },
+  { key: 'bodyWidth', label: 'Width / hex AF', kind: 'mm', min: 10 },
+  { key: 'bodyHeight', label: 'Frame thickness', kind: 'mm', min: 6, when: v => v.style !== 'hex-body' },
+  { key: 'windowLength', label: 'Window length', kind: 'mm', min: 10, when: v => v.style !== 'hex-body' },
+  { key: 'windowWidth', label: 'Window / cross-hole Ø', kind: 'mm', min: 0 },
+  { key: 'bossLength', label: 'End boss length (0: flat)', kind: 'mm', min: 0, when: v => v.style !== 'hex-body' },
+  { key: 'bossDiameter', label: 'End boss Ø', kind: 'mm', min: 8, when: v => v.style !== 'hex-body' && Number(v.bossLength ?? 16) > 0 },
+  { key: 'boreDiameter', label: 'Axial bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const TURNBUCKLE_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
+  style: 'open-body',
+  bodyLength: 84,
+  bodyWidth: 26,
+  bodyHeight: 14,
+  windowLength: 44,
+  windowWidth: 14,
+  bossDiameter: 18,
+  bossLength: 16,
+  boreDiameter: 10,
+  rotation: 0,
+};
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1381,6 +1410,63 @@ export const primitives: Command[] = [
         shankLength: sl,
         ...(sl > 0 ? { rodBoreDiameter: rodD } : { rodBoreDiameter: 0 }),
         ...(sl > 0 && rodD > 0 ? { rodBoreDepth: rodDep } : {}),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'turnbuckle',
+    label: 'Turnbuckle',
+    icon: 'cad-turnbuckle',
+    hint: 'An open-body forged rigging turnbuckle or machined hexagonal tensioner sleeve with central wrench window and coaxial rod bores',
+    group: 'create',
+    keywords: 'turnbuckle tensioner sleeve rigging open body hex linkage tie rod pushrod adjuster',
+    available: () => ok,
+    fields: () => TURNBUCKLE_FIELDS,
+    defaults: ctx => ({
+      ...TURNBUCKLE_DEFAULTS_BASE,
+      ...beside(ctx, 48),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [bl, bw, bh, wl, bd, bossL, rotDeg, x, y, zz] = n(
+        v,
+        'bodyLength', 'bodyWidth', 'bodyHeight', 'windowLength', 'bossDiameter', 'bossLength', 'rotation', 'x', 'y', 'z',
+      );
+      const isHex = v.style === 'hex-body';
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const zMid = zz + (isHex ? bw / 2 : Math.max(bh, bossL > 0 ? bd : 0) / 2);
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('bodyLength', [x + rx[0] * (bl / 2), y + rx[1] * (bl / 2), zMid], rx, { scale: 2, min: 32 }),
+        arrow('bodyWidth', [x + ry[0] * (bw / 2), y + ry[1] * (bw / 2), zMid], ry, { scale: 2, min: 10 }),
+      ];
+      if (!isHex) {
+        out.push(arrow('windowLength', [x + rx[0] * (wl / 2), y + rx[1] * (wl / 2), zMid + bh / 2], rx, { scale: 2, min: 10 }));
+        out.push(arrow('bodyHeight', [x, y + ry[1] * (bw / 2), zMid + bh / 2], Z, { scale: 2, min: 6 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const style = v.style === 'hex-body' ? 'hex-body' as const : 'open-body' as const;
+      const [bl, bw, bh, wl, ww, bd, bossL, boreD, rot, x, y, zz] = n(
+        v,
+        'bodyLength', 'bodyWidth', 'bodyHeight', 'windowLength', 'windowWidth',
+        'bossDiameter', 'bossLength', 'boreDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'turnbuckle',
+        style,
+        bodyLength: bl,
+        bodyWidth: bw,
+        ...(style === 'open-body'
+          ? { bodyHeight: bh, windowLength: wl, windowWidth: ww, bossDiameter: bd, bossLength: bossL }
+          : { windowWidth: Math.min(ww, Math.max(0, bw - 4.5)) }),
+        boreDiameter: boreD,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),
