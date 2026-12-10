@@ -51,7 +51,7 @@ const RenderPanel = lazy(() => import('../../ui/RenderPanel').then(m => ({ defau
  * Uses `resolveInspectorSurface` so only the active selection editor, workspace panel,
  * or command HUD renders at a time — eliminating stacked vertical scroll walls.
  */
-export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
+export function StudioInspectorColumn({ c, showSecondaryTools = true }: { c: StudioSessionController; showSecondaryTools?: boolean }) {
   const {
     doc, docNow, evaluated, evaluatedRef, bodies, bodiesRef, fresh, busy, massReady,
     fileName, docGeneration, workerSession, workerSessionNow, markerNow, inPlaceNow, shownVariant,
@@ -754,8 +754,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               />
             )}
           </SelectionInspector>
-          {measurementReadouts.pinnedPanel}
-          <NamedSectionViews sectionViews={sectionViews} />
+          {showSecondaryTools && measurementReadouts.pinnedPanel}
+          {showSecondaryTools && <NamedSectionViews sectionViews={sectionViews} />}
           </>
         )}
         </Suspense>

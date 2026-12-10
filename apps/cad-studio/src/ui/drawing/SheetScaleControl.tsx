@@ -28,7 +28,7 @@ export function SheetScaleControl({ owner, value, automatic, onChange, label = '
       {value !== undefined && !SCALES.includes(value) && <option value={value}>{value}:1 (custom)</option>}
       {SCALES.map(s => <option key={s} value={s}>{scaleLabel(s)}</option>)}
     </NativeSelect></label>
-    {!current ? <Button size="xs" variant="ghost" aria-label={`Set custom ${target} scale`} onClick={() => { const s = value ?? automatic ?? 1; setDraft({ owner, paper: String(s), model: '1', error: false }); }}>Custom scale…</Button>
+    {!current ? <Button size="xs" variant="outline" className="self-start" aria-label={`Set custom ${target} scale`} onClick={() => { const s = value ?? automatic ?? 1; setDraft({ owner, paper: String(s), model: '1', error: false }); }}>Custom scale…</Button>
       : <div aria-label={`Custom ${target} scale`} className="flex flex-col gap-1" onKeyDown={e => {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); }
         if (e.key === 'Enter') { e.preventDefault(); apply(); }

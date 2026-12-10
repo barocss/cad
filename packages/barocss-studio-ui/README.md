@@ -7,6 +7,8 @@ Shared accessible React + Radix + Tailwind v4 UI primitives for BaroCSS CAD Stud
 | Entrypoint | Exports |
 | --- | --- |
 | `@barocss/studio-ui` | Full barrel of all UI primitives and `cn()` |
+| `@barocss/studio-ui/tokens.css` | Precision Graphite & Cobalt dark/light design tokens (single source of truth) |
+| `@barocss/studio-ui/inspector` | `DockTabs`, `DockTab`, `InspectorSection`, `MetricGrid`, `MetricCard`, `TogglePillBar`, `TogglePill`, `InspectorAccordion` |
 | `@barocss/studio-ui/button` | `Button`, `buttonVariants` |
 | `@barocss/studio-ui/tool-button` | `ToolIconButton`, `toolButtonVariants` |
 | `@barocss/studio-ui/unit-input` | `UnitInput` (tabular-nums CAD dimension input with accessible inline unit badge) |

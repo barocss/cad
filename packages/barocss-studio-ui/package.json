@@ -15,6 +15,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": { "types": "./src/index.ts", "import": "./src/index.ts" },
+    "./tokens.css": "./src/tokens.css",
     "./utils": { "types": "./src/utils.ts", "import": "./src/utils.ts" },
     "./badge": { "types": "./src/badge.tsx", "import": "./src/badge.tsx" },
     "./button": { "types": "./src/button.tsx", "import": "./src/button.tsx" },
@@ -23,6 +24,7 @@
     "./dialog": { "types": "./src/dialog.tsx", "import": "./src/dialog.tsx" },
     "./dropdown-menu": { "types": "./src/dropdown-menu.tsx", "import": "./src/dropdown-menu.tsx" },
     "./input": { "types": "./src/input.tsx", "import": "./src/input.tsx" },
+    "./inspector": { "types": "./src/inspector.tsx", "import": "./src/inspector.tsx" },
     "./native-select": { "types": "./src/native-select.tsx", "import": "./src/native-select.tsx" },
     "./scroll-area": { "types": "./src/scroll-area.tsx", "import": "./src/scroll-area.tsx" },
     "./table": { "types": "./src/table.tsx", "import": "./src/table.tsx" },

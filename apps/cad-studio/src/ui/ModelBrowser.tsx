@@ -60,18 +60,20 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
   const count = readout.count;
   const bodyRows = (
     <>
-      <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
-      <SavedBodySelections
-        doc={doc}
-        bodies={bodies}
-        selectedBodyIndices={geometry.bodies.selection.bodies}
-        owner={queryOwner}
-        blocked={blocked}
-        onSelect={selectQueryMatches}
-        onCommit={geometry.bodies.changes.commit}
-      />
       <ModelTreeRows key={`model-tree:${generation}`} model={model} reveal={reveal} isolationAction={isolationAction} geometry={geometry} sectionViews={sectionViews} referenceCanvases={referenceCanvases}
-        label={embedded ? 'Model tree' : 'Browser'} />
+        label={embedded ? 'Model tree' : 'Browser'} hideBodiesHead={embedded} />
+      <div className="ol-tools-footer">
+        <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
+        <SavedBodySelections
+          doc={doc}
+          bodies={bodies}
+          selectedBodyIndices={geometry.bodies.selection.bodies}
+          owner={queryOwner}
+          blocked={blocked}
+          onSelect={selectQueryMatches}
+          onCommit={geometry.bodies.changes.commit}
+        />
+      </div>
       {children}
     </>
   );
@@ -80,8 +82,10 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
       <Profiler id="outliner" onRender={onBlockRender}>
         <section ref={ref} className="left-tree-panel" aria-label="Model tree">
           <div className="card-title">
-            <span>BODIES</span>
-            <span className="muted" aria-busy={!readout.fresh}>{readout.fresh ? `${count}` : readout.busy ? '…' : 'stale'}</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span>BODIES</span>
+              <span className="left-nav-badge" aria-busy={!readout.fresh}>{readout.fresh ? `${count}` : readout.busy ? '…' : 'stale'}</span>
+            </span>
             <ToolIconButton size="tiny" aria-label="Show selection in Tree" title={blocked ?? BODY_REVEAL_SCOPE}
               onPointerDown={reveal.pointerDown} onClick={reveal.reveal}><Icon name="search" small /></ToolIconButton>
           </div>
@@ -119,10 +123,11 @@ const HEAD_LABELS: Record<Exclude<ModelTreeSection, 'sections' | 'canvases' | 'i
  * is drawn by the section's own row component, so looks, labels, data attributes and behaviors are those of the
  * per-section lists this replaces.
  */
-function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews, referenceCanvases, label }: Pick<ModelBrowserProps, 'model' | 'geometry' | 'sectionViews' | 'referenceCanvases'> & {
+function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews, referenceCanvases, label, hideBodiesHead = false }: Pick<ModelBrowserProps, 'model' | 'geometry' | 'sectionViews' | 'referenceCanvases'> & {
   reveal: ModelBrowserProps['actions']['reveal'];
   isolationAction: ModelBrowserProps['actions']['isolationAction'];
   label: string;
+  hideBodiesHead?: boolean;
 }) {
   const { doc, bodies, fresh } = model;
   const body = useBodyRowRenderers({ model, registerBodyRow: reveal.register, ...geometry.bodies });
@@ -151,6 +156,7 @@ function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews,
     switch (data.kind) {
       case 'head':
         switch (data.section) {
+          case 'bodies': return hideBodiesHead ? null : <div className="ol-head">{HEAD_LABELS.bodies}</div>;
           case 'instances': return <div className="ol-head">Instances <span className="muted">{data.count}</span></div>;
           case 'cuts': return <div className="ol-head">Cuts <span className="muted">{data.count}</span></div>;
           case 'sections': return sectionViews ? <SectionViewsHead sectionViews={sectionViews} locked={geometry.locked} ui={sectionUi} /> : null;

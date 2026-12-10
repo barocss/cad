@@ -1231,7 +1231,7 @@ export function ModelTools({ workspace = 'Design', initialDomain, sketch, setSke
     );
   };
   return (
-    <div className="sketch-tool-palette" data-sketch-palette="categorized">
+    <SketchScrollablePalette>
       {SKETCH_TOOL_GROUPS.map(group => (
         <div key={group.id} className="sketch-tool-group" role="group" aria-label={group.label}>
           <div className="sketch-tool-grid">
@@ -1301,6 +1301,75 @@ export function ModelTools({ workspace = 'Design', initialDomain, sketch, setSke
         </div>
         <div className="sketch-tool-group-label">Create</div>
       </div>
+    </SketchScrollablePalette>
+  );
+}
+
+function SketchScrollablePalette({ children }: { children: ReactNode }) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
+  const syncScroll = useCallback(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const canLeft = el.scrollLeft > 4;
+    const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState(prev => (prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }));
+  }, []);
+  useEffect(() => {
+    syncScroll();
+    const el = rowRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScroll) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', syncScroll);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncScroll);
+    };
+  }, [syncScroll]);
+  const scrollByStep = (delta: number) => {
+    rowRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+  return (
+    <div
+      className="ribbon-command-viewport sketch-ribbon-viewport"
+      data-overflow-left={scrollState.canLeft ? '1' : '0'}
+      data-overflow-right={scrollState.canRight ? '1' : '0'}
+    >
+      {scrollState.canLeft && (
+        <button
+          type="button"
+          className="ribbon-scroll-btn ribbon-scroll-left"
+          aria-label="Scroll sketch tools left"
+          onClick={() => scrollByStep(-RIBBON_SCROLL_STEP_PX)}
+        >
+          <Icon name="chevron_left" small />
+        </button>
+      )}
+      <div
+        ref={rowRef}
+        className="sketch-tool-palette"
+        data-sketch-palette="categorized"
+        onScroll={syncScroll}
+        onWheel={e => {
+          const el = rowRef.current;
+          if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+          if (el.scrollWidth <= el.clientWidth + 2) return;
+          el.scrollLeft += e.deltaY;
+        }}
+      >
+        {children}
+      </div>
+      {scrollState.canRight && (
+        <button
+          type="button"
+          className="ribbon-scroll-btn ribbon-scroll-right"
+          aria-label="Scroll sketch tools right"
+          onClick={() => scrollByStep(RIBBON_SCROLL_STEP_PX)}
+        >
+          <Icon name="chevron_right" small />
+        </button>
+      )}
     </div>
   );
 }

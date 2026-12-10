@@ -34,9 +34,9 @@ function UnitInput({
       data-invalid={invalid ? 'true' : undefined}
       data-disabled={disabled ? 'true' : undefined}
       className={cn(
-        'inline-flex h-6 w-full min-w-0 items-center rounded-md border border-input bg-transparent transition-colors focus-within:ring-2 focus-within:ring-ring',
-        invalid && 'border-destructive focus-within:ring-destructive',
-        disabled && 'opacity-50',
+        'inline-flex h-7 w-full min-w-0 items-center overflow-hidden rounded-md border border-input bg-[var(--studio-field)] transition-[border-color,box-shadow] duration-120 hover:border-[var(--studio-border-strong)] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/35',
+        invalid && 'border-destructive focus-within:border-destructive focus-within:ring-destructive/35',
+        disabled && 'opacity-55',
         wrapperClassName,
       )}
     >
@@ -47,7 +47,7 @@ function UnitInput({
         aria-invalid={invalid || undefined}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'h-full min-w-0 flex-1 bg-transparent px-1.5 py-0 text-[11px] tabular-nums outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed',
+          'h-full min-w-0 flex-1 bg-transparent px-2 py-0 text-[12px] text-foreground tabular-nums outline-none placeholder:text-muted-foreground/85 disabled:cursor-not-allowed',
           className,
         )}
         {...props}
@@ -56,7 +56,7 @@ function UnitInput({
         <span
           id={unitId}
           data-slot="unit-input-badge"
-          className="shrink-0 select-none border-l border-border/60 px-1.5 text-[10px] font-medium text-muted-foreground"
+          className="inline-flex h-full shrink-0 select-none items-center border-l border-border/70 bg-muted/55 px-2 text-[11px] font-medium text-muted-foreground"
         >
           {unit}
         </span>

@@ -78,9 +78,9 @@ function EdgeContinuityRead({ picked, selectedDisplayEdge = false, location, rea
       if (live.current) setPending(false);
     }
   }
-  return <details className="body-inertia mt-2" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
+  return <details className="insp-accordion body-inertia mt-1.5" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
     <summary>Edge continuity</summary>
-    <section aria-label="Edge continuity" className="mt-1 space-y-1">
+    <section aria-label="Edge continuity" className="insp-accordion-body space-y-1.5">
       {selectedDisplayEdge && !picked && <div className="empty" data-continuity-scope>
         This displayed edge has no unique native joint mapping. Browse the body's native joints instead; the list does not identify this selected edge.
       </div>}

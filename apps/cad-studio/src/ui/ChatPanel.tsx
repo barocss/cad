@@ -575,7 +575,7 @@ export function ChatPanel(props: ChatPanelProps) {
             {props.captureViewport && <button type="button" className={'tool chat-composer-icon' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
               title={includeViewport ? 'Viewport snapshot attached to next send' : 'Attach live viewport snapshot'}
               disabled={!enabled} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" small /></button>}
-            <span className="chat-composer-hint" aria-hidden="true">{running ? (hasDraft ? '↵ Queue · ⌘↵ Steer' : 'Type to queue…') : 'Enter ↵'}</span>
+            <span className="chat-composer-hint" aria-hidden="true">{running ? (hasDraft ? '↵ Queue · ⌘↵ Steer' : 'Type to queue…') : !enabled ? 'Offline · click ⚙ to connect' : 'Enter ↵'}</span>
           </div>
           <div className="chat-composer-actions">
             {running ? (

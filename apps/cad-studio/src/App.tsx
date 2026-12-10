@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useCallback, useEffect, useMemo, type CSSProperties } from 'react';
+import { Profiler, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { commands } from '@barocss/cad-model/app';
 import { setBlobStore } from '@barocss/cad-model/engine/blobs';
 import { boundsOf } from '@barocss/cad-model/engine/bounds';
@@ -15,11 +15,13 @@ import { countRender, onBlockRender } from './devRenders';
 import { ChatColumn } from './layout/ChatColumn';
 import { Dock } from './layout/Dock';
 import { PreviewSection } from './layout/PreviewSection';
+import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { createStudioStore, StudioStoreProvider } from './state/store';
 import { useVariantExplorer } from './state/useVariantExplorer';
 import { indexedDbBlobStore } from './ui/blobStore';
 import { Hud } from './ui/Hud';
 import { ModelTools } from './ui/ModelTools';
+import { NamedSectionViews } from './ui/NamedSectionViews';
 import { StudioNoticeStack } from './ui/StudioNoticeStack';
 import { StudioTopBar } from './ui/StudioTopBar';
 import { sketchProfileSummary } from './ui/sketchSettledStatus';
@@ -450,17 +452,58 @@ function StudioShell() {
     sketching: !!sketch,
   });
 
+  const [dockTab, setDockTab] = useState<'inspect' | 'display' | 'labs'>('inspect');
+  const prevPreviewMode = useRef(previewMode);
+  useEffect(() => {
+    if (prevPreviewMode.current === 'none' && previewMode !== 'none') {
+      setDockTab('display');
+    }
+    prevPreviewMode.current = previewMode;
+  }, [previewMode]);
+
+  const hasDedicatedInspectorSurface =
+    (dockDocked && !layout.dockCollapsed && !!hud) ||
+    !!stepAsk ||
+    routePanelOpen ||
+    !!sketch ||
+    bomOpen ||
+    rebuildOpen ||
+    variantsOpen ||
+    libraryOpen ||
+    c.stepsShown ||
+    !!c.cutDraft ||
+    !!c.nestedPartPanel ||
+    !!c.insetReview ||
+    !!c.midpointReview ||
+    c.measurementReadouts.hasActiveMeasurement ||
+    !!c.bridge.shown ||
+    !!c.directFill.shown ||
+    (c.directSel.length > 0 && !!doc.direct) ||
+    !!(c.interference.result && fresh);
+  const showDockTabs = showCompactPreview && !hasDedicatedInspectorSurface;
+  const activeDockTab = !showDockTabs
+    ? 'inspect'
+    : dockTab === 'labs' && workspace !== 'Design'
+      ? 'inspect'
+      : dockTab;
+  const displayActiveCount =
+    (previewMode !== 'none' ? 1 : 0) +
+    (pmiEnabled ? 1 : 0) +
+    c.sectionViews.activeIds.length;
+
   return (
     <div
       className={'studio ia-3panel has-command-ribbon' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')}
+      data-cad-workspace={workspace}
+      data-cad-dock-tab={activeDockTab}
       style={{
         '--history-left': historyLeft + 'px',
         '--strip-w': '0px',
         '--dock-strip-w': dockEdge + 'px',
         '--chat-col-w': '0px',
         '--topbar-h': '38px',
-        '--ribbon-h': rendering || drawing ? '0px' : sketch ? '82px' : workspace === 'Design' ? '112px' : '42px',
-        '--chrome-top': rendering || drawing ? '38px' : sketch ? '120px' : workspace === 'Design' ? '150px' : '80px',
+        '--ribbon-h': rendering || drawing ? '0px' : sketch ? '94px' : workspace === 'Design' ? '128px' : '48px',
+        '--chrome-top': rendering || drawing ? '38px' : sketch ? '132px' : workspace === 'Design' ? '166px' : '86px',
         '--rail-w': '0px',
       } as CSSProperties}
     >
@@ -681,6 +724,28 @@ function StudioShell() {
         sheetRightOffset={chatColumnShown ? layout.chatShown : 0}
         hideStrip
         onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}
+        header={showDockTabs ? (
+          <div className="dock-head">
+            <DockTabs aria-label="Inspector sections">
+              <DockTab active={activeDockTab === 'inspect'} cadTabId="inspect" onClick={() => setDockTab('inspect')}>
+                Properties
+              </DockTab>
+              <DockTab
+                active={activeDockTab === 'display'}
+                cadTabId="display"
+                badge={displayActiveCount > 0 ? displayActiveCount : undefined}
+                onClick={() => setDockTab('display')}
+              >
+                Display
+              </DockTab>
+              {workspace === 'Design' && (
+                <DockTab active={activeDockTab === 'labs'} cadTabId="labs" onClick={() => setDockTab('labs')}>
+                  Labs
+                </DockTab>
+              )}
+            </DockTabs>
+          </div>
+        ) : undefined}
       >
         {dockDocked && !layout.dockCollapsed && hud ? hud : stepAsk ? (
           <Suspense fallback={null}><StepExportPanel controller={modelExports} /></Suspense>
@@ -706,34 +771,38 @@ function StudioShell() {
               onClose={() => { discardRouteRef.current(); setRoutePanelOpen(false); }}
             />
           </Suspense>
+        ) : activeDockTab === 'inspect' ? (
+          <StudioInspectorColumn c={stageController} showSecondaryTools={!showDockTabs} />
+        ) : activeDockTab === 'display' ? (
+          <>
+            {showCompactPreview && (
+              <PreviewSection
+                mode={previewMode}
+                onMode={choosePreview}
+                print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls, placement: printPlacement, printerControls: printPrinterControls }}
+                cam={{ options: camOptions, onOptions: patchCam, state: camState, reason: camReason }}
+                clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
+                analysis={{
+                  analysis,
+                  onAnalysis: a => { if (a) { setMapHover(null); setMouldSpread(0); } setAnalysis(a); },
+                  settings: surfaceAnalysisSettings,
+                  onSettings: patch => setSurfaceAnalysisSettings(prev => ({ ...prev, ...patch })),
+                  map: mapKind,
+                  onMap: k => { setMapHover(null); setMouldSpread(0); setMapKind(k); },
+                  printing: !!printing,
+                  pull: !!doc.mould?.pull,
+                  dfmSummary,
+                  mapsReason: viewBackend === 'webgl2' ? 'The analysis maps are drawn with WebGPU; this browser draws with WebGL2.' : undefined,
+                }}
+                annotations={{ enabled: pmiEnabled, onEnabledChange: setPmiEnabled, reason: pmiReason, error: pmiSheet.error, busy: pmiSheet.busy, items: pmiItems, sheetOnly: pmiSheet.annotations?.left.length, selected: pmiSelected }}
+              />
+            )}
+            <NamedSectionViews sectionViews={c.sectionViews} />
+            {c.measurementReadouts.pinnedPanel}
+          </>
         ) : (
-          <StudioInspectorColumn c={stageController} />
-        )}
-        {showCompactPreview && (
-          <PreviewSection
-            mode={previewMode}
-            onMode={choosePreview}
-            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls, placement: printPlacement, printerControls: printPrinterControls }}
-            cam={{ options: camOptions, onOptions: patchCam, state: camState, reason: camReason }}
-            clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
-            analysis={{
-              analysis,
-              onAnalysis: a => { if (a) { setMapHover(null); setMouldSpread(0); } setAnalysis(a); },
-              settings: surfaceAnalysisSettings,
-              onSettings: patch => setSurfaceAnalysisSettings(prev => ({ ...prev, ...patch })),
-              map: mapKind,
-              onMap: k => { setMapHover(null); setMouldSpread(0); setMapKind(k); },
-              printing: !!printing,
-              pull: !!doc.mould?.pull,
-              dfmSummary,
-              mapsReason: viewBackend === 'webgl2' ? 'The analysis maps are drawn with WebGPU; this browser draws with WebGL2.' : undefined,
-            }}
-            annotations={{ enabled: pmiEnabled, onEnabledChange: setPmiEnabled, reason: pmiReason, error: pmiSheet.error, busy: pmiSheet.busy, items: pmiItems, sheetOnly: pmiSheet.annotations?.left.length, selected: pmiSelected }}
-          />
-        )}
-        {workspace === 'Design' && !active && !stepAsk && !routePanelOpen && !sketch && (
-          <Suspense fallback={null}>
-            <VerificationLabsDrawer doc={doc} onCommit={commit} />
+          <Suspense fallback={<div className="muted small" style={{ padding: 12 }}>Loading labs…</div>}>
+            <VerificationLabsDrawer doc={doc} onCommit={commit} defaultOpen />
           </Suspense>
         )}
       </Dock>

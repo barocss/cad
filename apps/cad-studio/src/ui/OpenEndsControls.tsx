@@ -14,6 +14,7 @@ export function OpenEndsControls({ openEnds }: OpenEndsControlsProps) {
   return (
     <section
       aria-label="Open ends"
+      className="mt-2"
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
     >
       <div className="flex flex-wrap items-center gap-1.5">

@@ -303,18 +303,18 @@ export function instanceDisplayStatus(status: DisplayModeStatus | null, renderer
  */
 const BBOX_LOOK = { color: '#7fb2f0', width: 1.2, opacity: 0.85, dash: [5, 4] as const, hidden: 0.6 };
 const MEASURE_LOOK = { width: 1.5, dash: [5, 3] as const, hidden: 0.75 };
-const ACCENT_OF: Record<ThemeName, string> = { dark: '#e8c25a', light: '#c9961e' };
+const ACCENT_OF: Record<ThemeName, string> = { dark: '#3b82f6', light: '#2563eb' };
 const UNDERLAY_LOOK = { color: '#8a93a3', width: 0.75, opacity: 0.7, hidden: 0.35 };
 /** G15: the readout chips (styles.css .dim-chip and .dim-text a theme), and the underlays' texts (.underlay-text). */
 const CHIP_LOOKS: Record<ThemeName, Pick<OverlayLabels, 'color' | 'chip'>> = {
-  dark: { color: '#ffffff', chip: { fill: '#121315', border: '#e8c25a', padding: 4 } },
-  light: { color: '#1b232c', chip: { fill: '#ffffff', border: '#c9961e', padding: 4 } },
+  dark: { color: '#f1f4f9', chip: { fill: '#181b21', border: '#3b82f6', padding: 4 } },
+  light: { color: '#111827', chip: { fill: '#ffffff', border: '#2563eb', padding: 4 } },
 };
 const chipLook = (theme: ThemeName) => CHIP_LOOKS[theme];
 const UNDERLAY_TEXT_LOOK = { color: '#8a93a3', opacity: 0.8, hidden: 0.35 };
 /** G13: a frame's axes (the view triad's red, green and blue) and its name's chip — a tool's the accent, a sensor's cyan. */
-const FRAME_AXES = [['x', '#e5534b'], ['y', '#57b26b'], ['z', '#4a90e2']] as const;
-const FRAME_CHIP: Record<'tool' | 'sensor', string> = { tool: '#e8c25a', sensor: '#56c8e0' };
+const FRAME_AXES = [['x', '#f05d56'], ['y', '#4dc470'], ['z', '#4f94ff']] as const;
+const FRAME_CHIP: Record<'tool' | 'sensor', string> = { tool: '#3b82f6', sensor: '#38bdf8' };
 /** A frame's axis ends: its origin and o + size · each column of R. */
 export function frameAxisEnds(f: FrameTriad, size: number): { x: Vec3; y: Vec3; z: Vec3 } {
   const end = (k: number): Vec3 => [f.o[0] + size * f.R[k], f.o[1] + size * f.R[3 + k], f.o[2] + size * f.R[6 + k]];

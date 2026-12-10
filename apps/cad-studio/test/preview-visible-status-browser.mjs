@@ -8,6 +8,10 @@ const seed = JSON.parse(await readFile('apps/cad-studio/test/fixtures/bracket.bc
 const drawing = { sheet: 'A3', projection: 'third', hidden: true, scale: 2, views: ['front', 'top', 'right'], dimensions: [], notes: [{ id: 'note', text: 'SHEET ONLY', at: [80, 75] }] };
 const button = (name, scope = f.page) => scope.getByRole('button', { name, exact: true });
 const section = () => f.page.locator('.dock-section[aria-label="Preview & analysis"]');
+const openDisplayTab = async () => {
+  const tab = f.page.getByRole('tab', { name: /^Display/ });
+  if (await tab.count()) await tab.click();
+};
 const print = () => f.page.getByLabel('Print layers', { exact: true });
 const mode = name => f.page.locator('.mode').getByRole('button', { name, exact: true }).click();
 const select = name => f.page.getByRole('radio', { name: 'Preview: ' + name, exact: true }).click();
@@ -18,6 +22,7 @@ await f.run(async () => {
     f.phase = `${width} sheet-only annotation count`;
     await f.newPage(); await f.page.setViewportSize({ width, height: width === 1024 ? 800 : 900 });
     await open({ ...seed, drawing });
+    await openDisplayTab();
     await f.page.getByLabel('3D annotations', { exact: true }).check();
     await section().getByText('0 annotations on the model · 1 only on the sheet', { exact: true }).waitFor();
     const end = x => ({ edge: 'n1.side0|n1.top', at: 'end', near: [x, 0, 6] });

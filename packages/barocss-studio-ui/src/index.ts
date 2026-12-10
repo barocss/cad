@@ -14,6 +14,21 @@ export {
   DropdownMenuSeparator,
 } from './dropdown-menu';
 export { Input } from './input';
+export {
+  DockTabs,
+  DockTab,
+  InspectorSection,
+  MetricGrid,
+  MetricCard,
+  TogglePillBar,
+  TogglePill,
+  InspectorAccordion,
+  type DockTabProps,
+  type InspectorSectionProps,
+  type MetricCardProps,
+  type TogglePillProps,
+  type InspectorAccordionProps,
+} from './inspector';
 export { NativeSelect } from './native-select';
 export { ScrollArea, ScrollBar } from './scroll-area';
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './table';
