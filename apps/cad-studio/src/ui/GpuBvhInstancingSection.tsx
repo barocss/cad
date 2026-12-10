@@ -40,11 +40,11 @@ export function GpuBvhInstancingSection() {
   );
 
   const maxMs = Math.max(0.05, res.bvhRayMs, res.linearRayMs);
-  const bvhBarW = Math.max(6, (res.bvhRayMs / maxMs) * 124);
-  const linBarW = Math.max(6, (res.linearRayMs / maxMs) * 124);
+  const bvhBarW = Math.max(6, (res.bvhRayMs / maxMs) * 108);
+  const linBarW = Math.max(6, (res.linearRayMs / maxMs) * 108);
   const instBarW = Math.max(
     6,
-    (res.batchCount / Math.max(1, res.instanceCount)) * 124,
+    (res.batchCount / Math.max(1, res.instanceCount)) * 108,
   );
 
   return (
