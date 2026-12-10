@@ -1103,6 +1103,25 @@ export const LobedKnobNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const RatchetWheelNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('ratchet-wheel'),
+  outerDiameter: DimSchema,
+  toothCount: z.number().int().min(6).max(60).optional(),
+  toothDepth: DimSchema,
+  thickness: DimSchema,
+  tipLand: DimSchema.optional(),
+  rakeAngle: FiniteNumberSchema.optional(),
+  hand: z.enum(['ccw', 'cw']).optional(),
+  hubDiameter: DimSchema.optional(),
+  hubHeight: DimSchema.optional(),
+  boreDiameter: DimSchema.optional(),
+  keywayWidth: DimSchema.optional(),
+  keywayDepth: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1192,6 +1211,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameLugNodeSchema,
   PipeFlangeNodeSchema,
   LobedKnobNodeSchema,
+  RatchetWheelNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

@@ -190,7 +190,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
 ];
 
 export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob'] as const;
-export const PARTS_MECHANISM_IDS = ['spring', 'cam'] as const;
+export const PARTS_MECHANISM_IDS = ['spring', 'cam', 'ratchet-wheel'] as const;
 export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
 
 /** Concise display labels for stacked 2-tier ribbon tiles (accessible aria-label keeps full command.label). */
@@ -263,6 +263,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   pin: 'Pin',
   'pipe-flange': 'Flange',
   'lobed-knob': 'Star Knob',
+  'ratchet-wheel': 'Ratchet',
   'convert-mesh-to-cad': 'To B-Rep',
   'fit-mesh-section': 'Fit Section',
   decimate: 'Simplify',

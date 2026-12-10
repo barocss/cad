@@ -15,6 +15,7 @@ import { type ShaftDiagnosticCode, isShaftError, type ShaftSpec, shaftSolid } fr
 import { type XY } from '../brep/curved-arrangement.js';
 import { buildLobedKnob, type KnobPocketSide } from '../machine/lobed-knob.js';
 import { buildPipeFlange, type PipeFlangeStyle } from '../machine/pipe-flange.js';
+import { buildRatchetWheel, type RatchetHand } from '../machine/ratchet-wheel.js';
 import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from './part-model.js';
@@ -338,6 +339,53 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             hexAcrossFlats,
             hexDepth,
             topChamfer,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'ratchet-wheel': {
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const toothCount = f.toothCount === undefined ? 16 : Number(f.toothCount);
+      if (!Number.isInteger(toothCount)) fail('PARAMETER', 'ratchet-wheel toothCount must be an integer');
+      const toothDepth = dim(f.toothDepth as CadPartDim, 'toothDepth', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const tipLand = f.tipLand === undefined ? 0.8 : dim(f.tipLand as CadPartDim, 'tipLand');
+      const rakeAngle = f.rakeAngle === undefined ? 10 : Number(f.rakeAngle);
+      if (!Number.isFinite(rakeAngle)) fail('PARAMETER', 'ratchet-wheel rakeAngle must be a finite number');
+      const hand = (f.hand ?? 'ccw') as RatchetHand;
+      if (hand !== 'ccw' && hand !== 'cw') fail('PARAMETER', `ratchet-wheel hand must be ccw or cw (got ${String(hand)})`);
+      const hubDiameter = f.hubDiameter === undefined ? outerDiameter * 0.42 : dim(f.hubDiameter as CadPartDim, 'hubDiameter');
+      const hubHeight = f.hubHeight === undefined ? 8 : dim(f.hubHeight as CadPartDim, 'hubHeight');
+      const boreDiameter = f.boreDiameter === undefined ? 12 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const keywayWidth = f.keywayWidth === undefined ? 4 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
+      const keywayDepth = f.keywayDepth === undefined ? 1.8 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'ratchet-wheel rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildRatchetWheel(
+          {
+            outerDiameter,
+            toothCount,
+            toothDepth,
+            thickness,
+            tipLand,
+            rakeAngle,
+            hand,
+            hubDiameter,
+            hubHeight,
+            boreDiameter,
+            keywayWidth,
+            keywayDepth,
           },
           at,
           fail,
