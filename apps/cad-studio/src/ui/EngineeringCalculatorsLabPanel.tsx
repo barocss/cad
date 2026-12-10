@@ -1,5 +1,10 @@
 import { useMemo, useState } from 'react';
-import type { AgmaGearMaterialId, IsoBoltPropertyClass, IsoMetricThreadSize } from '@barocss/cad-cae/mechanical';
+import type {
+  AgmaGearMaterialId,
+  Iso281BearingType,
+  IsoBoltPropertyClass,
+  IsoMetricThreadSize,
+} from '@barocss/cad-cae/mechanical';
 import type { HeatSinkMaterialId } from '@barocss/cad-cae/multiphysics';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
@@ -20,12 +25,17 @@ import {
   CLAMPED_MATERIAL_PRESETS,
   CONVECTION_MODE_OPTIONS,
   HEATSINK_MATERIAL_OPTIONS,
+  ISO281_BEARING_PRESETS,
+  ISO281_BEARING_TYPE_OPTIONS,
+  ISO281_RELIABILITY_OPTIONS,
   buildHeatSinkSweepSvg,
+  formatBearingHours,
   formatSafetyFactor,
   runAgmaGearCalculation,
   runBoltedJointCalculation,
   runHeatSinkCalculation,
   runHeatSinkOptimization,
+  runIso281BearingCalculation,
 } from './engineeringCalcPanelModel';
 
 export interface EngineeringCalculatorsLabPanelProps {
@@ -33,7 +43,7 @@ export interface EngineeringCalculatorsLabPanelProps {
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear';
+type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear' | 'iso-bearing';
 
 export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLabPanelProps) {
   const [tab, setTab] = useState<CalcTab>('bolted-joint');
@@ -69,6 +79,30 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
   const [pinionRpm, setPinionRpm] = useState<number>(1500);
   const [gearPowerW, setGearPowerW] = useState<number>(4000);
   const [gearMaterial, setGearMaterial] = useState<AgmaGearMaterialId>('carburized-steel-grade1');
+
+  // ISO 281 Rolling-Element Bearing inputs
+  const initialBearing = ISO281_BEARING_PRESETS[0];
+  const [bearingPresetId, setBearingPresetId] = useState<string>(initialBearing.id);
+  const [bearingType, setBearingType] = useState<Iso281BearingType>(initialBearing.bearingType);
+  const [bearingC_kN, setBearingC_kN] = useState<number>(initialBearing.dynamicC_kN);
+  const [bearingC0_kN, setBearingC0_kN] = useState<number>(initialBearing.staticC0_kN);
+  const [bearingFrN, setBearingFrN] = useState<number>(initialBearing.defaultFrN);
+  const [bearingFaN, setBearingFaN] = useState<number>(initialBearing.defaultFaN);
+  const [bearingRpm, setBearingRpm] = useState<number>(initialBearing.defaultRpm);
+  const [bearingReliability, setBearingReliability] = useState<number>(0.9);
+  const [bearingAiso, setBearingAiso] = useState<number>(1.2);
+
+  const applyBearingPreset = (id: string) => {
+    setBearingPresetId(id);
+    const preset = ISO281_BEARING_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    setBearingType(preset.bearingType);
+    setBearingC_kN(preset.dynamicC_kN);
+    setBearingC0_kN(preset.staticC0_kN);
+    setBearingFrN(preset.defaultFrN);
+    setBearingFaN(preset.defaultFaN);
+    setBearingRpm(preset.defaultRpm);
+  };
 
   const boltResult = useMemo(() => {
     try {
@@ -153,6 +187,23 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
     }
   }, [gearModuleMM, pinionTeeth, gearTeeth, faceWidthMM, helixAngleDeg, pinionRpm, gearPowerW, gearMaterial]);
 
+  const bearingResult = useMemo(() => {
+    try {
+      return runIso281BearingCalculation({
+        bearingType,
+        dynamicC_kN: bearingC_kN,
+        staticC0_kN: bearingC0_kN,
+        radialLoadN: bearingFrN,
+        axialLoadN: bearingFaN,
+        rpm: bearingRpm,
+        reliability: bearingReliability,
+        aIso: bearingAiso,
+      });
+    } catch {
+      return null;
+    }
+  }, [bearingType, bearingC_kN, bearingC0_kN, bearingFrN, bearingFaN, bearingRpm, bearingReliability, bearingAiso]);
+
   return (
     <div className="flex flex-col gap-2.5" data-cad-panel="engineering-calculators">
       <DockTabs>
@@ -176,6 +227,13 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
           cadTabId="calc-agma-gear"
         >
           AGMA Gear
+        </DockTab>
+        <DockTab
+          active={tab === 'iso-bearing'}
+          onClick={() => setTab('iso-bearing')}
+          cadTabId="calc-iso-bearing"
+        >
+          ISO Bearing
         </DockTab>
       </DockTabs>
 
@@ -504,7 +562,7 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
             </InspectorSection>
           )}
         </div>
-      ) : (
+      ) : tab === 'agma-gear' ? (
         <div className="flex flex-col gap-2.5">
           <InspectorSection title="AGMA 2001-D04 Gear Pair">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -641,6 +699,178 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
                 <MetricCard
                   label="Governing Mode"
                   value={gearResult.governingMode}
+                />
+              </MetricGrid>
+            </InspectorSection>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-cad-bearing-calc="true">
+          <InspectorSection title="ISO 281 Rolling-Element Bearing">
+            <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+              <span>Catalog Preset</span>
+              <NativeSelect
+                value={bearingPresetId}
+                onChange={(e) => applyBearingPreset(e.target.value)}
+                className="h-7 text-[11px]"
+                data-cad-field="bearing-preset"
+              >
+                {ISO281_BEARING_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
+
+            <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+              <span>Bearing Type</span>
+              <NativeSelect
+                value={bearingType}
+                onChange={(e) => setBearingType(e.target.value as Iso281BearingType)}
+                className="h-7 text-[11px]"
+              >
+                {ISO281_BEARING_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Dynamic C (kN)</span>
+                <Input
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  value={bearingC_kN}
+                  onChange={(e) => setBearingC_kN(Math.max(0.5, Number(e.target.value) || 1))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Static C0 (kN)</span>
+                <Input
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  value={bearingC0_kN}
+                  onChange={(e) => setBearingC0_kN(Math.max(0.5, Number(e.target.value) || 1))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Radial Fr (N)</span>
+                <Input
+                  type="number"
+                  min="10"
+                  step="200"
+                  value={bearingFrN}
+                  onChange={(e) => setBearingFrN(Math.max(10, Number(e.target.value) || 100))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Axial Fa (N)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  step="100"
+                  value={bearingFaN}
+                  onChange={(e) => setBearingFaN(Math.max(0, Number(e.target.value) || 0))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Speed (RPM)</span>
+                <Input
+                  type="number"
+                  min="10"
+                  step="100"
+                  value={bearingRpm}
+                  onChange={(e) => setBearingRpm(Math.max(10, Number(e.target.value) || 100))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Survival Reliability</span>
+                <NativeSelect
+                  value={String(bearingReliability)}
+                  onChange={(e) => setBearingReliability(Number(e.target.value) || 0.9)}
+                  className="h-7 text-[11px]"
+                >
+                  {ISO281_RELIABILITY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={String(opt.value)}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Lube Factor a_ISO</span>
+                <Input
+                  type="number"
+                  min="0.1"
+                  max="50"
+                  step="0.1"
+                  value={bearingAiso}
+                  onChange={(e) => setBearingAiso(Math.max(0.1, Number(e.target.value) || 1))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+          </InspectorSection>
+
+          {bearingResult && (
+            <InspectorSection
+              title="ISO 281 Life &amp; Static Rating"
+              meta={
+                <Badge
+                  variant={
+                    bearingResult.L10hHours >= 10_000 && bearingResult.staticSafetyFactorS0 >= 1.5
+                      ? 'secondary'
+                      : 'destructive'
+                  }
+                  className="font-mono text-[10px]"
+                >
+                  S0 {bearingResult.staticSafetyFactorS0.toFixed(2)}×
+                </Badge>
+              }
+            >
+              <MetricGrid>
+                <MetricCard
+                  label="Basic Life L10h"
+                  value={formatBearingHours(bearingResult.L10hHours)}
+                />
+                <MetricCard
+                  label="Modified Lnah"
+                  value={formatBearingHours(bearingResult.LnahHours)}
+                />
+                <MetricCard
+                  label="Equiv. Load P"
+                  value={`${(bearingResult.equivalentDynamicLoadP_N / 1000).toFixed(2)} kN`}
+                />
+                <MetricCard
+                  label="Static SF S0"
+                  value={formatSafetyFactor(bearingResult.staticSafetyFactorS0)}
+                />
+                <MetricCard
+                  label="L10 / Lna (M rev)"
+                  value={`${bearingResult.L10MillionRevs.toFixed(1)} / ${bearingResult.LnaMillionRevs.toFixed(1)}`}
+                  wide
+                />
+                <MetricCard
+                  label="Exponent p / a1"
+                  value={`${bearingResult.lifeExponentP.toFixed(2)} · a1=${bearingResult.reliabilityFactorA1.toFixed(2)}`}
+                  wide
                 />
               </MetricGrid>
             </InspectorSection>

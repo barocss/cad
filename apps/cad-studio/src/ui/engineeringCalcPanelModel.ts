@@ -1,9 +1,12 @@
 import {
+  analyzeBearingLifeIso281,
   analyzeBoltedJoint,
   analyzeGearPairAgma,
   type AgmaGearMaterialId,
   type AgmaGearPairResult,
   type BoltedJointResult,
+  type Iso281BearingLifeResult,
+  type Iso281BearingType,
   type IsoBoltPropertyClass,
   type IsoMetricThreadSize,
 } from '@barocss/cad-cae/mechanical';
@@ -77,6 +80,96 @@ export const AGMA_GEAR_MATERIAL_OPTIONS: readonly CalcOption<AgmaGearMaterialId>
   { value: 'phosphor-bronze', label: 'Phosphor Bronze' },
   { value: 'acetal-pom', label: 'Acetal / POM Polymer' },
 ] as const;
+
+export interface Iso281BearingPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly bearingType: Iso281BearingType;
+  readonly dynamicC_kN: number;
+  readonly staticC0_kN: number;
+  readonly defaultFrN: number;
+  readonly defaultFaN: number;
+  readonly defaultRpm: number;
+}
+
+export const ISO281_BEARING_TYPE_OPTIONS: readonly CalcOption<Iso281BearingType>[] = [
+  { value: 'deep-groove-ball', label: 'Deep-Groove Ball (p = 3.0)' },
+  { value: 'angular-contact-ball', label: 'Angular-Contact Ball (p = 3.0)' },
+  { value: 'cylindrical-roller', label: 'Cylindrical Roller (p = 10/3)' },
+  { value: 'tapered-roller', label: 'Tapered Roller (p = 10/3)' },
+  { value: 'spherical-roller', label: 'Spherical Roller (p = 10/3)' },
+] as const;
+
+export const ISO281_BEARING_PRESETS: readonly Iso281BearingPreset[] = [
+  {
+    id: '6205',
+    label: '6205 Deep-Groove (25×52×15)',
+    bearingType: 'deep-groove-ball',
+    dynamicC_kN: 14.8,
+    staticC0_kN: 7.8,
+    defaultFrN: 1800,
+    defaultFaN: 350,
+    defaultRpm: 1500,
+  },
+  {
+    id: '6208',
+    label: '6208 Deep-Groove (40×80×18)',
+    bearingType: 'deep-groove-ball',
+    dynamicC_kN: 30.7,
+    staticC0_kN: 19.0,
+    defaultFrN: 3600,
+    defaultFaN: 800,
+    defaultRpm: 1200,
+  },
+  {
+    id: '7206B',
+    label: '7206B Angular-Contact (30×62×16)',
+    bearingType: 'angular-contact-ball',
+    dynamicC_kN: 22.5,
+    staticC0_kN: 14.6,
+    defaultFrN: 2400,
+    defaultFaN: 1600,
+    defaultRpm: 2400,
+  },
+  {
+    id: 'NU206',
+    label: 'NU206 Cylindrical Roller (30×62×16)',
+    bearingType: 'cylindrical-roller',
+    dynamicC_kN: 44.0,
+    staticC0_kN: 36.5,
+    defaultFrN: 5200,
+    defaultFaN: 0,
+    defaultRpm: 1800,
+  },
+  {
+    id: '30206',
+    label: '30206 Tapered Roller (30×62×17.25)',
+    bearingType: 'tapered-roller',
+    dynamicC_kN: 43.0,
+    staticC0_kN: 44.0,
+    defaultFrN: 4500,
+    defaultFaN: 2200,
+    defaultRpm: 1200,
+  },
+] as const;
+
+export const ISO281_RELIABILITY_OPTIONS: readonly { readonly value: number; readonly label: string }[] = [
+  { value: 0.9, label: '90% (L10, a1 = 1.00)' },
+  { value: 0.95, label: '95% (L5, a1 = 0.64)' },
+  { value: 0.98, label: '98% (L2, a1 = 0.37)' },
+  { value: 0.99, label: '99% (L1, a1 = 0.25)' },
+] as const;
+
+export interface Iso281BearingCalcInput {
+  readonly bearingType: Iso281BearingType;
+  readonly dynamicC_kN: number;
+  readonly staticC0_kN: number;
+  readonly radialLoadN: number;
+  readonly axialLoadN: number;
+  readonly rpm: number;
+  readonly reliability: number;
+  readonly aIso: number;
+}
 
 export interface AgmaGearCalcInput {
   readonly normalModuleMM: number;
@@ -242,6 +335,28 @@ export function runAgmaGearCalculation(input: AgmaGearCalcInput): AgmaGearPairRe
     pinionMaterial: input.material,
     gearMaterial: input.material,
   });
+}
+
+/** Run ISO 281:2007 rolling-element bearing basic (L10/L10h) and modified (Lna/Lnah) life calculation. */
+export function runIso281BearingCalculation(input: Iso281BearingCalcInput): Iso281BearingLifeResult {
+  return analyzeBearingLifeIso281({
+    bearingType: input.bearingType,
+    dynamicLoadRatingC_N: Math.max(100, input.dynamicC_kN * 1000),
+    staticLoadRatingC0_N: Math.max(100, input.staticC0_kN * 1000),
+    radialLoadN: Math.max(1, input.radialLoadN),
+    axialLoadN: Math.max(0, input.axialLoadN),
+    rpm: Math.max(1, input.rpm),
+    reliability: Math.min(0.999, Math.max(0.9, input.reliability)),
+    lifeModificationFactorAiso: Math.max(0.1, Math.min(50, input.aIso)),
+  });
+}
+
+/** Format bearing operating hours compactly for inspector metric cards. */
+export function formatBearingHours(hours: number): string {
+  if (!Number.isFinite(hours)) return '∞';
+  if (hours >= 100_000) return `${(hours / 1000).toFixed(0)}k h`;
+  if (hours >= 10_000) return `${(hours / 1000).toFixed(1)}k h`;
+  return `${Math.round(hours).toLocaleString('en-US')} h`;
 }
 
 /** Format safety factor cleanly (handles Infinity for zero-load cases). */
