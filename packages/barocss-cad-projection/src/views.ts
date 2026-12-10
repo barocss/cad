@@ -1,10 +1,12 @@
 import type { HiddenLineView } from '@barocss/cad';
 export type ViewId = 'front' | 'top' | 'right' | 'iso';
+export type PrincipalViewId = 'front' | 'back' | 'top' | 'bottom' | 'right' | 'left';
 export type AxonometricViewId = 'iso' | 'dimetric' | 'trimetric';
-export type ExtendedViewId = ViewId | AxonometricViewId;
+export type ExtendedViewId = PrincipalViewId | AxonometricViewId;
 export const VIEW_IDS: readonly ViewId[] = ['front', 'top', 'right', 'iso'];
+export const PRINCIPAL_VIEW_IDS: readonly PrincipalViewId[] = ['front', 'back', 'top', 'bottom', 'right', 'left'];
 export const AXONOMETRIC_VIEW_IDS: readonly AxonometricViewId[] = ['iso', 'dimetric', 'trimetric'];
-export const EXTENDED_VIEW_IDS: readonly ExtendedViewId[] = ['front', 'top', 'right', 'iso', 'dimetric', 'trimetric'];
+export const EXTENDED_VIEW_IDS: readonly ExtendedViewId[] = ['front', 'back', 'top', 'bottom', 'right', 'left', 'iso', 'dimetric', 'trimetric'];
 export type Orientation = 'y-' | 'x+' | 'y+' | 'x-';
 export const ORIENTATIONS: readonly Orientation[] = ['y-', 'x+', 'y+', 'x-'];
 const TOWARD: Record<Orientation, [number, number, number]> = { 'y-': [0, -1, 0], 'x+': [1, 0, 0], 'y+': [0, 1, 0], 'x-': [-1, 0, 0] };
@@ -14,11 +16,17 @@ const TRIMETRIC_KT = Math.cos(Math.PI / 6) * Math.cos((25 * Math.PI) / 180);
 const TRIMETRIC_KR = Math.cos(Math.PI / 6) * Math.sin((25 * Math.PI) / 180);
 const TRIMETRIC_KZ = 0.5;
 
-function axesFor(o: Orientation): { t: [number, number, number]; r: [number, number, number]; d: [number, number, number] } {
+function axesFor(o: Orientation): {
+  t: [number, number, number];
+  r: [number, number, number];
+  d: [number, number, number];
+  l: [number, number, number];
+} {
   const t = TOWARD[o];
   const r: [number, number, number] = [-t[1] || 0, t[0] || 0, 0];
   const d: [number, number, number] = [-t[0] || 0, -t[1] || 0, 0];
-  return { t, r, d };
+  const l: [number, number, number] = [-r[0] || 0, -r[1] || 0, 0];
+  return { t, r, d, l };
 }
 
 /** ISO 5456-3 standard dimetric view (1 : 1 : 0.5 foreshortening; 7°11' and 41°25' projected axis angles). */
@@ -44,10 +52,25 @@ export function viewsFor(o: Orientation = 'y-'): Record<ViewId, HiddenLineView &
   };
 }
 
-/** All standard orthographic and axonometric (isometric, dimetric, trimetric) view frames for an orientation. */
-export function allViewsFor(o: Orientation = 'y-'): Record<ExtendedViewId, HiddenLineView & { label: string }> {
+/** All six standard principal third-angle orthographic view frames (front, back, top, bottom, right, left). */
+export function principalViewsFor(o: Orientation = 'y-'): Record<PrincipalViewId, HiddenLineView & { label: string }> {
+  const { t, r, d, l } = axesFor(o);
   return {
-    ...viewsFor(o),
+    front: { toward: t, up: [0, 0, 1], label: 'FRONT' },
+    back: { toward: d, up: [0, 0, 1], label: 'BACK' },
+    top: { toward: [0, 0, 1], up: d, label: 'TOP' },
+    bottom: { toward: [0, 0, -1], up: t, label: 'BOTTOM' },
+    right: { toward: r, up: [0, 0, 1], label: 'RIGHT' },
+    left: { toward: l, up: [0, 0, 1], label: 'LEFT' },
+  };
+}
+
+/** All six principal orthographic and three axonometric (isometric, dimetric, trimetric) view frames for an orientation. */
+export function allViewsFor(o: Orientation = 'y-'): Record<ExtendedViewId, HiddenLineView & { label: string }> {
+  const { iso } = viewsFor(o);
+  return {
+    ...principalViewsFor(o),
+    iso,
     dimetric: dimetricView(o),
     trimetric: trimetricView(o),
   };

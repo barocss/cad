@@ -28,7 +28,7 @@ export interface DetailRenderSpec {
 }
 
 export interface RenderOptions {
-  /** Default: 1000 × 1000 for four views; 500 × 500 for one. */
+  /** Default: 500 × 500 for one view, 1000 × 1000 for four views (2 × 2), 1500 × 1000 for six views (3 × 2). */
   width?: number;
   height?: number;
   padding?: number;
@@ -59,8 +59,8 @@ interface Cell {
 }
 
 function layout(doc: ProjectionDocument, options: RenderOptions) {
-  if (!doc.views.length || doc.views.length > 4) throw new Error('Render one to four projections.');
-  const cols = doc.views.length === 1 ? 1 : 2, rows = Math.ceil(doc.views.length / cols);
+  if (!doc.views.length || doc.views.length > 6) throw new Error('Render one to six projections.');
+  const cols = doc.views.length === 1 ? 1 : doc.views.length <= 4 ? 2 : 3, rows = Math.ceil(doc.views.length / cols);
   const width = options.width ?? cols * 500, height = options.height ?? rows * 500, padding = options.padding ?? 28;
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192) || width * height > 32000000) throw new Error('Image dimensions must be positive integers, at most 8192 per side and 32 million pixels.');
   const cw = width / cols, ch = height / rows;
@@ -84,7 +84,7 @@ function layout(doc: ProjectionDocument, options: RenderOptions) {
       oy: y + (ch + dy * scale) / 2 + min[1] * scale,
     };
   });
-  return { width, height, cells };
+  return { width, height, cols, cells };
 }
 
 const xml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
@@ -204,7 +204,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     });
 
     const detailColX = base.width;
-    const detailColW = Math.max(base.width / (doc.views.length === 1 ? 1 : 2), maxDetailWidth);
+    const detailColW = Math.max(base.width / base.cols, maxDetailWidth);
     svgWidth = base.width + detailColW;
 
     for (const item of detailItems) {

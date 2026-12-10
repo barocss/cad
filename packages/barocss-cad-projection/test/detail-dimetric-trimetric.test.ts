@@ -81,7 +81,7 @@ test('dimetricView & trimetricView produce orthonormal projection matrices with 
       `expected three distinct axis scales for ${o}: ${tx}, ${ty}, ${tz}`);
 
     const all = allViewsFor(o);
-    assert.deepEqual(Object.keys(all), ['front', 'top', 'right', 'iso', 'dimetric', 'trimetric']);
+    assert.deepEqual(Object.keys(all), ['front', 'back', 'top', 'bottom', 'right', 'left', 'iso', 'dimetric', 'trimetric']);
     assert.equal(Object.keys(viewsFor(o)).length, 4);
   }
   assert.equal(isExtendedViewId('dimetric'), true);

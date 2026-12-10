@@ -1,7 +1,7 @@
 import type { Brep, HiddenLineCurve, ProjectedCurve } from '@barocss/cad';
 import { fillColor, resolveFillSelections, type ProjectionFillSelection } from './fill-selection.js';
 import { adaptProjectionItem, projectionEmptyReason } from './geometry.js';
-import { projectSceneInputs, type ProjectionDiagnostic } from './project.js';
+import { projectSceneInputs, type MultiViewMode, type ProjectionDiagnostic } from './project.js';
 import type { GeometryProjectionDocument, ProjectionCoverage, ProjectionItem, SceneProjectionOptions, SceneFillSelection } from './scene-types.js';
 export type { GeometryProjectionDocument, ProjectionCoverage, ProjectionItem, SceneProjectionOptions } from './scene-types.js';
 
@@ -13,11 +13,15 @@ export class ProjectionSceneError extends Error {
 }
 /** Project native B-reps, free NURBS curves, UV-trimmed surfaces, and triangle meshes together. */
 export function projectGeometry(items: readonly ProjectionItem[], options: SceneProjectionOptions = {}): GeometryProjectionDocument {
-  return projectScene(items, options, false);
+  return projectScene(items, options, 'single');
 }
 /** Explicit four-view version of the same mixed scene and shared kernel occlusion path. */
 export function projectGeometryFourViews(items: readonly ProjectionItem[], options: Omit<SceneProjectionOptions, 'view' | 'camera'> = {}): GeometryProjectionDocument {
-  return projectScene(items, options, true);
+  return projectScene(items, options, 'four');
+}
+/** Explicit six-view orthographic version (front, back, top, bottom, right, left) of the same mixed scene. */
+export function projectGeometrySixViews(items: readonly ProjectionItem[], options: Omit<SceneProjectionOptions, 'view' | 'camera'> = {}): GeometryProjectionDocument {
+  return projectScene(items, options, 'six');
 }
 function pointLike(curve: ProjectedCurve): boolean {
   if (curve.kind === 'line') return curve.a[0] === curve.b[0] && curve.a[1] === curve.b[1];
@@ -38,7 +42,7 @@ function sceneFillRequests(items: readonly ProjectionItem[], selections: readonl
     return { item: selection.item, color: fillColor(selection.color), ...(selection.face === undefined ? {} : { face: selection.face }) };
   });
 }
-function projectScene(items: readonly ProjectionItem[], options: SceneProjectionOptions, four: boolean): GeometryProjectionDocument {
+function projectScene(items: readonly ProjectionItem[], options: SceneProjectionOptions, mode: MultiViewMode): GeometryProjectionDocument {
   if (!items.length) throw new Error('There is no geometry to project.');
   if ('curves' in options || 'prefixes' in options) throw new Error('Scene curves and prefixes are assigned from item identities.');
   const ids = new Set<string>();
@@ -54,7 +58,7 @@ function projectScene(items: readonly ProjectionItem[], options: SceneProjection
   const { fills, ...projectionOptions } = options;
   const fillRequests = sceneFillRequests(items, fills);
   // Validate view options independently of adaptation, and keep a deliberate empty result for failed scenes.
-  const empty = projectSceneInputs([], projectionOptions, four);
+  const empty = projectSceneInputs([], projectionOptions, mode);
   const breps: Brep[] = [], prefixes: string[] = [], curves: HiddenLineCurve[] = [], coverage: ProjectionCoverage[] = [], diagnostics: ProjectionDiagnostic[] = [];
   const itemBodies = new Map<string, number[]>(), bodyItems: string[] = [];
   for (const item of items) {
@@ -93,7 +97,7 @@ function projectScene(items: readonly ProjectionItem[], options: SceneProjection
   // Selection mistakes remain caller errors, including in exploratory strict:false mode.
   const preparedFills = resolveFillSelections(breps, nativeFills);
   let document = empty;
-  try { document = projectSceneInputs(breps, { ...projectionOptions, prefixes, curves }, four, preparedFills); }
+  try { document = projectSceneInputs(breps, { ...projectionOptions, prefixes, curves }, mode, preparedFills); }
   catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     for (const receipt of coverage) if (receipt.status === 'projected') { receipt.status = 'failed'; receipt.reason = `Scene projection failed: ${message}`; }

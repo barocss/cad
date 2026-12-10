@@ -29,6 +29,7 @@ const GROUPS = {
     'racetrack-sweep-hlr.test.ts',
     'spring-contour-hlr.test.ts',
     'adjacent-fillet-miter-hlr.test.ts',
+    'six-views.test.ts',
   ],
   fills: [
     'fills.test.ts',
