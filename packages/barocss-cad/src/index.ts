@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMsfDesalination,
+  type MsfDesalinationInput,
+  type MsfDesalinationResult,
+} from './analysis/desalination-msf-thermal.js';
