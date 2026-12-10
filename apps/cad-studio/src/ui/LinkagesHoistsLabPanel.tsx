@@ -40,6 +40,7 @@ import {
   type ScrewGenevaPresetId,
 } from './linkagesHoistsPanelModel';
 import { SliderCrankPlanetarySection } from './SliderCrankPlanetarySection';
+import { RiggingHardwareSection } from './RiggingHardwareSection';
 
 export interface LinkagesHoistsLabPanelProps {
   readonly doc: StudioDoc;
@@ -51,6 +52,7 @@ type LinkagesHoistsTab = 'four-bar' | 'cardan' | 'screw-geneva' | 'hoist';
 export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps) {
   const [tab, setTab] = useState<LinkagesHoistsTab>('four-bar');
   const [fourSubMode, setFourSubMode] = useState<'four-bar' | 'crank-planet'>('four-bar');
+  const [hoistSubMode, setHoistSubMode] = useState<'wire-rope' | 'rigging-3d'>('wire-rope');
 
   // Grashof 4-Bar Linkage state
   const initFour = FOUR_BAR_PRESETS[0];
@@ -739,6 +741,30 @@ export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps
         </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-wire-rope-hoist-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={hoistSubMode === 'wire-rope' ? 'secondary' : 'outline'}
+              onClick={() => setHoistSubMode('wire-rope')}
+              data-cad-tab="lh-sub-wire-rope"
+            >
+              Wire Rope
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={hoistSubMode === 'rigging-3d' ? 'secondary' : 'outline'}
+              onClick={() => setHoistSubMode('rigging-3d')}
+              data-cad-tab="lh-sub-rigging-3d"
+            >
+              3D Rigging
+            </Button>
+          </div>
+          {hoistSubMode === 'rigging-3d' ? (
+            <RiggingHardwareSection />
+          ) : (
+          <>
           <InspectorSection
             title="ISO 4308 Wire-Rope Hoist &amp; Sheave"
             meta={
@@ -861,6 +887,8 @@ export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps
               <MetricCard label="Drum Torque" value={`${hoistRes.drumTorqueNm.toFixed(0)} N·m`} />
               <MetricCard label="Hoist Power" value={`${hoistRes.hoistPowerKw.toFixed(1)} kW`} />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       )}
