@@ -60,6 +60,7 @@ import {
 } from './platesCurvedBeamsPanelModel';
 import { LiveHexFeaSection } from './LiveHexFeaSection';
 import { Tet4WgslFeaSection } from './Tet4WgslFeaSection';
+import { RainflowFatigueSection } from './RainflowFatigueSection';
 
 export interface StructuralFeaLabPanelProps {
   doc: StudioDoc;
@@ -72,6 +73,7 @@ type FeaSubMode = 'scenarios' | 'live-hex' | 'tet4-wgsl';
 export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelProps) {
   const [tab, setTab] = useState<StructuralLabTab>('fea');
   const [feaSubMode, setFeaSubMode] = useState<FeaSubMode>('scenarios');
+  const [fatigueSubMode, setFatigueSubMode] = useState<'paris' | 'rainflow'>('paris');
   const [scenario, setScenario] = useState<StructuralFeaScenarioSpec>(STRUCTURAL_FEA_SCENARIOS[0]);
   const [report, setReport] = useState<StructuralFeaStressReport | null>(null);
 
@@ -409,6 +411,30 @@ export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelPr
         </div>
       ) : tab === 'fatigue-fracture' ? (
         <div className="flex flex-col gap-2.5" data-cad-panel="fatigue-fracture">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={fatigueSubMode === 'paris' ? 'secondary' : 'outline'}
+              onClick={() => setFatigueSubMode('paris')}
+              data-cad-tab="fatigue-sub-paris"
+            >
+              S-N &amp; Paris
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={fatigueSubMode === 'rainflow' ? 'secondary' : 'outline'}
+              onClick={() => setFatigueSubMode('rainflow')}
+              data-cad-tab="fatigue-sub-rainflow"
+            >
+              Rainflow
+            </Button>
+          </div>
+          {fatigueSubMode === 'rainflow' ? (
+            <RainflowFatigueSection />
+          ) : (
+          <>
           <InspectorSection title="ASTM E1049 Rainflow &amp; Paris Law Inputs">
             <div className="flex flex-col gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -580,6 +606,8 @@ export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelPr
                 )}
               </InspectorSection>
             </>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'stress-rosette' ? (
