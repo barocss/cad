@@ -62,11 +62,12 @@ const sourceResolver = { name: 'cad-viewer-own-public-source', setup(builder) {
   });
 } };
 
+const isProdStaticBuild = process.argv.includes('--out-dir');
 // Reuse the existing root esbuild tool. Do not read package source through its node_modules links.
 const bundle = await build({ absWorkingDir: root, entryPoints: [resolve(directory, 'src/main.tsx')],
-  bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', target: 'es2022',
+  bundle: true, write: false, metafile: true, minify: isProdStaticBuild, format: 'esm', platform: 'browser', target: 'es2022',
   jsx: 'automatic', alias: { '@': resolve(directory, 'src') },
-  define: { 'process.env.NODE_ENV': '"development"' }, plugins: [sourceResolver] });
+  define: { 'process.env.NODE_ENV': isProdStaticBuild ? '"production"' : '"development"' }, plugins: [sourceResolver] });
 const inputs = await Promise.all(Object.keys(bundle.metafile.inputs).map(async input => {
   const path = resolve(root, input), absolutePath = await realpath(path), bytes = await readFile(absolutePath);
   const owner = [...packages.values()].find(item => within(item.directory, absolutePath));
