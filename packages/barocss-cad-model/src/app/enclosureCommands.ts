@@ -88,17 +88,78 @@ function defaultVentDimensions(picked: SelectedPlanarFace | null): { width: numb
 const ok = { ok: true } as const;
 const no = (reason: string) => ({ ok: false as const, reason });
 
+type HeatSetInsertPresetId = 'm2' | 'm2.5' | 'm3' | 'm4' | 'm5';
+interface HeatSetInsertPreset {
+  readonly outerDiameter: number;
+  readonly height: number;
+  readonly holeDiameter: number;
+  readonly holeDepth: number;
+  readonly draft: number;
+  readonly ribCount: number;
+  readonly ribThickness: number;
+  readonly ribHeight: number;
+  readonly ribLength: number;
+}
+
+/** Standard Ruthex / CNC Kitchen / McMaster-Carr brass heat-set insert boss dimensions (#2651). */
+export const HEAT_SET_BOSS_PRESETS: Readonly<Record<HeatSetInsertPresetId, HeatSetInsertPreset>> = {
+  m2: { outerDiameter: 6.4, height: 6.5, holeDiameter: 3.2, holeDepth: 4.5, draft: 1, ribCount: 4, ribThickness: 1.2, ribHeight: 4.5, ribLength: 3.5 },
+  'm2.5': { outerDiameter: 7.6, height: 7.5, holeDiameter: 4.0, holeDepth: 5.5, draft: 1, ribCount: 4, ribThickness: 1.4, ribHeight: 5, ribLength: 4 },
+  m3: { outerDiameter: 8.4, height: 9, holeDiameter: 4.0, holeDepth: 6.5, draft: 1.5, ribCount: 4, ribThickness: 1.6, ribHeight: 6, ribLength: 4.5 },
+  m4: { outerDiameter: 10.8, height: 12, holeDiameter: 5.6, holeDepth: 9, draft: 1.5, ribCount: 4, ribThickness: 2.0, ribHeight: 8, ribLength: 5.5 },
+  m5: { outerDiameter: 12.8, height: 14, holeDiameter: 6.4, holeDepth: 10.5, draft: 1.5, ribCount: 4, ribThickness: 2.4, ribHeight: 9.5, ribLength: 6.5 },
+};
+
+const MOUNTING_BOSS_PRESET_OPTIONS = [
+  { value: 'custom', label: 'Custom' },
+  { value: 'm2', label: 'M2 Heat-Set Insert (Ø3.2 bore)' },
+  { value: 'm2.5', label: 'M2.5 Heat-Set Insert (Ø4.0 bore)' },
+  { value: 'm3', label: 'M3 Heat-Set Insert (Ø4.0 bore)' },
+  { value: 'm4', label: 'M4 Heat-Set Insert (Ø5.6 bore)' },
+  { value: 'm5', label: 'M5 Heat-Set Insert (Ø6.4 bore)' },
+] as const;
+
+const MOUNTING_BOSS_DIM_KEYS = [
+  'outerDiameter', 'height', 'holeDiameter', 'holeDepth', 'draft',
+  'ribCount', 'ribThickness', 'ribHeight', 'ribLength',
+] as const;
+
+const MOUNTING_BOSS_FIELDS: readonly Field[] = [
+  { key: 'preset', label: 'Insert preset', kind: 'choice', options: MOUNTING_BOSS_PRESET_OPTIONS },
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 0.4 },
+  { key: 'height', label: 'Height', kind: 'mm', min: 0.1 },
+  { key: 'holeDiameter', label: 'Pilot hole Ø', kind: 'mm', min: 0 },
+  { key: 'holeDepth', label: 'Hole depth', kind: 'mm', min: 0.1, when: v => Number(v.holeDiameter ?? 0) > 0 },
+  { key: 'draft', label: 'Draft angle', kind: 'deg', min: 0, max: 25, step: 0.5 },
+  { key: 'ribCount', label: 'Radial ribs', kind: 'count', min: 0, max: 12 },
+  { key: 'ribThickness', label: 'Rib thickness', kind: 'mm', min: 0.1, when: v => Number(v.ribCount ?? 0) > 0 },
+  { key: 'ribHeight', label: 'Rib height', kind: 'mm', min: 0.1, when: v => Number(v.ribCount ?? 0) > 0 },
+  { key: 'ribLength', label: 'Rib length', kind: 'mm', min: 0.1, when: v => Number(v.ribCount ?? 0) > 0 },
+  { key: 'ribAngle', label: 'Rib angle', kind: 'deg', min: -180, max: 180, step: 15, when: v => Number(v.ribCount ?? 0) > 0 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+const LIP_GROOVE_DEFAULTS: Values = {
+  mode: 'lip',
+  side: 'inner',
+  lipHeight: 2.5,
+  lipThickness: 1.5,
+  clearance: 0.15,
+};
+
 export const mountingBossCommand: Command = {
   id: 'mounting-boss',
   label: 'Mounting Boss',
   icon: 'cad-cylinder',
   group: 'create',
-  keywords: 'boss standoff screw mount enclosure injection dfm rib pilot hole',
-  hint: 'Add a parametric screw mounting boss with pilot hole, optional draft, and radial stiffening ribs on a planar face',
+  keywords: 'boss standoff screw mount enclosure injection dfm rib pilot hole heat set insert m2 m3 m4 m5 brass',
+  hint: 'Add a parametric screw or heat-set insert mounting boss (M2–M5 presets or custom) with pilot hole, draft, and radial stiffening ribs',
   available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to place the mounting boss on.'),
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
     return {
+      preset: 'custom',
       outerDiameter: 10,
       height: 14,
       holeDiameter: 3.5,
@@ -113,24 +174,20 @@ export const mountingBossCommand: Command = {
       y: picked?.uv[1] ?? 0,
     };
   },
-  fields: (_ctx, values): Field[] => {
-    const ribs = Number(values?.ribCount ?? 0) > 0;
-    const hole = Number(values?.holeDiameter ?? 0) > 0;
-    return [
-      { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 0.4 },
-      { key: 'height', label: 'Height', kind: 'mm', min: 0.1 },
-      { key: 'holeDiameter', label: 'Pilot hole Ø', kind: 'mm', min: 0 },
-      { key: 'holeDepth', label: 'Hole depth', kind: 'mm', min: 0.1, when: () => hole },
-      { key: 'draft', label: 'Draft angle', kind: 'deg', min: 0, max: 25, step: 0.5 },
-      { key: 'ribCount', label: 'Radial ribs', kind: 'count', min: 0, max: 12 },
-      { key: 'ribThickness', label: 'Rib thickness', kind: 'mm', min: 0.1, when: () => ribs },
-      { key: 'ribHeight', label: 'Rib height', kind: 'mm', min: 0.1, when: () => ribs },
-      { key: 'ribLength', label: 'Rib length', kind: 'mm', min: 0.1, when: () => ribs },
-      { key: 'ribAngle', label: 'Rib angle', kind: 'deg', min: -180, max: 180, step: 15, when: () => ribs },
-      { key: 'x', label: 'Centre U', kind: 'mm' },
-      { key: 'y', label: 'Centre V', kind: 'mm' },
-    ];
+  derive: (_ctx, values, changed): Values => {
+    if (changed.includes('preset')) {
+      const id = String(values.preset ?? 'custom');
+      if (id in HEAT_SET_BOSS_PRESETS) {
+        return { ...values, ...HEAT_SET_BOSS_PRESETS[id as HeatSetInsertPresetId] };
+      }
+      return values;
+    }
+    if (values.preset && values.preset !== 'custom' && changed.some(k => (MOUNTING_BOSS_DIM_KEYS as readonly string[]).includes(k))) {
+      return { ...values, preset: 'custom' };
+    }
+    return values;
   },
+  fields: () => MOUNTING_BOSS_FIELDS,
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
@@ -220,13 +277,7 @@ const lipGrooveCommand: Command = {
   keywords: 'lip groove rim flange mating shell enclosure housing step rabbet dfm',
   hint: 'Create a stepped mating lip or rabbet groove around the open rim of a shelled enclosure half',
   available: ctx => selectedPlanarFace(ctx) ? ok : no('Select the open rim face of a shelled enclosure body.'),
-  defaults: (): Values => ({
-    mode: 'lip',
-    side: 'inner',
-    lipHeight: 2.5,
-    lipThickness: 1.5,
-    clearance: 0.15,
-  }),
+  defaults: () => LIP_GROOVE_DEFAULTS,
   fields: () => LIP_GROOVE_FIELDS,
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);

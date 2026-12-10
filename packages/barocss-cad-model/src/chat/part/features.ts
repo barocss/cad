@@ -158,7 +158,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   },
   'mounting-boss': {
     selection: 'faces: [one planar face on a solid body]',
-    values: { outerDiameter: 'outer diameter in mm', height: 'boss height in mm', holeDiameter: 'pilot hole diameter in mm (0 for solid)', holeDepth: 'pilot hole depth in mm', draft: 'draft angle in degrees (0–25)', ribCount: 'radial stiffening rib count (0–12)', ribThickness: 'rib wall thickness in mm', ribHeight: 'rib height in mm', ribLength: 'rib radial length beyond outer radius in mm', ribAngle: 'rib angular orientation offset in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+    values: { preset: 'custom | m2 | m2.5 | m3 | m4 | m5 (heat-set brass threaded insert preset)', outerDiameter: 'outer diameter in mm', height: 'boss height in mm', holeDiameter: 'pilot hole diameter in mm (0 for solid)', holeDepth: 'pilot hole depth in mm', draft: 'draft angle in degrees (0–25)', ribCount: 'radial stiffening rib count (0–12)', ribThickness: 'rib wall thickness in mm', ribHeight: 'rib height in mm', ribLength: 'rib radial length beyond outer radius in mm', ribAngle: 'rib angular orientation offset in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
   },
   'lip-groove': {
     selection: 'faces: [one open planar rim face of a shelled enclosure body]',
