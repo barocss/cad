@@ -1291,6 +1291,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.inset !== undefined ? { inset: node.inset } : {}),
       ...(node.continuous === false ? { continuous: false } : {}),
     };
+    case 'crush-rib': return {
+      ...at,
+      kind: 'crush-rib',
+      target: ref(node.parent),
+      face: node.face,
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.profile ? { profile: node.profile } : {}),
+      ...(node.height !== undefined ? { height: node.height } : {}),
+      ...(node.width !== undefined ? { width: node.width } : {}),
+      ...(node.leadIn !== undefined ? { leadIn: node.leadIn } : {}),
+      ...(node.length !== undefined ? { length: node.length } : {}),
+      ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.end ? { end: node.end } : {}),
+    };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
     case 'full-round': return { ...at, kind: 'full-round', target: ref(node.parent), faces: node.faces, ...(node.along ? { along: node.along } : {}), ...expectOf(node, node.faces) };
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,

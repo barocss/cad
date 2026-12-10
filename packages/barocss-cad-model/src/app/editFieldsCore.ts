@@ -171,6 +171,14 @@ const BLEND_SURFACE_CONTINUITY_OPTIONS = [
   { value: 'g0', label: 'G0 Position' },
 ] as const;
 const BLEND_SURFACE_TOGGLE_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
+const CRUSH_RIB_PROFILE_OPTIONS = [
+  { value: 'pointed', label: 'Pointed (triangular)' },
+  { value: 'flat', label: 'Flat (trapezoidal)' },
+] as const;
+const CRUSH_RIB_END_OPTIONS = [
+  { value: '+', label: 'The + end' },
+  { value: '-', label: 'The − end' },
+] as const;
 const SUBD_STEPS_OPTIONS = [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }] as const;
 const POINT_CLOUD_COLORMAP_OPTIONS = [
   { value: 'turbo', label: 'Turbo' },
@@ -923,6 +931,33 @@ export function editFieldsCore(
           const next = { ...self<typeof node>(ns) };
           if (value === 'faceted') next.continuous = false;
           else delete next.continuous;
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'crush-rib':
+      out.push({
+        kind: 'choice', key: 'profile', label: 'Profile',
+        options: CRUSH_RIB_PROFILE_OPTIONS,
+        get: ns => self<typeof node>(ns).profile ?? 'pointed',
+        set: (ns, v) => replace(ns, i, { ...self<typeof node>(ns), profile: v === 'flat' ? 'flat' : 'pointed' }),
+      });
+      number('count', 'Ribs', undefined, n => (n as typeof node).count ?? 3, (n, v) => ({ ...(n as typeof node), count: Math.max(3, Math.min(12, Math.round(v))) }), { min: 3, max: 12 });
+      number('height', 'Protrusion', 'mm', (n, ctx) => ctx.num((n as typeof node).height ?? 0.5), (n, height) => ({ ...(n as typeof node), height: Math.max(0.1, height) }));
+      number('width', 'Base width', 'mm', (n, ctx) => ctx.num((n as typeof node).width ?? 1.2), (n, width) => ({ ...(n as typeof node), width: Math.max(0.3, width) }));
+      number('leadIn', 'Lead-in chamfer', 'mm', (n, ctx) => ctx.num((n as typeof node).leadIn ?? 1.2), (n, leadIn) => ({ ...(n as typeof node), leadIn: Math.max(0, leadIn) }));
+      number('len', 'Length (0: auto)', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? 0), (n, length) => {
+        const next = { ...(n as typeof node) }; if (length <= 0) delete next.length; else next.length = length; return next;
+      });
+      number('startOffset', 'Start offset', 'mm', (n, ctx) => ctx.num((n as typeof node).startOffset ?? 0.5), (n, startOffset) => ({ ...(n as typeof node), startOffset: Math.max(0, startOffset) }));
+      number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      out.push({
+        kind: 'choice', key: 'end', label: 'Entry end',
+        options: CRUSH_RIB_END_OPTIONS,
+        get: ns => self<typeof node>(ns).end ?? '+',
+        set: (ns, v) => {
+          const next = { ...self<typeof node>(ns) };
+          if (v === '-') next.end = '-'; else delete next.end;
           return replace(ns, i, next);
         },
       });

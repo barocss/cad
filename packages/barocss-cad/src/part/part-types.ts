@@ -55,6 +55,7 @@ import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-sectio
 import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-curve.js';
 import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } from '../features/surface-emboss.js';
 import type { FaceDomeDirection, FaceDomeReport, FaceDomeShape } from '../features/face-dome.js';
+import type { CrushRibProfile, CrushRibReport } from '../features/crush-rib.js';
 import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
@@ -329,6 +330,21 @@ export type CadPartFeature = Base & (
     readonly direction?: FaceDomeDirection;
     readonly inset?: CadPartDim;
     readonly continuous?: boolean;
+  }
+  /** Press-fit bore crush ribs equally spaced inside an internal cylindrical bore (#2808). */
+  | {
+    readonly kind: 'crush-rib';
+    readonly target: string;
+    readonly face: string;
+    readonly count?: number;
+    readonly profile?: CrushRibProfile;
+    readonly height?: CadPartDim;
+    readonly width?: CadPartDim;
+    readonly leadIn?: CadPartDim;
+    readonly length?: CadPartDim;
+    readonly startOffset?: CadPartDim;
+    readonly angle?: number;
+    readonly end?: '+' | '-';
   }
   /**
    * A face fillet of constant `radius` between two planar faces that need not touch (a step, a chamfer or a groove
@@ -1118,6 +1134,7 @@ export interface CadPartOutput {
   /** Thread form, start offset, and optional ISO tolerance class metadata on threaded parts/faces. */
   readonly thread?: CadPartThreadMetadata;
   readonly dome?: FaceDomeReport;
+  readonly crushRib?: CrushRibReport;
   /** Non-fatal modeling diagnostics (e.g. a feature pattern whose copies miss the target solid). */
   readonly diagnostics?: readonly CadPartOutputDiagnostic[];
 }
@@ -1224,6 +1241,7 @@ export interface Part {
   readonly bead?: BeadReport;
   readonly thread?: CadPartThreadMetadata;
   readonly dome?: FaceDomeReport;
+  readonly crushRib?: CrushRibReport;
   /** Internal patternable steps extracted by feature builders (holes, blind drills, ribs, reliefs, enclosure features). */
   readonly patternSteps?: readonly PatternStep[];
   /** Internal coaxial drill axis used to bundle coaxial counterbores into hole pattern steps. */

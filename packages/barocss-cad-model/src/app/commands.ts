@@ -813,6 +813,73 @@ const FACE_DOME_FIELDS: Field[] = [
   { key: 'style', label: 'Style', kind: 'choice', options: FACE_DOME_STYLE_OPTIONS },
 ];
 const FACE_DOME_DEFAULTS: Values = { height: 5, shape: 'elliptical', direction: 'convex', inset: 0, style: 'continuous' };
+const CRUSH_RIB_PROFILE_OPTIONS = [
+  { value: 'pointed', label: 'Pointed (triangular)' },
+  { value: 'flat', label: 'Flat (trapezoidal)' },
+] as const;
+const CRUSH_RIB_END_OPTIONS = [
+  { value: '+', label: 'The + end' },
+  { value: '-', label: 'The − end' },
+] as const;
+const CRUSH_RIB_FIELDS: readonly Field[] = [
+  { key: 'profile', label: 'Profile', kind: 'choice', options: CRUSH_RIB_PROFILE_OPTIONS },
+  { key: 'count', label: 'Ribs', kind: 'count', min: 3, max: 12 },
+  { key: 'height', label: 'Protrusion', kind: 'mm', min: 0.1, max: 5, step: 0.1 },
+  { key: 'width', label: 'Base width', kind: 'mm', min: 0.3, max: 10, step: 0.1 },
+  { key: 'leadIn', label: 'Lead-in chamfer', kind: 'mm', min: 0, max: 10, step: 0.2 },
+  { key: 'len', label: 'Length (0: auto)', kind: 'mm', min: 0, step: 1 },
+  { key: 'startOffset', label: 'Start offset', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'end', label: 'Entry end', kind: 'choice', options: CRUSH_RIB_END_OPTIONS },
+];
+const CRUSH_RIB_DEFAULTS: Values = {
+  profile: 'pointed',
+  count: 3,
+  height: 0.5,
+  width: 1.2,
+  leadIn: 1.2,
+  len: 0,
+  startOffset: 0.5,
+  angle: 0,
+  end: '+',
+};
+
+function crushRibFaceOf(ctx: Ctx) {
+  const t = threadFaceOf(ctx);
+  if (typeof t === 'string') return 'Pick one internal cylindrical bore face (boss hole or bearing pocket) for crush ribs.';
+  if (t.external) return 'Crush ribs require an internal cylindrical bore face, not an external shaft.';
+  return t;
+}
+
+function buildCrushRib(ctx: Ctx, v: Values): StudioDoc {
+  const t = crushRibFaceOf(ctx);
+  if (typeof t === 'string') throw refusal('VALUE', t);
+  const profile = v.profile === 'flat' ? 'flat' as const : 'pointed' as const;
+  const count = Math.max(3, Math.min(12, Math.round(Number(v.count ?? 3))));
+  const height = Number(v.height ?? 0.5);
+  const width = Number(v.width ?? 1.2);
+  const leadIn = Math.max(0, Number(v.leadIn ?? 1.2));
+  const len = Number(v.len ?? 0);
+  const startOffset = Math.max(0, Number(v.startOffset ?? 0.5));
+  const angle = Number(v.angle ?? 0);
+  const end = v.end === '-' ? '-' as const : '+' as const;
+  if (!(height > 0 && width > 0)) throw refusal('VALUE', 'Give positive crush rib protrusion and base width.');
+  const node: ModelNode = {
+    kind: 'crush-rib',
+    parent: refOf(t.body),
+    face: t.face,
+    count,
+    profile,
+    height,
+    width,
+    leadIn,
+    ...(len > 0 ? { length: len } : {}),
+    ...(startOffset !== 0.5 ? { startOffset } : {}),
+    ...(angle !== 0 ? { angle } : {}),
+    ...(end === '-' ? { end } : {}),
+  };
+  return withNode(ctx.doc, node);
+}
 
 const HOLE_TYPE_BASE_OPTIONS = [
   { value: 'through', label: 'Through' },
@@ -1337,6 +1404,69 @@ const allCommands: Command[] = [
       ];
     },
     build: buildFaceDome,
+  },
+  {
+    id: 'crush-rib', label: 'Crush rib', icon: 'cad-crush-rib',
+    hint: 'Add 3–12 equally spaced press-fit retention crush ribs (with entry lead-in ramps) inside a picked cylindrical bore',
+    group: 'modify', keywords: 'crush rib plastic press fit bore boss pin bearing retention interference mold',
+    available: ctx => { const t = crushRibFaceOf(ctx); return typeof t === 'string' ? no(t) : ok; },
+    fields: () => CRUSH_RIB_FIELDS,
+    defaults: () => ({ ...CRUSH_RIB_DEFAULTS }),
+    handles: (ctx, v) => {
+      const t = crushRibFaceOf(ctx); if (typeof t === 'string') return [];
+      const pick = ctx.selection.faces[0];
+      const ax = roundFaceAxis(t.body.mesh, pick.face);
+      if (!ax) return [];
+      const m = t.body.mesh, P = m.positions;
+      let tMin = Infinity, tMax = -Infinity;
+      for (let i = 0; i < m.faceOfVertex.length; i++) {
+        if (m.faceOfVertex[i] !== pick.face) continue;
+        const s = (P[3 * i] - ax.point[0]) * ax.dir[0] + (P[3 * i + 1] - ax.point[1]) * ax.dir[1] + (P[3 * i + 2] - ax.point[2]) * ax.dir[2];
+        if (s < tMin) tMin = s;
+        if (s > tMax) tMax = s;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return [];
+      const fromPlus = v.end !== '-';
+      const faceSpan = Math.max(0, tMax - tMin);
+      const rawLen = Number(v.len ?? 0);
+      const startOff = Math.max(0, Number(v.startOffset ?? 0.5));
+      const shownLen = Number.isFinite(rawLen) && rawLen > 0 ? Math.min(rawLen, Math.max(0, faceSpan - startOff)) : Math.max(0, faceSpan - startOff);
+      const sAt = fromPlus ? tMax - startOff - shownLen : tMin + startOff + shownLen;
+      const dir: V3 = fromPlus ? [-ax.dir[0], -ax.dir[1], -ax.dir[2]] : [ax.dir[0], ax.dir[1], ax.dir[2]];
+      const ref: V3 = Math.abs(ax.dir[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const rx = ref[1] * ax.dir[2] - ref[2] * ax.dir[1];
+      const ry = ref[2] * ax.dir[0] - ref[0] * ax.dir[2];
+      const rz = ref[0] * ax.dir[1] - ref[1] * ax.dir[0];
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      const er: V3 = [rx / rLen, ry / rLen, rz / rLen];
+      const h = Number(v.height ?? 0.5);
+      const midS = (tMin + tMax) * 0.5;
+      const atLen: V3 = [
+        ax.point[0] + ax.dir[0] * sAt + er[0] * (t.radius - h),
+        ax.point[1] + ax.dir[1] * sAt + er[1] * (t.radius - h),
+        ax.point[2] + ax.dir[2] * sAt + er[2] * (t.radius - h),
+      ];
+      const atH: V3 = [
+        ax.point[0] + ax.dir[0] * midS + er[0] * (t.radius - h),
+        ax.point[1] + ax.dir[1] * midS + er[1] * (t.radius - h),
+        ax.point[2] + ax.dir[2] * midS + er[2] * (t.radius - h),
+      ];
+      return [
+        { key: 'height', at: atH, dir: [-er[0], -er[1], -er[2]], min: 0.1, max: r1(t.radius * 0.45), step: 0.1 },
+        { key: 'len', at: atLen, dir, min: 0, max: faceSpan > 0 ? r1(faceSpan) : undefined, step: 0.5 },
+      ];
+    },
+    steps: (ctx, v) => {
+      const t = crushRibFaceOf(ctx);
+      if (typeof t === 'string') return [{ label: 'Bore', text: t, done: false }];
+      const h = Number(v.height ?? 0.5);
+      const effId = Math.max(0, 2 * (t.radius - h));
+      return [
+        { label: 'Bore', text: `Internal bore Ø${+(2 * t.radius).toFixed(2)} mm`, done: true },
+        { label: 'Crush ribs', text: `${v.count ?? 3} × ${v.profile === 'flat' ? 'flat' : 'pointed'} · effective pin Ø${+effId.toFixed(2)} mm`, done: true },
+      ];
+    },
+    build: buildCrushRib,
   },
   {
     id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round the picked flat top of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',
