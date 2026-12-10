@@ -252,6 +252,19 @@ export interface SnapGrooveNode {
   leadIn?: Dim;
   angle?: number;
 }
+export interface KeyholeSlotNode {
+  kind: 'keyhole-slot';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  style?: 'through' | 'stepped';
+  headDiameter: Dim;
+  neckWidth: Dim;
+  slotLength: Dim;
+  depth?: Dim;
+  ledgeThickness?: Dim;
+  angle?: number;
+}
 export interface FrameBasePlateNode {
   kind: 'frame-base-plate';
   parent: BodyRef;
@@ -715,7 +728,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
-  | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';

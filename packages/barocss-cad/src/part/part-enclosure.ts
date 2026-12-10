@@ -4,6 +4,7 @@ import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
   buildEnclosureWebTools,
+  buildKeyholeSlotTools,
   buildLipGrooveTool,
   buildLivingHingeTools,
   buildMountingBossTools,
@@ -14,6 +15,7 @@ import {
   buildVentCutoutTools,
   resolveEnclosureFaceFrame,
   worldToFrame2D,
+  type KeyholeSlotStyle,
   type LipGrooveMode,
   type LipGrooveSide,
   type LivingHingePattern,
@@ -561,6 +563,55 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           parts: [{
             solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-groove', fail),
             patternSteps: [{ op: built.operation, solid: toolSolid }],
+          }],
+        };
+      };
+    }
+
+    case 'keyhole-slot': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'keyhole-slot target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'keyhole-slot requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const style = (f.style ?? 'through') as KeyholeSlotStyle;
+      if (style !== 'through' && style !== 'stepped') {
+        fail('PARAMETER', `keyhole-slot style must be through or stepped (got ${String(style)})`);
+      }
+      const headDiameter = dim(f.headDiameter as CadPartDim, 'headDiameter', true);
+      const neckWidth = dim(f.neckWidth as CadPartDim, 'neckWidth', true);
+      const slotLength = dim(f.slotLength as CadPartDim, 'slotLength', true);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const ledgeThickness = f.ledgeThickness === undefined ? 2 : dim(f.ledgeThickness as CadPartDim, 'ledgeThickness', style === 'stepped');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'keyhole-slot angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'keyhole-slot target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const built = buildKeyholeSlotTools(
+          brep,
+          frame,
+          { center, style, headDiameter, neckWidth, slotLength, depth, ledgeThickness, angleDeg },
+          at,
+          fail,
+        );
+        let acc: Solid = source.solid;
+        const patternSteps: PatternStep[] = [];
+        for (let i = 0; i < built.cutters.length; i++) {
+          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
+          acc = boolean(acc, cutterSolid, 'difference', `${at}_kh${i}`);
+          patternSteps.push({ op: 'difference', solid: cutterSolid });
+        }
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'keyhole-slot', fail),
+            patternSteps,
           }],
         };
       };

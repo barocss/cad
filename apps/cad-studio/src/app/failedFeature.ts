@@ -55,6 +55,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'lip-groove',
   'snap-fit',
   'snap-groove',
+  'keyhole-slot',
   'weld-bead',
   'end-cap',
   'gusset',
