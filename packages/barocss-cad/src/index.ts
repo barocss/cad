@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeWireDrawingSachs,
+  type WireDrawingSachsInput,
+  type WireDrawingSachsResult,
+} from './analysis/manufacturing-wire-drawing-sachs.js';
