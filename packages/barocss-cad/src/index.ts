@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRequiredAnchorBondLengthM,
+  analyzePrestressedRockAnchor,
+  type AnchorGroundType,
+  type PrestressedAnchorInput,
+  type PrestressedAnchorResult,
+} from './analysis/prestressed-rock-anchor-tieback.js';
