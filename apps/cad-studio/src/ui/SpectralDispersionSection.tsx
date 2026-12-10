@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InspectorSection, MetricCard, MetricGrid } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -8,10 +9,12 @@ import {
   evaluateSpectralDispersionPanel,
   type SpectralGlassId,
 } from './spectralFdtdMbdPanelModel';
+import { SellmeierSpectralSection } from './SellmeierSpectralSection';
 
 const RAY_COLORS = ['#818cf8', '#38bdf8', '#4ade80', '#facc15', '#fb923c', '#f87171'] as const;
 
 export function SpectralDispersionSection() {
+  const [dispMode, setDispMode] = useState<'cauchy' | 'sellmeier'>('cauchy');
   const [glassId, setGlassId] = useState<SpectralGlassId>('n-sf11');
   const [angleDeg, setAngleDeg] = useState<number>(42);
   const [thickMm, setThickMm] = useState<number>(25);
@@ -33,6 +36,30 @@ export function SpectralDispersionSection() {
 
   return (
     <div className="flex flex-col gap-2.5" data-spectral-dispersion-panel="true">
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={dispMode === 'cauchy' ? 'secondary' : 'outline'}
+          onClick={() => setDispMode('cauchy')}
+          data-cad-tab="optics-sub-cauchy"
+        >
+          Cauchy Fan
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={dispMode === 'sellmeier' ? 'secondary' : 'outline'}
+          onClick={() => setDispMode('sellmeier')}
+          data-cad-tab="optics-sub-sellmeier"
+        >
+          Sellmeier GPU
+        </Button>
+      </div>
+      {dispMode === 'sellmeier' ? (
+        <SellmeierSpectralSection />
+      ) : (
+      <>
       <InspectorSection
         title="Cauchy Spectral Dispersion &amp; Fresnel"
         meta={
@@ -157,6 +184,8 @@ export function SpectralDispersionSection() {
             value={`${((res.samples[2]?.fresnelReflectance ?? 0) * 100).toFixed(2)}%`}
           />
         </MetricGrid>
+      )}
+      </>
       )}
     </div>
   );
