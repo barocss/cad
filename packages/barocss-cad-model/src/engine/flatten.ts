@@ -230,6 +230,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       parent: ref(node.parent),
       face: name(node.face),
     };
+    case 'sheet-lofted-flange': return {
+      ...node,
+      sketchA: node.sketchA + k,
+      sketchB: node.sketchB + k,
+    };
     case 'sheet-perforate': return {
       ...node,
       parent: ref(node.parent),

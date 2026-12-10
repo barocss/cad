@@ -54,6 +54,53 @@ const SHEET_GUSSET_DEFAULTS: Values = {
   spacing: 16,
   offset: 0,
 };
+
+const SHEET_LOFTED_SHAPE_OPTIONS = [
+  { value: 'square-to-round', label: 'Square to round' },
+  { value: 'round-to-round', label: 'Round to round (cone)' },
+  { value: 'square-to-square', label: 'Square to square (hopper)' },
+];
+const SHEET_LOFTED_FORMING_OPTIONS = [
+  { value: 'bent', label: 'Bent (press-brake)' },
+  { value: 'formed', label: 'Formed (smooth roll)' },
+];
+const SHEET_LOFTED_SIDE_OPTIONS = [
+  { value: 'outside', label: 'Outside' },
+  { value: 'inside', label: 'Inside' },
+  { value: 'midplane', label: 'Midplane' },
+];
+const SHEET_LOFTED_COMMON_FIELDS: readonly Field[] = [
+  { key: 't', label: 'Thickness', kind: 'mm', min: 0.2, max: 20, step: 0.5 },
+  { key: 'r', label: 'Bend radius', kind: 'mm', min: 0, max: 50, step: 0.5 },
+  { key: 'forming', label: 'Forming', kind: 'choice', options: SHEET_LOFTED_FORMING_OPTIONS },
+  { key: 'facets', label: 'Facets / corner', kind: 'count', min: 1, max: 12, when: v => v.forming !== 'formed' },
+  { key: 'side', label: 'Thickness side', kind: 'choice', options: SHEET_LOFTED_SIDE_OPTIONS },
+  { key: 'seamGap', label: 'Seam gap (0: closed)', kind: 'mm', min: 0, max: 10, step: 0.5 },
+  { key: 'k', label: 'K-factor', kind: 'ratio', min: 0, max: 1, step: 0.02 },
+];
+const SHEET_LOFTED_SKETCH_FIELDS: Field[] = [...SHEET_LOFTED_COMMON_FIELDS];
+const SHEET_LOFTED_PRESET_FIELDS: Field[] = [
+  { key: 'shape', label: 'Transition', kind: 'choice', options: SHEET_LOFTED_SHAPE_OPTIONS },
+  { key: 'baseW', label: 'Base width / Ø', kind: 'mm', min: 8, step: 2 },
+  { key: 'baseD', label: 'Base depth', kind: 'mm', min: 8, step: 2, when: v => v.shape !== 'round-to-round' },
+  { key: 'topD', label: 'Top Ø / width', kind: 'mm', min: 6, step: 2 },
+  { key: 'height', label: 'Height', kind: 'mm', min: 4, step: 2 },
+  ...SHEET_LOFTED_COMMON_FIELDS,
+];
+const SHEET_LOFTED_DEFAULTS: Values = {
+  shape: 'square-to-round',
+  baseW: 60,
+  baseD: 60,
+  topD: 36,
+  height: 45,
+  t: 1.5,
+  r: 2,
+  forming: 'bent',
+  facets: 3,
+  side: 'outside',
+  seamGap: 1.0,
+  k: 0.44,
+};
 const SHEET_CONVERT_FIELDS: readonly Field[] = [
   { key: 'r', label: 'Bend radius (inner)', kind: 'mm', min: 0.1, step: 0.5 },
   { key: 'k', label: 'K-factor (0.5: estimate)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
@@ -1388,4 +1435,88 @@ export const sheetGussetCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function twoSelectedSketches(ctx: Parameters<Command['available']>[0]): [number, number] | null {
+  const sks = ctx.selection.sketches ?? [];
+  if (sks.length !== 2) return null;
+  const a = sks[0], b = sks[1];
+  if (a === b) return null;
+  const na = ctx.doc.nodes[a], nb = ctx.doc.nodes[b];
+  if (!na || !nb || (na.kind !== 'sketch' && na.kind !== 'driven-sketch') || (nb.kind !== 'sketch' && nb.kind !== 'driven-sketch')) return null;
+  return [a, b];
+}
+
+/**
+ * Sheet-Metal Lofted Flange (#2707): constant-thickness square-to-round / hopper / shroud transition
+ * between two selected sketches or via built-in parametric transition presets.
+ */
+export const sheetLoftedFlangeCommand: Command = {
+  id: 'sheet-lofted-flange', label: 'Lofted flange', icon: 'cad-sheet-lofted-flange', group: 'create',
+  keywords: 'sheet metal lofted flange bend transition square to round hopper cone funnel shroud',
+  hint: 'Build a constant-thickness sheet-metal transition (square-to-round, hopper, or between 2 sketches) with press-brake facets and optional seam gap',
+  available: () => ok,
+  fields: ctx => (twoSelectedSketches(ctx) ? SHEET_LOFTED_SKETCH_FIELDS : SHEET_LOFTED_PRESET_FIELDS),
+  defaults: () => SHEET_LOFTED_DEFAULTS,
+  handles: (ctx, v): HandleSpec[] => {
+    if (twoSelectedSketches(ctx)) return [];
+    const h = Number(v.height ?? 45), bw = Number(v.baseW ?? 60), td = Number(v.topD ?? 36);
+    if (![h, bw, td].every(Number.isFinite)) return [];
+    return [
+      { key: 'height', at: [0, 0, h], dir: [0, 0, 1], min: 4, step: 2 },
+      { key: 'baseW', at: [bw / 2, 0, 0], dir: [1, 0, 0], scale: 2, min: 8, step: 2 },
+      { key: 'topD', at: [td / 2, 0, h], dir: [1, 0, 0], scale: 2, min: 6, step: 2 },
+    ];
+  },
+  steps: (ctx, v) => {
+    const pair = twoSelectedSketches(ctx);
+    return pair
+      ? [{ label: 'Profiles', text: `2 selected sketches (${v.forming === 'formed' ? 'formed' : 'press-brake bent'})`, done: true }]
+      : [{ label: 'Transition', text: `${String(v.shape ?? 'square-to-round').replace(/-/g, ' ')} · H${v.height} · T${v.t} mm`, done: true }];
+  },
+  build: (ctx, v) => {
+    const thickness = Number(v.t), bendRadius = Number(v.r), kFactor = Number(v.k ?? 0.44);
+    const seamGap = Math.max(0, Number(v.seamGap ?? 0));
+    const forming = v.forming === 'formed' ? 'formed' as const : 'bent' as const;
+    const side = v.side === 'inside' || v.side === 'midplane' ? v.side : 'outside' as const;
+    const facetsPerQuarter = forming === 'bent' ? Math.max(1, Math.min(12, Math.round(Number(v.facets ?? 3)))) : undefined;
+    if (!(thickness > 0 && bendRadius >= 0 && kFactor >= 0 && kFactor <= 1)) {
+      throw refusal('SHEET_VALUE', 'Give positive thickness, non-negative bend radius, and K-factor in [0, 1].');
+    }
+    const pair = twoSelectedSketches(ctx);
+    let doc = ctx.doc;
+    let sketchA: number, sketchB: number;
+    if (pair) {
+      [sketchA, sketchB] = pair;
+    } else {
+      const baseW = Number(v.baseW), baseD = Number(v.baseD ?? baseW), topD = Number(v.topD), height = Number(v.height);
+      if (!(baseW >= 4 && baseD >= 4 && topD >= 4 && height >= 2)) {
+        throw refusal('SHEET_VALUE', 'Give positive base size, top size, and transition height.');
+      }
+      const shape = String(v.shape ?? 'square-to-round');
+      const skANode: ModelNode = shape === 'round-to-round'
+        ? { kind: 'sketch', profile: 'circle', center: [0, 0], radius: baseW / 2, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }
+        : { kind: 'sketch', profile: 'rectangle', min: [-baseW / 2, -baseD / 2], max: [baseW / 2, baseD / 2], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } };
+      const skBNode: ModelNode = shape === 'square-to-square'
+        ? { kind: 'sketch', profile: 'rectangle', min: [-topD / 2, -topD / 2], max: [topD / 2, topD / 2], plane: { origin: [0, 0, height], normal: [0, 0, 1], xAxis: [1, 0, 0] } }
+        : { kind: 'sketch', profile: 'circle', center: [0, 0], radius: topD / 2, plane: { origin: [0, 0, height], normal: [0, 0, 1], xAxis: [1, 0, 0] } };
+      sketchA = doc.nodes.length;
+      doc = withNode(doc, skANode);
+      sketchB = doc.nodes.length;
+      doc = withNode(doc, skBNode);
+    }
+    const node: ModelNode = {
+      kind: 'sheet-lofted-flange',
+      sketchA,
+      sketchB,
+      thickness,
+      bendRadius,
+      kFactor,
+      forming,
+      ...(facetsPerQuarter !== undefined ? { facetsPerQuarter } : {}),
+      side,
+      ...(seamGap > 0 ? { seamGap } : {}),
+    };
+    return withNode(doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

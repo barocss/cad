@@ -737,6 +737,20 @@ export const SheetGussetNodeSchema = NodeExtrasSchema.extend({
   offset: DimSchema.optional(),
 });
 
+export const SheetLoftedFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-lofted-flange'),
+  sketchA: NonNegativeIntSchema,
+  sketchB: NonNegativeIntSchema,
+  thickness: DimSchema,
+  bendRadius: DimSchema,
+  kFactor: FiniteNumberSchema.optional(),
+  bendTable: z.unknown().optional(),
+  forming: z.enum(['bent', 'formed']).optional(),
+  facetsPerQuarter: NonNegativeIntSchema.optional(),
+  side: z.enum(['outside', 'inside', 'midplane']).optional(),
+  seamGap: DimSchema.optional(),
+});
+
 export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-perforate'),
   parent: BodyRefSchema,
@@ -1012,6 +1026,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetDimpleNodeSchema,
   SheetConvertNodeSchema,
   SheetGussetNodeSchema,
+  SheetLoftedFlangeNodeSchema,
   SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,

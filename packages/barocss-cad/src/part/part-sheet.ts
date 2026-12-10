@@ -9,6 +9,11 @@ import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
 import { buildSheetConvert } from '../frame-sheet/sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from '../frame-sheet/sheet-gusset.js';
+import {
+  buildSheetLoftedFlange, SheetLoftedFlangeError,
+  type LoftedFlangeForming, type LoftedFlangeSide,
+} from '../frame-sheet/sheet-lofted-flange.js';
+import { sketchToWorldCurves } from '../features/surface-extrude.js';
 import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -86,6 +91,51 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail,
         });
         return { kind: 'solid', parts: [{ solid: p.solid, sheet: converted.sheet }] };
+      };
+    }
+    case 'sheet-lofted-flange': {
+      const skA = ref(f.sketchA, 'sketchA').result;
+      const skB = ref(f.sketchB, 'sketchB').result;
+      if (skA.kind !== 'sketch') fail('REFERENCE', `sketchA (${f.sketchA}) is not a sketch`);
+      if (skB.kind !== 'sketch') fail('REFERENCE', `sketchB (${f.sketchB}) is not a sketch`);
+      const T = dim(f.thickness as CadPartDim, 'thickness', true);
+      const R = dim(f.bendRadius as CadPartDim, 'bendRadius', false);
+      const K = f.kFactor as number | undefined;
+      const table = f.bendTable as BendTable | undefined;
+      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) {
+        fail('PARAMETER', 'kFactor must be a number from 0 to 1');
+      }
+      if (table !== undefined) {
+        const problem = bendTableProblem(table);
+        if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
+      }
+      const forming = (f.forming ?? 'bent') as LoftedFlangeForming;
+      if (forming !== 'bent' && forming !== 'formed') fail('PARAMETER', 'forming must be bent or formed');
+      const side = (f.side ?? 'outside') as LoftedFlangeSide;
+      if (side !== 'outside' && side !== 'inside' && side !== 'midplane') fail('PARAMETER', 'side must be outside, inside, or midplane');
+      const seamGap = f.seamGap === undefined ? 0 : dim(f.seamGap as CadPartDim, 'seamGap', false);
+      const facetsPerQuarter = f.facetsPerQuarter === undefined ? undefined : t.integer(f.facetsPerQuarter, 'facetsPerQuarter', 1, 12);
+      return () => {
+        try {
+          const curvesA = sketchToWorldCurves(`${at}_a`, skA as Extract<Result, { kind: 'sketch' }>);
+          const curvesB = sketchToWorldCurves(`${at}_b`, skB as Extract<Result, { kind: 'sketch' }>);
+          const out = buildSheetLoftedFlange({
+            id: at,
+            curvesA,
+            curvesB,
+            thickness: T,
+            bendRadius: R,
+            ...(table ? { bendTable: table } : { kFactor: K ?? 0.5 }),
+            forming,
+            side,
+            seamGap,
+            ...(facetsPerQuarter !== undefined ? { facetsPerQuarter } : {}),
+          });
+          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, sheet: out.sheet }] };
+        } catch (cause) {
+          if (cause instanceof SheetLoftedFlangeError) return fail(cause.refusal, cause.message);
+          throw cause;
+        }
       };
     }
     case 'sheet-gusset': {

@@ -90,6 +90,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   if (n.kind === 'surface-emboss' && n.sketches?.length) n.sketches = n.sketches.map(map);
   if (n.kind === 'split-face' && n.curveNode !== undefined) n.curveNode = map(n.curveNode);
   if (n.kind === 'sweep-curve' && n.pathNode !== undefined) n.pathNode = map(n.pathNode);
+  if (n.kind === 'sheet-lofted-flange') {
+    (n as { sketchA: number }).sketchA = map(n.sketchA);
+    (n as { sketchB: number }).sketchB = map(n.sketchB);
+  }
   if (n.kind === 'bearing') {
     (n as { shaft: number }).shaft = map(n.shaft);
     if (n.housing !== undefined) (n as { housing: number }).housing = map(n.housing);

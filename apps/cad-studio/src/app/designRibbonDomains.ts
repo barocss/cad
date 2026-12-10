@@ -132,7 +132,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
   ],
   sheet: [
     { label: 'Base', ids: ['sheet-plate', 'sheet-profile', 'sheet-convert'] },
-    { label: 'Bend', ids: ['sheet-flange', 'sheet-bend', 'sheet-hem', 'sheet-jog', 'sheet-path-flange', 'sheet-gusset', 'sheet-corner-relief'] },
+    { label: 'Bend', ids: ['sheet-flange', 'sheet-bend', 'sheet-hem', 'sheet-jog', 'sheet-path-flange', 'sheet-lofted-flange', 'sheet-gusset', 'sheet-corner-relief'] },
     { label: 'Form', ids: ['sheet-bead', 'sheet-louver', 'sheet-dimple', 'sheet-perforate'] },
     { label: 'Joinery', ids: ['tab-and-slot', 'finger-joint', 'dogbone'] },
   ],
@@ -229,6 +229,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'sheet-hem': 'Hem',
   'sheet-jog': 'Jog',
   'sheet-path-flange': 'Path Flange',
+  'sheet-lofted-flange': 'Lofted Flange',
   'sheet-gusset': 'Gusset',
   'sheet-corner-relief': 'Relief',
   'sheet-bead': 'Bead',

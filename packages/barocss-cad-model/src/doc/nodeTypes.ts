@@ -788,6 +788,19 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       offset?: Dim;
     }
   | {
+      kind: 'sheet-lofted-flange';
+      sketchA: number;
+      sketchB: number;
+      thickness: Dim;
+      bendRadius: Dim;
+      kFactor?: number;
+      bendTable?: BendTable;
+      forming?: 'bent' | 'formed';
+      facetsPerQuarter?: number;
+      side?: 'outside' | 'inside' | 'midplane';
+      seamGap?: Dim;
+    }
+  | {
       kind: 'sheet-perforate';
       parent: BodyRef;
       face: string;

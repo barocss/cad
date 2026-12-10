@@ -20,6 +20,15 @@ const SHEET_GUSSET_STYLE_CHOICE_OPTIONS = [
   { value: 'stamped', label: 'Stamped (hollow back)' },
   { value: 'solid', label: 'Solid rib' },
 ] as const;
+const SHEET_LOFTED_FORMING_CHOICE_OPTIONS = [
+  { value: 'bent', label: 'Bent (press-brake)' },
+  { value: 'formed', label: 'Formed (smooth roll)' },
+] as const;
+const SHEET_LOFTED_SIDE_CHOICE_OPTIONS = [
+  { value: 'outside', label: 'Outside' },
+  { value: 'inside', label: 'Inside' },
+  { value: 'midplane', label: 'Midplane' },
+] as const;
 const DIMPLE_SHAPE_CHOICE_OPTIONS = [
   { value: 'round', label: 'Round' },
   { value: 'rectangle', label: 'Rectangle' },
@@ -908,6 +917,29 @@ export function editFieldsMechanical(
         number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as G).spacing ?? 16), (n, v) => ({ ...(n as G), spacing: Math.max(2, v) }));
       }
       number('offset', 'Offset', 'mm', (n, ctx) => (n as G).offset !== undefined ? ctx.num((n as G).offset!) : 0, (n, v) => ({ ...(n as G), offset: v }));
+      return out;
+    }
+    case 'sheet-lofted-flange': {
+      type LF = Extract<ModelNode, { kind: 'sheet-lofted-flange' }>;
+      out.push({
+        kind: 'choice', key: 'forming', label: 'Forming',
+        options: SHEET_LOFTED_FORMING_CHOICE_OPTIONS,
+        get: n => self<LF>(n).forming ?? 'bent',
+        set: (n, v) => replace(n, i, { ...self<LF>(n), forming: v === 'formed' ? 'formed' : 'bent' }),
+      });
+      out.push({
+        kind: 'choice', key: 'side', label: 'Thickness side',
+        options: SHEET_LOFTED_SIDE_CHOICE_OPTIONS,
+        get: n => self<LF>(n).side ?? 'outside',
+        set: (n, v) => replace(n, i, { ...self<LF>(n), side: v === 'inside' || v === 'midplane' ? v : 'outside' }),
+      });
+      number('thickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as LF).thickness), (n, v) => ({ ...(n as LF), thickness: Math.max(0.2, v) }));
+      number('bendRadius', 'Bend radius', 'mm', (n, ctx) => ctx.num((n as LF).bendRadius), (n, v) => ({ ...(n as LF), bendRadius: Math.max(0, v) }));
+      if ((node.forming ?? 'bent') !== 'formed') {
+        number('facetsPerQuarter', 'Facets / corner', undefined, n => (n as LF).facetsPerQuarter ?? 3, (n, v) => ({ ...(n as LF), facetsPerQuarter: Math.max(1, Math.min(12, Math.round(v))) }), { min: 1, max: 12 });
+      }
+      number('seamGap', 'Seam gap', 'mm', (n, ctx) => (n as LF).seamGap !== undefined ? ctx.num((n as LF).seamGap!) : 0, (n, v) => ({ ...(n as LF), seamGap: Math.max(0, v) }));
+      number('kFactor', 'K-factor', undefined, n => (n as LF).kFactor ?? 0.44, (n, v) => ({ ...(n as LF), kFactor: Math.max(0, Math.min(1, v)) }));
       return out;
     }
     case 'sheet-perforate': {
