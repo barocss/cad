@@ -59,7 +59,7 @@ export function ReverseEngineeringLabPanel({
           onClick={() => setTab('hybrid-mesh')}
           cadTabId="reverse-hybrid-mesh"
         >
-          Mesh→CAD
+          Mesh
         </DockTab>
         <DockTab
           active={tab === 'point-cloud'}
