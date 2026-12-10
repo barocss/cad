@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeAmbLinearizedStiffness,
+  analyzeActiveMagneticBearing,
+  type ActiveMagneticBearingInput,
+  type ActiveMagneticBearingResult,
+} from './analysis/magnetic-bearing-active-amb.js';
