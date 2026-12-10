@@ -1,4 +1,4 @@
-import { transformBrep, type Brep } from '@barocss/cad';
+import { transformBrep, type Brep, type Curve, type Surface } from '@barocss/cad';
 import type { ProjectionItem } from './scene-types.js';
 
 export type Vec3 = readonly [number, number, number];
@@ -22,17 +22,107 @@ export interface ExplodedBrepsResult {
 
 const IDENTITY_3X3 = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
 
-function brepCentroid(brep: Brep): [number, number, number] {
+function pointsCentroid(points: Iterable<readonly [number, number, number]>): [number, number, number] {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const v of brep.vertices) {
-    const [x, y, z] = v.point;
+  for (const p of points) {
+    const x = p[0], y = p[1], z = p[2];
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
   if (!Number.isFinite(minX)) return [0, 0, 0];
   return [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+}
+
+function brepCentroid(brep: Brep): [number, number, number] {
+  return pointsCentroid(brep.vertices.map(v => v.point));
+}
+
+function meshCentroid(positions: ArrayLike<number>): [number, number, number] {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return [0, 0, 0];
+  return [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+}
+
+function surfaceCentroid(surface: Surface): [number, number, number] {
+  const pts: (readonly [number, number, number])[] = [];
+  for (const row of surface.controlPoints) {
+    for (const p of row) pts.push(p);
+  }
+  return pointsCentroid(pts);
+}
+
+function translateCurve(curve: Curve, offset: Vec3): Curve {
+  return {
+    ...curve,
+    controlPoints: curve.controlPoints.map(p => [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]] as [number, number, number]),
+  };
+}
+
+function translateSurface(surface: Surface, offset: Vec3): Surface {
+  return {
+    ...surface,
+    controlPoints: surface.controlPoints.map(row =>
+      row.map(p => [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]] as [number, number, number]),
+    ),
+  };
+}
+
+function translatePositions(positions: ArrayLike<number>, offset: Vec3): Float64Array {
+  const out = new Float64Array(positions.length);
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    out[i] = positions[i] + offset[0];
+    out[i + 1] = positions[i + 1] + offset[1];
+    out[i + 2] = positions[i + 2] + offset[2];
+  }
+  return out;
+}
+
+function computeRadialOffsets(
+  centroids: readonly (readonly [number, number, number])[],
+  options: ExplodeOptions,
+): { offsets: Vec3[]; center: [number, number, number] } {
+  const factor = options.explodeFactor ?? 0.5;
+  if (!Number.isFinite(factor) || factor < 0) throw new Error('explodeFactor must be finite and non-negative.');
+  const coincidentStep = options.coincidentStep ?? 10;
+
+  const center: [number, number, number] = options.center
+    ? [options.center[0], options.center[1], options.center[2]]
+    : [
+      centroids.reduce((s, c) => s + c[0], 0) / centroids.length,
+      centroids.reduce((s, c) => s + c[1], 0) / centroids.length,
+      centroids.reduce((s, c) => s + c[2], 0) / centroids.length,
+    ];
+
+  if (options.offsets && options.offsets.length !== centroids.length) {
+    throw new Error('Explicit explode offsets must match the number of input B-reps.');
+  }
+
+  let coincidentCount = 0;
+  const offsets: Vec3[] = centroids.map((c, i) => {
+    if (options.offsets) {
+      const o = options.offsets[i];
+      if (!o || o.length !== 3 || !o.every(Number.isFinite)) throw new Error('Explode offsets must be finite 3D vectors.');
+      return [o[0], o[1], o[2]];
+    }
+    const dx = c[0] - center[0];
+    const dy = c[1] - center[1];
+    const dz = c[2] - center[2];
+    if (Math.hypot(dx, dy, dz) < 1e-6 && centroids.length > 1) {
+      const step = (++coincidentCount) * coincidentStep * factor;
+      return [0, 0, step];
+    }
+    return [dx * factor, dy * factor, dz * factor];
+  });
+  return { offsets, center };
 }
 
 /**
@@ -42,39 +132,8 @@ function brepCentroid(brep: Brep): [number, number, number] {
  */
 export function explodeBreps(breps: readonly Brep[], options: ExplodeOptions = {}): ExplodedBrepsResult {
   if (!breps.length) return { breps: [], offsets: [], center: [0, 0, 0] };
-  const factor = options.explodeFactor ?? 0.5;
-  if (!Number.isFinite(factor) || factor < 0) throw new Error('explodeFactor must be finite and non-negative.');
-  const coincidentStep = options.coincidentStep ?? 10;
-
   const centroids = breps.map(brepCentroid);
-  const center: [number, number, number] = options.center
-    ? [options.center[0], options.center[1], options.center[2]]
-    : [
-      centroids.reduce((s, c) => s + c[0], 0) / centroids.length,
-      centroids.reduce((s, c) => s + c[1], 0) / centroids.length,
-      centroids.reduce((s, c) => s + c[2], 0) / centroids.length,
-    ];
-
-  if (options.offsets && options.offsets.length !== breps.length) {
-    throw new Error('Explicit explode offsets must match the number of input B-reps.');
-  }
-
-  let coincidentCount = 0;
-  const offsets: Vec3[] = breps.map((_, i) => {
-    if (options.offsets) {
-      const o = options.offsets[i];
-      if (!o || o.length !== 3 || !o.every(Number.isFinite)) throw new Error('Explode offsets must be finite 3D vectors.');
-      return [o[0], o[1], o[2]];
-    }
-    const dx = centroids[i][0] - center[0];
-    const dy = centroids[i][1] - center[1];
-    const dz = centroids[i][2] - center[2];
-    if (Math.hypot(dx, dy, dz) < 1e-6 && breps.length > 1) {
-      const step = (++coincidentCount) * coincidentStep * factor;
-      return [0, 0, step];
-    }
-    return [dx * factor, dy * factor, dz * factor];
-  });
+  const { offsets, center } = computeRadialOffsets(centroids, options);
 
   const exploded = breps.map((brep, i) => {
     const offset = offsets[i];
@@ -84,26 +143,36 @@ export function explodeBreps(breps: readonly Brep[], options: ExplodeOptions = {
   return { breps: exploded, offsets, center };
 }
 
-/** Explode all 'brep' items inside a mixed ProjectionItem[] scene while preserving IDs and non-B-rep items. */
+/** Explode all visible geometry items ('brep', 'mesh', 'surface', 'curve') inside a mixed ProjectionItem[] scene immutably. */
 export function explodeProjectionItems(
   items: readonly ProjectionItem[],
   options: Omit<ExplodeOptions, 'offsets'> & { readonly itemOffsets?: Readonly<Record<string, Vec3>> } = {},
 ): ProjectionItem[] {
-  const brepIndices: number[] = [];
-  const breps: Brep[] = [];
+  const activeIndices: number[] = [];
+  const centroids: [number, number, number][] = [];
   items.forEach((item, idx) => {
-    if (item.kind === 'brep' && !item.hidden) {
-      brepIndices.push(idx);
-      breps.push(item.brep);
+    if (item.kind === 'hidden' || item.kind === 'empty' || item.hidden) return;
+    if (item.kind === 'brep') {
+      activeIndices.push(idx);
+      centroids.push(brepCentroid(item.brep));
+    } else if (item.kind === 'mesh') {
+      activeIndices.push(idx);
+      centroids.push(meshCentroid(item.positions));
+    } else if (item.kind === 'surface') {
+      activeIndices.push(idx);
+      centroids.push(surfaceCentroid(item.surface));
+    } else if (item.kind === 'curve') {
+      activeIndices.push(idx);
+      centroids.push(pointsCentroid(item.curve.controlPoints));
     }
   });
-  if (!breps.length) return [...items];
+  if (!activeIndices.length) return [...items];
 
   const explicitOffsets: Vec3[] | undefined = options.itemOffsets
-    ? brepIndices.map(idx => options.itemOffsets![items[idx].id] ?? [0, 0, 0])
+    ? activeIndices.map(idx => options.itemOffsets![items[idx].id] ?? [0, 0, 0])
     : undefined;
 
-  const { breps: moved } = explodeBreps(breps, {
+  const { offsets } = computeRadialOffsets(centroids, {
     explodeFactor: options.explodeFactor,
     center: options.center,
     coincidentStep: options.coincidentStep,
@@ -111,9 +180,19 @@ export function explodeProjectionItems(
   });
 
   const out = [...items];
-  brepIndices.forEach((idx, k) => {
+  activeIndices.forEach((idx, k) => {
+    const offset = offsets[k];
+    if (offset[0] === 0 && offset[1] === 0 && offset[2] === 0) return;
     const orig = items[idx];
-    if (orig.kind === 'brep') out[idx] = { ...orig, brep: moved[k] };
+    if (orig.kind === 'brep') {
+      out[idx] = { ...orig, brep: transformBrep(orig.brep, { matrix: IDENTITY_3X3, offset }) };
+    } else if (orig.kind === 'mesh') {
+      out[idx] = { ...orig, positions: translatePositions(orig.positions, offset) };
+    } else if (orig.kind === 'surface') {
+      out[idx] = { ...orig, surface: translateSurface(orig.surface, offset) };
+    } else if (orig.kind === 'curve') {
+      out[idx] = { ...orig, curve: translateCurve(orig.curve, offset) };
+    }
   });
   return out;
 }
