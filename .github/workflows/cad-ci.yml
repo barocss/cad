@@ -60,14 +60,34 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Cache built library artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .libbuild
+            packages/barocss-cad/dist
+            packages/barocss-cad-cae/dist
+            packages/barocss-cad-frames/dist
+            packages/barocss-cad-sheet/dist
+            packages/barocss-cad-parts/dist
+            packages/barocss-cad-interop/dist
+            packages/barocss-gpu/dist
+            packages/barocss-physics/dist
+            packages/barocss-cad-projection/dist
+            packages/barocss-viewer/dist
+            packages/barocss-cad-react/dist
+          key: libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
+            libbuild-${{ runner.os }}-
       - run: pnpm build:library
       - name: Build apps and verify docs samples in parallel
         run: |
-          node scripts/ci-parallel.mjs --concurrency=4 \
+          node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-studio::pnpm --filter @barocss/cad-studio-app exec vite build" \
-            "cad-viewer::pnpm build:viewer" \
+            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples" \
             "casual-studio::pnpm build:casual" \
-            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples"
+            "cad-viewer::pnpm build:viewer"
 
   docs:
     runs-on: ubuntu-latest
@@ -143,15 +163,15 @@ jobs:
       - run: pnpm --filter @barocss/cad-projection check:coverage
       - name: Run unit and integration test suites in parallel
         run: |
-          node scripts/ci-parallel.mjs --concurrency=4 \
-            "ci-parallel::node --test scripts/ci-parallel.test.mjs" \
-            "ai-eval::pnpm test:ai-eval" \
-            "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
+          node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs" \
-            "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
+            "cad-react::pnpm --filter @barocss/cad-react test" \
+            "ai-eval::pnpm test:ai-eval" \
             "cad-model::pnpm --filter @barocss/cad-model test api-variable-fillet" \
+            "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
+            "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
             "physics::pnpm --filter @barocss/physics test" \
-            "cad-react::pnpm --filter @barocss/cad-react test"
+            "ci-parallel::node --test scripts/ci-parallel.test.mjs"
 
   test-projection:
     runs-on: ubuntu-latest
@@ -159,7 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -170,5 +190,5 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Run cad-projection test shard ${{ matrix.shard }}/2
-        run: TEST_CONCURRENCY=2 pnpm --filter @barocss/cad-projection test -- --shard=${{ matrix.shard }}/2
+      - name: Run cad-projection test shard ${{ matrix.shard }}/4
+        run: TEST_CONCURRENCY=2 pnpm --filter @barocss/cad-projection test -- --shard=${{ matrix.shard }}/4

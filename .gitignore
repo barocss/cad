@@ -48,6 +48,7 @@ web_modules/
 # TypeScript cache
 *.tsbuildinfo
 .tsbuild/
+.libbuild/
 
 # Optional npm cache directory
 .npm

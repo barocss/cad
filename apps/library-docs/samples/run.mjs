@@ -44,7 +44,7 @@ const exactExportsPlugin = {
 const out = mkdtempSync(join(tmpdir(), 'library-docs-samples-'));
 try {
   await build({
-    entryPoints: tests.map(f => join(here, f)), outdir: out, bundle: true, platform: 'node', format: 'esm', target: 'node22',
+    entryPoints: tests.map(f => join(here, f)), outdir: out, bundle: true, splitting: true, platform: 'node', format: 'esm', target: 'node22',
     // (The samples' own paths, import.meta.dirname among them, stay as written: the bundles are told where they came from.)
     define: { 'import.meta.dirname': JSON.stringify(here) },
     alias,
