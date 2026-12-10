@@ -33,6 +33,122 @@ import { splitNormalComponentsField } from './splitNormalComponents';
 
 type OpenSweepRail = { degree: number; controlPoints: readonly unknown[]; knots: readonly number[]; weights: readonly number[] };
 
+const AXIS_XYZ_OPTIONS = axes(['x', 'y', 'z']);
+const PLANE_PLACEMENT_OPTIONS = [{ value: 'ratio', label: 'Ratio (0–1)' }, { value: 'distance', label: 'Distance (mm)' }] as const;
+const MEASURE_FROM_OPTIONS = [{ value: 'start', label: 'Start' }, { value: 'end', label: 'End' }] as const;
+const TANGENT_FLIP_OPTIONS = [{ value: 'forward', label: 'Along tangent (+T)' }, { value: 'flipped', label: 'Flipped (−T)' }] as const;
+const OPPOSITE_FLIP_OPTIONS = [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Opposite / Flipped' }] as const;
+const ANGLE_FLIP_OPTIONS = [{ value: 'forward', label: 'Forward (+angle)' }, { value: 'flipped', label: 'Reversed (−angle)' }] as const;
+const DEFAULT_FLIP_OPTIONS = [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }] as const;
+const MIDPLANE_BRANCH_OPTIONS = [{ value: 'primary', label: 'Internal / primary' }, { value: 'alternate', label: 'Alternate (orthogonal)' }] as const;
+const THIN_EXTRUDE_SIDE_OPTIONS = [
+  { value: 'one-side', label: 'One side' },
+  { value: 'other-side', label: 'Other side' },
+  { value: 'symmetric', label: 'Symmetric' },
+] as const;
+const THIN_EXTRUDE_CAP_OPTIONS = [
+  { value: 'miter', label: 'Miter' },
+  { value: 'round', label: 'Round' },
+  { value: 'square', label: 'Square' },
+] as const;
+const REVOLVE_DIRECTION_OPTIONS = [
+  { value: 'one-side', label: 'One side' },
+  { value: 'symmetric', label: 'Symmetric' },
+  { value: 'two-sided', label: 'Two-sided' },
+] as const;
+const BEND_TOWARD_OPTIONS = [
+  { value: 'x', label: '+X' },
+  { value: '-x', label: '−X' },
+  { value: 'y', label: '+Y' },
+  { value: '-y', label: '−Y' },
+] as const;
+const FILLET_RADIUS_MODE_OPTIONS = [{ value: 'constant', label: 'Constant' }, { value: 'varying', label: 'Varying' }] as const;
+const OVERFLOW_ROLL_OPTIONS = [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }] as const;
+const KEEP_EDGE_OPTIONS = [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] as const;
+const CHAMFER_PROFILE_OPTIONS = [
+  { value: 'equal', label: 'Equal (45°)' },
+  { value: 'two-distance', label: 'Two distances' },
+  { value: 'distance-angle', label: 'Distance & angle' },
+] as const;
+const NO_YES_DEFAULT_FLIPPED_OPTIONS = [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }] as const;
+const THICKEN_SIDE_OPTIONS = [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }] as const;
+const EMBOSS_ENGRAVE_OPTIONS = [{ value: 'emboss', label: 'Emboss' }, { value: 'engrave', label: 'Engrave' }] as const;
+const TEXT_ORIENTATION_OPTIONS = [{ value: 'auto', label: 'Longer side' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] as const;
+const PLACE_ORIENTATION_OPTIONS = [{ value: 'flush', label: 'Flush (opposing)' }, { value: 'coplanar', label: 'Coplanar (same side)' }] as const;
+const PLACE_LINEUP_OPTIONS = [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }] as const;
+const OUTWARD_FLIPPED_OPTIONS = [{ value: 'no', label: 'Outward' }, { value: 'yes', label: 'Flipped' }] as const;
+const CURVE_PATTERN_MODE_OPTIONS = [{ value: 'count', label: 'Count' }, { value: 'spacing', label: 'Spacing (mm)' }, { value: 'ratios', label: 'Ratios' }] as const;
+const CURVE_PATTERN_ORIENTATION_OPTIONS = [
+  { value: 'follow-tangent', label: 'Follow tangent (RMF)' },
+  { value: 'keep-orientation', label: 'Keep orientation' },
+  { value: 'surface-normal', label: 'Surface normal' },
+] as const;
+const PATTERN_RESULT_OPTIONS = [{ value: 'one', label: 'One body' }, { value: 'separate', label: 'Separate bodies' }] as const;
+const KEEP_TOOL_OPTIONS = [{ value: 'consume', label: 'Consume tool' }, { value: 'keep', label: 'Keep tool body' }] as const;
+const SPLIT_OUTPUT_SIDE_OPTIONS = [{ value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' }] as const;
+const LIP_GROOVE_MODE_OPTIONS = [{ value: 'lip', label: 'Lip' }, { value: 'groove', label: 'Groove' }] as const;
+const INNER_OUTER_OPTIONS = [{ value: 'inner', label: 'Inner' }, { value: 'outer', label: 'Outer' }] as const;
+const VENT_PATTERN_OPTIONS = [{ value: 'linear', label: 'Linear' }, { value: 'honeycomb', label: 'Honeycomb' }, { value: 'radial', label: 'Radial' }] as const;
+const WEB_PATTERN_OPTIONS = [
+  { value: 'grid', label: 'Grid' },
+  { value: 'cross', label: 'Cross (+)' },
+  { value: 'diagonal', label: 'Diagonal (×)' },
+  { value: 'radial', label: 'Radial spokes' },
+] as const;
+const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
+const CELL_GRID_SHAPE_OPTIONS = [
+  { value: 'diamond', label: 'Diamond' },
+  { value: 'hex', label: 'Hexagon' },
+  { value: 'square', label: 'Square' },
+  { value: 'circle', label: 'Circle' },
+] as const;
+const CELL_GRID_THROUGH_OPTIONS = [{ value: 'false', label: 'Blind pocket' }, { value: 'true', label: 'Through wall' }] as const;
+const CONTINUITY_C0_G1_OPTIONS = [{ value: 'C0', label: 'C0 (position)' }, { value: 'G1', label: 'G1 (tangent)' }] as const;
+const SURFACE_EXTENT_OPTIONS = [
+  { value: 'one', label: 'One side' },
+  { value: 'symmetric', label: 'Symmetric' },
+  { value: 'two', label: 'Two sides' },
+] as const;
+const SURFACE_NORMAL_FLIP_OPTIONS = [{ value: 'normal', label: 'Along normal' }, { value: 'flip', label: 'Flipped' }] as const;
+const SURFACE_REVOLVE_FLIP_OPTIONS = [{ value: 'normal', label: 'Counter-clockwise' }, { value: 'flip', label: 'Clockwise (flipped)' }] as const;
+const SURFACE_LOFT_TRANSITION_OPTIONS = [{ value: 'ruled', label: 'Ruled (linear)' }, { value: 'smooth', label: 'Smooth (cubic)' }] as const;
+const SURFACE_LOFT_CLOSED_OPTIONS = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed ring' }] as const;
+const SURFACE_SWEEP_ORIENTATION_OPTIONS = [
+  { value: 'perpendicular', label: 'Perpendicular (follow path)' },
+  { value: 'parallel', label: 'Parallel (keep angle)' },
+] as const;
+const OFFSET_SURFACE_FLIP_OPTIONS = [{ value: 'normal', label: 'Outward normal' }, { value: 'flip', label: 'Flipped (inward)' }] as const;
+const RULED_SURFACE_DIR_OPTIONS = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'tangent', label: 'Tangent' },
+  { value: 'direction', label: 'Direction vector' },
+] as const;
+const RULED_CORNER_OPTIONS = [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }] as const;
+const NO_YES_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
+const TRIM_KEEP_SIDE_OPTIONS = [
+  { value: 'positive', label: 'Positive (+normal)' },
+  { value: 'negative', label: 'Negative (-normal)' },
+  { value: 'outside', label: 'Outside tool' },
+  { value: 'inside', label: 'Inside tool' },
+  { value: 'both', label: 'Keep both split regions' },
+] as const;
+const EXTEND_SURFACE_MODE_OPTIONS = [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }] as const;
+const EXTEND_SURFACE_SIDE_OPTIONS = [
+  { value: 'u-max', label: 'U max' },
+  { value: 'u-min', label: 'U min' },
+  { value: 'v-max', label: 'V max' },
+  { value: 'v-min', label: 'V min' },
+] as const;
+const CAP_SURFACE_MODE_OPTIONS = [{ value: 'solid', label: 'Solid (close volume)' }, { value: 'sheet', label: 'Sheet (keep surface)' }] as const;
+const UNTRIM_SURFACE_MODE_OPTIONS = [{ value: 'internal', label: 'Internal holes' }, { value: 'all', label: 'All edges (full surface)' }] as const;
+const SUBD_STEPS_OPTIONS = [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }] as const;
+const POINT_CLOUD_COLORMAP_OPTIONS = [
+  { value: 'turbo', label: 'Turbo' },
+  { value: 'viridis', label: 'Viridis' },
+  { value: 'coolwarm', label: 'Cool-Warm' },
+  { value: 'grayscale', label: 'Grayscale' },
+] as const;
+
 function openNurbsRail(path: OpenSweepRail): boolean {
   if (path.degree < 3 || path.degree > 5) return false;
   const first = path.controlPoints[0], last = path.controlPoints.at(-1);
@@ -67,7 +183,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'mode',
         label: 'Position by',
-        options: [{ value: 'ratio', label: 'Ratio (0–1)' }, { value: 'distance', label: 'Distance (mm)' }],
+        options: PLANE_PLACEMENT_OPTIONS,
         get: n => self<typeof node>(n).distanceMm !== undefined ? 'distance' : 'ratio',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -101,7 +217,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'fromEnd',
         label: 'Measure from',
-        options: [{ value: 'start', label: 'Start' }, { value: 'end', label: 'End' }],
+        options: MEASURE_FROM_OPTIONS,
         get: n => self<typeof node>(n).fromEnd ? 'end' : 'start',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -115,7 +231,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Normal',
-        options: [{ value: 'forward', label: 'Along tangent (+T)' }, { value: 'flipped', label: 'Flipped (−T)' }],
+        options: TANGENT_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -144,7 +260,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Orientation',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Opposite / Flipped' }],
+        options: OPPOSITE_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -165,7 +281,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Direction',
-        options: [{ value: 'forward', label: 'Forward (+angle)' }, { value: 'flipped', label: 'Reversed (−angle)' }],
+        options: ANGLE_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -182,7 +298,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Normal',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: DEFAULT_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -199,7 +315,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'alternate',
         label: 'Bisector',
-        options: [{ value: 'primary', label: 'Internal / primary' }, { value: 'alternate', label: 'Alternate (orthogonal)' }],
+        options: MIDPLANE_BRANCH_OPTIONS,
         get: n => self<typeof node>(n).alternate ? 'alternate' : 'primary',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -213,7 +329,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Normal',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: DEFAULT_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -231,7 +347,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Normal',
-        options: [{ value: 'forward', label: 'Default' }, { value: 'flipped', label: 'Flipped' }],
+        options: DEFAULT_FLIP_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'flipped' : 'forward',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -286,21 +402,13 @@ export function editFieldsCore(
       number('wallThickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).wallThickness), (n, wallThickness) => (wallThickness > 0 ? { ...(n as typeof node), wallThickness } : n));
       out.push({
         kind: 'choice', key: 'wallSide', label: 'Side',
-        options: [
-          { value: 'one-side', label: 'One side' },
-          { value: 'other-side', label: 'Other side' },
-          { value: 'symmetric', label: 'Symmetric' },
-        ],
+        options: THIN_EXTRUDE_SIDE_OPTIONS,
         get: n => self<typeof node>(n).wallSide ?? 'one-side',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), wallSide: v as typeof node['wallSide'] }),
       });
       out.push({
         kind: 'choice', key: 'endCap', label: 'End cap',
-        options: [
-          { value: 'miter', label: 'Miter' },
-          { value: 'round', label: 'Round' },
-          { value: 'square', label: 'Square' },
-        ],
+        options: THIN_EXTRUDE_CAP_OPTIONS,
         get: n => self<typeof node>(n).endCap ?? 'miter',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), endCap: v as typeof node['endCap'] }),
       });
@@ -330,11 +438,7 @@ export function editFieldsCore(
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [
-          { value: 'one-side', label: 'One side' },
-          { value: 'symmetric', label: 'Symmetric' },
-          { value: 'two-sided', label: 'Two-sided' },
-        ],
+        options: REVOLVE_DIRECTION_OPTIONS,
         get: n => self<typeof node>(n).direction ?? 'one-side',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -461,7 +565,7 @@ export function editFieldsCore(
           number('bend' + k, `Bend ${k + 1} radius`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).radius), (n, v) => put(n, { ...(step(n) as typeof st), radius: v }));
           number('bendAngle' + k, `Bend ${k + 1} angle`, '°', n => (step(n) as typeof st).angle, (n, v) => put(n, { ...(step(n) as typeof st), angle: v }));
           out.push({
-            kind: 'choice', key: 'toward' + k, label: `Bend ${k + 1} toward`, options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }],
+            kind: 'choice', key: 'toward' + k, label: `Bend ${k + 1} toward`, options: BEND_TOWARD_OPTIONS,
             get: n => (self<typeof node>(n).path[k] as typeof st).toward, set: (n, v) => replace(n, i, put(self(n), { ...(self<typeof node>(n).path[k] as typeof st), toward: v as typeof st.toward })),
           });
         }
@@ -575,7 +679,7 @@ export function editFieldsCore(
       }
       break;
     case 'fillet':
-      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletRadiusMode(nodes, i)) out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: [{ value: 'constant', label: 'Constant' }, { value: 'varying', label: 'Varying' }], get: ns => filletRadiusMode(ns, i)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value) });
+      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletRadiusMode(nodes, i)) out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: FILLET_RADIUS_MODE_OPTIONS, get: ns => filletRadiusMode(ns, i)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value) });
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));
       if (node.radii) {
         const k = (n: ModelNode) => n as typeof node, last = node.radii.length - 1;
@@ -608,7 +712,7 @@ export function editFieldsCore(
       if (node.section?.kind === 'g2') number('tension', 'Tension', undefined, n => ((n as typeof node).section as { tension?: number }).tension ?? 0.5, (n, v) => ({ ...(n as typeof node), section: { kind: 'g2', tension: v } }));
       out.push({
         kind: 'choice', key: 'rollOver', label: 'Step roll-over',
-        options: [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }],
+        options: OVERFLOW_ROLL_OPTIONS,
         get: ns => self<typeof node>(ns).rollOver ? 'yes' : 'no',
         set: (ns, value) => {
           const next = { ...self<typeof node>(ns) };
@@ -618,7 +722,7 @@ export function editFieldsCore(
       });
       out.push({
         kind: 'choice', key: 'keepTopEdge', label: 'Keep top edge',
-        options: [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }],
+        options: KEEP_EDGE_OPTIONS,
         get: ns => self<typeof node>(ns).keepTopEdge ? 'yes' : 'no',
         set: (ns, value) => {
           const next = { ...self<typeof node>(ns) };
@@ -643,11 +747,7 @@ export function editFieldsCore(
         c.distance2 !== undefined ? 'two-distance' : c.angle !== undefined ? 'distance-angle' : 'equal';
       out.push({
         kind: 'choice', key: 'chamferProfile', label: 'Type',
-        options: [
-          { value: 'equal', label: 'Equal (45°)' },
-          { value: 'two-distance', label: 'Two distances' },
-          { value: 'distance-angle', label: 'Distance & angle' },
-        ],
+        options: CHAMFER_PROFILE_OPTIONS,
         get: ns => modeOf(self<typeof node>(ns)),
         set: (ns, value) => {
           if (value !== 'equal' && value !== 'two-distance' && value !== 'distance-angle') return [...ns];
@@ -676,7 +776,7 @@ export function editFieldsCore(
       if (mode !== 'equal') {
         out.push({
           kind: 'choice', key: 'flip', label: 'Direction',
-          options: [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }],
+          options: NO_YES_DEFAULT_FLIPPED_OPTIONS,
           get: ns => self<typeof node>(ns).flip ? 'yes' : 'no',
           set: (ns, value) => {
             const next = { ...self<typeof node>(ns) };
@@ -690,7 +790,7 @@ export function editFieldsCore(
     case 'thicken':
       number('t', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
       out.push({
-        kind: 'choice', key: 'side', label: 'Side', options: [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }],
+        kind: 'choice', key: 'side', label: 'Side', options: THICKEN_SIDE_OPTIONS,
         get: ns => self<typeof node>(ns).side ?? 'normal', set: (ns, value) => {
           if (!['normal', 'reverse', 'both'].includes(value)) throw new Error('[VALUE] Thicken side is normal, reverse or both.');
           const next = { ...self<typeof node>(ns) };
@@ -750,7 +850,7 @@ export function editFieldsCore(
     case 'profile-relief':
       out.push({
         kind: 'choice', key: 'mode', label: 'Operation',
-        options: [{ value: 'emboss', label: 'Emboss' }, { value: 'engrave', label: 'Engrave' }],
+        options: EMBOSS_ENGRAVE_OPTIONS,
         get: n => self<typeof node>(n).mode,
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'engrave' ? 'engrave' : 'emboss' }),
       });
@@ -765,7 +865,7 @@ export function editFieldsCore(
     case 'full-round':
       out.push({
         kind: 'choice', key: 'along', label: 'Along',
-        options: [{ value: 'auto', label: 'Longer side' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }],
+        options: TEXT_ORIENTATION_OPTIONS,
         get: ns => self<typeof node>(ns).along ?? 'auto', set: (ns, value) => {
           if (value !== 'auto' && value !== 'x' && value !== 'y') return [...ns];
           const next = { ...self<typeof node>(ns) };
@@ -861,7 +961,7 @@ export function editFieldsCore(
       break;
     case 'translate': [0, 1, 2].forEach(k => number('o' + k, 'Δ' + 'XYZ'[k], 'mm', (n, ctx) => ctx.num((n as typeof node).offset[k]), (n, v) => { const o = [...(n as typeof node).offset] as [Dim, Dim, Dim]; o[k] = v; return { ...(n as typeof node), offset: o }; })); break;
     case 'rotate':
-      out.push({ kind: 'choice', key: 'axis', label: 'Axis', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      out.push({ kind: 'choice', key: 'axis', label: 'Axis', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('deg', 'Angle', '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
       if (node.pivot) [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm', (n, ctx) => ctx.num((n as typeof node).pivot![k]), (n, v) => { const p = [...(n as typeof node).pivot!] as [Dim, Dim, Dim]; p[k] = v; return { ...(n as typeof node), pivot: p }; }));
       break;
@@ -879,7 +979,7 @@ export function editFieldsCore(
         return next;
       });
       out.push({
-        kind: 'choice', key: 'orientation', label: 'Orientation', options: [{ value: 'flush', label: 'Flush (opposing)' }, { value: 'coplanar', label: 'Coplanar (same side)' }],
+        kind: 'choice', key: 'orientation', label: 'Orientation', options: PLACE_ORIENTATION_OPTIONS,
         get: n => self<typeof node>(n).orientation ?? 'flush', set: (n, value) => {
           if (value !== 'flush' && value !== 'coplanar') return [...n];
           const next = { ...self<typeof node>(n) };
@@ -889,7 +989,7 @@ export function editFieldsCore(
         },
       });
       out.push({
-        kind: 'choice', key: 'lineUp', label: 'Line up', options: [{ value: 'touch', label: 'Touch only' }, { value: 'centre', label: 'Touch, middles lined up' }],
+        kind: 'choice', key: 'lineUp', label: 'Line up', options: PLACE_LINEUP_OPTIONS,
         get: n => self<typeof node>(n).lineUp, set: (n, value) => {
           if (value !== 'touch' && value !== 'centre') return [...n];
           return replace(n, i, { ...self<typeof node>(n), lineUp: value });
@@ -903,7 +1003,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Normal',
-        options: [{ value: 'no', label: 'Outward' }, { value: 'yes', label: 'Flipped' }],
+        options: OUTWARD_FLIPPED_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'yes' : 'no',
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -963,14 +1063,14 @@ export function editFieldsCore(
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
       break;
     case 'linear-span-pattern':
-      out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('span', 'Total span', 'mm', n => (n as typeof node).span, (n, v) => ({ ...(n as typeof node), span: v }));
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
       break;
     case 'curve-body-pattern':
       out.push({
         kind: 'choice', key: 'spacingMode', label: 'Spacing mode',
-        options: [{ value: 'count', label: 'Count' }, { value: 'spacing', label: 'Spacing (mm)' }, { value: 'ratios', label: 'Ratios' }],
+        options: CURVE_PATTERN_MODE_OPTIONS,
         get: n => self<typeof node>(n).spacingMode,
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -991,7 +1091,7 @@ export function editFieldsCore(
       number('endOffset', 'End offset', 'mm', (n, ctx) => ctx.num((n as typeof node).endOffset ?? 0), (n, v) => ({ ...(n as typeof node), endOffset: v }));
       out.push({
         kind: 'choice', key: 'orientation', label: 'Orientation',
-        options: [{ value: 'follow-tangent', label: 'Follow tangent (RMF)' }, { value: 'keep-orientation', label: 'Keep orientation' }, { value: 'surface-normal', label: 'Surface normal' }],
+        options: CURVE_PATTERN_ORIENTATION_OPTIONS,
         get: n => self<typeof node>(n).orientation,
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), orientation: v as typeof node.orientation }),
       });
@@ -1000,14 +1100,14 @@ export function editFieldsCore(
       }
       out.push({
         kind: 'choice', key: 'result', label: 'Result',
-        options: [{ value: 'one', label: 'One body' }, { value: 'separate', label: 'Separate bodies' }],
+        options: PATTERN_RESULT_OPTIONS,
         get: n => self<typeof node>(n).result ?? 'one',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), result: v as 'one' | 'separate' }),
       });
       break;
     case 'circular-pattern':
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && circularPatternDirection(nodes, i)) out.push({
-        kind: 'choice', key: 'patternAxis', label: 'Axis', options: axes(['x', 'y', 'z']),
+        kind: 'choice', key: 'patternAxis', label: 'Axis', options: AXIS_XYZ_OPTIONS,
         get: current => circularPatternDirection(current, i)?.axis ?? '',
         set: (current, value) => setCircularPatternDirection(current, i, value),
       });
@@ -1040,10 +1140,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'keepTool',
         label: 'Tool body',
-        options: [
-          { value: 'consume', label: 'Consume tool' },
-          { value: 'keep', label: 'Keep tool body' },
-        ],
+        options: KEEP_TOOL_OPTIONS,
         get: n => {
           const cur = self<typeof node>(n);
           return cur.keepTool ? 'keep' : 'consume';
@@ -1058,12 +1155,10 @@ export function editFieldsCore(
       break;
     case 'split':
       if (i === nodes.length - 1) out.push({
-        kind: 'choice', key: 'outputSide', label: 'Output side', options: [
-          { value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' },
-        ], get: n => n[i]?.kind === 'split' ? n[i].outputSide ?? 'both' : 'both', set: (n, value) => setSplitOutputSide(n, i, value),
+        kind: 'choice', key: 'outputSide', label: 'Output side', options: SPLIT_OUTPUT_SIDE_OPTIONS, get: n => n[i]?.kind === 'split' ? n[i].outputSide ?? 'both' : 'both', set: (n, value) => setSplitOutputSide(n, i, value),
       });
       if (node.normal) (['x', 'y', 'z'] as const).forEach((a, k) => number('n' + a, `Normal ${a.toUpperCase()}`, undefined, n => (n as typeof node).normal?.[k] ?? 0, (n, v) => { const was = (n as typeof node).normal ?? [0, 0, 0], next = was.map((c, j) => j === k ? v : c) as [number, number, number]; return { ...(n as typeof node), normal: next }; }));
-      else out.push(splitNormalComponentsField(scope?.doc, nodes, i) ?? { kind: 'choice', key: 'axis', label: 'Normal', options: axes(['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      else out.push(splitNormalComponentsField(scope?.doc, nodes, i) ?? { kind: 'choice', key: 'axis', label: 'Normal', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('at', 'At', 'mm', (n, ctx) => ctx.num((n as typeof node).at), (n, v) => ({ ...(n as typeof node), at: v }));
       break;
     case 'mounting-boss':
@@ -1085,13 +1180,13 @@ export function editFieldsCore(
     case 'lip-groove':
       out.push({
         kind: 'choice', key: 'mode', label: 'Type',
-        options: [{ value: 'lip', label: 'Lip' }, { value: 'groove', label: 'Groove' }],
+        options: LIP_GROOVE_MODE_OPTIONS,
         get: n => self<typeof node>(n).mode ?? 'lip',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'groove' ? 'groove' : 'lip' }),
       });
       out.push({
         kind: 'choice', key: 'side', label: 'Side',
-        options: [{ value: 'inner', label: 'Inner' }, { value: 'outer', label: 'Outer' }],
+        options: INNER_OUTER_OPTIONS,
         get: n => self<typeof node>(n).side ?? 'inner',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), side: v === 'outer' ? 'outer' : 'inner' }),
       });
@@ -1112,7 +1207,7 @@ export function editFieldsCore(
     case 'vent':
       out.push({
         kind: 'choice', key: 'pattern', label: 'Pattern',
-        options: [{ value: 'linear', label: 'Linear' }, { value: 'honeycomb', label: 'Honeycomb' }, { value: 'radial', label: 'Radial' }],
+        options: VENT_PATTERN_OPTIONS,
         get: n => self<typeof node>(n).pattern,
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'honeycomb' || v === 'radial' ? v : 'linear' }),
       });
@@ -1139,12 +1234,7 @@ export function editFieldsCore(
     case 'web':
       out.push({
         kind: 'choice', key: 'pattern', label: 'Pattern',
-        options: [
-          { value: 'grid', label: 'Grid' },
-          { value: 'cross', label: 'Cross (+)' },
-          { value: 'diagonal', label: 'Diagonal (×)' },
-          { value: 'radial', label: 'Radial spokes' },
-        ],
+        options: WEB_PATTERN_OPTIONS,
         get: n => self<typeof node>(n).pattern,
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'cross' || v === 'diagonal' || v === 'radial' ? v : 'grid' }),
       });
@@ -1174,7 +1264,7 @@ export function editFieldsCore(
     case 'cell-grid':
       out.push({
         kind: 'choice', key: 'mode', label: 'Mode',
-        options: [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }],
+        options: CELL_GRID_MODE_OPTIONS,
         get: n => self<typeof node>(n).mode,
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1189,12 +1279,7 @@ export function editFieldsCore(
       });
       out.push({
         kind: 'choice', key: 'cellShape', label: 'Cell shape',
-        options: [
-          { value: 'diamond', label: 'Diamond' },
-          { value: 'hex', label: 'Hexagon' },
-          { value: 'square', label: 'Square' },
-          { value: 'circle', label: 'Circle' },
-        ],
+        options: CELL_GRID_SHAPE_OPTIONS,
         get: n => self<typeof node>(n).cellShape,
         set: (n, v) => replace(n, i, {
           ...self<typeof node>(n),
@@ -1222,7 +1307,7 @@ export function editFieldsCore(
       if (node.mode === 'cut') {
         out.push({
           kind: 'choice', key: 'through', label: 'Through cut',
-          options: [{ value: 'false', label: 'Blind pocket' }, { value: 'true', label: 'Through wall' }],
+          options: CELL_GRID_THROUGH_OPTIONS,
           get: n => String(Boolean(self<typeof node>(n).through)),
           set: (n, v) => {
             const cur = self<typeof node>(n);
@@ -1255,7 +1340,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'continuity',
         label: 'Continuity',
-        options: [{ value: 'C0', label: 'C0 (position)' }, { value: 'G1', label: 'G1 (tangent)' }],
+        options: CONTINUITY_C0_G1_OPTIONS,
         get: n => self<typeof node>(n).continuity ?? 'C0',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), continuity: v === 'G1' ? 'G1' : 'C0' }),
       });
@@ -1267,11 +1352,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'direction',
         label: 'Extent',
-        options: [
-          { value: 'one', label: 'One side' },
-          { value: 'symmetric', label: 'Symmetric' },
-          { value: 'two', label: 'Two sides' },
-        ],
+        options: SURFACE_EXTENT_OPTIONS,
         get: n => self<typeof node>(n).direction ?? 'one',
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1300,10 +1381,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'flip',
           label: 'Direction',
-          options: [
-            { value: 'normal', label: 'Along normal' },
-            { value: 'flip', label: 'Flipped' },
-          ],
+          options: SURFACE_NORMAL_FLIP_OPTIONS,
           get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
           set: (n, v) => {
             const cur = self<typeof node>(n);
@@ -1321,11 +1399,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'direction',
         label: 'Extent',
-        options: [
-          { value: 'one', label: 'One side' },
-          { value: 'symmetric', label: 'Symmetric' },
-          { value: 'two', label: 'Two sides' },
-        ],
+        options: SURFACE_EXTENT_OPTIONS,
         get: n => self<typeof node>(n).direction ?? 'one',
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1355,10 +1429,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'flip',
           label: 'Direction',
-          options: [
-            { value: 'normal', label: 'Counter-clockwise' },
-            { value: 'flip', label: 'Clockwise (flipped)' },
-          ],
+          options: SURFACE_REVOLVE_FLIP_OPTIONS,
           get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
           set: (n, v) => {
             const cur = self<typeof node>(n);
@@ -1376,10 +1447,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'smooth',
           label: 'Transition',
-          options: [
-            { value: 'ruled', label: 'Ruled (linear)' },
-            { value: 'smooth', label: 'Smooth (cubic)' },
-          ],
+          options: SURFACE_LOFT_TRANSITION_OPTIONS,
           get: n => (self<typeof node>(n).smooth ? 'smooth' : 'ruled'),
           set: (n, v) => {
             const cur = self<typeof node>(n);
@@ -1393,10 +1461,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'closed',
           label: 'Closed loop',
-          options: [
-            { value: 'open', label: 'Open' },
-            { value: 'closed', label: 'Closed ring' },
-          ],
+          options: SURFACE_LOFT_CLOSED_OPTIONS,
           get: n => (self<typeof node>(n).closed ? 'closed' : 'open'),
           set: (n, v) => {
             const cur = self<typeof node>(n);
@@ -1413,10 +1478,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'orientation',
         label: 'Orientation',
-        options: [
-          { value: 'perpendicular', label: 'Perpendicular (follow path)' },
-          { value: 'parallel', label: 'Parallel (keep angle)' },
-        ],
+        options: SURFACE_SWEEP_ORIENTATION_OPTIONS,
         get: n => (self<typeof node>(n).orientation === 'parallel' ? 'parallel' : 'perpendicular'),
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1445,10 +1507,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Direction',
-        options: [
-          { value: 'normal', label: 'Outward normal' },
-          { value: 'flip', label: 'Flipped (inward)' },
-        ],
+        options: OFFSET_SURFACE_FLIP_OPTIONS,
         get: n => (self<typeof node>(n).flip ? 'flip' : 'normal'),
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1464,11 +1523,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'directionMode',
         label: 'Direction',
-        options: [
-          { value: 'normal', label: 'Normal' },
-          { value: 'tangent', label: 'Tangent' },
-          { value: 'direction', label: 'Direction vector' },
-        ],
+        options: RULED_SURFACE_DIR_OPTIONS,
         get: n => {
           const m = self<typeof node>(n).directionMode;
           return m === 'direction' ? 'direction' : m === 'tangent' ? 'tangent' : 'normal';
@@ -1506,7 +1561,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'cornerMode',
         label: 'Corners',
-        options: [{ value: 'miter', label: 'Miter' }, { value: 'split', label: 'Split' }],
+        options: RULED_CORNER_OPTIONS,
         get: n => self<typeof node>(n).cornerMode === 'split' ? 'split' : 'miter',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), cornerMode: v === 'split' ? 'split' : 'miter' }),
       });
@@ -1514,7 +1569,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'flip',
         label: 'Flip direction',
-        options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }],
+        options: NO_YES_OPTIONS,
         get: n => self<typeof node>(n).flip ? 'yes' : 'no',
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1531,13 +1586,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'keep',
           label: 'Keep side',
-          options: [
-            { value: 'positive', label: 'Positive (+normal)' },
-            { value: 'negative', label: 'Negative (-normal)' },
-            { value: 'outside', label: 'Outside tool' },
-            { value: 'inside', label: 'Inside tool' },
-            { value: 'both', label: 'Keep both split regions' },
-          ],
+          options: TRIM_KEEP_SIDE_OPTIONS,
           get: n => {
             const k = self<typeof node>(n).keep;
             return typeof k === 'string' ? k : 'positive';
@@ -1576,7 +1625,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'mode',
         label: 'Mode',
-        options: [{ value: 'natural', label: 'Natural (G2 curved)' }, { value: 'linear', label: 'Linear (G1 tangent)' }],
+        options: EXTEND_SURFACE_MODE_OPTIONS,
         get: n => self<typeof node>(n).mode === 'linear' ? 'linear' : 'natural',
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'linear' ? 'linear' : 'natural' }),
       });
@@ -1586,12 +1635,7 @@ export function editFieldsCore(
           kind: 'choice',
           key: 'side',
           label: 'Boundary side',
-          options: [
-            { value: 'u-max', label: 'U max' },
-            { value: 'u-min', label: 'U min' },
-            { value: 'v-max', label: 'V max' },
-            { value: 'v-min', label: 'V min' },
-          ],
+          options: EXTEND_SURFACE_SIDE_OPTIONS,
           get: n => self<typeof node>(n).side ?? 'u-max',
           set: (n, v) => replace(n, i, {
             ...self<typeof node>(n),
@@ -1605,10 +1649,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'mode',
         label: 'Result',
-        options: [
-          { value: 'solid', label: 'Solid (close volume)' },
-          { value: 'sheet', label: 'Sheet (keep surface)' },
-        ],
+        options: CAP_SURFACE_MODE_OPTIONS,
         get: n => (self<typeof node>(n).mode === 'sheet' ? 'sheet' : 'solid'),
         set: (n, v) => {
           const cur = self<typeof node>(n);
@@ -1624,10 +1665,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'mode',
         label: 'Mode',
-        options: [
-          { value: 'internal', label: 'Internal holes' },
-          { value: 'all', label: 'All edges (full surface)' },
-        ],
+        options: UNTRIM_SURFACE_MODE_OPTIONS,
         get: n => (self<typeof node>(n).mode === 'all' ? 'all' : 'internal'),
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'all' ? 'all' : 'internal' }),
       });
@@ -1637,7 +1675,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'steps',
         label: 'Refinement steps',
-        options: [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }],
+        options: SUBD_STEPS_OPTIONS,
         get: n => String(self<typeof node>(n).steps ?? 1),
         set: (n, value) => {
           const cur = self<typeof node>(n);
@@ -1684,12 +1722,7 @@ export function editFieldsCore(
         kind: 'choice',
         key: 'colormap',
         label: 'Colormap',
-        options: [
-          { value: 'turbo', label: 'Turbo' },
-          { value: 'viridis', label: 'Viridis' },
-          { value: 'coolwarm', label: 'Cool-Warm' },
-          { value: 'grayscale', label: 'Grayscale' },
-        ],
+        options: POINT_CLOUD_COLORMAP_OPTIONS,
         get: n => self<typeof node>(n).display?.colormap ?? 'turbo',
         set: (n, value) => {
           const cur = self<typeof node>(n);

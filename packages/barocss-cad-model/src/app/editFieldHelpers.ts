@@ -21,6 +21,41 @@ export const MEMBER_FIELD_LABELS: Record<string, string> = {
   size: 'Size', opening: 'Slot opening', lip: 'Slot lip', undercut: 'Slot undercut', depth: 'Slot depth', bore: 'Core bore',
 };
 
+const SHELL_OPENING_OPTIONS = [
+  { value: 'closed', label: 'Closed' },
+  ...rectangularShellFaces.map(({ value, label }) => ({ value, label })),
+] as const;
+const FILLET_SECTION_OPTIONS = [
+  { value: 'circular', label: 'Circular' },
+  { value: 'conic', label: 'Conic' },
+] as const;
+const HOLE_END_OPTIONS = [
+  { value: 'through', label: 'Through' },
+  { value: 'blind', label: 'To a depth' },
+] as const;
+const REVOLVE_SKETCH_AXIS_OPTIONS = [
+  { value: 'x', label: 'Sketch X' },
+  { value: 'y', label: 'Sketch Y' },
+] as const;
+const FRAME_ANCHOR_OPTIONS = ANCHORS.map(value => ({ value, label: value }));
+const CUT_DEPTH_MODE_OPTIONS = [
+  { value: 'through', label: 'Through all' },
+  { value: 'distance', label: 'Distance' },
+] as const;
+const SKETCH_OFFSET_SIDE_OPTIONS = [
+  { value: 'out', label: 'Outward' },
+  { value: 'in', label: 'Inward' },
+] as const;
+const SKETCH_OFFSET_CORNER_STYLE_OPTIONS = [
+  { value: 'miter', label: 'Miter' },
+  { value: 'round', label: 'Round' },
+  { value: 'bevel', label: 'Bevel' },
+] as const;
+const SKETCH_OFFSET_SYMMETRIC_OPTIONS = [
+  { value: 'no', label: 'One side' },
+  { value: 'yes', label: 'Symmetric (both sides)' },
+] as const;
+
 /** Opening changes require a native parent proof in History admission, never the drag HUD. */
 export function shellOpening(nodes: Nodes, index: number) {
   if (index !== 2 || nodes.length !== 3) return;
@@ -41,7 +76,7 @@ export function shellOpening(nodes: Nodes, index: number) {
 export function shellOpeningField(index: number): EditField {
   return {
     kind: 'choice', key: 'shellOpening', label: 'Opening',
-    options: [{ value: 'closed', label: 'Closed' }, ...rectangularShellFaces.map(({ value, label }) => ({ value, label }))],
+    options: SHELL_OPENING_OPTIONS,
     get: nodes => shellOpening(nodes, index) ?? '',
     set: (nodes, value) => {
       const mode = shellOpening(nodes, index), node = nodes[index];
@@ -87,7 +122,7 @@ export function filletSection(nodes: Nodes, index: number): 'circular' | 'conic'
 
 export function filletSectionField(index: number): EditField {
   return {
-    kind: 'choice', key: 'filletSection', label: 'Section', options: [{ value: 'circular', label: 'Circular' }, { value: 'conic', label: 'Conic' }],
+    kind: 'choice', key: 'filletSection', label: 'Section', options: FILLET_SECTION_OPTIONS,
     get: nodes => filletSection(nodes, index) ?? '',
     set: (nodes, value) => {
       const mode = filletSection(nodes, index), node = nodes[index];
@@ -115,7 +150,7 @@ export function editableHoleEnd(nodes: Nodes, index: number) {
 
 export function holeEndField(index: number): EditField {
   return {
-    kind: 'choice', key: 'end', label: 'Ends', options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }],
+    kind: 'choice', key: 'end', label: 'Ends', options: HOLE_END_OPTIONS,
     get: nodes => nodes[index]?.kind === 'hole' && nodes[index].depth !== undefined ? 'blind' : 'through',
     set: (nodes, value) => {
       const hole = editableHoleEnd(nodes, index);
@@ -141,7 +176,7 @@ export function editableRevolveSketchAxis(nodes: Nodes, index: number) {
 export function revolveSketchAxisField(index: number): EditField {
   return {
     kind: 'choice', key: 'sketchAxis', label: 'Axis',
-    options: [{ value: 'x', label: 'Sketch X' }, { value: 'y', label: 'Sketch Y' }],
+    options: REVOLVE_SKETCH_AXIS_OPTIONS,
     get: nodes => nodes[index]?.kind === 'revolve' ? nodes[index].axis : '',
     set: (nodes, value) => {
       const node = editableRevolveSketchAxis(nodes, index);
@@ -177,7 +212,7 @@ export function holeThreadField(nodes: Nodes, index: number, scope?: EditScope):
 export function frameAnchorField(index: number, kind: 'frame' | 'frame-member'): EditField {
   return {
     kind: 'choice', key: 'anchor', label: kind === 'frame' ? 'Lines through' : 'Line through',
-    options: ANCHORS.map(value => ({ value, label: value })),
+    options: FRAME_ANCHOR_OPTIONS,
     get: nodes => { const node = nodes[index]; return node?.kind === kind ? node.anchor ?? 'centroid' : 'centroid'; },
     set: (nodes, value) => {
       const node = nodes[index], anchor = ANCHORS.find(option => option === value);
@@ -243,7 +278,7 @@ export function editableCutDepth(nodes: Nodes, index: number) {
 export function cutDepthModeField(index: number): EditField {
   return {
     kind: 'choice', key: 'cutDepthMode', label: 'Cut depth',
-    options: [{ value: 'through', label: 'Through all' }, { value: 'distance', label: 'Distance' }],
+    options: CUT_DEPTH_MODE_OPTIONS,
     get: nodes => nodes[index]?.kind === 'extrude' && nodes[index].cutDepth === 'through' ? 'through' : 'distance',
     set: (nodes, value) => {
       const tool = editableCutDepth(nodes, index);
@@ -402,7 +437,7 @@ export function sketchFields(nodes: Nodes, s: number, prefix: string, params: Re
           kind: 'choice',
           key: `${prefix}${tagPrefix}Side`,
           label: `${prefix}${labelPrefix}direction`,
-          options: [{ value: 'out', label: 'Outward' }, { value: 'in', label: 'Inward' }],
+          options: SKETCH_OFFSET_SIDE_OPTIONS,
           get: n => at(n).offsets?.[k]?.side ?? 'out',
           set: (n, value) => patchOffset(n, cur => (value === 'out' || value === 'in' ? { ...cur, side: value } : null)),
         },
@@ -410,7 +445,7 @@ export function sketchFields(nodes: Nodes, s: number, prefix: string, params: Re
           kind: 'choice',
           key: `${prefix}${tagPrefix}CornerStyle`,
           label: `${prefix}${labelPrefix}corners`,
-          options: [{ value: 'miter', label: 'Miter' }, { value: 'round', label: 'Round' }, { value: 'bevel', label: 'Bevel' }],
+          options: SKETCH_OFFSET_CORNER_STYLE_OPTIONS,
           get: n => at(n).offsets?.[k]?.cornerStyle ?? 'miter',
           set: (n, value) => patchOffset(n, cur => {
             if (value !== 'miter' && value !== 'round' && value !== 'bevel') return null;
@@ -425,7 +460,7 @@ export function sketchFields(nodes: Nodes, s: number, prefix: string, params: Re
           kind: 'choice',
           key: `${prefix}${tagPrefix}Symmetric`,
           label: `${prefix}${labelPrefix}symmetric`,
-          options: [{ value: 'no', label: 'One side' }, { value: 'yes', label: 'Symmetric (both sides)' }],
+          options: SKETCH_OFFSET_SYMMETRIC_OPTIONS,
           get: n => (at(n).offsets?.[k]?.symmetric ? 'yes' : 'no'),
           set: (n, value) => patchOffset(n, cur => {
             if (value === 'yes') return { ...cur, symmetric: true };
