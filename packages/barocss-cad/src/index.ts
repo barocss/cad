@@ -2120,3 +2120,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ENTRY_ATMOSPHERE_PRESETS,
+  computeSuttonGravesHeatFluxWPerM2,
+  analyzeReentryAerothermal,
+  type EntryPlanet,
+  type EntryAtmospherePreset,
+  type ReentryAerothermalInput,
+  type ReentryAerothermalResult,
+} from './analysis/reentry-aerothermal-sutton-graves.js';
