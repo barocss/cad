@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -57,10 +61,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:library
-      - run: pnpm --filter @barocss/cad-studio-app exec vite build
-      - run: pnpm build:viewer
-      - run: pnpm build:casual
-      - run: pnpm --filter @barocss/library-docs test:samples
+      - name: Build apps and verify docs samples in parallel
+        run: |
+          node scripts/ci-parallel.mjs --concurrency=4 \
+            "cad-studio::pnpm --filter @barocss/cad-studio-app exec vite build" \
+            "cad-viewer::pnpm build:viewer" \
+            "casual-studio::pnpm build:casual" \
+            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples"
 
   docs:
     runs-on: ubuntu-latest
@@ -68,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.4
@@ -106,6 +113,9 @@ jobs:
               changed=true
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE_SHA" 2>/dev/null || true
+            fi
             if [ -z "$PUSH_BEFORE_SHA" ] || [ "$PUSH_BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
               changed=true
             elif [ -n "$(git diff --name-only "$PUSH_BEFORE_SHA" "$PUSH_SHA" -- apps/library-docs)" ]; then
@@ -130,13 +140,33 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:ai-eval
-      - run: pnpm --filter @barocss/casual-studio-app test
-      - run: pnpm --filter @barocss/cad test:api-smoke
-      - run: pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs
-      - run: pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking
-      - run: pnpm --filter @barocss/cad-model test api-variable-fillet
       - run: pnpm --filter @barocss/cad-projection check:coverage
-      - run: TEST_CONCURRENCY=1 pnpm --filter @barocss/cad-projection test
-      - run: pnpm --filter @barocss/physics test
-      - run: pnpm --filter @barocss/cad-react test
+      - name: Run unit and integration test suites in parallel
+        run: |
+          node scripts/ci-parallel.mjs --concurrency=4 \
+            "ci-parallel::node --test scripts/ci-parallel.test.mjs" \
+            "ai-eval::pnpm test:ai-eval" \
+            "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
+            "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs" \
+            "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
+            "cad-model::pnpm --filter @barocss/cad-model test api-variable-fillet" \
+            "physics::pnpm --filter @barocss/physics test" \
+            "cad-react::pnpm --filter @barocss/cad-react test"
+
+  test-projection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run lightweight projection tests in parallel
+        run: TEST_CONCURRENCY=4 pnpm --filter @barocss/cad-projection test -- --exclude-group=heavy
+      - name: Run heavy assembly projection tests sequentially
+        run: TEST_CONCURRENCY=1 pnpm --filter @barocss/cad-projection test -- --group=heavy

@@ -53,6 +53,7 @@ const GROUPS = {
   ],
 };
 GROUPS.fast = [...new Set([...GROUPS.core, ...GROUPS.fills])];
+GROUPS.heavy = [...new Set([...GROUPS.assemblies, 'complex-industrial-assembly.test.ts'])];
 
 function parsePositiveInt(raw, label) {
   const n = Number(raw);
@@ -116,6 +117,8 @@ function selectAffected(baseRef) {
 const args = process.argv.slice(2);
 const patterns = [];
 const selectedGroups = [];
+const excludedGroups = [];
+let shard = null;
 let listOnly = false;
 let affectedMode = false;
 let affectedBase = '';
@@ -137,6 +140,18 @@ for (const arg of args) {
     const name = arg.slice('--group='.length);
     if (!(name in GROUPS)) throw new Error(`Unknown test group: ${name}. Available: ${Object.keys(GROUPS).join(', ')}`);
     selectedGroups.push(name);
+  } else if (arg.startsWith('--exclude-group=')) {
+    const name = arg.slice('--exclude-group='.length);
+    if (!(name in GROUPS)) throw new Error(`Unknown test group: ${name}. Available: ${Object.keys(GROUPS).join(', ')}`);
+    excludedGroups.push(name);
+  } else if (arg.startsWith('--shard=')) {
+    const raw = arg.slice('--shard='.length);
+    const parts = raw.split('/');
+    if (parts.length !== 2) throw new Error(`--shard must be <index>/<total> (1-based), got: ${raw}`);
+    const index = parsePositiveInt(parts[0], '--shard index');
+    const total = parsePositiveInt(parts[1], '--shard total');
+    if (index > total) throw new Error(`--shard index (${index}) must be <= total (${total})`);
+    shard = { index, total };
   } else if (arg.startsWith('--') && arg.slice(2) in GROUPS) {
     selectedGroups.push(arg.slice(2));
   } else if (arg.startsWith('--')) {
@@ -161,6 +176,16 @@ if (affectedMode || selectedGroups.length || patterns.length) {
   tests = allTests;
 }
 
+if (excludedGroups.length) {
+  const excluded = new Set();
+  for (const g of excludedGroups) for (const t of GROUPS[g]) excluded.add(t);
+  tests = tests.filter(name => !excluded.has(name));
+}
+
+if (shard) {
+  tests = tests.filter((_, idx) => idx % shard.total === shard.index - 1);
+}
+
 if (!tests.length) throw new Error(`No tests match ${args.join(', ')}`);
 
 if (listOnly) {
@@ -176,6 +201,7 @@ try {
     outdir: out,
     outExtension: { '.js': '.mjs' },
     bundle: true,
+    splitting: true,
     platform: 'node',
     format: 'esm',
     target: 'node22',
