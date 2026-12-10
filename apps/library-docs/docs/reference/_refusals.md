@@ -90,6 +90,7 @@
 | `[CORNER_NOT_SQUARE]` | `core/error-codes.ts (declared)`, `part` | the corner … is …°: corner reliefs are made at square corners yet |
 | `[COVERAGE]` | `core/error-codes.ts (declared)` | — |
 | `[CROSSING]` | `core/error-codes.ts (declared)` | — |
+| `[CRUSH_RIB_FACE]` | `part` | … is not a cylindrical face |
 | `[CURVED_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[CUT]` | `core/error-codes.ts (declared)` | — |
 | `[CUT_ACROSS_BEND]` | `core/error-codes.ts (declared)` | — |
@@ -117,11 +118,13 @@
 | `[EXPRESSION]` | `core/error-codes.ts (declared)` | — |
 | `[EXTRUSION]` | `core/error-codes.ts (declared)` | — |
 | `[FACE]` | `core/error-codes.ts (declared)` | — |
+| `[FACE_DOME_FACE]` | `part` | … is not a planar face |
 | `[FACE_FILLET_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a planar face (a face fillet takes planes and cylinders: two planes, a plane and a cylinder across or along its axis, or two parallel cylinders) |
 | `[FACE_FILLET_FACES]` | `core/error-codes.ts (declared)`, `part` | … crosses the line where its plane meets the other's |
 | `[FACE_FILLET_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the round between … and … would … … mm³ (… expected)… |
 | `[FACE_FILLET_PARALLEL]` | `core/error-codes.ts (declared)`, `part` | … and … are parallel: their planes do not meet |
 | `[FACE_FILLET_RADIUS]` | `core/error-codes.ts (declared)`, `part` | a … mm round would not meet … tangentially: the face stops before … mm from the corner |
+| `[FACE_KNURL_FACE]` | `part` | … is not a cylindrical face |
 | `[FACE_THREAD_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a cylindrical face |
 | `[FACE_THREAD_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the wall round … is thinner than the thread needs (… mm past the hole) |
 | `[FACE_THREAD_RELIEF]` | `core/error-codes.ts (declared)`, `part` | the thread on … ends at a shoulder or inside the face: it needs a relief groove (relief > 0) |
@@ -490,6 +493,7 @@
 | `[DXF_OPEN]` | `sketch` | the profile has ambiguous connections at (…, …) mm: more than one endpoint could join there |
 | `[DXF_UNSUPPORTED]` | `sketch` | a … off the XY plane (group … is …, expected …) |
 | `[FACE_DISTANCE]` | `app` | The owned native cap has no loop profile. |
+| `[FACE_DOME_PICK]` | `app` | … |
 | `[FACE_FILLET_PICK]` | `app` | … |
 | `[FASTENER_GRIP]` | `app` | Give the joint its grip: the thickness the bolt clamps (mm). |
 | `[FASTENER_HOLE_FIT]` | `app` | Ø… is too small for M…: clearance Ø…+, tap drill Ø…. Choose a fitting size or place the fastener away from this hole. |

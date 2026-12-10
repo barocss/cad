@@ -12,6 +12,8 @@ import {
   SOLID_LOFT_SPLIT,
   SOLID_MODIFY_DIRECT_IDS,
   SOLID_PRIMITIVE_IDS,
+  SOLID_DOME_ID,
+  SOLID_KNURL_ID,
   SOLID_THREAD_ID,
   SOLID_TRANSFORM_SPLIT,
 } from '../src/app/designRibbonDomains.ts';
@@ -32,6 +34,8 @@ test('#1928 100% of registered cad-model commands are exposed in the Design Ribb
     ...SOLID_MODIFY_DIRECT_IDS,
     ...SOLID_FACE_SPLIT.menuIds,
     SOLID_THREAD_ID,
+    SOLID_DOME_ID,
+    SOLID_KNURL_ID,
     ...SOLID_TRANSFORM_SPLIT.menuIds,
     ...Object.values(DOMAIN_INLINE_COMMAND_IDS).flat(),
     ...PARTS_SPLITS.flatMap(s => s.menuIds),
