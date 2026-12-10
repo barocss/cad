@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeFootingSoilPressuresKPa,
+  analyzeConcreteSpreadFootingAci318,
+  type ConcreteSpreadFootingInput,
+  type FootingSoilPressures,
+  type ConcreteSpreadFootingResult,
+} from './analysis/concrete-spread-footing-aci318.js';
