@@ -1,12 +1,7 @@
-import type { Selection } from '@barocss/cad-model/app/commands';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { FriendlyError } from '@barocss/cad-model/engine/errors';
-import type { BodyResult, EvalResult } from '@barocss/cad-model/engine/evaluate';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
-import type { RenderCamera } from '@barocss/cad-model/engine/render';
-import { planeLabel } from '@barocss/cad-model/sketch/plane';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { Selection } from '@barocss/cad-model/app';
+import type { RenderCamera, StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult, EvalResult, FriendlyError, ReferenceProblem as RefProblem, Vec3 } from '@barocss/cad-model/engine';
+import { planeLabel, type SketchState } from '@barocss/cad-model/sketch';
 import type { Active } from '../app/commandState';
 import type { Section } from '../viewport/sectionView';
 
@@ -202,16 +197,34 @@ export function buildCameraContext(
   };
 }
 
+const SKETCH_CHAT_GUIDANCE: StudioChatModeGuidance = {
+  mode: 'sketch',
+  permissions: 'propose-only',
+  banner: 'Sketch mode · Ask for constraint diagnostics or proposals (direct edits wait until you finish the sketch).',
+  placeholder: 'Ask about sketch constraints, dimensions, or propose a change…',
+};
+const DRAWING_CHAT_GUIDANCE: StudioChatModeGuidance = {
+  mode: 'drawing',
+  permissions: 'full',
+  banner: 'Drawing mode · Ask for GD&T, dimensioning, or sheet layout diagnostics and suggestions.',
+  placeholder: 'Ask about drawing issues, tolerances, dimensions, or layout…',
+};
+const RENDER_CHAT_GUIDANCE: StudioChatModeGuidance = {
+  mode: 'render',
+  permissions: 'full',
+  banner: 'Render mode · Ask for lighting, material, camera, or appearance adjustments.',
+  placeholder: 'Ask about lighting, materials, camera framing, or visual inspection…',
+};
+const MODEL_CHAT_GUIDANCE: StudioChatModeGuidance = {
+  mode: 'model',
+  permissions: 'full',
+  banner: null,
+  placeholder: 'Ask for a part or a change…',
+};
+
 /** Mode-aware chat permissions and UI guidance (replaces blanket blocking in sketch/HUD/drawing/render). */
 export function studioChatModeGuidance(mode: StudioWorkspaceMode, activeCommandLabel?: string | null): StudioChatModeGuidance {
-  if (mode === 'sketch') {
-    return {
-      mode,
-      permissions: 'propose-only',
-      banner: 'Sketch mode · Ask for constraint diagnostics or proposals (direct edits wait until you finish the sketch).',
-      placeholder: 'Ask about sketch constraints, dimensions, or propose a change…',
-    };
-  }
+  if (mode === 'sketch') return SKETCH_CHAT_GUIDANCE;
   if (activeCommandLabel) {
     return {
       mode,
@@ -220,28 +233,9 @@ export function studioChatModeGuidance(mode: StudioWorkspaceMode, activeCommandL
       placeholder: `Ask about ${activeCommandLabel} parameters, preview issues, or propose a change…`,
     };
   }
-  if (mode === 'drawing') {
-    return {
-      mode,
-      permissions: 'full',
-      banner: 'Drawing mode · Ask for GD&T, dimensioning, or sheet layout diagnostics and suggestions.',
-      placeholder: 'Ask about drawing issues, tolerances, dimensions, or layout…',
-    };
-  }
-  if (mode === 'render') {
-    return {
-      mode,
-      permissions: 'full',
-      banner: 'Render mode · Ask for lighting, material, camera, or appearance adjustments.',
-      placeholder: 'Ask about lighting, materials, camera framing, or visual inspection…',
-    };
-  }
-  return {
-    mode: 'model',
-    permissions: 'full',
-    banner: null,
-    placeholder: 'Ask for a part or a change…',
-  };
+  if (mode === 'drawing') return DRAWING_CHAT_GUIDANCE;
+  if (mode === 'render') return RENDER_CHAT_GUIDANCE;
+  return MODEL_CHAT_GUIDANCE;
 }
 
 /** Whether the current studio context restricts AI turns to read/diagnostics/propose-only (L1). */

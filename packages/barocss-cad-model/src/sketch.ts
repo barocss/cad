@@ -21,3 +21,7 @@ export * from './sketch/redundant';
 export * from './sketch/gcsBridge';
 export * from './sketch/rigidBlock';
 export { liveBand, makeBand } from './sketch/band';
+export { canChamferWithTwoSetbacks, chamferCorner, roundCorner } from './sketch/corner';
+export { editChamferSetbacks, editTwoDistanceChamfer, savedChamferSetback, savedTwoDistanceChamfer } from './sketch/chamferEdit';
+export { prepareStraightCornerBatch } from './sketch/cornerBatch';
+export { editFilletRadii, savedFilletRadius } from './sketch/filletEdit';

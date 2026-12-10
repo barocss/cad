@@ -274,6 +274,11 @@ export function resolveRoleModel(
   return effectiveByokModel(settings.byok);
 }
 
+const EMPTY_BASE_URL_DISCOVERY = { ok: false, models: [] as DiscoveredLocalModel[], error: 'Base URL is required.' };
+const WEBGPU_READY_REPORT: WebGpuCapabilityReport = { supported: true, backend: 'webgpu', label: 'WebGPU Ready' };
+const WEBGL2_FALLBACK_REPORT: WebGpuCapabilityReport = { supported: false, backend: 'webgl2', label: 'WebGL2 Fallback' };
+const SOFTWARE_FALLBACK_REPORT: WebGpuCapabilityReport = { supported: false, backend: 'unavailable', label: 'Software Fallback' };
+
 /** Queries an OpenAI-compatible `/v1/models` endpoint (Ollama, LM Studio, vLLM, or Desktop AI proxy). */
 export async function discoverOpenAiCompatibleModels(
   baseUrl: string,
@@ -281,7 +286,7 @@ export async function discoverOpenAiCompatibleModels(
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<{ ok: boolean; models: DiscoveredLocalModel[]; error?: string }> {
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  if (!cleanBase) return { ok: false, models: [], error: 'Base URL is required.' };
+  if (!cleanBase) return EMPTY_BASE_URL_DISCOVERY;
   const url = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
   try {
     const headers: Record<string, string> = { accept: 'application/json' };
@@ -318,19 +323,19 @@ export function detectWebGpuCapability(
   nav: { gpu?: unknown } | undefined = typeof navigator !== 'undefined' ? (navigator as { gpu?: unknown }) : undefined,
 ): WebGpuCapabilityReport {
   if (nav && typeof nav.gpu === 'object' && nav.gpu !== null) {
-    return { supported: true, backend: 'webgpu', label: 'WebGPU Ready' };
+    return WEBGPU_READY_REPORT;
   }
   if (typeof document !== 'undefined') {
     try {
       const canvas = document.createElement('canvas');
       if (canvas.getContext('webgl2')) {
-        return { supported: false, backend: 'webgl2', label: 'WebGL2 Fallback' };
+        return WEBGL2_FALLBACK_REPORT;
       }
     } catch {
       // Headless / test environment
     }
   }
-  return { supported: false, backend: 'unavailable', label: 'Software Fallback' };
+  return SOFTWARE_FALLBACK_REPORT;
 }
 
 /** Generates copy-pasteable Claude Code JSON and Codex TOML MCP configs for external AI clients. */
