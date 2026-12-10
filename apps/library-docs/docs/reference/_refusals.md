@@ -6,10 +6,10 @@
 |---|---|---|
 | `[ABORT_ERR]` | `core/error-codes.ts (declared)` | — |
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
-| `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates intersect in … disconnected regions instead of a single seam |
+| `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
 | `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `features` | a slab's two sheets do not settle on one grid of cells |
 | `[ARC]` | `core/error-codes.ts (declared)` | — |
-| `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
+| `[ARC_MEMBER]` | `core/error-codes.ts (declared)` | — |
 | `[ARITHMETIC]` | `core/error-codes.ts (declared)` | — |
 | `[ASSOCIATION]` | `core/error-codes.ts (declared)` | — |
 | `[AXIS]` | `core/error-codes.ts (declared)` | — |
@@ -24,20 +24,20 @@
 | `[BAND_PROFILE]` | `core/error-codes.ts (declared)`, `part` | band thickening waits on exact thicken (#2258) |
 | `[BAND_TOUCH]` | `core/error-codes.ts (declared)` | — |
 | `[BASIS]` | `core/error-codes.ts (declared)` | — |
-| `[BEAD_ANGLE]` | `core/error-codes.ts (declared)`, `part` | … meets its face at …° from square: fillets on oblique ends are not modelled yet |
-| `[BEAD_KIND]` | `core/error-codes.ts (declared)`, `part` | … is mitred: a mitre takes a groove weld (its seam only), not a fillet |
-| `[BEAD_OUT_OF_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | formed bead exceeds … or its opposite sheet skin boundary |
-| `[BEAD_SEAM_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `part` | … is trimmed to an envelope or a body: its complete seam is not one plane's loop |
-| `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)`, `part` | overlap failed without a proved boundary component: … |
-| `[BEAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | …: a leg of … mm does not fit its … (a concave round or the bore's rounds under the leg) |
-| `[BEAD_TOO_NARROW]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead width … mm is too narrow for depth … mm at …° draft |
+| `[BEAD_ANGLE]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_KIND]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_OUT_OF_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_SEAM_NOT_PLANAR]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_SIZE]` | `core/error-codes.ts (declared)` | — |
+| `[BEAD_TOO_NARROW]` | `core/error-codes.ts (declared)` | — |
 | `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
-| `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
-| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | closed-corner clearance leaves no valid bend span along the edge (… mm) |
+| `[BEND_ANGLE]` | `core/error-codes.ts (declared)` | — |
+| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_NOT_CYLINDRICAL]` | `core/error-codes.ts (declared)` | — |
-| `[BEND_RADIUS]` | `core/error-codes.ts (declared)`, `part` | an authored corner conflicts with a consumed bend point |
-| `[BEND_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
-| `[BEND_TABLE_MISS]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | … |
+| `[BEND_RADIUS]` | `core/error-codes.ts (declared)` | — |
+| `[BEND_TABLE]` | `core/error-codes.ts (declared)` | — |
+| `[BEND_TABLE_MISS]` | `core/error-codes.ts (declared)` | — |
 | `[BINDING]` | `core/error-codes.ts (declared)` | — |
 | `[BLOCK_CYCLE]` | `core/error-codes.ts (declared)` | — |
 | `[BODY]` | `core/error-codes.ts (declared)` | — |
@@ -48,13 +48,13 @@
 | `[BRANCH]` | `core/error-codes.ts (declared)` | — |
 | `[BREP_EULER]` | `core/error-codes.ts (declared)` | — |
 | `[BUDGET]` | `core/error-codes.ts (declared)` | — |
-| `[BUTT_NOT_ON_A_FACE]` | `core/error-codes.ts (declared)`, `part` | … at an edge of its section, not a face (turn one, or mitre) |
-| `[BUTT_ON_CURVED_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a butt cannot use a curved member as a planar face |
-| `[BUTT_ON_OPEN_SIDE]` | `core/error-codes.ts (declared)`, `part` | …: its end spans … to … mm along the through member's section …, but the side …… of that section has material only at …: a gap would be left (trim it to the … |
+| `[BUTT_NOT_ON_A_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[BUTT_ON_CURVED_MEMBER]` | `core/error-codes.ts (declared)` | — |
+| `[BUTT_ON_OPEN_SIDE]` | `core/error-codes.ts (declared)` | — |
 | `[CAM_UNDERCUT]` | `core/error-codes.ts (declared)` | — |
 | `[CAP]` | `core/error-codes.ts (declared)` | — |
 | `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
-| `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
+| `[CAP_END]` | `core/error-codes.ts (declared)` | — |
 | `[CELL_GRID_BOUNDS]` | `core/error-codes.ts (declared)`, `part` | boundary sketch must lie on the target planar face |
 | `[CELL_GRID_CELL_LIMIT]` | `core/error-codes.ts (declared)` | — |
 | `[CELL_GRID_FACES]` | `core/error-codes.ts (declared)`, `part` | face "…" not found on target body |
@@ -64,7 +64,7 @@
 | `[CELL_GRID_UNSUPPORTED_FACE]` | `core/error-codes.ts (declared)`, `part` | sketch boundaries are supported on planar target faces; use margin or width/height on cylindrical/curved faces |
 | `[CHAMFER_ANGLE_EXCEEDS_CORNER]` | `core/error-codes.ts (declared)` | — |
 | `[CHART]` | `core/error-codes.ts (declared)` | — |
-| `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)`, `frame-sheet` | finger width … mm cannot accommodate clearance … mm |
+| `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)` | — |
 | `[CLOSURE]` | `core/error-codes.ts (declared)` | — |
 | `[CODEC]` | `core/error-codes.ts (declared)` | — |
 | `[COILS_OVERLAP]` | `core/error-codes.ts (declared)` | — |
@@ -83,11 +83,11 @@
 | `[CONTACT_LEAVES_FACE]` | `core/error-codes.ts (declared)` | — |
 | `[CONTINUITY]` | `core/error-codes.ts (declared)` | — |
 | `[CONVEXITY]` | `core/error-codes.ts (declared)` | — |
-| `[CORNER_ANGLE]` | `core/error-codes.ts (declared)`, `part` | point …: member … runs along member … |
-| `[CORNER_NOT_A_JOINT]` | `core/error-codes.ts (declared)`, `part` | point …: no member ends there |
-| `[CORNER_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the relief at … meets more than the plate's corner |
-| `[CORNER_NOT_CONCAVE]` | `core/error-codes.ts (declared)`, `frame-sheet` | edge … is convex; dogbone reliefs apply only to concave internal corners |
-| `[CORNER_NOT_SQUARE]` | `core/error-codes.ts (declared)`, `part` | the corner … is …°: corner reliefs are made at square corners yet |
+| `[CORNER_ANGLE]` | `core/error-codes.ts (declared)` | — |
+| `[CORNER_NOT_A_JOINT]` | `core/error-codes.ts (declared)` | — |
+| `[CORNER_NOT_CLEAR]` | `core/error-codes.ts (declared)` | — |
+| `[CORNER_NOT_CONCAVE]` | `core/error-codes.ts (declared)` | — |
+| `[CORNER_NOT_SQUARE]` | `core/error-codes.ts (declared)` | — |
 | `[COVERAGE]` | `core/error-codes.ts (declared)` | — |
 | `[CROSSING]` | `core/error-codes.ts (declared)` | — |
 | `[CRUSH_RIB_FACE]` | `part` | … is not a cylindrical face |
@@ -99,19 +99,19 @@
 | `[DEGENERATE]` | `core/error-codes.ts (declared)` | — |
 | `[DEGENERATE_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
 | `[DEGREE]` | `core/error-codes.ts (declared)` | — |
-| `[DENSITY]` | `core/error-codes.ts (declared)`, `frame-sheet` | a density above 0 g/cm³ is needed (…) |
+| `[DENSITY]` | `core/error-codes.ts (declared)` | — |
 | `[DEPENDENCY]` | `core/error-codes.ts (declared)` | — |
 | `[DERIVATIVE]` | `core/error-codes.ts (declared)` | — |
 | `[DIMENSION]` | `core/error-codes.ts (declared)` | — |
 | `[DIRECTORY]` | `core/error-codes.ts (declared)` | — |
 | `[DISTANCE]` | `core/error-codes.ts (declared)` | — |
 | `[DIVISION_ZERO]` | `core/error-codes.ts (declared)` | — |
-| `[DOGBONE_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bit diameter … mm does not produce a valid corner relief on this pocket |
+| `[DOGBONE_DOES_NOT_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[DOMAIN]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
 | `[E57_UNSUPPORTED_VARIANT]` | `core/error-codes.ts (declared)` | — |
-| `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | edge name … is ambiguous |
+| `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)` | — |
 | `[EMBEDDING]` | `core/error-codes.ts (declared)` | — |
 | `[EMPTY_INPUT]` | `core/error-codes.ts (declared)` | — |
 | `[EQUATION_CURVE_ACCURACY]` | `core/error-codes.ts (declared)`, `sketch` | Equation curve aliased onto degenerate sample points at … samples. … |
@@ -137,7 +137,7 @@
 | `[FIT_PAIR]` | `core/error-codes.ts (declared)` | — |
 | `[FIT_TABLE]` | `core/error-codes.ts (declared)` | — |
 | `[FIT_TABLE_MISS]` | `core/error-codes.ts (declared)` | — |
-| `[FLANGES_COLLIDE]` | `core/error-codes.ts (declared)`, `part` | the flange on … or its cut into the plate meets the sheet's other bends or flanges: keep it at least its setback (… mm) from them |
+| `[FLANGES_COLLIDE]` | `core/error-codes.ts (declared)` | — |
 | `[FLAT_OVERLAPS]` | `core/error-codes.ts (declared)` | — |
 | `[FORMAT]` | `core/error-codes.ts (declared)` | — |
 | `[FRAME]` | `core/error-codes.ts (declared)` | — |
@@ -148,15 +148,13 @@
 | `[FUNCTION_RECURSION]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_REFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_TYPE]` | `core/error-codes.ts (declared)` | — |
-| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | cornerGap must be a finite number above 0 mm (got …) |
+| `[GAP_SIZE]` | `core/error-codes.ts (declared)` | — |
 | `[GEOMETRY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: geometry: … |
 | `[GLAND_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[GLOBAL]` | `core/error-codes.ts (declared)` | — |
 | `[GRAPH]` | `core/error-codes.ts (declared)` | — |
 | `[GROOVE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
-| `[GUSSET_ANGLE]` | `frame-sheet` | cannot place a gusset across a 180° fold (…) |
-| `[GUSSET_BEND_FACE]` | `frame-sheet` | face … is not a cylindrical bend face of this sheet-metal body |
-| `[GUSSET_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | gusset span (… mm) exceeds bend width (… mm) |
+| `[GUSSET_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[HIERARCHY]` | `core/error-codes.ts (declared)` | — |
 | `[HOLE_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[IDEAL_MODEL]` | `core/error-codes.ts (declared)` | — |
@@ -171,8 +169,8 @@
 | `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `features`, `part` | … must be a finite [x, y, z] point. |
 | `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[ISO]` | `core/error-codes.ts (declared)` | — |
-| `[JOINERY_IN_PIECES]` | `core/error-codes.ts (declared)`, `frame-sheet` | …: joinery cut leaves … disconnected bodies instead of one |
-| `[JOINERY_NON_PLANAR]` | `core/error-codes.ts (declared)`, `frame-sheet` | corner edge … must join two planar faces |
+| `[JOINERY_IN_PIECES]` | `core/error-codes.ts (declared)` | — |
+| `[JOINERY_NON_PLANAR]` | `core/error-codes.ts (declared)` | — |
 | `[JSON]` | `core/error-codes.ts (declared)` | — |
 | `[KEYSEAT_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[KEY_FIT]` | `core/error-codes.ts (declared)` | — |
@@ -187,8 +185,8 @@
 | `[MATERIAL]` | `core/error-codes.ts (declared)` | — |
 | `[MATE_INCOMPATIBLE]` | `core/error-codes.ts (declared)`, `part` | … is straight: a worm's wheel is helical, at the worm's lead angle |
 | `[MATRIX]` | `core/error-codes.ts (declared)` | — |
-| `[MEMBERS_CLASH]` | `core/error-codes.ts (declared)`, `part` | members … and … both run through point … |
-| `[MEMBER_DUPLICATE]` | `core/error-codes.ts (declared)`, `part` | segments … and … join the same two points |
+| `[MEMBERS_CLASH]` | `core/error-codes.ts (declared)` | — |
+| `[MEMBER_DUPLICATE]` | `core/error-codes.ts (declared)` | — |
 | `[MESH]` | `core/error-codes.ts (declared)` | — |
 | `[MESH_BREP]` | `core/error-codes.ts (declared)`, `mesh` | … |
 | `[MESH_WALL_THIN]` | `core/error-codes.ts (declared)`, `mesh` | the offset comes … mm from the mesh at (…), more than 1 % thinner than the wall … mm: the mesh is too coarse there for its offset |
@@ -196,7 +194,7 @@
 | `[MIDPLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Selected planes are coincident and have no unique midplane. |
 | `[MIDPLANE_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `features` | — |
 | `[MISSING_COORDINATES]` | `core/error-codes.ts (declared)` | — |
-| `[MITRE_SECTIONS_DIFFER]` | `core/error-codes.ts (declared)`, `part` | point …: members … and … would not meet face to face on the mitre (different sections, or turned differently); give a butt |
+| `[MITRE_SECTIONS_DIFFER]` | `core/error-codes.ts (declared)` | — |
 | `[MODEL]` | `core/error-codes.ts (declared)` | — |
 | `[NATIVE]` | `core/error-codes.ts (declared)` | — |
 | `[NATIVE_CAPACITY]` | `core/error-codes.ts (declared)` | — |
@@ -204,12 +202,11 @@
 | `[NONCONVERGENCE]` | `core/error-codes.ts (declared)` | — |
 | `[NON_NORMAL_CUT]` | `core/error-codes.ts (declared)` | — |
 | `[NORMAL]` | `core/error-codes.ts (declared)` | — |
-| `[NOTCH_CUTTER]` | `core/error-codes.ts (declared)`, `part` | notch cutters on curved frames are not supported |
+| `[NOTCH_CUTTER]` | `core/error-codes.ts (declared)` | — |
 | `[NOT_ANALYTIC_PAIR]` | `core/error-codes.ts (declared)` | — |
-| `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)`, `frame-sheet` | … is not a frame member |
-| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | could not find opposing skin face … mm from … |
+| `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)` | — |
+| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)` | — |
 | `[NOT_FINITE]` | `core/error-codes.ts (declared)` | — |
-| `[NO_OPPOSING_SKIN]` | `frame-sheet` | could not find a parallel opposing skin face behind …; pick a planar skin face of a uniform-thickness plate |
 | `[NUMBER]` | `core/error-codes.ts (declared)` | — |
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
@@ -227,19 +224,19 @@
 | `[PARAMETER]` | `core/error-codes.ts (declared)` | — |
 | `[PARENT]` | `core/error-codes.ts (declared)` | — |
 | `[PARTITION]` | `core/error-codes.ts (declared)` | — |
-| `[PATH_NOT_TANGENT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead arc segments must join tangentially; use tangent arcs or line polylines |
-| `[PERFORATE_BOUNDARY_OFF_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | perforation boundary extends outside … or across its edges/holes |
-| `[PERFORATE_INVALID_BOUNDARY]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | face … does not have closed outer loops |
-| `[PERFORATE_NO_HOLES]` | `core/error-codes.ts (declared)`, `frame-sheet` | no whole perforation holes fit inside the specified boundary, margin, and bend clearances |
-| `[PERFORATE_PITCH_TOO_SMALL]` | `core/error-codes.ts (declared)`, `frame-sheet` | pitch (… mm) must exceed holeSize (… mm) to maintain positive solid material between holes |
+| `[PATH_NOT_TANGENT]` | `core/error-codes.ts (declared)` | — |
+| `[PERFORATE_BOUNDARY_OFF_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[PERFORATE_INVALID_BOUNDARY]` | `core/error-codes.ts (declared)` | — |
+| `[PERFORATE_NO_HOLES]` | `core/error-codes.ts (declared)` | — |
+| `[PERFORATE_PITCH_TOO_SMALL]` | `core/error-codes.ts (declared)` | — |
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[PLANE_AT_ANGLE_AXIS]` | `core/error-codes.ts (declared)`, `features` | …: edge '…' is ambiguous. |
 | `[PLANE_AT_ANGLE_PERPENDICULAR]` | `core/error-codes.ts (declared)`, `features` | Reference plane cannot be perpendicular to the rotation axis. |
-| `[PLATES_DO_NOT_INTERSECT]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates must intersect to cut a finger joint |
-| `[PLATES_DO_NOT_MATE]` | `core/error-codes.ts (declared)`, `frame-sheet` | plate A's edge wall (…) does not face plate B's mating face … |
-| `[PLATES_PARALLEL]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates are parallel or coplanar; a finger joint requires crossing plates |
+| `[PLATES_DO_NOT_INTERSECT]` | `core/error-codes.ts (declared)` | — |
+| `[PLATES_DO_NOT_MATE]` | `core/error-codes.ts (declared)` | — |
+| `[PLATES_PARALLEL]` | `core/error-codes.ts (declared)` | — |
 | `[POSE]` | `core/error-codes.ts (declared)` | — |
 | `[PRISMATIC_SOLID]` | `core/error-codes.ts (declared)`, `features` | … |
 | `[PROFILE]` | `core/error-codes.ts (declared)` | — |
@@ -263,7 +260,7 @@
 | `[REFERENCE_MOVED]` | `core/error-codes.ts (declared)`, `part` | … … … is no longer the … it named (was at …, now at ……) |
 | `[REGION]` | `core/error-codes.ts (declared)` | — |
 | `[REGULARITY]` | `core/error-codes.ts (declared)` | — |
-| `[RELIEF_REQUIRED]` | `core/error-codes.ts (declared)`, `part` | a … relief needs its … (mm): the kernel takes no default |
+| `[RELIEF_REQUIRED]` | `core/error-codes.ts (declared)` | — |
 | `[REMOVAL]` | `core/error-codes.ts (declared)` | — |
 | `[REPRESENTABILITY]` | `core/error-codes.ts (declared)` | — |
 | `[REQUEST]` | `core/error-codes.ts (declared)` | — |
@@ -275,17 +272,16 @@
 | `[SEAT_ABUTMENT]` | `core/error-codes.ts (declared)` | — |
 | `[SEAT_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[SECTION]` | `core/error-codes.ts (declared)` | — |
-| `[SECTION_DIMENSIONS]` | `core/error-codes.ts (declared)`, `frame-sheet` | … |
-| `[SECTION_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
-| `[SECTION_TABLE_MISS]` | `core/error-codes.ts (declared)`, `part` | …: … |
-| `[SEGMENT_ZERO_LENGTH]` | `core/error-codes.ts (declared)`, `part` | a member runs from its start to its end: they are … mm apart |
+| `[SECTION_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
+| `[SECTION_TABLE]` | `core/error-codes.ts (declared)` | — |
+| `[SECTION_TABLE_MISS]` | `core/error-codes.ts (declared)` | — |
+| `[SEGMENT_ZERO_LENGTH]` | `core/error-codes.ts (declared)` | — |
 | `[SELECTION]` | `core/error-codes.ts (declared)` | — |
 | `[SELF_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
 | `[SEW]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[SHAFT_STEPS]` | `core/error-codes.ts (declared)` | — |
-| `[SHEET_CONVERT_FACE]` | `frame-sheet` | selected face … must be planar to convert to sheet metal |
-| `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead centerline folds over itself within its own width |
-| `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
+| `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)` | — |
+| `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)` | — |
 | `[SHELL]` | `core/error-codes.ts (declared)` | — |
 | `[SHELL_DISCONNECTED]` | `blend`, `core/error-codes.ts (declared)`, `part` | Opening these faces would disconnect the remaining walls into separate bodies. |
 | `[SHELL_FACE_KIND]` | `blend`, `core/error-codes.ts (declared)` | face … is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet |
@@ -297,11 +293,11 @@
 | `[SHELL_REGIONS_SHARP]` | `blend`, `core/error-codes.ts (declared)` | faces … and … of two smooth regions meet at a sharp edge (at …): shelling there is not supported yet |
 | `[SHELL_VARIABLE_RADIUS]` | `core/error-codes.ts (declared)`, `part` | … varies its radius along a curved edge (…): its hollow's radius along the chain is not the outer one's less the wall; not supported yet |
 | `[SHELL_WALL_UNION]` | `blend`, `core/error-codes.ts (declared)` | the wall's … slabs do not join in any order tried: … |
-| `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)`, `part` | segments … and … lie on one line and share … mm of it |
+| `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)` | — |
 | `[SLAB]` | `core/error-codes.ts (declared)` | — |
-| `[SLOTS_OVERLAP]` | `core/error-codes.ts (declared)`, `frame-sheet` | clearance-expanded slots touch or overlap at pitch … mm (tab length … mm, clearance … mm, remaining web … mm): reduce tab length or clearance, or increase pitch |
-| `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | slot … clearance-expanded footprint touches or crosses the outer boundary (…) of plate B face … |
-| `[SLOT_TOO_DEEP]` | `core/error-codes.ts (declared)`, `frame-sheet` | blind slotDepth (… mm) must be strictly less than plate B thickness (… mm) |
+| `[SLOTS_OVERLAP]` | `core/error-codes.ts (declared)` | — |
+| `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[SLOT_TOO_DEEP]` | `core/error-codes.ts (declared)` | — |
 | `[SOLID]` | `core/error-codes.ts (declared)` | — |
 | `[SOLID_MASS]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[SOLVER]` | `core/error-codes.ts (declared)` | — |
@@ -333,9 +329,9 @@
 | `[SWEEP_SECTION_LAW]` | `brep`, `core/error-codes.ts (declared)`, `part` | Twist and scale need a fitted closed cubic rail. |
 | `[SWEEP_SELF_INTERSECTS]` | `brep`, `core/error-codes.ts (declared)` | The initial section crosses the rail curvature center. |
 | `[SYNTAX]` | `core/error-codes.ts (declared)` | — |
-| `[TABS_DO_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet` | edge length … mm with edgeOffset … mm cannot fit a … mm tab |
-| `[TABS_OVERLAP]` | `core/error-codes.ts (declared)`, `frame-sheet` | spacing … mm leaves no gap between … mm tabs |
-| `[TAB_EXCEEDS_SLOT]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab protrusion (… mm) exceeds blind slotDepth (… mm) |
+| `[TABS_DO_NOT_FIT]` | `core/error-codes.ts (declared)` | — |
+| `[TABS_OVERLAP]` | `core/error-codes.ts (declared)` | — |
+| `[TAB_EXCEEDS_SLOT]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENCY]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENT_FACES]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENT_PLANE_NOT_PARALLEL]` | `core/error-codes.ts (declared)`, `features` | Parallel reference plane normal must be perpendicular to the cylinder axis. |
@@ -343,7 +339,6 @@
 | `[TANGENT_PLANE_SURFACE]` | `core/error-codes.ts (declared)`, `features` | Tangent plane requires a cylindrical, conical, or spherical face; '…' is …. |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |
 | `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
-| `[THICKNESS_MISMATCH]` | `frame-sheet` | requested thickness … mm does not match the detected plate thickness of … mm on … |
 | `[THREAD_FLANK_ANGLE]` | `core/error-codes.ts (declared)`, `machine`, `part` | flankAngleDeg …° makes root diameter non-positive for diameter … and pitch … |
 | `[THREAD_START_OFFSET]` | `core/error-codes.ts (declared)`, `machine`, `part` | startOffset must be a non-negative finite number |
 | `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `machine`, `part` | invalid ISO metric tolerance class "…" |
@@ -365,10 +360,10 @@
 | `[TRIANGULATION]` | `core/error-codes.ts (declared)` | — |
 | `[TRIM]` | `core/error-codes.ts (declared)` | — |
 | `[TRIMMING_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
-| `[TRIM_EMPTY]` | `core/error-codes.ts (declared)`, `part` | member …: the plane lies at or past its other end |
-| `[TRIM_LEAVES_PIECES]` | `core/error-codes.ts (declared)`, `part` | cut at its corners, member … is in … pieces |
-| `[TRIM_MISSES]` | `core/error-codes.ts (declared)`, `part` | member … does not reach the body it is trimmed to |
-| `[TRIM_PARALLEL]` | `core/error-codes.ts (declared)`, `part` | member … runs along the plane it is trimmed to |
+| `[TRIM_EMPTY]` | `core/error-codes.ts (declared)` | — |
+| `[TRIM_LEAVES_PIECES]` | `core/error-codes.ts (declared)` | — |
+| `[TRIM_MISSES]` | `core/error-codes.ts (declared)` | — |
+| `[TRIM_PARALLEL]` | `core/error-codes.ts (declared)` | — |
 | `[TROCHOID_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[TRUNCATED_DATA]` | `core/error-codes.ts (declared)` | — |
 | `[TYPE]` | `core/error-codes.ts (declared)` | — |
