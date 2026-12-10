@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeParabolicTroughGeometry,
+  analyzeParabolicTroughCollector,
+  type ParabolicTroughInput,
+  type ParabolicTroughGeometry,
+  type ParabolicTroughResult,
+} from './analysis/solar-thermal-parabolic-trough.js';
