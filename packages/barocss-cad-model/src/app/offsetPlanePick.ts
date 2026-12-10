@@ -19,11 +19,20 @@ export function awaitingOffsetPlane(command: string, values: Values): boolean {
   return isReferencePlaneEdit(command, values) && values.endFace === undefined && values.keepPlane !== 1;
 }
 
-export const offsetFields = (allowPlane: boolean): Field[] => [
-  ...(allowPlane ? [{ key: 'offsetMode', label: 'Mode', kind: 'choice' as const,
-    options: [{ value: 'distance', label: 'Distance' }, { value: 'to-plane', label: 'To plane' }] }] : []),
-  { key: 'd', label: 'Offset', kind: 'mm', when: values => values.offsetMode !== 'to-plane' },
-];
+const OFFSET_DISTANCE_FIELD: Field = { key: 'd', label: 'Offset', kind: 'mm', when: values => values.offsetMode !== 'to-plane' };
+const OFFSET_MODE_FIELD: Field = {
+  key: 'offsetMode',
+  label: 'Mode',
+  kind: 'choice',
+  options: [
+    { value: 'distance', label: 'Distance' },
+    { value: 'to-plane', label: 'To plane' },
+  ],
+};
+const OFFSET_FIELDS_DISTANCE_ONLY: readonly Field[] = [OFFSET_DISTANCE_FIELD];
+const OFFSET_FIELDS_WITH_PLANE: readonly Field[] = [OFFSET_MODE_FIELD, OFFSET_DISTANCE_FIELD];
+
+export const offsetFields = (allowPlane: boolean): readonly Field[] => (allowPlane ? OFFSET_FIELDS_WITH_PLANE : OFFSET_FIELDS_DISTANCE_ONLY);
 
 /** Mode changes retain the current session target; only an explicit invalid repick clears it. */
 export function resetOffsetPlane(_ctx: Ctx, values: Values, _changed: readonly string[]): Values {

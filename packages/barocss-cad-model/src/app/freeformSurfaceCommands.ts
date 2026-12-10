@@ -596,6 +596,84 @@ function surfaceLoftSectionIndices(ctx: Ctx): number[] {
   return [...new Set(validPicked)];
 }
 
+const SURFACE_LOFT_FIELDS: readonly Field[] = [
+  {
+    key: 'smooth',
+    label: 'Transition',
+    kind: 'choice',
+    options: [
+      { value: 'ruled', label: 'Ruled (linear)' },
+      { value: 'smooth', label: 'Smooth (cubic)' },
+    ],
+  },
+  {
+    key: 'closed',
+    label: 'Closed loop',
+    kind: 'choice',
+    options: [
+      { value: 'open', label: 'Open' },
+      { value: 'closed', label: 'Closed ring' },
+    ],
+  },
+];
+
+const SURFACE_SWEEP_TRAILING_FIELDS: readonly Field[] = [
+  {
+    key: 'orientation',
+    label: 'Orientation',
+    kind: 'choice',
+    options: [
+      { value: 'perpendicular', label: 'Perpendicular (follow path)' },
+      { value: 'parallel', label: 'Parallel (keep angle)' },
+    ],
+  },
+  { key: 'twistAngle', label: 'Twist angle', kind: 'deg', min: -720, max: 720, step: 15 },
+  { key: 'endScale', label: 'End scale', kind: 'ratio', min: 0.1, max: 5, step: 0.1 },
+];
+
+const SPLIT_FACE_METHOD_CURVE_FIRST = [
+  { value: 'curve', label: 'Projected curve' },
+  { value: 'pull', label: 'Parting / pull direction' },
+] as const;
+
+const SPLIT_FACE_METHOD_PULL_FIRST = [
+  { value: 'pull', label: 'Parting / pull direction' },
+  { value: 'curve', label: 'Projected curve' },
+] as const;
+
+const SPLIT_FACE_PULL_TRAILING_FIELDS: readonly Field[] = [
+  {
+    key: 'pullAxis',
+    label: 'Pull axis',
+    kind: 'choice',
+    options: [
+      { value: 'z', label: 'Z axis' },
+      { value: 'x', label: 'X axis' },
+      { value: 'y', label: 'Y axis' },
+      { value: 'custom', label: 'Custom vector' },
+    ],
+    when: v => v.method !== 'curve',
+  },
+  { key: 'dx', label: 'Pull X', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+  { key: 'dy', label: 'Pull Y', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+  { key: 'dz', label: 'Pull Z', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
+];
+
+const SPLIT_FACE_CURVE_FIELDS: readonly Field[] = [
+  { key: 'method', label: 'Split by', kind: 'choice', options: SPLIT_FACE_METHOD_CURVE_FIRST },
+  ...SPLIT_FACE_PULL_TRAILING_FIELDS,
+];
+
+const SPLIT_FACE_PULL_FIELDS: readonly Field[] = [
+  { key: 'method', label: 'Split by', kind: 'choice', options: SPLIT_FACE_METHOD_PULL_FIRST },
+  ...SPLIT_FACE_PULL_TRAILING_FIELDS,
+];
+
+const SPLIT_FACE_CURVE_DEFAULTS: Values = { method: 'curve', pullAxis: 'z', dx: 0, dy: 0, dz: 1 };
+const SPLIT_FACE_PULL_DEFAULTS: Values = { method: 'pull', pullAxis: 'z', dx: 0, dy: 0, dz: 1 };
+const UNSTITCH_DEFAULTS_SELECTED: Values = { scope: 'selected' };
+const UNSTITCH_DEFAULTS_ALL: Values = { scope: 'all' };
+
 export const surfaceLoftCommand: Command = {
   id: 'surface-loft',
   label: 'Loft surface',
@@ -617,30 +695,7 @@ export const surfaceLoftCommand: Command = {
       done: secs.length >= 2,
     }];
   },
-  fields: ctx => {
-    const secs = surfaceLoftSectionIndices(ctx);
-    if (secs.length < 3) return [];
-    return [
-      {
-        key: 'smooth',
-        label: 'Transition',
-        kind: 'choice',
-        options: [
-          { value: 'ruled', label: 'Ruled (linear)' },
-          { value: 'smooth', label: 'Smooth (cubic)' },
-        ],
-      },
-      {
-        key: 'closed',
-        label: 'Closed loop',
-        kind: 'choice',
-        options: [
-          { value: 'open', label: 'Open' },
-          { value: 'closed', label: 'Closed ring' },
-        ],
-      },
-    ];
-  },
+  fields: ctx => (surfaceLoftSectionIndices(ctx).length < 3 ? EMPTY_FIELDS : SURFACE_LOFT_FIELDS),
   defaults: () => SURFACE_LOFT_DEFAULTS,
   build(ctx, values: Values) {
     const sections = surfaceLoftSectionIndices(ctx);
@@ -702,17 +757,7 @@ export const surfaceSweepCommand: Command = {
           { value: 'ba', label: `${b} along ${a}` },
         ],
       },
-      {
-        key: 'orientation',
-        label: 'Orientation',
-        kind: 'choice',
-        options: [
-          { value: 'perpendicular', label: 'Perpendicular (follow path)' },
-          { value: 'parallel', label: 'Parallel (keep angle)' },
-        ],
-      },
-      { key: 'twistAngle', label: 'Twist angle', kind: 'deg', min: -720, max: 720, step: 15 },
-      { key: 'endScale', label: 'End scale', kind: 'ratio', min: 0.1, max: 5, step: 0.1 },
+      ...SURFACE_SWEEP_TRAILING_FIELDS,
     ];
   },
   defaults: () => SURFACE_SWEEP_DEFAULTS,
@@ -1246,37 +1291,8 @@ export const splitFaceCommand: Command = {
     if (!body || !face?.name || face.name.includes('+')) return { ok: false, reason: 'Select one single face with a stable name.' };
     return { ok: true };
   },
-  fields: ctx => {
-    const hasCurve = latestProjectCurveNode(ctx.doc) !== null;
-    const methodOptions = hasCurve
-      ? [{ value: 'curve', label: 'Projected curve' }, { value: 'pull', label: 'Parting / pull direction' }]
-      : [{ value: 'pull', label: 'Parting / pull direction' }, { value: 'curve', label: 'Projected curve' }];
-    return [
-      { key: 'method', label: 'Split by', kind: 'choice', options: methodOptions },
-      {
-        key: 'pullAxis',
-        label: 'Pull axis',
-        kind: 'choice',
-        options: [
-          { value: 'z', label: 'Z axis' },
-          { value: 'x', label: 'X axis' },
-          { value: 'y', label: 'Y axis' },
-          { value: 'custom', label: 'Custom vector' },
-        ],
-        when: v => v.method !== 'curve',
-      },
-      { key: 'dx', label: 'Pull X', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
-      { key: 'dy', label: 'Pull Y', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
-      { key: 'dz', label: 'Pull Z', kind: 'mm', min: -100, max: 100, when: v => v.method !== 'curve' && v.pullAxis === 'custom' },
-    ];
-  },
-  defaults: ctx => ({
-    method: latestProjectCurveNode(ctx.doc) !== null ? 'curve' : 'pull',
-    pullAxis: 'z',
-    dx: 0,
-    dy: 0,
-    dz: 1,
-  }),
+  fields: ctx => (latestProjectCurveNode(ctx.doc) !== null ? SPLIT_FACE_CURVE_FIELDS : SPLIT_FACE_PULL_FIELDS),
+  defaults: ctx => (latestProjectCurveNode(ctx.doc) !== null ? SPLIT_FACE_CURVE_DEFAULTS : SPLIT_FACE_PULL_DEFAULTS),
   build(ctx, values: Values) {
     if (ctx.selection.faces.length !== 1) throw refusal('BAD_REFERENCE', 'Select one face to split.');
     const pick = ctx.selection.faces[0];
@@ -1438,7 +1454,7 @@ export const unstitchSurfaceCommand: Command = {
   },
   fields: ctx => {
     const target = unstitchTargetInfo(ctx);
-    if (!target || !target.faceNames.length) return [];
+    if (!target || !target.faceNames.length) return EMPTY_FIELDS;
     return [
       {
         key: 'scope',
@@ -1451,10 +1467,7 @@ export const unstitchSurfaceCommand: Command = {
       },
     ];
   },
-  defaults: ctx => {
-    const target = unstitchTargetInfo(ctx);
-    return { scope: target?.faceNames.length ? 'selected' : 'all' };
-  },
+  defaults: ctx => (unstitchTargetInfo(ctx)?.faceNames.length ? UNSTITCH_DEFAULTS_SELECTED : UNSTITCH_DEFAULTS_ALL),
   build(ctx, values: Values) {
     const target = unstitchTargetInfo(ctx);
     if (!target) throw refusal('VALUE', 'Unstitch surface: select a solid or multi-face surface body (2+ faces) first.');

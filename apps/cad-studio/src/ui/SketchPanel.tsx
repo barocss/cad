@@ -832,8 +832,19 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
 }
 
 
+const EMPTY_INFERRED: readonly { label: string; detail: string }[] = [];
+const RECTANGLE_INFERRED: readonly { label: string; detail: string }[] = [
+  { label: 'Horizontal', detail: '2 edges' },
+  { label: 'Vertical', detail: '2 edges' },
+  { label: 'Perpendicular', detail: '4 corners' },
+];
+const SLOT_INFERRED: readonly { label: string; detail: string }[] = [
+  { label: 'Tangent', detail: '4 joints' },
+  { label: 'Equal radius', detail: 'both ends' },
+];
+
 function inferred(s: SketchShape) {
-  if (s.kind === 'bezier' || s.kind === 'text') return [];
+  if (s.kind === 'bezier' || s.kind === 'text') return EMPTY_INFERRED;
   if (s.kind === 'equation-curve') {
     const domain = s.mode === 'parametric'
       ? `t in [${round(s.tMin ?? 0)}, ${round(s.tMax ?? 0)}] ${s.rangeUnit ?? 'rad'}`
@@ -844,9 +855,9 @@ function inferred(s: SketchShape) {
       { label: 'Closure', detail: s.close ?? 'none' },
     ];
   }
-  if (s.kind === 'rectangle') return [{ label: 'Horizontal', detail: '2 edges' }, { label: 'Vertical', detail: '2 edges' }, { label: 'Perpendicular', detail: '4 corners' }];
+  if (s.kind === 'rectangle') return RECTANGLE_INFERRED;
   if (s.kind === 'circle') return [{ label: 'Diameter', detail: 'Ø' + round(s.r * 2) }];
-  if (s.kind === 'slot') return [{ label: 'Tangent', detail: '4 joints' }, { label: 'Equal radius', detail: 'both ends' }];
+  if (s.kind === 'slot') return SLOT_INFERRED;
   const out: { label: string; detail: string }[] = [];
   const straightEdges = s.points.map((_, i) => !(s.bulges?.[i] ?? 0));
   if (s.closed) out.push({ label: 'Anchor', detail: 'point 1' });
