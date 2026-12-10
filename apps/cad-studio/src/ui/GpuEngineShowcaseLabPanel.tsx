@@ -3,13 +3,14 @@ import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 import { LiveGpuDfmSection } from './LiveGpuDfmSection';
 import { GpuProbeLbmSection } from './GpuProbeLbmSection';
+import { GpuBvhInstancingSection } from './GpuBvhInstancingSection';
 
 export interface GpuEngineShowcaseLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type GpuShowcaseTab = 'live-doc-dfm' | 'gpu-lbm' | 'gpu-driven' | 'class-a-dfm' | 'multiphysics' | 'digital-twin' | 'xr-bim';
+type GpuShowcaseTab = 'live-doc-dfm' | 'gpu-lbm' | 'bvh-instancing' | 'gpu-driven' | 'class-a-dfm' | 'multiphysics' | 'digital-twin' | 'xr-bim';
 type MultiphysicsKind = 'fdtd' | 'lbm' | 'optics' | 'nvh';
 
 interface GpuDrivenSnapshot {
@@ -533,6 +534,7 @@ async function runXrBimShowcase(): Promise<XrBimSnapshot> {
 const TABS: readonly { readonly id: GpuShowcaseTab; readonly label: string }[] = [
   { id: 'live-doc-dfm', label: 'Live Doc DFM' },
   { id: 'gpu-lbm', label: 'GPU & LBM' },
+  { id: 'bvh-instancing', label: 'BVH & Inst.' },
   { id: 'gpu-driven', label: '10k GPU-Driven' },
   { id: 'class-a-dfm', label: 'Class-A & DFM' },
   { id: 'multiphysics', label: 'Multiphysics' },
@@ -613,6 +615,8 @@ export function GpuEngineShowcaseLabPanel({ doc }: GpuEngineShowcaseLabPanelProp
       {tab === 'live-doc-dfm' && <LiveGpuDfmSection doc={doc} />}
 
       {tab === 'gpu-lbm' && <GpuProbeLbmSection />}
+
+      {tab === 'bvh-instancing' && <GpuBvhInstancingSection />}
 
       {tab === 'gpu-driven' && gpuDriven && (
         <div data-gpu-showcase-view="gpu-driven">
