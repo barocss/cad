@@ -2,8 +2,12 @@
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
+import type { FrameBasePlateNode } from '../doc/nodeTypes';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
+import { dot } from '../engine/vec3';
+import { refOf } from './bodyRef';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
+import { faceUVBasis, faceUVBounds, projectWorldToFaceUV, selectedPlanarFace } from './enclosureCommands';
 import { refusal } from '../engine/refusal';
 import type { Vec3 as V3 } from '../doc/refTypes';
 
@@ -253,4 +257,151 @@ const weldBeadCommand: Command = {
     return withNode(ctx.doc, { kind: 'weld-bead', frame: p.frame, on: { member: p.member, end: v.end === 'start' ? 'start' : 'end' }, leg, ...(v.inner === 'yes' ? { inner: true } : {}) });
   },
 };
-export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, weldBeadCommand];
+const FRAME_BASE_PLATE_NO_FACE = no('Select one planar member end or column face to place the base plate on.');
+const FRAME_BASE_PLATE_BOLT_OPTIONS = [
+  { value: '4-bolt', label: '4-bolt corner' },
+  { value: '2-bolt', label: '2-bolt flange' },
+  { value: 'none', label: 'Blank (no holes)' },
+] as const;
+const FRAME_BASE_PLATE_JOIN_OPTIONS = [
+  { value: 'separate', label: 'Separate weldment plate' },
+  { value: 'join', label: 'Union with member' },
+] as const;
+const FRAME_BASE_PLATE_FIELDS: readonly Field[] = [
+  { key: 'width', label: 'Plate width', kind: 'mm', min: 4 },
+  { key: 'length', label: 'Plate length', kind: 'mm', min: 4 },
+  { key: 'thickness', label: 'Thickness', kind: 'mm', min: 0.5 },
+  { key: 'cornerRadius', label: 'Corner radius', kind: 'mm', min: 0 },
+  { key: 'boltPattern', label: 'Bolt pattern', kind: 'choice', options: FRAME_BASE_PLATE_BOLT_OPTIONS },
+  { key: 'boltHoleDiameter', label: 'Bolt hole Ø', kind: 'mm', min: 1, when: v => v.boltPattern !== 'none' },
+  { key: 'boltMargin', label: 'Edge margin', kind: 'mm', min: 1, when: v => v.boltPattern !== 'none' },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_BASE_PLATE_JOIN_OPTIONS },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+const rHalf = (v: number) => Math.round(v * 2) / 2;
+
+export const frameBasePlateCommand: Command = {
+  id: 'frame-base-plate',
+  label: 'Base Plate',
+  icon: 'cad-frame-base-plate',
+  group: 'create',
+  keywords: 'frame base plate foot mounting flange weldment bolt anchor column post structural',
+  hint: 'Add a bolted structural mounting base plate flush against a frame member or column end face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : FRAME_BASE_PLATE_NO_FACE,
+  defaults: (ctx): Values => {
+    const pickedFace = selectedPlanarFace(ctx);
+    const bounds = pickedFace ? faceUVBounds(pickedFace) : null;
+    const centroidUV = pickedFace ? projectWorldToFaceUV(pickedFace.face.centroid, pickedFace.face.normal) : [0, 0];
+    const defW = bounds ? Math.max(60, Math.min(200, rHalf(bounds.spanU + 40))) : 90;
+    const defL = bounds ? Math.max(60, Math.min(200, rHalf(bounds.spanV + 40))) : 90;
+    return {
+      width: defW,
+      length: defL,
+      thickness: 8,
+      cornerRadius: 6,
+      boltPattern: '4-bolt',
+      boltHoleDiameter: 10,
+      boltMargin: 12,
+      angle: 0,
+      result: 'separate',
+      x: rHalf(centroidUV[0]),
+      y: rHalf(centroidUV[1]),
+    };
+  },
+  fields: () => FRAME_BASE_PLATE_FIELDS,
+  steps: ctx => {
+    const pickedFace = selectedPlanarFace(ctx);
+    return pickedFace ? [{ label: 'Face', text: pickedFace.faceName, done: true }] : [];
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(pickedFace.face.normal);
+    const u = Number(v.x), w = Number(v.y), t = Number(v.thickness), pw = Number(v.width), pl = Number(v.length);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, t, pw, pl, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(pickedFace.face.centroid, nAxis);
+    const base: V3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: V3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: V3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const midZ = t * 0.5;
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'thickness',
+        at: [base[0] + nAxis[0] * t, base[1] + nAxis[1] * t, base[2] + nAxis[2] * t],
+        dir: nAxis,
+        min: 0.5,
+      },
+      {
+        key: 'width',
+        at: [
+          base[0] + rotU[0] * (pw / 2) + nAxis[0] * midZ,
+          base[1] + rotU[1] * (pw / 2) + nAxis[1] * midZ,
+          base[2] + rotU[2] * (pw / 2) + nAxis[2] * midZ,
+        ],
+        dir: rotU,
+        min: 4,
+        scale: 2,
+      },
+      {
+        key: 'length',
+        at: [
+          base[0] + rotV[0] * (pl / 2) + nAxis[0] * midZ,
+          base[1] + rotV[1] * (pl / 2) + nAxis[1] * midZ,
+          base[2] + rotV[2] * (pl / 2) + nAxis[2] * midZ,
+        ],
+        dir: rotV,
+        min: 4,
+        scale: 2,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) throw refusal('BAD_REFERENCE', 'Select one planar member end or column face to place the base plate on.');
+    const width = Number(v.width);
+    const length = Number(v.length);
+    const thickness = Number(v.thickness);
+    const cornerRadius = Number(v.cornerRadius ?? 0);
+    const boltPattern = v.boltPattern === '2-bolt' || v.boltPattern === 'none' ? v.boltPattern : '4-bolt';
+    const boltHoleDiameter = Number(v.boltHoleDiameter ?? 10);
+    const boltMargin = Number(v.boltMargin ?? 12);
+    const angle = Number(v.angle ?? 0);
+    const join = v.result === 'join';
+    const x = Number(v.x), y = Number(v.y);
+    const node: FrameBasePlateNode = {
+      kind: 'frame-base-plate',
+      parent: refOf(pickedFace.body),
+      face: pickedFace.faceName,
+      center: [x, y],
+      width,
+      length,
+      thickness,
+      ...(cornerRadius > 0 ? { cornerRadius } : {}),
+      boltPattern,
+      ...(boltPattern !== 'none' ? { boltHoleDiameter, boltMargin } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      ...(join ? { join: true } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, weldBeadCommand];

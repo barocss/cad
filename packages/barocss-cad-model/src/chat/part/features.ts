@@ -184,6 +184,10 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     selection: 'faces: [one planar face on a solid body (e.g. enclosure wall, lid, or laser-cut sheet)]',
     values: { pattern: 'staggered (default kerf-bend) | straight (parallel slots) | lattice (2-3 split kerf)', hingeLength: 'bend axis length in mm', hingeWidth: 'flexure zone width across slits in mm', slitWidth: 'individual kerf slit width in mm', slitPitch: 'center-to-center spacing between slit columns in mm', bridgeWidth: 'flexure bridge width between slit ends in mm', depth: 'cut depth in mm (0 = through wall)', angle: 'hinge rotation angle in degrees', x: 'center U on face in mm', y: 'center V on face in mm' },
   },
+  'frame-base-plate': {
+    selection: 'faces: [one planar end face on a frame member, frame leg, or structural column]',
+    values: { width: 'plate width in mm', length: 'plate length in mm', thickness: 'plate thickness along outward face normal in mm', cornerRadius: 'plate corner radius in mm', boltPattern: '4-bolt (default) | 2-bolt | none', boltHoleDiameter: 'anchor bolt clearance hole diameter in mm', boltMargin: 'distance from outer edge to bolt hole center in mm', angle: 'plate rotation in degrees', result: 'separate (default weldment plate) | join (union with member)', x: 'center U on face in mm', y: 'center V on face in mm' },
+  },
   'cell-grid': {
     selection: 'faces: [one planar, cylindrical, or smooth curved face on a solid body] (optionally with one planar boundary sketch)',
     values: { mode: 'raised (default: knurl/grip bumps) | cut (pocket or through perforations)', cellShape: 'diamond | hex | square | circle', cellSize: 'cell aperture/island width in mm', wallWidth: 'rib/wall width between cells in mm', pitch: 'optional center-to-center pitch in mm', depth: 'raised bump height or blind cut depth in mm', through: 'yes | no (cut mode only)', draft: 'optional taper angle in degrees [0, 45)', margin: 'boundary inset margin in mm', angle: 'pattern rotation angle in degrees', boundary: 'face | rectangle | circle', width: 'optional region width or circle diameter in mm', height: 'optional region height in mm' },

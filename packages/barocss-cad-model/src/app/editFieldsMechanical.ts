@@ -72,6 +72,11 @@ const FRAME_CORNERS_OPTIONS = [
   { value: 'butt', label: 'Butt' },
   { value: 'none', label: 'None' },
 ] as const;
+const FRAME_BASE_PLATE_BOLT_OPTIONS = [
+  { value: '4-bolt', label: '4-bolt corner' },
+  { value: '2-bolt', label: '2-bolt flange' },
+  { value: 'none', label: 'Blank (no holes)' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -599,6 +604,40 @@ export function editFieldsMechanical(
         set: (n, v) => replace(n, i, { ...self<C>(n), fit: v === 'inset' ? 'inset' : 'over' }),
       });
       number('thickness', 'Thickness', 'mm', n => (n as C).thickness, (n, thickness) => ({ ...(n as C), thickness }));
+      return out;
+    }
+    case 'frame-base-plate': {
+      type B = Extract<ModelNode, { kind: 'frame-base-plate' }>;
+      number('width', 'Plate width', 'mm', (n, ctx) => ctx.num((n as B).width), (n, width) => ({ ...(n as B), width }));
+      number('length', 'Plate length', 'mm', (n, ctx) => ctx.num((n as B).length), (n, length) => ({ ...(n as B), length }));
+      number('thickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as B).thickness), (n, thickness) => ({ ...(n as B), thickness }));
+      number('cornerRadius', 'Corner radius', 'mm', (n, ctx) => (n as B).cornerRadius !== undefined ? ctx.num((n as B).cornerRadius!) : 0, (n, cornerRadius) => {
+        const next = { ...(n as B) };
+        if (cornerRadius > 0) next.cornerRadius = cornerRadius;
+        else delete next.cornerRadius;
+        return next;
+      });
+      out.push({
+        kind: 'choice', key: 'boltPattern', label: 'Bolt pattern',
+        options: FRAME_BASE_PLATE_BOLT_OPTIONS,
+        get: n => self<B>(n).boltPattern ?? '4-bolt',
+        set: (n, v) => {
+          const cur = self<B>(n);
+          const boltPattern = v === '2-bolt' || v === 'none' ? v : '4-bolt';
+          return replace(n, i, {
+            ...cur,
+            boltPattern,
+            ...(boltPattern !== 'none' ? { boltHoleDiameter: cur.boltHoleDiameter ?? 10, boltMargin: cur.boltMargin ?? 12 } : {}),
+          });
+        },
+      });
+      if ((node.boltPattern ?? '4-bolt') !== 'none') {
+        number('boltHoleDiameter', 'Bolt hole Ø', 'mm', (n, ctx) => ctx.num((n as B).boltHoleDiameter ?? 10), (n, boltHoleDiameter) => ({ ...(n as B), boltHoleDiameter }));
+        number('boltMargin', 'Edge margin', 'mm', (n, ctx) => ctx.num((n as B).boltMargin ?? 12), (n, boltMargin) => ({ ...(n as B), boltMargin }));
+      }
+      number('angle', 'Rotation', '°', n => (n as B).angle ?? 0, (n, angle) => ({ ...(n as B), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as B).center[0]), (n, u) => ({ ...(n as B), center: [u, (n as B).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as B).center[1]), (n, v) => ({ ...(n as B), center: [(n as B).center[0], v] }));
       return out;
     }
     case 'weld-bead': {

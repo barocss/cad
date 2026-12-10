@@ -439,6 +439,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-plastic-rest': <>{block(0, 0, 0, 1, 1, 0.34)}{block(0.2, 0.2, 0.34, 0.8, 0.8, 0.78, { accent: i => i === 2 })}{ac(isoPath([[0.32, 0.32, 0.78], [0.68, 0.32, 0.78], [0.68, 0.68, 0.78], [0.32, 0.68, 0.78]]))}</>,
   // Living hinge: thin flat wall with alternating staggered kerf-bend flexure slits.
   'cad-living-hinge': <>{block(0, 0, 0, 1, 1, 0.28)}{ac(isoPath([[0.28, 0.2, 0.28], [0.28, 0.8, 0.28]], false))}{ac(isoPath([[0.5, 0.05, 0.28], [0.5, 0.4, 0.28]], false))}{ac(isoPath([[0.5, 0.6, 0.28], [0.5, 0.95, 0.28]], false))}{ac(isoPath([[0.72, 0.2, 0.28], [0.72, 0.8, 0.28]], false))}</>,
+  // Frame base plate: wide bolted steel mounting footplate supporting a centered structural column.
+  'cad-frame-base-plate': <>{block(0, 0, 0, 1, 1, 0.26, { accent: i => i === 2 })}{dots([iso([0.16, 0.16, 0.26]), iso([0.84, 0.16, 0.26]), iso([0.84, 0.84, 0.26]), iso([0.16, 0.84, 0.26])])}{block(0.32, 0.32, 0.26, 0.68, 0.68, 0.96)}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {
