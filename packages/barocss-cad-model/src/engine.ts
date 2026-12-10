@@ -170,3 +170,22 @@ export {
   type BehavioralOptimizationOptions,
   type BehavioralOptimizationResult,
 } from './engine/behavioralModeling';
+
+export {
+  applyDesignConfiguration,
+  evaluateDesignTable,
+  diffDesignConfigurations,
+  auditDesignTableEnvelope,
+  exportDesignTableCsv,
+  importDesignTableCsv,
+  type DesignConfigurationRow,
+  type DesignTable,
+  type EvaluatedConfiguration,
+  type DesignTableEvaluationReport,
+  type ConfigurationParameterDiff,
+  type ConfigurationSuppressionDiff,
+  type ConfigurationDiffReport,
+  type DesignTableEnvelopeRules,
+  type DesignTableEnvelopeViolation,
+  type DesignTableEnvelopeAudit,
+} from './engine/designTables';
