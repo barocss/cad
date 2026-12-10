@@ -146,3 +146,27 @@ export {
   type DirectHistoryResult,
   type FreezeHistoryResult,
 } from './engine/directHistoryBridge';
+
+export {
+  extractBehavioralMetric,
+  measureBehavioralMetric,
+  runSensitivityStudy,
+  solveParametricGoalSeek,
+  runBehavioralOptimization,
+  type BehavioralMetricKind,
+  type BehavioralMetricSpec,
+  type BehavioralMeasurement,
+  type SensitivitySample,
+  type SensitivityTrend,
+  type SensitivityStudyOptions,
+  type SensitivityStudyReport,
+  type GoalSeekOptions,
+  type GoalSeekIteration,
+  type GoalSeekResult,
+  type BehavioralVariable,
+  type BehavioralConstraintOp,
+  type BehavioralConstraint,
+  type BehavioralConstraintEvaluation,
+  type BehavioralOptimizationOptions,
+  type BehavioralOptimizationResult,
+} from './engine/behavioralModeling';
