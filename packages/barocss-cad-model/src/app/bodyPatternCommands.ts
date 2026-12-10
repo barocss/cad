@@ -10,9 +10,11 @@ import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { curveBodyPatternCommand } from './curveBodyPatternCommand';
 import { linearSpanHandles } from './linearSpanHandles';
 
-const available: Command['available'] = ctx => oneBody(ctx)
-  ? { ok: true }
-  : { ok: false, reason: 'Select one body to pattern.' };
+const OK = { ok: true as const };
+const NO_BODY = { ok: false as const, reason: 'Select one body to pattern.' };
+const available: Command['available'] = ctx => oneBody(ctx) ? OK : NO_BODY;
+const CIRCULAR_PATTERN_AXIS_OPTIONS = [{ value: 'z', label: 'Z' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] as const;
+const CIRCULAR_PATTERN_DEFAULTS = { axis: 'z', count: 4, span: 360, px: 0, py: 0, result: 'one' } as const;
 
 /** A pattern's copies: joined into one body (the kernel's pattern), or each a body of its own. */
 const RESULT = { key: 'result', label: 'Result', kind: 'choice', options: [{ value: 'one', label: 'One body' }, { value: 'separate', label: 'Separate bodies' }] } satisfies Field;
@@ -176,11 +178,11 @@ export const bodyPatternCommands: Command[] = [
   {
     id: 'circular-pattern', label: 'Circular pattern', icon: 'cad-pattern-circular', hint: 'Copies of a body round an axis', group: 'pattern', keywords: 'polar array',
     available,
-    fields: (_ctx, v) => [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'z', label: 'Z' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] },
+    fields: (_ctx, v) => [{ key: 'axis', label: 'Axis', kind: 'choice', options: CIRCULAR_PATTERN_AXIS_OPTIONS },
       { key: 'count', label: 'Count', kind: 'count', ...circularPatternCountRange(String(v?.axis ?? 'z')) },
       { key: 'span', label: 'Spread over', kind: 'deg', min: 1, max: 360, step: 5, when: v => v.axis === 'z' },
       { key: 'px', label: 'Axis at X', kind: 'mm', when: v => v.axis === 'z' }, { key: 'py', label: 'Axis at Y', kind: 'mm', when: v => v.axis === 'z' }, RESULT],
-    defaults: () => ({ axis: 'z', count: 4, span: 360, px: 0, py: 0, result: 'one' }),
+    defaults: () => CIRCULAR_PATTERN_DEFAULTS,
     // About Z: a puck moves the axis, an arc spreads the copies (a full turn shares it evenly; less, from
     // the first copy to the last). About X or Y the kernel steps by quarter turns.
     handles: (ctx, v) => {

@@ -3,7 +3,7 @@ import { withNode } from '../doc/graph';
 import type { Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { boxShellSelection } from './boxShellSelection';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
 
 const selectionReason = 'Select one original top or bottom face of a rectangular stock extrusion.';
 const engagement = 1;
@@ -25,21 +25,25 @@ export function ribAttachment(ctx: Ctx) {
   return { parent, opening, sign, attachment: { ...signature, p } };
 }
 
+const OK = { ok: true as const };
+const NO_SELECTION = { ok: false as const, reason: selectionReason };
+const ATTACHED_RIB_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Length', kind: 'mm', min: 0 },
+  { key: 'width', label: 'Width', kind: 'mm', min: 0 },
+  { key: 'height', label: 'Protrusion', kind: 'mm', min: 0 },
+  { key: 'x', label: 'Centre X', kind: 'mm' },
+  { key: 'y', label: 'Centre Y', kind: 'mm' },
+];
+
 export const ATTACHED_RIB: Command = {
   id: 'rib', label: 'Rib', icon: 'cad-extrude', group: 'create', keywords: 'rib reinforce reinforcement top bottom',
   hint: 'Add a straight rib on the selected stock face.',
-  available: ctx => ribAttachment(ctx) ? { ok: true } : { ok: false, reason: selectionReason },
+  available: ctx => ribAttachment(ctx) ? OK : NO_SELECTION,
   defaults: ctx => {
     const target = ribAttachment(ctx);
     return { length: 20, width: 2, height: 5, x: target?.attachment.p[0] ?? 0, y: target?.attachment.p[1] ?? 0 };
   },
-  fields: () => [
-    { key: 'length', label: 'Length', kind: 'mm', min: 0 },
-    { key: 'width', label: 'Width', kind: 'mm', min: 0 },
-    { key: 'height', label: 'Protrusion', kind: 'mm', min: 0 },
-    { key: 'x', label: 'Centre X', kind: 'mm' },
-    { key: 'y', label: 'Centre Y', kind: 'mm' },
-  ],
+  fields: () => ATTACHED_RIB_FIELDS,
   steps: ctx => {
     const target = ribAttachment(ctx);
     return target ? [{ label: 'Attachment', text: `${target.sign > 0 ? 'Top · +Z' : 'Bottom · −Z'} · ${target.opening}`, done: true }] : [];

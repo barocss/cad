@@ -1,7 +1,7 @@
 import { withNode } from '../doc/graph';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
 import { refOf } from './bodyRef';
 
 const SELECT_REASON = 'Select one or more faces of one solid body to transform.';
@@ -46,6 +46,30 @@ function detectedCylinder(ctx: Ctx, picked: { body: Ctx['bodies'][number]; names
   return first;
 }
 
+const OK = { ok: true as const };
+const NO_SELECTION = { ok: false as const, reason: SELECT_REASON };
+const TRANSFORM_FACE_MODE_OPTIONS = [
+  { value: 'translate', label: 'Translate' },
+  { value: 'rotate', label: 'Rotate' },
+  { value: 'normal-offset', label: 'Normal offset' },
+  { value: 'resize-cylinder', label: 'Resize cylinder' },
+] as const;
+const TRANSFORM_FACE_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Mode', kind: 'choice', options: TRANSFORM_FACE_MODE_OPTIONS },
+  { key: 'distance', label: 'Normal distance', kind: 'mm', step: 1, when: v => v.mode === 'normal-offset' },
+  { key: 'radius', label: 'New radius', kind: 'mm', min: 0.1, step: 0.5, when: v => v.mode === 'resize-cylinder' },
+  { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
+  { key: 'dy', label: 'Offset Y', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
+  { key: 'dz', label: 'Offset Z', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
+  { key: 'px', label: 'Pivot X', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
+  { key: 'py', label: 'Pivot Y', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
+  { key: 'pz', label: 'Pivot Z', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
+  { key: 'ax', label: 'Axis X', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
+  { key: 'ay', label: 'Axis Y', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
+  { key: 'az', label: 'Axis Z', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
+  { key: 'angle', label: 'Angle', kind: 'deg', step: 1, when: v => v.mode === 'rotate' },
+];
+
 export const transformFaceCommand: Command = {
   id: 'transform-face',
   label: 'Transform face',
@@ -53,27 +77,8 @@ export const transformFaceCommand: Command = {
   group: 'modify',
   hint: 'Move or rotate selected faces, offset two adjacent planes, or directly resize a cylindrical hole or boss.',
   keywords: 'transform face move rotate tilt slant offset resize cylinder hole boss radius direct edit',
-  available: ctx => selectedFaceNames(ctx) ? { ok: true } : { ok: false, reason: SELECT_REASON },
-  fields: () => [
-    { key: 'mode', label: 'Mode', kind: 'choice', options: [
-      { value: 'translate', label: 'Translate' },
-      { value: 'rotate', label: 'Rotate' },
-      { value: 'normal-offset', label: 'Normal offset' },
-      { value: 'resize-cylinder', label: 'Resize cylinder' },
-    ] },
-    { key: 'distance', label: 'Normal distance', kind: 'mm', step: 1, when: v => v.mode === 'normal-offset' },
-    { key: 'radius', label: 'New radius', kind: 'mm', min: 0.1, step: 0.5, when: v => v.mode === 'resize-cylinder' },
-    { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
-    { key: 'dy', label: 'Offset Y', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
-    { key: 'dz', label: 'Offset Z', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
-    { key: 'px', label: 'Pivot X', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
-    { key: 'py', label: 'Pivot Y', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
-    { key: 'pz', label: 'Pivot Z', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
-    { key: 'ax', label: 'Axis X', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
-    { key: 'ay', label: 'Axis Y', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
-    { key: 'az', label: 'Axis Z', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
-    { key: 'angle', label: 'Angle', kind: 'deg', step: 1, when: v => v.mode === 'rotate' },
-  ],
+  available: ctx => selectedFaceNames(ctx) ? OK : NO_SELECTION,
+  fields: () => TRANSFORM_FACE_FIELDS,
   defaults: ctx => {
     const picked = selectedFaceNames(ctx);
     const first = picked ? picked.body.mesh.faces[ctx.selection.faces[0].face]?.centroid : undefined;

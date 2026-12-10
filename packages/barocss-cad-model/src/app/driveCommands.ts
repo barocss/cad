@@ -97,13 +97,18 @@ function pickedWheels(ctx: Ctx): { a: number; b: number; row: DriveRow } | null 
   const row = ctx.doc.drives?.rows.find(r => r.id === (nodes[0] as { row: string }).row);
   return row ? { a: idx[0]!, b: idx[1]!, row } : null;
 }
+const BELT_CHAIN_FIELDS: readonly Field[] = [
+  { key: 'links', label: 'Links', kind: 'choice', options: [{ value: 'whole', label: 'Whole' }, { value: 'even', label: 'Even (no offset link)' }] },
+  { key: 'snap', label: 'Second sprocket', kind: 'choice', options: [{ value: 'move', label: 'Moved to the links\' distance' }, { value: 'stay', label: 'Left where it is (a warning)' }] },
+];
+const EMPTY_FIELDS: readonly Field[] = [];
+const BELT_DEFAULTS = { links: 'whole', snap: 'move' } as const;
 const beltCommand: Command = {
   id: 'belt-drive', label: 'Belt or chain', icon: 'cad-belt', group: 'create', keywords: 'belt chain drive',
   hint: 'A belt or chain on the two picked wheels of one row, as a band about its pitch path: its length 2C cos β + (π + 2β)R + (π − 2β)r; a chain rounded to whole links, the second sprocket moved to the distance they need (or left, with a warning)',
   available: ctx => pickedWheels(ctx) ? ok : no('Pick two sprockets (or two pulleys) made for one chain or belt row.'),
-  fields: ctx => pickedWheels(ctx)?.row.kind === 'chain' ? [{ key: 'links', label: 'Links', kind: 'choice', options: [{ value: 'whole', label: 'Whole' }, { value: 'even', label: 'Even (no offset link)' }] },
-    { key: 'snap', label: 'Second sprocket', kind: 'choice', options: [{ value: 'move', label: 'Moved to the links\' distance' }, { value: 'stay', label: 'Left where it is (a warning)' }] }] : [],
-  defaults: () => ({ links: 'whole', snap: 'move' }),
+  fields: ctx => pickedWheels(ctx)?.row.kind === 'chain' ? BELT_CHAIN_FIELDS : EMPTY_FIELDS,
+  defaults: () => BELT_DEFAULTS,
   build: (ctx, v) => {
     const w = pickedWheels(ctx)!, rounding = v.links === 'even' ? 'even' as const : 'whole' as const;
     let doc = ctx.doc;

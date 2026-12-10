@@ -2,7 +2,7 @@ import { withNode } from '../doc/graph';
 import type { Axis } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { centreOf, refOf, selectedBodies } from './bodyRef';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
 import { nativeSolidLine } from './nativeSolidLine';
 
 const selectSource = 'Select one body or one native vertex to rotate.';
@@ -51,13 +51,20 @@ export function rotateBodyIndex(ctx: Ctx): number | undefined {
   return bodies.length === 1 && ctx.bodies[bodies[0]] ? bodies[0] : undefined;
 }
 
+const OK = { ok: true as const };
+const NO_SOURCE = { ok: false as const, reason: selectSource };
+const ROTATE_AXIS_OPTIONS = [{ value: 'z', label: 'Z' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] as const;
+const ROTATE_FIELDS: readonly Field[] = [
+  { key: 'axis', label: 'Axis', kind: 'choice', options: ROTATE_AXIS_OPTIONS },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -360, max: 360, step: 15 },
+  { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' },
+];
+
 export const rotateCommand: Command = {
   id: 'rotate', label: 'Rotate', icon: 'cad-rotate', hint: 'Turn a body about its centre or a selected native vertex',
   shortcut: 'R', group: 'modify', keywords: 'turn spin pivot',
-  available: ctx => rotateBodyIndex(ctx) === undefined ? { ok: false, reason: selectSource } : { ok: true },
-  fields: () => [{ key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'z', label: 'Z' }, { value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] },
-    { key: 'angle', label: 'Angle', kind: 'deg', min: -360, max: 360, step: 15 },
-    { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' }],
+  available: ctx => rotateBodyIndex(ctx) === undefined ? NO_SOURCE : OK,
+  fields: () => ROTATE_FIELDS,
   defaults: ctx => {
     const index = rotateBodyIndex(ctx);
     const [px, py, pz] = rotationVertex(ctx)?.at ?? centreOf(index === undefined ? null : ctx.bodies[index]);

@@ -20,32 +20,42 @@ function selectedSheetBody(ctx: Ctx): BodyResult | null {
   return sheets.length === 1 ? sheets[0] : null;
 }
 
+const OK = { ok: true as const };
+const NO_SHEET_OR_SURFACE = { ok: false as const, reason: 'Select an open surface or sheet body to thicken into a solid.' };
+const THICKEN_SIDE_OPTIONS = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'reverse', label: 'Reverse' },
+  { value: 'both', label: 'Both' },
+] as const;
+const THICKEN_MODE_OPTIONS = [
+  { value: 'sampled', label: 'Sampled' },
+  { value: 'exact-planar', label: 'Exact planar' },
+  { value: 'exact-cylinder', label: 'Exact cylinder' },
+] as const;
+const THICKEN_SHEET_FIELDS: readonly Field[] = [
+  { key: 't', label: 'Thickness', kind: 'mm', min: 0, max: 10000 },
+  { key: 'side', label: 'Side', kind: 'choice', options: THICKEN_SIDE_OPTIONS },
+];
+const THICKEN_DIRECT_FIELDS: readonly Field[] = [
+  ...THICKEN_SHEET_FIELDS,
+  { key: 'mode', label: 'Geometry', kind: 'choice', options: THICKEN_MODE_OPTIONS },
+];
+const THICKEN_DEFAULTS = { t: 2, side: 'normal', mode: 'sampled' } as const;
+
 export const thickenCommand: Command = {
   id: 'thicken', label: 'Thicken', icon: 'cad-shell', group: 'create', keywords: 'surface wall solid snapshot sheet',
   hint: THICKEN_HINT,
   available(ctx) {
-    if (selectedSheetBody(ctx)) return { ok: true };
-    try { thickenSnapshot(ctx); return { ok: true }; }
+    if (selectedSheetBody(ctx)) return OK;
+    try { thickenSnapshot(ctx); return OK; }
     catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (ctx.direct?.length) return { ok: false, reason: msg };
-      return { ok: false, reason: 'Select an open surface or sheet body to thicken into a solid.' };
+      return NO_SHEET_OR_SURFACE;
     }
   },
-  fields: ctx => {
-    const common: Field[] = [
-      { key: 't', label: 'Thickness', kind: 'mm', min: 0, max: 10000 },
-      { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'normal', label: 'Normal' }, { value: 'reverse', label: 'Reverse' }, { value: 'both', label: 'Both' }] },
-    ];
-    if (selectedSheetBody(ctx)) return common;
-    return [
-      ...common,
-      { key: 'mode', label: 'Geometry', kind: 'choice', options: [
-        { value: 'sampled', label: 'Sampled' }, { value: 'exact-planar', label: 'Exact planar' }, { value: 'exact-cylinder', label: 'Exact cylinder' },
-      ] },
-    ];
-  },
-  defaults: () => ({ t: 2, side: 'normal', mode: 'sampled' }),
+  fields: ctx => (selectedSheetBody(ctx) ? THICKEN_SHEET_FIELDS : THICKEN_DIRECT_FIELDS),
+  defaults: () => THICKEN_DEFAULTS,
   steps: ctx => {
     const sheet = selectedSheetBody(ctx);
     if (sheet) return [{ label: 'Target sheet', text: sheet.key, done: true }];

@@ -2,7 +2,7 @@ import { withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
 import { refusal } from '../engine/refusal';
 import { refOf, selectedBodies } from './bodyRef';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
 
 const selectSource = 'Select a body, or pick a source vertex and Shift-select a destination vertex on a different body.';
 
@@ -31,12 +31,18 @@ function moveSource(ctx: Ctx): [number, number, number] {
   return pair?.[0].at ?? cornerOf(index === undefined ? null : ctx.bodies[index]);
 }
 
+const OK = { ok: true as const };
+const NO_SOURCE = { ok: false as const, reason: selectSource };
+const MOVE_FIELDS: readonly Field[] = [
+  { key: 'x', label: 'ΔX', kind: 'mm' }, { key: 'y', label: 'ΔY', kind: 'mm' }, { key: 'z', label: 'ΔZ', kind: 'mm' },
+  { key: 'ax', label: 'To X', kind: 'mm' }, { key: 'ay', label: 'To Y', kind: 'mm' }, { key: 'az', label: 'To Z', kind: 'mm' },
+];
+
 export const moveCommand: Command = {
   id: 'move', label: 'Move', icon: 'cad-move', hint: 'Move a body by distance or between two native vertices',
   shortcut: 'G', group: 'modify', keywords: 'translate position align point',
-  available: ctx => moveBodyIndex(ctx) === undefined ? { ok: false, reason: selectSource } : { ok: true },
-  fields: () => [{ key: 'x', label: 'ΔX', kind: 'mm' }, { key: 'y', label: 'ΔY', kind: 'mm' }, { key: 'z', label: 'ΔZ', kind: 'mm' },
-    { key: 'ax', label: 'To X', kind: 'mm' }, { key: 'ay', label: 'To Y', kind: 'mm' }, { key: 'az', label: 'To Z', kind: 'mm' }],
+  available: ctx => moveBodyIndex(ctx) === undefined ? NO_SOURCE : OK,
+  fields: () => MOVE_FIELDS,
   defaults: ctx => {
     const [sx, sy, sz] = moveSource(ctx);
     const [ax, ay, az] = moveVertexPair(ctx)?.[1].at ?? [sx, sy, sz];

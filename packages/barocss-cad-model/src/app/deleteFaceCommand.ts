@@ -4,7 +4,7 @@ import { featureId } from '../doc/ids';
 import { toSig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';
 import { refusal } from '../engine/refusal';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field } from './commands';
 
 const PICK_FACE = 'Select the cylindrical wall of a supported through hole, both distinct bore walls of a flat two-hole plate, a supported cylindrical boss top, one full-span box chamfer or fillet, or one full-height chamfer or fillet of a straight L-bracket.';
 
@@ -59,12 +59,16 @@ function pickedHealFaces(ctx: Ctx) {
   return [picked, next];
 }
 
+const OK = { ok: true as const };
+const NO_PICK_FACE = { ok: false as const, reason: PICK_FACE };
+const EMPTY_FIELDS: readonly Field[] = [];
+
 export const deleteFaceCommand: Command = {
   id: 'delete-face', label: 'Delete face', icon: 'delete', group: 'modify',
   hint: 'Heal one supported through hole, both bores of a flat two-hole plate, a cylindrical boss, box chamfer or fillet, or full-height L-bracket chamfer or fillet.',
   keywords: 'delete remove heal fill bore hole boss chamfer fillet direct edit',
-  available: ctx => pickedHealFaces(ctx) ? { ok: true } : { ok: false, reason: PICK_FACE },
-  fields: () => [],
+  available: ctx => pickedHealFaces(ctx) ? OK : NO_PICK_FACE,
+  fields: () => EMPTY_FIELDS,
   build(ctx) {
     const picked = pickedHealFaces(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', PICK_FACE);

@@ -326,6 +326,15 @@ export const surfaceEmbossCommand: Command = {
   },
 };
 
+const EMBOSS_TEXT_FIELDS: readonly Field[] = [
+  { key: 'text', label: 'Text', kind: 'text', maxLength: 64 },
+  { key: 'size', label: 'Text size', kind: 'mm', min: 0.5, max: 1000 },
+  { key: 'tracking', label: 'Tracking', kind: 'mm', min: -50, max: 50 },
+  { key: 'textX', label: 'Origin X', kind: 'mm', min: -10000, max: 10000 },
+  { key: 'textY', label: 'Origin Y', kind: 'mm', min: -10000, max: 10000 },
+];
+const EMPTY_TEXT_FIELDS: readonly Field[] = [];
+
 export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModelNode): Command {
   return {
     id: 'edit',
@@ -336,15 +345,7 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
     available: () => OK,
     fields: () => {
       const base = fields({} as Ctx, false);
-      const textFields: Field[] = node.text
-        ? [
-            { key: 'text', label: 'Text', kind: 'text', maxLength: 64 },
-            { key: 'size', label: 'Text size', kind: 'mm', min: 0.5, max: 1000 },
-            { key: 'tracking', label: 'Tracking', kind: 'mm', min: -50, max: 50 },
-            { key: 'textX', label: 'Origin X', kind: 'mm', min: -10000, max: 10000 },
-            { key: 'textY', label: 'Origin Y', kind: 'mm', min: -10000, max: 10000 },
-          ]
-        : [];
+      const textFields = node.text ? EMBOSS_TEXT_FIELDS : EMPTY_TEXT_FIELDS;
       const combined = [...textFields, ...base];
       if (node.mode === 'split-face' || typeof node.depth === 'object') {
         return combined.filter(f => f.key !== 'depth' || node.mode === 'split-face');
