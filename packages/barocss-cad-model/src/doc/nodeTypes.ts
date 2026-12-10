@@ -281,6 +281,25 @@ export interface FrameLugNode {
   angle?: number;
   join?: boolean;
 }
+
+export interface PipeFlangeNode {
+  kind: 'pipe-flange';
+  style?: 'slip-on' | 'weld-neck' | 'blind';
+  outerDiameter: Dim;
+  flangeThickness: Dim;
+  boreDiameter?: Dim;
+  boltCircleDiameter: Dim;
+  boltCount?: number;
+  boltHoleDiameter: Dim;
+  raisedFaceDiameter?: Dim;
+  raisedFaceHeight?: Dim;
+  hubDiameter?: Dim;
+  hubHeight?: Dim;
+  neckDiameter?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -960,6 +979,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'end-cap'; frame: number; member: number; end: 'start' | 'end'; fit: 'over' | 'inset'; thickness: number }
   | FrameBasePlateNode
   | FrameLugNode
+  | PipeFlangeNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

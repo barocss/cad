@@ -447,6 +447,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-snap-groove': <>{block(0, 0, 0, 1, 1, 0.36)}{ac(isoPath([[0.22, 0.24, 0.36], [0.78, 0.24, 0.36], [0.78, 0.76, 0.36], [0.22, 0.76, 0.36]]))}{ac(isoPath([[0.22, 0.24, 0.36], [0.22, 0.24, 0.14], [0.78, 0.24, 0.14], [0.78, 0.24, 0.36]], false))}{ac(isoPath([[0.22, 0.76, 0.36], [0.22, 0.24, 0.14]], false))}</>,
   // Frame mounting lug: structural base with vertical welded lifting ear and pin bore.
   'cad-frame-lug': <>{block(0, 0, 0, 1, 1, 0.24)}{block(0.24, 0.36, 0.24, 0.76, 0.64, 0.92, { accent: i => i === 0 || i === 2 })}{dots([iso([0.5, 0.36, 0.64])])}</>,
+  // Pipe flange: circular bolted flange disc with raised hub collar and PCD bolt circle holes.
+  'cad-pipe-flange': <><ellipse cx="12" cy="14" rx="9" ry="5" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><ellipse cx="12" cy="11.5" rx="4.2" ry="2.3" fill="currentColor" fillOpacity={TONE.left} stroke="var(--accent)" strokeWidth={1.35} /><ellipse cx="12" cy="11.5" rx="2.1" ry="1.15" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.1} />{dots([[6.2, 14], [17.8, 14], [9.2, 16.9], [14.8, 16.9]])}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

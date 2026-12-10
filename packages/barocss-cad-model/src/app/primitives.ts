@@ -277,6 +277,27 @@ const centred = (v: Values, [x, y, z]: [number, number, number]): Values => ({ .
 const HAND_RL_OPTIONS = [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] as const;
 const HAND_LR_OPTIONS = [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }] as const;
 const SHARP_ENDS_OPTIONS = [{ value: 'no', label: 'Smooth' }, { value: 'yes', label: 'Creased rims' }] as const;
+const PIPE_FLANGE_STYLE_OPTIONS = [
+  { value: 'slip-on', label: 'Slip-on collar' },
+  { value: 'weld-neck', label: 'Weld-neck tapered' },
+  { value: 'blind', label: 'Blind cover' },
+] as const;
+const PIPE_FLANGE_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: PIPE_FLANGE_STYLE_OPTIONS },
+  { key: 'outerDiameter', label: 'Flange OD', kind: 'mm', min: 20 },
+  { key: 'flangeThickness', label: 'Flange thickness', kind: 'mm', min: 2 },
+  { key: 'boreDiameter', label: 'Bore Ø', kind: 'mm', min: 4, when: v => v.style !== 'blind' },
+  { key: 'boltCircleDiameter', label: 'Bolt circle (PCD)', kind: 'mm', min: 10 },
+  { key: 'boltCount', label: 'Bolt count', kind: 'count', min: 3, max: 16 },
+  { key: 'boltHoleDiameter', label: 'Bolt hole Ø', kind: 'mm', min: 2 },
+  { key: 'raisedFaceDiameter', label: 'Raised face Ø', kind: 'mm', min: 0 },
+  { key: 'raisedFaceHeight', label: 'Raised face height', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'hubDiameter', label: 'Hub base Ø', kind: 'mm', min: 8, when: v => v.style !== 'blind' },
+  { key: 'hubHeight', label: 'Hub height', kind: 'mm', min: 2, when: v => v.style !== 'blind' },
+  { key: 'neckDiameter', label: 'Weld-neck top Ø', kind: 'mm', min: 8, when: v => v.style === 'weld-neck' },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -523,6 +544,70 @@ export const primitives: Command[] = [
       const rest = 360 - br - d1 - bf, segments = [{ angle: br, to: h, law: law('lr') }, ...(d1 > 0 ? [{ angle: d1 }] : []), { angle: bf, to: 0, law: law('lf') }, ...(Math.abs(rest) > 1e-9 ? [{ angle: rest }] : [])];
       return withNode(ctx.doc, { kind: 'cam', follower, ...(osc ? { motion: 'oscillating' as const, pivotDistance: a, ...(follower === 'roller' ? { armLength: l } : c ? { faceOffset: c } : {}) } : e ? { offset: e } : {}), base: rb, ...(follower === 'roller' ? { roller: rr } : {}),
         segments, thickness: t, ...(bore > 0 ? { bore } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'cam@0' });
+    },
+  },
+  {
+    id: 'pipe-flange',
+    label: 'Pipe Flange',
+    icon: 'cad-pipe-flange',
+    hint: 'An ANSI/DIN bolted pipe flange (slip-on collar, tapered weld-neck, or blind cover) with raised sealing face and PCD bolt circle',
+    group: 'create',
+    keywords: 'pipe flange ansi din bolted pcd raised face slip-on weld-neck blind gasket coupling',
+    available: () => ok,
+    fields: () => PIPE_FLANGE_FIELDS,
+    defaults: ctx => ({
+      style: 'slip-on',
+      outerDiameter: 110,
+      flangeThickness: 12,
+      boreDiameter: 35,
+      boltCircleDiameter: 80,
+      boltCount: 6,
+      boltHoleDiameter: 10,
+      raisedFaceDiameter: 60,
+      raisedFaceHeight: 2,
+      hubDiameter: 54,
+      hubHeight: 14,
+      neckDiameter: 44,
+      rotation: 0,
+      ...beside(ctx, 60),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [od, t, pcd, hh, rfH, x, y, zz] = n(v, 'outerDiameter', 'flangeThickness', 'boltCircleDiameter', 'hubHeight', 'raisedFaceHeight', 'x', 'y', 'z');
+      const baseZ = zz + (v.style === 'blind' ? 0 : Math.max(0, rfH));
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x + od / 2, y, baseZ + t / 2], X, { scale: 2, min: 20 }),
+        arrow('flangeThickness', [x, y + pcd / 2, baseZ + t], Z, { scale: 1, min: 2 }),
+      ];
+      if (v.style !== 'blind') {
+        out.push(arrow('hubHeight', [x, y, baseZ + t + hh], Z, { scale: 1, min: 2 }));
+      } else {
+        out.push(arrow('boltCircleDiameter', [x, y + pcd / 2, zz + t / 2], Y, { scale: 2, min: 10 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const style = v.style === 'weld-neck' || v.style === 'blind' ? v.style : 'slip-on' as const;
+      const [od, t, bore, pcd, bolts, boltDia, rfDia, rfH, hubDia, hubH, neckDia, rot, x, y, zz] = n(
+        v,
+        'outerDiameter', 'flangeThickness', 'boreDiameter', 'boltCircleDiameter', 'boltCount', 'boltHoleDiameter',
+        'raisedFaceDiameter', 'raisedFaceHeight', 'hubDiameter', 'hubHeight', 'neckDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'pipe-flange',
+        style,
+        outerDiameter: od,
+        flangeThickness: t,
+        ...(style !== 'blind' ? { boreDiameter: bore, hubDiameter: hubDia, hubHeight: hubH } : {}),
+        ...(style === 'weld-neck' ? { neckDiameter: neckDia } : {}),
+        boltCircleDiameter: pcd,
+        boltCount: Math.round(bolts),
+        boltHoleDiameter: boltDia,
+        ...(rfDia > 0 && rfH > 0 ? { raisedFaceDiameter: rfDia, raisedFaceHeight: rfH } : {}),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
     },
   },
   {
