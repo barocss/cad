@@ -14,6 +14,17 @@ const cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0];
 const finitePoint = (p: P2) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 type Fillet = { radius: number; corner: P2; incoming: P2; outgoing: P2; turn: number; setbackPerRadius: number };
 
+const ERR_SELECT_SAVED_FILLETS = { error: 'Select saved Fillets between constrained straight lines.' } as const;
+const ERR_SELECT_ONE_FILLET = { error: 'Select a saved Fillet between constrained straight lines.' } as const;
+const ERR_MIN_FILLET_RADIUS = { error: `Enter a finite radius of at least ${ExtrudedProfileLimits.minimumRadiusMM} mm.` } as const;
+const ERR_FILLET_SATISFY_CONSTRAINTS = { error: 'The saved sketch must satisfy its current constraints before editing the Fillet.' } as const;
+const ERR_FILLET_MOVE_ANCHOR = { error: 'This Fillet would move the sketch anchor.' } as const;
+const ERR_FILLET_COLLAPSE_OR_CROSS = { error: 'The Fillet radius would collapse, touch or cross an edge.' } as const;
+const ERR_FILLET_NOT_SETTLED = { error: 'The Fillet could not be settled.' } as const;
+const ERR_FILLET_MOVE_OTHER = { error: 'The Fillet would move other sketch geometry or change its local solution.' } as const;
+const ERR_FILLET_CHANGE_CIRCLE = { error: 'The Fillet would change a circle or its region.' } as const;
+const ERR_FILLET_SETTLED_CROSS = { error: 'The settled Fillet would cross an edge or reverse the outline.' } as const;
+
 function inspect(source: Polygon, edge: number): Fillet | undefined {
   const n = source.points.length;
   if (!source.closed || source.pending || source.construction || n < 4 || !Number.isInteger(edge) || edge < 0 || edge >= n
@@ -66,10 +77,10 @@ export function editFilletRadii(source: Polygon, edges: readonly number[], value
   const selected: { edge: number; radius: number }[] = [];
   for (const edge of new Set(edges)) {
     const radius = savedFilletRadius(source, edge);
-    if (radius === undefined) return { error: 'Select saved Fillets between constrained straight lines.' };
+    if (radius === undefined) return ERR_SELECT_SAVED_FILLETS;
     selected.push({ edge, radius });
   }
-  if (!selected.length) return { error: 'Select saved Fillets between constrained straight lines.' };
+  if (!selected.length) return ERR_SELECT_SAVED_FILLETS;
   // Shrink larger radii before growing smaller ones on a shared carrier. Equal radii retain selection order.
   selected.sort((a, b) => b.radius - a.radius);
   let shape = source;
@@ -84,45 +95,45 @@ export function editFilletRadii(source: Polygon, edges: readonly number[], value
 /** Resize one saved Fillet while retaining its carriers and every other sketch element. */
 export function editFilletRadius(source: Polygon, edge: number, value: number): { shape: Polygon } | { error: string } {
   const plan = inspect(source, edge);
-  if (!plan) return { error: 'Select a saved Fillet between constrained straight lines.' };
+  if (!plan) return ERR_SELECT_ONE_FILLET;
   if (!Number.isFinite(value) || value < ExtrudedProfileLimits.minimumRadiusMM)
-    return { error: `Enter a finite radius of at least ${ExtrudedProfileLimits.minimumRadiusMM} mm.` };
+    return ERR_MIN_FILLET_RADIUS;
   if (value === plan.radius) return { shape: source };
   const previous = solveShape(source);
   if (!previous.ok || previous.points.some((p, i) => distance(p, source.points[i]) > tolerance)
     || source.bulges?.some((b, i) => Math.abs(b - previous.bulges[i]) > 1e-9)
     || source.circles?.some((circle, i) => !previous.circles[i] || distance(circle.c, previous.circles[i]) > tolerance))
-    return { error: 'The saved sketch must satisfy its current constraints before editing the Fillet.' };
+    return ERR_FILLET_SATISFY_CONSTRAINTS;
   const n = source.points.length, next = (edge + 1) % n, prev = (edge - 1 + n) % n;
   const points = source.points.map(p => [...p] as P2);
   const contact = value * plan.setbackPerRadius;
   points[edge] = [plan.corner[0] - plan.incoming[0] * contact, plan.corner[1] - plan.incoming[1] * contact];
   points[next] = [plan.corner[0] + plan.outgoing[0] * contact, plan.corner[1] + plan.outgoing[1] * contact];
   // Point zero is the implicit sketch anchor, including either endpoint of a wraparound arc.
-  if (distance(points[0], source.points[0]) > tolerance) return { error: 'This Fillet would move the sketch anchor.' };
+  if (distance(points[0], source.points[0]) > tolerance) return ERR_FILLET_MOVE_ANCHOR;
   const candidate: Polygon = { ...source, points, hv: hvOf(source), radii: { ...source.radii, [edge]: value } };
   const original = loop(source), built = loop(candidate);
   const validOutline = (shape: Polygon) => keepsDirections(source, shape)
     && !arcMeetsOtherOutline(shape, edge) && !sideMeetsOtherOutline(shape, prev) && !sideMeetsOtherOutline(shape, next);
   if (!original || !built || built.reversed !== original.reversed || !validOutline(candidate))
-    return { error: 'The Fillet radius would collapse, touch or cross an edge.' };
+    return ERR_FILLET_COLLAPSE_OR_CROSS;
   const edited = checkEdit(candidate, source, 'Fillet');
   if (!edited.ok) return { error: edited.reason };
   const settled = settleShape(edited.shape, source);
-  if (settled.error || settled.shape?.kind !== 'polygon') return { error: settled.error ?? 'The Fillet could not be settled.' };
+  if (settled.error || settled.shape?.kind !== 'polygon') return settled.error ? { error: settled.error } : ERR_FILLET_NOT_SETTLED;
   const shape = settled.shape, actual = inspect(shape, edge);
   if (!actual || Math.abs(actual.radius - value) > tolerance || actual.turn !== plan.turn
     || distance(actual.corner, plan.corner) > tolerance || !validOutline(shape)
     || shape.points.some((p, i) => distance(p, candidate.points[i]) > tolerance)
     || source.bulges?.some((b, i) => Math.abs(b - (shape.bulges?.[i] ?? 0)) > 1e-9))
-    return { error: 'The Fillet would move other sketch geometry or change its local solution.' };
+    return ERR_FILLET_MOVE_OTHER;
   if (source.circles?.some((circle, i) => !shape.circles?.[i]
     || distance(circle.c, shape.circles[i].c) > tolerance || circle.r !== shape.circles[i].r
     || circleRelation(source, circle) !== circleRelation(shape, shape.circles[i])))
-    return { error: 'The Fillet would change a circle or its region.' };
+    return ERR_FILLET_CHANGE_CIRCLE;
   const finalLoop = loop(shape);
   if (!finalLoop || finalLoop.reversed !== original.reversed)
-    return { error: 'The settled Fillet would cross an edge or reverse the outline.' };
+    return ERR_FILLET_SETTLED_CROSS;
   return { shape };
 }
 

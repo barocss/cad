@@ -24,6 +24,39 @@ export const CAGE_MUTATORS = new Set(['subd_move', 'subd_scale', 'subd_rotate', 
 /** A tool's answer: the next document and what it did, a read-only result, or why not. */
 export type CageToolResult = { doc: StudioDoc; did: string; extra: Record<string, unknown> } | { read: Record<string, unknown> } | { error: string };
 
+const EMPTY_INDICES: number[] = [];
+const EMPTY_EDGES: [number, number][] = [];
+const NEG_INF_VEC3: V3 = [-Infinity, -Infinity, -Infinity];
+const POS_INF_VEC3: V3 = [Infinity, Infinity, Infinity];
+const LINKED_FACES_CONFLICT_KEYS = ['normal', 'withinAngle', 'box', 'edge'] as const;
+
+const ERR_LINKED_BASE_PART = { error: 'Read linked faces on the base part. Open the placed part definition to read its linked faces.' } as const;
+const ERR_TRANSFORM_BASE_PART = { error: 'This transform is available on the base part. Open a placed part definition before transforming its cage.' } as const;
+const ERR_INTEGER_INDEX = { error: 'Pass the current cage feature index as an integer.' } as const;
+const ERR_RESTORE_FOR_LINKED = { error: 'Restore the active SubD feature before reading its linked faces.' } as const;
+const ERR_RESTORE_FOR_TRANSFORM = { error: 'Restore the active SubD feature before transforming its cage.' } as const;
+const ERR_STALE_REVISION = { error: 'The cage revision is missing or has changed. Read this cage and select its elements again.' } as const;
+const ERR_SEED_WITH_LINKED = { error: 'Use seedFaces and cageRevision with what: linked-within-creases.' } as const;
+const ERR_MOVE_DELTA = { error: 'Pass "delta": [dx, dy, dz] in mm.' } as const;
+const ERR_MOVE_SELECTION = { error: 'Pass what to move: "vertices", "edges" or "faces".' } as const;
+const ERR_SCALE_FACTOR = { error: 'Pass a finite scale factor greater than zero.' } as const;
+const ERR_SCALE_SELECTION = { error: 'Pass cage "vertices", "edges" or "faces" to scale.' } as const;
+const ERR_ROTATE_AXIS = { error: 'Choose world axis "x", "y" or "z", or local axis "face", "face-u" or "face-v".' } as const;
+const ERR_ROTATE_DEGREES = { error: 'Pass a finite signed angle in degrees.' } as const;
+const ERR_ROTATE_PIVOT_VERTEX = { error: 'Pass a current integer cage vertex ID for pivotVertex.' } as const;
+const ERR_ROTATE_SELECTION = { error: 'Pass cage "vertices", "edges" or "faces" to rotate.' } as const;
+const ERR_EXTRUDE_SELECTION = { error: 'Pass "faces" to extrude, or open "edges" (a boundary) to pull out.' } as const;
+const ERR_EXTRUDE_OFFSET = { error: 'Pass "offset": [dx, dy, dz], or (for faces) "distance" along their mean normal.' } as const;
+const ERR_EXTRUDE_NORMALS_CANCEL = { error: 'The faces\' normals cancel out: give "offset".' } as const;
+const ERR_INSERT_LOOP_T = { error: '"t" is a fraction between 0 and 1 (exclusive) along the edge from its first vertex.' } as const;
+const ERR_WELD_TOLERANCE = { error: '"tolerance" is a distance above 0 (mm).' } as const;
+const ERR_CHANGES_NOTHING = { error: 'That changes nothing.' } as const;
+const ERR_LINKED_SEPARATE_SELECT = { error: 'Find seedFaces with a separate select call before selecting linked faces.' } as const;
+const ERR_LINKED_SEED_FACES = { error: 'Pass one or more current face IDs as seedFaces.' } as const;
+const ERR_LINKED_LIMIT = { error: 'Pass a limit from 1 to 500.' } as const;
+const ERR_SELECT_EDGE = { error: 'Pass "edge": [a, b], an edge of the cage.' } as const;
+const ERR_SELECT_WHAT = { error: 'Pass "what": faces (by "normal", "withinAngle", "box"), vertices (by "box"), loop or ring (through "edge"), boundary (the open edges), or linked-within-creases.' } as const;
+
 
 /** The subd node at `index`, or why not. */
 function nodeAt(doc: StudioDoc, index: unknown): { node: SubdNode; index: number } | { error: string } {
@@ -34,12 +67,12 @@ function nodeAt(doc: StudioDoc, index: unknown): { node: SubdNode; index: number
   return { node: n, index: i };
 }
 const indices = (x: unknown, what: string, below: number): number[] | string => {
-  if (x === undefined) return [];
+  if (x === undefined) return EMPTY_INDICES;
   if (!Array.isArray(x) || !x.every(v => Number.isInteger(v) && v >= 0 && v < below)) return `"${what}" is a list of indices from 0 to ${below - 1}.`;
   return [...new Set(x as number[])];
 };
 function edgeList(x: unknown, c: StudioCage): [number, number][] | string {
-  if (x === undefined) return [];
+  if (x === undefined) return EMPTY_EDGES;
   const n = c.positions.length / 3;
   if (!Array.isArray(x) || !x.every(e => Array.isArray(e) && e.length === 2 && e.every(v => Number.isInteger(v) && v >= 0 && v < n))) return '"edges" is a list of [a, b] vertex index pairs.';
   const have = new Set<string>(); for (const f of c.faces) for (let i = 0; i < f.length; i++) { const a = f[i], b = f[(i + 1) % f.length]; have.add(a < b ? `${a}_${b}` : `${b}_${a}`); }
@@ -62,7 +95,7 @@ function faceFrame(c: StudioCage, f: number): { centre: V3; normal: V3 } {
 }
 const inBox = (p: readonly number[], box: unknown): boolean => {
   if (!isObj(box)) return true;
-  const lo = vec(box.min) ?? [-Infinity, -Infinity, -Infinity], hi = vec(box.max) ?? [Infinity, Infinity, Infinity];
+  const lo = vec(box.min) ?? NEG_INF_VEC3, hi = vec(box.max) ?? POS_INF_VEC3;
   return p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1] && p[2] >= lo[2] && p[2] <= hi[2];
 };
 function validationSummary(v: CageValidation): Record<string, unknown> {
@@ -91,10 +124,8 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
   const selectionTransform = name === 'subd_scale' || name === 'subd_rotate';
   const creaseSelection = name === 'subd_select' && args.what === 'linked-within-creases';
   if (selectionTransform || creaseSelection) {
-    if (partOf !== undefined) return { error: creaseSelection
-      ? 'Read linked faces on the base part. Open the placed part definition to read its linked faces.'
-      : 'This transform is available on the base part. Open a placed part definition before transforming its cage.' };
-    if (typeof args.index !== 'number' || !Number.isInteger(args.index)) return { error: 'Pass the current cage feature index as an integer.' };
+    if (partOf !== undefined) return creaseSelection ? ERR_LINKED_BASE_PART : ERR_TRANSFORM_BASE_PART;
+    if (typeof args.index !== 'number' || !Number.isInteger(args.index)) return ERR_INTEGER_INDEX;
   }
   const at = nodeAt(doc, args.index);
   if ('error' in at) return at;
@@ -102,10 +133,8 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
   try {
     const revision = selectionTransform || creaseSelection ? cageRevision(doc, index, node) : undefined;
     if (revision !== undefined) {
-      if (node.suppressed || node.held) return { error: creaseSelection
-        ? 'Restore the active SubD feature before reading its linked faces.'
-        : 'Restore the active SubD feature before transforming its cage.' };
-      if (args.cageRevision !== revision) return { error: 'The cage revision is missing or has changed. Read this cage and select its elements again.' };
+      if (node.suppressed || node.held) return creaseSelection ? ERR_RESTORE_FOR_LINKED : ERR_RESTORE_FOR_TRANSFORM;
+      if (args.cageRevision !== revision) return ERR_STALE_REVISION;
     }
     if (name === 'subd_cage') return { read: { index, ...cageSummary(node, s0),
       ...(partOf === undefined ? { cageRevision: cageRevision(doc, index, node) } : {}) } };
@@ -115,7 +144,7 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
         return 'error' in result ? result : { read: { ...result, cageRevision: revision } };
       }
       if (args.seedFaces !== undefined || args.cageRevision !== undefined)
-        return { error: 'Use seedFaces and cageRevision with what: linked-within-creases.' };
+        return ERR_SEED_WITH_LINKED;
       const picked = select(c, args);
       return { read: 'error' in picked || partOf !== undefined ? picked : { ...picked, cageRevision: cageRevision(doc, index, node) } };
     }
@@ -125,15 +154,15 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
     let next: CageSession, did: string;
     switch (name) {
       case 'subd_move': {
-        const d = vec(args.delta); if (!d) return { error: 'Pass "delta": [dx, dy, dz] in mm.' };
-        if (!selectedVertices(s).length) return { error: 'Pass what to move: "vertices", "edges" or "faces".' };
+        const d = vec(args.delta); if (!d) return ERR_MOVE_DELTA;
+        if (!selectedVertices(s).length) return ERR_MOVE_SELECTION;
         next = commitDrag(s, d, false); did = `moved ${selectedVertices(s).length} cage vertices by [${d.join(', ')}]`; break;
       }
       case 'subd_scale': {
         const factor = args.factor;
-        if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return { error: 'Pass a finite scale factor greater than zero.' };
+        if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return ERR_SCALE_FACTOR;
         const pivot = selectionCentre(s);
-        if (!pivot) return { error: 'Pass cage "vertices", "edges" or "faces" to scale.' };
+        if (!pivot) return ERR_SCALE_SELECTION;
         next = transformCageSelection(s, { kind: 'scale', factor, pivot });
         did = `scaled ${selectedVertices(s).length} cage vertices by ${factor} about their selection centre`;
         break;
@@ -142,12 +171,12 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
         const { axis, degrees, pivotVertex } = args;
         const local = axis === 'face' || axis === 'face-u' || axis === 'face-v';
         if (!local && axis !== 'x' && axis !== 'y' && axis !== 'z')
-          return { error: 'Choose world axis "x", "y" or "z", or local axis "face", "face-u" or "face-v".' };
-        if (typeof degrees !== 'number' || !Number.isFinite(degrees)) return { error: 'Pass a finite signed angle in degrees.' };
+          return ERR_ROTATE_AXIS;
+        if (typeof degrees !== 'number' || !Number.isFinite(degrees)) return ERR_ROTATE_DEGREES;
         if (pivotVertex !== undefined && (typeof pivotVertex !== 'number' || !Number.isInteger(pivotVertex) || pivotVertex < 0 || pivotVertex >= nv))
-          return { error: 'Pass a current integer cage vertex ID for pivotVertex.' };
+          return ERR_ROTATE_PIVOT_VERTEX;
         const centre = selectionCentre(s);
-        if (!centre) return { error: 'Pass cage "vertices", "edges" or "faces" to rotate.' };
+        if (!centre) return ERR_ROTATE_SELECTION;
         const pivot = pivotVertex === undefined ? centre : c.positions.slice(3 * pivotVertex, 3 * pivotVertex + 3) as V3;
         const direction = local ? cageLocalDirection({ ...s, mode: 'face' }, axis) : null;
         next = transformCageSelection(s, direction
@@ -158,33 +187,33 @@ export function runCageTool(doc: StudioDoc, name: string, args: Args, partOf?: s
         break;
       }
       case 'subd_extrude': {
-        if (!sel.faces.length && !sel.edges.length) return { error: 'Pass "faces" to extrude, or open "edges" (a boundary) to pull out.' };
+        if (!sel.faces.length && !sel.edges.length) return ERR_EXTRUDE_SELECTION;
         let d = vec(args.offset);
         if (!d) {
-          const dist = Number(args.distance); if (!Number.isFinite(dist) || !sel.faces.length) return { error: 'Pass "offset": [dx, dy, dz], or (for faces) "distance" along their mean normal.' };
+          const dist = Number(args.distance); if (!Number.isFinite(dist) || !sel.faces.length) return ERR_EXTRUDE_OFFSET;
           const n: V3 = [0, 0, 0]; for (const f of sel.faces) { const fr = faceFrame(c, f); n[0] += fr.normal[0]; n[1] += fr.normal[1]; n[2] += fr.normal[2]; }
-          const l = Math.hypot(n[0], n[1], n[2]); if (!(l > 1e-9)) return { error: 'The faces\' normals cancel out: give "offset".' };
+          const l = Math.hypot(n[0], n[1], n[2]); if (!(l > 1e-9)) return ERR_EXTRUDE_NORMALS_CANCEL;
           d = [n[0] / l * dist, n[1] / l * dist, n[2] / l * dist];
         }
         next = commitDrag(s, d, true); did = `extruded ${sel.faces.length ? `${sel.faces.length} faces` : `${sel.edges.length} open edges`} by [${d.map(r6).join(', ')}]`; break;
       }
       case 'subd_insert_loop': {
         const t = args.t === undefined ? 0.5 : Number(args.t);
-        if (!(t > 0 && t < 1)) return { error: '"t" is a fraction between 0 and 1 (exclusive) along the edge from its first vertex.' };
+        if (!(t > 0 && t < 1)) return ERR_INSERT_LOOP_T;
         next = runOp(s, 'insert-loop', undefined, t); did = `inserted an edge loop across [${sel.edges[0]?.join(', ')}]${t === 0.5 ? '' : ` at ${r6(t)} along it`}`; break;
       }
       case 'subd_bridge': { next = op(s, 'bridge'); did = `bridged two open loops (${sel.edges.length} edges)`; break; }
       case 'subd_fill': { next = op(s, 'fill'); did = `filled the hole round ${sel.edges.length} open edges`; break; }
       case 'subd_weld': {
         const tol = args.tolerance === undefined ? null : Number(args.tolerance);
-        if (tol !== null && !(tol > 0)) return { error: '"tolerance" is a distance above 0 (mm).' };
+        if (tol !== null && !(tol > 0)) return ERR_WELD_TOLERANCE;
         next = tol === null ? op(s, 'weld') : runOp(s, 'weld-near', tol); did = tol === null ? `welded ${selectedVertices(s).length} vertices into one` : `welded vertices within ${tol} mm`; break;
       }
       case 'subd_crease': { const on = args.on !== false; next = op(s, on ? 'crease' : 'uncrease'); did = `${on ? 'creased' : 'smoothed'} ${sel.edges.length || `the sides of ${sel.faces.length} faces'`} edges`; break; }
       case 'subd_delete': { next = op(s, 'delete'); did = `deleted ${sel.faces.length} faces`; break; }
       default: return { error: `Unknown tool "${name}".` };
     }
-    if (next === s) return { error: 'That changes nothing.' };
+    if (next === s) return ERR_CHANGES_NOTHING;
     // (Refused, not written, when it leaves the cage not a manifold: as the editor's Done.)
     const v = validationOf(next);
     if (!v.valid) return { error: `That would leave the cage not a manifold (${v.nonManifoldEdges.length} edges and ${v.nonManifoldVertices.length} vertices).` };
@@ -203,7 +232,7 @@ function selectionOf(c: StudioCage, args: Args): CageSelection | string {
   const v = indices(args.vertices, 'vertices', nv); if (typeof v === 'string') return v;
   const f = indices(args.faces, 'faces', c.faces.length); if (typeof f === 'string') return f;
   const e = edgeList(args.edges, c); if (typeof e === 'string') return e;
-  const edge = args.edge === undefined ? [] : edgeList([args.edge], c); if (typeof edge === 'string') return edge;
+  const edge = args.edge === undefined ? EMPTY_EDGES : edgeList([args.edge], c); if (typeof edge === 'string') return edge;
   return { ...emptyCageSel, vertices: v, faces: f, edges: [...edge, ...e] };
 }
 
@@ -212,14 +241,14 @@ function faceFacts(cage: StudioCage, face: number, frame = faceFrame(cage, face)
 }
 
 function linkedCageFaces(s: CageSession, args: Args): {error: string} | {faces: ReturnType<typeof faceFacts>[]; count: number} {
-  if (['normal', 'withinAngle', 'box', 'edge'].some(key => args[key] !== undefined))
-    return { error: 'Find seedFaces with a separate select call before selecting linked faces.' };
+  if (LINKED_FACES_CONFLICT_KEYS.some(key => args[key] !== undefined))
+    return ERR_LINKED_SEPARATE_SELECT;
   const picks = indices(args.seedFaces, 'seedFaces', s.cage.faces.length);
   if (typeof picks === 'string') return { error: picks };
-  if (!picks.length) return { error: 'Pass one or more current face IDs as seedFaces.' };
+  if (!picks.length) return ERR_LINKED_SEED_FACES;
   const limit = args.limit === undefined ? 200 : args.limit;
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 500)
-    return { error: 'Pass a limit from 1 to 500.' };
+    return ERR_LINKED_LIMIT;
   const linked = runOp({ ...s, mode: 'face', sel: { ...emptyCageSel, faces: picks } }, 'select-linked-within-creases');
   const count = linked.sel.faces.length;
   if (count > 500) return { error: `The linked region has ${count} faces, above the maximum of 500. Choose a smaller region in the cage editor.` };
@@ -247,7 +276,7 @@ function select(c: StudioCage, args: Args): Record<string, unknown> {
   }
   if (what === 'loop' || what === 'ring') {
     const e = edgeList(args.edge === undefined ? undefined : [args.edge], c);
-    if (typeof e === 'string' || !e.length) return { error: typeof e === 'string' ? e : 'Pass "edge": [a, b], an edge of the cage.' };
+    if (typeof e === 'string' || !e.length) return typeof e === 'string' ? { error: e } : ERR_SELECT_EDGE;
     const s = runOp({ ...startSession(0, c), sel: { ...emptyCageSel, edges: e } }, what === 'loop' ? 'select-loop' : 'select-ring');
     return { [what]: s.sel.edges, count: s.sel.edges.length };
   }
@@ -257,7 +286,7 @@ function select(c: StudioCage, args: Args): Record<string, unknown> {
     const open = validationOf(startSession(0, c)).boundaryEdges.filter(([a, b]) => inBox(at(a), args.box) && inBox(at(b), args.box));
     return { open_edges: open.slice(0, limit), count: open.length };
   }
-  return { error: 'Pass "what": faces (by "normal", "withinAngle", "box"), vertices (by "box"), loop or ring (through "edge"), boundary (the open edges), or linked-within-creases.' };
+  return ERR_SELECT_WHAT;
 }
 
 const idx = { type: 'integer', description: 'The SubD feature\'s index (get_part_summary lists them; run_command subd-box, subd-torus or subd-tube makes one).' };
