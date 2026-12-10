@@ -78,6 +78,10 @@ export interface DfmFixPreviewDiff {
 }
 
 
+const ANCESTOR_REF_KEYS = ['parent', 'target', 'tool', 'base', 'left', 'right'] as const;
+const EMPTY_STRINGS: readonly string[] = [];
+const EMPTY_DFM_FIXES: readonly DfmFixProposal[] = [];
+
 function categoryOf(ruleId: string): DfmPinCategory {
   if (ruleId === 'wall' || ruleId === 'wall-rec' || ruleId === 'wall-material' || ruleId === 'wall-uniform') return 'thin-wall';
   if (ruleId === 'inside-radius') return 'sharp-corner';
@@ -116,7 +120,7 @@ function resolveEntitiesPosition(
   entities: readonly string[] | undefined,
 ): { position: Vec3; bodyKey?: string } | null {
   if (!bodies.length) return null;
-  const names = entities ?? [];
+  const names = entities ?? EMPTY_STRINGS;
   if (names.length > 0) {
     const wanted = new Set(names);
     let sx = 0, sy = 0, sz = 0, count = 0;
@@ -168,7 +172,7 @@ function bodyAncestorNodes(doc: StudioDoc, bodies: readonly BodyResult[], bodyKe
     if (visited.has(idx) || idx < 0 || idx >= doc.nodes.length) continue;
     visited.add(idx);
     const node = doc.nodes[idx] as Record<string, unknown>;
-    for (const key of ['parent', 'target', 'tool', 'base', 'left', 'right'] as const) {
+    for (const key of ANCESTOR_REF_KEYS) {
       const ref = node[key] as { node?: number } | undefined;
       if (ref && typeof ref.node === 'number') stack.push(ref.node);
     }
@@ -331,7 +335,7 @@ export function extractDfmSpatialPins(
     // Emit one spatial pin per undercut region using its exact centroid when available.
     if (category === 'undercut' && report.mould?.undercuts?.length) {
       report.mould.undercuts.forEach((region, idx) => {
-        const fixes: DfmFixProposal[] = region.side_action
+        const fixes: readonly DfmFixProposal[] = region.side_action
           ? [{
               id: `fix:undercut:side-action:${idx}`,
               kind: 'side-action-core',
@@ -340,7 +344,7 @@ export function extractDfmSpatialPins(
               advisoryOnly: true,
               direction: region.side_action,
             }]
-          : [];
+          : EMPTY_DFM_FIXES;
         pins.push({
           id: `pin:undercut:${idx}`,
           ruleId: rule.id,
@@ -516,7 +520,7 @@ export async function previewDfmFixDiff(
       afterFailCount: null,
       beforeWarnCount,
       afterWarnCount: null,
-      resolvedRuleIds: [],
+      resolvedRuleIds: EMPTY_STRINGS,
     };
   }
 
@@ -532,7 +536,7 @@ export async function previewDfmFixDiff(
       afterFailCount: null,
       beforeWarnCount,
       afterWarnCount: null,
-      resolvedRuleIds: [],
+      resolvedRuleIds: EMPTY_STRINGS,
     };
   }
 

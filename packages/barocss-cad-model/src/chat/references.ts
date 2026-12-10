@@ -25,6 +25,29 @@ import { nextFreeId } from '../util/ids';
 import { boundsOf } from '../engine/bounds';
 
 const KEEPOUT_SHAPE_KEYS = ['box', 'cylinder', 'around'] as const;
+const DATUM_KINDS = ['plane', 'axis', 'point'] as const;
+const AXES_3 = [0, 1, 2] as const;
+const UNIT_X: Vec3 = [1, 0, 0];
+const UNIT_Y: Vec3 = [0, 1, 0];
+const UNIT_Z: Vec3 = [0, 0, 1];
+const PLANE_CYLINDER_MISS = { origin: [0, 0, 0] as Vec3, direction: [0, 0, 1] as Vec3, radius: 0, residual: Infinity } as const;
+const DEFAULT_PLACEMENT: Placement = { position: [0, 0, 0], rotation: [0, 0, 0] };
+
+const ERR_NO_KEEPOUTS = { error: 'There are no keep-outs: add_keepout first.' } as const;
+const ERR_REF_NAME = { error: '[BAD_REFERENCE] a reference has a name.' } as const;
+const ERR_REF_SOURCE = { error: '[BAD_REFERENCE] give "step" (the file\'s text) or "mesh" {positions, indices}, one of them.' } as const;
+const ERR_REF_MESH = { error: '[BAD_REFERENCE] a mesh is {positions: x, y, z a vertex (mm), indices: three a triangle}.' } as const;
+const ERR_REF_AT = { error: '[BAD_REFERENCE] "at" is {position: [x, y, z] mm, rotation: [x, y, z] degrees}.' } as const;
+const ERR_DATUM_KIND = { error: '[BAD_REFERENCE] kind is plane, axis or point.' } as const;
+const ERR_DATUM_FACE_OR_VERTEX = { error: '[BAD_REFERENCE] a datum from a reference takes its "face" (and kind) or a "vertex".' } as const;
+const ERR_DATUM_ORIGIN = { error: '[BAD_REFERENCE] a given datum has its origin [x, y, z] (mm, the part\'s coordinates).' } as const;
+const ERR_DATUM_NORMAL = { error: '[BAD_REFERENCE] a datum plane has a normal.' } as const;
+const ERR_DATUM_DIRECTION = { error: '[BAD_REFERENCE] a datum axis has a direction.' } as const;
+const ERR_KEEPOUT_CLEARANCE = { error: '[BAD_KEEPOUT] clearance is a distance of 0 mm or more.' } as const;
+const ERR_KEEPOUT_SHAPE = { error: '[BAD_KEEPOUT] give one of box {frame, size}, cylinder {frame, radius, height} or around (a reference) with offset.' } as const;
+const ERR_KEEPOUT_AROUND = { error: '[BAD_KEEPOUT] around takes an offset of 0 mm or more and a shape box or cylinder.' } as const;
+const ERR_KEEPOUT_BOX_SIZE = { error: '[BAD_KEEPOUT] a box\'s size is [x, y, z], each above 0.' } as const;
+const ERR_KEEPOUT_CYLINDER_DIM = { error: '[BAD_KEEPOUT] a cylinder has a radius and height above 0.' } as const;
 import { REFERENCE_CODES, type Evaluate, type Placement, type Reference, type Datum, type KeepoutShape, type Keepout, type ReferenceSet, type Verdict, type KeepoutResult } from '../engine/schema/references';
 import { isRefusal, refusal } from '../engine/refusal';
 
@@ -99,12 +122,12 @@ export function fitPlane(mesh: DisplayMesh, face: number): { origin: Vec3; norma
 export function fitCylinder(mesh: DisplayMesh, face: number): { origin: Vec3; direction: Vec3; radius: number; residual: number; exact?: true } {
   const ex = mesh.faces[face].exact;
   if (ex?.kind === 'cylinder') { const a = unit(ex.a), c = mesh.faces[face].centroid, h = dot(sub(c, ex.c), a); return { origin: [ex.c[0] + h * a[0], ex.c[1] + h * a[1], ex.c[2] + h * a[2]], direction: a, radius: ex.r, residual: 0, exact: true }; }
-  if (ex?.kind === 'plane') return { origin: [0, 0, 0], direction: [0, 0, 1], radius: 0, residual: Infinity };
+  if (ex?.kind === 'plane') return PLANE_CYLINDER_MISS;
   const { p, n } = faceSamples(mesh, face);
   // (The normals of a cylinder all lie across its axis: the axis is the least direction of Σ n nᵀ.)
   const M = [0, 0, 0, 0, 0, 0, 0, 0, 0]; for (const v of n) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[3 * i + j] += v[i] * v[j];
   const { values, vectors } = symmetricEigen3(M as Mat3); let k = 0; for (let i = 1; i < 3; i++) if (values[i] < values[k]) k = i;
-  const a = unit([vectors[k], vectors[3 + k], vectors[6 + k]]), e1 = unit(Math.abs(a[0]) < 0.9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0])), e2 = cross(a, e1);
+  const a = unit([vectors[k], vectors[3 + k], vectors[6 + k]]), e1 = unit(Math.abs(a[0]) < 0.9 ? cross(a, UNIT_X) : cross(a, UNIT_Y)), e2 = cross(a, e1);
   // (A circle through the points across the axis, by least squares on x² + y² + D x + E y + F = 0, then refined by Gauss–Newton.)
   const u = p.map(x => [dot(x, e1), dot(x, e2)] as [number, number]);
   let s11 = 0, s12 = 0, s13 = 0, s22 = 0, s23 = 0, s33 = 0, b1 = 0, b2 = 0, b3 = 0;
@@ -175,7 +198,7 @@ export function withKeepout(doc: StudioDoc, k: Keepout): { doc: StudioDoc; node:
 /** A reference's envelope (its local bounds, placed) grown by an offset: a box on the reference's frame, or a cylinder about its local Z. */
 export function envelopeOf(ref: Reference, local: readonly BodyResult[], offset: number, shape: 'box' | 'cylinder'): { frame: DocPlane; shape: KeepoutShape } {
   const { min, max } = boundsOf(local);
-  const m = matrixOf(ref.at), x = turn(m, [1, 0, 0]), z = turn(m, [0, 0, 1]);
+  const m = matrixOf(ref.at), x = turn(m, UNIT_X), z = turn(m, UNIT_Z);
   if (shape === 'box') {
     const corner = add(turn(m, [min[0] - offset, min[1] - offset, min[2] - offset]), ref.at.position);
     return { frame: { origin: corner, normal: z, xAxis: x }, shape: { kind: 'box', size: [max[0] - min[0] + 2 * offset, max[1] - min[1] + 2 * offset, max[2] - min[2] + 2 * offset] } };
@@ -266,7 +289,7 @@ export async function checkKeepouts(doc: StudioDoc, bodies: readonly BodyResult[
     const kIdx = Uint32Array.from(kb.mesh.indices);
     for (const b of bodies) {
       if (only?.body && b.key !== only.body) continue;
-      const A = b.mesh.bounds, B = kb.mesh.bounds, apart = [0, 1, 2].some(i => A.max[i] < B.min[i] - 1e-6 || B.max[i] < A.min[i] - 1e-6);
+      const A = b.mesh.bounds, B = kb.mesh.bounds, apart = AXES_3.some(i => A.max[i] < B.min[i] - 1e-6 || B.max[i] < A.min[i] - 1e-6);
       let overlap = 0;
       if (!apart) {
         const p2 = withNode(probe.doc, { kind: 'intersect', left: refOf(b), right: { node: probe.node, side: 'solid' } });
@@ -379,19 +402,19 @@ export async function runReferenceTool(doc: StudioDoc, bodies: readonly BodyResu
   try {
     if (name === 'get_references') { const r = await referencesReport(doc, evaluate); return { doc, content: r, changed: false, summary: `${r.references.length} references, ${r.datums.length} datums, ${r.keepouts.length} keep-outs` }; }
     if (name === 'check_keepouts') {
-      if (!set.keepouts.length) return { error: 'There are no keep-outs: add_keepout first.' };
+      if (!set.keepouts.length) return ERR_NO_KEEPOUTS;
       const res = await checkKeepouts(doc, bodies, evaluate, { ...(typeof args.keepout === 'string' ? { keepout: args.keepout } : {}), ...(typeof args.body === 'string' ? { body: args.body } : {}) });
       const n = (v: number | null) => (v === null || !Number.isFinite(v) ? null : r9(v));
       const counts = { clear: res.filter(r => r.verdict === 'clear').length, violated: res.filter(r => r.verdict === 'violated').length, undecided: res.filter(r => r.verdict === 'undecided').length };
       return { doc, content: { results: res.map(r => ({ keepout: r.keepout, body: r.body, verdict: r.verdict, overlap: n(r.overlap), clearance: n(r.clearance), requiredClearance: r.requiredMM, chordTolerance: n(r.chordMM), why: r.why })), ...counts }, changed: false, summary: `${counts.clear} clear, ${counts.violated} violated, ${counts.undecided} undecided` };
     }
     if (name === 'add_reference') {
-      if (typeof args.name !== 'string' || !args.name.trim()) return { error: '[BAD_REFERENCE] a reference has a name.' };
+      if (typeof args.name !== 'string' || !args.name.trim()) return ERR_REF_NAME;
       const hasStep = typeof args.step === 'string', mesh = args.mesh as { positions?: unknown; indices?: unknown } | undefined;
-      if (hasStep === !!mesh) return { error: '[BAD_REFERENCE] give "step" (the file\'s text) or "mesh" {positions, indices}, one of them.' };
-      if (mesh && (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices) || mesh.positions.length % 3 || mesh.indices.length % 3 || !mesh.indices.length || mesh.positions.some(x => typeof x !== 'number' || !Number.isFinite(x)) || mesh.indices.some(i => !Number.isInteger(i) || i < 0 || i >= (mesh.positions as number[]).length / 3))) return { error: '[BAD_REFERENCE] a mesh is {positions: x, y, z a vertex (mm), indices: three a triangle}.' };
-      const at = (args.at ?? { position: [0, 0, 0], rotation: [0, 0, 0] }) as Placement;
-      if (!isV3(at.position) || !isV3(at.rotation)) return { error: '[BAD_REFERENCE] "at" is {position: [x, y, z] mm, rotation: [x, y, z] degrees}.' };
+      if (hasStep === !!mesh) return ERR_REF_SOURCE;
+      if (mesh && (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices) || mesh.positions.length % 3 || mesh.indices.length % 3 || !mesh.indices.length || mesh.positions.some(x => typeof x !== 'number' || !Number.isFinite(x)) || mesh.indices.some(i => !Number.isInteger(i) || i < 0 || i >= (mesh.positions as number[]).length / 3))) return ERR_REF_MESH;
+      const at = (args.at ?? DEFAULT_PLACEMENT) as Placement;
+      if (!isV3(at.position) || !isV3(at.rotation)) return ERR_REF_AT;
       const ref: Reference = { id: newReferenceId(set), name: args.name.trim(), source: hasStep ? { step: args.step as string } : { mesh: { positions: mesh!.positions as number[], indices: mesh!.indices as number[] } }, at };
       let local: BodyResult[];
       if ('step' in ref.source) {
@@ -411,39 +434,39 @@ export async function runReferenceTool(doc: StudioDoc, bodies: readonly BodyResu
         const ref = set.references.find(r => r.id === args.reference); if (!ref) return { error: `[NO_REFERENCE] no reference ${args.reference}; references: ${set.references.map(r => r.id).join(', ') || 'none'}.` };
         const local = await referenceLocal(ref, evaluate);
         if (isV3(args.vertex)) d = datumAtVertex(local, ref.id, args.vertex, id, label);
-        else if (typeof args.face === 'string') { const kind = (args.kind ?? 'plane') as Datum['kind']; if (!['plane', 'axis', 'point'].includes(kind)) return { error: '[BAD_REFERENCE] kind is plane, axis or point.' }; d = datumFromFace(local, ref.id, args.face, kind, id, label); }
-        else return { error: '[BAD_REFERENCE] a datum from a reference takes its "face" (and kind) or a "vertex".' };
+        else if (typeof args.face === 'string') { const kind = (args.kind ?? 'plane') as Datum['kind']; if (!DATUM_KINDS.includes(kind)) return ERR_DATUM_KIND; d = datumFromFace(local, ref.id, args.face, kind, id, label); }
+        else return ERR_DATUM_FACE_OR_VERTEX;
       } else {
         const kind = args.kind as Datum['kind'];
-        if (!isV3(args.origin)) return { error: '[BAD_REFERENCE] a given datum has its origin [x, y, z] (mm, the part\'s coordinates).' };
-        if (kind === 'plane') { if (!isV3(args.normal) || !(Math.hypot(...args.normal) > 0)) return { error: '[BAD_REFERENCE] a datum plane has a normal.' }; const n = unit(args.normal); d = { id, name: label, kind, origin: args.origin, normal: n, xAxis: xAxisFor(n) }; }
-        else if (kind === 'axis') { if (!isV3(args.direction) || !(Math.hypot(...args.direction) > 0)) return { error: '[BAD_REFERENCE] a datum axis has a direction.' }; d = { id, name: label, kind, origin: args.origin, direction: unit(args.direction) }; }
+        if (!isV3(args.origin)) return ERR_DATUM_ORIGIN;
+        if (kind === 'plane') { if (!isV3(args.normal) || !(Math.hypot(...args.normal) > 0)) return ERR_DATUM_NORMAL; const n = unit(args.normal); d = { id, name: label, kind, origin: args.origin, normal: n, xAxis: xAxisFor(n) }; }
+        else if (kind === 'axis') { if (!isV3(args.direction) || !(Math.hypot(...args.direction) > 0)) return ERR_DATUM_DIRECTION; d = { id, name: label, kind, origin: args.origin, direction: unit(args.direction) }; }
         else if (kind === 'point') d = { id, name: label, kind, origin: args.origin };
-        else return { error: '[BAD_REFERENCE] kind is plane, axis or point.' };
+        else return ERR_DATUM_KIND;
       }
       const w = datumWorld({ ...set, datums: [...set.datums, d] }, d);
       return { doc: put({ ...set, datums: [...set.datums, d] }), content: { ok: true, id, kind: d.kind, origin: v9(w.origin), ...(w.normal ? { normal: v9(w.normal) } : {}), ...(w.direction ? { direction: v9(w.direction) } : {}), ...(d.radius ? { radius: r9(d.radius) } : {}), ...(d.residual !== undefined ? { residual: r9(d.residual) } : {}) }, changed: true, summary: `datum ${id} (${d.kind})` };
     }
     if (name === 'add_keepout') {
       const id = newKeepoutId(set), label = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : id, clearance = args.clearance === undefined ? 0 : args.clearance;
-      if (typeof clearance !== 'number' || !(clearance >= 0)) return { error: '[BAD_KEEPOUT] clearance is a distance of 0 mm or more.' };
+      if (typeof clearance !== 'number' || !(clearance >= 0)) return ERR_KEEPOUT_CLEARANCE;
       const given = KEEPOUT_SHAPE_KEYS.filter(k => args[k] !== undefined);
-      if (given.length !== 1) return { error: '[BAD_KEEPOUT] give one of box {frame, size}, cylinder {frame, radius, height} or around (a reference) with offset.' };
+      if (given.length !== 1) return ERR_KEEPOUT_SHAPE;
       let k: Keepout;
       if (args.around !== undefined) {
         const ref = set.references.find(r => r.id === args.around); if (!ref) return { error: `[NO_REFERENCE] no reference ${String(args.around)}.` };
         const offset = args.offset ?? 0, shape = (args.shape ?? 'box') as 'box' | 'cylinder';
-        if (typeof offset !== 'number' || !(offset >= 0) || (shape !== 'box' && shape !== 'cylinder')) return { error: '[BAD_KEEPOUT] around takes an offset of 0 mm or more and a shape box or cylinder.' };
+        if (typeof offset !== 'number' || !(offset >= 0) || (shape !== 'box' && shape !== 'cylinder')) return ERR_KEEPOUT_AROUND;
         k = { id, name: label, ...envelopeOf(ref, await referenceLocal(ref, evaluate), offset, shape), around: { reference: ref.id, offset }, clearance };
       } else if (args.box !== undefined) {
         const b = args.box as { frame?: unknown; size?: unknown }, f = checkFrame(b.frame);
         if (typeof f === 'string') return { error: `[BAD_KEEPOUT] ${f}.` };
-        if (!isV3(b.size) || b.size.some(x => !(x > 0))) return { error: '[BAD_KEEPOUT] a box\'s size is [x, y, z], each above 0.' };
+        if (!isV3(b.size) || b.size.some(x => !(x > 0))) return ERR_KEEPOUT_BOX_SIZE;
         k = { id, name: label, frame: f, shape: { kind: 'box', size: b.size }, clearance };
       } else {
         const c = args.cylinder as { frame?: unknown; radius?: unknown; height?: unknown }, f = checkFrame(c.frame);
         if (typeof f === 'string') return { error: `[BAD_KEEPOUT] ${f}.` };
-        if (typeof c.radius !== 'number' || !(c.radius > 0) || typeof c.height !== 'number' || !(c.height > 0)) return { error: '[BAD_KEEPOUT] a cylinder has a radius and height above 0.' };
+        if (typeof c.radius !== 'number' || !(c.radius > 0) || typeof c.height !== 'number' || !(c.height > 0)) return ERR_KEEPOUT_CYLINDER_DIM;
         k = { id, name: label, frame: f, shape: { kind: 'cylinder', radius: c.radius, height: c.height }, clearance };
       }
       return { doc: put({ ...set, keepouts: [...set.keepouts, k] }), content: { ok: true, id, frame: k.frame, shape: k.shape, clearance: k.clearance }, changed: true, summary: `keep-out ${id}` };
