@@ -20,6 +20,7 @@ import { buildHandwheel } from './handwheel.js';
 import { buildEyeBolt, type EyeBoltStyle } from './eye-bolt.js';
 import { buildShaftCollar, type ShaftCollarStyle } from './shaft-collar.js';
 import { buildBellcrank } from './bellcrank.js';
+import { buildTSlotNut, type TSlotNutStyle } from './t-slot-nut.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -487,7 +488,8 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
           : raw;
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
       };
-    }    case 'eye-bolt': {
+    }
+    case 'eye-bolt': {
       const style = (f.style ?? 'bolt') as EyeBoltStyle;
       if (style !== 'bolt' && style !== 'nut') fail('PARAMETER', `eye-bolt style must be bolt or nut (got ${String(style)})`);
       const eyeInnerDiameter = dim(f.eyeInnerDiameter as CadPartDim, 'eyeInnerDiameter', true);
@@ -581,6 +583,37 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             keywayWidth,
             keywayDepth,
           },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 't-slot-nut': {
+      const style = (f.style ?? 'din-508') as TSlotNutStyle;
+      if (style !== 'din-508' && style !== 'extrusion') {
+        fail('PARAMETER', `t-slot-nut style must be din-508 or extrusion (got ${String(style)})`);
+      }
+      const flangeWidth = dim(f.flangeWidth as CadPartDim, 'flangeWidth', true);
+      const flangeThickness = dim(f.flangeThickness as CadPartDim, 'flangeThickness', true);
+      const neckWidth = dim(f.neckWidth as CadPartDim, 'neckWidth', true);
+      const neckHeight = dim(f.neckHeight as CadPartDim, 'neckHeight', true);
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const boreDiameter = f.boreDiameter === undefined ? 8.5 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const boreDepth = f.boreDepth === undefined ? 0 : dim(f.boreDepth as CadPartDim, 'boreDepth');
+      const neckBevel = f.neckBevel === undefined ? 1.2 : dim(f.neckBevel as CadPartDim, 'neckBevel');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 't-slot-nut rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildTSlotNut(
+          { style, flangeWidth, flangeThickness, neckWidth, neckHeight, length, boreDiameter, boreDepth, neckBevel },
           at,
           fail,
         );

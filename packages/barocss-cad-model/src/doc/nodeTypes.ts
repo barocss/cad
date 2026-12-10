@@ -481,6 +481,21 @@ export interface BellcrankNode {
   from?: Dim;
   rotation?: number;
 }
+export interface TSlotNutNode {
+  kind: 't-slot-nut';
+  style?: 'din-508' | 'extrusion';
+  flangeWidth: Dim;
+  flangeThickness: Dim;
+  neckWidth: Dim;
+  neckHeight: Dim;
+  length: Dim;
+  boreDiameter?: Dim;
+  boreDepth?: Dim;
+  neckBevel?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1212,6 +1227,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | EyeBoltNode
   | ShaftCollarNode
   | BellcrankNode
+  | TSlotNutNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
