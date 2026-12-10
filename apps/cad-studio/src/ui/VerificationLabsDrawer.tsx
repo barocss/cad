@@ -65,6 +65,9 @@ const EngineeringCalculatorsLabPanel = lazy(() =>
 const SpaceFrameDsmLabPanel = lazy(() =>
   import('./SpaceFrameDsmLabPanel').then(m => ({ default: m.SpaceFrameDsmLabPanel })),
 );
+const ShrinkFitVesselLabPanel = lazy(() =>
+  import('./ShrinkFitVesselLabPanel').then(m => ({ default: m.ShrinkFitVesselLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -171,6 +174,7 @@ export type VerificationLabId =
   | 'behavioral-modeling'
   | 'engineering-calculators'
   | 'space-frame-dsm'
+  | 'shrink-fit-vessel'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -224,6 +228,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'behavioral-modeling', label: 'Goal-Seek & BMX', category: 'simulation' },
   { id: 'engineering-calculators', label: 'Bolt & Heatsink Calc', category: 'simulation' },
   { id: 'space-frame-dsm', label: '3D Space Frame', category: 'simulation' },
+  { id: 'shrink-fit-vessel', label: 'Shrink-Fit & Vessel', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -394,6 +399,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'space-frame-dsm' && (
                 <SpaceFrameDsmLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'shrink-fit-vessel' && (
+                <ShrinkFitVesselLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
