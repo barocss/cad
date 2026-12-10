@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCatenaryRiserGeometry,
+  analyzeSteelCatenaryRiser,
+  type SteelCatenaryRiserInput,
+  type CatenaryRiserGeometry,
+  type SteelCatenaryRiserResult,
+} from './analysis/subsea-umbilical-riser-catenary.js';
