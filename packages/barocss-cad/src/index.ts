@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzePrestressedConcreteLosses,
+  type PrestressingSystemType,
+  type PrestressedConcreteLossInput,
+  type PrestressedConcreteLossResult,
+} from './analysis/concrete-prestressed-loss-aashto.js';
