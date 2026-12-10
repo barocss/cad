@@ -35,14 +35,37 @@ export interface CanvasVisual {
   readonly opacity: number;
   readonly selected?: boolean;
 }
-export type DisplayMode = 'shaded-with-edges' | 'technical' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
+export type DisplayMode =
+  | 'shaded-with-edges'
+  | 'technical'
+  | 'matcap-clay'
+  | 'matcap-steel'
+  | 'matcap-ceramic'
+  | 'matcap-anodized'
+  | 'hidden-lines-removed'
+  | 'hidden-lines-dashed'
+  | 'wireframe'
+  | 'x-ray';
+export type MatCapDisplayPreset = 'studio-clay' | 'brushed-steel' | 'ceramic-white' | 'anodized-aluminum';
 export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
 
 export const lineDisplayMode = (mode: DisplayMode): boolean =>
   mode === 'hidden-lines-removed' || mode === 'hidden-lines-dashed' || mode === 'wireframe';
 
+const DISPLAY_MODE_MATCAP_PRESET: Readonly<Partial<Record<DisplayMode, MatCapDisplayPreset>>> = {
+  'matcap-clay': 'studio-clay',
+  'matcap-steel': 'brushed-steel',
+  'matcap-ceramic': 'ceramic-white',
+  'matcap-anodized': 'anodized-aluminum',
+};
+
+/** Returns the `@barocss/gpu` MatCap preset name when `mode` is a MatCap display mode, else `null`. */
+export const matCapPresetOfDisplayMode = (mode: DisplayMode): MatCapDisplayPreset | null =>
+  DISPLAY_MODE_MATCAP_PRESET[mode] ?? null;
+
 const KNOWN_DISPLAY_MODES: ReadonlySet<string> = new Set([
-  'shaded-with-edges', 'technical', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray',
+  'shaded-with-edges', 'technical', 'matcap-clay', 'matcap-steel', 'matcap-ceramic', 'matcap-anodized',
+  'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray',
 ]);
 
 /** Unsupported requests preserve the last effective appearance and leave geometry/clip state alone. */

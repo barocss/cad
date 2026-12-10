@@ -10,7 +10,7 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
 import { ACCENT, BODY_HOVER_MIX, BODY_SELECTION_MIX, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type SurfaceAnalysisOptions, type Viewer } from '@barocss/gpu/viewer';
-import { TECHNICAL_GOOCH_SURFACE_SHADER, selectPartIsoHatch } from '@barocss/gpu';
+import { MATCAP_SURFACE_SHADERS, TECHNICAL_GOOCH_SURFACE_SHADER, selectPartIsoHatch } from '@barocss/gpu';
 import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from './analysis';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { faceRuns, paintFaces, type FaceRuns, type Painted } from './facePaint';
@@ -62,6 +62,7 @@ import {
   isBodyPickable,
   isInstanceFaded,
   lineDisplayMode,
+  matCapPresetOfDisplayMode,
   mixColor,
   paintPaletteKey,
   proposalChips,
@@ -86,7 +87,6 @@ import {
   type InstanceItem,
   type IsolationContextMode,
   type MouldShown,
-  type PeekHiddenTarget,
   type OverlayLabels,
   type OverlayLines,
   type OverlayPoints,
@@ -922,9 +922,12 @@ export class GpuRenderer implements ViewRenderer {
         ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
         : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
       const isSheet = b.result.topology?.kind === 'sheet';
-      const isTechnical = mode === 'technical' && !this.analysis;
-      b.surface.material = isTechnical
-        ? { color: '#ffffff', metallic: 0, roughness: 0.85, opacity: baseOpacity, shader: TECHNICAL_GOOCH_SURFACE_SHADER, unlit: true, doubleSided: isSheet, map: null, alphaCutoff: 0, ...finishOf(null, null) }
+      const matCapPreset = !this.analysis ? matCapPresetOfDisplayMode(mode) : null;
+      const modeShader = !this.analysis
+        ? (mode === 'technical' ? TECHNICAL_GOOCH_SURFACE_SHADER : matCapPreset ? MATCAP_SURFACE_SHADERS[matCapPreset] : null)
+        : null;
+      b.surface.material = modeShader
+        ? { color: '#ffffff', metallic: 0, roughness: 0.85, opacity: baseOpacity, shader: modeShader, unlit: true, doubleSided: isSheet, map: null, alphaCutoff: 0, ...finishOf(null, null) }
         : look
           ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided || isSheet, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
           : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, doubleSided: isSheet, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
@@ -1185,7 +1188,13 @@ export class GpuRenderer implements ViewRenderer {
     for (const it of this.instances) {
       for (const m of it.surfaces) {
         recordHatch(m);
-        if (m.material.shader === TECHNICAL_GOOCH_SURFACE_SHADER) technicalInstancesActive++;
+        if (m.material.shader === TECHNICAL_GOOCH_SURFACE_SHADER
+          || m.material.shader === MATCAP_SURFACE_SHADERS['studio-clay']
+          || m.material.shader === MATCAP_SURFACE_SHADERS['brushed-steel']
+          || m.material.shader === MATCAP_SURFACE_SHADERS['ceramic-white']
+          || m.material.shader === MATCAP_SURFACE_SHADERS['anodized-aluminum']) {
+          technicalInstancesActive++;
+        }
       }
     }
     let gpuSilhouetteMeshCount = 0;
@@ -1855,9 +1864,12 @@ export class GpuRenderer implements ViewRenderer {
         const baseOpacity = customOpacity !== undefined
           ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
           : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
-        const isTechnical = mode === 'technical' && !this.analysis;
-        m.material = isTechnical
-          ? { color: '#ffffff', metallic: 0, roughness: 0.85, opacity: baseOpacity, shader: TECHNICAL_GOOCH_SURFACE_SHADER, unlit: true, map: null, alphaCutoff: 0, ...finishOf(null, null) }
+        const matCapPreset = !this.analysis ? matCapPresetOfDisplayMode(mode) : null;
+        const modeShader = !this.analysis
+          ? (mode === 'technical' ? TECHNICAL_GOOCH_SURFACE_SHADER : matCapPreset ? MATCAP_SURFACE_SHADERS[matCapPreset] : null)
+          : null;
+        m.material = modeShader
+          ? { color: '#ffffff', metallic: 0, roughness: 0.85, opacity: baseOpacity, shader: modeShader, unlit: true, map: null, alphaCutoff: 0, ...finishOf(null, null) }
           : look ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: dm && !shared ? this.mapFor(m.geometry, dm, look, tiles) : null, alphaCutoff: look.cutout ?? 0, ...finishOf(look, dm?.positions ?? null) }
           : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, map: null, alphaCutoff: 0, ...finishOf(null, null) };
         // X-ray changes appearance only; picks retain the original material's transparency policy.

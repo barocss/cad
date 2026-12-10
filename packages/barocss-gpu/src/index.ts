@@ -312,6 +312,7 @@ export {
   type ProceduralMatCapTexture,
   type TechnicalShadingWGSLModule,
   TECHNICAL_GOOCH_SURFACE_SHADER,
+  MATCAP_SURFACE_SHADERS,
   stencilSectionCapWGSL,
   extractSilhouetteCreaseWGSL,
   extractSilhouetteCreaseEdges,

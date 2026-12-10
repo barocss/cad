@@ -719,6 +719,57 @@ export const TECHNICAL_GOOCH_SURFACE_SHADER = {
   expression: `mix(vec3f(0.18, 0.30, 0.56), vec3f(0.86, 0.78, 0.58), clamp(dot(normalize(normal), normalize(vec3f(0.45, 0.65, 0.61))) * 0.5 + 0.5, 0.0, 1.0)) * (0.72 + 0.28 * pow(abs(dot(normalize(normal), normalize(frame.eye.xyz - world))), 0.6))`,
 } as const;
 
+const MATCAP_COMMON_WGSL = /* wgsl */ `
+fn barocssMatCapViewNormal(world: vec3f, nWorld: vec3f) -> vec3f {
+  let v = select(-normalize(frame.forward.xyz), normalize(frame.eye.xyz - world), frame.eye.w > 0.5);
+  let upHint = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(v.z) > 0.96);
+  let camRight = normalize(cross(upHint, v));
+  let camUp = cross(v, camRight);
+  let n = normalize(nWorld);
+  return normalize(vec3f(dot(n, camRight), dot(n, camUp), max(0.01, dot(n, v))));
+}
+`;
+
+function makeMatCapSurfaceShader(bodyWgsl: string): { readonly declarations: string; readonly expression: string } {
+  return {
+    declarations: `${MATCAP_COMMON_WGSL}
+fn barocssMatCapColor(world: vec3f, nWorld: vec3f) -> vec3f {
+  let vn = barocssMatCapViewNormal(world, nWorld);
+  let keyLight = normalize(vec3f(0.42, 0.62, 0.66));
+  let rimLight = normalize(vec3f(-0.55, -0.35, 0.75));
+  let viewDir = vec3f(0.0, 0.0, 1.0);
+  let ndl = max(0.0, dot(vn, keyLight));
+  let rim = pow(clamp(1.0 - abs(vn.z), 0.0, 1.0), 2.4) * max(0.0, dot(vn, rimLight) * 0.5 + 0.5);
+  let hKey = normalize(keyLight + viewDir);
+  let ndh = max(0.0, dot(vn, hKey));
+${bodyWgsl}
+}
+`,
+    expression: 'barocssMatCapColor(world, normal)',
+  };
+}
+
+/**
+ * Ready-to-use WebGPU `SurfaceShader` presets for real-time camera-tracked MatCap shading in CAD Studio (#2870).
+ * Matches the analytical lighting profiles of `generateProceduralMatCapTexture` with infinite angular precision.
+ */
+export const MATCAP_SURFACE_SHADERS: Readonly<Record<MatCapPresetName, { readonly declarations: string; readonly expression: string }>> = {
+  'studio-clay': makeMatCapSurfaceShader(`  let diff = 0.24 + 0.62 * ndl + 0.14 * rim;
+  let spec = 0.10 * pow(ndh, 18.0);
+  return clamp(vec3f(0.84, 0.74, 0.66) * diff + vec3f(spec), vec3f(0.0), vec3f(1.0));`),
+  'brushed-steel': makeMatCapSurfaceShader(`  let aniso = exp(-pow(vn.y * 2.4 - 0.35, 2.0) * 3.0);
+  let env = 0.20 + 0.45 * ndl + 0.30 * aniso + 0.22 * rim;
+  let spec = 0.55 * pow(ndh, 64.0);
+  return clamp(vec3f(0.76, 0.80, 0.86) * env + vec3f(spec), vec3f(0.0), vec3f(1.0));`),
+  'ceramic-white': makeMatCapSurfaceShader(`  let diff = 0.30 + 0.58 * ndl + 0.18 * rim;
+  let fresnel = pow(clamp(1.0 - vn.z, 0.0, 1.0), 3.0) * 0.28;
+  let spec = 0.48 * pow(ndh, 96.0);
+  return clamp(vec3f(0.94, 0.95, 0.97) * diff + vec3f(fresnel + spec), vec3f(0.0), vec3f(1.0));`),
+  'anodized-aluminum': makeMatCapSurfaceShader(`  let diff = 0.22 + 0.54 * ndl + 0.26 * rim;
+  let spec = 0.36 * pow(ndh, 28.0);
+  return clamp(vec3f(0.52, 0.66, 0.82) * diff + vec3f(0.75, 0.85, 0.96) * spec, vec3f(0.0), vec3f(1.0));`),
+};
+
 /**
  * Two-pass stencil section cap WGSL:
  * - Pass 1 (`vs_stencil_cap`): renders clipped geometry with `front.passOp = decrement-wrap`, `back.passOp = increment-wrap`.

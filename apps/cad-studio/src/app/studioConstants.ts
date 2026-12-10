@@ -71,9 +71,13 @@ export const PALETTE_EXTRA = [
   PEEK_HIDDEN_UNDER_CURSOR_COMMAND,
   ISOLATE_SELECTION_COMMAND,
 ];
-export const CAD_DISPLAY_MODES: { value: DisplayMode; label: string }[] = [
+export const CAD_DISPLAY_MODES: readonly { readonly value: DisplayMode; readonly label: string }[] = [
   { value: 'shaded-with-edges', label: 'Shaded with edges' },
   { value: 'technical', label: 'Technical (Gooch)' },
+  { value: 'matcap-clay', label: 'MatCap · Studio Clay' },
+  { value: 'matcap-steel', label: 'MatCap · Brushed Steel' },
+  { value: 'matcap-ceramic', label: 'MatCap · Ceramic White' },
+  { value: 'matcap-anodized', label: 'MatCap · Anodized Aluminum' },
   { value: 'hidden-lines-removed', label: 'Hidden lines removed' },
   { value: 'hidden-lines-dashed', label: 'Hidden lines dashed' },
   { value: 'wireframe', label: 'Wireframe' },
