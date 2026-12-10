@@ -5,6 +5,9 @@ import { sketchCutInputs } from '../app/sketchControls';
 import { DRAG_TRIM_MAX_PATH_POINTS, planDragTrim } from '../sketch/dragTrimPlan';
 
 const DRAG_PIXELS = 5;
+const RELEASE_DISCARD: Release = { kind: 'discard' };
+const RELEASE_CLICK: Release = { kind: 'click' };
+const TOO_MANY_POINTS_PLAN: DragTrimPlan = { error: 'The Trim stroke has too many points.' };
 
 export type DragTrimPlan = ReturnType<typeof planDragTrim>;
 export type DragTrimOwner = { sketch: SketchState; doc: StudioDoc; scope: object };
@@ -91,7 +94,7 @@ export class DragTrimStroke {
     s.dragging ||= Math.hypot(pixel[0] - s.start[0], pixel[1] - s.start[1]) >= DRAG_PIXELS;
     const last = s.points.at(-1)!;
     if (point[0] !== last[0] || point[1] !== last[1]) {
-      if (s.points.length >= DRAG_TRIM_MAX_PATH_POINTS) s.plan = { error: 'The Trim stroke has too many points.' };
+      if (s.points.length >= DRAG_TRIM_MAX_PATH_POINTS) s.plan = TOO_MANY_POINTS_PLAN;
       else {
         s.points.push(point);
         if (s.dragging) {
@@ -104,13 +107,13 @@ export class DragTrimStroke {
   }
 
   release(pointer: number, owner: DragTrimOwner | null, frame: string, pixel: P2, point: P2 | null, obstacle?: TrimObstacle): Release {
-    if (this.ignored.delete(pointer)) return { kind: 'discard' };
+    if (this.ignored.delete(pointer)) return RELEASE_DISCARD;
     const s = this.stroke;
-    if (!s || s.pointer !== pointer) return { kind: 'click' };
+    if (!s || s.pointer !== pointer) return RELEASE_CLICK;
     this.advance(pointer, owner, frame, pixel, point, obstacle);
     this.stroke = null;
-    if (this.ignored.delete(pointer)) return { kind: 'discard' };
-    return s.dragging ? s.plan ? { kind: 'plan', owner: s.owner, plan: s.plan } : { kind: 'discard' } : { kind: 'click' };
+    if (this.ignored.delete(pointer)) return RELEASE_DISCARD;
+    return s.dragging ? s.plan ? { kind: 'plan', owner: s.owner, plan: s.plan } : RELEASE_DISCARD : RELEASE_CLICK;
   }
 
   preview(owner: DragTrimOwner | null, frame: () => string): DragTrimPreview | null {

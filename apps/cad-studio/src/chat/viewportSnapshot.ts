@@ -43,7 +43,12 @@ export interface CaptureViewportOptions {
 export const viewportSnapshotDataUrl = (snapshot: Pick<ViewportSnapshot, 'media_type' | 'data'>): string =>
   `data:${snapshot.media_type};base64,${snapshot.data}`;
 
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_MAGIC: readonly number[] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const EMPTY_CAPTURE_OPTIONS: CaptureViewportOptions = {};
+const ERR_VIEWPORT_NOT_MOUNTED: ViewportSnapshotCaptureResult = { ok: false, reason: 'Viewport is not mounted.' };
+const ERR_VIEWPORT_UNAVAILABLE: ViewportSnapshotCaptureResult = { ok: false, reason: 'Live viewport capture is unavailable in this environment.' };
+const ERR_SNAPSHOT_SIZE_CAP: ViewportSnapshotCaptureResult = { ok: false, reason: 'Viewport snapshot exceeded the size cap.' };
+const ERR_SNAPSHOT_INVALID_PNG: ViewportSnapshotCaptureResult = { ok: false, reason: 'Viewport capture did not produce a valid PNG image.' };
 
 /** Read width and height from a PNG IHDR chunk, or null if not a valid PNG header. */
 export function pngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
@@ -100,9 +105,9 @@ async function renderBitmapToPngBase64(bitmap: ImageBitmap, width: number, heigh
  */
 export async function captureViewportSnapshot(
   source: ViewportSnapshotSource | null | undefined,
-  options: CaptureViewportOptions = {},
+  options: CaptureViewportOptions = EMPTY_CAPTURE_OPTIONS,
 ): Promise<ViewportSnapshotCaptureResult> {
-  if (!source) return { ok: false, reason: 'Viewport is not mounted.' };
+  if (!source) return ERR_VIEWPORT_NOT_MOUNTED;
   const maxSide = Math.max(64, Math.min(VIEWPORT_SNAPSHOT_MAX_DIMENSION, Math.round(options.maxSide ?? VIEWPORT_SNAPSHOT_MAX_SIDE)));
   const maxBase64 = Math.max(1024, Math.min(VIEWPORT_SNAPSHOT_MAX_BASE64, Math.round(options.maxBase64 ?? VIEWPORT_SNAPSHOT_MAX_BASE64)));
 
@@ -113,7 +118,7 @@ export async function captureViewportSnapshot(
     return { ok: false, reason: error instanceof Error ? error.message : 'Viewport capture failed.' };
   }
   if (!blob || blob.size === 0) {
-    return { ok: false, reason: 'Live viewport capture is unavailable in this environment.' };
+    return ERR_VIEWPORT_UNAVAILABLE;
   }
 
   let camera = options.camera;
@@ -146,7 +151,7 @@ export async function captureViewportSnapshot(
           };
         }
       }
-      return { ok: false, reason: 'Viewport snapshot exceeded the size cap.' };
+      return ERR_SNAPSHOT_SIZE_CAP;
     } catch {
       // Fall through to raw PNG check when createImageBitmap is unavailable/stubbed in headless environments.
     } finally {
@@ -158,13 +163,13 @@ export async function captureViewportSnapshot(
   try {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const dims = pngDimensions(bytes);
-    if (!dims) return { ok: false, reason: 'Viewport capture did not produce a valid PNG image.' };
+    if (!dims) return ERR_SNAPSHOT_INVALID_PNG;
     if (dims.width > VIEWPORT_SNAPSHOT_MAX_DIMENSION || dims.height > VIEWPORT_SNAPSHOT_MAX_DIMENSION) {
       return { ok: false, reason: `Viewport snapshot (${dims.width}×${dims.height}) exceeds the maximum dimension without canvas resizing.` };
     }
     const data = bytesToBase64(bytes);
     if (data.length > maxBase64) {
-      return { ok: false, reason: 'Viewport snapshot exceeded the size cap.' };
+      return ERR_SNAPSHOT_SIZE_CAP;
     }
     return {
       ok: true,

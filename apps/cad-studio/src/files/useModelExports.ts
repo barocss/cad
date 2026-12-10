@@ -100,6 +100,19 @@ function lastStepMeshes(): StepMeshes {
 }
 
 /** STEP, STL, quote and 3MF actions for the current evaluated model. */
+const STL_STOPPED_RESULT = { stopped: true } as const;
+const THREE_MF_NOT_WRITTEN_ERROR: {
+  readonly kind: 'error';
+  readonly errorTitle: string;
+  readonly errorHint: string;
+  readonly current?: () => boolean;
+} = {
+  kind: 'error',
+  errorTitle: 'Not written yet',
+  errorHint: 'The part and every visible placed part must be up to date before 3MF export. Wait for evaluation, or fix a failed part.',
+};
+const THREE_MF_CANCELLED = { kind: 'cancelled' as const };
+
 export function useModelExports({ model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher, customPrinters }: ModelExportOptions) {
   const { doc, evaluated, bodies, fresh, busy, massReady, instanceBodies } = model;
   const customPrintersRef = useRef(customPrinters);
@@ -239,7 +252,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
       ...(direction ? { orientToBed: true, direction } : {}),
     };
     const kernel = await engine.stl(captured.evaluated, body.key, Object.keys(kernelOpts).length ? kernelOpts : undefined);
-    if (!isCurrent()) return { stopped: true };
+    if (!isCurrent()) return STL_STOPPED_RESULT;
     if (kernel && 'error' in kernel) return { error: `STL export stopped for ${bodyName(captured.doc, body)}.`, detail: kernel.error };
     if (!kernel && explicit) return { error: `The kernel could not write ${bodyName(captured.doc, body)} at the selected STL quality. No files were downloaded.` };
 
@@ -395,7 +408,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     const visible = (latest.model.shown.instances ?? []).filter(i => !i.hidden);
     const complete = (m: ModelExportContext) => (m.shown.instances ?? []).every(i => i.hidden || m.instanceBodies.has(i.id));
     if (!owner.fresh || !complete(latest.model)) {
-      return { kind: 'error' as const, errorTitle: 'Not written yet', errorHint: 'The part and every visible placed part must be up to date before 3MF export. Wait for evaluation, or fix a failed part.' };
+      return THREE_MF_NOT_WRITTEN_ERROR;
     }
     const current = () => {
       const next = currentStepOwner(stepLatest.current);
@@ -413,7 +426,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
       threeMfModelOf,
       write3mf,
     } = await import('./exportRuntime');
-    if (!current()) return { kind: 'cancelled' as const };
+    if (!current()) return THREE_MF_CANCELLED;
     let thumbnail: Uint8Array | undefined;
     if (includeThumb) {
       try {
@@ -424,7 +437,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
           thumbnail = await renderFallbackThreeMfThumbnail(colors);
         }
       } catch (e) {
-        if (!current()) return { kind: 'cancelled' as const };
+        if (!current()) return THREE_MF_CANCELLED;
         return {
           kind: 'error' as const,
           errorTitle: 'Could not write 3MF',
@@ -432,7 +445,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
           current,
         };
       }
-      if (!current()) return { kind: 'cancelled' as const };
+      if (!current()) return THREE_MF_CANCELLED;
     }
     const model = threeMfModelOf(captured, parts, owner.name, {
       objects: objectsMode,
@@ -455,7 +468,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     try {
       r = await write3mf(unit === 'mm' ? model : { ...model, unit });
     } catch (e) {
-      if (!current()) return { kind: 'cancelled' as const };
+      if (!current()) return THREE_MF_CANCELLED;
       return {
         kind: 'error' as const,
         errorTitle: 'Could not write 3MF',
@@ -463,7 +476,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         current,
       };
     }
-    if (!current()) return { kind: 'cancelled' as const };
+    if (!current()) return THREE_MF_CANCELLED;
     if ('error' in r) return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: r.error, current };
     const placement = assessPartBodiesPrintFacePlacement(captured, parts, { objects: objectsMode });
     const bedOrientationMode: 'print-face' | 'group-direction' | 'none' = placement.status === 'seated'

@@ -18,6 +18,10 @@ export type OverlaidLinesReport =
 
 export const OVERLAID_LINE_SCAN_LIMIT = 4096;
 export const OVERLAID_LINE_RESULT_LIMIT = 256;
+const SCAN_LIMIT_REPORT: OverlaidLinesReport = { status: 'scan-limit' };
+const UNFINISHED_REPORT: OverlaidLinesReport = { status: 'unfinished' };
+const RESULT_LIMIT_REPORT: OverlaidLinesReport = { status: 'result-limit' };
+const EMPTY_DONE_SHAPES: readonly SketchShape[] = [];
 const validPoint = (point: P2) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
 
 function keyOf(a: P2, b: P2): string {
@@ -29,10 +33,10 @@ function keyOf(a: P2, b: P2): string {
 /** Compare exact authored endpoints in sketch coordinates. Each result names its source occurrence. */
 export function findOverlaidLines(shapes: readonly SketchShape[]): OverlaidLinesReport {
   let visits = shapes.length, checked = 0, excludedShapes = 0, excludedSegments = 0;
-  if (visits > OVERLAID_LINE_SCAN_LIMIT) return { status: 'scan-limit' };
+  if (visits > OVERLAID_LINE_SCAN_LIMIT) return SCAN_LIMIT_REPORT;
   const byEndpoints = new Map<string, OverlaidLine[]>();
   for (const [shapeIndex, shape] of shapes.entries()) {
-    if (shape.kind === 'polygon' && shape.pending) return { status: 'unfinished' };
+    if (shape.kind === 'polygon' && shape.pending) return UNFINISHED_REPORT;
     if (shape.construction || (shape.kind !== 'rectangle' && shape.kind !== 'polygon') ||
         (shape.kind === 'polygon' && (shape.spline || shape.fromSpline || shape.ellipse || shape.fromEllipse))) {
       excludedShapes++;
@@ -42,7 +46,7 @@ export function findOverlaidLines(shapes: readonly SketchShape[]): OverlaidLines
     const count = shape.kind === 'rectangle' || shape.closed ? points.length : Math.max(0, points.length - 1);
     const attached = shape.kind === 'polygon' ? shape.circles?.length ?? 0 : 0;
     visits += count + attached;
-    if (visits > OVERLAID_LINE_SCAN_LIMIT) return { status: 'scan-limit' };
+    if (visits > OVERLAID_LINE_SCAN_LIMIT) return SCAN_LIMIT_REPORT;
     excludedShapes += attached;
     for (let side = 0; side < count; side++) {
       const start = points[side], end = points[(side + 1) % points.length];
@@ -60,13 +64,13 @@ export function findOverlaidLines(shapes: readonly SketchShape[]): OverlaidLines
     }
   }
   const groups = [...byEndpoints.values()].filter(group => group.length > 1);
-  if (groups.reduce((sum, group) => sum + group.length, 0) > OVERLAID_LINE_RESULT_LIMIT) return { status: 'result-limit' };
+  if (groups.reduce((sum, group) => sum + group.length, 0) > OVERLAID_LINE_RESULT_LIMIT) return RESULT_LIMIT_REPORT;
   return { status: 'complete', groups, checked, excludedShapes, excludedSegments };
 }
 
 /** Activate the scanned occurrence, even when the displayed position has two owners. */
 export function selectOverlaidEdge(sketch: SketchState, occurrence: OverlaidLine): SketchState | null {
-  const done = sketch.done ?? [];
+  const done = sketch.done ?? EMPTY_DONE_SHAPES;
   const current = sketch.shape;
   const source = occurrence.shape === done.length ? current : done[occurrence.shape];
   if (!source || source.construction) return null;
