@@ -1,7 +1,7 @@
 // Connector openings (R12c.7, D162): one flat face picked and one of the user's connector rows (none built in) — the
 // opening cut there, the row's mating body seated in it, and the row's keep-out in front of it written to the part's
 // keep-outs (A6.3), where the part's bodies are checked against it.
-import { connectorFrame, connectorKeepOut } from '@barocss/cad';
+import { connectorFrame, connectorKeepOut } from '@barocss/cad-parts';
 import { withNode } from '../doc/graph';
 import type { Keepout, ReferenceSet } from '../engine/schema/references';
 import type { Command, Ctx, HandleSpec } from './commands';

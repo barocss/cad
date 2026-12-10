@@ -27,4 +27,4 @@ export {
   type BeltSpec,
   type BeltReport,
   type CouplingReport,
-} from '@barocss/cad';
+} from './drive.js';

@@ -13,7 +13,7 @@ import { bomPanelDataOf } from '../src/bom/bom';
 // post (flush sides) 360, the clipped gusset's two seams (105 + 85)·z² = 1710; each the joint's bead, with its leg and
 // throat. A mitre set to fillet and an oblique brace are refused by the kernel — said on the joint and in the weld
 // list, the part still evaluates; a mitre's or a cap's record with no kind is no bead, quietly. Beads weigh, no BOM line.
-const conf = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad/conformance/frk', `${name}.json`), 'utf8')) as { input: { partDocument: { features: Record<string, unknown>[] } }; expect: { outputs: { volume: { value: number } }[] } };
+const conf = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad-frames/conformance/frk', `${name}.json`), 'utf8')) as { input: { partDocument: { features: Record<string, unknown>[] } }; expect: { outputs: { volume: { value: number } }[] } };
 const ok = (doc: StudioDoc) => { const r = evaluateDoc(doc, 1); assert.ok(r.ok, r.ok ? '' : r.error.detail); return r; };
 /** The scene's frame (and gusset) as studio nodes, from the conformance case's features. */
 function scene(name: string): StudioDoc {

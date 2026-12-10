@@ -59,6 +59,9 @@ importers:
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-model
+      '@barocss/cad-parts':
+        specifier: workspace:*
+        version: link:../../packages/barocss-cad-parts
       '@barocss/cad-sheet':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-sheet
@@ -320,6 +323,9 @@ importers:
       '@barocss/cad-interop':
         specifier: workspace:*
         version: link:../barocss-cad-interop
+      '@barocss/cad-parts':
+        specifier: workspace:*
+        version: link:../barocss-cad-parts
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
@@ -362,6 +368,9 @@ importers:
       '@barocss/cad-frames':
         specifier: workspace:*
         version: link:../barocss-cad-frames
+      '@barocss/cad-parts':
+        specifier: workspace:*
+        version: link:../barocss-cad-parts
       '@barocss/cad-sheet':
         specifier: workspace:*
         version: link:../barocss-cad-sheet

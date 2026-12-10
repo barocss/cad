@@ -86,7 +86,7 @@ test('ownership policy-only edit uses one evaluation; absent retains and null re
 });
 
 test('ordinary unsized weld edits retain policy when absent and never enable it on a legacy document', async () => {
-  const source = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
+  const source = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad-frames/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
   const { id: _id, ...node } = source.input.partDocument.features.find(n => n.kind === 'frame')!; void _id;
   const plain = withNode(emptyDoc(), node as ModelNode);
   for (const doc of [plain, withPolicy(plain)]) {

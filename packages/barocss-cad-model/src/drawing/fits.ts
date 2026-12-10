@@ -3,7 +3,7 @@
 // declared hole–shaft pair `Ø50 H7/k6 (+0.025/0, +0.018/+0.002)` — each limit as its table's row gives it (the kernel's
 // lookupFit / fitLimits at the dimension's own size), `(est.)` after it when a row is an estimate. No limit is built in:
 // a class with no row for that size keeps its class alone and is a typed issue (FIT_ROW_MISSING) saying what to load.
-import { fitLimits, isHoleClass, lookupFit, FitError } from '@barocss/cad';
+import { fitLimits, isHoleClass, lookupFit, FitError } from '@barocss/cad-parts';
 import type { StudioDoc } from '../doc/types';
 import { UNPRINTABLE_FIT_LIMITS, type LengthFormat } from './standard';
 

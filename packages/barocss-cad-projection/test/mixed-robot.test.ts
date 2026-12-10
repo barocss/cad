@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, tessellateBrep, type Point } from '@barocss/cad';

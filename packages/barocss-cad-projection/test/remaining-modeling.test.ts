@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

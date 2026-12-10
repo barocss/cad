@@ -1,7 +1,8 @@
 // Primitive solids beside Box and Cylinder, each a sketch and one extrude or revolve (so they edit like any
 // feature): sphere, cone (or frustum), torus, tube, wedge and regular polygon prism. They stand on Z = At Z
 // at the given X, Y, to the right of what is there by default.
-import { bevelGearDimensions, evaluateCurveD1, interpolateCurvePlain, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad';
+import { evaluateCurveD1, interpolateCurvePlain } from '@barocss/cad';
+import { bevelGearDimensions, wormDimensions, wormWheelSpec, checkWormPair } from '@barocss/cad-parts';
 import { withNode } from '../doc/graph';
 import type { CamLawName, LoopSegment, ModelNode, StudioDoc } from '../doc/types';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';

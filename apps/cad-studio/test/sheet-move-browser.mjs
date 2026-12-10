@@ -18,27 +18,12 @@ const baseline = mode === '--baseline', flange = mode === '--flange';
 const rotateBaseline = mode === '--rotate-baseline', rotateFlange = mode === '--rotate-flange';
 const rotate = rotateBaseline || rotateFlange || mode === '--rotate';
 const fixture = 'packages/barocss-cad-model/test/fixtures/sheet-l-bracket.calls.json';
-const canonical = 'packages/barocss-cad/conformance/r12/accept-l-bracket.json';
+const canonical = 'packages/barocss-cad-sheet/conformance/r12/accept-l-bracket.json';
 const repo = new URL('../../../', import.meta.url);
 const pins = [
-  'apps/cad-studio/test/sheet-move-browser.mjs',
-  'apps/cad-studio/src/ui/FlatPatternDialog.tsx',
-  'apps/cad-studio/src/ui/SelectionInspector.tsx',
-  'packages/barocss-cad/src/part/part-transform.ts',
-  'packages/barocss-cad/src/part/part-model.ts',
-  fixture, canonical,
-  ...(flange || rotateFlange ? ['apps/cad-studio/test/sheet-move-flange.mjs'] : []),
-  ...(rotate ? ['apps/cad-studio/test/sheet-rotate-flow.mjs'] : []),
-  ...(mirrorStudy ? ['apps/cad-studio/test/sheet-mirror-study.mjs', 'packages/barocss-cad-model/src/app/commands.ts', 'apps/cad-studio/src/ui/Hud.tsx', 'packages/barocss-cad-model/src/engine/mirrorReplacement.ts'] : []),
-  ...(duplicate ? ['apps/cad-studio/test/sheet-copy-flow.mjs'] : []),
-  ...(pattern ? ['apps/cad-studio/test/sheet-pattern-flow.mjs', 'packages/barocss-cad-model/src/app/bodyPatternCommands.ts',
-    'packages/barocss-cad-model/src/chat/features.ts'] : []),
-];
+  'apps/cad-studio/test/sheet-move-browser.mjs', 'apps/cad-studio/src/ui/FlatPatternDialog.tsx', 'apps/cad-studio/src/ui/SelectionInspector.tsx', 'packages/barocss-cad/src/part/part-transform.ts', 'packages/barocss-cad/src/part/part-model.ts', fixture, canonical, ...(flange || rotateFlange ? ['apps/cad-studio/test/sheet-move-flange.mjs'] : []), ...(rotate ? ['apps/cad-studio/test/sheet-rotate-flow.mjs'] : []), ...(mirrorStudy ? ['apps/cad-studio/test/sheet-mirror-study.mjs', 'packages/barocss-cad-model/src/app/commands.ts', 'apps/cad-studio/src/ui/Hud.tsx', 'packages/barocss-cad-model/src/engine/mirrorReplacement.ts'] : []), ...(duplicate ? ['apps/cad-studio/test/sheet-copy-flow.mjs'] : []), ...(pattern ? ['apps/cad-studio/test/sheet-pattern-flow.mjs', 'packages/barocss-cad-model/src/app/bodyPatternCommands.ts', 'packages/barocss-cad-model/src/chat/features.ts'] : []), ];
 const f = await createFlow({
-  name: pattern ? `sheet-${pattern}-pattern` : duplicate ? 'sheet-duplicate' : mirrorStudy ? 'sheet-mirror-boundary' : rotate ? 'sheet-rotate' : 'sheet-move', output: process.argv[2],
-  envFrozen: pattern ? 'SHEET_PATTERN_FROZEN' : tableCopy ? 'D820_SOURCE_FROZEN' : mirrorTwice ? 'D819_SOURCE_FROZEN' : duplicate ? 'D818_SOURCE_FROZEN' : mirrorReplacement ? 'D817_SOURCE_FROZEN' : mirrorStudy ? 'D816_SOURCE_FROZEN' : rotateFlange ? 'D815_SOURCE_FROZEN' : rotate ? 'D814_SOURCE_FROZEN' : flange ? 'D813_SOURCE_FROZEN' : 'D812_SOURCE_FROZEN',
-  initialFiles: pins, requiredFrozen: pins,
-  qualification: pattern ? 'Verify independent table-backed sheets in a separate body pattern and subsequent copy-only editing.' : tableCopy ? 'Verify a valid copy-only bend table and reject a table with no applicable row.' :
+  name: pattern ? `sheet-${pattern}-pattern` : duplicate ? 'sheet-duplicate' : mirrorStudy ? 'sheet-mirror-boundary' : rotate ? 'sheet-rotate' : 'sheet-move', output: process.argv[2], envFrozen: pattern ? 'SHEET_PATTERN_FROZEN' : tableCopy ? 'D820_SOURCE_FROZEN' : mirrorTwice ? 'D819_SOURCE_FROZEN' : duplicate ? 'D818_SOURCE_FROZEN' : mirrorReplacement ? 'D817_SOURCE_FROZEN' : mirrorStudy ? 'D816_SOURCE_FROZEN' : rotateFlange ? 'D815_SOURCE_FROZEN' : rotate ? 'D814_SOURCE_FROZEN' : flange ? 'D813_SOURCE_FROZEN' : 'D812_SOURCE_FROZEN', initialFiles: pins, requiredFrozen: pins, qualification: pattern ? 'Verify independent table-backed sheets in a separate body pattern and subsequent copy-only editing.' : tableCopy ? 'Verify a valid copy-only bend table and reject a table with no applicable row.' :
     mirrorTwice ? 'Reflect one asymmetric sheet twice and verify the restored geometry and flat.' :
     duplicate ? 'Duplicate a sheet and verify the copy-only thickness edit and both flats.' :
     mirrorReplacement ? 'Apply and reopen the single reflected sheet and verify legacy Mirror.' :
@@ -46,19 +31,18 @@ const f = await createFlow({
     rotateFlange ? 'Pick and apply a flange on the reopened rotated L-bracket, save, and edit the sheet source.' :
     rotate ? 'Rotate the D546 L-bracket about X and verify folded and aligned flat geometry.' :
     flange ? 'Pick and apply a flange on the reopened translated L-bracket, save, and edit the sheet source.' :
-    'Move the D546 L-bracket and check the existing folded and flat-pattern consumers.',
-  limits: [pattern ? 'Source and two disjoint occurrences of one asymmetric L-bracket. Linear +60 mm spacing or Circular +90° steps about a fixed Z pivot.' : duplicate ? 'One D546 sheet, one disjoint Duplicate offset 60 mm, and a copy-only thickness edit.' :
+    'Move the D546 L-bracket and check the existing folded and flat-pattern consumers.', limits: [pattern ? 'Source and two disjoint occurrences of one asymmetric L-bracket. Linear +60 mm spacing or Circular +90° steps about a fixed Z pivot.' : duplicate ? 'One D546 sheet, one disjoint Duplicate offset 60 mm, and a copy-only thickness edit.' :
     mirrorStudy ? 'One asymmetric L-bracket, YZ at the origin, and the current legacy Mirror plus a native control.' :
     rotate ? 'One single-body L-bracket with two through holes, explicit K, and Rotate 30° about X at the origin.' :
-    'One single-body L-bracket with two through holes, explicit K, and Move by (7, -3, 11) mm.'],
-  inspectorSource: `
+    'One single-body L-bracket with two through holes, explicit K, and Move by (7, -3, 11) mm.'], inspectorSource: `
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
 import { evaluatePart } from '@barocss/cad-model/engine/evaluate';
 import { toPartDocument } from '@barocss/cad-model/engine/part';
-import { checkOutput, evaluateCadPart, faceGeometry, flatPattern, flatPatternOf, flatPatternDxf, massPropertiesOf, writeDxf } from '@barocss/cad';
+import { checkOutput, evaluateCadPart, faceGeometry, flatPatternOf, massPropertiesOf, writeDxf } from '@barocss/cad';
+import { flatPattern, flatPatternDxf } from '@barocss/cad-sheet';
 const args = JSON.parse(process.argv[3]);
 if (args.fixture) {
   const { calls } = JSON.parse(readFileSync(args.fixture, 'utf8'));

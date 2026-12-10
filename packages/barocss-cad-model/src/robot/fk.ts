@@ -5,7 +5,8 @@
 // their axis, prismatic ones slide q mm along it; a follower (a gear, `mimic`) takes multiplier × its leader + offset.
 // Runs per slider move: no allocation per joint beyond the poses it returns, no closures.
 import { camRate, camValue } from './cam';
-import { checkPlacedSpurGears, type GearPlacement } from '@barocss/cad';
+import { type GearPlacement } from '@barocss/cad';
+import { checkPlacedSpurGears } from '@barocss/cad-parts';
 import type { Joint, JointTree } from './joints';
 
 /** A rigid motion: x ↦ R x + t (R row-major). */

@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';

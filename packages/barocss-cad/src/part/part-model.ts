@@ -82,8 +82,6 @@ import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } fr
 import type { Curve, Point, Surface } from '../types.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
-import { gearOperation } from './part-gears.js';
-import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
 import { getFrameEndpointBeadHooks, getKernelPartOperation, getPartOperation, getSheetFlatPatternProvider, type EndpointBeadFeature, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
@@ -1431,7 +1429,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const owned = { solid: source.solid, brep }, bounds = { u: [...U] as [number, number], v: [...V] as [number, number] }, face = selected[0] as string;
       return () => ({ kind: 'solid', parts: [cylindricalWrapFeature(owned, face, bounds, height, at, fail)] });
     }
-    case 'full-round': case 'face-thread': case 'face-dome': case 'crush-rib': case 'face-knurl': case 'draft': return faceFinishOperation(f, t, FACE_FINISH_HELPERS);
+    case 'full-round': case 'face-thread': case 'face-dome': case 'crush-rib': case 'face-knurl': case 'draft': case 'thread': return faceFinishOperation(f, t, FACE_FINISH_HELPERS);
     case 'offset-face': {
       const target = solids(f.target, 'target'), face = f.face, distance = f.distance;
       if (target.length !== 1) return fail('REFERENCE', 'Offset face takes one closed solid.');
@@ -1938,8 +1936,6 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         } catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
       };
     }
-    case 'spur-gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spur-rack': return gearOperation(f, t, HELPERS);
-    case 'connector-opening': case 'connector-body': case 'oring-gland': case 'oring': case 'bearing': case 'key': case 'retaining-ring': case 'pin': case 'keyway': case 'shaft': case 'spring': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'cam': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'thread': return machineOperation(f, t, HELPERS);
     case 'split': {
       const target = solids(f.target, 'target'), level = dim(f.at as CadPartDim, 'at');
       if (target.length !== 1) fail('REFERENCE', 'split one part at a time (name it as id/k)');

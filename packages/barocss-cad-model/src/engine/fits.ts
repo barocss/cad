@@ -3,7 +3,8 @@
 // class at its face's nominal size against the tables and checks each pair at its limits by the kernel (checkFit): the
 // limits go into the bodies' notes; a class with no row ([FIT_TABLE_MISS], saying what to load), a class on the wrong
 // kind of face, or a clearance fit the geometry contradicts at MMC ([FIT_PAIR]) refuses the evaluation.
-import { checkFit, faceGeometry, fitTableProblem, isHoleClass, lookupFit, FitError, type Brep, type FitCheck, type FitTable } from '@barocss/cad';
+import { faceGeometry, type Brep, type FitCheck, type FitTable } from '@barocss/cad';
+import { checkFit, fitTableProblem, isHoleClass, lookupFit, FitError } from '@barocss/cad-parts';
 import type { StudioDoc } from '../doc/types';
 import { editRows } from './rowEdits';
 

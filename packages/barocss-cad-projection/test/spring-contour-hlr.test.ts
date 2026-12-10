@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -7,7 +9,7 @@ import { evaluateCadPart, type CadPartDocument } from '@barocss/cad';
 import { projectBreps, renderPng, renderSvg, type ProjectionDocument } from '../src/index.js';
 
 const SPRING_DOC = JSON.parse(
-  readFileSync(resolve('../barocss-cad/conformance/r12c/spring-open.json'), 'utf8'),
+  readFileSync(resolve('../barocss-cad-parts/conformance/r12c/spring-open.json'), 'utf8'),
 ).input.partDocument as CadPartDocument;
 
 const QUERY2_POINT = [-9.254266321346618, -0.8470369751819704, 22.85980173524277] as const;

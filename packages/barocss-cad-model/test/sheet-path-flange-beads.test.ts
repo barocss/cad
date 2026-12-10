@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, evaluateCadPart, flatPatternDxf, outputOf } from '@barocss/cad';
+import { checkBrep, evaluateCadPart, outputOf } from '@barocss/cad';
+import { flatPatternDxf } from '@barocss/cad-sheet';
 import { commands, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { dispatchTool, type ChatState } from '../src/chat/tools';

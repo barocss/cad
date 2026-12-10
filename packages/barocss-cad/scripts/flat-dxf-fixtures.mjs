@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { writeDxf } from '../dist/index.js';
 import { flatDxfOfCase } from '../test/flat-dxf-cases.mjs';
 
-const root = resolve(import.meta.dirname, '../conformance/r12/flat-dxf');
+const root = resolve(import.meta.dirname, '../../barocss-cad-sheet/conformance/r12/flat-dxf');
 const python = process.env.DXF_ORACLE_PYTHON;
 for (const name of readdirSync(root)) {
   const dir = join(root, name);

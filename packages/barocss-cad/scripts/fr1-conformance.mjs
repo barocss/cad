@@ -1,7 +1,7 @@
 // FR1 (D123): writes conformance/fr/'s member cases, every expected value by closed form here (not by the kernel).
 // node scripts/fr1-conformance.mjs [dir]   (default: conformance/fr)
 import { writeFileSync } from 'node:fs';
-const dir = process.argv[2] ?? new URL('../conformance/fr', import.meta.url).pathname;
+const dir = process.argv[2] ?? new URL('../../barocss-cad-frames/conformance/fr', import.meta.url).pathname;
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const SP = 1 - Math.PI / 4, hyp = (a, b) => Math.hypot(...a.map((x, i) => b[i] - x)), mid = (a, b) => a.map((x, i) => (x + b[i]) / 2);
 const write = (name, c) => writeFileSync(`${dir}/${name}.json`, JSON.stringify({ id: `fr-${name}`, step: 'FR', decisions: ['D123'], ...c }, null, 2) + '\n');

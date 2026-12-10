@@ -13,7 +13,7 @@ import { dispatchTool, type ChatState } from '../src/chat/tools';
 
 function ok(doc: StudioDoc) { const e = evaluateDoc(doc, 1); assert.ok(e.ok, JSON.stringify(e)); return e; }
 function scene(tag: number) {
-  const c = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
+  const c = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad-frames/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
   const { id: _id, ...frame } = c.input.partDocument.features.find(n => n.kind === 'frame')!; void _id;
   const doc = { ...withNode(emptyDoc(), frame as ModelNode), parameters: { wireWeldTest: tag } };
   const joint = weldList(doc, ok(doc).bodies).joints.find(j => j.kind === 'butt')!; assert.ok(joint);

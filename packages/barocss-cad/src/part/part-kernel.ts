@@ -4,11 +4,13 @@
 
 export {
   booleanAnalytic,
+  booleanAnalyticTraced,
   curve2,
   curve3,
   faceGeometry,
   type FaceGeometry,
 } from '../brep/analytic-boolean.js';
+export { brepBounds } from '../brep/brep-bounds.js';
 export {
   analyticCone,
   analyticCylinder,
@@ -18,6 +20,7 @@ export {
 } from '../brep/analytic-descriptor.js';
 export {
   BrepError,
+  assertValidBrep,
   buildBrep,
   checkBrep,
   lineCurve,
@@ -32,7 +35,10 @@ export {
   type BrepFaceInput,
   type BrepVertex,
 } from '../brep/brep-core.js';
+export { assignBrepEdgeNames } from '../brep/edge-names.js';
 export { glueAtSharedFace } from '../brep/brep-glue.js';
+export { circleSilhouetteSupport } from '../brep/brep-hidden-circle-support.js';
+export { convexCylinderRimSupport } from '../brep/brep-hidden-rim-support.js';
 export { circleOf, planar, tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 export { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 export {
@@ -70,6 +76,7 @@ export { KernelError, isFrom, kernelRefusal } from '../core/barocss-error.js';
 export { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 export {
   curveDomain,
+  curveEvaluator,
   evaluateCurve,
   surfaceDomain,
   validateCurve,
@@ -89,11 +96,22 @@ export {
   booleanPrismatic,
   brepFromPrismatic,
   prismaticFromProfile,
+  transformPrismatic,
   type PrismaticSolid,
 } from '../features/prismatic-solid.js';
 export { revolveMassProperties, revolveProfile, type RevolveInput } from '../features/revolve.js';
 export { sketchToWorldCurves } from '../features/surface-extrude.js';
+export {
+  clearanceOf,
+  isoThreadRadius,
+  parseThreadToleranceClass,
+  threadFundamentalHeight,
+  threadSolid,
+  type ParsedThreadToleranceClass,
+  type ThreadSolidRequest,
+} from '../features/thread-solid.js';
 export type { DxfDocument, DxfEntity, DxfLayer } from '../io/dxf-writer.js';
+export { isMeshBrepError } from '../mesh/mesh-brep.js';
 export { rayHit, triangleBvh, type TriangleBvh } from '../mesh/triangle-bvh.js';
 export { booleanTolerancesMM, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 export { resolveCadPartDim } from './part-dim.js';
@@ -133,13 +151,18 @@ export {
   type SheetFlatPatternProvider,
 } from './part-registry.js';
 export type {
+  BevelGearPlacement,
   CadPartDim,
+  CadPartErrorCode,
   CadPartFeature,
   CadPartOutput,
   CadPartPathSegment,
   CadPartPoint2,
   CadPartPoint3,
   CadPartSketchPlane,
+  GearPlacement,
+  RackPlacement,
+  WormPlacement,
 } from './part-types.js';
 export type {
   FrameAnchor,

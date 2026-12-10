@@ -6,7 +6,7 @@ import { setRingStations } from '../dist/blend/rolling-ball.js';
 
 // D101: no state outlives an evaluation. Each model, evaluated alone, after the others and again, gives the same
 // B-rep to the bit (its vertices and its face count) and the same volume — the rolling ball's variable radius at fixed
-// station counts, R10.B's capped tool, the corner balls, a mitred top, a coaxial cone rim and a gear pair.
+// station counts, R10.B's capped tool, the corner balls, a mitred top, and a coaxial cone rim.
 const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
 const out = f => evaluateCadPart(D(f)).outputs.at(-1);
 const at = (b, y, z) => b.edges.find(e => e.curve.degree === 1 && e.curve.controlPoints.every(p => Math.abs(p[1] - y) < 1e-9 && Math.abs(p[2] - z) < 1e-9)).name;
@@ -33,7 +33,6 @@ const cone = () => {
   const body = [{ id: 's', kind: 'sketch', profile: 'polygon', points: [[0, 0], [9, 0], [9, 10], [4.833, 14.172], [0, 14.172]], plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } }, { id: 'r', kind: 'revolve', sketch: 's', axis: { origin: [0, 0], direction: 'y' } }];
   return [...body, { id: 'f', kind: 'fillet', target: 'r', edges: [out(body).brep.edges.find(e => /side1#1/.test(e.name) && /side2#1/.test(e.name)).name], radius: 1 }];
 };
-const gears = () => [{ id: 'g1', kind: 'spur-gear', module: 2, teeth: 18, faceWidth: 8 }, { id: 'g2', kind: 'spur-gear', module: 2, teeth: 30, faceWidth: 8, mesh: { gear: 'g1' } }];
 
 /** A fingerprint of the model's last output: its face count, volume and every vertex's coordinates, to the bit. */
 const print = ([name, make, stations]) => {
@@ -46,8 +45,8 @@ const print = ([name, make, stations]) => {
   finally { setRingStations(null); }
 };
 
-test('D101 no state outlives an evaluation: eight models evaluated in order, in reverse and again give the same B-rep to the bit', () => {
-  const models = [['groove-200', groove, 200], ['groove-342', groove, 342], ['groove', groove], ['step-11', step], ['box', box], ['l-plate', lplate], ['cone-rim', cone], ['gears', gears]];
+test('D101 no state outlives an evaluation: seven core models evaluated in order, in reverse and again give the same B-rep to the bit', () => {
+  const models = [['groove-200', groove, 200], ['groove-342', groove, 342], ['groove', groove], ['step-11', step], ['box', box], ['l-plate', lplate], ['cone-rim', cone]];
   const first = models.map(print), back = [...models].reverse().map(print).reverse(), again = models.map(print);
   assert.deepEqual(back, first);
   assert.deepEqual(again, first);

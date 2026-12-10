@@ -3,7 +3,7 @@ import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../machine/thread-solid.js';
+import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../features/thread-solid.js';
 import {
   buildKnurlSleeveBrep, FaceKnurlError,
   type KnurlMode, type KnurlPattern,
@@ -21,7 +21,8 @@ import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import type { CadPartDim, CadPartFeature, Part, Result, Solid } from './part-types.js';
+import type { CadPartDim, CadPartFeature, CadPartPoint2, Part, Result, Solid } from './part-types.js';
+import { isRecord } from './part-runtime.js';
 import type { Tools } from './part-model.js';
 import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
 import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
@@ -180,7 +181,7 @@ function draftCardinalCircularWalls(world: Brep, stock: CardinalCircularStock, n
 
 /** Resolve the original inputs and return the original deferred finish closure. */
 export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: FaceFinishHelpers): () => Result {
-  const { dim, solids, fail, at } = t;
+  const { dim, xy, solids, fail, at } = t;
   const { CadPartLimits, brepOf, bounds, boxSolid, boolean, empty, exactVolume, faceVertices, affine, draftWedge } = k;
   switch (f.kind) {
     case 'full-round': {
@@ -997,6 +998,56 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const all = wedges.filter(w => !empty(w)).reduce<Solid | null>((u, w) => u ? boolean(u, w, 'union', at) : w, null);
         const result = all ? boolean(localSolid, all, a > 0 ? 'difference' : 'union', at) : localSolid;
         return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
+      };
+    }
+    case 'thread': {
+      const d = dim(f.diameter as CadPartDim, 'diameter', true), p = dim(f.pitch as CadPartDim, 'pitch', true), c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const seat = f.seat === undefined ? 0 : dim(f.seat as CadPartDim, 'seat'), length = f.length === undefined ? undefined : dim(f.length as CadPartDim, 'length', true);
+      const h = f.hex as Record<string, unknown> | undefined;
+      if (h !== undefined && !isRecord(h)) fail('INPUT', 'hex must be { across, height, internal? }');
+      const hex = h ? { across: dim(h.across as CadPartDim, 'hex.across', true), height: dim(h.height as CadPartDim, 'hex.height', true), internal: h.internal === true } : undefined;
+      if (f.form !== undefined && f.form !== 'faceted' && f.form !== 'helical') fail('INPUT', "form must be 'helical' or 'faceted'");
+      const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
+      if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
+        fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
+      }
+      const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
+      if (!(Number.isFinite(startOffset) && startOffset >= 0)) fail('PARAMETER', '[THREAD_START_OFFSET] startOffset must be non-negative');
+      let toleranceClass: string | undefined;
+      if (f.toleranceClass !== undefined) {
+        if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
+          fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
+        }
+        toleranceClass = f.toleranceClass.trim();
+      }
+      const form = (f.form as 'faceted' | 'helical' | undefined) ?? 'faceted';
+      return () => {
+        try {
+          const brep = threadSolid({
+            id: at, diameter: d, pitch: p, center: c, seat, form,
+            ...(length === undefined ? {} : { length }),
+            ...(hex ? { hex } : {}),
+            ...(f.flankAngle !== undefined ? { flankAngleDeg: flankAngle } : {}),
+            ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+            ...(startOffset > 0 ? { startOffset } : {}),
+          });
+          return {
+            kind: 'solid',
+            parts: [{
+              solid: { kind: 'brep', brep },
+              thread: {
+                diameter: d,
+                pitch: p,
+                flankAngle,
+                startOffset,
+                ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+                hand: 'right',
+                external: !hex?.internal,
+              },
+            }],
+          };
+        }
+        catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
       };
     }
     default: return fail('INPUT', `unknown face finish kind ${f.kind}`);

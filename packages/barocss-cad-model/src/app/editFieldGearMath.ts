@@ -1,5 +1,5 @@
 // Pure gear/bevel geometry calculation helpers extracted from editFields.ts.
-import { bevelGearDimensions, internalGearCenterDistance, spurGearCenterDistance } from '@barocss/cad';
+import { bevelGearDimensions, internalGearCenterDistance, spurGearCenterDistance } from '@barocss/cad-parts';
 import type { ModelNode } from '../doc/types';
 import { helixOf } from '../engine/part';
 import type { DimContext, Nodes } from './editFieldContext';

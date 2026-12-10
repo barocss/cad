@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fitLimits } from '@barocss/cad';
+import { fitLimits } from '@barocss/cad-parts';
 import { rectanglePart } from '../src/engine/doc';
 import { editFitTables } from '../src/engine/fits';
 import { editBearingRows } from '../src/engine/bearings';

@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import { faceGeometry as bearingFaceGeometry } from '@barocss/cad';
 import { circleCertificate as bearingCircleCertificate } from '../examples/hardware-bearing-oracles.js';
 import test from 'node:test';

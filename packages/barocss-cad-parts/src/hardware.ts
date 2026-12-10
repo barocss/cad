@@ -9,6 +9,8 @@ export {
   type BearingReport,
   type BearingFitClasses,
   type BearingRingFit,
+} from './bearing.js';
+export {
   glandCheck,
   glandCut,
   oringInGland,
@@ -22,6 +24,8 @@ export {
   type GlandSpec,
   type GlandReport,
   type GlandPlace,
+} from './oring.js';
+export {
   connectorRowProblem,
   connectorSectionArea,
   connectorFrame,
@@ -35,6 +39,33 @@ export {
   type ConnectorSection,
   type ConnectorReport,
   type ConnectorSpec,
+} from './connector.js';
+export {
+  buildPipeFlange,
+  type PipeFlangeStyle,
+  type PipeFlangeSpec,
+} from './pipe-flange.js';
+export {
+  buildLobedKnob,
+  type KnobPocketSide,
+  type LobedKnobSpec,
+} from './lobed-knob.js';
+export {
+  buildHandwheel,
+  type HandwheelSpec,
+} from './handwheel.js';
+export {
+  buildEyeBolt,
+  type EyeBoltStyle,
+  type EyeBoltSpec,
+} from './eye-bolt.js';
+export {
+  buildHexStandoff,
+  type HexStandoffStyle,
+  type HexStandoffSpec,
+  type HexStandoffResult,
+} from './hex-standoff.js';
+export {
   isoThreadRadius,
   parseThreadToleranceClass,
   threadFundamentalHeight,
@@ -42,9 +73,3 @@ export {
   type ThreadSolidRequest,
   type ParsedThreadToleranceClass,
 } from '@barocss/cad';
-export {
-  buildHexStandoff,
-  type HexStandoffStyle,
-  type HexStandoffSpec,
-  type HexStandoffResult,
-} from './hex-standoff.js';

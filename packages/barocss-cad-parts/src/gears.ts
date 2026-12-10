@@ -17,6 +17,8 @@ export {
   type SpurGearDimensions,
   type GearDiagnostic,
   type GearDiagnosticCode,
+} from './gear.js';
+export {
   spurRack,
   spurRackDimensions,
   checkSpurGearRack,
@@ -27,6 +29,8 @@ export {
   type SpurRackReport,
   type SpurRackPairOptions,
   type SpurRackPairCheck,
+} from './gear-rack.js';
+export {
   internalGear,
   internalGearDimensions,
   internalGearCenterDistance,
@@ -39,6 +43,8 @@ export {
   type InternalGearPairCheck,
   type PlacedInternalGear,
   type PlacedInternalGearPairCheck,
+} from './gear-internal.js';
+export {
   bevelGear,
   bevelGearDimensions,
   checkBevelGearPair,
@@ -51,6 +57,8 @@ export {
   type BevelGearPairCheck,
   type PlacedBevelGear,
   type PlacedBevelGearPairCheck,
+} from './gear-bevel.js';
+export {
   worm,
   wormDimensions,
   wormWheelSpec,
@@ -60,11 +68,14 @@ export {
   checkPlacedWormPair,
   type WormSpec,
   type WormReport,
+  type WormDimensions,
   type WormPairOptions,
   type WormPairCheck,
   type PlacedWorm,
   type PlacedWormWheel,
   type PlacedWormPairCheck,
+} from './gear-worm.js';
+export {
   throatedWormWheel,
   throatedWheelGeom,
   checkThroatedWormPair,
@@ -75,4 +86,4 @@ export {
   type ThroatedWheelReport,
   type ThroatedPairCheck,
   type PlacedThroatedWheel,
-} from '@barocss/cad';
+} from './gear-worm-wheel.js';

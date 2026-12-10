@@ -1,4 +1,5 @@
-import { exportStep, faceGeometry, queryFaceEditCapabilities, shaftSolid, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
+import { exportStep, faceGeometry, queryFaceEditCapabilities, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
+import { shaftSolid } from '@barocss/cad-parts';
 import { bodyMesh, type CylinderDisplayTier, type DisplayMesh } from './mesh';
 import { cross, dot, len, sub, unit } from './vec3';
 import { twoStepShaftDimensions } from './twoStepShaftGeometry';

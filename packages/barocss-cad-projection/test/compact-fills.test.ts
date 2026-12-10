@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -56,7 +58,7 @@ test('compactFillPolygons preserves holes with opposite winding under nonzero fi
 });
 
 test('accept-worm-reducer completes two-color fills across all views with >10x compact SVG reduction', async () => {
-  const fixturePath = resolve(process.cwd(), '../barocss-cad/conformance/r12b/accept-worm-reducer.json');
+  const fixturePath = resolve(process.cwd(), '../barocss-cad-parts/conformance/r12b/accept-worm-reducer.json');
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
   const snapshot = evaluateCadPart(fixture.input.partDocument);
   const breps = snapshot.outputs.map(output => output.brep);

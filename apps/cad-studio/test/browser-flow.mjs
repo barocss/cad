@@ -4369,7 +4369,7 @@ try {
       // (The flats, in the box's order: 30 × 70 − BD and 100 + 2(25 − BD) × 70 + 2(25 − BD), BD = 2(R + T) − (π/2)(R + K·T) at T = R = 1.5, K 0.44.)
       for (const [name, flat, bends, circles, notes] of [['l-bracket', '30 × 67\\.393 mm, 1 bend', ['down', 1], 2, 1], ['pcb-enclosure', '144\\.786 × 114\\.786 mm, 4 bends', ['up', 4], 4, 4]]) {
         const { calls } = JSON.parse(fs.readFileSync(join(root, `../../packages/barocss-cad-model/test/fixtures/sheet-${name}.calls.json`), 'utf8'));
-        const want = JSON.parse(fs.readFileSync(join(root, `../../packages/barocss-cad/conformance/r12/accept-${name}.json`), 'utf8')).expect.outputs[0].volume.value;
+        const want = JSON.parse(fs.readFileSync(join(root, `../../packages/barocss-cad-sheet/conformance/r12/accept-${name}.json`), 'utf8')).expect.outputs[0].volume.value;
         await page.click('[aria-label="New part"]'); await page.waitForFunction(() => window.__studioDoc && window.__studioDoc.nodes.length === 0, null, { timeout: 15000 });
         await page.click('[aria-label="Chat"]');
         await page.waitForFunction(() => !document.querySelector('[aria-label="Chat message"]')?.disabled, null, { timeout: 20000 });
@@ -8911,7 +8911,7 @@ try {
     const fs = await import('node:fs'), renderer = await page.evaluate(() => document.querySelector('.viewport')?.dataset.renderer);
     // (The kernel lane's conformance cases, as the studio's frame node: the same points, segments, section and corners.)
     const asStudio = (name) => {
-      const c = JSON.parse(fs.readFileSync(join(root, '../../packages/barocss-cad/conformance/frk', name), 'utf8')), f = c.input.partDocument.features[0];
+      const c = JSON.parse(fs.readFileSync(join(root, '../../packages/barocss-cad-frames/conformance/frk', name), 'utf8')), f = c.input.partDocument.features[0];
       const node = { id: 'n0', kind: 'frame', points: f.points, segments: f.segments, section: f.section, up: f.up, corners: f.corners };
       return { c, file: join(out, name.replace('.json', '.bcad')), doc: { format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [node], outputs: {}, nextId: 1 } };
     };

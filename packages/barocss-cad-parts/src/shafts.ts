@@ -10,6 +10,8 @@ export {
   type ShaftReport,
   type ShaftKeyseatReport,
   type ShaftDiagnosticCode,
+} from './shaft.js';
+export {
   keySolid,
   keywayCut,
   ringSolid,
@@ -24,4 +26,4 @@ export {
   type RingRow,
   type RingReport,
   type PinReport,
-} from '@barocss/cad';
+} from './shaft-parts.js';

@@ -1,6 +1,7 @@
 // Supplemental literal geometry checks, distinct from the original conformance predicates.
 import assert from 'node:assert/strict';
-import { faceGeometry, cutPiece, cutList, type CadPartSnapshot } from '@barocss/cad';
+import { faceGeometry, type CadPartSnapshot } from '@barocss/cad';
+import { cutPiece, cutList } from '@barocss/cad-frames';
 
 type ExpectedCutRow = { quantity: number; pieces: string[]; fromVolume: boolean; axisLength: number; longPoint: number; mass: number; ends: Array<{ kind: string; mitre: number; bevel: number }> };
 export interface TslotSource {

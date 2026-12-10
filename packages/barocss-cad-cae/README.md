@@ -1,20 +1,97 @@
 # @barocss/cad-cae
 
-Engineering CAE, multiphysics simulation, CAM toolpaths, DFM/cost estimation, mold design, tolerance stackup, robotics URDF/IK, and domain manufacturing analysis built cleanly on top of `@barocss/cad`.
+> **Engineering Simulation (CAE), Multiphysics Analysis, CAM Toolpaths, DFM/Cost & Manufacturing Suite for BaroCSS CAD**
 
-## Modules
+`@barocss/cad-cae` provides the complete downstream engineering analysis, multiphysics simulation, CNC/5-axis CAM toolpath generation, injection-mold tooling, DFM/cost estimation, tolerance stackup, and robotics kinematics suite built directly on top of `@barocss/cad`.
 
-- **Structural & Multiphysics Simulation**: `structural-fea`, `fem-cantilever-validation`, `thermal-cfd`, `spectral-optics`, `fdtd-emi-antenna`, `nvh-modal-acoustics`, `multibody-dynamics`
-- **CAM & Manufacturing**: `cam-toolpath` (2.5D/3-axis), `five-axis-cam`, `workholding-fixture`, `cmm-dmis-fai`, `composite-ply-draping`, `dfm-cost-estimator`, `mold-design`, `tolerance-stackup`
-- **Robotics, Systems & Digital Twin**: `robotics-urdf-ik`, `ergonomics-manikin`, `ecad-mcad-harness`, `piping-hvac-routing`, `bim-ifc43`, `reverse-engineering`, `digital-twin-iot`, `webxr-spatial-review`
+---
 
-## Usage
+## Why a Separate Package?
 
-```ts
-import { FEA_MATERIALS, solveStructuralFea3D } from '@barocss/cad-cae';
-import { generateProfileToolpath2D, emitGCode } from '@barocss/cad-cae/cam';
+`@barocss/cad` is focused on deterministic B-rep / NURBS geometry authoring. Engineering analysis solvers (FEM/FEA, thermal-CFD, NVH acoustics, spectral optics, FDTD EMI, multibody dynamics), CAM toolpath planners, mold-design automation, and manufacturing cost/inspection workflows have distinct computational models and larger code footprints. Separating them into `@barocss/cad-cae` keeps the core CAD kernel small and fast for pure modeling apps while offering tree-shakeable entrypoints for simulation and manufacturing apps.
+
+---
+
+## What This Package Does
+
+### Subpath Entrypoints & Analysis Modules
+
+| Subpath | Module | Capabilities |
+| --- | --- | --- |
+| **`./fea`** | `analysis/structural-fea.ts` | Linear static structural FEA on tetrahedral/surface meshes: stiffness matrix assembly, boundary conditions, Von Mises stress, nodal displacement, and safety-factor fields |
+| **`./thermal`** | `analysis/thermal-cfd.ts` | Steady-state / transient heat conduction, convective boundary transfer, and simplified thermal-CFD temperature/flux field evaluation |
+| **`./cam`** | `cam/cam-toolpath.ts` | 2.5D / 3-axis CNC machining toolpath planning (facing, pocketing, contouring, drilling), stepover/stepdown calculation, and G-code emission |
+| **`./five-axis-cam`** | `analysis/five-axis-cam.ts` | Multi-axis / 5-axis simultaneous tool-axis orientation planning, collision-aware tilt vectors, and rotary-table kinematics |
+| **`./dfm`** | `analysis/dfm-cost-estimator.ts` | Design-for-Manufacturing checks (thin walls, deep pockets, sharp internal corners, draft angles) and process-aware unit/batch manufacturing cost estimation |
+| **`./mold`** | `analysis/mold-design.ts` | Injection-mold parting-line detection, undercut classification, core/cavity split synthesis, runner/gate layout, and cooling-channel checks |
+| **`./tolerance`** | `analysis/tolerance-stackup.ts` | 1D/3D worst-case, RSS, and Monte Carlo tolerance stackup analysis with Cp/Cpk yield prediction |
+| **`./robotics`** | `analysis/robotics-urdf-ik.ts` | Kinematic chain extraction, URDF robot description export, forward/inverse kinematics (IK), and workspace reachability checks |
+
+### Additional Multiphysics & Digital-Thread Modules (Root Entrypoint `@barocss/cad-cae`)
+
+| Domain | Module | Capabilities |
+| --- | --- | --- |
+| **Multibody Dynamics (MBD)** | `analysis/multibody-dynamics.ts` | Rigid-body joint constraint solving, motion trajectories, and dynamic reaction loads |
+| **NVH Modal & Acoustics** | `analysis/nvh-modal-acoustics.ts` | Natural frequency modal analysis, harmonic frequency response, and acoustic radiation metrics |
+| **Spectral Optics** | `analysis/spectral-optics.ts` | Wavelength-dependent ray tracing, Snell refraction/reflection, and optical focal/aberration diagnostics |
+| **FDTD EMI / Antenna** | `analysis/fdtd-emi-antenna.ts` | Electromagnetic wave propagation, shielding effectiveness, and antenna field diagnostics |
+| **Composite Ply Draping** | `analysis/composite-ply-draping.ts` | Fiber-angle draping simulation over doubly curved B-rep surfaces and shear-angle wrinkling checks |
+| **Workholding & Fixtures** | `analysis/workholding-fixture.ts` | 3-2-1 datum locating, clamping force equilibrium, and machining fixture collision checks |
+| **CMM / DMIS / FAI** | `analysis/cmm-dmis-fai.ts` | Coordinate-measuring-machine probe path generation, DMIS inspection programs, and First Article Inspection (AS9102) reports |
+| **ECAD / MCAD Harness** | `analysis/ecad-mcad-harness.ts` | 3D wire-harness routing, minimum bend-radius verification, and connector pinout mapping |
+| **Piping & HVAC Routing** | `analysis/piping-hvac-routing.ts` | Obstacle-aware 3D pipe/duct routing, fitting insertion, and pressure-drop estimation |
+| **BIM / IFC 4.3** | `analysis/bim-ifc43.ts` | Architectural/structural BIM semantic tagging and IFC 4.3 export structures |
+| **Ergonomics Manikin** | `analysis/ergonomics-manikin.ts` | Anthropometric reach envelopes, sightlines, and posture comfort checks |
+| **Reverse Engineering** | `analysis/reverse-engineering.ts` | Point-cloud / scan-mesh primitive fitting and deviation heatmaps against nominal B-rep |
+| **Digital Twin & IoT** | `analysis/digital-twin-iot.ts` | Live telemetry binding from physical sensors onto CAD assemblies, threshold alerts, and state synchronization |
+| **WebXR Spatial Review** | `analysis/webxr-spatial-review.ts` | Spatial annotation anchors, scale-1:1 review viewpoints, and immersive design-review packets |
+| **FEM Validation** | `analysis/fem-cantilever-validation.ts` | Closed-form Euler–Bernoulli cantilever benchmark verification for FEA solver accuracy |
+
+---
+
+## Installation
+
+```bash
+pnpm add @barocss/cad @barocss/cad-cae
 ```
 
-## Architecture Boundary
+---
 
-`@barocss/cad-cae` depends strictly one-way on `@barocss/cad`. The core B-Rep/NURBS kernel (`@barocss/cad`) does not import `@barocss/cad-cae`.
+## Quick Start
+
+```ts
+// Import only the specific solver subpath you need for minimal bundle size
+import * as fea from '@barocss/cad-cae/fea';
+import * as dfm from '@barocss/cad-cae/dfm';
+import * as cam from '@barocss/cad-cae/cam';
+import * as tolerance from '@barocss/cad-cae/tolerance';
+
+// Or import across multiphysics & digital-thread modules from the package root
+import * as cae from '@barocss/cad-cae';
+```
+
+---
+
+## Package Architecture
+
+```
+@barocss/cad        (Core B-rep / NURBS / Mesh / Mass-Properties kernel)
+   ▲
+   │  depends on
+   │
+@barocss/cad-cae    (FEA, Thermal/CFD, CAM, DFM, Mold, Tolerance, Robotics, Multiphysics)
+```
+
+- **Zero cross-domain coupling**: `@barocss/cad-cae` depends solely on `@barocss/cad` (no dependency on UI, viewer, frames, sheet, or parts packages).
+- **Subpath-isolated**: Consumer bundles using `@barocss/cad-cae/fea` or `@barocss/cad-cae/dfm` avoid pulling unrelated physics or CAM solvers.
+
+---
+
+## Scripts
+
+```bash
+pnpm --filter @barocss/cad-cae test           # Run CAE & physics solver test suite
+pnpm --filter @barocss/cad-cae type-check     # TypeScript strict check
+pnpm --filter @barocss/cad-cae lint           # ESLint on src/ and test/
+pnpm --filter @barocss/cad-cae build:library  # Emit dist/ ESM + .d.ts declarations
+```

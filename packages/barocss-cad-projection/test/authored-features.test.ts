@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import { registerCadFramesOperations } from '@barocss/cad-frames';
 registerCadFramesOperations();
 import assert from 'node:assert/strict';

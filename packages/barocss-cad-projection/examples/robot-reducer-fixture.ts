@@ -1,8 +1,5 @@
-import {
-  bearingEnvelope, checkBrep, checkPlacedSpurGears, evaluateCadPart, spurGear, threadSolid, transformBrep,
-  type BearingRow, type Brep, type BrepAffine, type CadPartFeature, type PlacedSpurGear, type PlacedSpurGearPairCheck,
-  type Point, type SpurGearReport, type SpurGearSpec,
-} from '@barocss/cad';
+import { checkBrep, evaluateCadPart, threadSolid, transformBrep, type BearingRow, type Brep, type BrepAffine, type CadPartFeature, type PlacedSpurGear, type PlacedSpurGearPairCheck, type Point, type SpurGearReport, type SpurGearSpec } from '@barocss/cad';
+import { bearingEnvelope, checkPlacedSpurGears, spurGear } from '@barocss/cad-parts';
 import type { ProjectionCamera, ProjectionItem, SceneFillSelection } from '../src/index.js';
 import { buildMixedRobot, type MixedRobotFixture } from './robot-mixed-fixture.js';
 

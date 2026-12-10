@@ -15,7 +15,9 @@ import { matchesFaceName, missingNamedEntityMessage, resolveEdge, resolveFace, r
 import { factsOf, physicalTotalsOf } from './observe';
 import { draftAnalysis, interference, materialFact, wallThickness } from '../analysis/analysis';
 import { evaluateDocStability } from '../analysis/engineeringPhysics';
-import { checkPlacedSpurGears, checkPlacedSpurRack, instantiateLibraryPart } from '@barocss/cad';
+import { instantiateLibraryPart } from '@barocss/cad';
+import { checkPlacedSpurGears } from '@barocss/cad-parts';
+import { checkPlacedSpurRack } from '@barocss/cad-parts';
 import { libraryById } from '../library/libraries';
 import { holeAlignment } from '../analysis/alignment';
 import { overhangOf } from '../print/overhang';

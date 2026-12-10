@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { booleanAnalytic, brepMassProperties, cutList, cutPiece, dxfText, evaluateCadPart } from '@barocss/cad';
+import { booleanAnalytic, brepMassProperties, dxfText, evaluateCadPart } from '@barocss/cad';
+import { cutList, cutPiece } from '@barocss/cad-frames';
 import { evaluatePart } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { toPartDocument } from '../src/engine/part';
@@ -20,7 +21,7 @@ import { cutListSource } from '../src/app/cutList';
 // list on a drawing sheet as a table (the outer lane's O49). Acceptance by closed forms of the frames' dimensions, none
 // read from the build: every member's volume, the cut list's rows and totals, no two members overlapping (welded or
 // united, their sum). The kernel's conformance cases fr/accept-* hold the same part documents (WRITE_ACCEPTANCE=1).
-const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad/conformance/fr');
+const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad-frames/conformance/fr');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 async function build(name: string): Promise<{ state: ChatState; results: string[] }> {
   const { calls } = JSON.parse(readFileSync(join(root, 'test/fixtures', `${name}.calls.json`), 'utf8')) as { calls: { tool: string; args: Record<string, unknown> }[] };

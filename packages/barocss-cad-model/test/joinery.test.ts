@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { booleanAnalytic, brepMassProperties, checkBrep, checkOutput, exportStep, flatPatternDxf, flatPatternOf, importStep, outputOf } from '@barocss/cad';
+import { booleanAnalytic, brepMassProperties, checkBrep, checkOutput, exportStep, flatPatternOf, importStep, outputOf } from '@barocss/cad';
+import { flatPatternDxf } from '@barocss/cad-sheet';
 import { leafBodies, parentsOf, withNode } from '../src/doc/graph';
 import { lookKey } from '../src/doc/lookKey';
 import { emptyDoc, type StudioDoc } from '../src/doc/types';
