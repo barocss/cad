@@ -14,6 +14,7 @@ import { HybridReverseEngSection } from './HybridReverseEngSection';
 import { MeshRepairQemSection } from './MeshRepairQemSection';
 import { PointCloudSectionFitSection } from './PointCloudSectionFitSection';
 import { ProfileSimilaritySection } from './ProfileSimilaritySection';
+import { RansacScanFitSection } from './RansacScanFitSection';
 
 export interface ReverseEngineeringLabPanelProps {
   doc: StudioDoc;
@@ -27,7 +28,7 @@ export function ReverseEngineeringLabPanel({
   onCommit,
 }: ReverseEngineeringLabPanelProps) {
   const [tab, setTab] = useState<ReverseEngTab>('hybrid-mesh');
-  const [scanSubMode, setScanSubMode] = useState<'scan-brep' | 'octree-section'>('scan-brep');
+  const [scanSubMode, setScanSubMode] = useState<'scan-brep' | 'octree-section' | 'ransac-fit'>('scan-brep');
   const [preset, setPreset] = useState<ReverseScanPreset>(REVERSE_SCAN_PRESETS[0]);
   const [audit, setAudit] = useState<ReverseEngineeringStressReport | null>(null);
 
@@ -90,7 +91,7 @@ export function ReverseEngineeringLabPanel({
         <MeshRepairQemSection doc={doc} onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-1.5" data-reverse-point-cloud-panel="true">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -107,11 +108,22 @@ export function ReverseEngineeringLabPanel({
               onClick={() => setScanSubMode('octree-section')}
               data-cad-tab="scan-sub-octree"
             >
-              Octree &amp; Fit
+              Octree
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={scanSubMode === 'ransac-fit' ? 'secondary' : 'outline'}
+              onClick={() => setScanSubMode('ransac-fit')}
+              data-cad-tab="scan-sub-ransac"
+            >
+              RANSAC
             </Button>
           </div>
           {scanSubMode === 'octree-section' ? (
             <PointCloudSectionFitSection doc={doc} />
+          ) : scanSubMode === 'ransac-fit' ? (
+            <RansacScanFitSection />
           ) : (
           <>
           <div className="block-title mb-0">
