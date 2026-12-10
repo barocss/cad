@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRockSlopePlanarHoek,
+  type RockSlopePlanarHoekInput,
+  type RockSlopePlanarHoekResult,
+} from './analysis/mining-rock-slope-planar-hoek.js';
