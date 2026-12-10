@@ -653,7 +653,7 @@ export function runIndustrialTortureModel(spec: IndustrialTortureModelSpec): Ind
   if (spec.checkStepRoundTrip) {
     try {
       const step = exportStudioStep(baseDoc, { name: spec.id });
-      stepExportBytes = Buffer.byteLength(step.text, 'utf8');
+      stepExportBytes = new TextEncoder().encode(step.text).byteLength;
       if (!step.text.includes('ISO-10303-21')) {
         stepRoundTripOk = false;
         stepError = 'STEP output missing ISO-10303-21 header';

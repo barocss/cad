@@ -152,15 +152,19 @@ if (outDirIdx >= 0) {
   if (!outArg) throw new Error('--out-dir requires a destination directory');
   const outDir = resolve(directory, outArg);
   await mkdir(outDir, { recursive: true });
+  const cssHash = audit.cssSHA256.slice(0, 8);
+  const bundleHash = audit.bundleSHA256.slice(0, 8);
+  const cssFile = `styles.${cssHash}.css`;
+  const bundleFile = `bundle.${bundleHash}.js`;
   const relativeHtml = html.toString('utf8')
-    .replaceAll('href="/styles.css"', 'href="./styles.css"')
-    .replaceAll('src="/bundle.js"', 'src="./bundle.js"');
+    .replaceAll('href="/styles.css"', `href="./${cssFile}"`)
+    .replaceAll('src="/bundle.js"', `src="./${bundleFile}"`);
   await writeFile(resolve(outDir, 'index.html'), relativeHtml, 'utf8');
-  await writeFile(resolve(outDir, 'styles.css'), css);
-  await writeFile(resolve(outDir, 'bundle.js'), bundle.outputFiles[0].contents);
+  await writeFile(resolve(outDir, cssFile), css);
+  await writeFile(resolve(outDir, bundleFile), bundle.outputFiles[0].contents);
   await writeFile(resolve(outDir, 'sample.cad-document.json'), sample);
   await writeFile(resolve(outDir, 'sample.cad-assembly.json'), assemblySample);
   await writeFile(resolve(outDir, 'input-audit.json'), JSON.stringify(audit, null, 2), 'utf8');
-  console.log(JSON.stringify({ ...buildSummary, outDir, listening: false }));
+  console.log(JSON.stringify({ ...buildSummary, outDir, cssFile, bundleFile, listening: false }));
 } else if (process.argv.includes('--check')) console.log(JSON.stringify({ ...buildSummary, listening: false }));
 else server.listen(port, '127.0.0.1', () => console.log(JSON.stringify(buildSummary)));
