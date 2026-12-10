@@ -5,6 +5,7 @@ import type {
 } from '@barocss/cad-cae/mechanical';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -34,6 +35,7 @@ import {
   type GasSpringPresetId,
   type HydrostaticPresetId,
 } from './mountsSealsPanelModel';
+import { OringGlandSection } from './OringGlandSection';
 
 export interface MountsSealsLabPanelProps {
   readonly doc: StudioDoc;
@@ -41,9 +43,11 @@ export interface MountsSealsLabPanelProps {
 }
 
 type MountsSealsTab = 'elastomer' | 'flange' | 'hydrostatic' | 'gas-spring';
+type FlangeSealSubMode = 'asme-flange' | 'oring-gland';
 
-export function MountsSealsLabPanel(_props: MountsSealsLabPanelProps) {
+export function MountsSealsLabPanel({ onCommit }: MountsSealsLabPanelProps) {
   const [tab, setTab] = useState<MountsSealsTab>('elastomer');
+  const [flangeSubMode, setFlangeSubMode] = useState<FlangeSealSubMode>('asme-flange');
 
   // Elastomer Mount state
   const initElast = ELASTOMER_PRESETS[0];
@@ -359,6 +363,28 @@ export function MountsSealsLabPanel(_props: MountsSealsLabPanelProps) {
         </div>
       ) : tab === 'flange' ? (
         <div className="flex flex-col gap-2.5" data-asme-flange-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={flangeSubMode === 'asme-flange' ? 'secondary' : 'outline'}
+              onClick={() => setFlangeSubMode('asme-flange')}
+            >
+              ASME Flange
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={flangeSubMode === 'oring-gland' ? 'secondary' : 'outline'}
+              onClick={() => setFlangeSubMode('oring-gland')}
+            >
+              AS568 O-Ring
+            </Button>
+          </div>
+          {flangeSubMode === 'oring-gland' ? (
+            <OringGlandSection onCommit={onCommit} />
+          ) : (
+          <>
           <InspectorSection
             title="ASME VIII App. 2 Bolted Flange"
             meta={
@@ -479,6 +505,8 @@ export function MountsSealsLabPanel(_props: MountsSealsLabPanelProps) {
                 value={`${flgRes.targetTorquePerBoltNm.toFixed(0)} N·m`}
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'hydrostatic' ? (
