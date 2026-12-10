@@ -9,6 +9,7 @@ import {
   buildLipGrooveTool,
   buildLivingHingeTools,
   buildMountingBossTools,
+  buildPanelCutoutTools,
   buildPlasticRestTools,
   buildSnapFitTool,
   buildSnapGrooveTools,
@@ -21,6 +22,7 @@ import {
   type LipGrooveMode,
   type LipGrooveSide,
   type LivingHingePattern,
+  type PanelCutoutStyle,
   type PlasticRestMode,
   type PlasticRestShape,
   type SnapGrooveStyle,
@@ -663,6 +665,57 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           kind: 'solid',
           parts: [{
             solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'captive-nut-slot', fail),
+            patternSteps,
+          }],
+        };
+      };
+    }
+
+    case 'panel-cutout': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'panel-cutout target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'panel-cutout requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const style = (f.style ?? 'double-d') as PanelCutoutStyle;
+      if (style !== 'double-d' && style !== 'd-flat' && style !== 'keyed') {
+        fail('PARAMETER', `panel-cutout style must be double-d, d-flat, or keyed (got ${String(style)})`);
+      }
+      const diameter = dim(f.diameter as CadPartDim, 'diameter', true);
+      const flatSpan = f.flatSpan === undefined ? diameter * 0.85 : dim(f.flatSpan as CadPartDim, 'flatSpan', style !== 'keyed');
+      const keyWidth = f.keyWidth === undefined ? 3.2 : dim(f.keyWidth as CadPartDim, 'keyWidth', style === 'keyed');
+      const keyDepth = f.keyDepth === undefined ? 1.8 : dim(f.keyDepth as CadPartDim, 'keyDepth', style === 'keyed');
+      const mountHoleDiameter = f.mountHoleDiameter === undefined ? 0 : dim(f.mountHoleDiameter as CadPartDim, 'mountHoleDiameter');
+      const mountHoleSpacing = f.mountHoleSpacing === undefined ? diameter + 10 : dim(f.mountHoleSpacing as CadPartDim, 'mountHoleSpacing', mountHoleDiameter > 0);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'panel-cutout angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'panel-cutout target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const built = buildPanelCutoutTools(
+          brep,
+          frame,
+          { center, style, diameter, flatSpan, keyWidth, keyDepth, mountHoleDiameter, mountHoleSpacing, depth, angleDeg },
+          at,
+          fail,
+        );
+        let acc: Solid = source.solid;
+        const patternSteps: PatternStep[] = [];
+        for (let i = 0; i < built.cutters.length; i++) {
+          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
+          acc = boolean(acc, cutterSolid, 'difference', `${at}_pc${i}`);
+          patternSteps.push({ op: 'difference', solid: cutterSolid });
+        }
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'panel-cutout', fail),
             patternSteps,
           }],
         };

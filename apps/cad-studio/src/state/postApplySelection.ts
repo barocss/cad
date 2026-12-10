@@ -29,6 +29,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'snap-groove',
   'keyhole-slot',
   'captive-nut-slot',
+  'panel-cutout',
   'lip-groove',
   'vent',
   'web',

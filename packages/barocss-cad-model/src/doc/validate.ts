@@ -323,6 +323,7 @@ export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new 
   'snap-groove',
   'keyhole-slot',
   'captive-nut-slot',
+  'panel-cutout',
   'vent',
   'web',
   'plastic-rest',

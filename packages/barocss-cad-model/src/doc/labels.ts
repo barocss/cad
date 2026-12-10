@@ -287,6 +287,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const entry = node.entry === 'side' ? 'side' : 'drop-in';
       return `Captive nut (${entry}) AF ${n(node.acrossFlats)} × ${n(node.nutDepth)} mm`;
     }
+    case 'panel-cutout': {
+      const style = node.style === 'd-flat' ? 'D-flat' : node.style === 'keyed' ? 'keyed' : 'Double-D';
+      return `Panel cutout (${style}) Ø${n(node.diameter)} mm`;
+    }
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
     case 'web': return `Web (${node.pattern}) ${n(node.ribThickness)} × ${n(node.height)} mm`;
     case 'plastic-rest': {
