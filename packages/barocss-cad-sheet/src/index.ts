@@ -80,3 +80,15 @@ export {
   CAD_JOINERY_OPERATION_KINDS,
   registerCadSheetOperations,
 } from './registry.js';
+
+export {
+  buildSheetBendTree,
+  mapFlatPointToFolded,
+  mapFoldedPointToFlat,
+  applyFlatCutToFoldedSheet,
+  type SheetBendTreeNode,
+  type SheetBendTree,
+  type FoldedSheetLocation,
+  type SheetFlatCutSpec,
+  type FlatCutRefoldResult,
+} from './sheet-simultaneous.js';

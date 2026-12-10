@@ -28,6 +28,7 @@ export const CAD_SHEET_OPERATION_KINDS = [
   'sheet-half-shear',
   'sheet-dimple',
   'sheet-perforate',
+  'sheet-flat-cut',
 ] as const;
 
 export const CAD_JOINERY_OPERATION_KINDS = [

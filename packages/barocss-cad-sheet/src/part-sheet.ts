@@ -2,6 +2,7 @@
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
 import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, hemSection, jogSection, lookupBend, outsideSetback } from './sheet-metal.js';
+import { applyFlatCutToFoldedSheet, type SheetFlatCutSpec } from './sheet-simultaneous.js';
 import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from './sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from './sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from './sheet-bead.js';
@@ -995,6 +996,62 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail,
         });
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-flat-cut': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'sheet-flat-cut takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      const rawCut = f.cut as Record<string, unknown>;
+      if (!isRecord(rawCut) || typeof rawCut.kind !== 'string') fail('INPUT', 'cut must specify a flat cut shape');
+      let cut: SheetFlatCutSpec;
+      if (rawCut.kind === 'circle') {
+        cut = {
+          kind: 'circle',
+          center: xy(rawCut.center as CadPartPoint2, 'cut.center'),
+          radius: dim(rawCut.radius as CadPartDim, 'cut.radius', true),
+        };
+      } else if (rawCut.kind === 'rectangle') {
+        cut = {
+          kind: 'rectangle',
+          center: xy(rawCut.center as CadPartPoint2, 'cut.center'),
+          width: dim(rawCut.width as CadPartDim, 'cut.width', true),
+          height: dim(rawCut.height as CadPartDim, 'cut.height', true),
+          ...(rawCut.angleDeg !== undefined ? { angleDeg: Number(rawCut.angleDeg) } : {}),
+        };
+      } else if (rawCut.kind === 'slot') {
+        cut = {
+          kind: 'slot',
+          center: xy(rawCut.center as CadPartPoint2, 'cut.center'),
+          length: dim(rawCut.length as CadPartDim, 'cut.length', true),
+          width: dim(rawCut.width as CadPartDim, 'cut.width', true),
+          ...(rawCut.angleDeg !== undefined ? { angleDeg: Number(rawCut.angleDeg) } : {}),
+        };
+      } else if (rawCut.kind === 'polygon') {
+        if (!Array.isArray(rawCut.points) || rawCut.points.length < 3) fail('INPUT', 'cut.points must list at least 3 [x, y] points');
+        cut = {
+          kind: 'polygon',
+          points: (rawCut.points as CadPartPoint2[]).map((pt, i) => xy(pt, `cut.points[${i}]`)),
+        };
+      } else {
+        return fail('INPUT', `unsupported flat cut kind: ${rawCut.kind}`);
+      }
+      const fixedFace = typeof f.fixedFace === 'string' ? f.fixedFace : undefined;
+      return () => {
+        try {
+          const res = applyFlatCutToFoldedSheet({
+            brep: brepOf(p, `${at}_src`),
+            sheet,
+            id: at,
+            cut,
+            fixedFace,
+          });
+          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: res.brep }, sheet: res.sheet }] };
+        } catch (cause) {
+          if (isSheetMetalError(cause)) fail(cause.code, cause.message);
+          throw cause;
+        }
       };
     }
   }
