@@ -18,6 +18,7 @@ import {
   PROJECTION_STANDARD_OPTIONS,
   evaluateLiveDocDrawingAndInterchange,
 } from './liveDrawingInterchangePanelModel';
+import { GlbExportSection } from './GlbExportSection';
 import { IgesInterchangeSection } from './IgesInterchangeSection';
 import { StepAp242PmiSection } from './StepAp242PmiSection';
 
@@ -25,7 +26,7 @@ export interface LiveDrawingInterchangeSectionProps {
   readonly doc: StudioDoc;
 }
 
-type LiveDrawingSubMode = 'sheet-4view' | 'ap242-pmi' | 'iges-matrix';
+type LiveDrawingSubMode = 'sheet-4view' | 'ap242-pmi' | 'iges-matrix' | 'glb-20';
 
 function triggerTextDownload(filename: string, text: string, mime: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -81,7 +82,7 @@ export function LiveDrawingInterchangeSection({
       className="flex flex-col gap-2.5"
       data-live-drawing-interchange-section="true"
     >
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-4 gap-1">
         <Button
           type="button"
           size="xs"
@@ -98,7 +99,7 @@ export function LiveDrawingInterchangeSection({
           onClick={() => setSubMode('ap242-pmi')}
           data-cad-tab="drawing-sub-pmi"
         >
-          AP242 PMI
+          AP242
         </Button>
         <Button
           type="button"
@@ -107,13 +108,24 @@ export function LiveDrawingInterchangeSection({
           onClick={() => setSubMode('iges-matrix')}
           data-cad-tab="drawing-sub-iges"
         >
-          IGES 5.3
+          IGES
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'glb-20' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('glb-20')}
+          data-cad-tab="drawing-sub-glb"
+        >
+          GLB
         </Button>
       </div>
       {subMode === 'ap242-pmi' ? (
         <StepAp242PmiSection doc={doc} />
       ) : subMode === 'iges-matrix' ? (
         <IgesInterchangeSection />
+      ) : subMode === 'glb-20' ? (
+        <GlbExportSection doc={doc} />
       ) : (
         <>
           <InspectorSection
