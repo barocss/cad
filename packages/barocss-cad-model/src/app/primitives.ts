@@ -507,6 +507,33 @@ const TURNBUCKLE_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
   boreDiameter: 10,
   rotation: 0,
 };
+const JAW_COUPLING_FIELDS: readonly Field[] = [
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 18 },
+  { key: 'hubLength', label: 'Hub length', kind: 'mm', min: 6 },
+  { key: 'jawHeight', label: 'Jaw height', kind: 'mm', min: 4 },
+  { key: 'jawCount', label: 'Jaw count (2–6)', kind: 'count', min: 2, max: 6 },
+  { key: 'jawInnerDiameter', label: 'Spider pocket Ø', kind: 'mm', min: 6 },
+  { key: 'jawFillRatio', label: 'Jaw fill ratio', kind: 'number', min: 0.25, max: 0.65, step: 0.02 },
+  { key: 'boreDiameter', label: 'Shaft bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'keywayWidth', label: 'Keyway width', kind: 'mm', min: 0, step: 0.5, when: v => Number(v.boreDiameter ?? 0) > 0 },
+  { key: 'keywayDepth', label: 'Keyway depth', kind: 'mm', min: 0, step: 0.2, when: v => Number(v.boreDiameter ?? 0) > 0 && Number(v.keywayWidth ?? 0) > 0 },
+  { key: 'setScrewDiameter', label: 'Set-screw Ø (0: none)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const JAW_COUPLING_DEFAULTS_BASE: Readonly<Record<string, number>> = {
+  outerDiameter: 40,
+  hubLength: 18,
+  jawHeight: 14,
+  jawCount: 3,
+  jawInnerDiameter: 22,
+  jawFillRatio: 0.44,
+  boreDiameter: 12,
+  keywayWidth: 4,
+  keywayDepth: 1.8,
+  setScrewDiameter: 5,
+  rotation: 0,
+};
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1467,6 +1494,62 @@ export const primitives: Command[] = [
           ? { bodyHeight: bh, windowLength: wl, windowWidth: ww, bossDiameter: bd, bossLength: bossL }
           : { windowWidth: Math.min(ww, Math.max(0, bw - 4.5)) }),
         boreDiameter: boreD,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'jaw-coupling',
+    label: 'Jaw Coupling',
+    icon: 'cad-jaw-coupling',
+    hint: 'A Lovejoy / Rotex curved-jaw spider coupling hub with 3 or 4 axial interlocking drive jaws, keyed shaft bore, and radial set-screw bore',
+    group: 'create',
+    keywords: 'jaw coupling lovejoy rotex spider flexible shaft hub keyway set screw servo stepper cnc',
+    available: () => ok,
+    fields: () => JAW_COUPLING_FIELDS,
+    defaults: ctx => ({
+      ...JAW_COUPLING_DEFAULTS_BASE,
+      ...beside(ctx, 26),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [od, hl, jh, boreD, rotDeg, x, y, zz] = n(
+        v,
+        'outerDiameter', 'hubLength', 'jawHeight', 'boreDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x + rx[0] * (od / 2), y + rx[1] * (od / 2), zz + hl / 2], rx, { scale: 2, min: 18 }),
+        arrow('hubLength', [x + ry[0] * (od / 2), y + ry[1] * (od / 2), zz + hl], Z, { scale: 1, min: 6 }),
+        arrow('jawHeight', [x + rx[0] * (od * 0.42), y + rx[1] * (od * 0.42), zz + hl + jh], Z, { scale: 1, min: 4 }),
+      ];
+      if (boreD > 0) {
+        out.push(arrow('boreDiameter', [x + rx[0] * (boreD / 2), y + rx[1] * (boreD / 2), zz + hl], rx, { scale: 2, min: 0 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const [od, hl, jh, jc, jid, jfr, boreD, kwW, kwD, ssD, rot, x, y, zz] = n(
+        v,
+        'outerDiameter', 'hubLength', 'jawHeight', 'jawCount', 'jawInnerDiameter', 'jawFillRatio',
+        'boreDiameter', 'keywayWidth', 'keywayDepth', 'setScrewDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'jaw-coupling',
+        outerDiameter: od,
+        hubLength: hl,
+        jawHeight: jh,
+        jawCount: Math.round(jc),
+        jawInnerDiameter: jid,
+        jawFillRatio: jfr,
+        boreDiameter: boreD,
+        ...(boreD > 0 && kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
+        setScrewDiameter: ssD,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

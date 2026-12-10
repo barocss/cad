@@ -86,6 +86,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'geneva-wheel': 'cad-geneva-wheel',
   handwheel: 'cad-handwheel',
   bellcrank: 'cad-bellcrank',
+  'jaw-coupling': 'cad-jaw-coupling',
   't-slot-nut': 'cad-t-slot-nut',
   turnbuckle: 'cad-turnbuckle',
   'surface-patch': 'cad-surface-patch',

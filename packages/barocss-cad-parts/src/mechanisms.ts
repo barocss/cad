@@ -53,3 +53,7 @@ export {
   type TurnbuckleStyle,
   type TurnbuckleSpec,
 } from './turnbuckle.js';
+export {
+  buildJawCoupling,
+  type JawCouplingSpec,
+} from './jaw-coupling.js';

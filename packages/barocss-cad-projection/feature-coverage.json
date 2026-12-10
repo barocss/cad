@@ -158,6 +158,7 @@
     "bellcrank": "test/bellcrank.test.ts",
     "t-slot-nut": "test/t-slot-nut.test.ts",
     "clevis-fork": "test/clevis-fork.test.ts",
-    "turnbuckle": "test/turnbuckle.test.ts"
+    "turnbuckle": "test/turnbuckle.test.ts",
+    "jaw-coupling": "test/jaw-coupling.test.ts"
   }
 }
