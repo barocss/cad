@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeSystemAbcdMatrix,
+  analyzeOpticalLensAbcd,
+  type OpticalSurfaceInput,
+  type OpticalLensAbcdInput,
+  type AbcdMatrix2x2,
+  type OpticalLensAbcdResult,
+} from './analysis/optical-lens-paraxial-abcd.js';
