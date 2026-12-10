@@ -9,7 +9,7 @@ import { partBreps } from '../engine/evaluate';
 import { evaluatePlaneAlongPathNode } from '../engine/planeAlongPath';
 import { refusal } from '../engine/refusal';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, HandleSpec } from './commands';
+import type { Command, Ctx, Field, HandleSpec } from './commands';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
@@ -90,6 +90,53 @@ export function planeAlongPathCandidates(ctx: Ctx): PathCandidate[] {
   return out;
 }
 
+const PLANE_ALONG_PATH_STATIC_FIELDS: readonly Field[] = [
+  {
+    key: 'mode',
+    label: 'Position by',
+    kind: 'choice',
+    options: [
+      { value: 'ratio', label: 'Ratio (0–1)' },
+      { value: 'distance', label: 'Distance (mm)' },
+    ],
+  },
+  {
+    key: 't',
+    label: 'Ratio t',
+    kind: 'number',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    when: v => v.mode !== 'distance',
+  },
+  {
+    key: 'distanceMm',
+    label: 'Distance',
+    kind: 'mm',
+    min: 0,
+    max: CadPartLimits.length,
+    when: v => v.mode === 'distance',
+  },
+  {
+    key: 'fromEnd',
+    label: 'Measure from',
+    kind: 'choice',
+    options: [
+      { value: 'start', label: 'Start' },
+      { value: 'end', label: 'End' },
+    ],
+  },
+  {
+    key: 'flip',
+    label: 'Normal',
+    kind: 'choice',
+    options: [
+      { value: 'forward', label: 'Along tangent (+T)' },
+      { value: 'flipped', label: 'Flipped (−T)' },
+    ],
+  },
+];
+
 export const planeAlongPathCommand: Command = {
   id: 'plane-along-path',
   label: 'Plane along path',
@@ -110,50 +157,7 @@ export const planeAlongPathCommand: Command = {
         kind: 'choice',
         options: candidates.map(c => ({ value: c.value, label: c.label })),
       },
-      {
-        key: 'mode',
-        label: 'Position by',
-        kind: 'choice',
-        options: [
-          { value: 'ratio', label: 'Ratio (0–1)' },
-          { value: 'distance', label: 'Distance (mm)' },
-        ],
-      },
-      {
-        key: 't',
-        label: 'Ratio t',
-        kind: 'number',
-        min: 0,
-        max: 1,
-        step: 0.05,
-        when: v => v.mode !== 'distance',
-      },
-      {
-        key: 'distanceMm',
-        label: 'Distance',
-        kind: 'mm',
-        min: 0,
-        max: CadPartLimits.length,
-        when: v => v.mode === 'distance',
-      },
-      {
-        key: 'fromEnd',
-        label: 'Measure from',
-        kind: 'choice',
-        options: [
-          { value: 'start', label: 'Start' },
-          { value: 'end', label: 'End' },
-        ],
-      },
-      {
-        key: 'flip',
-        label: 'Normal',
-        kind: 'choice',
-        options: [
-          { value: 'forward', label: 'Along tangent (+T)' },
-          { value: 'flipped', label: 'Flipped (−T)' },
-        ],
-      },
+      ...PLANE_ALONG_PATH_STATIC_FIELDS,
     ];
   },
   defaults: ctx => {

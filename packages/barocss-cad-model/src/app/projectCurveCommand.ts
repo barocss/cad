@@ -15,6 +15,59 @@ import type { Command, Ctx, EdgeSel, FaceSel, Field, Values } from './commands';
 
 const HINT = 'Project a 2D sketch or curve onto one or more faces (planar, cylindrical, conical, spherical, or lofted NURBS) to create an associative 3D curve lying on the surface.';
 const MAX_FACES = 64;
+const OK = { ok: true as const };
+const PROJECT_CURVE_CHANGED = { ok: false as const, reason: 'The projected curve feature changed. Select it again.' };
+const NO_NAMED_FACE_ERROR = { error: 'Pick a named face on the body.' } as const;
+const PICK_TARGET_STEP = { label: 'Target faces', text: 'Click one or more faces on a body', done: false } as const;
+const PROJECT_MODE_FIELD: Field = {
+  key: 'mode',
+  label: 'Projection mode',
+  kind: 'choice',
+  options: [
+    { value: 'along-direction', label: 'Along direction' },
+    { value: 'closest-point', label: 'Closest point' },
+  ],
+};
+const PROJECT_DIR_SOURCE_FIELD: Field = {
+  key: 'dirSource',
+  label: 'Direction',
+  kind: 'choice',
+  options: [
+    { value: 'sketch-normal', label: 'Sketch normal' },
+    { value: 'custom', label: 'Custom vector' },
+  ],
+  when: v => v.mode === 'along-direction',
+};
+const PROJECT_TRIM_FIELD: Field = {
+  key: 'trimToFace',
+  label: 'Boundary handling',
+  kind: 'choice',
+  options: [
+    { value: 'yes', label: 'Trim at face boundary' },
+    { value: 'no', label: 'Require full face' },
+  ],
+};
+const PROJECT_REPICK_FIELD: Field = {
+  key: 'repick',
+  label: 'Target faces',
+  kind: 'choice',
+  options: [
+    { value: 'keep', label: 'Keep current' },
+    { value: 'pick', label: 'Click faces to update' },
+  ],
+};
+const makeDirFields = (hasSketch: boolean): readonly Field[] => {
+  const when = (v: Values) => v.mode === 'along-direction' && (!hasSketch || v.dirSource === 'custom');
+  return [
+    { key: 'dirX', label: 'Direction X', kind: 'number', step: 0.1, when },
+    { key: 'dirY', label: 'Direction Y', kind: 'number', step: 0.1, when },
+    { key: 'dirZ', label: 'Direction Z', kind: 'number', step: 0.1, when },
+  ];
+};
+const PROJECT_FIELDS_SKETCH_CREATE: readonly Field[] = [PROJECT_MODE_FIELD, PROJECT_DIR_SOURCE_FIELD, ...makeDirFields(true), PROJECT_TRIM_FIELD];
+const PROJECT_FIELDS_SKETCH_EDIT: readonly Field[] = [...PROJECT_FIELDS_SKETCH_CREATE, PROJECT_REPICK_FIELD];
+const PROJECT_FIELDS_CURVE_CREATE: readonly Field[] = [PROJECT_MODE_FIELD, ...makeDirFields(false), PROJECT_TRIM_FIELD];
+const PROJECT_FIELDS_CURVE_EDIT: readonly Field[] = [...PROJECT_FIELDS_CURVE_CREATE, PROJECT_REPICK_FIELD];
 
 interface FaceTargetPick {
   parent: BodyRef;
@@ -111,71 +164,9 @@ export function projectCurvePicksOf(values: Values): FaceTargetPick | null {
   return parseTarget(values.target);
 }
 
-function fieldsOf(hasSketch: boolean, edit: boolean): Field[] {
-  return [
-    {
-      key: 'mode',
-      label: 'Projection mode',
-      kind: 'choice',
-      options: [
-        { value: 'along-direction', label: 'Along direction' },
-        { value: 'closest-point', label: 'Closest point' },
-      ],
-    },
-    ...(hasSketch
-      ? [{
-          key: 'dirSource',
-          label: 'Direction',
-          kind: 'choice' as const,
-          options: [
-            { value: 'sketch-normal', label: 'Sketch normal' },
-            { value: 'custom', label: 'Custom vector' },
-          ],
-          when: (v: Values) => v.mode === 'along-direction',
-        }]
-      : []),
-    {
-      key: 'dirX',
-      label: 'Direction X',
-      kind: 'number',
-      step: 0.1,
-      when: v => v.mode === 'along-direction' && (!hasSketch || v.dirSource === 'custom'),
-    },
-    {
-      key: 'dirY',
-      label: 'Direction Y',
-      kind: 'number',
-      step: 0.1,
-      when: v => v.mode === 'along-direction' && (!hasSketch || v.dirSource === 'custom'),
-    },
-    {
-      key: 'dirZ',
-      label: 'Direction Z',
-      kind: 'number',
-      step: 0.1,
-      when: v => v.mode === 'along-direction' && (!hasSketch || v.dirSource === 'custom'),
-    },
-    {
-      key: 'trimToFace',
-      label: 'Boundary handling',
-      kind: 'choice',
-      options: [
-        { value: 'yes', label: 'Trim at face boundary' },
-        { value: 'no', label: 'Require full face' },
-      ],
-    },
-    ...(edit
-      ? [{
-          key: 'repick',
-          label: 'Target faces',
-          kind: 'choice' as const,
-          options: [
-            { value: 'keep', label: 'Keep current' },
-            { value: 'pick', label: 'Click faces to update' },
-          ],
-        }]
-      : []),
-  ];
+function fieldsOf(hasSketch: boolean, edit: boolean): readonly Field[] {
+  if (hasSketch) return edit ? PROJECT_FIELDS_SKETCH_EDIT : PROJECT_FIELDS_SKETCH_CREATE;
+  return edit ? PROJECT_FIELDS_CURVE_EDIT : PROJECT_FIELDS_CURVE_CREATE;
 }
 
 function parseDirection(v: Values, hasSketch: boolean): [number, number, number] | undefined {
@@ -197,7 +188,7 @@ function pickTargetFace(
   const body = ctx.bodies[hit.face.body];
   if (!body) return null;
   const added = faceNamesFromPick(body, hit.face.face);
-  if (!added.length) return { error: 'Pick a named face on the body.' };
+  if (!added.length) return NO_NAMED_FACE_ERROR;
   const parent = refOf(body);
   const current = parseTarget(v.target);
   const sameBody = current && current.parent.node === parent.node && current.parent.side === parent.side;
@@ -215,7 +206,7 @@ function pickTargetFace(
 
 function targetStepText(ctx: Ctx, target: FaceTargetPick | null): { label: string; text: string; done: boolean } {
   if (!target || !target.faces.length) {
-    return { label: 'Target faces', text: 'Click one or more faces on a body', done: false };
+    return PICK_TARGET_STEP;
   }
   const key = bodyKeyFor(ctx.doc.nodes, target.parent.node, target.parent.side);
   return {
@@ -235,7 +226,7 @@ export const projectCurveCommand: Command = {
   available: ctx => {
     const src = selectedCurveSource(ctx);
     if (typeof src === 'string') return { ok: false, reason: src };
-    return { ok: true };
+    return OK;
   },
   fields: ctx => {
     const src = selectedCurveSource(ctx);
@@ -313,13 +304,13 @@ export class ProjectCurveEdit implements Command {
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string } {
     try {
       this.node(ctx);
-      return { ok: true };
+      return OK;
     } catch {
-      return { ok: false, reason: 'The projected curve feature changed. Select it again.' };
+      return PROJECT_CURVE_CHANGED;
     }
   }
 
-  fields(ctx: Ctx): Field[] {
+  fields(ctx: Ctx): readonly Field[] {
     const n = this.node(ctx);
     return fieldsOf(n.sketch !== undefined, true);
   }

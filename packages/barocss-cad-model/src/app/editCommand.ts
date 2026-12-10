@@ -271,7 +271,7 @@ export function fastenerHistoryEdit(index: number, nodes: readonly ModelNode[], 
     && ctx.doc.fastenerSizes === rows.fastenerSizes;
   const command: Command = { ...edit,
     fields: edit.fields && ((ctx, values) => edit.fields!(ctx, values).filter(field => field.key !== 'insert')),
-    available: ctx => owns(ctx) ? edit.available(ctx) : { ok: false, reason: 'The saved fastener source changed. Open its History again.' },
+    available: ctx => owns(ctx) ? edit.available(ctx) : FASTENER_SOURCE_CHANGED,
     build: (ctx, values) => {
       if (!owns(ctx)) throw refusal('VALUE', 'The saved fastener source changed. Open its History again.');
       if (values.insert === 'instance') throw refusal('VALUE', 'Edit this saved fastener in its current part. Inserting an assembly instance is a separate command.');
@@ -280,6 +280,7 @@ export function fastenerHistoryEdit(index: number, nodes: readonly ModelNode[], 
   return { command, ownerIndex, startIndex };
 }
 
+const FASTENER_SOURCE_CHANGED = { ok: false as const, reason: 'The saved fastener source changed. Open its History again.' };
 const primitiveMinima = { box: { w: 1, d: 1, h: 1 }, cylinder: { r: 0.5, h: 1 } };
 
 function isEditablePrimitive(nodes: readonly ModelNode[], sketchIndex: number, command: keyof typeof primitiveMinima): boolean {

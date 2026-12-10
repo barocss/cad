@@ -161,6 +161,9 @@ function preserveFollowingOffsetRecipes(doc: StudioDoc, index: number): StudioDo
   return doc;
 }
 
+const OFFSET_FACE_OK = { ok: true as const };
+const OFFSET_FACE_STALE = { ok: false as const, reason: 'Open the current Offset face in History again.' };
+
 /** Edit the direct native operation or rebuild the legacy cap recipe at its original History slot. */
 export function editSavedOffsetFaceCommand(doc: StudioDoc, index: number): Command | null {
   const direct = directOffsetAt(doc, index);
@@ -187,7 +190,7 @@ export function editSavedOffsetFaceCommand(doc: StudioDoc, index: number): Comma
   };
   if (direct) return {
     id: OFFSET_FACE_EDIT, label: 'Edit Offset face', icon: 'cad-extrude', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Offset face in History again.' },
+    available: ctx => ctx.doc === doc ? OFFSET_FACE_OK : OFFSET_FACE_STALE,
     fields: () => offsetFields(allowPlane),
     defaults: ctx => {
       if (!allowPlane) return { d: direct.distance ?? 2 };
@@ -245,7 +248,7 @@ export function editSavedOffsetFaceCommand(doc: StudioDoc, index: number): Comma
   let checked = false, last: { distance: number; doc: StudioDoc } | undefined;
   return {
     id: OFFSET_FACE_EDIT, label: 'Edit Offset face', icon: 'cad-extrude', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Offset face in History again.' },
+    available: ctx => ctx.doc === doc ? OFFSET_FACE_OK : OFFSET_FACE_STALE,
     fields: () => offsetFields(false),
     defaults: () => ({ d: saved.d }),
     steps: (ctx, values) => [{ label: 'Face', text: describe(getSource, saved.face), done: true }, ...(offsetFaceCommand.steps?.(ctx, values).filter(step => step.label !== 'Face') ?? [])],
