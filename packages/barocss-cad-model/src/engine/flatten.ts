@@ -250,6 +250,10 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       parent: ref(node.parent),
       face: name(node.face),
     };
+    case 'sheet-flat-cut': return {
+      ...node,
+      parent: ref(node.parent),
+    };
     case 'sheet-dimple': return {
       ...node,
       parent: ref(node.parent),

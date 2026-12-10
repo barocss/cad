@@ -784,6 +784,19 @@ export const SheetLanceTabNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const SheetFlatCutNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-flat-cut'),
+  parent: BodyRefSchema,
+  shape: z.enum(['circle', 'rectangle', 'slot']),
+  center: Dim2Schema,
+  diameter: DimSchema.optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  length: DimSchema.optional(),
+  angleDeg: FiniteNumberSchema.optional(),
+  fixedFace: z.string().min(1).optional(),
+});
+
 export const SheetDimpleNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-dimple'),
   parent: BodyRefSchema,
@@ -1594,6 +1607,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetCardGuideNodeSchema,
   SheetHalfShearNodeSchema,
   SheetLanceTabNodeSchema,
+  SheetFlatCutNodeSchema,
   SheetDimpleNodeSchema,
   SheetConvertNodeSchema,
   SheetGussetNodeSchema,

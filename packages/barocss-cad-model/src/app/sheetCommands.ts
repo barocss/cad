@@ -1151,6 +1151,22 @@ const SHEET_LANCE_TAB_FIELDS: readonly Field[] = [
   { key: 'u', label: 'Centre U', kind: 'mm', step: 1 },
   { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
 ];
+const SHEET_FLAT_CUT_SHAPE_OPTIONS = [
+  { value: 'circle', label: 'Round hole' },
+  { value: 'rectangle', label: 'Rectangle cutout' },
+  { value: 'slot', label: 'Stadium slot' },
+] as const;
+const SHEET_FLAT_CUT_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Cut shape', kind: 'choice', options: SHEET_FLAT_CUT_SHAPE_OPTIONS },
+  { key: 'diameter', label: 'Diameter', kind: 'mm', min: 2, max: 200, step: 1, when: v => v.shape === 'circle' || !v.shape },
+  { key: 'length', label: 'Slot length', kind: 'mm', min: 4, max: 240, step: 1, when: v => v.shape === 'slot' },
+  { key: 'width', label: 'Width', kind: 'mm', min: 2, max: 200, step: 1, when: v => v.shape === 'rectangle' || v.shape === 'slot' },
+  { key: 'height', label: 'Height', kind: 'mm', min: 2, max: 200, step: 1, when: v => v.shape === 'rectangle' },
+  { key: 'angleDeg', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15, when: v => v.shape === 'rectangle' || v.shape === 'slot' },
+  { key: 'u', label: 'Flat X', kind: 'mm', step: 0.5 },
+  { key: 'v', label: 'Flat Y', kind: 'mm', step: 0.5 },
+];
+const SHEET_FLAT_CUT_NO_SHEET = no('Select a sheet-metal body or face to cut across its flat pattern and refold.');
 
 const SHEET_KNOCKOUT_FIELDS: readonly Field[] = [
   { key: 'diameter', label: 'Diameter', kind: 'mm', min: 6, step: 1 },
@@ -1547,6 +1563,176 @@ export const sheetLanceTabCommand: Command = {
       ...(angle !== 0 ? { angle } : {}),
     };
     return withNode(ctx.doc, node);
+  },
+};
+
+function sheetFlatCutPick(ctx: Parameters<Command['available']>[0]): { body: BodyResult; faceName?: string } | null {
+  if (ctx.selection.faces.length === 1) {
+    const sel = ctx.selection.faces[0];
+    const body = ctx.bodies[sel.body];
+    if (body?.sheet) {
+      const face = body.mesh.faces[sel.face];
+      return { body, faceName: face?.nativePlaneName ?? face?.name.split('+')[0] };
+    }
+  }
+  if (ctx.selection.bodies.length === 1) {
+    const body = ctx.bodies[ctx.selection.bodies[0]];
+    if (body?.sheet) return { body };
+  }
+  const sheetBodies = ctx.bodies.filter(b => Boolean(b.sheet));
+  if (sheetBodies.length === 1) return { body: sheetBodies[0] };
+  return null;
+}
+
+function flatCutRefFrame(body: BodyResult): { origin: Vec3; e1: Vec3; e2: Vec3; n: Vec3 } {
+  const want = body.flat?.fixedFace?.split('#')[0];
+  let best = body.mesh.faces.find(f => f.kind === 'plane' && want && (f.nativePlaneName === want || f.name.split('+')[0].split('#')[0] === want));
+  if (!best) best = body.mesh.faces.find(f => f.kind === 'plane');
+  const n = unitVec(best?.exact?.kind === 'plane' ? best.exact.n : best?.normal ?? [0, 0, 1]);
+  let e1 = sub([1, 0, 0], scale(n, n[0]));
+  if (len(e1) < 0.5) e1 = sub([0, 1, 0], scale(n, n[1]));
+  e1 = unitVec(e1);
+  const e2 = unitVec(cross(n, e1));
+  const box = body.mesh.bounds;
+  const faceO = best?.exact?.kind === 'plane' ? best.exact.o : (best?.centroid ?? [box.min[0], box.min[1], box.max[2]]);
+  const planeD = dot(faceO, n);
+  const basePt: Vec3 = [box.min[0], box.min[1], box.min[2]];
+  const shiftN = planeD - dot(basePt, n);
+  const origin = add(basePt, scale(n, shiftN));
+  return { origin, e1, e2, n };
+}
+
+/**
+ * Simultaneous Sheet-Metal Flat Cut (#2988 / #2213): unfolds the sheet body into flat-pattern coordinates,
+ * punches a round, rectangular, or stadium slot opening (including right across bend zones), and refolds to 3D.
+ */
+export const sheetFlatCutCommand: Command = {
+  id: 'sheet-flat-cut', label: 'Flat Cut', icon: 'cad-sheet-flat-cut', group: 'modify',
+  keywords: 'sheet metal flat cut unfold refold across bend slot hole cutout simultaneous pattern',
+  hint: 'Unfold a bent sheet-metal body, cut a circle, rectangle, or slot across flat faces or bend lines, and refold cleanly into 3D',
+  available: ctx => sheetFlatCutPick(ctx) ? ok : SHEET_FLAT_CUT_NO_SHEET,
+  fields: () => SHEET_FLAT_CUT_FIELDS,
+  defaults: ctx => {
+    const p = sheetFlatCutPick(ctx);
+    const flat = p?.body.flat;
+    let u = 25;
+    let vv = 20;
+    if (flat && flat.bends.length > 0) {
+      const b = flat.bends[0];
+      u = Math.round(((b.centre[0][0] + b.centre[1][0]) / 2) * 2) / 2;
+      vv = Math.round(((b.centre[0][1] + b.centre[1][1]) / 2) * 2) / 2;
+    } else if (flat) {
+      u = Math.round(((flat.box.min[0] + flat.box.max[0]) / 2) * 2) / 2;
+      vv = Math.round(((flat.box.min[1] + flat.box.max[1]) / 2) * 2) / 2;
+    } else if (p) {
+      const box = p.body.mesh.bounds;
+      u = Math.round(((box.max[0] - box.min[0]) / 2) * 2) / 2;
+      vv = Math.round(((box.max[1] - box.min[1]) / 2) * 2) / 2;
+    }
+    return {
+      shape: 'circle',
+      diameter: 12,
+      length: 18,
+      width: 10,
+      height: 10,
+      angleDeg: 0,
+      u,
+      v: vv,
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetFlatCutPick(ctx);
+    if (!p) return [];
+    const u = Number(v.u), vv = Number(v.v);
+    const shape = v.shape === 'rectangle' || v.shape === 'slot' ? v.shape : 'circle';
+    const diameter = Number(v.diameter ?? 12);
+    const length = Number(v.length ?? 18);
+    const width = Number(v.width ?? 10);
+    const height = Number(v.height ?? 10);
+    const ang = (Number(v.angleDeg ?? 0) * Math.PI) / 180;
+    if (![u, vv, diameter, length, width, height, ang].every(Number.isFinite)) return [];
+    const { origin, e1, e2 } = flatCutRefFrame(p.body);
+    const flatMin = p.body.flat?.box.min ?? [0, 0];
+    const c = add(add(origin, scale(e1, u - flatMin[0])), scale(e2, vv - flatMin[1]));
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const rotU: Vec3 = [
+      e1[0] * cs + e2[0] * sn,
+      e1[1] * cs + e2[1] * sn,
+      e1[2] * cs + e2[2] * sn,
+    ];
+    const rotV: Vec3 = [
+      -e1[0] * sn + e2[0] * cs,
+      -e1[1] * sn + e2[1] * cs,
+      -e1[2] * sn + e2[2] * cs,
+    ];
+    const out: HandleSpec[] = [
+      { key: 'u', at: c, dir: e1, pair: { key: 'v', dir: e2 } },
+    ];
+    if (shape === 'circle') {
+      out.push({ key: 'diameter', at: add(c, scale(e1, diameter / 2)), dir: e1, scale: 2, min: 2, max: 200, step: 1 });
+    } else if (shape === 'rectangle') {
+      out.push(
+        { key: 'width', at: add(c, scale(rotU, width / 2)), dir: rotU, scale: 2, min: 2, max: 200, step: 1 },
+        { key: 'height', at: add(c, scale(rotV, height / 2)), dir: rotV, scale: 2, min: 2, max: 200, step: 1 },
+      );
+    } else {
+      out.push(
+        { key: 'length', at: add(c, scale(rotU, length / 2)), dir: rotU, scale: 2, min: 4, max: 240, step: 1 },
+        { key: 'width', at: add(c, scale(rotV, width / 2)), dir: rotV, scale: 2, min: 2, max: 200, step: 1 },
+      );
+    }
+    return out;
+  },
+  steps: ctx => {
+    const p = sheetFlatCutPick(ctx);
+    return [{ label: 'Sheet', text: p ? `${p.body.key}${p.body.flat?.bends.length ? ` (${p.body.flat.bends.length} bend${p.body.flat.bends.length > 1 ? 's' : ''})` : ''}` : 'pick a sheet-metal body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetFlatCutPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Select a sheet-metal body to apply a Flat Cut.');
+    const shape = v.shape === 'rectangle' || v.shape === 'slot' ? v.shape : 'circle';
+    const u = Number(v.u), vv = Number(v.v);
+    const angleDeg = Number(v.angleDeg ?? 0);
+    if (!Number.isFinite(u) || !Number.isFinite(vv)) {
+      throw refusal('SHEET_VALUE', 'Give finite flat-pattern X/Y coordinates.');
+    }
+    if (shape === 'circle') {
+      const diameter = Number(v.diameter);
+      if (!(diameter >= 2)) throw refusal('SHEET_VALUE', 'Flat cut diameter must be at least 2 mm.');
+      return withNode(ctx.doc, {
+        kind: 'sheet-flat-cut',
+        parent: refOf(p.body),
+        shape: 'circle',
+        center: [u, vv],
+        diameter,
+      });
+    }
+    if (shape === 'rectangle') {
+      const width = Number(v.width), height = Number(v.height);
+      if (!(width >= 2 && height >= 2)) throw refusal('SHEET_VALUE', 'Flat cut rectangle width and height must be at least 2 mm.');
+      return withNode(ctx.doc, {
+        kind: 'sheet-flat-cut',
+        parent: refOf(p.body),
+        shape: 'rectangle',
+        center: [u, vv],
+        width,
+        height,
+        ...(angleDeg !== 0 ? { angleDeg } : {}),
+      });
+    }
+    const length = Number(v.length), width = Number(v.width);
+    if (!(length >= 4 && width >= 2 && length >= width)) {
+      throw refusal('SHEET_VALUE', 'Flat cut slot requires length ≥ width ≥ 2 mm and length ≥ 4 mm.');
+    }
+    return withNode(ctx.doc, {
+      kind: 'sheet-flat-cut',
+      parent: refOf(p.body),
+      shape: 'slot',
+      center: [u, vv],
+      length,
+      width,
+      ...(angleDeg !== 0 ? { angleDeg } : {}),
+    });
   },
 };
 
@@ -2161,4 +2347,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetHalfShearCommand, sheetLanceTabCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetHalfShearCommand, sheetLanceTabCommand, sheetFlatCutCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

@@ -1262,6 +1262,18 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       angle?: number;
     }
   | {
+      kind: 'sheet-flat-cut';
+      parent: BodyRef;
+      shape: 'circle' | 'rectangle' | 'slot';
+      center: [Dim, Dim];
+      diameter?: Dim;
+      width?: Dim;
+      height?: Dim;
+      length?: Dim;
+      angleDeg?: number;
+      fixedFace?: string;
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;
