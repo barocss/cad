@@ -45,6 +45,20 @@ const VIEW_PLANE_TOL = 1e-6;
 const MIN_SIN_ANGLE = 1e-3;
 const MIN_LENGTH = 1e-4;
 const MAX_EXTENSION_FACTOR = 100;
+const EMPTY_VIRTUAL_SHARPS: readonly DrawingVirtualSharp[] = [];
+const ERR_VS_ORTHO_ONLY = { ok: false, reason: 'Virtual sharps are supported only on ordinary front, top, and right views.' } as const;
+const ERR_VS_SILHOUETTE = { ok: false, reason: 'Silhouettes are not supported for virtual sharps. Select two straight edges.' } as const;
+const ERR_VS_NOT_LINE = { ok: false, reason: 'Select a visible straight edge. Curves and arcs are not supported for virtual sharps.' } as const;
+const ERR_VS_ZERO_LEN = { ok: false, reason: 'The selected straight edge has zero or invalid length.' } as const;
+const ERR_VS_NOT_PARALLEL_VIEW = { ok: false, reason: 'Select a straight edge parallel to this view plane.' } as const;
+const ERR_VS_NOT_VISIBLE = { ok: false, reason: 'Select a visible straight edge in this view.' } as const;
+const ERR_VS_SAME_BODY = { ok: false, reason: 'Both straight edges must belong to the same body.' } as const;
+const ERR_VS_SAME_DEPTH = { ok: false, reason: 'The two straight edges do not lie in the same 3D depth plane.' } as const;
+const ERR_VS_PARALLEL = { ok: false, reason: 'Parallel, collinear, or near-parallel edges do not define a virtual sharp.' } as const;
+const ERR_VS_PARALLEL_VIEW = { ok: false, reason: 'The two straight edges are parallel in this view.' } as const;
+const ERR_VS_NONFINITE = { ok: false, reason: 'The intersection of the two edges is not finite.' } as const;
+const ERR_VS_ALREADY_MEET = { ok: false, reason: 'These edges already meet or cross directly. Select two separated edges (e.g. around a chamfer or fillet).' } as const;
+const ERR_VS_TOO_FAR = { ok: false, reason: 'The extended intersection is too far away from the selected edges.' } as const;
 
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -82,7 +96,7 @@ function isVisibleStraightLine(pr: BrepProjection, edge: ProjectedEdge): boolean
 }
 
 /** Generate the next unused virtual sharp ID (`vs1`, `vs2`, ...). */
-export function newVirtualSharpId(existing: readonly DrawingVirtualSharp[] = []): string {
+export function newVirtualSharpId(existing: readonly DrawingVirtualSharp[] = EMPTY_VIRTUAL_SHARPS): string {
   return nextFreeId('vs', new Set(existing.map(item => item.id)));
 }
 
@@ -93,26 +107,26 @@ export function pickVirtualSharpEdge(
   view: string,
 ): VirtualSharpEdgePickResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Virtual sharps are supported only on ordinary front, top, and right views.' };
+    return ERR_VS_ORTHO_ONLY;
   }
   if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for virtual sharps. Select two straight edges.' };
+    return ERR_VS_SILHOUETTE;
   }
   if (edge.kind !== 'line' || !edge.ends) {
-    return { ok: false, reason: 'Select a visible straight edge. Curves and arcs are not supported for virtual sharps.' };
+    return ERR_VS_NOT_LINE;
   }
   const [p0, p1] = edge.ends;
   const len3 = dist3(p0, p1);
   if (!Number.isFinite(len3) || len3 <= MIN_LENGTH) {
-    return { ok: false, reason: 'The selected straight edge has zero or invalid length.' };
+    return ERR_VS_ZERO_LEN;
   }
   const d3 = sub3(p1, p0);
   const u3: Vec3 = [d3[0] / len3, d3[1] / len3, d3[2] / len3];
   if (Math.abs(dot(u3, pr.toward)) > VIEW_PLANE_TOL) {
-    return { ok: false, reason: 'Select a straight edge parallel to this view plane.' };
+    return ERR_VS_NOT_PARALLEL_VIEW;
   }
   if (!isVisibleStraightLine(pr, edge)) {
-    return { ok: false, reason: 'Select a visible straight edge in this view.' };
+    return ERR_VS_NOT_VISIBLE;
   }
   return {
     ok: true,
@@ -201,7 +215,7 @@ export function resolveVirtualSharpInProjection(
   if (!r2.ok) return r2;
 
   if (bodyPrefixOf(r1.edge.name) !== bodyPrefixOf(r2.edge.name)) {
-    return { ok: false, reason: 'Both straight edges must belong to the same body.' };
+    return ERR_VS_SAME_BODY;
   }
 
   const maxLen = Math.max(r1.length, r2.length);
@@ -211,14 +225,14 @@ export function resolveVirtualSharpInProjection(
   const depth1 = dot(mid3(r1.p0, r1.p1), pr.toward);
   const depth2 = dot(mid3(r2.p0, r2.p1), pr.toward);
   if (Math.abs(depth1 - depth2) > geomTol) {
-    return { ok: false, reason: 'The two straight edges do not lie in the same 3D depth plane.' };
+    return ERR_VS_SAME_DEPTH;
   }
 
   // Reject parallel, collinear, and ill-conditioned near-parallel lines.
   const cross = cross3(r1.unit, r2.unit);
   const sinAngle = Math.hypot(cross[0], cross[1], cross[2]);
   if (sinAngle < MIN_SIN_ANGLE) {
-    return { ok: false, reason: 'Parallel, collinear, or near-parallel edges do not define a virtual sharp.' };
+    return ERR_VS_PARALLEL;
   }
 
   // Solve 2D line intersection in view coordinates (guaranteed coplanar at depth1 == depth2).
@@ -230,12 +244,12 @@ export function resolveVirtualSharpInProjection(
   const d2: XY = [b2[0] - b1[0], b2[1] - b1[1]];
   const denom = d1[0] * d2[1] - d1[1] * d2[0];
   if (Math.abs(denom) <= 1e-9 * Math.hypot(d1[0], d1[1]) * Math.hypot(d2[0], d2[1])) {
-    return { ok: false, reason: 'The two straight edges are parallel in this view.' };
+    return ERR_VS_PARALLEL_VIEW;
   }
   const diff: XY = [b1[0] - a1[0], b1[1] - a1[1]];
   const t1 = (diff[0] * d2[1] - diff[1] * d2[0]) / denom;
   if (!Number.isFinite(t1)) {
-    return { ok: false, reason: 'The intersection of the two edges is not finite.' };
+    return ERR_VS_NONFINITE;
   }
 
   // Reconstruct exact 3D intersection along edge 1's infinite line.
@@ -251,10 +265,10 @@ export function resolveVirtualSharpInProjection(
   const distToSeg1 = distPointToSegment3(point3, r1.p0, r1.p1);
   const distToSeg2 = distPointToSegment3(point3, r2.p0, r2.p1);
   if (distToSeg1 <= geomTol || distToSeg2 <= geomTol) {
-    return { ok: false, reason: 'These edges already meet or cross directly. Select two separated edges (e.g. around a chamfer or fillet).' };
+    return ERR_VS_ALREADY_MEET;
   }
   if (Math.max(distToSeg1, distToSeg2) > MAX_EXTENSION_FACTOR * Math.max(1, maxLen)) {
-    return { ok: false, reason: 'The extended intersection is too far away from the selected edges.' };
+    return ERR_VS_TOO_FAR;
   }
 
   const pickNearEnd = (e0: XY, e1: XY): XY =>
@@ -286,7 +300,7 @@ export function resolveVirtualSharp(
   view: string,
 ): VirtualSharpResolveResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Virtual sharps are supported only on ordinary front, top, and right views.' };
+    return ERR_VS_ORTHO_ONLY;
   }
   return resolveVirtualSharpInProjection(pr, firstRef, secondRef);
 }
