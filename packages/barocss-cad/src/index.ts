@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeHydraulicFracture,
+  type HydraulicFractureModel,
+  type HydraulicFractureInput,
+  type HydraulicFractureResult,
+} from './analysis/hydraulic-fracturing-pkn.js';
