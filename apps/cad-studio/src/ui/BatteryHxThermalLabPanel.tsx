@@ -7,6 +7,7 @@ import type {
 } from '@barocss/cad-cae/multiphysics';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -37,6 +38,7 @@ import {
   type TecPresetId,
 } from './tecHeatPipePanelModel';
 import { PheRadiationThermalSection } from './PheRadiationThermalSection';
+import { ThermalLbmCfdSection } from './ThermalLbmCfdSection';
 
 export interface BatteryHxThermalLabPanelProps {
   readonly doc: StudioDoc;
@@ -47,6 +49,7 @@ type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe' | 'phe-rad';
 
 export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) {
   const [tab, setTab] = useState<ThermalTab>('battery-pack');
+  const [hxSubMode, setHxSubMode] = useState<'lmtd' | 'thermal-cfd'>('lmtd');
 
   // EV Battery Pack inputs
   const initBat = BATTERY_PACK_PRESETS[0];
@@ -411,7 +414,30 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
         </div>
       ) : tab === 'heat-exchanger' ? (
         <div className="flex flex-col gap-2.5" data-hx-lmtd-panel="true">
-          <InspectorSection
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={hxSubMode === 'lmtd' ? 'secondary' : 'outline'}
+              onClick={() => setHxSubMode('lmtd')}
+              data-cad-tab="hx-sub-lmtd"
+            >
+              HX LMTD
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={hxSubMode === 'thermal-cfd' ? 'secondary' : 'outline'}
+              onClick={() => setHxSubMode('thermal-cfd')}
+              data-cad-tab="hx-sub-thermal-cfd"
+            >
+              3D Thermal / CFD
+            </Button>
+          </div>
+          {hxSubMode === 'thermal-cfd' ? (
+            <ThermalLbmCfdSection />
+          ) : (
+            <InspectorSection
             title="ASME TEMA Heat Exchanger LMTD"
             meta={
               hxRes ? (
@@ -541,6 +567,7 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
               </MetricGrid>
             )}
           </InspectorSection>
+          )}
         </div>
       ) : tab === 'tec-pipe' ? (
         <div className="flex flex-col gap-2.5" data-tec-heatpipe-panel="true">
