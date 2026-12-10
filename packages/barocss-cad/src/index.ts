@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHammerschmidtDepressionC,
+  analyzeGasHydrateHammerschmidt,
+  type HydrateInhibitorType,
+  type GasHydrateHammerschmidtInput,
+  type GasHydrateHammerschmidtResult,
+} from './analysis/petroleum-gas-hydrate-hammerschmidt.js';
