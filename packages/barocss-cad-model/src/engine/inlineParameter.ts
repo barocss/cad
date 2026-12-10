@@ -79,6 +79,27 @@ const PURE_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const UNIT_LITERAL_RE = /(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*(mm|cm|m|inches|inch|in|ft|deg|rad|°|")(?![A-Za-z0-9_])/gi;
 const TRAILING_OUTER_UNIT_RE = /^\s*(.+?)(?:(?:\s+|(?<=\)))(mm|cm|m|inches|inch|in|ft|deg|rad)|\s*(°|"))\s*$/i;
 const ASSIGNMENT_RE = /^([^=<>!]+)=(?!=)(.+)$/;
+const PARSE_EXPR_OPTIONS = { maxLength: 256, maxTokens: 96, maxDepth: 16 } as const;
+const TRIG_FN_MAP: Readonly<Record<string, (x: number) => number>> = {
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: x => (Math.abs(Math.cos(x)) <= 1e-12 ? NaN : Math.tan(x)),
+  sinh: Math.sinh,
+  cosh: Math.cosh,
+  tanh: Math.tanh,
+};
+
+const ERR_EMPTY_PARAM_NAME = { ok: false, code: 'PARAMETER_NAME', error: 'Enter a parameter name before "=".' } as const;
+const ERR_EMPTY_EXPR = { ok: false, code: 'SYNTAX', error: 'Enter a value or expression.' } as const;
+const ERR_ADD_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Incompatible units in expression: cannot combine linear and angle values.' } as const;
+const ERR_MUL_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Incompatible units in multiplication.' } as const;
+const ERR_MUL_ANGLES = { ok: false, code: 'UNIT_MISMATCH', error: 'Cannot multiply two angle values.' } as const;
+const ERR_DIV_ZERO = { ok: false, code: 'EVALUATION', error: 'Cannot divide by zero.' } as const;
+const ERR_DIV_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Incompatible units in division.' } as const;
+const ERR_EXP_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Exponent must be unitless.' } as const;
+const ERR_OUT_OF_RANGE = { ok: false, code: 'EVALUATION', error: 'Result is out of range.' } as const;
+const ERR_UNSUPPORTED_OP = { ok: false, code: 'SYNTAX', error: 'Unsupported operator.' } as const;
+const ERR_EMPTY_INPUT: InlineInputParseResult = { kind: 'empty', error: 'Enter a numeric value or expression.' };
 
 type EvalUnit = DimensionUnitKind | 'neutral';
 
@@ -103,7 +124,7 @@ export function validateInlineParameterName(
 ): { ok: true; name: string } | { ok: false; code: InlineInputErrorCode; error: string } {
   const name = rawName.trim();
   if (!name) {
-    return { ok: false, code: 'PARAMETER_NAME', error: 'Enter a parameter name before "=". ' .trim() };
+    return ERR_EMPTY_PARAM_NAME;
   }
   if (!PARAMETER_NAME.test(name)) {
     return {
@@ -278,7 +299,7 @@ export function evaluateInlineExpression(
   | { ok: false; code: InlineInputErrorCode; error: string } {
   const text = raw.trim();
   if (!text) {
-    return { ok: false, code: 'SYNTAX', error: 'Enter a value or expression.' };
+    return ERR_EMPTY_EXPR;
   }
   // Handle parenthesized or identifier/formula expressions with a trailing outer unit suffix like `(pi / 2) rad` or `W in`.
   const unitLitScan = new RegExp(UNIT_LITERAL_RE.source, 'i');
@@ -292,7 +313,7 @@ export function evaluateInlineExpression(
     const outerKind: 'linear' | 'angle' = isLinearOuter ? 'linear' : 'angle';
     const unitMismatch = checkUnitCompatibility(outerKind, options.unitKind);
     if (unitMismatch) return { ok: false, code: 'UNIT_MISMATCH', error: unitMismatch };
-    const innerParsed = parseSafeExpression(innerText, { maxLength: 256, maxTokens: 96, maxDepth: 16 });
+    const innerParsed = parseSafeExpression(innerText, PARSE_EXPR_OPTIONS);
     if (innerParsed) {
       const innerEval = evaluateInlineExpression(innerText, scope, {
         ...options,
@@ -314,7 +335,7 @@ export function evaluateInlineExpression(
     }
   }
   const { rewritten, literals, hasUnits } = preprocessUnitLiterals(text);
-  const parsed = parseSafeExpression(rewritten, { maxLength: 256, maxTokens: 96, maxDepth: 16 });
+  const parsed = parseSafeExpression(rewritten, PARSE_EXPR_OPTIONS);
   if (!parsed) {
     return { ok: false, code: 'SYNTAX', error: `Invalid expression syntax: "${text}".` };
   }
@@ -375,11 +396,7 @@ export function evaluateInlineExpression(
         if (node.op === '+' || node.op === '-') {
           const combined = combineAdditiveUnit(left.unit, right.unit);
           if (!combined) {
-            return {
-              ok: false,
-              code: 'UNIT_MISMATCH',
-              error: 'Incompatible units in expression: cannot combine linear and angle values.',
-            };
+            return ERR_ADD_UNIT_MISMATCH;
           }
           return {
             ok: true,
@@ -389,10 +406,10 @@ export function evaluateInlineExpression(
         }
         if (node.op === '*') {
           if ((left.unit === 'linear' && right.unit === 'angle') || (left.unit === 'angle' && right.unit === 'linear')) {
-            return { ok: false, code: 'UNIT_MISMATCH', error: 'Incompatible units in multiplication.' };
+            return ERR_MUL_UNIT_MISMATCH;
           }
           if (left.unit === 'angle' && right.unit === 'angle') {
-            return { ok: false, code: 'UNIT_MISMATCH', error: 'Cannot multiply two angle values.' };
+            return ERR_MUL_ANGLES;
           }
           const unit = left.unit === 'linear' || right.unit === 'linear'
             ? 'linear'
@@ -405,10 +422,10 @@ export function evaluateInlineExpression(
         }
         if (node.op === '/') {
           if (right.value === 0) {
-            return { ok: false, code: 'EVALUATION', error: 'Cannot divide by zero.' };
+            return ERR_DIV_ZERO;
           }
           if ((left.unit === 'linear' && right.unit === 'angle') || (left.unit === 'angle' && right.unit === 'linear')) {
-            return { ok: false, code: 'UNIT_MISMATCH', error: 'Incompatible units in division.' };
+            return ERR_DIV_UNIT_MISMATCH;
           }
           let unit: EvalUnit = 'neutral';
           if ((left.unit === 'linear' && right.unit === 'linear') || (left.unit === 'angle' && right.unit === 'angle')) {
@@ -422,13 +439,13 @@ export function evaluateInlineExpression(
         }
         if (node.op === '^') {
           if (right.unit === 'linear' || right.unit === 'angle') {
-            return { ok: false, code: 'UNIT_MISMATCH', error: 'Exponent must be unitless.' };
+            return ERR_EXP_UNIT_MISMATCH;
           }
           const val = Math.pow(left.value, right.value);
-          if (!Number.isFinite(val)) return { ok: false, code: 'EVALUATION', error: 'Result is out of range.' };
+          if (!Number.isFinite(val)) return ERR_OUT_OF_RANGE;
           return { ok: true, value: val, unit: left.unit };
         }
-        return { ok: false, code: 'SYNTAX', error: 'Unsupported operator.' };
+        return ERR_UNSUPPORTED_OP;
       }
       case 'call': {
         hasTrigOrFn = true;
@@ -446,15 +463,7 @@ export function evaluateInlineExpression(
             return { ok: false, code: 'UNIT_MISMATCH', error: `${fnName}() expects an angle or dimensionless operand.` };
           }
           const rad = evalArgs[0].unit === 'angle' ? (evalArgs[0].value * Math.PI) / 180 : evalArgs[0].value;
-          const fnMap: Record<string, (x: number) => number> = {
-            sin: Math.sin,
-            cos: Math.cos,
-            tan: x => (Math.abs(Math.cos(x)) <= 1e-12 ? NaN : Math.tan(x)),
-            sinh: Math.sinh,
-            cosh: Math.cosh,
-            tanh: Math.tanh,
-          };
-          const val = fnMap[fnName](rad);
+          const val = TRIG_FN_MAP[fnName](rad);
           if (!Number.isFinite(val)) return { ok: false, code: 'EVALUATION', error: `${fnName}() evaluated to a non-finite result.` };
           return { ok: true, value: val, unit: 'neutral' };
         }
@@ -604,13 +613,13 @@ export function parseInlineParameterInput(
 ): InlineInputParseResult {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { kind: 'empty', error: 'Enter a numeric value or expression.' };
+    return ERR_EMPTY_INPUT;
   }
 
   // Strip a single optional leading '=' (common in SketchPanel expression promotion) while still allowing '=name = expr'
   const strippedLeadingEq = trimmed.startsWith('=') ? trimmed.slice(1).trim() : trimmed;
   if (!strippedLeadingEq) {
-    return { kind: 'empty', error: 'Enter a numeric value or expression.' };
+    return ERR_EMPTY_INPUT;
   }
 
   const assignmentMatch = ASSIGNMENT_RE.exec(strippedLeadingEq);

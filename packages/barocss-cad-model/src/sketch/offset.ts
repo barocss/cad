@@ -45,6 +45,44 @@ const MIN_RADIUS_MM = ExtrudedProfileLimits.minimumRadiusMM;
 const MIN_EDGE_MM = 1e-5;
 const AREA_EPS = 1e-6;
 const TWO_PI = 2 * Math.PI;
+const EMPTY_MEET: P2[] = [];
+const SIDE_OUT_ONLY: readonly SketchOffsetSide[] = ['out'];
+const SIDE_IN_ONLY: readonly SketchOffsetSide[] = ['in'];
+const SIDE_OUT_IN: readonly SketchOffsetSide[] = ['out', 'in'];
+const SIDE_IN_OUT: readonly SketchOffsetSide[] = ['in', 'out'];
+
+const ERR_OFFSET_DIST_SIMPLE = { error: 'Give the offset a distance (negative goes inside).' };
+const ERR_OFFSET_CLOSE_SIMPLE = { error: 'Close the shape before offsetting.' };
+const ERR_OFFSET_FINITE: OffsetShapesResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Enter a finite Offset distance.' };
+const ERR_OFFSET_SIDE: OffsetShapesResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Offset direction must be "out" or "in".' };
+const ERR_OFFSET_CORNER: OffsetShapesResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Corner style must be "miter", "round", or "bevel".' };
+const ERR_OFFSET_ZERO_SIDE: OffsetShapesResult = { ok: false, code: 'OFFSET_ZERO_DISTANCE', error: 'Enter an Offset distance greater than zero.' };
+const ERR_OFFSET_ZERO_SIGNED: OffsetShapesResult = { ok: false, code: 'OFFSET_ZERO_DISTANCE', error: 'Give the offset a nonzero distance (negative goes inside).' };
+const ERR_OFFSET_NEG_SIDE: OffsetShapesResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Enter an Offset distance greater than zero.' };
+const ERR_OFFSET_BEZIER: SingleResult = { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'A Bézier curve is not offset.' };
+const ERR_OFFSET_EQUATION: SingleResult = { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'Equation curves are not offset directly; use Make curves first.' };
+const ERR_OFFSET_TEXT: SingleResult = { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'Text outlines are not offset directly; use Explode text first.' };
+const ERR_OFFSET_CIRCLE_COLLAPSE: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'Offset inward goes past the circle’s centre. Reduce Offset distance and try again.' };
+const ERR_OFFSET_CIRCLE_SMALL: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: 'Offset inward goes past the circle’s centre. Reduce Offset distance and try again.' };
+const ERR_OFFSET_SLOT_COLLAPSE: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'Offset inward collapses the slot’s width. Reduce Offset distance and try again.' };
+const ERR_OFFSET_SLOT_SMALL: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: 'Offset inward collapses the slot’s width. Reduce Offset distance and try again.' };
+const ERR_OFFSET_RECT_COLLAPSE: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'Offset inward collapses the rectangle. Reduce Offset distance and try again.' };
+const ERR_OFFSET_ROUND_RECT_MIN: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: `Round corner offset radius must be at least ${MIN_RADIUS_MM} mm.` };
+const ERR_OFFSET_CLOSE_FIRST: SingleResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Close the shape before offsetting.' };
+const ERR_OFFSET_MIN_CLOSED: SingleResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Close the shape with at least 3 points (or 2 arc points) before offsetting.' };
+const ERR_OFFSET_MIN_OPEN: SingleResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'An open chain needs at least 2 points.' };
+const ERR_OFFSET_NO_AREA: SingleResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'The outline does not enclose a clear area.' };
+const ERR_OFFSET_ZERO_SEG: SingleResult = { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'The outline has a zero-length segment that cannot be offset.' };
+const ERR_OFFSET_ARC_NEG: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: 'Offset distance is more than an arc’s radius: use a smaller one.' };
+const ERR_OFFSET_ARC_MIN: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: `Offset distance is more than an arc’s radius (leaves an arc radius below ${MIN_RADIUS_MM} mm): use a smaller one.` };
+const ERR_OFFSET_CORNER_ARC_MIN: SingleResult = { ok: false, code: 'OFFSET_RADIUS_TOO_SMALL', error: `That offset leaves a round corner arc below ${MIN_RADIUS_MM} mm: use a smaller offset.` };
+const ERR_OFFSET_PULL_APART: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'Offset segments pull apart or fail to intersect: use a smaller one.' };
+const ERR_OFFSET_DEGEN_CORNER: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset creates a degenerate corner: use a smaller one.' };
+const ERR_OFFSET_SEG_FLIP: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset turns a segment inside out or collapses it: use a smaller one.' };
+const ERR_OFFSET_ARC_FLIP: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset reverses or collapses an arc segment: use a smaller one.' };
+const ERR_OFFSET_TOO_FEW: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset leaves too few valid segments.' };
+const ERR_OFFSET_SELF_INT: SingleResult = { ok: false, code: 'OFFSET_SELF_INTERSECTION', error: 'That offset causes the outline to self-intersect: use a smaller Offset distance.' };
+const ERR_OFFSET_INSIDE_OUT: SingleResult = { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset turns the outline inside out: use a smaller one.' };
 
 const clampAngleDelta = (start: number, end: number, ccw: boolean): number => {
   let d = end - start;
@@ -63,8 +101,8 @@ const clampAngleDelta = (start: number, end: number, ccw: boolean): number => {
  * Preserved for backwards-compatible single-shape callers (`offsetShape(s, d)`).
  */
 export function offsetShape(s: SketchShape, d: number): { shape: SketchShape } | { error: string } {
-  if (!Number.isFinite(d) || d === 0) return { error: 'Give the offset a distance (negative goes inside).' };
-  if (s.kind === 'polygon' && !s.closed) return { error: 'Close the shape before offsetting.' };
+  if (!Number.isFinite(d) || d === 0) return ERR_OFFSET_DIST_SIMPLE;
+  if (s.kind === 'polygon' && !s.closed) return ERR_OFFSET_CLOSE_SIMPLE;
   const res = offsetSingleShape(s, d, 'miter', false);
   return res.ok ? { shape: res.shape } : { error: res.error };
 }
@@ -76,22 +114,17 @@ export function offsetShape(s: SketchShape, d: number): { shape: SketchShape } |
 export function offsetShapes(s: SketchShape, options: OffsetShapesOptions): OffsetShapesResult {
   const { distance, side, cornerStyle = 'miter', symmetric = false, maxInstances = DEFAULT_MAX_INSTANCES } = options;
   if (!Number.isFinite(distance)) {
-    return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Enter a finite Offset distance.' };
+    return ERR_OFFSET_FINITE;
   }
   if (side !== undefined && side !== 'out' && side !== 'in') {
-    return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Offset direction must be "out" or "in".' };
+    return ERR_OFFSET_SIDE;
   }
   if (cornerStyle !== 'miter' && cornerStyle !== 'round' && cornerStyle !== 'bevel') {
-    return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Corner style must be "miter", "round", or "bevel".' };
+    return ERR_OFFSET_CORNER;
   }
   if (distance === 0 || (side !== undefined && distance < 0)) {
-    return {
-      ok: false,
-      code: distance === 0 ? 'OFFSET_ZERO_DISTANCE' : 'OFFSET_INVALID_INPUT',
-      error: side !== undefined
-        ? 'Enter an Offset distance greater than zero.'
-        : 'Give the offset a nonzero distance (negative goes inside).',
-    };
+    if (distance === 0) return side !== undefined ? ERR_OFFSET_ZERO_SIDE : ERR_OFFSET_ZERO_SIGNED;
+    return ERR_OFFSET_NEG_SIDE;
   }
   const rawInstances = options.instances ?? 1;
   if (!Number.isFinite(rawInstances) || !Number.isInteger(rawInstances) || rawInstances < 1 || rawInstances > maxInstances) {
@@ -106,8 +139,8 @@ export function offsetShapes(s: SketchShape, options: OffsetShapesOptions): Offs
   const primarySign = primarySide === 'out' ? 1 : -1;
   const step = Math.abs(distance);
   const sideQueue: readonly SketchOffsetSide[] = symmetric
-    ? [primarySide, primarySide === 'out' ? 'in' : 'out']
-    : [primarySide];
+    ? (primarySide === 'out' ? SIDE_OUT_IN : SIDE_IN_OUT)
+    : (primarySide === 'out' ? SIDE_OUT_ONLY : SIDE_IN_ONLY);
 
   const shapes: SketchShape[] = [];
   const items: OffsetShapeInstanceMeta[] = [];
@@ -143,32 +176,24 @@ function offsetSingleShape(
   cornerStyle: SketchOffsetCornerStyle,
   allowOpen: boolean,
 ): SingleResult {
-  if (s.kind === 'bezier') return { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'A Bézier curve is not offset.' };
+  if (s.kind === 'bezier') return ERR_OFFSET_BEZIER;
   if (s.kind === 'equation-curve') {
-    return { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'Equation curves are not offset directly; use Make curves first.' };
+    return ERR_OFFSET_EQUATION;
   }
   if (s.kind === 'text') {
-    return { ok: false, code: 'OFFSET_UNSUPPORTED_CURVE', error: 'Text outlines are not offset directly; use Explode text first.' };
+    return ERR_OFFSET_TEXT;
   }
   if (s.kind === 'circle') {
     const r = r6(s.r + d);
     if (!Number.isFinite(r) || r <= MIN_RADIUS_MM) {
-      return {
-        ok: false,
-        code: r <= 0 ? 'OFFSET_COLLAPSE' : 'OFFSET_RADIUS_TOO_SMALL',
-        error: 'Offset inward goes past the circle’s centre. Reduce Offset distance and try again.',
-      };
+      return r <= 0 ? ERR_OFFSET_CIRCLE_COLLAPSE : ERR_OFFSET_CIRCLE_SMALL;
     }
     return { ok: true, shape: { kind: 'circle', c: [s.c[0], s.c[1]], r } };
   }
   if (s.kind === 'slot') {
     const r = r6(s.r + d);
     if (!Number.isFinite(r) || r <= MIN_RADIUS_MM) {
-      return {
-        ok: false,
-        code: r <= 0 ? 'OFFSET_COLLAPSE' : 'OFFSET_RADIUS_TOO_SMALL',
-        error: 'Offset inward collapses the slot’s width. Reduce Offset distance and try again.',
-      };
+      return r <= 0 ? ERR_OFFSET_SLOT_COLLAPSE : ERR_OFFSET_SLOT_SMALL;
     }
     return { ok: true, shape: { kind: 'slot', a: [s.a[0], s.a[1]], b: [s.b[0], s.b[1]], r } };
   }
@@ -177,15 +202,11 @@ function offsetSingleShape(
     const y0 = Math.min(s.a[1], s.b[1]), y1 = Math.max(s.a[1], s.b[1]);
     const nx0 = r6(x0 - d), ny0 = r6(y0 - d), nx1 = r6(x1 + d), ny1 = r6(y1 + d);
     if (!(nx1 - nx0 > MIN_EDGE_MM && ny1 - ny0 > MIN_EDGE_MM)) {
-      return { ok: false, code: 'OFFSET_COLLAPSE', error: 'Offset inward collapses the rectangle. Reduce Offset distance and try again.' };
+      return ERR_OFFSET_RECT_COLLAPSE;
     }
     if (d > 0 && cornerStyle === 'round') {
       if (d < MIN_RADIUS_MM) {
-        return {
-          ok: false,
-          code: 'OFFSET_RADIUS_TOO_SMALL',
-          error: `Round corner offset radius must be at least ${MIN_RADIUS_MM} mm.`,
-        };
+        return ERR_OFFSET_ROUND_RECT_MIN;
       }
       const b8 = Math.tan(Math.PI / 8);
       const pts: P2[] = [
@@ -209,7 +230,7 @@ function offsetSingleShape(
   }
 
   if (!s.closed && !allowOpen) {
-    return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Close the shape before offsetting.' };
+    return ERR_OFFSET_CLOSE_FIRST;
   }
   return offsetPolygon(s, d, cornerStyle);
 }
@@ -266,11 +287,7 @@ function offsetPolygon(
   const n = s.points.length;
   const hasInputArc = Boolean(s.bulges?.some(b => Math.abs(b) >= 1e-9));
   if (s.closed ? (n < 2 || (!hasInputArc && n < 3)) : n < 2) {
-    return {
-      ok: false,
-      code: 'OFFSET_INVALID_INPUT',
-      error: s.closed ? 'Close the shape with at least 3 points (or 2 arc points) before offsetting.' : 'An open chain needs at least 2 points.',
-    };
+    return s.closed ? ERR_OFFSET_MIN_CLOSED : ERR_OFFSET_MIN_OPEN;
   }
 
   let origArea = 0;
@@ -278,7 +295,7 @@ function offsetPolygon(
   if (s.closed) {
     origArea = arcOutlineArea(s.points, s.bulges);
     if (Math.abs(origArea) <= AREA_EPS) {
-      return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'The outline does not enclose a clear area.' };
+      return ERR_OFFSET_NO_AREA;
     }
     outSign = origArea > 0 ? 1 : -1;
   }
@@ -290,25 +307,17 @@ function offsetPolygon(
     const a = s.points[i], b = s.points[(i + 1) % n], bulge = s.bulges?.[i] ?? 0;
     const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
     if (!(len > 1e-9)) {
-      return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'The outline has a zero-length segment that cannot be offset.' };
+      return ERR_OFFSET_ZERO_SEG;
     }
     if (Math.abs(bulge) >= 1e-9) {
       const { center, radius, start: startAng, sweep } = arcOf(a, b, bulge);
       const ccw = sweep > 0;
       const newR = radius + (ccw ? 1 : -1) * outSign * d;
       if (!Number.isFinite(newR) || newR <= 0) {
-        return {
-          ok: false,
-          code: 'OFFSET_RADIUS_TOO_SMALL',
-          error: 'Offset distance is more than an arc’s radius: use a smaller one.',
-        };
+        return ERR_OFFSET_ARC_NEG;
       }
       if (r6(newR) <= MIN_RADIUS_MM) {
-        return {
-          ok: false,
-          code: 'OFFSET_RADIUS_TOO_SMALL',
-          error: `Offset distance is more than an arc’s radius (leaves an arc radius below ${MIN_RADIUS_MM} mm): use a smaller one.`,
-        };
+        return ERR_OFFSET_ARC_MIN;
       }
       const scale = newR / radius;
       const start: P2 = [center[0] + (a[0] - center[0]) * scale, center[1] + (a[1] - center[1]) * scale];
@@ -402,11 +411,7 @@ function offsetPolygon(
       if (cornerStyle === 'round') {
         const radius = Math.abs(d);
         if (radius < MIN_RADIUS_MM) {
-          return {
-            ok: false,
-            code: 'OFFSET_RADIUS_TOO_SMALL',
-            error: `That offset leaves a round corner arc below ${MIN_RADIUS_MM} mm: use a smaller offset.`,
-          };
+          return ERR_OFFSET_CORNER_ARC_MIN;
         }
         const ccw = hairpinOpen ? (outSign * d > 0) : (cross > 0);
         cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'arc', center: V, radius, ccw };
@@ -426,11 +431,7 @@ function offsetPolygon(
         cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
         continue;
       }
-      return {
-        ok: false,
-        code: 'OFFSET_COLLAPSE',
-        error: 'Offset segments pull apart or fail to intersect: use a smaller one.',
-      };
+      return ERR_OFFSET_PULL_APART;
     }
 
     let best = candidates[0];
@@ -450,7 +451,7 @@ function offsetPolygon(
         cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
         continue;
       }
-      return { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset creates a degenerate corner: use a smaller one.' };
+      return ERR_OFFSET_DEGEN_CORNER;
     }
     segEndPt[i] = best;
     segStartPt[iNext] = best;
@@ -467,11 +468,7 @@ function offsetPolygon(
     if (piece.kind === 'line') {
       const dotFwd = chordX * piece.origDir[0] + chordY * piece.origDir[1];
       if (!(chord > MIN_EDGE_MM && dotFwd > 1e-7 * Math.max(1, chord))) {
-        return {
-          ok: false,
-          code: 'OFFSET_COLLAPSE',
-          error: 'That offset turns a segment inside out or collapses it: use a smaller one.',
-        };
+        return ERR_OFFSET_SEG_FLIP;
       }
       assembled.push({ start, end, kind: 'line', origPiece: piece });
     } else {
@@ -481,11 +478,7 @@ function offsetPolygon(
       const arcLen = Math.abs(newSweep) * piece.radius;
       const sweepDiff = Math.abs(newSweep - piece.origSweep);
       if (!(arcLen > MIN_EDGE_MM && newSweep * piece.origSweep > 0 && sweepDiff < Math.PI)) {
-        return {
-          ok: false,
-          code: 'OFFSET_COLLAPSE',
-          error: 'That offset reverses or collapses an arc segment: use a smaller one.',
-        };
+        return ERR_OFFSET_ARC_FLIP;
       }
       assembled.push({ start, end, kind: 'arc', center: piece.center, radius: piece.radius, ccw: piece.ccw, origPiece: piece });
     }
@@ -499,16 +492,12 @@ function offsetPolygon(
   }
 
   if (assembled.length < (s.closed ? (assembled.some(x => x.kind === 'arc') ? 2 : 3) : 1)) {
-    return { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset leaves too few valid segments.' };
+    return ERR_OFFSET_TOO_FEW;
   }
 
   // Self-intersection guard across non-adjacent segments of the offset chain/loop.
   if (hasSelfIntersection(assembled, s.closed)) {
-    return {
-      ok: false,
-      code: 'OFFSET_SELF_INTERSECTION',
-      error: 'That offset causes the outline to self-intersect: use a smaller Offset distance.',
-    };
+    return ERR_OFFSET_SELF_INT;
   }
 
   // Emit SketchShape polygon points and bulges (rounded with `r6`).
@@ -538,7 +527,7 @@ function offsetPolygon(
   if (s.closed) {
     const newArea = arcOutlineArea(points, bulges);
     if (Math.abs(newArea) <= AREA_EPS || newArea * origArea <= 0) {
-      return { ok: false, code: 'OFFSET_COLLAPSE', error: 'That offset turns the outline inside out: use a smaller one.' };
+      return ERR_OFFSET_INSIDE_OUT;
     }
   }
 
@@ -654,22 +643,22 @@ function hasSelfIntersection(
 function meet(a: { kind: 'line'; p: P2; dir: P2 } | { kind: 'circle'; c: P2; r: number }, b: typeof a): P2[] {
   if (a.kind === 'line' && b.kind === 'line') {
     const den = a.dir[0] * b.dir[1] - a.dir[1] * b.dir[0];
-    if (Math.abs(den) < 1e-12) return [];
+    if (Math.abs(den) < 1e-12) return EMPTY_MEET;
     const t = ((b.p[0] - a.p[0]) * b.dir[1] - (b.p[1] - a.p[1]) * b.dir[0]) / den;
     return [[a.p[0] + a.dir[0] * t, a.p[1] + a.dir[1] * t]];
   }
   if (a.kind === 'circle' && b.kind === 'circle') {
     const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1], D = Math.hypot(dx, dy);
-    if (D < 1e-12) return [];
+    if (D < 1e-12) return EMPTY_MEET;
     const x = (a.r * a.r - b.r * b.r + D * D) / (2 * D), h2 = a.r * a.r - x * x;
-    if (h2 < -1e-12) return [];
+    if (h2 < -1e-12) return EMPTY_MEET;
     const h = Math.sqrt(Math.max(0, h2)), mx = a.c[0] + x * dx / D, my = a.c[1] + x * dy / D;
     return [[mx + h * dy / D, my - h * dx / D], [mx - h * dy / D, my + h * dx / D]];
   }
   const L = (a.kind === 'line' ? a : b) as { p: P2; dir: P2 }, C = (a.kind === 'circle' ? a : b) as { c: P2; r: number };
   const f = [L.p[0] - C.c[0], L.p[1] - C.c[1]], B = f[0] * L.dir[0] + f[1] * L.dir[1];
   const disc = B * B - (f[0] * f[0] + f[1] * f[1] - C.r * C.r);
-  if (disc < -1e-12) return [];
+  if (disc < -1e-12) return EMPTY_MEET;
   const s = Math.sqrt(Math.max(0, disc));
   return [-B - s, -B + s].map(t => [L.p[0] + L.dir[0] * t, L.p[1] + L.dir[1] * t] as P2);
 }

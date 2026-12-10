@@ -275,6 +275,24 @@ function valuesMatchExact(expected: Readonly<Record<string, number>>, actual: Re
   return expectedKeys.every((k, i) => k === actualKeys[i] && typeof actual[k] === 'number' && Object.is(actual[k], expected[k]));
 }
 
+const TARGET_OK = { ok: true } as const;
+const ERR_TARGET_EXTRUDE = { ok: false, code: 'target_unavailable', message: 'Direct Extrude edit requires the current standalone Extrude body key.' } as const;
+const ERR_TARGET_BOX_HEIGHT = { ok: false, code: 'invalid_arguments', message: 'A Box or Cylinder height must be at least 1 mm.' } as const;
+const ERR_TARGET_SAME_HEIGHT = { ok: false, code: 'invalid_arguments', message: 'Choose a different Extrude height than the current value.' } as const;
+const ERR_GRANT_UNKNOWN: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'grant_revoked', message: 'Unknown or retired direct-apply grant.' };
+const ERR_GRANT_REVOKED: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'grant_revoked', message: 'The direct-apply grant was revoked by the user.' };
+const ERR_GRANT_CONSUMED: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'grant_consumed', message: 'This one-use direct-apply grant has already been consumed.' };
+const ERR_GRANT_PENDING: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'direct_apply_pending', message: 'This direct-apply grant is already evaluating.' };
+const ERR_GRANT_STALE: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'stale_part', message: 'The open document, scope, or revision changed since the grant was authorized.' };
+const ERR_GRANT_VALUES_MISMATCH: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'grant_values_mismatch', message: 'Direct-apply values do not match the exact values authorized by the user.' };
+const ERR_GRANT_REVOKED_INFLIGHT: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'grant_revoked', message: 'The direct-apply grant was revoked while evaluating.' };
+const ERR_GRANT_TIMEOUT: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'direct_apply_timeout', message: 'Direct-apply evaluation timed out; document unchanged.' };
+const ERR_GRANT_CANCELLED: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'direct_apply_cancelled', message: 'Direct-apply evaluation was cancelled; document unchanged.' };
+const ERR_GRANT_STALE_INFLIGHT: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'stale_part', message: 'Late direct-apply result dropped because the document, scope, or revision changed in flight.' };
+const ERR_GRANT_L1_DROP: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'l1_review_all_requires_approval', message: 'Autonomy dropped to L1 while evaluating; direct apply refused.' };
+const ERR_GRANT_STALE_COMMIT: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'stale_part', message: 'Late direct-apply result dropped right before commit.' };
+const ERR_GRANT_COMMIT_REJECTED: BrowserDirectApplyOutcome = { ok: false, applied: false, code: 'stale_part', message: 'Studio rejected commit because the workspace was no longer idle or current.' };
+
 function validateTargetForAction(
   doc: StudioDoc,
   bodies: readonly BodyResult[],
@@ -286,18 +304,18 @@ function validateTargetForAction(
     if (target !== 'empty-part' || !canProposeBrowserPrimitive(doc, bodies)) {
       return { ok: false, code: 'target_unavailable', message: `Direct ${action} requires an empty part with target "empty-part".` };
     }
-    return { ok: true };
+    return TARGET_OK;
   }
   if (action === 'edit-extrude') {
     const ext = browserExtrudeTarget(doc, bodies);
     if (!ext || ext.body !== target) {
-      return { ok: false, code: 'target_unavailable', message: 'Direct Extrude edit requires the current standalone Extrude body key.' };
+      return ERR_TARGET_EXTRUDE;
     }
     if (ext.node.made && !validBoxDimension(values.height)) {
-      return { ok: false, code: 'invalid_arguments', message: 'A Box or Cylinder height must be at least 1 mm.' };
+      return ERR_TARGET_BOX_HEIGHT;
     }
     if (ext.height === values.height) {
-      return { ok: false, code: 'invalid_arguments', message: 'Choose a different Extrude height than the current value.' };
+      return ERR_TARGET_SAME_HEIGHT;
     }
     return { ok: true, extrudeIndex: ext.index };
   }
@@ -312,7 +330,7 @@ function validateTargetForAction(
   if (Object.is(currentVal, values.value)) {
     return { ok: false, code: 'invalid_arguments', message: `Parameter "${target}" already has value ${currentVal}.` };
   }
-  return { ok: true };
+  return TARGET_OK;
 }
 
 /**
@@ -403,16 +421,16 @@ export async function executeBrowserDirectApply(
 ): Promise<BrowserDirectApplyOutcome> {
   const state = grantStates.get(grant);
   if (!state) {
-    return { ok: false, applied: false, code: 'grant_revoked', message: 'Unknown or retired direct-apply grant.' };
+    return ERR_GRANT_UNKNOWN;
   }
   if (state.revoked) {
-    return { ok: false, applied: false, code: 'grant_revoked', message: 'The direct-apply grant was revoked by the user.' };
+    return ERR_GRANT_REVOKED;
   }
   if (state.used) {
-    return { ok: false, applied: false, code: 'grant_consumed', message: 'This one-use direct-apply grant has already been consumed.' };
+    return ERR_GRANT_CONSUMED;
   }
   if (state.pending) {
-    return { ok: false, applied: false, code: 'direct_apply_pending', message: 'This direct-apply grant is already evaluating.' };
+    return ERR_GRANT_PENDING;
   }
 
   const snapshot = runtime.getSnapshot();
@@ -424,7 +442,7 @@ export async function executeBrowserDirectApply(
     revisionOf(snapshot.doc) !== grant.expectedRevision ||
     request.expectedRevision !== grant.expectedRevision
   ) {
-    return { ok: false, applied: false, code: 'stale_part', message: 'The open document, scope, or revision changed since the grant was authorized.' };
+    return ERR_GRANT_STALE;
   }
 
   const liveProtection = checkDirectApplyProtection(snapshot.doc, snapshot.autonomyLevel);
@@ -441,12 +459,7 @@ export async function executeBrowserDirectApply(
     };
   }
   if (!valuesMatchExact(grant.values, request.values)) {
-    return {
-      ok: false,
-      applied: false,
-      code: 'grant_values_mismatch',
-      message: 'Direct-apply values do not match the exact values authorized by the user.',
-    };
+    return ERR_GRANT_VALUES_MISMATCH;
   }
 
   const targetCheck = validateTargetForAction(snapshot.doc, snapshot.bodies, grant.action, grant.target, grant.values);
@@ -501,13 +514,13 @@ export async function executeBrowserDirectApply(
 
     // Late-result, cancellation, revocation, timeout, and document-swap guards BEFORE any commit.
     if (state.revoked) {
-      return { ok: false, applied: false, code: 'grant_revoked', message: 'The direct-apply grant was revoked while evaluating.' };
+      return ERR_GRANT_REVOKED_INFLIGHT;
     }
     if (deadline.aborted) {
-      return { ok: false, applied: false, code: 'direct_apply_timeout', message: 'Direct-apply evaluation timed out; document unchanged.' };
+      return ERR_GRANT_TIMEOUT;
     }
     if (runtime.signal?.aborted) {
-      return { ok: false, applied: false, code: 'direct_apply_cancelled', message: 'Direct-apply evaluation was cancelled; document unchanged.' };
+      return ERR_GRANT_CANCELLED;
     }
 
     const afterSnapshot = runtime.getSnapshot();
@@ -518,10 +531,10 @@ export async function executeBrowserDirectApply(
       afterSnapshot.scope !== grant.scope ||
       revisionOf(afterSnapshot.doc) !== grant.expectedRevision
     ) {
-      return { ok: false, applied: false, code: 'stale_part', message: 'Late direct-apply result dropped because the document, scope, or revision changed in flight.' };
+      return ERR_GRANT_STALE_INFLIGHT;
     }
     if (afterSnapshot.autonomyLevel < 2) {
-      return { ok: false, applied: false, code: 'l1_review_all_requires_approval', message: 'Autonomy dropped to L1 while evaluating; direct apply refused.' };
+      return ERR_GRANT_L1_DROP;
     }
 
     if (!outcome || outcome.isError || !outcome.changed) {
@@ -558,7 +571,7 @@ export async function executeBrowserDirectApply(
       finalSnapshot.scope !== grant.scope ||
       revisionOf(finalSnapshot.doc) !== grant.expectedRevision
     ) {
-      return { ok: false, applied: false, code: 'stale_part', message: 'Late direct-apply result dropped right before commit.' };
+      return ERR_GRANT_STALE_COMMIT;
     }
 
     const audit: BrowserDirectApplyAuditRecord = {
@@ -582,7 +595,7 @@ export async function executeBrowserDirectApply(
     const historyEntry = nextDoc.history![nextDoc.history!.length - 1];
 
     if (!runtime.commit(nextDoc)) {
-      return { ok: false, applied: false, code: 'stale_part', message: 'Studio rejected commit because the workspace was no longer idle or current.' };
+      return ERR_GRANT_COMMIT_REJECTED;
     }
     state.used = true;
 
