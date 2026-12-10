@@ -2,6 +2,18 @@ import { prepareViewerDisplayMeshes, DISPLAY_MESH_LIMITS, DISPLAY_MESH_PRODUCTIO
 import type { ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
 export { DISPLAY_MESH_LIMITS, DISPLAY_MESH_PRODUCTION_LIMITS };
 export type { DisplayMeshBudgetProfile, ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
+import {
+  cloneSectionPlane,
+  isPointMMKeptBySectionPlane,
+  parseSectionPlane,
+  SECTION_PLANE_PICK_EPSILON_SCENE,
+  sectionPlaneToSceneClip,
+  type SceneClipPlane,
+  type ViewerSectionPlaneInputV0,
+  type ViewerSectionPlaneV0,
+} from './section-plane.js';
+export { isPointMMKeptBySectionPlane, parseSectionPlane, SECTION_PLANE_PICK_EPSILON_SCENE };
+export type { ViewerSectionPlaneInputV0, ViewerSectionPlaneV0 };
 import type { ViewerReviewSceneV1, ViewerReviewStateV1 } from './review-state.js';
 export type { ViewerReviewSceneV1, ViewerReviewStateV1, ViewerMeasuredReviewStateV1 } from './review-state.js';
 import { queryCadAssemblyInstancePoint } from '@barocss/cad';
@@ -161,6 +173,7 @@ export class Viewer {
   private nativeReplacement = false;
   private appearanceDocument: CadDocumentResult | null = null;
   private acceptedLighting: MeshLighting | null = null;
+  private sectionPlane: ViewerSectionPlaneV0 | null = null;
   private modelSet: BaroCadModelSetResult | null = null;
   private document: CadDocumentResult | null = null;
   private documentBodies: ViewerDocumentBody[] = [];
@@ -202,10 +215,15 @@ export class Viewer {
   private effectiveLighting(lighting: MeshLighting | null = this.acceptedLighting): MeshLighting | null {
     return lighting ?? this.options.lighting ?? null;
   }
+  private sectionClipScene(plane: ViewerSectionPlaneV0 | null = this.sectionPlane): SceneClipPlane | null {
+    return sectionPlaneToSceneClip(plane, this.options.mmToSceneUnit);
+  }
   private show(items: DrawnItem[], camera: MeshCamera, translate?: ReadVec3,
-    lighting: MeshLighting | null = this.acceptedLighting): void {
+    lighting: MeshLighting | null = this.acceptedLighting,
+    clipPlane: SceneClipPlane | null = this.sectionClipScene()): void {
     const drawing: Drawing = { items, camera, lighting: this.effectiveLighting(lighting),
-      background: this.options.background, mmToScene: this.options.mmToSceneUnit, ...(translate ? { translate } : {}) };
+      background: this.options.background, mmToScene: this.options.mmToSceneUnit,
+      ...(translate ? { translate } : {}), ...(clipPlane !== null ? { clipPlane } : {}) };
     try { this.presenter.show(drawing); }
     catch (error) {
       // Presenter can retire old meshes before throwing. A display-origin handoff
@@ -233,21 +251,21 @@ export class Viewer {
       const b = prepareBooleanShellBuffers(entry.native, { mmToSceneUnit: this.options.mmToSceneUnit, translate: [0, 0, 0] });
       return [{ kind: 'triangles', positions: b.positions, normals: b.normals, indices: b.indices, color: entry.color as Vec3 },
         ...(entry.edges ? [{ kind: 'lines' as const, positions: b.edgePositions, indices: b.edgeIndices, color: entry.edges.color as Vec3 }] : [])];
-    }), camera);
+    }), camera, undefined, this.acceptedLighting, null);
     this.displayMeshes = null;
   }
   /** Mixed depth: the native Surface and the authored Sphere (tessellated). */
   private showMixed(frame: ReturnType<typeof prepareMixedDepthFrame>): void {
     const { execution, mesh } = resolveMixedDepthFrame(frame), sphere = execution.scene.objects[0];
     this.show([{ kind: 'triangles', positions: mesh.positions, normals: mesh.normals, indices: mesh.indices, color: frame.surface.color as Vec3 },
-      sphereItem(sphere.translate as Vec3, sphere.radius, sphere.color as Vec3)], frame.camera);
+      sphereItem(sphere.translate as Vec3, sphere.radius, sphere.color as Vec3)], frame.camera, undefined, null, null);
     this.displayMeshes = null;
   }
   /** Qualified Faces: one mesh each. */
   private showFaces(scene: QualifiedFaceSceneV0): void {
     const { meshes } = resolveQualifiedFaceScene(scene);
     this.show(meshes.map((mesh, i): DrawnItem => ({ kind: 'triangles', positions: mesh.positions, normals: mesh.normals,
-      indices: mesh.indices, color: scene.assets[i].color as Vec3 })), scene.camera);
+      indices: mesh.indices, color: scene.assets[i].color as Vec3 })), scene.camera, undefined, null, null);
     this.displayMeshes = null;
   }
   private dimensions(width: number, height: number): void {
@@ -292,7 +310,8 @@ export class Viewer {
     particleLayer: ParticleLayerV0 | null = this.particleLayer,
     surfaceMaterials: ViewerSurfaceMaterial[] = this.surfaceMaterials,
     clothLayer: ClothLayerV0 | null = this.clothLayer,
-    lighting: MeshLighting | null = this.acceptedLighting): void {
+    lighting: MeshLighting | null = this.acceptedLighting,
+    sectionPlane: ViewerSectionPlaneV0 | null = this.sectionPlane): void {
     this.gpuLive();
     const packets = allPackets.filter(entry => !hiddenGeometry.some(hidden => sameGeometryRef(hidden,
       { kind: 'surface', modelId: entry.modelId, surfaceId: entry.packet.surfaceId })));
@@ -328,7 +347,7 @@ export class Viewer {
     const materials = qualified ? surfaceMaterials.map(value => ({ ref: {
       modelId: value.ref.modelId, geometryId: value.ref.surfaceId }, binding: value.binding })) : [];
     this.show(itemsOf(entries, materials, qualified ? particleLayer : null, qualified ? clothLayer : null), camera,
-      undefined, lighting);
+      undefined, lighting, this.sectionClipScene(sectionPlane));
     this.displayMeshes = null;
     this.drawn = qualified || packets.length + curves.length === 0 ? 'qualified' : 'mesh';
   }
@@ -377,8 +396,9 @@ export class Viewer {
     check(packets.length + curves.length >= 1 && packets.length + curves.length <= 4,
       'Viewer requires 1..4 total display objects');
     const camera = fittedCamera(packets, curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
-    this.present(packets, curves, camera, null, null, null, null, qualified, [], null, [], null);
+    this.present(packets, curves, camera, null, null, null, null, qualified, [], null, [], null, this.acceptedLighting, null);
     this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.selected = null; this.selectedGeometry = null; this.native = native; this.modelSet = modelSet;
     this.document = document; this.documentBodies = documentBodies;
@@ -421,13 +441,13 @@ export class Viewer {
     this.measurement = null; this.motion = null; this.geometryMotion = null; this.curveMeasurement = null;
     this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.fluidFrame = null; this.particleLayer = null; this.surfaceMaterials = [];
-    this.clothFrame = null; this.clothLayer = null; this.acceptedLighting = null;
+    this.clothFrame = null; this.clothLayer = null; this.acceptedLighting = null; this.sectionPlane = null;
   }
   private showDisplayMeshes(scene: ViewerDisplayMeshStateV0, camera: MeshCamera): void {
     try {
       this.show(scene.bodies.map((body, index): DrawnItem => ({ kind: 'triangles',
         positions: body.positions, normals: body.normals, indices: body.indices,
-        color: PALETTE[index], mm: true, name: body.bodyId })), camera, undefined, null);
+        color: PALETTE[index], mm: true, name: body.bodyId })), camera, undefined, null, null);
     } catch (error) {
       // New candidate is never adopted. Presenter has no rollback contract, so
       // terminal disposal is explicit rather than reporting the old frame ready.
@@ -453,6 +473,7 @@ export class Viewer {
     this.motion = null; this.geometryMotion = null; this.measurement = null; this.curveMeasurement = null;
     this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.surfaceMaterials = []; this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
+    this.sectionPlane = null;
     this.sceneRequest++;
   }
   loadQualifiedFaceScene(input: ViewerQualifiedFaceInputV0): void {
@@ -468,6 +489,7 @@ export class Viewer {
     this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = []; this.motion = null; this.geometryMotion = null;
     this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.surfaceMaterials = []; this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
+    this.sectionPlane = null;
     this.sceneRequest++;
   }
   measureQualifiedFacePoints(first: ViewerQualifiedFacePointInput,
@@ -710,8 +732,9 @@ export class Viewer {
     }
     const curves: ViewerCurveEntry[] = [{ modelId, sampleVersion: 2, sample: uniformCurve }];
     const camera = fittedCamera([], curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
-    this.present([], curves, camera, null, null, null, null, true, [], null, [], null);
+    this.present([], curves, camera, null, null, null, null, true, [], null, [], null, this.acceptedLighting, null);
     this.packets = []; this.curves = curves; this.camera = camera; this.uniformCurve = uniformCurve; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
     this.assembly = null; this.assemblyInstances = []; this.shell = null;
@@ -738,8 +761,9 @@ export class Viewer {
     }
     const curves: ViewerCurveEntry[] = [{ modelId, sampleVersion: 3, sample: selectedUniformCurve }];
     const camera = fittedCamera([], curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
-    this.present([], curves, camera, null, null, null, null, true, [], null, [], null);
+    this.present([], curves, camera, null, null, null, null, true, [], null, [], null, this.acceptedLighting, null);
     this.packets = []; this.curves = curves; this.camera = camera; this.selectedUniformCurve = selectedUniformCurve; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.sectionPlane = null;
     this.uniformCurve = null; this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
     this.assembly = null; this.assemblyInstances = []; this.shell = null;
@@ -763,7 +787,7 @@ export class Viewer {
     this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null;
     this.nativeMeasurement = null; this.motion = null; this.geometryMotion = null;
     this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
-    this.surfaceMaterials = []; this.sceneRequest++;
+    this.surfaceMaterials = []; this.sectionPlane = null; this.sceneRequest++;
   }
   loadAssembly(input: CadAssemblyResult, options: ViewerAssemblyLoadOptions): void {
     this.gpuLive();
@@ -791,8 +815,9 @@ export class Viewer {
     const camera = fittedCamera(packets, curves, this.options.mmToSceneUnit,
       this.canvas.width, this.canvas.height, null, candidate.geometryMotion);
     this.present(packets, curves, camera, null, null, null, candidate.geometryMotion,
-      true, [], null, [], null);
+      true, [], null, [], null, this.acceptedLighting, null);
     this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
     this.assembly = candidate.assembly; this.assemblyInstances = candidate.instances;
@@ -907,8 +932,9 @@ export class Viewer {
   setPackets(input: ViewerPacket[]): void { this.gpuLive(); this.accept(input, null); this.sceneRequest++; }
   clear(): void {
     this.gpuLive();
-    this.present([], [], this.camera, null, null, null, null, false, [], null, [], null);
+    this.present([], [], this.camera, null, null, null, null, false, [], null, [], null, this.acceptedLighting, null);
     this.packets = []; this.curves = []; this.native = null; this.modelSet = null; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.document = null; this.documentBodies = [];
     this.assembly = null; this.assemblyInstances = [];
@@ -1090,7 +1116,9 @@ export class Viewer {
       ? surfacePose({ modelId: parsed.modelId, surfaceId: parsed.surfaceId }, this.motion, this.geometryMotion)
       : curvePose({ modelId: parsed.modelId, curveId: parsed.curveId }, this.geometryMotion);
     const documentBody = this.documentBodies.find(body => sameGeometryRef(body.ref, ref))?.binding ?? null;
-    return projectNativePointToScreen(point, pose, this.options.mmToSceneUnit, this.camera, this.canvas, documentBody);
+    return projectNativePointToScreen(
+      point, pose, this.options.mmToSceneUnit, this.camera, this.canvas, documentBody, this.sectionClipScene(),
+    );
   }
   setVisibleGeometry(input: ViewerGeometryRef[]): void {
     this.gpuLive(); this.primitiveScope();
@@ -1277,6 +1305,7 @@ export class Viewer {
       curves: this.curves,
       motion: this.motion,
       geometryMotion: this.geometryMotion,
+      sectionClip: this.sectionClipScene(),
       visible: (ref: ViewerGeometryRef) => this.visible(ref),
       nativeModel: (modelId: string) => this.nativeModel(modelId),
     };
@@ -1374,6 +1403,28 @@ export class Viewer {
     check(capabilities.supported, capabilities.reason!);
     this.presenter.setLighting(this.effectiveLighting(lighting));
     this.acceptedLighting = lighting;
+  }
+  /** Read a detached copy of the active display section plane, or `null` when off (#2914). */
+  getSectionPlane(): ViewerSectionPlaneV0 | null {
+    this.gpuLive();
+    return cloneSectionPlane(this.sectionPlane);
+  }
+  /**
+   * Enable, update, or clear the display-only section plane (`SECTIONING.md`, #2914).
+   * Normalizes `normal` and divides `offsetMM` by `|normal|`; kept half-space is
+   * `dot(normal, pointMM) >= offsetMM`. Does not mutate CAD geometry or measurements.
+   */
+  setSectionPlane(input: ViewerSectionPlaneInputV0 | null): void {
+    this.gpuLive();
+    const supported = (this.drawn === 'mesh' || this.drawn === 'qualified' || this.drawn === 'display')
+      && !this.shell && !this.mixedDepth && !this.qualifiedFaceScene;
+    check(supported, 'Section plane requires a loaded primitive or display mesh scene');
+    const next = input === null ? null : parseSectionPlane(input, this.options.mmToSceneUnit);
+    const clip = this.sectionClipScene(next);
+    if (typeof this.presenter.setClipPlane === 'function') {
+      this.presenter.setClipPlane(clip);
+    }
+    this.sectionPlane = next;
   }
   /** Read the current GPU surface analysis state (Zebra, Draft Angle, Curvature, or none). */
   getSurfaceAnalysis(): Required<SurfaceAnalysisOptions> {
@@ -1506,6 +1557,7 @@ export class Viewer {
       this.nativeReplacement = false;
       this.appearanceDocument = null;
       this.acceptedLighting = null;
+      this.sectionPlane = null;
       this.modelSet = null;
       this.document = null;
       this.documentBodies = [];

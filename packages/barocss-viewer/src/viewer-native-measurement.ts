@@ -1,6 +1,7 @@
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '@barocss/cad';
 import type { BaroCadNativeResult } from '@barocss/cad-interop/native';
 import type { MeshCamera } from '@barocss/gpu';
+import { isScenePointKeptBySectionPlane, type SceneClipPlane } from './section-plane.js';
 import { check, cross, displayVertex, dot, multiply, subtract, unit } from './viewer-math.js';
 import {
   nativeDistance,
@@ -214,9 +215,11 @@ export function projectNativePointToScreen(
   camera: MeshCamera,
   canvas: Pick<HTMLCanvasElement, 'width' | 'height' | 'getBoundingClientRect'>,
   documentBody: ViewerDocumentBody['binding'] | null,
+  sectionClip?: SceneClipPlane | null,
 ): ViewerNativePointProjection | null {
   const displayPositionScene = displayVertex(point.pointMM, pose, mmToSceneUnit);
   check(displayPositionScene.every(Number.isFinite), 'Projected native point is not finite');
+  if (!isScenePointKeptBySectionPlane(displayPositionScene, sectionClip)) return null;
   const rect = canvas.getBoundingClientRect();
   check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for projection');
   const backward = unit(subtract(camera.eye, camera.target));

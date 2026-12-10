@@ -6,6 +6,10 @@ import {
   rotated, subtract, unit, viewerCurveId,
 } from './viewer-math.js';
 import { denseArray, finite, ownRecord } from './viewer-parse.js';
+import {
+  signedSectionDistanceScene,
+  type SceneClipPlane,
+} from './section-plane.js';
 import type {
   DisplayTransform,
   ReadVec3,
@@ -31,6 +35,7 @@ export interface ViewerPickContext {
   curves: ViewerCurveEntry[];
   motion: ViewerMotionState | null;
   geometryMotion: ViewerGeometryMotionState | null;
+  sectionClip?: SceneClipPlane | null;
   visible(ref: ViewerGeometryRef): boolean;
   nativeModel(modelId: string): BaroCadNativeResult['model'] | null;
 }
@@ -276,6 +281,11 @@ function pickSurfaceFromCompiled(
 
   const pickState: { hit: ViewerPick | null } = { hit: null };
   const vA: Vec3 = [0, 0, 0], vB: Vec3 = [0, 0, 0], vC: Vec3 = [0, 0, 0];
+  const sectionClip = context.sectionClip ?? null;
+  const clipNx = sectionClip ? sectionClip.normal[0] : 0;
+  const clipNy = sectionClip ? sectionClip.normal[1] : 0;
+  const clipNz = sectionClip ? sectionClip.normal[2] : 0;
+  const clipOff = sectionClip ? sectionClip.offset : 0;
 
   const evalTri = (
     entry: ViewerPacket,
@@ -293,6 +303,12 @@ function pickSurfaceFromCompiled(
     if (!hit) return;
     const depth = hit.distance * (dirX * forwardX + dirY * forwardY + dirZ * forwardZ);
     if (depth < camera.near || depth > camera.far) return;
+    if (sectionClip) {
+      const hx = eyeX + dirX * hit.distance;
+      const hy = eyeY + dirY * hit.distance;
+      const hz = eyeZ + dirZ * hit.distance;
+      if (clipNx * hx + clipNy * hy + clipNz * hz - clipOff < 0) return;
+    }
     const prev = pickState.hit;
     if (prev && Math.abs(hit.distance - prev.distanceScene) <= 1e-6) {
       prev.ambiguous = true;
@@ -486,24 +502,29 @@ export function pickViewerGeometry(
       const offset = subtract(position, camera.eye);
       return [dot(offset, right), dot(offset, up), dot(offset, forward)];
     };
-    const planes = (position: Vec3): number[] => [
-      position[2] - camera.near, camera.far - position[2],
-      position[0] + position[2] * tangent * aspect,
-      position[2] * tangent * aspect - position[0],
-      position[1] + position[2] * tangent,
-      position[2] * tangent - position[1],
-    ];
+    const sectionClip = context.sectionClip ?? null;
+    const planes = (positionView: Vec3, positionScene: Vec3): number[] => {
+      const list = [
+        positionView[2] - camera.near, camera.far - positionView[2],
+        positionView[0] + positionView[2] * tangent * aspect,
+        positionView[2] * tangent * aspect - positionView[0],
+        positionView[1] + positionView[2] * tangent,
+        positionView[2] * tangent - positionView[1],
+      ];
+      if (sectionClip) list.push(signedSectionDistanceScene(positionScene, sectionClip));
+      return list;
+    };
     // Consecutive segments share one displayed endpoint, camera-space point
-    // and six clipping-plane distances; calculate each unique vertex once.
+    // and clipping-plane distances; calculate each unique vertex once.
     let previous = sample.pointsMM.length ? displayed(sample.pointsMM[0]) : null;
     let previousView = previous === null ? null : view(previous);
-    let previousPlanes = previousView === null ? null : planes(previousView);
+    let previousPlanes = previousView === null ? null : planes(previousView, previous!);
     for (let index = 0; index + 1 < sample.pointsMM.length; index++) {
       const a = previous!;
       const b = displayed(sample.pointsMM[index + 1]);
       const secondView = view(b);
       const firstPlanes = previousPlanes!;
-      const secondPlanes = planes(secondView);
+      const secondPlanes = planes(secondView, b);
       previous = b;
       previousView = secondView;
       previousPlanes = secondPlanes;

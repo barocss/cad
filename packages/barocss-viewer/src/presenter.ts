@@ -16,6 +16,7 @@ import { bindingShader } from '@barocss/gpu';
 import type { MeshCamera, MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEntryV2, PrimitiveSceneMaterial,
   ParticleLayerV0, ClothLayerV0 } from '@barocss/gpu';
 import type { ViewerDeviceEvent } from './index.js';
+import type { SceneClipPlane } from './section-plane.js';
 
 type Vec3 = [number, number, number];
 /** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
@@ -48,6 +49,8 @@ export interface Drawing {
   mmToScene: number; translate?: ReadVec3;
   /** Lights and environment in place of the ones from `lighting`. */
   lights?: { lights: Light[]; environment: Environment };
+  /** Optional display section clip plane in scene units (caps disabled by default, #2914). */
+  clipPlane?: SceneClipPlane | null;
 }
 
 const CLOTH_COLOR: Vec3 = [0.76, 0.52, 0.22], PARTICLE_COLOR: Vec3 = [0.1, 0.7, 1.0];
@@ -238,6 +241,11 @@ export class Presenter {
     const { lights, environment } = drawing.lights ?? lightsOf(drawing.lighting);
     core.lights = lights; core.environment = environment;
     core.setBackground(drawing.background);
+    if ('clipPlane' in core) {
+      core.clipPlane = drawing.clipPlane
+        ? { normal: [...drawing.clipPlane.normal], offset: drawing.clipPlane.offset }
+        : null;
+    }
     // A pixel at the target, for dots of a screen size.
     const distance = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
     const pixel = (2 * distance * Math.tan((cam.fovY * Math.PI) / 360)) / Math.max(1, core.canvas.height);
@@ -284,6 +292,28 @@ export class Presenter {
         core.requestRender();
       } catch (recoveryError) {
         throw new AggregateError([error, recoveryError], 'Lighting update and recovery failed');
+      }
+      throw error;
+    }
+  }
+
+  /** Change only the display section clip plane. Keep every mesh, light, and camera object (#2914). */
+  setClipPlane(clipPlane: SceneClipPlane | null): void {
+    const core = this.core;
+    const previous = core.clipPlane;
+    try {
+      core.clipPlane = clipPlane
+        ? { normal: [...clipPlane.normal], offset: clipPlane.offset }
+        : null;
+      core.requestRender();
+    } catch (error) {
+      try {
+        core.clipPlane = previous
+          ? { normal: [...previous.normal], offset: previous.offset, cap: previous.cap }
+          : null;
+        core.requestRender();
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'Section plane update and recovery failed');
       }
       throw error;
     }
