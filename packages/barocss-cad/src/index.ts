@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeAxialCompressorStage,
+  type AxialCompressorStageInput,
+  type AxialCompressorStageResult,
+} from './analysis/gas-turbine-compressor-stage.js';
