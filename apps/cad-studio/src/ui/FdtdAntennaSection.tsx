@@ -125,15 +125,15 @@ export function FdtdAntennaSection() {
             stroke="var(--accent)"
             strokeWidth="1.4"
           />
-          <text x="108" y="28" fill="currentColor" fillOpacity="0.85" fontSize="9">
+          <text x="98" y="28" fill="currentColor" fillOpacity="0.85" fontSize="8.5">
             Half-Wave Dipole: 2.15 dBi
           </text>
           {fdtdRes && (
             <>
-              <text x="108" y="46" fill="var(--accent)" fontSize="8.5">
+              <text x="98" y="46" fill="var(--accent)" fontSize="8">
                 Yee FDTD SE: {fdtdRes.shieldingEffectivenessDb.toFixed(1)} dB
               </text>
-              <text x="108" y="64" fill="currentColor" fillOpacity="0.7" fontSize="8">
+              <text x="98" y="64" fill="currentColor" fillOpacity="0.7" fontSize="7.8">
                 Courant Δt = {fdtdRes.timeStepPs.toFixed(2)} ps
               </text>
             </>
