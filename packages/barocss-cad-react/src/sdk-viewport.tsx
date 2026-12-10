@@ -1,7 +1,8 @@
 /**
  * `<CadViewport />` — Embeddable React component encapsulating `@barocss/viewer`
  * lifecycle: canvas mount, display mesh loading, ResizeObserver resizing,
- * pointer/keyboard controls, and deterministic unmount cleanup.
+ * pointer/keyboard controls, auto-fit, declarative picking, automatic 2D HLR
+ * fallback when WebGPU is unavailable, and deterministic unmount cleanup.
  */
 import * as React from 'react';
 import {
@@ -10,14 +11,19 @@ import {
   type BrepTessellationOptions,
   type CadPartSnapshot,
 } from '@barocss/cad';
+import type { ViewId } from '@barocss/cad-projection';
 import {
   createViewer as defaultCreateViewer,
   type Viewer,
   type ViewerDisplayMeshInputV0,
   type ViewerOptions,
+  type ViewerPick,
 } from '@barocss/viewer';
+import { CadDrawing } from './sdk-drawing.js';
 
 export type ViewerFactory = (canvas: HTMLCanvasElement, options: ViewerOptions) => Promise<Viewer>;
+
+export type CadViewportStatus = 'initializing' | 'ready' | 'fallback-2d' | 'error';
 
 export interface CadViewportProps {
   /** Evaluated `@barocss/cad` snapshot; tessellated and loaded into the viewer automatically. */
@@ -35,6 +41,16 @@ export interface CadViewportProps {
   readonly mmToSceneUnit?: number;
   /** Attach pointer and keyboard navigation controls. Default: true. */
   readonly interactive?: boolean;
+  /** Automatically fit camera when the first geometry loads. Default: true. */
+  readonly autoFit?: boolean;
+  /** Automatically fall back to `<CadDrawing />` 2D HLR projection if WebGPU fails and `snapshot` is available. Default: true. */
+  readonly fallbackTo2D?: boolean;
+  /** View used for automatic 2D HLR fallback. Default: 'iso'. */
+  readonly fallbackView?: ViewId;
+  /** Optional custom loading overlay shown while WebGPU initializes. */
+  readonly loadingFallback?: React.ReactNode;
+  /** Optional custom error fallback node or render function receiving `(error, retry)`. */
+  readonly errorFallback?: React.ReactNode | ((error: Error, retry: () => void) => React.ReactNode);
   /** Explicit device pixel ratio override (defaults to `window.devicePixelRatio` or 1). */
   readonly devicePixelRatio?: number;
   /** Optional custom Viewer factory (defaults to `@barocss/viewer`'s `createViewer`). */
@@ -42,6 +58,8 @@ export interface CadViewportProps {
   readonly onReady?: (viewer: Viewer) => void;
   readonly onError?: (error: Error) => void;
   readonly onResize?: (size: { readonly width: number; readonly height: number }) => void;
+  /** Declarative click picking callback (ignores drags >= 4px). */
+  readonly onPick?: (hit: ViewerPick | null) => void;
   readonly className?: string;
   readonly style?: React.CSSProperties;
 }
@@ -49,6 +67,97 @@ export interface CadViewportProps {
 const DEFAULT_BACKGROUND: readonly [number, number, number] = [0.94, 0.95, 0.97];
 const MAX_CANVAS_SIDE = 4096;
 const MAX_CANVAS_PIXELS = 4_194_304;
+const CLICK_DRAG_THRESHOLD_PX = 4;
+
+const CANVAS_STYLE: React.CSSProperties = {
+  display: 'block',
+  width: '100%',
+  height: '100%',
+};
+
+const HIDDEN_CANVAS_STYLE: React.CSSProperties = {
+  display: 'none',
+};
+
+const OVERLAY_CENTER_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '8px',
+  padding: '16px',
+  textAlign: 'center',
+  fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  fontSize: '12px',
+  color: '#1e293b',
+  background: 'rgba(240, 243, 248, 0.92)',
+};
+
+const ERROR_TITLE_STYLE: React.CSSProperties = {
+  fontWeight: 600,
+  fontSize: '13px',
+};
+
+const ERROR_MESSAGE_STYLE: React.CSSProperties = {
+  opacity: 0.78,
+  maxWidth: '380px',
+  lineHeight: 1.45,
+};
+
+const RETRY_BUTTON_STYLE: React.CSSProperties = {
+  padding: '5px 12px',
+  borderRadius: '6px',
+  border: '1px solid rgba(15, 23, 42, 0.2)',
+  background: '#ffffff',
+  color: '#0f172a',
+  fontSize: '12px',
+  fontWeight: 500,
+  cursor: 'pointer',
+};
+
+const FALLBACK_WRAPPER_STYLE: React.CSSProperties = {
+  position: 'relative',
+  width: '100%',
+  height: '100%',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+};
+
+const FALLBACK_BADGE_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  top: '8px',
+  right: '8px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '3px 8px',
+  borderRadius: '999px',
+  border: '1px solid rgba(15, 23, 42, 0.14)',
+  background: 'rgba(255, 255, 255, 0.88)',
+  color: '#334155',
+  fontSize: '11px',
+  fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+};
+
+const BADGE_RETRY_BUTTON_STYLE: React.CSSProperties = {
+  padding: '1px 6px',
+  borderRadius: '4px',
+  border: '1px solid rgba(15, 23, 42, 0.2)',
+  background: 'transparent',
+  color: '#0f172a',
+  fontSize: '11px',
+  cursor: 'pointer',
+};
+
+function rgbToCss(rgb: readonly [number, number, number]): string {
+  const r = Math.round(Math.max(0, Math.min(1, rgb[0])) * 255);
+  const g = Math.round(Math.max(0, Math.min(1, rgb[1])) * 255);
+  const b = Math.round(Math.max(0, Math.min(1, rgb[2])) * 255);
+  return `rgb(${r}, ${g}, ${b})`;
+}
 
 function clampCanvasSize(cssWidth: number, cssHeight: number, dpr: number): { width: number; height: number } {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
@@ -132,7 +241,8 @@ function toError(cause: unknown): Error {
 
 /**
  * Embeds `@barocss/viewer` in a React application with automatic host creation,
- * container resize tracking, display-mesh updates, and cleanup on unmount.
+ * container resize tracking, display-mesh updates, auto-fit, declarative picking,
+ * graceful 2D HLR fallback when WebGPU is unavailable, and cleanup on unmount.
  */
 export const CadViewport = React.memo(function CadViewport({
   snapshot,
@@ -143,11 +253,17 @@ export const CadViewport = React.memo(function CadViewport({
   background = DEFAULT_BACKGROUND,
   mmToSceneUnit = 0.01,
   interactive = true,
+  autoFit = true,
+  fallbackTo2D = true,
+  fallbackView = 'iso',
+  loadingFallback,
+  errorFallback,
   devicePixelRatio,
   createViewer = defaultCreateViewer,
   onReady,
   onError,
   onResize,
+  onPick,
   className,
   style,
 }: CadViewportProps): React.ReactElement {
@@ -155,7 +271,11 @@ export const CadViewport = React.memo(function CadViewport({
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const viewerRef = React.useRef<Viewer | null>(null);
   const revisionRef = React.useRef(0);
+  const hasFittedRef = React.useRef(false);
+  const pointerDownRef = React.useRef<{ x: number; y: number } | null>(null);
   const [readyToken, setReadyToken] = React.useState(0);
+  const [retryCount, setRetryCount] = React.useState(0);
+  const [initError, setInitError] = React.useState<Error | null>(null);
 
   const onReadyRef = React.useRef(onReady);
   onReadyRef.current = onReady;
@@ -163,16 +283,22 @@ export const CadViewport = React.memo(function CadViewport({
   onErrorRef.current = onError;
   const onResizeRef = React.useRef(onResize);
   onResizeRef.current = onResize;
+  const onPickRef = React.useRef(onPick);
+  onPickRef.current = onPick;
   const widthRef = React.useRef(width);
   widthRef.current = width;
   const heightRef = React.useRef(height);
   heightRef.current = height;
   const devicePixelRatioRef = React.useRef(devicePixelRatio);
   devicePixelRatioRef.current = devicePixelRatio;
+  const autoFitRef = React.useRef(autoFit);
+  autoFitRef.current = autoFit;
 
   const bg0 = background[0];
   const bg1 = background[1];
   const bg2 = background[2];
+  const bgRef = React.useRef<readonly [number, number, number]>([bg0, bg1, bg2]);
+  bgRef.current = [bg0, bg1, bg2];
   const tessSpq = tessellationOptions?.segmentsPerQuarter;
 
   const resolvedMeshes = React.useMemo<ViewerDisplayMeshInputV0 | null>(() => {
@@ -186,6 +312,13 @@ export const CadViewport = React.memo(function CadViewport({
     );
   }, [meshes, snapshot, tessSpq]);
 
+  const handleRetry = React.useCallback(() => {
+    setInitError(null);
+    hasFittedRef.current = false;
+    setRetryCount(c => c + 1);
+  }, []);
+
+  // Create WebGPU viewer once per factory / scale / retry without tearing down on theme or control toggles.
   React.useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -207,15 +340,13 @@ export const CadViewport = React.memo(function CadViewport({
 
     let cancelled = false;
     let mountedViewer: Viewer | null = null;
-    const controls: { dispose(): void }[] = [];
     let observer: ResizeObserver | null = null;
+    hasFittedRef.current = false;
+    setInitError(null);
 
     const disposeResources = () => {
       observer?.disconnect();
       observer = null;
-      for (const control of controls.splice(0)) {
-        try { control.dispose(); } catch { /* Best-effort cleanup on unmount. */ }
-      }
       if (mountedViewer) {
         const target = mountedViewer;
         mountedViewer = null;
@@ -226,9 +357,10 @@ export const CadViewport = React.memo(function CadViewport({
       }
     };
 
+    const [r, g, b] = bgRef.current;
     void createViewer(canvas, {
       mmToSceneUnit,
-      background: [bg0, bg1, bg2],
+      background: [r, g, b],
     }).then(viewer => {
       if (cancelled) {
         try { viewer.dispose(); } catch { /* Unmounted before createViewer resolved. */ }
@@ -236,17 +368,6 @@ export const CadViewport = React.memo(function CadViewport({
       }
       mountedViewer = viewer;
       viewerRef.current = viewer;
-
-      if (interactive) {
-        try {
-          controls.push(viewer.attachPointerControls());
-          controls.push(viewer.attachKeyboardControls());
-        } catch (cause) {
-          disposeResources();
-          onErrorRef.current?.(toError(cause));
-          return;
-        }
-      }
 
       if (typeof ResizeObserver !== 'undefined') {
         observer = new ResizeObserver(entries => {
@@ -273,7 +394,9 @@ export const CadViewport = React.memo(function CadViewport({
       setReadyToken(token => token + 1);
     }).catch(cause => {
       if (!cancelled) {
-        onErrorRef.current?.(toError(cause));
+        const err = toError(cause);
+        setInitError(err);
+        onErrorRef.current?.(err);
       }
     });
 
@@ -281,7 +404,42 @@ export const CadViewport = React.memo(function CadViewport({
       cancelled = true;
       disposeResources();
     };
-  }, [createViewer, mmToSceneUnit, bg0, bg1, bg2, interactive]);
+  }, [createViewer, mmToSceneUnit, retryCount]);
+
+  // Attach/detach interactive controls cleanly without recreating the WebGPU device.
+  React.useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !interactive) return;
+    const controls: { dispose(): void }[] = [];
+    try {
+      controls.push(viewer.attachPointerControls());
+      controls.push(viewer.attachKeyboardControls());
+    } catch (cause) {
+      for (const control of controls.splice(0)) {
+        try { control.dispose(); } catch { /* Best-effort cleanup. */ }
+      }
+      const err = toError(cause);
+      setInitError(err);
+      onErrorRef.current?.(err);
+      return;
+    }
+    return () => {
+      for (const control of controls.splice(0)) {
+        try { control.dispose(); } catch { /* Best-effort cleanup. */ }
+      }
+    };
+  }, [interactive, readyToken]);
+
+  // Update background live when supported without recreating WebGPU context.
+  React.useEffect(() => {
+    const viewer = viewerRef.current as (Viewer & { setBackground?: (bg: [number, number, number]) => void }) | null;
+    if (!viewer || typeof viewer.setBackground !== 'function') return;
+    try {
+      viewer.setBackground([bg0, bg1, bg2]);
+    } catch {
+      /* Ignore if custom viewer stub does not support dynamic background updates. */
+    }
+  }, [bg0, bg1, bg2, readyToken]);
 
   // Resize an existing viewer cleanly when width/height/DPR props change without recreating the WebGPU context.
   React.useEffect(() => {
@@ -310,18 +468,74 @@ export const CadViewport = React.memo(function CadViewport({
     if (!viewer || !resolvedMeshes) return;
     try {
       viewer.loadDisplayMeshes(resolvedMeshes);
+      if (autoFitRef.current && !hasFittedRef.current && typeof viewer.fit === 'function') {
+        viewer.fit();
+        hasFittedRef.current = true;
+      }
     } catch (cause) {
       onErrorRef.current?.(toError(cause));
     }
   }, [resolvedMeshes, readyToken]);
+
+  const handlePointerDown = React.useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!onPickRef.current) return;
+    pointerDownRef.current = { x: event.clientX, y: event.clientY };
+  }, []);
+
+  const handlePointerUp = React.useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    const pickCb = onPickRef.current;
+    const down = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (!pickCb || !down) return;
+    const viewer = viewerRef.current;
+    const canvas = canvasRef.current;
+    if (!viewer || !canvas || typeof viewer.pick !== 'function') return;
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) >= CLICK_DRAG_THRESHOLD_PX) return;
+    const rect = canvas.getBoundingClientRect();
+    const xCss = event.clientX - rect.left;
+    const yCss = event.clientY - rect.top;
+    try {
+      pickCb(viewer.pick(xCss, yCss));
+    } catch (cause) {
+      onErrorRef.current?.(toError(cause));
+    }
+  }, []);
+
+  const show2DFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
+  const status: CadViewportStatus = initError
+    ? (show2DFallback ? 'fallback-2d' : 'error')
+    : (readyToken > 0 && viewerRef.current ? 'ready' : 'initializing');
 
   const containerStyle: React.CSSProperties = {
     position: 'relative',
     width,
     height,
     overflow: 'hidden',
+    backgroundColor: rgbToCss([bg0, bg1, bg2]),
     ...style,
   };
+
+  const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
+  const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
+
+  let errorNode: React.ReactNode = null;
+  if (initError && !show2DFallback) {
+    if (typeof errorFallback === 'function') {
+      errorNode = errorFallback(initError, handleRetry);
+    } else if (errorFallback !== undefined) {
+      errorNode = errorFallback;
+    } else {
+      errorNode = (
+        <div role="alert" data-cad-viewport-error="true" style={OVERLAY_CENTER_STYLE}>
+          <div style={ERROR_TITLE_STYLE}>3D viewport unavailable</div>
+          <div style={ERROR_MESSAGE_STYLE}>{initError.message || 'WebGPU initialization failed.'}</div>
+          <button type="button" style={RETRY_BUTTON_STYLE} onClick={handleRetry}>
+            Retry 3D
+          </button>
+        </div>
+      );
+    }
+  }
 
   return (
     <div
@@ -329,11 +543,37 @@ export const CadViewport = React.memo(function CadViewport({
       className={className}
       style={containerStyle}
       data-cad-viewport="host"
+      data-cad-viewport-status={status}
     >
       <canvas
         ref={canvasRef}
-        style={{ display: 'block', width: '100%', height: '100%' }}
+        style={show2DFallback ? HIDDEN_CANVAS_STYLE : CANVAS_STYLE}
+        onPointerDown={onPick ? handlePointerDown : undefined}
+        onPointerUp={onPick ? handlePointerUp : undefined}
       />
+      {show2DFallback && snapshot ? (
+        <div style={FALLBACK_WRAPPER_STYLE} data-cad-viewport-fallback="2d">
+          <CadDrawing
+            snapshot={snapshot}
+            view={fallbackView}
+            hiddenLines
+            width={fallbackW}
+            height={fallbackH}
+          />
+          <div style={FALLBACK_BADGE_STYLE}>
+            <span>2D preview · WebGPU unavailable</span>
+            <button type="button" style={BADGE_RETRY_BUTTON_STYLE} onClick={handleRetry}>
+              Retry 3D
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {errorNode}
+      {status === 'initializing' && loadingFallback ? (
+        <div style={OVERLAY_CENTER_STYLE} data-cad-viewport-loading="true">
+          {loadingFallback}
+        </div>
+      ) : null}
     </div>
   );
 });

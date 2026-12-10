@@ -55,6 +55,7 @@ export {
 } from './sdk-viewport.js';
 export type {
   ViewerFactory,
+  CadViewportStatus,
   CadViewportProps,
 } from './sdk-viewport.js';
 export {
