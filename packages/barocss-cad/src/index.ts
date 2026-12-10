@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBriggsDispersionSigmas,
+  analyzeAtmosphericGaussianPlume,
+  type PasquillStabilityClass,
+  type AtmosphericGaussianPlumeInput,
+  type AtmosphericGaussianPlumeResult,
+} from './analysis/atmospheric-plume-gaussian-pasquill.js';
