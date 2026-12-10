@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSoilNailWallFhwa,
+  type SoilNailWallInput,
+  type SoilNailRowResult,
+  type SoilNailWallResult,
+} from './analysis/geotechnical-soil-nail-wall-fhwa.js';
