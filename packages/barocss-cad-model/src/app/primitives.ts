@@ -320,6 +320,26 @@ const LOBED_KNOB_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const RATCHET_HAND_OPTIONS = [
+  { value: 'ccw', label: 'CCW (standard)' },
+  { value: 'cw', label: 'CW (reversed)' },
+] as const;
+const RATCHET_WHEEL_FIELDS: readonly Field[] = [
+  { key: 'hand', label: 'Drive hand', kind: 'choice', options: RATCHET_HAND_OPTIONS },
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 16 },
+  { key: 'toothCount', label: 'Teeth', kind: 'count', min: 6, max: 60 },
+  { key: 'toothDepth', label: 'Tooth depth', kind: 'mm', min: 0.8, step: 0.5 },
+  { key: 'thickness', label: 'Wheel thickness', kind: 'mm', min: 1.5 },
+  { key: 'tipLand', label: 'Tip land', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'rakeAngle', label: 'Catch rake', kind: 'deg', min: -15, max: 35, step: 1 },
+  { key: 'hubDiameter', label: 'Hub Ø', kind: 'mm', min: 6, when: v => Number(v.hubHeight) > 0 },
+  { key: 'hubHeight', label: 'Hub height (0: flat)', kind: 'mm', min: 0 },
+  { key: 'boreDiameter', label: 'Bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'keywayWidth', label: 'Keyway width', kind: 'mm', min: 0, step: 0.5, when: v => Number(v.boreDiameter) > 0 },
+  { key: 'keywayDepth', label: 'Keyway depth', kind: 'mm', min: 0, step: 0.2, when: v => Number(v.boreDiameter) > 0 && Number(v.keywayWidth) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -692,6 +712,76 @@ export const primitives: Command[] = [
         pocketSide,
         ...(pocketSide !== 'none' ? { hexAcrossFlats: hexAf, hexDepth: hexD } : {}),
         topChamfer: cham,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'ratchet-wheel',
+    label: 'Ratchet Wheel',
+    icon: 'cad-ratchet-wheel',
+    hint: 'A parametric asymmetric sawtooth ratchet / escapement wheel with configurable tooth count, rake angle, CW/CCW hand, optional hub, and keyed shaft bore',
+    group: 'create',
+    keywords: 'ratchet wheel pawl escapement sawtooth clutch indexing tooth hub keyway mechanism',
+    available: () => ok,
+    fields: () => RATCHET_WHEEL_FIELDS,
+    defaults: ctx => ({
+      hand: 'ccw',
+      outerDiameter: 64,
+      toothCount: 16,
+      toothDepth: 5.5,
+      thickness: 8,
+      tipLand: 1.5,
+      rakeAngle: 12,
+      hubDiameter: 26,
+      hubHeight: 8,
+      boreDiameter: 12,
+      keywayWidth: 4,
+      keywayDepth: 1.8,
+      rotation: 0,
+      ...beside(ctx, 40),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [od, td, t, hubH, x, y, zz] = n(v, 'outerDiameter', 'toothDepth', 'thickness', 'hubHeight', 'x', 'y', 'z');
+      const rOut = Math.max(8, od / 2);
+      const rRoot = Math.max(4, rOut - Math.max(0.8, td));
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x + rOut, y, zz + t / 2], X, { scale: 2, min: 16 }),
+        arrow('thickness', [x, y + rRoot, zz + t], Z, { scale: 1, min: 1.5 }),
+      ];
+      if (hubH > 0) {
+        out.push(arrow('hubHeight', [x, y, zz + t + hubH], Z, { scale: 1, min: 0 }));
+      } else {
+        out.push(arrow('toothDepth', [x + rRoot, y, zz + t], [-1, 0, 0], { scale: 1, min: 0.8 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const hand = v.hand === 'cw' ? 'cw' as const : 'ccw' as const;
+      const [od, teeth, td, t, tipLand, rake, hubDia, hubH, bore, kwW, kwD, rot, x, y, zz] = n(
+        v,
+        'outerDiameter', 'toothCount', 'toothDepth', 'thickness', 'tipLand', 'rakeAngle',
+        'hubDiameter', 'hubHeight', 'boreDiameter', 'keywayWidth', 'keywayDepth', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'ratchet-wheel',
+        outerDiameter: od,
+        toothCount: Math.round(teeth),
+        toothDepth: td,
+        thickness: t,
+        tipLand,
+        rakeAngle: rake,
+        hand,
+        ...(hubH > 0 ? { hubDiameter: hubDia, hubHeight: hubH } : { hubHeight: 0 }),
+        ...(bore > 0
+          ? {
+              boreDiameter: bore,
+              ...(kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
+            }
+          : { boreDiameter: 0 }),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

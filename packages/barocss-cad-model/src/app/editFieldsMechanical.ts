@@ -67,6 +67,10 @@ const SPRING_ENDS_OPTIONS = [
   { value: 'closed', label: 'Closed' },
   { value: 'open', label: 'Open' },
 ] as const;
+const RATCHET_HAND_CHOICE_OPTIONS = [
+  { value: 'ccw', label: 'CCW (standard)' },
+  { value: 'cw', label: 'CW (reversed)' },
+] as const;
 const FRAME_CORNERS_OPTIONS = [
   { value: 'mitre', label: 'Mitre' },
   { value: 'butt', label: 'Butt' },
@@ -428,6 +432,60 @@ export function editFieldsMechanical(
       }
       number('topChamfer', 'Top chamfer', 'mm', (n, ctx) => ctx.num((n as K).topChamfer ?? 1.5), (n, topChamfer) => ({ ...(n as K), topChamfer }));
       number('rotation', 'Rotation', '°', n => (n as K).rotation ?? 0, (n, rotation) => ({ ...(n as K), rotation }));
+      return out;
+    }
+    case 'ratchet-wheel': {
+      type R = Extract<ModelNode, { kind: 'ratchet-wheel' }>;
+      out.push({
+        kind: 'choice', key: 'hand', label: 'Drive hand',
+        options: RATCHET_HAND_CHOICE_OPTIONS,
+        get: n => self<R>(n).hand ?? 'ccw',
+        set: (n, v) => replace(n, i, { ...self<R>(n), hand: v === 'cw' ? 'cw' : 'ccw' }),
+      });
+      number('outerDiameter', 'Outer Ø', 'mm', (n, ctx) => ctx.num((n as R).outerDiameter), (n, outerDiameter) => ({ ...(n as R), outerDiameter }));
+      number('toothCount', 'Teeth', undefined, n => (n as R).toothCount ?? 16, (n, toothCount) => ({ ...(n as R), toothCount: Math.round(toothCount) }), { min: 6, max: 60 });
+      number('toothDepth', 'Tooth depth', 'mm', (n, ctx) => ctx.num((n as R).toothDepth), (n, toothDepth) => ({ ...(n as R), toothDepth }));
+      number('thickness', 'Wheel thickness', 'mm', (n, ctx) => ctx.num((n as R).thickness), (n, thickness) => ({ ...(n as R), thickness }));
+      number('tipLand', 'Tip land', 'mm', (n, ctx) => ctx.num((n as R).tipLand ?? 1.5), (n, tipLand) => ({ ...(n as R), tipLand }));
+      number('rakeAngle', 'Catch rake', '°', n => (n as R).rakeAngle ?? 12, (n, rakeAngle) => ({ ...(n as R), rakeAngle }));
+      number('hubHeight', 'Hub height (0: flat)', 'mm', (n, ctx) => (n as R).hubHeight !== undefined ? ctx.num((n as R).hubHeight!) : 0, (n, hubHeight) => {
+        const cur = n as R;
+        if (hubHeight > 0) return { ...cur, hubHeight, hubDiameter: cur.hubDiameter ?? 26 };
+        const next: R = { ...cur, hubHeight: 0 };
+        delete next.hubDiameter;
+        return next;
+      });
+      if ((node.hubHeight !== undefined ? dimNumber(node.hubHeight, parameters) : 0) > 0) {
+        number('hubDiameter', 'Hub Ø', 'mm', (n, ctx) => ctx.num((n as R).hubDiameter ?? 26), (n, hubDiameter) => ({ ...(n as R), hubDiameter }));
+      }
+      number('boreDiameter', 'Bore Ø (0: solid)', 'mm', (n, ctx) => (n as R).boreDiameter !== undefined ? ctx.num((n as R).boreDiameter!) : 0, (n, boreDiameter) => {
+        const cur = n as R;
+        if (boreDiameter > 0) return { ...cur, boreDiameter };
+        const next: R = { ...cur, boreDiameter: 0 };
+        delete next.keywayWidth;
+        delete next.keywayDepth;
+        return next;
+      });
+      if ((node.boreDiameter !== undefined ? dimNumber(node.boreDiameter, parameters) : 0) > 0) {
+        number('keywayWidth', 'Keyway width', 'mm', (n, ctx) => (n as R).keywayWidth !== undefined ? ctx.num((n as R).keywayWidth!) : 0, (n, keywayWidth) => {
+          const cur = n as R;
+          if (keywayWidth > 0) return { ...cur, keywayWidth, keywayDepth: cur.keywayDepth ?? 1.8 };
+          const next: R = { ...cur };
+          delete next.keywayWidth;
+          delete next.keywayDepth;
+          return next;
+        });
+        if ((node.keywayWidth !== undefined ? dimNumber(node.keywayWidth, parameters) : 0) > 0) {
+          number('keywayDepth', 'Keyway depth', 'mm', (n, ctx) => (n as R).keywayDepth !== undefined ? ctx.num((n as R).keywayDepth!) : 0, (n, keywayDepth) => {
+            const cur = n as R;
+            if (keywayDepth > 0) return { ...cur, keywayDepth };
+            const next: R = { ...cur };
+            delete next.keywayDepth;
+            return next;
+          });
+        }
+      }
+      number('rotation', 'Rotation', '°', n => (n as R).rotation ?? 0, (n, rotation) => ({ ...(n as R), rotation }));
       return out;
     }
     case 'cam': {

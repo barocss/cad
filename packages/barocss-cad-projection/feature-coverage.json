@@ -139,6 +139,7 @@
     "pipe-flange": "test/pipe-flange.test.ts",
     "keyhole-slot": "test/keyhole-slot.test.ts",
     "lobed-knob": "test/lobed-knob.test.ts",
-    "sheet-card-guide": "test/sheet-card-guide.test.ts"
+    "sheet-card-guide": "test/sheet-card-guide.test.ts",
+    "ratchet-wheel": "test/ratchet-wheel.test.ts"
   }
 }

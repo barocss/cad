@@ -332,6 +332,24 @@ export interface LobedKnobNode {
   from?: Dim;
   rotation?: number;
 }
+export interface RatchetWheelNode {
+  kind: 'ratchet-wheel';
+  outerDiameter: Dim;
+  toothCount?: number;
+  toothDepth: Dim;
+  thickness: Dim;
+  tipLand?: Dim;
+  rakeAngle?: number;
+  hand?: 'ccw' | 'cw';
+  hubDiameter?: Dim;
+  hubHeight?: Dim;
+  boreDiameter?: Dim;
+  keywayWidth?: Dim;
+  keywayDepth?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1026,6 +1044,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | FrameLugNode
   | PipeFlangeNode
   | LobedKnobNode
+  | RatchetWheelNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

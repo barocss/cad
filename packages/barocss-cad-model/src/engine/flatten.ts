@@ -127,7 +127,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.pocketFloor ? { pocketFloor: { ...node.pocketFloor, sourceFeature: id(node.pocketFloor.sourceFeature), face: name(node.pocketFloor.face) } } : {}),
     };
     case 'thicken': return node.parent ? { ...node, parent: ref(node.parent) } : node;
-    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'pipe-flange': case 'lobed-knob': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
     case 'region-extrude': return { ...node, sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) };
     case 'revolve': return { ...node, sketch: node.sketch + k,
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}) };

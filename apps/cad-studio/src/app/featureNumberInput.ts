@@ -60,6 +60,8 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'pipe-flange' && (key === 'raisedFaceDiameter' || key === 'raisedFaceHeight')) return 'nonnegative-mm';
   if (command === 'lobed-knob' && (key === 'outerDiameter' || key === 'gripHeight' || key === 'scallopRadius' || key === 'scallopDepth' || key === 'hubDiameter' || key === 'hexAcrossFlats' || key === 'hexDepth')) return 'positive';
   if (command === 'lobed-knob' && (key === 'hubHeight' || key === 'boreDiameter' || key === 'boreDepth' || key === 'topChamfer')) return 'nonnegative-mm';
+  if (command === 'ratchet-wheel' && (key === 'outerDiameter' || key === 'toothDepth' || key === 'thickness' || key === 'hubDiameter')) return 'positive';
+  if (command === 'ratchet-wheel' && (key === 'tipLand' || key === 'hubHeight' || key === 'boreDiameter' || key === 'keywayWidth' || key === 'keywayDepth')) return 'nonnegative-mm';
   if (command === 'cell-grid' && (key === 'pitch' || key === 'cellSize' || key === 'wallWidth' || key === 'ribWidth' || key === 'depth' || key === 'width' || key === 'height')) return 'positive';
   if (command === 'shell' && key.startsWith('wall:')) return 'positive';
   if (command === 'cell-grid' && key === 'margin') return 'nonnegative-mm';
@@ -92,7 +94,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'align' && key === 'gap') return 'align-gap';
   if (node?.kind === 'align' && key === 'spinDeg') return 'align-spin';
   if (node?.kind === 'blind-drill-hole' && (key === 'depth' || key === 'dia')) return 'positive';
-  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'snap-groove' || node?.kind === 'keyhole-slot' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'living-hinge' || node?.kind === 'frame-base-plate' || node?.kind === 'frame-lug' || node?.kind === 'pipe-flange' || node?.kind === 'lobed-knob' || node?.kind === 'cell-grid') {
+  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'snap-groove' || node?.kind === 'keyhole-slot' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'living-hinge' || node?.kind === 'frame-base-plate' || node?.kind === 'frame-lug' || node?.kind === 'pipe-flange' || node?.kind === 'lobed-knob' || node?.kind === 'ratchet-wheel' || node?.kind === 'cell-grid') {
     return commandNumberRule(node.kind, key);
   }
   if (node?.kind === 'hole' && node.depth !== undefined && key === 'depth') return 'positive';
