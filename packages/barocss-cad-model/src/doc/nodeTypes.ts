@@ -496,6 +496,22 @@ export interface TSlotNutNode {
   from?: Dim;
   rotation?: number;
 }
+export interface ClevisForkNode {
+  kind: 'clevis-fork';
+  forkLength: Dim;
+  forkWidth: Dim;
+  forkHeight: Dim;
+  slotWidth: Dim;
+  slotDepth: Dim;
+  pinBoreDiameter?: Dim;
+  shankDiameter?: Dim;
+  shankLength?: Dim;
+  rodBoreDiameter?: Dim;
+  rodBoreDepth?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1228,6 +1244,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ShaftCollarNode
   | BellcrankNode
   | TSlotNutNode
+  | ClevisForkNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
