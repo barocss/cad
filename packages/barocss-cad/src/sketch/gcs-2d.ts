@@ -62,7 +62,10 @@ export type GcsConstraint2 =
   | { readonly id: string; readonly kind: 'tangent-line-arc'; readonly lineId: string; readonly arcId: string }
   | { readonly id: string; readonly kind: 'tangent-arc-arc'; readonly arcA: string; readonly arcB: string; readonly mode?: 'external' | 'internal' }
   | { readonly id: string; readonly kind: 'tangent-line-spline'; readonly lineId: string; readonly splineId: string; readonly end: 'start' | 'end' }
-  | { readonly id: string; readonly kind: 'tangent-spline-spline'; readonly splineA: string; readonly endA: 'start' | 'end'; readonly splineB: string; readonly endB: 'start' | 'end' };
+  | { readonly id: string; readonly kind: 'tangent-spline-spline'; readonly splineA: string; readonly endA: 'start' | 'end'; readonly splineB: string; readonly endB: 'start' | 'end' }
+  | { readonly id: string; readonly kind: 'curvature-line-spline'; readonly lineId: string; readonly splineId: string; readonly end: 'start' | 'end' }
+  | { readonly id: string; readonly kind: 'curvature-arc-spline'; readonly arcId: string; readonly splineId: string; readonly end: 'start' | 'end'; readonly sign?: 1 | -1 }
+  | { readonly id: string; readonly kind: 'curvature-spline-spline'; readonly splineA: string; readonly endA: 'start' | 'end'; readonly splineB: string; readonly endB: 'start' | 'end' };
 
 export interface GcsDragTarget2 {
   readonly pointId: string;
@@ -104,6 +107,7 @@ export interface GcsSolveResult2 {
   readonly rank: number;
   readonly unknownCount: number;
   readonly componentCount: number;
+  readonly constructiveSteps?: number;
   readonly iterations: number;
   readonly maxResidual: number;
   readonly residuals: readonly GcsResidual2[];
@@ -589,6 +593,133 @@ function evalConstraints(
         ]);
         break;
       }
+      case 'curvature-line-spline': {
+        // G1 tangent alignment + G2 zero curvature at cubic Bezier endpoint:
+        // At start: P0, P1, P2 collinear with line direction; at end: P3, P2, P1 collinear with line direction.
+        const lA = getLine(c.lineId);
+        const s = layout.splineMap.get(c.splineId);
+        if (!s) throw new Error(`GCS2D: unknown spline '${c.splineId}'`);
+        const [p0Id, p1Id, p2Id, p3Id] = s.controlPointIds;
+        const q0 = getPt(c.end === 'start' ? p0Id : p3Id);
+        const q1 = getPt(c.end === 'start' ? p1Id : p2Id);
+        const q2 = getPt(c.end === 'start' ? p2Id : p1Id);
+        const u1x = q1.x - q0.x, u1y = q1.y - q0.y;
+        const u2x = q2.x - q1.x, u2y = q2.y - q1.y;
+        const inv1 = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(u1x, u1y));
+        push(c.id, 'g1-line-spline', (lA.dx * u1y - lA.dy * u1x) * inv1, [
+          [lA.a.ix, -u1y * inv1], [lA.b.ix, u1y * inv1], [lA.a.iy, u1x * inv1], [lA.b.iy, -u1x * inv1],
+          [q0.ix, lA.dy * inv1], [q1.ix, -lA.dy * inv1], [q0.iy, -lA.dx * inv1], [q1.iy, lA.dx * inv1],
+        ]);
+        const inv2 = 1 / Math.max(1e-6, Math.hypot(u1x, u1y) * Math.hypot(u2x, u2y));
+        push(c.id, 'g2-zero-curvature', (u1x * u2y - u1y * u2x) * inv2, [
+          [q0.ix, -u2y * inv2], [q0.iy, u2x * inv2],
+          [q1.ix, (u2y + u1y) * inv2], [q1.iy, -(u2x + u1x) * inv2],
+          [q2.ix, -u1y * inv2], [q2.iy, u1x * inv2],
+        ]);
+        break;
+      }
+      case 'curvature-arc-spline': {
+        // G1 tangency (spline handle perpendicular to arc radius at join) + G2 signed curvature κ_spline = sign / R.
+        const arc = getArc(c.arcId);
+        const s = layout.splineMap.get(c.splineId);
+        if (!s) throw new Error(`GCS2D: unknown spline '${c.splineId}'`);
+        const [p0Id, p1Id, p2Id, p3Id] = s.controlPointIds;
+        const q0 = getPt(c.end === 'start' ? p0Id : p3Id);
+        const q1 = getPt(c.end === 'start' ? p1Id : p2Id);
+        const q2 = getPt(c.end === 'start' ? p2Id : p1Id);
+        const sgn = c.sign ?? 1;
+        const splineKappa = (v: Float64Array) => {
+          const a0x = q0.ix >= 0 ? v[q0.ix] : q0.x, a0y = q0.iy >= 0 ? v[q0.iy] : q0.y;
+          const a1x = q1.ix >= 0 ? v[q1.ix] : q1.x, a1y = q1.iy >= 0 ? v[q1.iy] : q1.y;
+          const a2x = q2.ix >= 0 ? v[q2.ix] : q2.x, a2y = q2.iy >= 0 ? v[q2.iy] : q2.y;
+          const d1x = a1x - a0x, d1y = a1y - a0y;
+          const d2x = a2x - a1x, d2y = a2y - a1y;
+          const l1 = Math.max(1e-5, Math.hypot(d1x, d1y));
+          return (2 / 3) * (d1x * d2y - d1y * d2x) / (l1 * l1 * l1);
+        };
+        const evalG1 = (v: Float64Array) => {
+          const cx = arc.center.ix >= 0 ? v[arc.center.ix] : arc.center.x;
+          const cy = arc.center.iy >= 0 ? v[arc.center.iy] : arc.center.y;
+          const a0x = q0.ix >= 0 ? v[q0.ix] : q0.x, a0y = q0.iy >= 0 ? v[q0.iy] : q0.y;
+          const a1x = q1.ix >= 0 ? v[q1.ix] : q1.x, a1y = q1.iy >= 0 ? v[q1.iy] : q1.y;
+          const rx = a0x - cx, ry = a0y - cy;
+          const tx = a1x - a0x, ty = a1y - a0y;
+          const denom = Math.max(1e-6, Math.hypot(rx, ry) * Math.hypot(tx, ty));
+          return (rx * tx + ry * ty) / denom;
+        };
+        const evalG2 = (v: Float64Array) => {
+          const r = arc.ir >= 0 ? Math.max(1e-4, v[arc.ir]) : Math.max(1e-4, arc.r);
+          return splineKappa(v) * r - sgn;
+        };
+        const varList = [arc.center.ix, arc.center.iy, arc.ir, q0.ix, q0.iy, q1.ix, q1.iy, q2.ix, q2.iy].filter(i => i >= 0);
+        const uniqVars = [...new Set(varList)];
+        const fdTerms = (fn: (v: Float64Array) => number): [number, number][] => {
+          const eps = 1e-6;
+          const out: [number, number][] = [];
+          for (const vi of uniqVars) {
+            const orig = x[vi];
+            x[vi] = orig + eps; const fPlus = fn(x);
+            x[vi] = orig - eps; const fMinus = fn(x);
+            x[vi] = orig;
+            const d = (fPlus - fMinus) / (2 * eps);
+            if (Math.abs(d) > 1e-15) out.push([vi, d]);
+          }
+          return out;
+        };
+        push(c.id, 'g1-arc-spline', evalG1(x), fdTerms(evalG1));
+        push(c.id, 'g2-arc-spline', evalG2(x), fdTerms(evalG2));
+        break;
+      }
+      case 'curvature-spline-spline': {
+        // G1 collinear end handles + G2 signed curvature equality at join (accounting for opposite travel directions at end-to-start vs end-to-end).
+        const sA = layout.splineMap.get(c.splineA), sB = layout.splineMap.get(c.splineB);
+        if (!sA) throw new Error(`GCS2D: unknown spline '${c.splineA}'`);
+        if (!sB) throw new Error(`GCS2D: unknown spline '${c.splineB}'`);
+        const a0 = getPt(c.endA === 'start' ? sA.controlPointIds[0] : sA.controlPointIds[3]);
+        const a1 = getPt(c.endA === 'start' ? sA.controlPointIds[1] : sA.controlPointIds[2]);
+        const a2 = getPt(c.endA === 'start' ? sA.controlPointIds[2] : sA.controlPointIds[1]);
+        const b0 = getPt(c.endB === 'start' ? sB.controlPointIds[0] : sB.controlPointIds[3]);
+        const b1 = getPt(c.endB === 'start' ? sB.controlPointIds[1] : sB.controlPointIds[2]);
+        const b2 = getPt(c.endB === 'start' ? sB.controlPointIds[2] : sB.controlPointIds[1]);
+        const kappaOf = (v: Float64Array, p0: typeof a0, p1: typeof a1, p2: typeof a2, travelSign: number) => {
+          const x0 = p0.ix >= 0 ? v[p0.ix] : p0.x, y0 = p0.iy >= 0 ? v[p0.iy] : p0.y;
+          const x1 = p1.ix >= 0 ? v[p1.ix] : p1.x, y1 = p1.iy >= 0 ? v[p1.iy] : p1.y;
+          const x2 = p2.ix >= 0 ? v[p2.ix] : p2.x, y2 = p2.iy >= 0 ? v[p2.iy] : p2.y;
+          const d1x = x1 - x0, d1y = y1 - y0;
+          const d2x = x2 - x1, d2y = y2 - y1;
+          const l1 = Math.max(1e-5, Math.hypot(d1x, d1y));
+          return travelSign * (2 / 3) * (d1x * d2y - d1y * d2x) / (l1 * l1 * l1);
+        };
+        // Forward curve travel: start handle points +t, end handle points -t (so κ sign flips at end).
+        const sgnA = c.endA === 'start' ? 1 : -1;
+        const sgnB = c.endB === 'start' ? 1 : -1;
+        const evalG1 = (v: Float64Array) => {
+          const ax = (a1.ix >= 0 ? v[a1.ix] : a1.x) - (a0.ix >= 0 ? v[a0.ix] : a0.x);
+          const ay = (a1.iy >= 0 ? v[a1.iy] : a1.y) - (a0.iy >= 0 ? v[a0.iy] : a0.y);
+          const bx = (b1.ix >= 0 ? v[b1.ix] : b1.x) - (b0.ix >= 0 ? v[b0.ix] : b0.x);
+          const by = (b1.iy >= 0 ? v[b1.iy] : b1.y) - (b0.iy >= 0 ? v[b0.iy] : b0.y);
+          const denom = Math.max(1e-6, Math.hypot(ax, ay) * Math.hypot(bx, by));
+          return (ax * by - ay * bx) / denom;
+        };
+        const evalG2 = (v: Float64Array) => kappaOf(v, a0, a1, a2, sgnA) - kappaOf(v, b0, b1, b2, sgnB);
+        const uniqVars = [...new Set([a0.ix, a0.iy, a1.ix, a1.iy, a2.ix, a2.iy, b0.ix, b0.iy, b1.ix, b1.iy, b2.ix, b2.iy].filter(i => i >= 0))];
+        const fdTerms = (fn: (v: Float64Array) => number): [number, number][] => {
+          const eps = 1e-6;
+          const out: [number, number][] = [];
+          for (const vi of uniqVars) {
+            const orig = x[vi];
+            x[vi] = orig + eps; const fPlus = fn(x);
+            x[vi] = orig - eps; const fMinus = fn(x);
+            x[vi] = orig;
+            const d = (fPlus - fMinus) / (2 * eps);
+            if (Math.abs(d) > 1e-15) out.push([vi, d]);
+          }
+          return out;
+        };
+        push(c.id, 'g1-spline-spline', evalG1(x), fdTerms(evalG1));
+        push(c.id, 'g2-spline-spline', evalG2(x), fdTerms(evalG2));
+        break;
+      }
     }
   }
   return rows;
@@ -665,8 +796,150 @@ export function decomposeGcsComponents(
 }
 
 /**
- * Solves a 2D geometric constraint sketch using connected-component decomposition and damped
- * analytic-Jacobian Levenberg-Marquardt, returning updated geometry plus DOF and conflict diagnostics.
+ * Fast Owen/Fudos–Hoffmann constructive pre-pass (#2173 Part 4):
+ * Analytically places points determined by `fixed`, `coincident`, `horizontal`/`vertical` + `length`,
+ * and rigid 2-distance triangles (circle–circle intersection choosing the branch nearest the current hint)
+ * before handing remaining degrees of freedom to Levenberg–Marquardt.
+ */
+function presolveConstructiveCluster(
+  sketch: GcsSketch2,
+  constraints: readonly EffectiveConstraint[],
+  layout: ReturnType<typeof buildLayout>['layout'],
+  x: Float64Array,
+): number {
+  const placed = new Set<string>();
+  const ptMap = new Map<string, GcsPoint2>();
+  for (const p of sketch.points) {
+    ptMap.set(p.id, p);
+    if (p.fixed) placed.add(p.id);
+  }
+  const getXY = (id: string): [number, number] => {
+    const ix = layout.ptX.get(id);
+    if (ix !== undefined) return [x[ix], x[ix + 1]];
+    const p = ptMap.get(id)!;
+    return [p.x, p.y];
+  };
+  const setXY = (id: string, px: number, py: number): boolean => {
+    const ix = layout.ptX.get(id);
+    if (ix === undefined) return false;
+    x[ix] = px;
+    x[ix + 1] = py;
+    placed.add(id);
+    return true;
+  };
+
+  // Collect pairwise distances, horizontal/vertical lines, fixed, and coincident constraints.
+  const distEdges = new Map<string, { readonly other: string; readonly d: number }[]>();
+  const addDist = (a: string, b: string, d: number) => {
+    if (!(d > 1e-9)) return;
+    let la = distEdges.get(a); if (!la) { la = []; distEdges.set(a, la); }
+    la.push({ other: b, d });
+    let lb = distEdges.get(b); if (!lb) { lb = []; distEdges.set(b, lb); }
+    lb.push({ other: a, d });
+  };
+  const horizLines = new Set<string>();
+  const vertLines = new Set<string>();
+  const lineLengths = new Map<string, number>();
+  const lineMap = new Map<string, GcsLine2>();
+  for (const l of sketch.lines ?? []) lineMap.set(l.id, l);
+
+  let steps = 0;
+  for (const c of constraints) {
+    if (c.kind === 'fixed') {
+      if (setXY(c.pointId, c.x, c.y)) steps++;
+    } else if (c.kind === 'distance') {
+      addDist(c.pointA, c.pointB, c.value);
+    } else if (c.kind === 'length') {
+      const l = lineMap.get(c.lineId);
+      if (l) {
+        lineLengths.set(c.lineId, c.value);
+        addDist(l.startPointId, l.endPointId, c.value);
+      }
+    } else if (c.kind === 'horizontal') {
+      horizLines.add(c.lineId);
+    } else if (c.kind === 'vertical') {
+      vertLines.add(c.lineId);
+    }
+  }
+
+  let progress = true;
+  let guard = 0;
+  while (progress && guard++ < sketch.points.length * 2 + 4) {
+    progress = false;
+    // 1. Coincident propagation from placed -> unplaced.
+    for (const c of constraints) {
+      if (c.kind !== 'coincident') continue;
+      if (placed.has(c.pointA) && !placed.has(c.pointB)) {
+        const [px, py] = getXY(c.pointA);
+        if (setXY(c.pointB, px, py)) { steps++; progress = true; }
+      } else if (placed.has(c.pointB) && !placed.has(c.pointA)) {
+        const [px, py] = getXY(c.pointB);
+        if (setXY(c.pointA, px, py)) { steps++; progress = true; }
+      }
+    }
+    // 2. Horizontal/Vertical + Length direct placement (picking direction matching current hint sign).
+    for (const [lid, len] of lineLengths) {
+      const l = lineMap.get(lid);
+      if (!l || !(len > 1e-9)) continue;
+      const isH = horizLines.has(lid), isV = vertLines.has(lid);
+      if (!isH && !isV) continue;
+      const aPlaced = placed.has(l.startPointId), bPlaced = placed.has(l.endPointId);
+      if (aPlaced === bPlaced) continue;
+      const srcId = aPlaced ? l.startPointId : l.endPointId;
+      const dstId = aPlaced ? l.endPointId : l.startPointId;
+      const [sx, sy] = getXY(srcId);
+      const [hx, hy] = getXY(dstId);
+      if (isH) {
+        const dir = hx - sx < -1e-9 ? -1 : 1;
+        if (setXY(dstId, sx + dir * len, sy)) { steps++; progress = true; }
+      } else {
+        const dir = hy - sy < -1e-9 ? -1 : 1;
+        if (setXY(dstId, sx, sy + dir * len)) { steps++; progress = true; }
+      }
+    }
+    // 3. Rigid 2-distance triangle (circle-circle intersection) from 2 already-placed anchors.
+    for (const p of sketch.points) {
+      if (placed.has(p.id)) continue;
+      const edges = distEdges.get(p.id);
+      if (!edges || edges.length < 2) continue;
+      const anchored = edges.filter(e => placed.has(e.other));
+      if (anchored.length < 2) continue;
+      // Pick first non-collinear pair of placed anchors with realizable triangle inequality.
+      for (let i = 0; i < anchored.length && !placed.has(p.id); i++) {
+        for (let j = i + 1; j < anchored.length && !placed.has(p.id); j++) {
+          const e1 = anchored[i], e2 = anchored[j];
+          if (e1.other === e2.other) continue;
+          const [ax, ay] = getXY(e1.other), [bx, by] = getXY(e2.other);
+          const dx = bx - ax, dy = by - ay;
+          const D = Math.hypot(dx, dy);
+          if (D < 1e-9) continue;
+          const r1 = e1.d, r2 = e2.d;
+          if (D > r1 + r2 + 1e-6 || D < Math.abs(r1 - r2) - 1e-6) continue;
+          const aLen = (r1 * r1 - r2 * r2 + D * D) / (2 * D);
+          const h2 = Math.max(0, r1 * r1 - aLen * aLen);
+          const h = Math.sqrt(h2);
+          const ux = dx / D, uy = dy / D;
+          const mx = ax + aLen * ux, my = ay + aLen * uy;
+          const c1x = mx - h * uy, c1y = my + h * ux;
+          const c2x = mx + h * uy, c2y = my - h * ux;
+          const [hx, hy] = getXY(p.id);
+          const d1 = Math.hypot(c1x - hx, c1y - hy);
+          const d2 = Math.hypot(c2x - hx, c2y - hy);
+          if (d1 <= d2) {
+            if (setXY(p.id, c1x, c1y)) { steps++; progress = true; }
+          } else {
+            if (setXY(p.id, c2x, c2y)) { steps++; progress = true; }
+          }
+        }
+      }
+    }
+  }
+  return steps;
+}
+
+/**
+ * Solves a 2D geometric constraint sketch using connected-component decomposition, a constructive
+ * Owen/Fudos–Hoffmann rigid-cluster pre-pass, and damped analytic-Jacobian Levenberg-Marquardt.
  */
 export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsSolveResult2 {
   const tol = options.tolerance ?? 1e-7;
@@ -679,6 +952,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   const allConstraints = effectiveConstraintsOf(sketch);
   const { componentCount, components } = decomposeEffectiveComponents(sketch, allConstraints);
   let totalIterations = 0;
+  let constructiveSteps = 0;
 
   for (const comp of components) {
     const vars = comp.varIndices;
@@ -696,6 +970,10 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       compDrags.push({ lx, ly: lx + 1, tx: d.x, ty: d.y, w: Math.sqrt(d.weight ?? 1e-3) });
     }
     if (comp.constraints.length === 0 && compDrags.length === 0) continue;
+
+    if (compDrags.length === 0) {
+      constructiveSteps += presolveConstructiveCluster(sketch, comp.constraints, layout, x);
+    }
 
     const evalComp = (vec: Float64Array) => {
       const rows = evalConstraints(comp.constraints, layout, vec);
@@ -889,6 +1167,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     rank,
     unknownCount: layout.varCount,
     componentCount,
+    constructiveSteps,
     iterations: totalIterations,
     maxResidual,
     residuals,
@@ -1138,5 +1417,53 @@ export function analyzeGcsDofNullspace(sketch: GcsSketch2, options: GcsSolveOpti
     trueUnderConstrainedPointIds,
     fullyConstrainedPointIds,
     nullspaceModes,
+  };
+}
+
+export interface GcsMinimalConflictReport2 {
+  readonly status: GcsSolveStatus2;
+  /** Minimal Irreducible Inconsistent Subsystem (IIS) of constraint IDs causing the conflict. */
+  readonly minimalConflictingIds: readonly string[];
+  /** Suggested single constraints whose removal immediately resolves the conflict. */
+  readonly singleRemovalFixes: readonly string[];
+}
+
+/**
+ * Isolates a minimal Irreducible Inconsistent Subsystem (IIS) of conflicting constraints via greedy
+ * deletion filtering (SolveSpace-style conflict diagnosis, #2173 Part 4 / #2192).
+ * Removing ANY constraint in `minimalConflictingIds` from the IIS makes that subset solvable.
+ */
+export function diagnoseMinimalConflictGcs2D(
+  sketch: GcsSketch2,
+  options: GcsSolveOptions2 = {},
+): GcsMinimalConflictReport2 {
+  const initial = solveGcs2D(sketch, options);
+  if (initial.status !== 'conflicting') {
+    return { status: initial.status, minimalConflictingIds: [], singleRemovalFixes: [] };
+  }
+
+  // Greedy deletion filter: drop any constraint whose removal leaves the remaining set still conflicting.
+  let active = [...sketch.constraints];
+  for (let i = active.length - 1; i >= 0; i--) {
+    const trial = [...active.slice(0, i), ...active.slice(i + 1)];
+    const res = solveGcs2D({ ...sketch, constraints: trial }, options);
+    if (res.status === 'conflicting') {
+      active = trial;
+    }
+  }
+  const minimalConflictingIds = active.map(c => c.id);
+
+  // Also check which single removals from the FULL sketch immediately resolve the conflict.
+  const singleRemovalFixes: string[] = [];
+  for (const cid of minimalConflictingIds) {
+    const trial = sketch.constraints.filter(c => c.id !== cid);
+    const res = solveGcs2D({ ...sketch, constraints: trial }, options);
+    if (res.status !== 'conflicting') singleRemovalFixes.push(cid);
+  }
+
+  return {
+    status: initial.status,
+    minimalConflictingIds,
+    singleRemovalFixes,
   };
 }

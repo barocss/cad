@@ -1629,3 +1629,7 @@ export {
   type ExtrudeBoundedInput,
   type ExtrudeBoundedResult,
 } from './features/feature-expressiveness.js';
+export {
+  diagnoseMinimalConflictGcs2D,
+  type GcsMinimalConflictReport2,
+} from './sketch/gcs-2d.js';
