@@ -5,6 +5,8 @@ import type { Polygon } from './rules';
 const ORIGIN_TOL = 1e-6;
 const MIN_MEASURE = 1e-6;
 const SCALE_IDENTITY_TOL = 1e-12;
+const EMPTY_RULES: readonly SketchRule[] = [];
+const ORIGIN_P2: P2 = [0, 0];
 
 const DRIVING_DIMENSIONAL_RULE_KINDS = new Set<SketchRule['kind']>([
   'distance',
@@ -33,7 +35,7 @@ export function hasDrivingDimensionalConstraint(
   if (shape.radii && Object.values(shape.radii).some(v => typeof v === 'number' && Number.isFinite(v))) {
     return true;
   }
-  return (shape.rules ?? []).some(r => DRIVING_DIMENSIONAL_RULE_KINDS.has(r.kind));
+  return (shape.rules ?? EMPTY_RULES).some(r => DRIVING_DIMENSIONAL_RULE_KINDS.has(r.kind));
 }
 
 function isNearOrigin(p: readonly [number, number]): boolean {
@@ -47,25 +49,25 @@ function isNearOrigin(p: readonly [number, number]): boolean {
  * - Otherwise the centroid of unconstrained sketch vertices.
  */
 export function sketchScaleAnchor(shape: Pick<Polygon, 'points' | 'rules'>): P2 {
-  const fixRules = (shape.rules ?? []).filter(
+  const fixRules = (shape.rules ?? EMPTY_RULES).filter(
     (r): r is Extract<SketchRule, { kind: 'fix' }> => r.kind === 'fix',
   );
   if (
     fixRules.some(r => isNearOrigin(r.at))
     || (fixRules.length === 0 && shape.points.some(p => isNearOrigin(p)))
   ) {
-    return [0, 0];
+    return ORIGIN_P2;
   }
   if (fixRules.length === 1 && Number.isFinite(fixRules[0].at[0]) && Number.isFinite(fixRules[0].at[1])) {
     return [fixRules[0].at[0], fixRules[0].at[1]];
   }
   if (shape.points.some(p => isNearOrigin(p))) {
-    return [0, 0];
+    return ORIGIN_P2;
   }
   const fixedIndices = new Set(fixRules.map(r => r.point));
   const free = shape.points.filter((_, i) => !fixedIndices.has(i));
   const source = free.length > 0 ? free : shape.points;
-  if (source.length === 0) return [0, 0];
+  if (source.length === 0) return ORIGIN_P2;
   let sx = 0;
   let sy = 0;
   for (const p of source) {
@@ -95,7 +97,7 @@ export function scalePolygonProportionally<T extends Polygon>(
     return shape;
   }
   const fixedIndices = new Set(
-    (shape.rules ?? [])
+    (shape.rules ?? EMPTY_RULES)
       .filter((r): r is Extract<SketchRule, { kind: 'fix' }> => r.kind === 'fix')
       .map(r => r.point),
   );
@@ -234,7 +236,7 @@ export function findSingleFirstDrivingDimension(
 
   const lengths = Object.entries(next.lengths ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
   const radii = Object.entries(next.radii ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
-  const drivingRules = (next.rules ?? []).filter(r => DRIVING_DIMENSIONAL_RULE_KINDS.has(r.kind));
+  const drivingRules = (next.rules ?? EMPTY_RULES).filter(r => DRIVING_DIMENSIONAL_RULE_KINDS.has(r.kind));
 
   const total = lengths.length + radii.length + drivingRules.length;
   if (total !== 1) return null;

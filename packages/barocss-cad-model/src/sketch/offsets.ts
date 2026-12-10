@@ -53,7 +53,7 @@ const MAX_OFFSET_INSTANCES = 64;
 /** Resolve a `SketchOffsetSpec`'s distance & instances (`Dim`) against document `parameters`. */
 export function resolveOffsetSpecValues(
   spec: Pick<SketchOffsetSpec, 'distance' | 'instances' | 'side' | 'cornerStyle' | 'symmetric'>,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
 ):
   | ({ ok: true } & ResolvedOffsetValues)
   | { ok: false; code: SketchOffsetErrorCode | 'PARAMETER_UNKNOWN'; error: string } {
@@ -105,7 +105,7 @@ export function resolveOffsetSpecValues(
 /** True when any offset relation in the sketch generates >1 concentric loop (allowing even-odd nested wall regions). */
 export function hasMultiInstanceOffset(
   offsets: readonly SketchOffsetSpec[] | undefined,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
 ): boolean {
   if (!offsets?.length) return false;
   for (const spec of offsets) {
@@ -117,13 +117,24 @@ export function hasMultiInstanceOffset(
   return false;
 }
 
+const EMPTY_OFFSETS: readonly SketchOffsetSpec[] = [];
+const EMPTY_IDS: readonly string[] = [];
+const EMPTY_TAGS: readonly (readonly string[])[] = [];
+const EMPTY_PARAMS: Readonly<Record<string, number>> = {};
+const EMPTY_PLANE_FIELDS: Partial<SketchNode> = {};
+const ERR_INVALID_OFFSET_TARGET = {
+  ok: false as const,
+  code: 'OFFSET_INVALID_INPUT' as const,
+  error: 'Select a closed outline or open chain to offset.',
+};
+
 /** Next monotonic offset relation ID (`off1`, `off2`, ...), never reusing IDs retired earlier in `offsetSeq`. */
 export function nextOffsetId(
   offsets: readonly SketchOffsetSpec[] | undefined,
   offsetSeq = 0,
 ): { id: string; seq: number } {
   let max = Number.isInteger(offsetSeq) && offsetSeq > 0 ? offsetSeq : 0;
-  for (const o of offsets ?? []) {
+  for (const o of offsets ?? EMPTY_OFFSETS) {
     const m = /^off(\d+)$/.exec(o.id);
     if (m) max = Math.max(max, Number(m[1]));
   }
@@ -137,8 +148,8 @@ function highestEntityIndex(shapes: readonly SketchShape[], specs: readonly Sket
     const m = /^e(\d+)$/.exec(id);
     if (m) max = Math.max(max, Number(m[1]));
   };
-  for (const s of shapes) for (const id of s.ids ?? []) take(id);
-  for (const spec of specs) for (const list of spec.tags ?? []) for (const id of list) take(id);
+  for (const s of shapes) for (const id of s.ids ?? EMPTY_IDS) take(id);
+  for (const spec of specs) for (const list of spec.tags ?? EMPTY_TAGS) for (const id of list) take(id);
   if (extraUsed) for (const id of extraUsed) take(id);
   return max;
 }
@@ -147,7 +158,7 @@ function collectUsedIds(shapes: readonly SketchShape[], excludeOffsetId?: string
   const used = new Set<string>();
   for (const s of shapes) {
     if (excludeOffsetId && s.offsetOf === excludeOffsetId) continue;
-    for (const id of s.ids ?? []) used.add(id);
+    for (const id of s.ids ?? EMPTY_IDS) used.add(id);
   }
   return used;
 }
@@ -170,7 +181,7 @@ function assignCopyIds(
 
   const outShapes: SketchShape[] = [];
   const tags: string[][] = [];
-  const prevTags = spec.tags ?? [];
+  const prevTags = spec.tags ?? EMPTY_TAGS;
 
   for (let k = 0; k < generated.length; k++) {
     const g = generated[k];
@@ -232,7 +243,7 @@ function findSourceShape(
 export function syncSketchOffsets(
   inputShapes: readonly SketchShape[],
   offsets: readonly SketchOffsetSpec[] | undefined,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
   options?: { pruneMissingSources?: boolean; skipProfileCheck?: boolean },
 ): SyncOffsetsResult {
   if (!offsets?.length) {
@@ -349,11 +360,11 @@ export function addSketchOffset(
   offsetSeq: number | undefined,
   targetIndex: number,
   input: AddSketchOffsetInput,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
   options?: { skipProfileCheck?: boolean },
 ): AddOrUpdateOffsetResult {
   if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= inputShapes.length) {
-    return { ok: false, code: 'OFFSET_INVALID_INPUT', error: 'Select a closed outline or open chain to offset.' };
+    return ERR_INVALID_OFFSET_TARGET;
   }
 
   const shapesWithIds = withIds([...inputShapes]);
@@ -369,7 +380,7 @@ export function addSketchOffset(
     ...(input.symmetric ? { symmetric: true } : {}),
   };
 
-  const nextOffsets = [...(existingOffsets ?? []), spec];
+  const nextOffsets = [...(existingOffsets ?? EMPTY_OFFSETS), spec];
   const synced = syncSketchOffsets(shapesWithIds, nextOffsets, parameters, { skipProfileCheck: options?.skipProfileCheck });
   if (!synced.ok) return synced;
 
@@ -397,10 +408,10 @@ export function updateSketchOffset(
   existingOffsets: readonly SketchOffsetSpec[] | undefined,
   offsetId: string,
   patch: UpdateSketchOffsetPatch,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
   options?: { offsetSeq?: number; skipProfileCheck?: boolean },
 ): AddOrUpdateOffsetResult {
-  const list = existingOffsets ?? [];
+  const list = existingOffsets ?? EMPTY_OFFSETS;
   const idx = list.findIndex(o => o.id === offsetId);
   if (idx < 0) {
     return { ok: false, code: 'OFFSET_INVALID_INPUT', error: `Sketch offset ${offsetId} was not found.` };
@@ -446,7 +457,7 @@ export function removeSketchOffset(
   offsetId: string,
   options?: { keepGeometry?: boolean },
 ): { shapes: SketchShape[]; offsets: SketchOffsetSpec[] | undefined } {
-  const nextOffsets = (existingOffsets ?? []).filter(o => o.id !== offsetId);
+  const nextOffsets = (existingOffsets ?? EMPTY_OFFSETS).filter(o => o.id !== offsetId);
   const shapes = options?.keepGeometry
     ? inputShapes.map(s => {
         if (s.offsetOf !== offsetId) return s;
@@ -468,7 +479,7 @@ export function tagReopenedOffsetShapes(
   if (!offsets?.length) return [...shapes];
   const tagToOffset = new Map<string, string>();
   for (const spec of offsets) {
-    for (const tagList of spec.tags ?? []) {
+    for (const tagList of spec.tags ?? EMPTY_TAGS) {
       for (const id of tagList) {
         if (id) tagToOffset.set(id, spec.id);
       }
@@ -477,7 +488,7 @@ export function tagReopenedOffsetShapes(
   if (!tagToOffset.size) return [...shapes];
   return shapes.map(s => {
     let owner: string | undefined;
-    for (const id of s.ids ?? []) {
+    for (const id of s.ids ?? EMPTY_IDS) {
       owner = tagToOffset.get(id);
       if (owner) break;
     }
@@ -490,7 +501,7 @@ function nodePlaneFields(node: SketchNode): Partial<SketchNode> {
   if (node.planeRef !== undefined) return { planeRef: node.planeRef };
   if (node.plane !== undefined) return { plane: node.plane };
   if (node.on !== undefined) return { on: node.on };
-  return {};
+  return EMPTY_PLANE_FIELDS;
 }
 
 /**
@@ -501,7 +512,7 @@ export function rebuildSketchNodeWithOffsets(
   resolvedBaseNode: SketchNode,
   extractedShapes: readonly SketchShape[],
   offsets: readonly SketchOffsetSpec[],
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMS,
   options?: { preserveOffsets?: readonly SketchOffsetSpec[]; sketchIndex?: number },
 ): SketchNode {
   const marked = tagReopenedOffsetShapes(extractedShapes, offsets);
