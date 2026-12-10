@@ -716,6 +716,8 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'gusset'; readonly frame: string; readonly point: number; readonly members?: readonly [number, number]; readonly along?: number; readonly legs: readonly [CadPartDim, CadPartDim]; readonly thickness: CadPartDim; readonly clip?: CadPartDim; readonly offset?: CadPartDim }
   | { readonly kind: 'end-cap'; readonly frame: string; readonly member: number; readonly end: 'start' | 'end'; readonly fit: 'over' | 'inset'; readonly thickness: CadPartDim }
+  /** Bolted structural weldment base plate / mounting foot on any planar member or column end face (#2785). */
+  | { readonly kind: 'frame-base-plate'; readonly target: string; readonly face: string; readonly center: CadPartPoint2; readonly width: CadPartDim; readonly length: CadPartDim; readonly thickness: CadPartDim; readonly cornerRadius?: CadPartDim; readonly boltPattern?: '4-bolt' | '2-bolt' | 'none'; readonly boltHoleDiameter?: CadPartDim; readonly boltMargin?: CadPartDim; readonly angle?: number; readonly join?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /**
    * FRk2 (D166): a fillet `weld-bead` of leg `leg` on a frame's joint: `on` a member's end landing square on other
    * members' flat faces (a butt, a T's butt, a square end on a face; `inner` the bore's loop too), or `on` a gusset (both

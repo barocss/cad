@@ -3,7 +3,9 @@
 // `boolean` and its other values through a function-level import (the Boolean stays in part-model.ts, where `frk-6-ordered-trim.test`'s coverage trap observes it).
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type WeldmentSeam } from '../frame-sheet/frame-weldment.js';
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from '../frame-sheet/frame-base-plate.js';
+import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
+import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { curveTolerance, locateInRegion, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { FRAME_ANCHORS, anchorPoint, frameSection, isFrameSectionError, loopBox, type FrameAnchor, type FrameEndReport, type FrameMemberReport, type FrameNotchReport, type FrameSectionSpec } from '../frame-sheet/frame-section.js';
@@ -23,7 +25,7 @@ export { boxCorners, endName, endpointContext, gussetSide, isEndpointBead, MEMBE
 
 /** A frame or weldment feature's evaluation (part-model.ts's operation() for these kinds). */
 export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { dim, xyz, integer, ref, fail, at } = t;
+  const { dim, xy, xyz, integer, ref, solids, fail, at } = t;
   switch (f.kind) {
     case 'frame-member': {
       const start = xyz(f.start as CadPartPoint3, 'start'), end = xyz(f.end as CadPartPoint3, 'end'), L = len(sub(end, start));
@@ -173,6 +175,68 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (on.end !== 'start' && on.end !== 'end') fail('INPUT', 'on.end must be start or end');
       if (!part) return fail('REFERENCE', `${frame} has no member ${k}`);
       return () => endBead(byMember, part, frame, k, on.end === 'end' ? 1 : 0, leg, f.inner === true, at, fail);
+    }
+    case 'frame-base-plate': {
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'frame-base-plate requires a planar face name');
+      const center = xy(f.center as readonly [CadPartDim, CadPartDim], 'center');
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const cornerRadius = f.cornerRadius === undefined ? 0 : dim(f.cornerRadius as CadPartDim, 'cornerRadius');
+      const boltPattern = (f.boltPattern ?? '4-bolt') as FrameBasePlateBoltPattern;
+      if (boltPattern !== '4-bolt' && boltPattern !== '2-bolt' && boltPattern !== 'none') {
+        fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${String(boltPattern)})`);
+      }
+      const boltHoleDiameter = f.boltHoleDiameter === undefined
+        ? 10
+        : dim(f.boltHoleDiameter as CadPartDim, 'boltHoleDiameter', boltPattern !== 'none');
+      const boltMargin = f.boltMargin === undefined
+        ? 12
+        : dim(f.boltMargin as CadPartDim, 'boltMargin', boltPattern !== 'none');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-base-plate angle must be a finite number');
+      const join = f.join === true;
+
+      let source: Part;
+      if (join) {
+        const picked = solids(f.target, 'target');
+        if (picked.length !== 1) fail('REFERENCE', 'frame-base-plate target must be one nonempty solid');
+        source = picked[0];
+      } else {
+        // Weldment base plates sit alongside the frame member without consuming it.
+        const looked = ref(f.target, 'target');
+        if (looked.result.kind !== 'solid') return fail('REFERENCE', `frame-base-plate target: ${looked.id} is a ${looked.result.kind}, not a solid`);
+        const parts = looked.part === null ? looked.result.parts : [looked.result.parts[looked.part]];
+        if (parts.length !== 1 || empty(parts[0].solid)) fail('REFERENCE', 'frame-base-plate target must resolve to one nonempty solid');
+        source = parts[0];
+      }
+
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'frame-base-plate target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const plateBrep = buildFrameBasePlate(
+          frame,
+          { center, width, length, thickness, cornerRadius, boltPattern, boltHoleDiameter, boltMargin, angleDeg, embed },
+          at,
+          fail,
+        );
+        const plateSolid: Solid = { kind: 'brep', brep: plateBrep };
+        if (!join) {
+          return { kind: 'solid', parts: [{ solid: plateSolid }] };
+        }
+        const united = boolean(source.solid, plateSolid, 'union', `${at}_plate`);
+        const unitedBrep = brepOf({ solid: united }, at);
+        const check = checkBrep(unitedBrep, { strict: true });
+        if (!check.valid || unitedBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `frame-base-plate union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: plateSolid }] }] };
+      };
     }
   }
   throw new Error(`frameOperation: ${f.kind} is not one of its features`);

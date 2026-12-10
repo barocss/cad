@@ -19,7 +19,7 @@ interface SelectedPlanarFace {
 
 const rHalf = (v: number) => Math.round(v * 2) / 2;
 
-function faceUVBasis(normal: Vec3): { uAxis: Vec3; vAxis: Vec3; nAxis: Vec3 } {
+export function faceUVBasis(normal: Vec3): { uAxis: Vec3; vAxis: Vec3; nAxis: Vec3 } {
   const nl = Math.hypot(normal[0], normal[1], normal[2]) || 1;
   const nAxis: Vec3 = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
   const ax = Math.abs(nAxis[0]), ay = Math.abs(nAxis[1]), az = Math.abs(nAxis[2]);
@@ -32,12 +32,12 @@ function faceUVBasis(normal: Vec3): { uAxis: Vec3; vAxis: Vec3; nAxis: Vec3 } {
   return { uAxis, vAxis, nAxis };
 }
 
-function projectWorldToFaceUV(point: Vec3, normal: Vec3): [number, number] {
+export function projectWorldToFaceUV(point: Vec3, normal: Vec3): [number, number] {
   const { uAxis, vAxis } = faceUVBasis(normal);
   return [dot(point, uAxis), dot(point, vAxis)];
 }
 
-function selectedPlanarFace(ctx: Ctx): SelectedPlanarFace | null {
+export function selectedPlanarFace(ctx: Ctx): SelectedPlanarFace | null {
   if (ctx.selection.faces.length !== 1 || ctx.selection.edges.length > 0 || ctx.direct?.length) return null;
   const sel = ctx.selection.faces[0];
   const body = ctx.bodies[sel.body];
@@ -50,7 +50,7 @@ function selectedPlanarFace(ctx: Ctx): SelectedPlanarFace | null {
   return { body, faceIndex: sel.face, face, faceName, uv: [rHalf(u), rHalf(v)] };
 }
 
-function faceUVBounds(picked: SelectedPlanarFace): { minU: number; maxU: number; minV: number; maxV: number; spanU: number; spanV: number } | null {
+export function faceUVBounds(picked: SelectedPlanarFace): { minU: number; maxU: number; minV: number; maxV: number; spanU: number; spanV: number } | null {
   const { positions, faceOfVertex } = picked.body.mesh;
   const { uAxis, vAxis } = faceUVBasis(picked.face.normal);
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;

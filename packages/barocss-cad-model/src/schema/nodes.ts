@@ -977,6 +977,22 @@ export const LivingHingeNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-base-plate'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  width: DimSchema,
+  length: DimSchema,
+  thickness: DimSchema,
+  cornerRadius: DimSchema.optional(),
+  boltPattern: z.enum(['4-bolt', '2-bolt', 'none']).optional(),
+  boltHoleDiameter: DimSchema.optional(),
+  boltMargin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  join: z.boolean().optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1060,6 +1076,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TextReliefNodeSchema,
   ProfileReliefNodeSchema,
   WeldBeadNodeSchema,
+  FrameBasePlateNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

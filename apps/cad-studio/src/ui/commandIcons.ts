@@ -63,6 +63,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'blend-surface': 'cad-blend-surface',
   'plastic-rest': 'cad-plastic-rest',
   'living-hinge': 'cad-living-hinge',
+  'frame-base-plate': 'cad-frame-base-plate',
   'surface-patch': 'cad-surface-patch',
   'surface-extrude': 'cad-surface-extrude',
   'surface-revolve': 'cad-surface-revolve',

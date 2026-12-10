@@ -319,6 +319,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'connector-body': return `Connector body in n${node.opening}`;
     case 'gusset': return `Gusset ${fmt(node.legs[0])} × ${fmt(node.legs[1])} × ${fmt(node.thickness)} at point ${node.point} of n${node.frame}`;
     case 'end-cap': return `End cap ${node.fit === 'over' ? 'over' : 'in'} member ${node.member + 1}'s ${node.end}, ${fmt(node.thickness)} thick`;
+    case 'frame-base-plate': {
+      const bolts = node.boltPattern === 'none' ? 'blank' : (node.boltPattern ?? '4-bolt');
+      return `Base plate ${n(node.width)} × ${n(node.length)} × ${n(node.thickness)} (${bolts})`;
+    }
     case 'weld-bead': {
       const on = 'member' in node.on ? `member ${node.on.member + 1}'s ${node.on.end}`
         : 'gusset' in node.on ? `gusset n${node.on.gusset}` : `cap n${node.on.cap}`;
