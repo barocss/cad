@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  simulateSurgeTankRejection,
+  analyzeHydraulicSurgeTank,
+  type HydraulicSurgeTankInput,
+  type HydraulicSurgeTankResult,
+} from './analysis/hydraulic-surge-tank-thoma.js';
