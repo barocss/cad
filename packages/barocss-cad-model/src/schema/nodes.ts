@@ -930,6 +930,23 @@ export const WebNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const PlasticRestNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('plastic-rest'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  shape: z.enum(['rectangle', 'stadium', 'circle']).optional(),
+  mode: z.enum(['raised', 'recessed', 'stepped']).optional(),
+  width: DimSchema,
+  length: DimSchema.optional(),
+  height: DimSchema,
+  cornerRadius: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  draft: FiniteNumberSchema.optional(),
+  rimWidth: DimSchema.optional(),
+  recessDepth: DimSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1006,6 +1023,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SnapFitNodeSchema,
   VentNodeSchema,
   WebNodeSchema,
+  PlasticRestNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

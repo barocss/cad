@@ -45,6 +45,8 @@ export type VentPattern = 'linear' | 'honeycomb' | 'radial';
 export type WebPattern = 'grid' | 'cross' | 'diagonal' | 'radial';
 export type LipGrooveSide = 'outer' | 'inner';
 export type LipGrooveMode = 'lip' | 'groove';
+export type PlasticRestShape = 'rectangle' | 'stadium' | 'circle';
+export type PlasticRestMode = 'raised' | 'recessed' | 'stepped';
 
 export interface EnclosureFaceFrame {
   /** Point on the planar face (for cardinal faces: [0,0,z], [x,0,0], or [0,y,0]). */
@@ -1439,4 +1441,212 @@ export function buildEnclosureWebTools(
     fail('PARAMETER', 'drafted web produced no valid ribs inside the selected face boundary');
   }
   return { general };
+}
+
+export interface PlasticRestParams {
+  readonly center: XY;
+  readonly shape: PlasticRestShape;
+  readonly mode: PlasticRestMode;
+  readonly width: number;
+  readonly length: number;
+  readonly height: number;
+  readonly cornerRadius: number;
+  readonly angleDeg: number;
+  readonly draftDeg: number;
+  readonly rimWidth: number;
+  readonly recessDepth: number;
+}
+
+export interface PlasticRestBuildResult {
+  readonly additive: Brep | null;
+  readonly subtractive: Brep | null;
+}
+
+function restProfile2D(shape: PlasticRestShape, width: number, length: number, cornerRadius: number): ProfileSegmentInput[] {
+  const hw = width / 2;
+  const hl = length / 2;
+  if (shape === 'circle') {
+    return circleProfile([0, 0], hw);
+  }
+  if (shape === 'stadium') {
+    if (Math.abs(width - length) < 1e-5) return circleProfile([0, 0], hw);
+    if (width > length) {
+      const r = hl;
+      const dx = hw - r;
+      return [
+        { kind: 'line', start: [-dx, -r] },
+        { kind: 'arc', start: [dx, -r], center: [dx, 0], direction: 'ccw' },
+        { kind: 'line', start: [dx, r] },
+        { kind: 'arc', start: [-dx, r], center: [-dx, 0], direction: 'ccw' },
+      ];
+    }
+    const r = hw;
+    const dy = hl - r;
+    return [
+      { kind: 'line', start: [r, -dy] },
+      { kind: 'arc', start: [r, dy], center: [0, dy], direction: 'ccw' },
+      { kind: 'line', start: [-r, dy] },
+      { kind: 'arc', start: [-r, -dy], center: [0, -dy], direction: 'ccw' },
+    ];
+  }
+  const r = Math.max(0, Math.min(cornerRadius, hw - 1e-3, hl - 1e-3));
+  if (r <= 1e-4) {
+    return [
+      { kind: 'line', start: [-hw, -hl] },
+      { kind: 'line', start: [hw, -hl] },
+      { kind: 'line', start: [hw, hl] },
+      { kind: 'line', start: [-hw, hl] },
+    ];
+  }
+  return [
+    { kind: 'line', start: [-hw + r, -hl] },
+    { kind: 'arc', start: [hw - r, -hl], center: [hw - r, -hl + r], direction: 'ccw' },
+    { kind: 'line', start: [hw, -hl + r] },
+    { kind: 'arc', start: [hw, hl - r], center: [hw - r, hl - r], direction: 'ccw' },
+    { kind: 'line', start: [hw - r, hl] },
+    { kind: 'arc', start: [-hw + r, hl], center: [-hw + r, hl - r], direction: 'ccw' },
+    { kind: 'line', start: [-hw, hl - r] },
+    { kind: 'arc', start: [-hw, -hl + r], center: [-hw + r, -hl + r], direction: 'ccw' },
+  ];
+}
+
+function buildRestPrismOrDraft(
+  shape: PlasticRestShape,
+  width: number,
+  length: number,
+  cornerRadius: number,
+  z0: number,
+  z1: number,
+  draftDeg: number,
+  tag: string,
+  id: string,
+): Brep {
+  const profile = restProfile2D(shape, width, length, cornerRadius);
+  if (Math.abs(draftDeg) > 1e-6) {
+    return draftedExtrusion({
+      profile,
+      z0,
+      z1,
+      draft: draftDeg,
+      tag,
+      id,
+    });
+  }
+  const prism = prismaticFromProfile({
+    outer: profile,
+    from: z0,
+    height: z1 - z0,
+    tag,
+  });
+  return brepFromPrismatic(prism, { id });
+}
+
+/**
+ * Build exact B-rep additive pad and/or subtractive recess cutter for a Plastic -> Enclosure -> Rest (#2729).
+ */
+export function buildPlasticRestTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: PlasticRestParams,
+  at: string,
+  fail: EnclosureFail,
+): PlasticRestBuildResult {
+  const { center, shape, mode, width, length: rawLength, height, cornerRadius, angleDeg, draftDeg, rimWidth, recessDepth } = params;
+  const length = shape === 'circle' ? width : rawLength;
+
+  if (!(width >= 1)) fail('PARAMETER', 'plastic rest width must be at least 1 mm');
+  if (!(length >= 1)) fail('PARAMETER', 'plastic rest length must be at least 1 mm');
+  if (!(height >= 0.2)) fail('PARAMETER', 'plastic rest height must be at least 0.2 mm');
+  if (!(draftDeg >= 0 && draftDeg <= 25)) fail('PARAMETER', 'plastic rest draft must be between 0 and 25 degrees');
+  if (cornerRadius < 0) fail('PARAMETER', 'plastic rest cornerRadius must be non-negative');
+  if (shape === 'rectangle' && cornerRadius > Math.min(width, length) / 2 - 0.05) {
+    fail('PARAMETER', 'plastic rest cornerRadius must be less than half of the smaller pad dimension');
+  }
+
+  const tanDraft = Math.tan((draftDeg * Math.PI) / 180);
+  const deltaH = height * tanDraft;
+  const topW = width - 2 * deltaH;
+  const topL = length - 2 * deltaH;
+  if (!(topW >= 0.4 && topL >= 0.4)) {
+    fail('PARAMETER', 'plastic rest draft angle collapses the pad face before reaching height');
+  }
+  const effectiveCornerR = shape === 'rectangle' ? cornerRadius : 0;
+  if (effectiveCornerR > 1e-4 && draftDeg > 0 && effectiveCornerR - deltaH < 0.08) {
+    fail('PARAMETER', 'plastic rest cornerRadius collapses under the requested draft angle and height');
+  }
+
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const wallT = measureWallThickness(brep, center3D, frame.normal);
+  const embed = Number.isFinite(wallT) && wallT > 0.15 ? Math.min(0.4, wallT * 0.35) : 0.25;
+  const over = 0.5;
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+
+  if (mode === 'recessed') {
+    const floorW = topW;
+    const floorL = topL;
+    const floorR = effectiveCornerR > 1e-4 ? Math.max(0.05, effectiveCornerR - deltaH) : 0;
+    const localPocket = buildRestPrismOrDraft(
+      shape,
+      floorW,
+      floorL,
+      floorR,
+      -height,
+      over,
+      -draftDeg,
+      `${at}.rest.recess`,
+      `${at}_rest_recess`,
+    );
+    return { additive: null, subtractive: transformBrep(localPocket, placement) };
+  }
+
+  const baseDelta = embed * tanDraft;
+  const baseW = width + 2 * baseDelta;
+  const baseL = length + 2 * baseDelta;
+  const baseR = effectiveCornerR > 1e-4 ? effectiveCornerR + baseDelta : 0;
+  const localPad = buildRestPrismOrDraft(
+    shape,
+    baseW,
+    baseL,
+    baseR,
+    -embed,
+    height,
+    draftDeg,
+    `${at}.rest.pad`,
+    `${at}_rest_pad`,
+  );
+  const additive = transformBrep(localPad, placement);
+
+  if (mode === 'raised') {
+    return { additive, subtractive: null };
+  }
+
+  // Stepped mode: raised pad with centered recessed seating pocket on top.
+  if (!(rimWidth >= 0.4)) fail('PARAMETER', 'plastic rest rimWidth must be at least 0.4 mm in stepped mode');
+  if (!(recessDepth >= 0.2)) fail('PARAMETER', 'plastic rest recessDepth must be at least 0.2 mm in stepped mode');
+  const pocketOpenW = topW - 2 * rimWidth;
+  const pocketOpenL = topL - 2 * rimWidth;
+  const pocketDelta = recessDepth * tanDraft;
+  const pocketFloorW = pocketOpenW - 2 * pocketDelta;
+  const pocketFloorL = pocketOpenL - 2 * pocketDelta;
+  if (!(pocketFloorW >= 0.4 && pocketFloorL >= 0.4)) {
+    fail('PARAMETER', 'plastic rest rimWidth and recessDepth leave insufficient inner seat area');
+  }
+  const topR = effectiveCornerR > 1e-4 ? Math.max(0.05, effectiveCornerR - deltaH) : 0;
+  const pocketOpenR = topR > 1e-4 ? Math.max(0, topR - rimWidth) : 0;
+  const pocketFloorR = pocketOpenR > 1e-4
+    ? (draftDeg > 0 && pocketOpenR - pocketDelta < 0.08 ? 0 : Math.max(0.05, pocketOpenR - pocketDelta))
+    : 0;
+  const localSeat = buildRestPrismOrDraft(
+    shape,
+    pocketFloorW,
+    pocketFloorL,
+    pocketFloorR,
+    height - recessDepth,
+    height + over,
+    -draftDeg,
+    `${at}.rest.seat`,
+    `${at}_rest_seat`,
+  );
+  return { additive, subtractive: transformBrep(localSeat, placement) };
 }

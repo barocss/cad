@@ -483,6 +483,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'plastic-rest': return {
+      ...at, kind: 'plastic-rest', target: ref(node.parent), face: node.face,
+      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+      ...(node.shape !== undefined ? { shape: node.shape } : {}),
+      ...(node.mode !== undefined ? { mode: node.mode } : {}),
+      width: structuredClone(node.width),
+      ...(node.length !== undefined ? { length: structuredClone(node.length) } : {}),
+      height: structuredClone(node.height),
+      ...(node.cornerRadius !== undefined ? { cornerRadius: structuredClone(node.cornerRadius) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.rimWidth !== undefined ? { rimWidth: structuredClone(node.rimWidth) } : {}),
+      ...(node.recessDepth !== undefined ? { recessDepth: structuredClone(node.recessDepth) } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

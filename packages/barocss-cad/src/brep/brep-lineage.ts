@@ -1081,7 +1081,7 @@ export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
   'shell', 'shell-walls',
-  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'plastic-rest', 'cell-grid',
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 

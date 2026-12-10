@@ -128,6 +128,7 @@
     "web": "test/enclosure-web.test.ts",
     "untrim-surface": "test/untrim-surface.test.ts",
     "blend-surface": "test/blend-surface.test.ts",
-    "sheet-lofted-flange": "test/sheet-lofted-flange.test.ts"
+    "sheet-lofted-flange": "test/sheet-lofted-flange.test.ts",
+    "plastic-rest": "test/plastic-rest.test.ts"
   }
 }

@@ -95,6 +95,16 @@ const WEB_PATTERN_OPTIONS = [
   { value: 'diagonal', label: 'Diagonal (×)' },
   { value: 'radial', label: 'Radial spokes' },
 ] as const;
+const PLASTIC_REST_MODE_OPTIONS = [
+  { value: 'raised', label: 'Raised pad' },
+  { value: 'recessed', label: 'Recessed pocket' },
+  { value: 'stepped', label: 'Stepped PCB seat' },
+] as const;
+const PLASTIC_REST_SHAPE_OPTIONS = [
+  { value: 'rectangle', label: 'Rectangle' },
+  { value: 'stadium', label: 'Stadium / slot' },
+  { value: 'circle', label: 'Circle' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1266,6 +1276,62 @@ export function editFieldsCore(
         return next;
       });
       number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      break;
+    case 'plastic-rest':
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Mode',
+        options: PLASTIC_REST_MODE_OPTIONS,
+        get: n => self<typeof node>(n).mode ?? 'raised',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const mode = v === 'recessed' || v === 'stepped' ? v : 'raised';
+          return replace(n, i, {
+            ...cur,
+            mode,
+            ...(mode === 'stepped' ? { rimWidth: cur.rimWidth ?? 2, recessDepth: cur.recessDepth ?? 1.5 } : {}),
+          });
+        },
+      });
+      out.push({
+        kind: 'choice', key: 'shape', label: 'Shape',
+        options: PLASTIC_REST_SHAPE_OPTIONS,
+        get: n => self<typeof node>(n).shape ?? 'rectangle',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const shape = v === 'stadium' || v === 'circle' ? v : 'rectangle';
+          return replace(n, i, {
+            ...cur,
+            shape,
+            ...(shape !== 'circle' && cur.length === undefined ? { length: cur.width } : {}),
+          });
+        },
+      });
+      number('width', 'Width / Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).width), (n, width) => ({ ...(n as typeof node), width }));
+      if ((node.shape ?? 'rectangle') !== 'circle') {
+        number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? (n as typeof node).width), (n, length) => ({ ...(n as typeof node), length }));
+      }
+      number('height', 'Height / depth', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
+      if ((node.shape ?? 'rectangle') === 'rectangle') {
+        number('cornerRadius', 'Corner radius', 'mm', (n, ctx) => (n as typeof node).cornerRadius !== undefined ? ctx.num((n as typeof node).cornerRadius!) : 0, (n, cornerRadius) => {
+          const next = { ...(n as typeof node) };
+          if (cornerRadius > 0) next.cornerRadius = cornerRadius;
+          else delete next.cornerRadius;
+          return next;
+        });
+      }
+      number('draft', 'Draft angle', '°', n => (n as typeof node).draft ?? 0, (n, draft) => {
+        const next = { ...(n as typeof node) };
+        if (draft > 0) next.draft = draft;
+        else delete next.draft;
+        return next;
+      }, { min: 0, max: 25 });
+      if (node.mode === 'stepped') {
+        number('rimWidth', 'Rim width', 'mm', (n, ctx) => ctx.num((n as typeof node).rimWidth ?? 2), (n, rimWidth) => ({ ...(n as typeof node), rimWidth }));
+        number('recessDepth', 'Seat depth', 'mm', (n, ctx) => ctx.num((n as typeof node).recessDepth ?? 1.5), (n, recessDepth) => ({ ...(n as typeof node), recessDepth }));
+      }
+      number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
       break;
     case 'cell-grid':
       out.push({

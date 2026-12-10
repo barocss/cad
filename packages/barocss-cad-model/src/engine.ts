@@ -86,3 +86,4 @@ export {
   withNamedSelections,
 } from './engine/namedSelections';
 export type { NamedBodySelection } from './doc/types';
+export { resolveFitMeshSectionSketch } from './engine/part';

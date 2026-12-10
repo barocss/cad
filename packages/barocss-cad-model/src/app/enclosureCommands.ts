@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { LipGrooveNode, MountingBossNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { LipGrooveNode, MountingBossNode, PlasticRestNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -598,10 +598,166 @@ export const webCommand: Command = {
   },
 };
 
+const PLASTIC_REST_MODE_OPTIONS = [
+  { value: 'raised', label: 'Raised pad' },
+  { value: 'recessed', label: 'Recessed pocket' },
+  { value: 'stepped', label: 'Stepped PCB seat' },
+] as const;
+
+const PLASTIC_REST_SHAPE_OPTIONS = [
+  { value: 'rectangle', label: 'Rectangle' },
+  { value: 'stadium', label: 'Stadium / slot' },
+  { value: 'circle', label: 'Circle' },
+] as const;
+
+const PLASTIC_REST_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Mode', kind: 'choice', options: PLASTIC_REST_MODE_OPTIONS },
+  { key: 'shape', label: 'Shape', kind: 'choice', options: PLASTIC_REST_SHAPE_OPTIONS },
+  { key: 'width', label: 'Width / Ø', kind: 'mm', min: 1 },
+  { key: 'length', label: 'Length', kind: 'mm', min: 1, when: v => v.shape !== 'circle' },
+  { key: 'height', label: 'Height / depth', kind: 'mm', min: 0.2 },
+  { key: 'cornerRadius', label: 'Corner radius', kind: 'mm', min: 0, when: v => (v.shape ?? 'rectangle') === 'rectangle' },
+  { key: 'draft', label: 'Draft angle', kind: 'deg', min: 0, max: 25, step: 0.5 },
+  { key: 'rimWidth', label: 'Rim width', kind: 'mm', min: 0.4, when: v => v.mode === 'stepped' },
+  { key: 'recessDepth', label: 'Seat depth', kind: 'mm', min: 0.2, when: v => v.mode === 'stepped' },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+export const plasticRestCommand: Command = {
+  id: 'plastic-rest',
+  label: 'Rest',
+  icon: 'cad-plastic-rest',
+  group: 'create',
+  keywords: 'plastic rest mounting pad landing boss seat pocket label pcb enclosure recess draft',
+  hint: 'Add a raised, recessed, or stepped flat mounting pad/rest on an enclosure wall with draft angle',
+  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to place the rest pad on.'),
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    const bounds = picked ? faceUVBounds(picked) : null;
+    const defW = bounds ? Math.min(24, Math.max(8, rHalf(bounds.spanU * 0.35))) : 24;
+    const defL = bounds ? Math.min(16, Math.max(8, rHalf(bounds.spanV * 0.35))) : 16;
+    return {
+      mode: 'raised',
+      shape: 'rectangle',
+      width: defW,
+      length: defL,
+      height: 3.5,
+      cornerRadius: 2,
+      draft: 1.5,
+      rimWidth: 2,
+      recessDepth: 1.5,
+      angle: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => PLASTIC_REST_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y), h = Number(v.height), bw = Number(v.width), bl = Number(v.length ?? bw);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, h, bw, bl, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const sign = v.mode === 'recessed' ? -1 : 1;
+    const hDir: Vec3 = [nAxis[0] * sign, nAxis[1] * sign, nAxis[2] * sign];
+    const midZ = sign * h * 0.5;
+    const out = [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'height',
+        at: [base[0] + hDir[0] * h, base[1] + hDir[1] * h, base[2] + hDir[2] * h] as Vec3,
+        dir: hDir,
+        min: 0.2,
+      },
+      {
+        key: 'width',
+        at: [
+          base[0] + rotU[0] * (bw / 2) + nAxis[0] * midZ,
+          base[1] + rotU[1] * (bw / 2) + nAxis[1] * midZ,
+          base[2] + rotU[2] * (bw / 2) + nAxis[2] * midZ,
+        ] as Vec3,
+        dir: rotU,
+        min: 1,
+        scale: 2,
+      },
+    ];
+    if (v.shape !== 'circle') {
+      out.push({
+        key: 'length',
+        at: [
+          base[0] + rotV[0] * (bl / 2) + nAxis[0] * midZ,
+          base[1] + rotV[1] * (bl / 2) + nAxis[1] * midZ,
+          base[2] + rotV[2] * (bl / 2) + nAxis[2] * midZ,
+        ] as Vec3,
+        dir: rotV,
+        min: 1,
+        scale: 2,
+      });
+    }
+    return out;
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to place the rest pad on.');
+    const mode = v.mode === 'recessed' || v.mode === 'stepped' ? v.mode : 'raised';
+    const shape = v.shape === 'stadium' || v.shape === 'circle' ? v.shape : 'rectangle';
+    const width = Number(v.width);
+    const length = shape === 'circle' ? width : Number(v.length ?? width);
+    const height = Number(v.height);
+    const cornerRadius = shape === 'rectangle' ? Number(v.cornerRadius ?? 0) : 0;
+    const draft = Number(v.draft ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const rimWidth = Number(v.rimWidth ?? 2);
+    const recessDepth = Number(v.recessDepth ?? 1.5);
+    const x = Number(v.x), y = Number(v.y);
+    const node: PlasticRestNode = {
+      kind: 'plastic-rest',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      shape,
+      mode,
+      width,
+      ...(shape !== 'circle' ? { length } : {}),
+      height,
+      ...(shape === 'rectangle' && cornerRadius > 0 ? { cornerRadius } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      ...(draft > 0 ? { draft } : {}),
+      ...(mode === 'stepped' ? { rimWidth, recessDepth } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
   snapFitCommand,
   ventCommand,
   webCommand,
+  plasticRestCommand,
 ];

@@ -265,6 +265,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'snap-fit': return `Snap-fit ${n(node.beamLength)} × ${n(node.width)} · ${n(node.hookUndercut)}`;
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
     case 'web': return `Web (${node.pattern}) ${n(node.ribThickness)} × ${n(node.height)} mm`;
+    case 'plastic-rest': {
+      const m = node.mode ?? 'raised';
+      const s = node.shape ?? 'rectangle';
+      const dims = s === 'circle' ? `Ø${n(node.width)}` : `${n(node.width)} × ${n(node.length ?? node.width)}`;
+      return `Rest (${m}) ${dims} × ${n(node.height)} mm`;
+    }
     case 'cell-grid': return `Cell grid (${node.mode} ${node.cellShape})`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;

@@ -29,6 +29,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'lip-groove',
   'vent',
   'web',
+  'plastic-rest',
   'attached-rib',
   'rib',
   'thicken',

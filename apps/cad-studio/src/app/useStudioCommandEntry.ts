@@ -1,12 +1,12 @@
 import { useCallback, useRef, type RefObject } from 'react';
 import { ATTACHED_RIB, ribAttachment } from '@barocss/cad-model/app/attachedRibCommand';
-import { PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
+import { PLACE_ON_FACE } from '@barocss/cad-model/app';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import type { Values } from '@barocss/cad-model/app/commands';
 import { extrudeProfile, isIndependentExtrudeJoinProfile } from '@barocss/cad-model/app/profileCommands';
 import { pickedSketches, planeOf } from '@barocss/cad-model/app/profiles';
 import type { SketchNode, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { resolveFitMeshSectionSketch } from '@barocss/cad-model/engine/part';
+import { resolveFitMeshSectionSketch } from '@barocss/cad-model/engine';
 import type { OpenScope } from '../state/openOwnership';
 import { offsetFaceLaunchView } from '../viewport/offsetFaceLaunchView';
 import type { ViewportHandle } from '../viewport/Viewport';
@@ -61,16 +61,25 @@ interface StudioFeatureEntry {
   join: { available: boolean; captureOwner(): () => boolean; readScope(): object | null };
 }
 
+const AUTO_ISO_PULL_COMMAND_IDS: ReadonlySet<string> = new Set([
+  'extrude', 'thin-extrude', 'revolve', 'pipe', 'loft',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'cell-grid',
+]);
+
+const PICKED_FACE_NORMAL_COMMAND_IDS: ReadonlySet<string> = new Set([
+  'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'plastic-rest', 'cell-grid',
+]);
+
 /** Prepare a field command after the dispatcher admits its source and workspace. */
 export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initial, rememberOpener, family,
   prepareFillet, join }: StudioFeatureEntry): Active {
   const { command: cmd, ctx, doc, selection } = launch;
   // Turn a head-on profile to show the direction of the pull.
-  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || ['extrude', 'thin-extrude', 'revolve', 'pipe', 'loft', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'cell-grid'].includes(cmd.id)) {
+  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || AUTO_ISO_PULL_COMMAND_IDS.has(cmd.id)) {
     const [i] = pickedSketches(evaluated.nodes, selection.sketches), face = cmd.id === 'extrude' || cmd.id === 'thin-extrude' ? extrudeProfile(ctx) : null;
     const pickedFace = selection.faces.length === 1 ? ctx.bodies[selection.faces[0].body]?.mesh.faces[selection.faces[0].face] : null;
     const normal = cmd === ATTACHED_RIB ? ribAttachment(ctx)?.attachment.d
-      : ['mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'web', 'cell-grid'].includes(cmd.id) ? pickedFace?.normal ?? null
+      : PICKED_FACE_NORMAL_COMMAND_IDS.has(cmd.id) ? pickedFace?.normal ?? null
       : face ? planeOf(face.node).normal
       : i !== undefined
         ? planeOf(evaluated.nodes[i]?.kind === 'fit-mesh-section' ? resolveFitMeshSectionSketch(evaluated, i) : evaluated.nodes[i] as SketchNode).normal

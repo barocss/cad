@@ -6,6 +6,7 @@ import {
   buildEnclosureWebTools,
   buildLipGrooveTool,
   buildMountingBossTools,
+  buildPlasticRestTools,
   buildSnapFitTool,
   buildVentBoundaryRing,
   buildVentCutoutTools,
@@ -13,6 +14,8 @@ import {
   worldToFrame2D,
   type LipGrooveMode,
   type LipGrooveSide,
+  type PlasticRestMode,
+  type PlasticRestShape,
   type VentPattern,
   type WebPattern,
 } from '../features/enclosure-features.js';
@@ -402,6 +405,61 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           result = acc;
         }
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'web', fail), patternSteps }] };
+      };
+    }
+
+    case 'plastic-rest': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'plastic-rest target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'plastic-rest requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const shape = (f.shape ?? 'rectangle') as PlasticRestShape;
+      if (shape !== 'rectangle' && shape !== 'stadium' && shape !== 'circle') {
+        fail('PARAMETER', `plastic-rest shape must be rectangle, stadium, or circle (got ${String(shape)})`);
+      }
+      const mode = (f.mode ?? 'raised') as PlasticRestMode;
+      if (mode !== 'raised' && mode !== 'recessed' && mode !== 'stepped') {
+        fail('PARAMETER', `plastic-rest mode must be raised, recessed, or stepped (got ${String(mode)})`);
+      }
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const length = f.length === undefined ? width : dim(f.length as CadPartDim, 'length', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const cornerRadius = f.cornerRadius === undefined ? 0 : dim(f.cornerRadius as CadPartDim, 'cornerRadius');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'plastic-rest angle must be a finite number');
+      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
+      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'plastic-rest draft must be a finite number');
+      const rimWidth = f.rimWidth === undefined ? 2 : dim(f.rimWidth as CadPartDim, 'rimWidth', mode === 'stepped');
+      const recessDepth = f.recessDepth === undefined ? Math.min(height * 0.6, 2) : dim(f.recessDepth as CadPartDim, 'recessDepth', mode === 'stepped');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'plastic-rest target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const tools = buildPlasticRestTools(
+          brep,
+          frame,
+          { center, shape, mode, width, length, height, cornerRadius, angleDeg, draftDeg, rimWidth, recessDepth },
+          at,
+          fail,
+        );
+        let acc: Solid = source.solid;
+        const patternSteps: PatternStep[] = [];
+        if (tools.additive) {
+          const padSolid: Solid = { kind: 'brep', brep: tools.additive };
+          acc = boolean(acc, padSolid, 'union', `${at}_rest_pad`);
+          patternSteps.push({ op: 'union', solid: padSolid });
+        }
+        if (tools.subtractive) {
+          const cutSolid: Solid = { kind: 'brep', brep: tools.subtractive };
+          acc = boolean(acc, cutSolid, 'difference', `${at}_rest_cut`);
+          patternSteps.push({ op: 'difference', solid: cutSolid });
+        }
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'plastic-rest', fail), patternSteps }] };
       };
     }
 
