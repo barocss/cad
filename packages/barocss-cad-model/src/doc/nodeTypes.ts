@@ -1059,6 +1059,20 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       angle?: number;
     }
   | {
+      kind: 'sheet-half-shear';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      shape?: 'round' | 'obround';
+      diameter: Dim;
+      slotLength?: Dim;
+      depth: Dim;
+      chamfer?: Dim;
+      recess?: boolean;
+      direction?: 'up' | 'down';
+      angle?: number;
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;

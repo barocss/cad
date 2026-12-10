@@ -116,6 +116,18 @@ const SHEET_CARD_GUIDE_STYLE_OPTIONS = [
   { value: 'lanced', label: 'Lanced bridge rails' },
   { value: 'embossed', label: 'Embossed sealed rails' },
 ] as const;
+const SHEET_HALF_SHEAR_SHAPE_OPTIONS = [
+  { value: 'round', label: 'Round dowel' },
+  { value: 'obround', label: 'Obround locator' },
+] as const;
+const SHEET_HALF_SHEAR_RECESS_OPTIONS = [
+  { value: 'yes', label: 'Stamped half-shear (with opposite recess)' },
+  { value: 'no', label: 'Solid projection boss (no recess)' },
+] as const;
+const SHEET_HALF_SHEAR_DIRECTION_OPTIONS = [
+  { value: 'up', label: 'Outward (+face normal)' },
+  { value: 'down', label: 'Opposite side (−face normal)' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -1403,6 +1415,49 @@ export function editFieldsMechanical(
       number('angle', 'Rotation', '°', n => (n as CG).angle ?? 0, (n, v) => ({ ...(n as CG), angle: v }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as CG).center[0]), (n, u) => ({ ...(n as CG), center: [u, (n as CG).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as CG).center[1]), (n, v) => ({ ...(n as CG), center: [(n as CG).center[0], v] }));
+      return out;
+    }
+    case 'sheet-half-shear': {
+      type HS = Extract<ModelNode, { kind: 'sheet-half-shear' }>;
+      out.push({
+        kind: 'choice', key: 'shape', label: 'Shape',
+        options: SHEET_HALF_SHEAR_SHAPE_OPTIONS,
+        get: n => self<HS>(n).shape ?? 'round',
+        set: (n, v) => {
+          const cur = self<HS>(n);
+          const shape = v === 'obround' ? 'obround' : 'round';
+          return replace(n, i, {
+            ...cur,
+            shape,
+            ...(shape === 'obround' && cur.slotLength === undefined ? { slotLength: typeof cur.diameter === 'number' ? Math.max(cur.diameter + 4, cur.diameter * 2) : 14 } : {}),
+          });
+        },
+      });
+      number('diameter', 'Dowel Ø / width', 'mm', (n, ctx) => ctx.num((n as HS).diameter), (n, v) => ({ ...(n as HS), diameter: Math.max(1.5, v) }));
+      if ((node.shape ?? 'round') === 'obround') {
+        number('slotLength', 'Obround length', 'mm', (n, ctx) => ctx.num((n as HS).slotLength ?? 14), (n, v) => ({ ...(n as HS), slotLength: Math.max(3, v) }));
+      }
+      number('depth', 'Shear depth', 'mm', (n, ctx) => ctx.num((n as HS).depth), (n, v) => ({ ...(n as HS), depth: Math.max(0.2, v) }));
+      if ((node.shape ?? 'round') !== 'obround') {
+        number('chamfer', 'Tip chamfer', 'mm', (n, ctx) => ctx.num((n as HS).chamfer ?? 0), (n, v) => ({ ...(n as HS), chamfer: Math.max(0, v) }));
+      }
+      out.push({
+        kind: 'choice', key: 'recess', label: 'Opposite recess',
+        options: SHEET_HALF_SHEAR_RECESS_OPTIONS,
+        get: n => self<HS>(n).recess === false ? 'no' : 'yes',
+        set: (n, v) => replace(n, i, { ...self<HS>(n), recess: v !== 'no' }),
+      });
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: SHEET_HALF_SHEAR_DIRECTION_OPTIONS,
+        get: n => self<HS>(n).direction === 'down' ? 'down' : 'up',
+        set: (n, v) => replace(n, i, { ...self<HS>(n), direction: v === 'down' ? 'down' : 'up' }),
+      });
+      if ((node.shape ?? 'round') === 'obround') {
+        number('angle', 'Rotation', '°', n => (n as HS).angle ?? 0, (n, v) => ({ ...(n as HS), angle: v }));
+      }
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as HS).center[0]), (n, u) => ({ ...(n as HS), center: [u, (n as HS).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as HS).center[1]), (n, v) => ({ ...(n as HS), center: [(n as HS).center[0], v] }));
       return out;
     }
     case 'sheet-dimple': {

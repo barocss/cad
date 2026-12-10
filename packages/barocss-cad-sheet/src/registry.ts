@@ -25,6 +25,7 @@ export const CAD_SHEET_OPERATION_KINDS = [
   'sheet-extruded-hole',
   'sheet-knockout',
   'sheet-card-guide',
+  'sheet-half-shear',
   'sheet-dimple',
   'sheet-perforate',
 ] as const;
