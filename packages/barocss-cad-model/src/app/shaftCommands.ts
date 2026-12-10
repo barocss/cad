@@ -64,6 +64,24 @@ const KEYWAY_FIELDS: readonly Field[] = [
 ];
 const KEYWAY_DEFAULTS: Values = { b: 6, t2: 2.8, angle: 0 };
 const PIN_DEFAULTS: Values = { hole: 1, d: 0, L: 0 };
+const SHAFT_BASE_DEFAULTS = {
+  n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20,
+  r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8,
+  gs: 3, gd: 19, gw: 1.3, ga: 18, hd: 0, hz: 50, ha: 0,
+} as const;
+const EMPTY_SHAFT_FALLBACK: Extract<ModelNode, { kind: 'shaft' }> = { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' };
+const KEY_ENDS_OPTIONS = [
+  { value: 'auto', label: 'The seat\'s (round in an end-milled seat)' },
+  { value: 'round', label: 'Round' },
+  { value: 'square', label: 'Square' },
+] as const;
+const NONE_OPTION = { value: 'none', label: 'None' } as const;
+const RING_ROW_NONE_OPTION = { value: 'none', label: 'None (an estimate)' } as const;
+const BEARING_AGAINST_OPTIONS = [
+  { value: 'start', label: 'The step\'s start' },
+  { value: 'end', label: 'The step\'s end' },
+] as const;
+const EMPTY_HOUSING_PATCH: { housing?: number; housingRef?: BearingHousingRef } = {};
 
 const shaftCommand: Command = {
   id: 'shaft', label: 'Shaft', icon: 'cad-shaft', group: 'create', keywords: 'shaft stepped axle turned',
@@ -71,7 +89,7 @@ const shaftCommand: Command = {
   available: () => ok,
   fields: () => SHAFT_FIELDS,
   // (An output shaft: a keyed Ø20 seat for a hub, a Ø25 bearing journal shouldered both ways, a Ø20 end with a ring groove.)
-  defaults: ctx => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, hd: 0, hz: 50, ha: 0, ...beside(ctx, 25) }),
+  defaults: ctx => ({ ...SHAFT_BASE_DEFAULTS, ...beside(ctx, 25) }),
   place: (v, [x, y, z]) => ({ ...v, x, y, z }),
   handles: (_, v): HandleSpec[] => {
     const k = count(v), x = n(v, 'x') || 0, y = n(v, 'y') || 0, z0 = n(v, 'z') || 0;
@@ -129,10 +147,10 @@ const keyCommand: Command = {
   available: ctx => { const s = pickedShaft(ctx); return !s ? NO_SHAFT_SELECTED : seatsOf(s.node).length ? ok : NO_SHAFT_KEYSEAT; },
   fields: ctx => {
     const ways = ctx.doc.nodes.map((n, i) => ({ n, i })).filter(x => x.n.kind === 'keyway');
-    return [{ key: 'seat', label: 'Keyseat', kind: 'count', min: 1, max: Math.max(1, seatsOf(pickedShaft(ctx)?.node ?? { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' }).length) },
+    return [{ key: 'seat', label: 'Keyseat', kind: 'count', min: 1, max: Math.max(1, seatsOf(pickedShaft(ctx)?.node ?? EMPTY_SHAFT_FALLBACK).length) },
       { key: 'h', label: 'Height (estimate)', kind: 'mm', min: 0.1 }, { key: 'b', label: 'Width (0: the seat\'s)', kind: 'mm', min: 0 }, { key: 'l', label: 'Length (0: the seat\'s)', kind: 'mm', min: 0 },
-      { key: 'ends', label: 'Ends', kind: 'choice', options: [{ value: 'auto', label: 'The seat\'s (round in an end-milled seat)' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }] },
-      { key: 'hub', label: 'Hub keyway', kind: 'choice', options: [{ value: 'none', label: 'None' }, ...ways.map(w => ({ value: String(w.i), label: `n${w.i}: ${featureLabel(w.n, w.i, ctx.doc.nodes)}` }))] }];
+      { key: 'ends', label: 'Ends', kind: 'choice', options: KEY_ENDS_OPTIONS },
+      { key: 'hub', label: 'Hub keyway', kind: 'choice', options: [NONE_OPTION, ...ways.map(w => ({ value: String(w.i), label: `n${w.i}: ${featureLabel(w.n, w.i, ctx.doc.nodes)}` }))] }];
   },
   defaults: ctx => { const ways = ctx.doc.nodes.map((n, i) => ({ n, i })).filter(x => x.n.kind === 'keyway'); return { seat: 1, h: 6, b: 0, l: 0, ends: 'auto', hub: ways.length ? String(ways[ways.length - 1].i) : 'none' }; },
   build: (ctx, v) => {
@@ -182,12 +200,12 @@ const ringCommand: Command = {
   id: 'retaining-ring', label: 'Retaining ring', icon: 'cad-key', group: 'create', keywords: 'retaining ring circlip snap ring',
   hint: 'A retaining ring\'s envelope in a groove of the selected shaft — its thickness and outer diameter from your ring\'s row (the prefills are estimates) — checked against the groove\'s width',
   available: ctx => { const s = pickedShaft(ctx); return !s ? NO_SHAFT_SELECTED : groovesOf(s.node).length ? ok : NO_RING_GROOVE; },
-  fields: ctx => [{ key: 'groove', label: 'Groove', kind: 'count', min: 1, max: Math.max(1, groovesOf(pickedShaft(ctx)?.node ?? { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' }).length) },
+  fields: ctx => [{ key: 'groove', label: 'Groove', kind: 'count', min: 1, max: Math.max(1, groovesOf(pickedShaft(ctx)?.node ?? EMPTY_SHAFT_FALLBACK).length) },
     { key: 's', label: 'Thickness (estimate)', kind: 'mm', min: 0.05 }, { key: 'D', label: 'Outer Ø (estimate)', kind: 'mm', min: 0.5 },
     // (O139: the user's ring row it is checked against — none built in; none: an estimate.)
-    { key: 'row', label: 'Ring row', kind: 'choice', options: [...(ctx.doc.rings?.rows ?? []).map(r => ({ value: r.id, label: `${r.designation ?? r.id} · Ø${r.shaftDiameter} shaft, groove Ø${r.grooveDiameter} × ${r.grooveWidth}${r.estimate ? ' (estimate)' : ''}` })), { value: 'none', label: 'None (an estimate)' }] }],
+    { key: 'row', label: 'Ring row', kind: 'choice', options: [...(ctx.doc.rings?.rows ?? []).map(r => ({ value: r.id, label: `${r.designation ?? r.id} · Ø${r.shaftDiameter} shaft, groove Ø${r.grooveDiameter} × ${r.grooveWidth}${r.estimate ? ' (estimate)' : ''}` })), RING_ROW_NONE_OPTION] }],
   defaults: ctx => {
-    const s = pickedShaft(ctx), g = groovesOf(s?.node ?? { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' })[0];
+    const s = pickedShaft(ctx), g = groovesOf(s?.node ?? EMPTY_SHAFT_FALLBACK)[0];
     // (The row for the first groove's sizes, when the person has one.)
     const row = g && s ? ringRowsFor(ctx.doc, g.shaftDiameter, Number(g.diameter))[0]?.id : undefined;
     return { groove: 1, s: g ? Math.max(0.1, +(g.width - 0.1).toFixed(3)) : 1.2, D: g ? +(g.diameter + 5).toFixed(3) : 24, row: row ?? 'none' };
@@ -227,7 +245,7 @@ const pinCommand: Command = {
 /** Existing Housing select values: numeric local indices stay compatible; external references are opaque JSON. */
 export const bearingHousingValue = (ref: BearingHousingRef): string => `part:${JSON.stringify(ref)}`;
 export function bearingHousingPatch(value: string): { housing?: number; housingRef?: BearingHousingRef } {
-  if (value === 'none') return {};
+  if (value === 'none') return EMPTY_HOUSING_PATCH;
   if (value.startsWith('part:')) {
     let ref: unknown; try { ref = JSON.parse(value.slice(5)); } catch { throw refusal('BEARING_HOUSING_REFERENCE', 'invalid Housing choice'); }
     const [why] = checkBearingHousingRef(ref); if (why) throw refused(why); if (!ref) throw refusal('BEARING_HOUSING_REFERENCE', 'invalid Housing choice');
@@ -248,7 +266,7 @@ export function bearingHousingOptions(nodes: readonly ModelNode[], assembly?: Be
       other.push({ value: bearingHousingValue({ part: target.id, body }), label: `${target.name} / ${body}: ${featureLabel(n, b.node, target.doc.nodes)}` });
     }
   }
-  return [{ value: 'none', label: 'None' }, ...own, ...other];
+  return [NONE_OPTION, ...own, ...other];
 }
 
 const bearingCommand: Command = {
@@ -259,10 +277,10 @@ const bearingCommand: Command = {
     const rows = ctx.doc.bearings?.rows ?? [], classes = [...new Set((ctx.doc.fits?.tables ?? []).flatMap(t => t.rows.map(r => r.class)))];
     return [{ key: 'row', label: 'Bearing row', kind: 'choice', options: rows.map(r => ({ value: r.id, label: `${r.designation ?? r.id} · Ø${r.bore} × Ø${r.outside} × ${r.width}${r.estimate ? ' (estimate)' : ''}` })) },
       { key: 'step', label: 'On step', kind: 'count', min: 1, max: Math.max(1, pickedShaft(ctx)?.node.steps.length ?? 1) },
-      { key: 'against', label: 'Against the shoulder at', kind: 'choice', options: [{ value: 'start', label: 'The step\'s start' }, { value: 'end', label: 'The step\'s end' }] },
+      { key: 'against', label: 'Against the shoulder at', kind: 'choice', options: BEARING_AGAINST_OPTIONS },
       { key: 'housing', label: 'Housing', kind: 'choice', options: bearingHousingOptions(ctx.doc.nodes, ctx.bearingAssembly ?? (ctx.doc.instances?.length ? { root: ctx.doc, owner: 'base' } : undefined), bearingContextOf(ctx.doc)).filter(o => o.value !== String(pickedShaft(ctx)?.index)) },
-      { key: 'sc', label: 'Shaft seat class', kind: 'choice', options: [{ value: 'none', label: 'None' }, ...classes.filter(c => /^[a-z]/.test(c)).map(c => ({ value: c, label: c }))] },
-      { key: 'hc', label: 'Housing seat class', kind: 'choice', options: [{ value: 'none', label: 'None' }, ...classes.filter(c => /^[A-Z]/.test(c)).map(c => ({ value: c, label: c }))] }];
+      { key: 'sc', label: 'Shaft seat class', kind: 'choice', options: [NONE_OPTION, ...classes.filter(c => /^[a-z]/.test(c)).map(c => ({ value: c, label: c }))] },
+      { key: 'hc', label: 'Housing seat class', kind: 'choice', options: [NONE_OPTION, ...classes.filter(c => /^[A-Z]/.test(c)).map(c => ({ value: c, label: c }))] }];
   },
   defaults: ctx => {
     // (The first row and step whose shoulder holds its bore — preferring shoulders within daMin..daMax — else the first row on step 1 against its end.)

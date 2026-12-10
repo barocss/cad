@@ -891,6 +891,23 @@ const NO_SPLIT_BED_EMPTY = no('There is no body to split.');
 const NO_INTERFERENCE = no('Interference needs two or more bodies.');
 const NO_ASSEMBLY_CUT = no('Assembly cut needs placed parts: add a part to the assembly first.');
 const NO_SUBD_BODY = no('Pick a SubD body (its cage is edited).');
+const NO_HOLE_NO_FACE = no('Select the flat face where the hole goes in.');
+const NO_HOLE_MULTI_FACE = no('Leave only one flat face selected where the hole goes in.');
+const NO_HOLE_SHEET = no('Select a flat face on a solid body: open surfaces cannot be drilled.');
+const NO_HOLE_NOT_FLAT = no('The selected face is not flat. Select a flat face facing ±X, ±Y or ±Z instead.');
+const NO_HOLE_TILTED = no('The selected flat face is tilted. Select a flat face facing ±X, ±Y or ±Z instead.');
+const NO_CHAMFER_EDGES = no('Select edges of one body to chamfer (Shift-click for more), or a face for all its edges.');
+const NO_CHAMFER_SHEET = no('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
+const NO_FILLET_EDGES = no('Select edges of one body to round (Shift-click for more), or a face for all its edges.');
+const NO_FILLET_SHEET = no('Select edges on a solid body: open surfaces cannot be filleted (use Thicken first).');
+const NO_SPLIT_BODY = no('Select one solid or mesh body to split.');
+const NO_SPLIT_SHEET = no('Select a solid or mesh body to split: use Trim for open surfaces.');
+const SPLIT_PLANE_PICK_ERROR = { error: 'Pick an original planar face normal to X, Y or Z. For a tilted plane, choose Any direction and enter its Normal X/Y/Z and At values.' } as const;
+const NO_BOOLEAN_UNION_BODIES = no('Select two or more bodies (Shift-click to add).');
+const NO_BOOLEAN_PAIR_BODIES = no('Select two bodies (Shift-click the second).');
+const NO_BOOLEAN_SHEET = no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+const NO_INTERSECT_OVERLAP = no('Move the two bodies so they overlap in 3D before running Intersect.');
+const NO_SUBTRACT_KEEP_TOOL_BODIES = no('Select two bodies (Shift-click the cutter body second).');
 
 const allCommands: Command[] = [
   {
@@ -981,12 +998,12 @@ const allCommands: Command[] = [
   {
     id: 'hole', label: 'Hole', icon: 'cad-hole', hint: 'A round hole into a flat face: through, to a depth, counterbored, countersunk or tapped', shortcut: 'H', group: 'create', keywords: 'drill bore through side cross counterbore blind countersink countersunk csk tapped thread tap',
     available: ctx => {
-      if (ctx.selection.faces.length === 0) return no('Select the flat face where the hole goes in.');
-      if (ctx.selection.faces.length > 1) return no('Leave only one flat face selected where the hole goes in.');
+      if (ctx.selection.faces.length === 0) return NO_HOLE_NO_FACE;
+      if (ctx.selection.faces.length > 1) return NO_HOLE_MULTI_FACE;
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
-      if (body.topology?.kind === 'sheet') return no('Select a flat face on a solid body: open surfaces cannot be drilled.');
-      if (face.kind !== 'plane') return no('The selected face is not flat. Select a flat face facing ±X, ±Y or ±Z instead.');
-      if (!holeAxis(face.normal)) return no('The selected flat face is tilted. Select a flat face facing ±X, ±Y or ±Z instead.');
+      if (body.topology?.kind === 'sheet') return NO_HOLE_SHEET;
+      if (face.kind !== 'plane') return NO_HOLE_NOT_FLAT;
+      if (!holeAxis(face.normal)) return NO_HOLE_TILTED;
       return ok;
     },
     fields: ctx => {
@@ -1233,8 +1250,8 @@ const allCommands: Command[] = [
     id: 'chamfer', label: 'Chamfer', icon: 'cad-chamfer', hint: 'Bevel the picked edges — equal 45°, two distances, or distance & angle (a picked face: all its edges)', shortcut: 'C', group: 'modify', keywords: 'bevel edge chamfer asymmetric distance angle',
     available: ctx => {
       const sel = edgesOfOneBody(ctx);
-      if (!sel) return no('Select edges of one body to chamfer (Shift-click for more), or a face for all its edges.');
-      if (sel.body.topology?.kind === 'sheet') return no('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
+      if (!sel) return NO_CHAMFER_EDGES;
+      if (sel.body.topology?.kind === 'sheet') return NO_CHAMFER_SHEET;
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
     fields: (_ctx, values) => (values?.profile === 'two-distance' ? CHAMFER_TWO_DIST_FIELDS : CHAMFER_STD_FIELDS),
@@ -1265,8 +1282,8 @@ const allCommands: Command[] = [
     id: 'fillet', label: 'Fillet', icon: 'cad-fillet', hint: 'Round the picked edges (a picked face: all its edges)', shortcut: 'Shift F', group: 'modify', keywords: 'round edge blend',
     available: ctx => {
       const sel = edgesOfOneBody(ctx);
-      if (!sel) return no('Select edges of one body to round (Shift-click for more), or a face for all its edges.');
-      if (sel.body.topology?.kind === 'sheet') return no('Select edges on a solid body: open surfaces cannot be filleted (use Thicken first).');
+      if (!sel) return NO_FILLET_EDGES;
+      if (sel.body.topology?.kind === 'sheet') return NO_FILLET_SHEET;
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
     fields: (ctx, values) => {
@@ -1654,8 +1671,8 @@ const allCommands: Command[] = [
     id: 'split', label: 'Split', icon: 'cad-split', hint: 'Cut a body in two along a plane: across X, Y or Z, or any plane (a mitre: normal 1, 1, 0)', group: 'modify', keywords: 'cut plane divide mitre miter oblique tilted angled diagonal',
     available: ctx => {
       const body = oneModelBody(ctx);
-      if (!body) return no('Select one solid or mesh body to split.');
-      if (body.topology?.kind === 'sheet') return no('Select a solid or mesh body to split: use Trim for open surfaces.');
+      if (!body) return NO_SPLIT_BODY;
+      if (body.topology?.kind === 'sheet') return NO_SPLIT_SHEET;
       return ok;
     },
     fields: () => SPLIT_FIELDS,
@@ -1666,7 +1683,7 @@ const allCommands: Command[] = [
     },
     onPick: (ctx, v, hit) => {
       const plane = splitPlaneOfPick(ctx, hit.face ?? undefined);
-      return plane ? { ...v, ...plane } : { error: 'Pick an original planar face normal to X, Y or Z. For a tilted plane, choose Any direction and enter its Normal X/Y/Z and At values.' };
+      return plane ? { ...v, ...plane } : SPLIT_PLANE_PICK_ERROR;
     },
     // A manual normal starts the plane through the body's middle: at = n·centre.
     derive: (ctx, v, changed) => {
@@ -1827,17 +1844,15 @@ const allCommands: Command[] = [
     available: ctx => {
       const picked = selectedBodies(ctx.selection);
       if (kind === 'union' ? picked.length < 2 : picked.length !== 2) {
-        return kind === 'union'
-          ? no('Select two or more bodies (Shift-click to add).')
-          : no('Select two bodies (Shift-click the second).');
+        return kind === 'union' ? NO_BOOLEAN_UNION_BODIES : NO_BOOLEAN_PAIR_BODIES;
       }
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
-        return no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+        return NO_BOOLEAN_SHEET;
       }
       if (kind === 'intersect') {
         const a = ctx.bodies[picked[0]], b = ctx.bodies[picked[1]];
         if (a && b && !boundsOverlap3D(a.mesh.bounds, b.mesh.bounds)) {
-          return no('Move the two bodies so they overlap in 3D before running Intersect.');
+          return NO_INTERSECT_OVERLAP;
         }
       }
       return ok;
@@ -1892,9 +1907,9 @@ const allCommands: Command[] = [
     keywords: 'boolean subtract cut keep tool cutter cavity mold',
     available: ctx => {
       const picked = selectedBodies(ctx.selection);
-      if (picked.length !== 2) return no('Select two bodies (Shift-click the cutter body second).');
+      if (picked.length !== 2) return NO_SUBTRACT_KEEP_TOOL_BODIES;
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
-        return no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
+        return NO_BOOLEAN_SHEET;
       }
       return ok;
     },
