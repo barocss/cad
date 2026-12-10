@@ -8,6 +8,8 @@ import type { Command, Ctx, HandleSpec } from './commands';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
+const NO_CONNECTOR_ROWS = no('Load your connector rows first (Library panel, CONNECTORS): none is built in.');
+const NO_CONNECTOR_FACE = no('Pick one flat face for the opening.');
 /** The one picked flat face: its body's ref, name, outward normal and centroid. */
 function pickedFlat(ctx: Ctx) {
   if (ctx.selection.faces.length !== 1) return null;
@@ -18,7 +20,7 @@ function pickedFlat(ctx: Ctx) {
 const connectorCommand: Command = {
   id: 'connector', label: 'Connector opening', icon: 'cad-connector', group: 'modify', keywords: 'connector port receptacle',
   hint: 'An opening for one of your connector rows (none built in) cut into the picked flat face, the row\'s mating body seated in it — its gaps and how far it stands out in its notes, an overlap refused — and the row\'s keep-out in front of it added to the part\'s keep-outs. Envelopes only',
-  available: ctx => !ctx.doc.connectors?.rows.length ? no('Load your connector rows first (Library panel, CONNECTORS): none is built in.') : pickedFlat(ctx) ? ok : no('Pick one flat face for the opening.'),
+  available: ctx => !ctx.doc.connectors?.rows.length ? NO_CONNECTOR_ROWS : pickedFlat(ctx) ? ok : NO_CONNECTOR_FACE,
   fields: ctx => [{ key: 'row', label: 'Connector row', kind: 'choice', options: (ctx.doc.connectors?.rows ?? []).map(r => ({ value: r.id, label: `${r.name ?? r.id}${r.estimate ? ' (estimate)' : ''}` })) },
     { key: 'u', label: 'Off the face\'s centre along its width', kind: 'mm' }, { key: 'v', label: 'Off the face\'s centre across it', kind: 'mm' }, { key: 'rot', label: 'Rotation', kind: 'deg' }],
   defaults: ctx => ({ row: ctx.doc.connectors?.rows[0]?.id ?? '', u: 0, v: 0, rot: 0 }),
