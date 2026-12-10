@@ -52,6 +52,10 @@ import {
   untrimSurfaceSheet, UntrimSurfaceError,
   type UntrimSurfaceMode, type UntrimSurfaceSheetReport,
 } from '../features/untrim-surface.js';
+import {
+  blendSurfaceSheet, BlendSurfaceError,
+  type BlendContinuity, type BlendSideInput, type BlendSurfaceReport,
+} from '../features/blend-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -63,6 +67,8 @@ const isPoint3 = (v: unknown): v is Point =>
   Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
 
 export type {
+  BlendContinuity,
+  BlendSurfaceReport,
   BoundaryFillResult,
   BoundaryFillSelect,
   CapSurfaceMode,
@@ -759,6 +765,95 @@ export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unkn
 }
 
 const UNTRIM_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'mode', 'keepParent', 'suppressed']);
+const BLEND_SURFACE_KEYS = new Set(['id', 'kind', 'a', 'b', 'continuity', 'bulge1', 'bulge2', 'flipA', 'flipB', 'reverse', 'expect', 'suppressed']);
+const BLEND_SIDE_KEYS = new Set(['target', 'edges', 'face']);
+const BLEND_SIDE_NAMES = ['a', 'b'] as const;
+const BLEND_MAX_EDGES = 32;
+
+export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, ref, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!BLEND_SURFACE_KEYS.has(key)) fail('INPUT', `blend-surface has no field ${key}`);
+  }
+  const continuity = (f.continuity ?? 'g1') as BlendContinuity;
+  if (continuity !== 'g0' && continuity !== 'g1' && continuity !== 'g2') {
+    fail('PARAMETER', 'blend-surface continuity must be "g0", "g1", or "g2"');
+  }
+  const bulge1 = f.bulge1 === undefined ? 1 : Number(f.bulge1);
+  const bulge2 = f.bulge2 === undefined ? 1 : Number(f.bulge2);
+  if (!Number.isFinite(bulge1) || bulge1 < 0.05 || bulge1 > 4) {
+    fail('PARAMETER', 'blend-surface bulge1 must be between 0.05 and 4');
+  }
+  if (!Number.isFinite(bulge2) || bulge2 < 0.05 || bulge2 > 4) {
+    fail('PARAMETER', 'blend-surface bulge2 must be between 0.05 and 4');
+  }
+  if (f.flipA !== undefined && typeof f.flipA !== 'boolean') fail('INPUT', 'blend-surface flipA must be a boolean');
+  if (f.flipB !== undefined && typeof f.flipB !== 'boolean') fail('INPUT', 'blend-surface flipB must be a boolean');
+  if (f.reverse !== undefined && typeof f.reverse !== 'boolean') fail('INPUT', 'blend-surface reverse must be a boolean');
+
+  const expect = expectOf(f, fail);
+  const seen = new Set<string>();
+  const sides = BLEND_SIDE_NAMES.map((key): BlendSideInput & { readonly edges: readonly string[] } => {
+    const raw = f[key] as unknown;
+    const label = key.toUpperCase();
+    if (!isRecord(raw) || typeof raw.target !== 'string' || !Array.isArray(raw.edges)) {
+      return fail('INPUT', `blend-surface ${key} must be { target, edges }`);
+    }
+    for (const sk of Object.keys(raw)) {
+      if (!BLEND_SIDE_KEYS.has(sk)) fail('INPUT', `blend-surface ${key} has no field ${sk}`);
+    }
+    if (raw.face !== undefined && (typeof raw.face !== 'string' || !raw.face.length)) {
+      return fail('INPUT', `blend-surface ${key}.face must be a non-empty face name`);
+    }
+    const edgeNames = raw.edges as unknown[];
+    if (!edgeNames.length || edgeNames.length > BLEND_MAX_EDGES || !edgeNames.every(n => typeof n === 'string' && n.length > 0)) {
+      return fail('INPUT', `blend-surface ${key}.edges must list 1 to ${BLEND_MAX_EDGES} edge names`);
+    }
+    for (const n of edgeNames as string[]) {
+      if (seen.has(n)) fail('INPUT', `blend-surface edge ${n} appears on both sides`);
+      seen.add(n);
+    }
+    const { id, part, result } = ref(raw.target, `blend side ${label}`);
+    if (result.kind !== 'solid') return fail('REFERENCE', `blend side ${label}: ${id} is a sketch, not a body`);
+    const parts = result.parts;
+    const picked = part === null ? parts : [parts[part]];
+    if (picked.length !== 1) return fail('REFERENCE', `blend side ${label}: take one body (name it as id/k)`);
+    return {
+      body: raw.target,
+      brep: brepOf(picked[0], at),
+      edges: edgeNames as string[],
+      ...(typeof raw.face === 'string' ? { referenceFace: raw.face } : {}),
+    };
+  });
+
+  return () => {
+    if (expect) {
+      for (const s of sides) {
+        checkExpected(s.brep, new Map([...expect].filter(([n]) => s.edges.includes(n))), true, 'blend surface', fail);
+      }
+    }
+    try {
+      const out = blendSurfaceSheet({
+        id: at,
+        sideA: sides[0],
+        sideB: sides[1],
+        continuity,
+        bulge1,
+        bulge2,
+        ...(f.flipA === true ? { flipA: true } : {}),
+        ...(f.flipB === true ? { flipB: true } : {}),
+        ...(f.reverse === true ? { reverse: true } : {}),
+      });
+      return {
+        kind: 'solid',
+        parts: [{ solid: { kind: 'brep', brep: out.brep }, blendSurface: out.report }],
+      };
+    } catch (cause) {
+      if (cause instanceof BlendSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
 
 export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;

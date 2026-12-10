@@ -110,6 +110,46 @@ export function bandSurfaceNodeProblem(input: unknown, nodes: readonly ModelNode
   return null;
 }
 
+const BLEND_SURFACE_ALLOWED_KEYS = new Set(['kind', 'version', 'a', 'b', 'continuity', 'bulge1', 'bulge2', 'flipA', 'flipB', 'reverse', ...NODE_EXTRA_FIELDS]);
+const BLEND_SIDE_KEYS = ['a', 'b'] as const;
+const BLEND_CONTINUITIES: readonly string[] = ['g0', 'g1', 'g2'];
+
+/** Structural admission of a blend-surface node (#2678). */
+export function blendSurfaceNodeProblem(input: unknown, nodes: readonly ModelNode[], parameters: Readonly<Record<string, number>>): string | null {
+  void parameters;
+  if (!textRecord(input) || input.kind !== 'blend-surface') return 'Blend surface: a blend-surface node is required.';
+  for (const key of Object.keys(input)) if (!BLEND_SURFACE_ALLOWED_KEYS.has(key)) return `Blend surface: unknown field ${key}.`;
+  if (input.version !== 1) return 'Blend surface: version must be 1.';
+  if (input.continuity !== undefined && (typeof input.continuity !== 'string' || !BLEND_CONTINUITIES.includes(input.continuity))) return 'Blend surface: continuity must be g0, g1, or g2.';
+  if (input.bulge1 !== undefined && (typeof input.bulge1 !== 'number' || !Number.isFinite(input.bulge1) || input.bulge1 < 0.05 || input.bulge1 > 4)) return 'Blend surface: bulge1 must be between 0.05 and 4.';
+  if (input.bulge2 !== undefined && (typeof input.bulge2 !== 'number' || !Number.isFinite(input.bulge2) || input.bulge2 < 0.05 || input.bulge2 > 4)) return 'Blend surface: bulge2 must be between 0.05 and 4.';
+  if (input.flipA !== undefined && input.flipA !== true) return 'Blend surface: flipA, when present, must be true.';
+  if (input.flipB !== undefined && input.flipB !== true) return 'Blend surface: flipB, when present, must be true.';
+  if (input.reverse !== undefined && input.reverse !== true) return 'Blend surface: reverse, when present, must be true.';
+  const leaves = leafBodies(nodes), seen = new Set<string>();
+  for (const key of BLEND_SIDE_KEYS) {
+    const side = input[key], label = `side ${key.toUpperCase()}`;
+    if (!textRecord(side) || Object.keys(side).sort().join(',') !== 'edges,parent') return `Blend surface: ${label} needs a parent body and edges.`;
+    const parent = side.parent;
+    if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isSafeInteger(parent.node) || (parent.node as number) < 0 || typeof parent.side !== 'string') return `Blend surface: ${label} needs a body reference.`;
+    if (!leaves.some(l => l.node === parent.node && l.side === parent.side)) return `Blend surface: ${label} is not a visible body (feature ${String(parent.node)}).`;
+    const edges = side.edges;
+    if (!Array.isArray(edges) || edges.length < 1 || edges.length > BAND_MAX_EDGES) return `Blend surface: ${label} needs 1 to ${BAND_MAX_EDGES} edge names.`;
+    for (const name of edges) {
+      if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) return `Blend surface: ${label} needs exact individual edge names.`;
+      if (seen.has(name)) return `Blend surface: the edge "${name}" is named twice (a name may stand on one side only, once).`;
+      seen.add(name);
+    }
+  }
+  if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Blend surface: the authored feature id is invalid.';
+  if (input.suppressed !== undefined && input.suppressed !== true) return 'Blend surface: suppressed, when present, must be true.';
+  if (input.bought !== undefined && typeof input.bought !== 'boolean') return 'Blend surface: bought must be boolean.';
+  if (input.held !== undefined && typeof input.held !== 'string') return 'Blend surface: held must be a string.';
+  if (input.rematched !== undefined && (!textRecord(input.rematched) || Object.values(input.rematched).some(x => typeof x !== 'string'))) return 'Blend surface: rematched values must be persistent names.';
+  if (input.sigs !== undefined && !textRecord(input.sigs)) return 'Blend surface: sigs must be a signature record.';
+  return null;
+}
+
 /** Structural admission; the kernel proves source identity, native margins and radial height bounds. */
 export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
   if (!textRecord(input) || input.kind !== 'cylindrical-wrap') return 'Cylindrical wrap: a rectangle modifier is required.';

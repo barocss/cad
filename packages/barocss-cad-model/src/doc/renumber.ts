@@ -98,7 +98,7 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     (n as { shaft: number }).shaft = map(n.shaft);
     if (n.kind === 'key' && n.hub !== undefined) (n as { hub: number }).hub = map(n.hub);
   }
-  if (n.kind === 'band-surface') {
+  if (n.kind === 'band-surface' || n.kind === 'blend-surface') {
     (n as { a: unknown }).a = { ...n.a, parent: ref(n.a.parent) };
     (n as { b: unknown }).b = { ...n.b, parent: ref(n.b.parent) };
   }

@@ -58,6 +58,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'replace-face-edit': 'cad-replace-face',
   'assembly-cut': 'cad-assembly-cut',
   'band-surface': 'cad-band-surface',
+  'blend-surface': 'cad-blend-surface',
   'surface-patch': 'cad-surface-patch',
   'surface-extrude': 'cad-surface-extrude',
   'surface-revolve': 'cad-surface-revolve',

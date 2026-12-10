@@ -534,6 +534,10 @@ export {
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';
 export {
+  blendSurfaceSheet, BlendSurfaceError,
+  type BlendContinuity, type BlendSideInput, type BlendSurfaceOptions, type BlendSurfaceReport, type BlendSurfaceResult,
+} from './features/blend-surface.js';
+export {
   extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
   type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
   type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,

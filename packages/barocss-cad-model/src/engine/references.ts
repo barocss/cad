@@ -75,7 +75,7 @@ function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
 }
 /** A band surface's, tab-and-slot's, or freeform surface node's entity-name groups, each paired with its own parent body. */
 const bandGroups = (node: ModelNode): { parent: BodyRef; list: string[]; edge: boolean }[] | null =>
-  node.kind === 'band-surface'
+  node.kind === 'band-surface' || node.kind === 'blend-surface'
     ? [{ parent: node.a.parent, list: node.a.edges, edge: true }, { parent: node.b.parent, list: node.b.edges, edge: true }]
     : node.kind === 'tab-and-slot'
       ? [{ parent: node.plateA, list: node.edges, edge: true }, { parent: node.plateB, list: node.faces, edge: false }]
@@ -100,7 +100,7 @@ function writableDimPoint(point: DimPoint): DimPoint {
  */
 function writable(d: StudioDoc): StudioDoc {
   const out: StudioDoc = { ...d, nodes: d.nodes.map(n => {
-    if (n.kind === 'band-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } };
+    if (n.kind === 'band-surface' || n.kind === 'blend-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } };
     if (n.kind === 'tab-and-slot') return { ...n, edges: [n.edges[0]], faces: [n.faces[0]] };
     if (n.kind === 'surface-patch' && n.sides) return { ...n, sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) };
     if (n.kind === 'ruled-surface' && n.edges) return { ...n, edges: [...n.edges] };
@@ -323,7 +323,7 @@ function unsigned(doc: StudioDoc): boolean {
       continue;
     }
     if (n.kind === 'draft' && n.hingeEdge !== undefined && !n.sigs?.[n.hingeEdge]) return true;
-    if (n.kind === 'band-surface') { if ([...n.a.edges, ...n.b.edges].some(name => !n.sigs?.[name])) return true; continue; }
+    if (n.kind === 'band-surface' || n.kind === 'blend-surface') { if ([...n.a.edges, ...n.b.edges].some(name => !n.sigs?.[name])) return true; continue; }
     if (n.kind === 'tab-and-slot') { if ([...n.edges, ...n.faces].some(name => !n.sigs?.[name])) return true; continue; }
     const freeformGroups = bandGroups(n);
     if (freeformGroups) { if (freeformGroups.some(g => g.list.some(name => !n.sigs?.[name]))) return true; continue; }
@@ -577,7 +577,7 @@ export async function verifyReferences(doc: StudioDoc, finals: readonly BodyResu
     // A fractional station stays on its authored edge.
     if (finish?.kind === 'fillet' && finish.radii?.some(point => point.fraction !== undefined) && m !== ref.name) m = [];
     // These edges keep their authored name until the user chooses a different live edge.
-    if (typeof m === 'string' && m !== ref.name && (node?.kind === 'band-surface' || splitFinish || needsChoice)) {
+    if (typeof m === 'string' && m !== ref.name && (node?.kind === 'band-surface' || node?.kind === 'blend-surface' || splitFinish || needsChoice)) {
       const live = cands.get(ref.name);
       if (!(live !== undefined && live === cands.get(m))) m = [m];
     }

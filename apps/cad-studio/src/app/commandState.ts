@@ -18,7 +18,7 @@ export function missingCommandField(fields: readonly Field[], values: Values): F
 }
 
 export function awaitingBandSurfaceSides(command: string, values: Values): boolean {
-  return command === 'band-surface' && (!values.a || !values.b);
+  return (command === 'band-surface' || command === 'blend-surface') && (!values.a || !values.b);
 }
 
 export function awaitingMirrorPlane(command: string, values: Values): boolean {

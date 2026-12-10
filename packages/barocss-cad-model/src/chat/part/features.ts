@@ -67,7 +67,7 @@ import { reviewedShellWallsProblem } from './reviewedShellWalls';
 // (Loft, Thicken, Sew and Band Surface need picked-source contexts absent from these tool arguments.
 // Surface snapshots can be supplied as checked nodes through features.add or through the public Part API.)
 const HIDDEN_CHAT_COMMANDS = new Set([
-  'loft', 'place-on-face', 'thicken', 'sew', 'band-surface',
+  'loft', 'place-on-face', 'thicken', 'sew', 'band-surface', 'blend-surface',
   'surface-patch', 'surface-extrude', 'surface-revolve', 'surface-loft', 'surface-sweep', 'offset-surface', 'ruled-surface', 'trim-surface', 'extend-surface', 'cap-surface', 'reverse-surface', 'unstitch-surface', 'untrim-surface', 'boundary-fill',
 ]);
 export const CHAT_COMMANDS = commands.filter(c => c.build && !HIDDEN_CHAT_COMMANDS.has(c.id)).map(c => c.id);

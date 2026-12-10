@@ -141,6 +141,12 @@ const EXTEND_SURFACE_SIDE_OPTIONS = [
 ] as const;
 const CAP_SURFACE_MODE_OPTIONS = [{ value: 'solid', label: 'Solid (close volume)' }, { value: 'sheet', label: 'Sheet (keep surface)' }] as const;
 const UNTRIM_SURFACE_MODE_OPTIONS = [{ value: 'internal', label: 'Internal holes' }, { value: 'all', label: 'All edges (full surface)' }] as const;
+const BLEND_SURFACE_CONTINUITY_OPTIONS = [
+  { value: 'g1', label: 'G1 Tangent' },
+  { value: 'g2', label: 'G2 Curvature' },
+  { value: 'g0', label: 'G0 Position' },
+] as const;
+const BLEND_SURFACE_TOGGLE_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
 const SUBD_STEPS_OPTIONS = [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }] as const;
 const POINT_CLOUD_COLORMAP_OPTIONS = [
   { value: 'turbo', label: 'Turbo' },
@@ -1668,6 +1674,32 @@ export function editFieldsCore(
         options: UNTRIM_SURFACE_MODE_OPTIONS,
         get: n => (self<typeof node>(n).mode === 'all' ? 'all' : 'internal'),
         set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'all' ? 'all' : 'internal' }),
+      });
+      break;
+    case 'blend-surface':
+      out.push({
+        kind: 'choice',
+        key: 'continuity',
+        label: 'Continuity',
+        options: BLEND_SURFACE_CONTINUITY_OPTIONS,
+        get: n => self<typeof node>(n).continuity ?? 'g1',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), continuity: v === 'g0' || v === 'g2' ? v : 'g1' }),
+      });
+      number('bulge1', 'Bulge A', undefined, n => (n as typeof node).bulge1 ?? 1, (n, bulge1) => ({ ...(n as typeof node), bulge1: Math.max(0.1, Math.min(3, bulge1)) }));
+      number('bulge2', 'Bulge B', undefined, n => (n as typeof node).bulge2 ?? 1, (n, bulge2) => ({ ...(n as typeof node), bulge2: Math.max(0.1, Math.min(3, bulge2)) }));
+      out.push({
+        kind: 'choice',
+        key: 'reverse',
+        label: 'Reverse pairing',
+        options: BLEND_SURFACE_TOGGLE_OPTIONS,
+        get: n => (self<typeof node>(n).reverse ? 'yes' : 'no'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'yes') next.reverse = true;
+          else delete next.reverse;
+          return replace(n, i, next);
+        },
       });
       break;
     case 'subd':

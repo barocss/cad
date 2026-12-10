@@ -157,6 +157,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'frame-member': return node.section.kind === 'sketch' ? { ...node, section: { kind: 'sketch', sketch: node.section.sketch + k } } : node;
     case 'skeleton': return node;
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
+    case 'blend-surface': return { ...node, a: { parent: ref(node.a.parent), edges: node.a.edges.map(name) }, b: { parent: ref(node.b.parent), edges: node.b.edges.map(name) } };
     case 'surface-patch': return { ...node, ...(node.sides ? { sides: node.sides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name), ...(s.face ? { face: name(s.face) } : {}) })) } : {}) };
     case 'surface-extrude': case 'surface-revolve': return { ...node, sketch: node.sketch + k };
     case 'surface-loft': return { ...node, sections: node.sections.map(s => s + k) };
