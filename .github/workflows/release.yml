@@ -59,7 +59,7 @@ jobs:
           pnpm --filter @barocss/viewer build:library
           pnpm --filter @barocss/cad-react build:library
           pnpm check:release:pack
-          pnpm build
+          pnpm --filter @barocss/cad-studio-app exec vite build
 
       - name: Generate release notes
         id: notes
