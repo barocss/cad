@@ -2120,3 +2120,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeIec60287ThermalResistances,
+  analyzeUndergroundCableAmpacity,
+  type CableConductorMaterial,
+  type CableLayingFormation,
+  type UndergroundCableInput,
+  type Iec60287ThermalResistances,
+  type UndergroundCableResult,
+} from './analysis/underground-cable-ampacity-iec60287.js';
