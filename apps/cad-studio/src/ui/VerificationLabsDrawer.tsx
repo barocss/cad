@@ -110,6 +110,9 @@ const SteelVivLabPanel = lazy(() =>
 const MountsSealsLabPanel = lazy(() =>
   import('./MountsSealsLabPanel').then(m => ({ default: m.MountsSealsLabPanel })),
 );
+const GirdersCfsLabPanel = lazy(() =>
+  import('./GirdersCfsLabPanel').then(m => ({ default: m.GirdersCfsLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -231,6 +234,7 @@ export type VerificationLabId =
   | 'linkages-hoists'
   | 'steel-viv'
   | 'mounts-seals'
+  | 'girders-cfs'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -299,6 +303,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'linkages-hoists', label: 'Linkages & Hoists', category: 'simulation' },
   { id: 'steel-viv', label: 'Steel & VIV', category: 'simulation' },
   { id: 'mounts-seals', label: 'Mounts & Seals', category: 'simulation' },
+  { id: 'girders-cfs', label: 'Girders & CFS', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -514,6 +519,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'mounts-seals' && (
                 <MountsSealsLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'girders-cfs' && (
+                <GirdersCfsLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
