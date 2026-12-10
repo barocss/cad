@@ -26,6 +26,34 @@ const SHEET_PLATE_FIELDS: readonly Field[] = [
   ...ruleFields,
   { key: 'side', label: 'Side', kind: 'choice', options: [{ value: 'up', label: 'Along the normal' }, { value: 'down', label: 'Against it' }] },
 ];
+const SHEET_GUSSET_PROFILE_OPTIONS = [
+  { value: 'triangular', label: 'Triangular' },
+  { value: 'flat', label: 'Flat back' },
+] as const;
+const SHEET_GUSSET_STYLE_OPTIONS = [
+  { value: 'stamped', label: 'Stamped (hollow back)' },
+  { value: 'solid', label: 'Solid rib' },
+] as const;
+const SHEET_GUSSET_FIELDS: readonly Field[] = [
+  { key: 'profile', label: 'Profile', kind: 'choice', options: SHEET_GUSSET_PROFILE_OPTIONS },
+  { key: 'style', label: 'Style', kind: 'choice', options: SHEET_GUSSET_STYLE_OPTIONS },
+  { key: 'width', label: 'Width', kind: 'mm', min: 1, step: 0.5 },
+  { key: 'leg1', label: 'Leg 1 length', kind: 'mm', min: 2, step: 1 },
+  { key: 'leg2', label: 'Leg 2 length', kind: 'mm', min: 2, step: 1 },
+  { key: 'count', label: 'Gussets', kind: 'count', min: 1, max: 8 },
+  { key: 'spacing', label: 'Spacing', kind: 'mm', min: 4, when: (v: Values) => Number(v.count ?? 1) > 1 },
+  { key: 'offset', label: 'Offset along bend', kind: 'mm', step: 1 },
+];
+const SHEET_GUSSET_DEFAULTS: Values = {
+  profile: 'triangular',
+  style: 'stamped',
+  width: 7,
+  leg1: 10,
+  leg2: 10,
+  count: 1,
+  spacing: 16,
+  offset: 0,
+};
 const SHEET_CONVERT_FIELDS: readonly Field[] = [
   { key: 'r', label: 'Bend radius (inner)', kind: 'mm', min: 0.1, step: 0.5 },
   { key: 'k', label: 'K-factor (0.5: estimate)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
@@ -1291,4 +1319,73 @@ export const sheetConvertCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+function sheetBendFacePick(ctx: Parameters<Command['available']>[0]) {
+  if (ctx.selection.faces.length !== 1) return null;
+  const sel = ctx.selection.faces[0];
+  const body = ctx.bodies[sel.body];
+  const face = body?.mesh.faces[sel.face];
+  if (!body?.sheet || !face || (face.kind !== 'curved' && face.exact?.kind !== 'cylinder') || !face.name) return null;
+  const rawName = face.name.split('+')[0];
+  const axis: Vec3 = face.exact?.kind === 'cylinder'
+    ? unitVec([face.exact.a[0], face.exact.a[1], face.exact.a[2]])
+    : [0, 0, 1];
+  return { body, face, faceName: rawName, axis };
+}
+
+/**
+ * Stamped Sheet-Metal Bend Gusset (#2652): presses one or more triangular or flat-back stiffening gussets across a sheet-metal bend.
+ */
+export const sheetGussetCommand: Command = {
+  id: 'sheet-gusset', label: 'Bend gusset', icon: 'cad-sheet-gusset', group: 'modify', keywords: 'sheet metal bend gusset rib stiffener reinforce stamp corner brace',
+  hint: 'Stamp a triangular or flat-back stiffening gusset across a cylindrical sheet-metal bend',
+  available: ctx => sheetBendFacePick(ctx) ? ok : no('Pick one cylindrical bend face (inner or outer) of a sheet-metal body.'),
+  fields: () => SHEET_GUSSET_FIELDS,
+  defaults: () => SHEET_GUSSET_DEFAULTS,
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBendFacePick(ctx);
+    if (!p) return [];
+    const width = Number(v.width), leg1 = Number(v.leg1), offset = Number(v.offset ?? 0);
+    if (![width, leg1, offset].every(Number.isFinite)) return [];
+    const axis = p.axis;
+    const baseC: Vec3 = [p.face.centroid[0], p.face.centroid[1], p.face.centroid[2]];
+    const c = add(baseC, scale(axis, offset));
+    const n = unitVec([p.face.normal[0], p.face.normal[1], p.face.normal[2]]);
+    return [
+      { key: 'offset', at: c, dir: axis, step: 1 },
+      { key: 'width', at: add(c, scale(axis, width / 2)), dir: axis, scale: 2, min: 1, step: 0.5 },
+      { key: 'leg1', at: add(c, scale(n, leg1 / 2)), dir: n, scale: 2, min: 2, step: 1 },
+    ];
+  },
+  steps: ctx => {
+    const p = sheetBendFacePick(ctx);
+    return [{ label: 'Bend face', text: p ? p.faceName : 'pick one cylindrical bend face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBendFacePick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick one cylindrical bend face of a sheet-metal body.');
+    const width = Number(v.width), leg1 = Number(v.leg1), leg2 = Number(v.leg2 ?? leg1);
+    const count = Math.round(Number(v.count ?? 1));
+    const spacing = Number(v.spacing ?? width + 6);
+    const offset = Number(v.offset ?? 0);
+    if (!(width > 0.5 && leg1 > 0.5 && leg2 > 0.5)) {
+      throw refusal('SHEET_VALUE', 'Give positive gusset width and leg lengths.');
+    }
+    const profile = v.profile === 'flat' ? 'flat' : 'triangular';
+    const stamped = v.style !== 'solid';
+    const node: ModelNode = {
+      kind: 'sheet-gusset',
+      parent: refOf(p.body),
+      face: p.faceName,
+      width,
+      leg1,
+      ...(Math.abs(leg2 - leg1) > 1e-6 ? { leg2 } : {}),
+      profile,
+      stamped,
+      ...(count > 1 ? { count, spacing } : {}),
+      ...(Math.abs(offset) > 1e-6 ? { offset } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetBeadCommand, sheetLouverCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

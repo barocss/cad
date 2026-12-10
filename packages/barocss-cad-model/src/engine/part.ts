@@ -796,6 +796,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       bendRadius: node.bendRadius,
       ...(node.bendTable ? { bendTable: structuredClone(node.bendTable) } : { kFactor: node.kFactor ?? 0.5 }),
     };
+    case 'sheet-gusset': return {
+      ...at,
+      kind: 'sheet-gusset',
+      target: ref(node.parent),
+      face: node.face,
+      width: node.width,
+      leg1: node.leg1,
+      ...(node.leg2 !== undefined ? { leg2: node.leg2 } : {}),
+      ...(node.profile ? { profile: node.profile } : {}),
+      ...(node.stamped !== undefined ? { stamped: node.stamped } : {}),
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.spacing !== undefined ? { spacing: node.spacing } : {}),
+      ...(node.offset !== undefined ? { offset: node.offset } : {}),
+    };
     case 'sheet-perforate': {
       const angle = node.angle ?? node.angleDegrees;
       return {

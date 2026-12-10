@@ -775,6 +775,19 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       bendTable?: BendTable;
     }
   | {
+      kind: 'sheet-gusset';
+      parent: BodyRef;
+      face: string;
+      width: Dim;
+      leg1: Dim;
+      leg2?: Dim;
+      profile?: 'triangular' | 'flat';
+      stamped?: boolean;
+      count?: number;
+      spacing?: Dim;
+      offset?: Dim;
+    }
+  | {
       kind: 'sheet-perforate';
       parent: BodyRef;
       face: string;

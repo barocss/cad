@@ -224,6 +224,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       parent: ref(node.parent),
       face: name(node.face),
     };
+    case 'sheet-gusset': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+    };
     case 'sheet-perforate': return {
       ...node,
       parent: ref(node.parent),

@@ -104,6 +104,7 @@
     "sheet-base": "test/operation-matrix.test.ts",
     "sheet-contour": "test/operation-matrix.test.ts",
     "sheet-convert": "test/sheet-convert.test.ts",
+    "sheet-gusset": "test/sheet-gusset.test.ts",
     "frame": "test/operation-matrix.test.ts",
     "frame-member": "test/operation-matrix.test.ts",
     "sheet-corner-relief": "test/operation-matrix.test.ts",

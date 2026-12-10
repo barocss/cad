@@ -8,6 +8,7 @@ import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
 import { buildSheetConvert } from '../frame-sheet/sheet-convert.js';
+import { planSheetGusset, type SheetGussetProfile } from '../frame-sheet/sheet-gusset.js';
 import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -85,6 +86,67 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail,
         });
         return { kind: 'solid', parts: [{ solid: p.solid, sheet: converted.sheet }] };
+      };
+    }
+    case 'sheet-gusset': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet bend gusset takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a bend face of the sheet');
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const leg1 = dim(f.leg1 as CadPartDim, 'leg1', true);
+      const leg2 = f.leg2 === undefined ? leg1 : dim(f.leg2 as CadPartDim, 'leg2', true);
+      const profile = (f.profile ?? 'triangular') as SheetGussetProfile;
+      if (profile !== 'triangular' && profile !== 'flat') fail('INPUT', 'gusset profile must be triangular or flat');
+      const stamped = f.stamped !== false;
+      const count = f.count === undefined ? 1 : Number(f.count);
+      if (!Number.isFinite(count) || count < 1 || count > 8) fail('PARAMETER', 'gusset count must be between 1 and 8');
+      const spacing = f.spacing === undefined ? width + 6 : dim(f.spacing as CadPartDim, 'spacing', true);
+      const offset = f.offset === undefined ? 0 : dim(f.offset as CadPartDim, 'offset', false);
+      return () => {
+        const plan = planSheetGusset({
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          width,
+          leg1,
+          leg2,
+          profile,
+          stamped,
+          count,
+          spacing,
+          offset,
+          fail,
+        });
+        const G: BrepAffine['matrix'] = [
+          plan.uAxis[0], plan.vAxis[0], plan.axisDir[0],
+          plan.uAxis[1], plan.vAxis[1], plan.axisDir[1],
+          plan.uAxis[2], plan.vAxis[2], plan.axisDir[2],
+        ];
+        const outerSegs: ProfileSegmentInput[] = plan.outerPolygon.map(start => ({ kind: 'line', start }));
+        const cavSegs: ProfileSegmentInput[] | null = plan.cavityPolygon
+          ? plan.cavityPolygon.map(start => ({ kind: 'line', start }))
+          : null;
+        let cur = p.solid;
+        for (let i = 0; i < plan.stations.length; i++) {
+          const s = plan.stations[i];
+          const ribTool = affine(
+            { kind: 'upright', solid: prismaticFromProfile({ outer: outerSegs, height: plan.width, from: s - plan.width / 2, tag: `${at}.rib${i}` }) },
+            G,
+            plan.frameOrigin,
+          );
+          cur = boolean(cur, ribTool, 'union', `${at}_u${i}`);
+          if (cavSegs) {
+            const cavTool = affine(
+              { kind: 'upright', solid: prismaticFromProfile({ outer: cavSegs, height: plan.cavityWidth, from: s - plan.cavityWidth / 2, tag: `${at}.cav${i}` }) },
+              G,
+              plan.frameOrigin,
+            );
+            cur = boolean(cur, cavTool, 'difference', `${at}_d${i}`);
+          }
+        }
+        return { kind: 'solid', parts: [{ solid: cur, sheet }] };
       };
     }
     case 'sheet-corner-relief': {
