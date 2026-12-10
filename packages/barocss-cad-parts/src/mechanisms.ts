@@ -44,3 +44,7 @@ export {
   buildGenevaWheel,
   type GenevaWheelSpec,
 } from './geneva-wheel.js';
+export {
+  buildBellcrank,
+  type BellcrankSpec,
+} from './bellcrank.js';

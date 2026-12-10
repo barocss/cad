@@ -683,6 +683,57 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as S).rotation ?? 0, (n, rotation) => ({ ...(n as S), rotation }));
       return out;
     }
+    case 'bellcrank': {
+      type BC = Extract<ModelNode, { kind: 'bellcrank' }>;
+      number('armAngle', 'Arm angle', '°', n => (n as BC).armAngle ?? 90, (n, armAngle) => ({ ...(n as BC), armAngle }), { min: 60, max: 180 });
+      number('arm1Length', 'Arm 1 length', 'mm', (n, ctx) => ctx.num((n as BC).arm1Length), (n, arm1Length) => ({ ...(n as BC), arm1Length }));
+      number('arm2Length', 'Arm 2 length', 'mm', (n, ctx) => ctx.num((n as BC).arm2Length), (n, arm2Length) => ({ ...(n as BC), arm2Length }));
+      number('thickness', 'Plate thickness', 'mm', (n, ctx) => ctx.num((n as BC).thickness), (n, thickness) => ({ ...(n as BC), thickness }));
+      number('pivotOuterDiameter', 'Pivot outer Ø', 'mm', (n, ctx) => ctx.num((n as BC).pivotOuterDiameter ?? 24), (n, pivotOuterDiameter) => ({ ...(n as BC), pivotOuterDiameter }));
+      number('pivotBoreDiameter', 'Pivot bore Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as BC).pivotBoreDiameter ?? 10), (n, pivotBoreDiameter) => {
+        const cur = n as BC;
+        if (pivotBoreDiameter > 0) return { ...cur, pivotBoreDiameter };
+        const next: BC = { ...cur, pivotBoreDiameter: 0 };
+        delete next.keywayWidth;
+        delete next.keywayDepth;
+        return next;
+      });
+      number('endOuterDiameter', 'End boss Ø', 'mm', (n, ctx) => ctx.num((n as BC).endOuterDiameter ?? 16), (n, endOuterDiameter) => ({ ...(n as BC), endOuterDiameter }));
+      number('endBoreDiameter', 'End pin Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as BC).endBoreDiameter ?? 6), (n, endBoreDiameter) => ({ ...(n as BC), endBoreDiameter }));
+      number('hubHeight', 'Pivot hub height (0: flat)', 'mm', (n, ctx) => ctx.num((n as BC).hubHeight ?? 6), (n, hubHeight) => ({ ...(n as BC), hubHeight: Math.max(0, hubHeight) }));
+      number('slotLength', 'Adjust slot length (0: solid)', 'mm', (n, ctx) => (n as BC).slotLength !== undefined ? ctx.num((n as BC).slotLength!) : 0, (n, slotLength) => {
+        const cur = n as BC;
+        if (slotLength > 0) return { ...cur, slotLength, slotWidth: cur.slotWidth ?? 5 };
+        const next: BC = { ...cur };
+        delete next.slotLength;
+        delete next.slotWidth;
+        return next;
+      });
+      if ((node.slotLength !== undefined ? dimNumber(node.slotLength, parameters) : 0) > 0) {
+        number('slotWidth', 'Adjust slot width', 'mm', (n, ctx) => ctx.num((n as BC).slotWidth ?? 5), (n, slotWidth) => ({ ...(n as BC), slotWidth }));
+      }
+      if ((node.pivotBoreDiameter !== undefined ? dimNumber(node.pivotBoreDiameter, parameters) : 10) > 0) {
+        number('keywayWidth', 'Keyway width', 'mm', (n, ctx) => (n as BC).keywayWidth !== undefined ? ctx.num((n as BC).keywayWidth!) : 0, (n, keywayWidth) => {
+          const cur = n as BC;
+          if (keywayWidth > 0) return { ...cur, keywayWidth, keywayDepth: cur.keywayDepth ?? 1.4 };
+          const next: BC = { ...cur };
+          delete next.keywayWidth;
+          delete next.keywayDepth;
+          return next;
+        });
+        if ((node.keywayWidth !== undefined ? dimNumber(node.keywayWidth, parameters) : 0) > 0) {
+          number('keywayDepth', 'Keyway depth', 'mm', (n, ctx) => (n as BC).keywayDepth !== undefined ? ctx.num((n as BC).keywayDepth!) : 0, (n, keywayDepth) => {
+            const cur = n as BC;
+            if (keywayDepth > 0) return { ...cur, keywayDepth };
+            const next: BC = { ...cur };
+            delete next.keywayDepth;
+            return next;
+          });
+        }
+      }
+      number('rotation', 'Rotation', '°', n => (n as BC).rotation ?? 0, (n, rotation) => ({ ...(n as BC), rotation }));
+      return out;
+    }
 
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));

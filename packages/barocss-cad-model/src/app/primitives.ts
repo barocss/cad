@@ -405,6 +405,23 @@ const SHAFT_COLLAR_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const BELLCRANK_FIELDS: readonly Field[] = [
+  { key: 'armAngle', label: 'Arm angle', kind: 'deg', min: 60, max: 180, step: 15 },
+  { key: 'arm1Length', label: 'Arm 1 length', kind: 'mm', min: 16 },
+  { key: 'arm2Length', label: 'Arm 2 length', kind: 'mm', min: 16 },
+  { key: 'thickness', label: 'Plate thickness', kind: 'mm', min: 2 },
+  { key: 'pivotOuterDiameter', label: 'Pivot outer Ø', kind: 'mm', min: 10 },
+  { key: 'pivotBoreDiameter', label: 'Pivot bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'endOuterDiameter', label: 'End boss Ø', kind: 'mm', min: 6 },
+  { key: 'endBoreDiameter', label: 'End pin Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'hubHeight', label: 'Pivot hub height (0: flat)', kind: 'mm', min: 0 },
+  { key: 'slotLength', label: 'Adjust slot length (0: solid)', kind: 'mm', min: 0 },
+  { key: 'slotWidth', label: 'Adjust slot width', kind: 'mm', min: 2, step: 0.5, when: v => Number(v.slotLength ?? 0) > 0 },
+  { key: 'keywayWidth', label: 'Keyway width', kind: 'mm', min: 0, step: 0.5, when: v => Number(v.pivotBoreDiameter ?? 0) > 0 },
+  { key: 'keywayDepth', label: 'Keyway depth', kind: 'mm', min: 0, step: 0.2, when: v => Number(v.pivotBoreDiameter ?? 0) > 0 && Number(v.keywayWidth ?? 0) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1114,6 +1131,79 @@ export const primitives: Command[] = [
         chamfer: cham,
         screwDiameter: screwD,
         ...(style === 'set-screw' ? { screwCount: Math.round(screwN) } : { slitWidth: slitW }),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'bellcrank',
+    label: 'Bellcrank',
+    icon: 'cad-bellcrank',
+    hint: 'A parametric 60°–180° bellcrank or rocker lever arm with coaxial pivot hub, end pin bores, optional keyway, and optional stroke-adjustment slot',
+    group: 'create',
+    keywords: 'bellcrank rocker arm lever linkage crank link slotted arm pivot mechanism',
+    available: () => ok,
+    fields: () => BELLCRANK_FIELDS,
+    defaults: ctx => ({
+      armAngle: 90,
+      arm1Length: 55,
+      arm2Length: 45,
+      thickness: 8,
+      pivotOuterDiameter: 24,
+      pivotBoreDiameter: 10,
+      endOuterDiameter: 16,
+      endBoreDiameter: 6,
+      hubHeight: 6,
+      slotLength: 0,
+      slotWidth: 5,
+      keywayWidth: 3,
+      keywayDepth: 1.4,
+      rotation: 0,
+      ...beside(ctx, 50),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [armDeg, l1, l2, t, hubH, rotDeg, x, y, zz] = n(
+        v,
+        'armAngle', 'arm1Length', 'arm2Length', 'thickness', 'hubHeight', 'rotation', 'x', 'y', 'z',
+      );
+      const r0 = ((rotDeg || 0) * Math.PI) / 180;
+      const r2 = r0 + ((armDeg || 90) * Math.PI) / 180;
+      const d1: V3 = [Math.cos(r0), Math.sin(r0), 0];
+      const d2: V3 = [Math.cos(r2), Math.sin(r2), 0];
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('arm1Length', [x + d1[0] * l1, y + d1[1] * l1, zz + t / 2], d1, { scale: 1, min: 16 }),
+        arrow('arm2Length', [x + d2[0] * l2, y + d2[1] * l2, zz + t / 2], d2, { scale: 1, min: 16 }),
+      ];
+      if (hubH > 0) {
+        out.push(arrow('hubHeight', [x, y, zz + t + hubH], Z, { scale: 1, min: 0 }));
+      } else {
+        out.push(arrow('thickness', [x + d1[0] * (l1 * 0.5), y + d1[1] * (l1 * 0.5), zz + t], Z, { scale: 1, min: 2 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const [armDeg, l1, l2, t, pOD, pBore, eOD, eBore, hubH, sLen, sW, kwW, kwD, rot, x, y, zz] = n(
+        v,
+        'armAngle', 'arm1Length', 'arm2Length', 'thickness', 'pivotOuterDiameter', 'pivotBoreDiameter',
+        'endOuterDiameter', 'endBoreDiameter', 'hubHeight', 'slotLength', 'slotWidth',
+        'keywayWidth', 'keywayDepth', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'bellcrank',
+        armAngle: armDeg,
+        arm1Length: l1,
+        arm2Length: l2,
+        thickness: t,
+        pivotOuterDiameter: pOD,
+        pivotBoreDiameter: pBore,
+        endOuterDiameter: eOD,
+        endBoreDiameter: eBore,
+        hubHeight: hubH,
+        ...(sLen > 0 ? { slotLength: sLen, slotWidth: sW } : {}),
+        ...(pBore > 0 && kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),
