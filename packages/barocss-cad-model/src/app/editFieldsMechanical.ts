@@ -12,6 +12,17 @@ import { flangeRadiusEdit } from './flangeRadiusEdit';
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 import { bearingHousingOptions, bearingHousingPatch, bearingHousingValue } from './shaftCommands';
 
+const UP_DOWN_CHOICE_OPTIONS: { value: string; label: string }[] = [
+  { value: 'up', label: 'Up' },
+  { value: 'down', label: 'Down' },
+];
+
+const DIMPLE_SHAPE_CHOICE_OPTIONS: { value: string; label: string }[] = [
+  { value: 'round', label: 'Round' },
+  { value: 'rectangle', label: 'Rectangle' },
+  { value: 'hex', label: 'Hexagon' },
+];
+
 /** Returns raw edit fields for mechanical / sheet-metal / structural-frame nodes, or null if handled by core. */
 export function editFieldsMechanical(
   nodes: Nodes,
@@ -710,9 +721,48 @@ export function editFieldsMechanical(
       number('angle', 'Angle', '°', n => (n as L).angle ?? 0, (n, v) => ({ ...(n as L), angle: v }));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
-        options: [{ value: 'up', label: 'Up' }, { value: 'down', label: 'Down' }],
+        options: UP_DOWN_CHOICE_OPTIONS,
         get: n => self<L>(n).direction ?? 'up',
         set: (n, v) => replace(n, i, { ...self<L>(n), direction: v as 'up' | 'down' }),
+      });
+      return out;
+    }
+    case 'sheet-dimple': {
+      type D = Extract<ModelNode, { kind: 'sheet-dimple' }>;
+      out.push({
+        kind: 'choice', key: 'shape', label: 'Shape',
+        options: DIMPLE_SHAPE_CHOICE_OPTIONS,
+        get: n => self<D>(n).shape ?? 'round',
+        set: (n, v) => {
+          const cur = self<D>(n);
+          const shape = v as 'round' | 'rectangle' | 'hex';
+          return replace(n, i, {
+            ...cur,
+            shape,
+            ...(shape === 'rectangle' && cur.length === undefined ? { length: typeof cur.size === 'number' ? Math.round(cur.size * 1.4) : 22 } : {}),
+          });
+        },
+      });
+      number('size', (node.shape ?? 'round') === 'rectangle' ? 'Width' : 'Diameter', 'mm', (n, ctx) => ctx.num((n as D).size), (n, v) => ({ ...(n as D), size: Math.max(4, v) }));
+      if (node.shape === 'rectangle') {
+        number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as D).length ?? (n as D).size), (n, v) => ({ ...(n as D), length: Math.max(4, v) }));
+      }
+      number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as D).depth), (n, v) => ({ ...(n as D), depth: Math.max(0.5, v) }));
+      number('draftAngle', 'Draft angle', '°', n => (n as D).draftAngle ?? 0, (n, v) => ({ ...(n as D), draftAngle: Math.max(0, Math.min(60, v)) }));
+      number('holeDiameter', 'Pilot hole Ø', 'mm', (n, ctx) => (n as D).holeDiameter !== undefined ? ctx.num((n as D).holeDiameter!) : 0, (n, v) => {
+        const cur = { ...(n as D) };
+        if (v > 0) cur.holeDiameter = v;
+        else delete cur.holeDiameter;
+        return cur;
+      });
+      if ((node.shape ?? 'round') !== 'round') {
+        number('angle', 'Angle', '°', n => (n as D).angle ?? 0, (n, v) => ({ ...(n as D), angle: v }));
+      }
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: UP_DOWN_CHOICE_OPTIONS,
+        get: n => self<D>(n).direction ?? 'up',
+        set: (n, v) => replace(n, i, { ...self<D>(n), direction: v as 'up' | 'down' }),
       });
       return out;
     }

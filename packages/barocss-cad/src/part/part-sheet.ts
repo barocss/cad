@@ -6,6 +6,7 @@ import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
+import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
 import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -456,6 +457,47 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           height,
           count,
           spacing,
+          angleDeg,
+          direction,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-dimple': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet dimple takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const shape = (f.shape ?? 'round') as SheetDimpleShape;
+      if (shape !== 'round' && shape !== 'rectangle' && shape !== 'hex') {
+        fail('INPUT', 'dimple shape must be round, rectangle, or hex');
+      }
+      const size = dim(f.size as CadPartDim, 'size', true);
+      const length = f.length === undefined ? undefined : dim(f.length as CadPartDim, 'length', true);
+      const depth = dim(f.depth as CadPartDim, 'depth', true);
+      const draftAngle = f.draftAngle === undefined ? 20 : Number(f.draftAngle);
+      if (!Number.isFinite(draftAngle)) fail('PARAMETER', 'dimple draft angle must be a finite number');
+      const holeDiameter = f.holeDiameter === undefined ? 0 : dim(f.holeDiameter as CadPartDim, 'holeDiameter', false);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'dimple angle must be a finite number');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+      return () => {
+        const built = buildSheetDimple({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          center,
+          shape,
+          size,
+          ...(length !== undefined ? { length } : {}),
+          depth,
+          draftAngle,
+          holeDiameter,
           angleDeg,
           direction,
           fail,

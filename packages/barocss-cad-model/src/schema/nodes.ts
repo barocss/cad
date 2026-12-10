@@ -698,6 +698,21 @@ export const SheetLouverNodeSchema = NodeExtrasSchema.extend({
   direction: z.enum(['up', 'down']).optional(),
 });
 
+export const SheetDimpleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-dimple'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  shape: z.enum(['round', 'rectangle', 'hex']).optional(),
+  size: DimSchema,
+  length: DimSchema.optional(),
+  depth: DimSchema,
+  draftAngle: FiniteNumberSchema.optional(),
+  holeDiameter: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  direction: z.enum(['up', 'down']).optional(),
+});
+
 export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-perforate'),
   parent: BodyRefSchema,
@@ -970,6 +985,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
   SheetLouverNodeSchema,
+  SheetDimpleNodeSchema,
   SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
