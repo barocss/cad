@@ -46,6 +46,7 @@ import {
 } from './moldPolymerRheologyModel';
 import { CamToolpath25dSection } from './CamToolpath25dSection';
 import { FiveAxisCamSection } from './FiveAxisCamSection';
+import { MoldPullCoolingSection } from './MoldPullCoolingSection';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
@@ -58,6 +59,7 @@ type MoldSplitSubMode = 'cooling' | 'cam-25d' | 'cam-5axis';
 export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
   const [splitSubMode, setSplitSubMode] = useState<MoldSplitSubMode>('cooling');
+  const [moldView, setMoldView] = useState<'tooling-split' | 'live-pull'>('tooling-split');
   const [preset, setPreset] = useState<MoldDesignPreset>(MOLD_DESIGN_PRESETS[0]);
   const [audit, setAudit] = useState<MoldDesignStressReport | null>(null);
 
@@ -259,6 +261,30 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
             <FiveAxisCamSection />
           ) : (
         <div className="flex flex-col gap-1.5">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={moldView === 'tooling-split' ? 'secondary' : 'outline'}
+              onClick={() => setMoldView('tooling-split')}
+              data-cad-tab="mold-split-tooling"
+            >
+              Tooling Split
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={moldView === 'live-pull' ? 'secondary' : 'outline'}
+              onClick={() => setMoldView('live-pull')}
+              data-cad-tab="mold-split-live-pull"
+            >
+              Live Pull &amp; Cool
+            </Button>
+          </div>
+          {moldView === 'live-pull' ? (
+            <MoldPullCoolingSection doc={doc} />
+          ) : (
+          <>
           <div className="block-title">MOLD &amp; DIE · CORE / CAVITY / SLIDER</div>
 
           <div className="kv">
@@ -312,6 +338,8 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
                 {audit.qualified ? 'QUALIFIED' : 'FAILED'} · {audit.summary}
               </span>
             </div>
+          )}
+          </>
           )}
         </div>
           )}
