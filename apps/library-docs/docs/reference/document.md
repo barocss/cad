@@ -67,6 +67,8 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `sectionViews` | Saved named section analysis views (mode, 1–6 planes, active toggle, and hatch preference; stripped by evaluation so geometry, history, and exports are unchanged) |
 | `namedSelections` | Saved named body selection sets (display-only, keyed by stable body keys; never alters geometry, history, visibility, or exports) |
 | `simulation` | Saved structural FEA study setup (material, fixed B-Rep faces, force loads, gravity, target safety factor, and active 3D viewport scalar field; stripped by evaluation so geometry and exports are unchanged) |
+| `derivedLinks` | Top-down master-modeling links referencing upstream source documents and synchronized parameters or derived bodies |
+| `mateConnectors` | Part-level local coordinate-frame mate connectors attached to geometry for closed-loop assembly mechanisms |
 
 ### Text recipe and font source
 
