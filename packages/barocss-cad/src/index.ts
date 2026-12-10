@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeVehicleLongitudinal,
+  type VehicleDriveLayout,
+  type VehicleLongitudinalInput,
+  type VehicleLongitudinalResult,
+} from './analysis/automotive-vehicle-longitudinal-gradeability.js';
