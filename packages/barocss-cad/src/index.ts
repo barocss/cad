@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMiningPillarStability,
+  type MiningPillarStabilityInput,
+  type MiningPillarStabilityResult,
+} from './analysis/mining-pillar-strength-hedley.js';
