@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  reverseEngineerMeshToCad,
-  extractLoftSectionsFromMesh,
-  runHybridReverseEngineeringSuite,
-} from '../dist/io/index.js';
+import { reverseEngineerMeshToCad, extractLoftSectionsFromMesh, runHybridReverseEngineeringSuite } from '../src/hybrid-reverse-engineering.ts';
 
 test('Hybrid Reverse Engineering 5-scenario suite passes 5/5 (#1839)', () => {
   const report = runHybridReverseEngineeringSuite();

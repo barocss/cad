@@ -2,19 +2,17 @@
  * Linked KiCad PCB document builder, layer visibility/drill controllers,
  * and associative ECAD-MCAD reloader (`@barocss/cad-model/io/kicadPcb`).
  */
+import { exportStep, transformBrep, type Brep } from '@barocss/cad';
 import {
-  exportStep,
   importKicadPcb,
   importKicadPcbAsync,
-  transformBrep,
-  type Brep,
   type KicadDrillSelectionOptions,
   type KicadLayerOverlayData,
   type KicadLoopSegment,
   type KicadPcbHole,
   type KicadPcbImportOptions,
   type KicadPcbImportResult,
-} from '@barocss/cad';
+} from '@barocss/cad-interop/kicad-pcb';
 import {
   emptyDoc,
   type BodyLook,
@@ -22,7 +20,6 @@ import {
   type LoopSegment,
   type ModelNode,
   type PartInstance,
-  type Side,
   type StudioDoc,
 } from '../doc/types';
 import { bodyKeyFor, withIds } from '../doc/ids';
@@ -252,7 +249,7 @@ function buildComponentInstances(
     const instanceId = `pcb_comp_${comp.id}`;
     const existing = existingInstancesById?.get(instanceId);
     let compDoc = emptyDoc();
-    let position: [number, number, number] = [comp.positionMM[0], comp.positionMM[1], comp.positionMM[2]];
+    const position: [number, number, number] = [comp.positionMM[0], comp.positionMM[1], comp.positionMM[2]];
     let rotation: [number, number, number] = [0, 0, 0];
 
     if (comp.breps.length > 0 && comp.sourceKind !== 'parametric') {

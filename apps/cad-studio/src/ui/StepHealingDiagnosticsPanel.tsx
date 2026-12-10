@@ -4,7 +4,7 @@ import {
   runIndustrialStepStressSuite,
   type IndustrialStepStressSuiteResult,
   type StepSourceDiagnosticsReport,
-} from '@barocss/cad';
+} from '@barocss/cad-interop/step-healing';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 

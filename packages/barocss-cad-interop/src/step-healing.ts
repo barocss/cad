@@ -10,16 +10,16 @@ import {
   type BrepFace,
   type BrepFaceInput,
   type BrepLoopInput,
-} from '../brep/brep-core.js';
-import { sewSolid } from '../brep/sew-solid.js';
-import { transformBrep } from '../brep/brep-transform.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
-import { dist } from '../core/vec3.js';
-import type { Point, Surface } from '../types.js';
-import { exportStep } from './step.js';
-import { importStepWithReport } from './step-import.js';
+} from '@barocss/cad';
+import { sewSolid } from '@barocss/cad';
+import { transformBrep } from '@barocss/cad';
+import { brepMassProperties } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad';
+import { extrudeProfileWithHoles } from '@barocss/cad';
+import { dist3 as dist } from '@barocss/cad';
+import type { Point, Surface } from '@barocss/cad';
+import { exportStep } from '@barocss/cad';
+import { importStepWithReport } from '@barocss/cad';
 import {
   exportStepAssembly,
   importStepAssembly,
@@ -27,7 +27,7 @@ import {
   STEP_IDENTITY_PLACEMENT,
   type StepAssemblyDefinition,
   type StepAssemblyOccurrence,
-} from './step-assembly.js';
+} from '@barocss/cad';
 
 export type StepDiagnosticCode =
   | 'OPEN_BOUNDARY_EDGES'

@@ -5,12 +5,14 @@ import {
   brepMassProperties,
   checkBrep,
   exportStep,
+  prismaticFromProfile,
+} from '@barocss/cad';
+import {
   importKicadPcb,
   importKicadPcbAsync,
   parseKicadSexpr,
   parseVrmlModel,
-  prismaticFromProfile,
-} from '../dist/index.js';
+} from '../src/kicad-pcb-entry.ts';
 
 function makeRealisticMultiLayerBoard({
   width = 60,

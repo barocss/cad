@@ -242,6 +242,22 @@
       "./paired-surface-material-body-world-points-result": {
         "types": "./dist/paired-surface-material-body-world-points-result.d.ts",
         "import": "./dist/paired-surface-material-body-world-points-result.js"
+      },
+      "./associative-drawing": {
+        "types": "./dist/associative-drawing.d.ts",
+        "import": "./dist/associative-drawing.js"
+      },
+      "./step-healing": {
+        "types": "./dist/step-healing.d.ts",
+        "import": "./dist/step-healing.js"
+      },
+      "./hybrid-reverse-engineering": {
+        "types": "./dist/hybrid-reverse-engineering.d.ts",
+        "import": "./dist/hybrid-reverse-engineering.js"
+      },
+      "./kicad-pcb": {
+        "types": "./dist/kicad-pcb-entry.d.ts",
+        "import": "./dist/kicad-pcb-entry.js"
       }
     }
   },
@@ -490,6 +506,22 @@
     "./point-cloud": {
       "types": "./src/point-cloud.ts",
       "import": "./src/point-cloud.ts"
+    },
+    "./associative-drawing": {
+      "types": "./src/associative-drawing.ts",
+      "import": "./src/associative-drawing.ts"
+    },
+    "./step-healing": {
+      "types": "./src/step-healing.ts",
+      "import": "./src/step-healing.ts"
+    },
+    "./hybrid-reverse-engineering": {
+      "types": "./src/hybrid-reverse-engineering.ts",
+      "import": "./src/hybrid-reverse-engineering.ts"
+    },
+    "./kicad-pcb": {
+      "types": "./src/kicad-pcb-entry.ts",
+      "import": "./src/kicad-pcb-entry.ts"
     }
   },
   "files": [
@@ -502,7 +534,7 @@
     "build:library": "tsc -p tsconfig.json",
     "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-interop.tsbuildinfo",
     "lint": "eslint src",
-    "test": "pnpm build:library && node --test test/interop.test.mjs test/point-cloud.test.mjs test/kicad-pcb.test.mjs && node examples/paired-surface-material-body-world-points-codec-verify.mjs && tsc -p tsconfig.world-reader-contract.json && tsc -p tsconfig.world-reader-physical.json",
+    "test": "pnpm build:library && node --test test/interop.test.mjs test/point-cloud.test.mjs && node scripts/test-interop-io.mjs && node examples/paired-surface-material-body-world-points-codec-verify.mjs && tsc -p tsconfig.world-reader-contract.json && tsc -p tsconfig.world-reader-physical.json",
     "test:native": "pnpm --filter @barocss/cad build:library && pnpm build:library && node test/native-loader.test.mjs",
     "test:babylon": "pnpm --filter @barocss/cad build:library && pnpm build:library && node test/babylon-loader.test.mjs",
     "test:curve": "node test/curve-loader.test.mjs",

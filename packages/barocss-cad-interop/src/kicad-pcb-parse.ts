@@ -13,7 +13,6 @@ import {
   sexprXY,
   sexprXYZ,
   type KicadSexprList,
-  type KicadSexprNode,
 } from './kicad-sexpr.js';
 
 export type KicadBoardSide = 'F.Cu' | 'B.Cu';

@@ -1,7 +1,7 @@
 /**
  * Persistent document state for linked KiCad PCB imports (`StudioDoc.pcb`).
  */
-import type { KicadBoardSide, KicadDrillSelectionOptions, KicadTitleBlock } from '@barocss/cad';
+import type { KicadBoardSide, KicadDrillSelectionOptions, KicadTitleBlock } from '@barocss/cad-interop/kicad-pcb';
 
 export interface KicadPcbLayerState {
   readonly name: string;

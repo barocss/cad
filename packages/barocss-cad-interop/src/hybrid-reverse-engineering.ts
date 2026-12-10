@@ -3,33 +3,33 @@
 // (planes, cylinders, cones, spheres), geometric Hausdorff deviation checking, hybrid precision
 // mounting Booleans (analytic B-rep OR facet-mesh Boolean), multi-slice section curve fitting,
 // and ISO 10303 STEP AP214 export in pure TypeScript (zero WASM).
-import type { Brep } from '../brep/brep-core.js';
-import type { Point } from '../types.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
-import { exportStep } from './step.js';
-import { decimateMesh, type DecimateReport } from '../mesh/mesh-decimate.js';
-import { facetBoolean } from '../mesh/facet-boolean.js';
-import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
-import { readObj, readStl } from '../mesh/mesh-brep.js';
-import { meshDistance } from '../mesh/mesh-distance.js';
+import type { Brep } from '@barocss/cad';
+import type { Point } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad';
+import { booleanAnalytic } from '@barocss/cad';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad';
+import { exportStep } from '@barocss/cad';
+import { decimateMesh, type DecimateReport } from '@barocss/cad';
+import { facetBoolean } from '@barocss/cad';
+import { facetBrepFromTriangles } from '@barocss/cad';
+import { readObj, readStl } from '@barocss/cad';
+import { meshDistance } from '@barocss/cad';
 import {
   DEFAULT_REPAIR,
   diagnoseMesh,
   repairMesh,
   type MeshDiagnosis,
   type MeshRepairReport,
-} from '../mesh/mesh-repair.js';
+} from '@barocss/cad';
 import {
   fitCurvesToMeshSection,
   type MeshSectionFitResult,
-} from '../mesh/mesh-section-fit.js';
+} from '@barocss/cad';
 import {
   convertMeshToCad,
   type ConvertMeshToCadOptions,
   type MeshToCadReport,
-} from '../mesh/mesh-to-cad.js';
+} from '@barocss/cad';
 
 export type HybridMeshSource =
   | { readonly kind: 'soup'; readonly positions: ArrayLike<number>; readonly indices?: ArrayLike<number> | null }
@@ -236,7 +236,7 @@ export function reverseEngineerMeshToCad(
       ? Math.max(0.15, decimateReport.distance.hausdorff * 2.0)
       : undefined);
 
-  let converted = convertMeshToCad(
+  const converted = convertMeshToCad(
     { positions: curPos, indices: curIdx },
     {
       id: baseId,

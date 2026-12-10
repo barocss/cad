@@ -3,7 +3,7 @@
  * Converts parsed KiCad PCB substrates, copper layers, and 3D component bodies into
  * validated `CadPreviewPacket[]` and glTF 2.0 `.glb` binary buffers.
  */
-import type { KicadPcbImportResult } from '@barocss/cad';
+import type { KicadPcbImportResult } from './kicad-pcb-import.js';
 import { copyCadPreviewPacket, type CadPreviewPacket } from './packet.js';
 import { encodeCadPreviewGlb } from './glb.js';
 
