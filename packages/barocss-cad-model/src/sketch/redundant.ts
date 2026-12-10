@@ -23,6 +23,11 @@ export type AutoResolveRedundantResult =
   | AutoResolveRedundantSuccess
   | { ok: false; reason: string };
 
+const ERR_UNSETTLED_OUTLINE: AutoResolveRedundantResult = {
+  ok: false,
+  reason: 'Sketch outline must be closed to auto-resolve constraints',
+};
+
 function redundantRemovalPriority(s: Polygon, id: string): number {
   const isDim = constraintDimensionKey(s, id) !== null;
   if (!isDim) {
@@ -65,7 +70,7 @@ export function findRedundantConstraintIds(s: Polygon): string[] {
  * whenever both are redundant) until `redundancy === 0` while keeping solver rank unchanged.
  */
 export function autoResolveRedundantConstraints(s: Polygon): AutoResolveRedundantResult {
-  if (!isSettled(s)) return { ok: false, reason: 'Sketch outline must be closed to auto-resolve constraints' };
+  if (!isSettled(s)) return ERR_UNSETTLED_OUTLINE;
   let cur = s;
   let curSolved = solveShape(cur);
   if (!curSolved.ok) return { ok: false, reason: curSolved.reason };

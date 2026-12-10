@@ -59,6 +59,13 @@ export type SketchRigidBlockUngroupResult =
       readonly doc: StudioDoc;
     };
 
+const EMPTY_CIRCLES: readonly NonNullable<SketchOutline['circles']>[number][] = [];
+const EMPTY_RIGID_BLOCKS: readonly RigidSketchBlockRecord[] = [];
+const EMPTY_HOLES: readonly (readonly LoopSegment[])[] = [];
+const EMPTY_INTERNAL_CONSTRAINTS: readonly RigidBlockInternalConstraint[] = [];
+const ERR_MIN_CIRCLES = { ok: false as const, reason: 'A rigid sketch block requires at least 2 circles.' };
+const ERR_DUPLICATE_CIRCLES = { ok: false as const, reason: 'Duplicate circle indices in rigid block.' };
+
 /** Builds a native full-turn CCW circle LoopSegment[] matching `sketch/loops.ts`. */
 export function circleHoleLoop(cx: number, cy: number, radius: number): LoopSegment[] {
   return [{ kind: 'arc', start: [cx + radius, cy], center: [cx, cy], direction: 'ccw' }];
@@ -112,10 +119,10 @@ export function groupSketchCirclesAsRigidBlock(
   | { readonly ok: false; readonly reason: string } {
   const found = getPolygonOutline(doc.nodes[sketchNodeIndex] as SketchNode | undefined);
   if (!found) return { ok: false, reason: `Node ${sketchNodeIndex} is not a polygon sketch with an outline.` };
-  const circles = found.outline.circles ?? [];
-  if (circleIndices.length < 2) return { ok: false, reason: 'A rigid sketch block requires at least 2 circles.' };
+  const circles = found.outline.circles ?? EMPTY_CIRCLES;
+  if (circleIndices.length < 2) return ERR_MIN_CIRCLES;
   const unique = new Set(circleIndices);
-  if (unique.size !== circleIndices.length) return { ok: false, reason: 'Duplicate circle indices in rigid block.' };
+  if (unique.size !== circleIndices.length) return ERR_DUPLICATE_CIRCLES;
 
   const worldEntities: RigidBlockPoint2D[] = [];
   const circleIds: string[] = [];
@@ -155,7 +162,7 @@ export function groupSketchCirclesAsRigidBlock(
     externalAttachments: options.externalAttachments,
   });
 
-  const existingBlocks = found.outline.rigidBlocks ?? [];
+  const existingBlocks = found.outline.rigidBlocks ?? EMPTY_RIGID_BLOCKS;
   if (existingBlocks.some(r => r.block.blockId === options.blockId)) {
     return { ok: false, reason: `Rigid block "${options.blockId}" already exists.` };
   }
@@ -198,7 +205,7 @@ export function previewRigidBlockTransform(
 ): SketchRigidBlockPreviewResult {
   const found = getPolygonOutline(doc.nodes[sketchNodeIndex] as SketchNode | undefined);
   if (!found) return { ok: false, code: 'RIGID_BLOCK_NOT_FOUND', reason: `Node ${sketchNodeIndex} is not a polygon sketch.` };
-  const blocks = found.outline.rigidBlocks ?? [];
+  const blocks = found.outline.rigidBlocks ?? EMPTY_RIGID_BLOCKS;
   const recIndex = blocks.findIndex(r => r.block.blockId === blockId);
   if (recIndex < 0) return { ok: false, code: 'RIGID_BLOCK_NOT_FOUND', reason: `Rigid block "${blockId}" not found.` };
   const record = blocks[recIndex];
@@ -240,8 +247,8 @@ export function previewRigidBlockTransform(
     }
   }
 
-  const nextCircles = (found.outline.circles ?? []).map(c => ({ c: [c.c[0], c.c[1]] as [number, number], r: c.r }));
-  const nextHoles: LoopSegment[][] = (found.node.holes ?? []).map(loop => loop.slice());
+  const nextCircles = (found.outline.circles ?? EMPTY_CIRCLES).map(c => ({ c: [c.c[0], c.c[1]] as [number, number], r: c.r }));
+  const nextHoles: LoopSegment[][] = (found.node.holes ?? EMPTY_HOLES).map(loop => loop.slice());
   const centersBefore: { id: string; center: [number, number]; radius: number }[] = [];
   const centersAfter: { id: string; center: [number, number]; radius: number }[] = [];
 
@@ -311,13 +318,13 @@ export function ungroupSketchRigidBlock(
   doc: StudioDoc,
   sketchNodeIndex: number,
   blockId: string,
-  existingConstraints: readonly RigidBlockInternalConstraint[] = [],
+  existingConstraints: readonly RigidBlockInternalConstraint[] = EMPTY_INTERNAL_CONSTRAINTS,
 ): SketchRigidBlockUngroupResult {
   const found = getPolygonOutline(doc.nodes[sketchNodeIndex] as SketchNode | undefined);
   if (!found) {
     return { ok: false, code: 'RIGID_BLOCK_NOT_FOUND', reason: `Node ${sketchNodeIndex} is not a polygon sketch.`, doc };
   }
-  const blocks = found.outline.rigidBlocks ?? [];
+  const blocks = found.outline.rigidBlocks ?? EMPTY_RIGID_BLOCKS;
   const recIndex = blocks.findIndex(r => r.block.blockId === blockId);
   if (recIndex < 0) {
     return { ok: false, code: 'RIGID_BLOCK_NOT_FOUND', reason: `Rigid block "${blockId}" not found.`, doc };
