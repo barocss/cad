@@ -45,6 +45,8 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'snap-groove' && key === 'leadIn') return 'nonnegative-mm';
   if (command === 'keyhole-slot' && (key === 'headDiameter' || key === 'neckWidth' || key === 'slotLength' || key === 'ledgeThickness')) return 'positive';
   if (command === 'keyhole-slot' && key === 'depth') return 'nonnegative-mm';
+  if (command === 'captive-nut-slot' && (key === 'acrossFlats' || key === 'nutDepth' || key === 'seatDepth' || key === 'slotLength')) return 'positive';
+  if (command === 'captive-nut-slot' && (key === 'boltDiameter' || key === 'depth')) return 'nonnegative-mm';
   if (command === 'vent' && (key === 'width' || key === 'height' || key === 'sparWidth' || key === 'slotWidth')) return 'positive';
   if (command === 'vent' && key === 'rimWidth') return 'nonnegative-mm';
   if (command === 'web' && (key === 'ribThickness' || key === 'height')) return 'positive';
@@ -99,7 +101,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'align' && key === 'gap') return 'align-gap';
   if (node?.kind === 'align' && key === 'spinDeg') return 'align-spin';
   if (node?.kind === 'blind-drill-hole' && (key === 'depth' || key === 'dia')) return 'positive';
-  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'snap-groove' || node?.kind === 'keyhole-slot' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'living-hinge' || node?.kind === 'frame-base-plate' || node?.kind === 'frame-lug' || node?.kind === 'frame-clamp' || node?.kind === 'frame-splice' || node?.kind === 'pipe-flange' || node?.kind === 'lobed-knob' || node?.kind === 'ratchet-wheel' || node?.kind === 'geneva-wheel' || node?.kind === 'handwheel' || node?.kind === 'cell-grid') {
+  if (node?.kind === 'mounting-boss' || node?.kind === 'lip-groove' || node?.kind === 'snap-fit' || node?.kind === 'snap-groove' || node?.kind === 'keyhole-slot' || node?.kind === 'captive-nut-slot' || node?.kind === 'vent' || node?.kind === 'web' || node?.kind === 'plastic-rest' || node?.kind === 'living-hinge' || node?.kind === 'frame-base-plate' || node?.kind === 'frame-lug' || node?.kind === 'frame-clamp' || node?.kind === 'frame-splice' || node?.kind === 'pipe-flange' || node?.kind === 'lobed-knob' || node?.kind === 'ratchet-wheel' || node?.kind === 'geneva-wheel' || node?.kind === 'handwheel' || node?.kind === 'cell-grid') {
     return commandNumberRule(node.kind, key);
   }
   if (node?.kind === 'hole' && node.depth !== undefined && key === 'depth') return 'positive';

@@ -3,6 +3,7 @@
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
+  buildCaptiveNutSlotTools,
   buildEnclosureWebTools,
   buildKeyholeSlotTools,
   buildLipGrooveTool,
@@ -15,6 +16,7 @@ import {
   buildVentCutoutTools,
   resolveEnclosureFaceFrame,
   worldToFrame2D,
+  type CaptiveNutEntry,
   type KeyholeSlotStyle,
   type LipGrooveMode,
   type LipGrooveSide,
@@ -611,6 +613,56 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           kind: 'solid',
           parts: [{
             solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'keyhole-slot', fail),
+            patternSteps,
+          }],
+        };
+      };
+    }
+
+    case 'captive-nut-slot': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'captive-nut-slot target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'captive-nut-slot requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const entry = (f.entry ?? 'top') as CaptiveNutEntry;
+      if (entry !== 'top' && entry !== 'side') {
+        fail('PARAMETER', `captive-nut-slot entry must be top or side (got ${String(entry)})`);
+      }
+      const acrossFlats = dim(f.acrossFlats as CadPartDim, 'acrossFlats', true);
+      const nutDepth = dim(f.nutDepth as CadPartDim, 'nutDepth', true);
+      const boltDiameter = f.boltDiameter === undefined ? 0 : dim(f.boltDiameter as CadPartDim, 'boltDiameter');
+      const seatDepth = f.seatDepth === undefined ? 2.0 : dim(f.seatDepth as CadPartDim, 'seatDepth', entry === 'side');
+      const slotLength = f.slotLength === undefined ? 18 : dim(f.slotLength as CadPartDim, 'slotLength', entry === 'side');
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'captive-nut-slot angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'captive-nut-slot target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const built = buildCaptiveNutSlotTools(
+          brep,
+          frame,
+          { center, entry, acrossFlats, nutDepth, boltDiameter, seatDepth, slotLength, depth, angleDeg },
+          at,
+          fail,
+        );
+        let acc: Solid = source.solid;
+        const patternSteps: PatternStep[] = [];
+        for (let i = 0; i < built.cutters.length; i++) {
+          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
+          acc = boolean(acc, cutterSolid, 'difference', `${at}_cn${i}`);
+          patternSteps.push({ op: 'difference', solid: cutterSolid });
+        }
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'captive-nut-slot', fail),
             patternSteps,
           }],
         };

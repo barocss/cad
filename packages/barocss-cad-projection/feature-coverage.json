@@ -149,6 +149,7 @@
     "ratchet-wheel": "test/ratchet-wheel.test.ts",
     "frame-clamp": "test/frame-clamp.test.ts",
     "geneva-wheel": "test/geneva-wheel.test.ts",
-    "handwheel": "test/handwheel.test.ts"
+    "handwheel": "test/handwheel.test.ts",
+    "captive-nut-slot": "test/captive-nut-slot.test.ts"
   }
 }

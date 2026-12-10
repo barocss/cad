@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { CaptiveNutSlotNode, KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -692,6 +692,26 @@ const KEYHOLE_SLOT_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Entry V', kind: 'mm' },
 ];
 
+const CAPTIVE_NUT_NO_FACE = no('Select one planar face to cut the captive nut trap into.');
+
+const CAPTIVE_NUT_ENTRY_OPTIONS = [
+  { value: 'top', label: 'Drop-in hex pocket' },
+  { value: 'side', label: 'Side-entry slide trap' },
+] as const;
+
+const CAPTIVE_NUT_FIELDS: readonly Field[] = [
+  { key: 'entry', label: 'Entry', kind: 'choice', options: CAPTIVE_NUT_ENTRY_OPTIONS },
+  { key: 'acrossFlats', label: 'Nut across flats', kind: 'mm', min: 4, step: 0.2 },
+  { key: 'nutDepth', label: 'Nut depth', kind: 'mm', min: 1.5, step: 0.2 },
+  { key: 'boltDiameter', label: 'Bolt bore Ø (0: none)', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'seatDepth', label: 'Retaining roof', kind: 'mm', min: 0.6, step: 0.2, when: v => v.entry === 'side' },
+  { key: 'slotLength', label: 'Slide length', kind: 'mm', min: 4, step: 0.5, when: v => v.entry === 'side' },
+  { key: 'depth', label: 'Bore depth (0 = through)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Direction', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -1140,12 +1160,139 @@ export const keyholeSlotCommand: Command = {
   },
 };
 
+export const captiveNutSlotCommand: Command = {
+  id: 'captive-nut-slot',
+  label: 'Captive Nut Trap',
+  icon: 'cad-captive-nut-slot',
+  group: 'create',
+  keywords: 'captive nut trap hex pocket slot m3 m4 m5 m6 t-nut 3d print enclosure fastener insert',
+  hint: 'Cut a drop-in hexagonal nut counterbore or side-entry captive nut slide trap with coaxial bolt clearance bore on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : CAPTIVE_NUT_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      entry: 'top',
+      acrossFlats: 8.2,
+      nutDepth: 4.2,
+      boltDiameter: 5.4,
+      seatDepth: 2.0,
+      slotLength: 18,
+      depth: 0,
+      angle: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => CAPTIVE_NUT_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y);
+    const af = Number(v.acrossFlats), nutD = Number(v.nutDepth), boltD = Number(v.boltDiameter ?? 0);
+    const slotL = Number(v.slotLength ?? 18), seatD = Number(v.seatDepth ?? 2.0);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, af, nutD, boltD, slotL, seatD, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const negN: Vec3 = [-nAxis[0], -nAxis[1], -nAxis[2]];
+    const sideMode = v.entry === 'side';
+    const fourthHandle = sideMode
+      ? {
+          key: 'slotLength',
+          at: [
+            base[0] + rotU[0] * slotL + negN[0] * (seatD + nutD / 2),
+            base[1] + rotU[1] * slotL + negN[1] * (seatD + nutD / 2),
+            base[2] + rotU[2] * slotL + negN[2] * (seatD + nutD / 2),
+          ] as Vec3,
+          dir: rotU,
+          min: 4,
+        }
+      : {
+          key: 'nutDepth',
+          at: [
+            base[0] + rotU[0] * (af / Math.sqrt(3)) + negN[0] * nutD,
+            base[1] + rotU[1] * (af / Math.sqrt(3)) + negN[1] * nutD,
+            base[2] + rotU[2] * (af / Math.sqrt(3)) + negN[2] * nutD,
+          ] as Vec3,
+          dir: negN,
+          min: 1.5,
+        };
+    const rBolt = Math.max(1.5, boltD / 2);
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'acrossFlats',
+        at: [base[0] + rotV[0] * (af / 2), base[1] + rotV[1] * (af / 2), base[2] + rotV[2] * (af / 2)] as Vec3,
+        dir: rotV,
+        min: 4,
+        scale: 2,
+      },
+      {
+        key: 'boltDiameter',
+        at: [base[0] - rotU[0] * rBolt, base[1] - rotU[1] * rBolt, base[2] - rotU[2] * rBolt] as Vec3,
+        dir: [-rotU[0], -rotU[1], -rotU[2]] as Vec3,
+        min: 0,
+        scale: 2,
+      },
+      fourthHandle,
+    ];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the captive nut trap into.');
+    const entry = v.entry === 'side' ? 'side' : 'top';
+    const acrossFlats = Number(v.acrossFlats);
+    const nutDepth = Number(v.nutDepth);
+    const boltDiameter = Number(v.boltDiameter ?? 0);
+    const seatDepth = Number(v.seatDepth ?? 2.0);
+    const slotLength = Number(v.slotLength ?? 18);
+    const depth = Number(v.depth ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: CaptiveNutSlotNode = {
+      kind: 'captive-nut-slot',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      entry,
+      acrossFlats,
+      nutDepth,
+      ...(boltDiameter > 0 ? { boltDiameter } : { boltDiameter: 0 }),
+      ...(entry === 'side' ? { seatDepth, slotLength } : {}),
+      ...(depth > 0 ? { depth } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
   snapFitCommand,
   snapGrooveCommand,
   keyholeSlotCommand,
+  captiveNutSlotCommand,
   ventCommand,
   webCommand,
   plasticRestCommand,
