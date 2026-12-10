@@ -2124,3 +2124,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHazenWilliamsHeadLossM,
+  analyzeHazenWilliamsPipeNetwork,
+  type PipeArrangementMode,
+  type HazenWilliamsPipeSegment,
+  type HazenWilliamsNetworkInput,
+  type HazenWilliamsPipeBranchResult,
+  type HazenWilliamsNetworkResult,
+} from './analysis/civil-water-pipe-hazen-williams.js';
