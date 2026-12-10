@@ -47,6 +47,7 @@ import {
 import { IsoFitsSection } from './IsoFitsSection';
 import { ToleranceAllocationSection } from './ToleranceAllocationSection';
 import { Tolerance3dVectorSection } from './Tolerance3dVectorSection';
+import { GdtPatternPinSection } from './GdtPatternPinSection';
 
 export interface ToleranceStackUpLabPanelProps {
   doc: StudioDoc;
@@ -64,6 +65,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
 
   const [tab, setTab] = useState<ToleranceLabTab>('parametric-vsa');
   const [stackSubMode, setStackSubMode] = useState<'shaft-stack' | 'cost-alloc' | 'vector-3d'>('shaft-stack');
+  const [jointSubMode, setJointSubMode] = useState<'adhesive-key' | 'gdt-pin'>('adhesive-key');
   const [rows, setRows] = useState<VsaParameterTolRow[]>(() => seedVsaToleranceRows(doc));
   const [metricKind, setMetricKind] = useState<VsaStandardMetricKind>('mass');
   const [qmcSamples, setQmcSamples] = useState<number>(32);
@@ -639,6 +641,30 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
         </div>
       ) : tab === 'adhesive-key' ? (
         <div className="flex flex-col gap-2.5" data-adhesive-key-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={jointSubMode === 'adhesive-key' ? 'secondary' : 'outline'}
+              onClick={() => setJointSubMode('adhesive-key')}
+              data-cad-tab="tol-sub-adh-key"
+            >
+              Adhesive/Key
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={jointSubMode === 'gdt-pin' ? 'secondary' : 'outline'}
+              onClick={() => setJointSubMode('gdt-pin')}
+              data-cad-tab="tol-sub-gdt-pin"
+            >
+              GD&amp;T &amp; Pin
+            </Button>
+          </div>
+          {jointSubMode === 'gdt-pin' ? (
+            <GdtPatternPinSection />
+          ) : (
+          <>
           <InspectorSection
             title="Adhesive Bonded Lap-Shear Joint"
             meta={
@@ -850,6 +876,8 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
               </MetricGrid>
             )}
           </InspectorSection>
+          </>
+          )}
         </div>
       ) : (
         <IsoFitsSection />
