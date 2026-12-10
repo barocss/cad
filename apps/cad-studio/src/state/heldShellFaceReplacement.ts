@@ -1,8 +1,5 @@
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { signaturesOf } from '@barocss/cad-model/engine/rematch';
-import { toSig, type Problem, type Sig } from '@barocss/cad-model/engine/references';
-import { isShellNode } from '@barocss/cad-model/engine';
+import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { isShellNode, signaturesOf, toSig, type BodyResult, type ReferenceProblem as Problem, type Sig } from '@barocss/cad-model/engine';
 import { heldShellCandidateFace } from './referenceDecisions';
 
 export type HeldShellNode = Extract<ModelNode, { kind: 'shell' | 'shell-corner' }>;
@@ -64,6 +61,15 @@ export function heldShellFaceProblem(
   return { problem, body: bodies[bodyIndex], bodyIndex, allowedNames: verified };
 }
 
+const SHELL_REPLACE_UNAVAILABLE: HeldShellFacePickResult = {
+  ok: false,
+  reason: 'Shell opening face replacement is unavailable for this feature.',
+};
+const SHELL_REPLACE_WRONG_FACE: HeldShellFacePickResult = {
+  ok: false,
+  reason: 'Select a verified planar candidate opening face on this feature’s body.',
+};
+
 export function pickHeldShellFace(
   doc: StudioDoc,
   index: number,
@@ -72,24 +78,21 @@ export function pickHeldShellFace(
   hit: HeldShellFaceHit,
 ): HeldShellFacePickResult {
   const scope = heldShellFaceProblem(doc, index, problems, bodies);
-  if (!scope) {
-    return { ok: false, reason: 'Shell opening face replacement is unavailable for this feature.' };
-  }
-  const wrongFace = 'Select a verified planar candidate opening face on this feature’s body.';
+  if (!scope) return SHELL_REPLACE_UNAVAILABLE;
   if (!hit.face || hit.instance !== undefined || hit.face.body !== scope.bodyIndex || hit.faceMesh !== scope.body.mesh) {
-    return { ok: false, reason: wrongFace };
+    return SHELL_REPLACE_WRONG_FACE;
   }
   const face = scope.body.mesh.faces[hit.face.face];
   if (!face || face.kind !== 'plane' || face.facet || !scope.allowedNames.has(face.name)) {
-    return { ok: false, reason: wrongFace };
+    return SHELL_REPLACE_WRONG_FACE;
   }
   const resolved = heldShellCandidateFace(doc, bodies, scope.problem, face.name);
   if (!resolved || resolved.body !== scope.bodyIndex || resolved.face !== face.index) {
-    return { ok: false, reason: wrongFace };
+    return SHELL_REPLACE_WRONG_FACE;
   }
   const signature = signaturesOf(scope.body, 'plane').faces.get(face.name);
   if (signature?.kind !== 'plane') {
-    return { ok: false, reason: wrongFace };
+    return SHELL_REPLACE_WRONG_FACE;
   }
   return {
     ok: true,
