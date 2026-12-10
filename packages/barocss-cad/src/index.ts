@@ -2124,3 +2124,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeThorpAbsorptionDbPerKm,
+  computeUnderwaterTransmissionLossDb,
+  analyzeSonarUrick,
+  type SonarMode,
+  type SpreadingModel,
+  type SonarUrickInput,
+  type SonarUrickResult,
+} from './analysis/acoustics-sonar-active-passive-urick.js';
