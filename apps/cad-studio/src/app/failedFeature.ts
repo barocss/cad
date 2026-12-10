@@ -37,6 +37,7 @@ function isSourceDependency(nodes: readonly ModelNode[], source: number, edited:
 const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'replace-face',
   'face-thread',
+  'face-dome',
   'blind-drill-hole',
   'draft',
   'chamfer',

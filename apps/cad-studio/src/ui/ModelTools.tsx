@@ -20,6 +20,7 @@ import {
   SOLID_PRIMITIVE_IDS,
   SOLID_SKETCH_SPLIT,
   SOLID_THREAD_ID,
+  SOLID_DOME_ID,
   SOLID_TRANSFORM_SPLIT,
   resolveCommandsById,
   ribbonShortLabel,
@@ -144,6 +145,7 @@ const SOLID_CREATE_DIRECT_CMDS = resolveCommandsById(SOLID_CREATE_DIRECT_IDS);
 const SOLID_PRIMITIVE_CMDS = resolveCommandsById(SOLID_PRIMITIVE_IDS);
 const SOLID_MODIFY_DIRECT_CMDS = resolveCommandsById(SOLID_MODIFY_DIRECT_IDS);
 const SOLID_THREAD_CMD = findCmd(SOLID_THREAD_ID);
+const SOLID_DOME_CMD = findCmd(SOLID_DOME_ID);
 const PARTS_HARDWARE_CMDS = resolveCommandsById(PARTS_HARDWARE_IDS);
 const PARTS_MECHANISM_CMDS = resolveCommandsById(PARTS_MECHANISM_IDS);
 
@@ -497,6 +499,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
           ...SOLID_MODIFY_DIRECT_CMDS,
           findCmd(SOLID_FACE_SPLIT.primaryId),
           SOLID_THREAD_CMD,
+          SOLID_DOME_CMD,
         ].filter((c): c is Command => Boolean(c))
       : effectiveDomain === 'parts'
         ? [
@@ -736,6 +739,7 @@ function DesignCommandRail({ initialDomain = 'solid', command, panels, sketchWor
                 toolDragEnd={toolDragEnd}
               />
               {SOLID_THREAD_CMD && renderStackedTile(SOLID_THREAD_CMD)}
+              {SOLID_DOME_CMD && renderStackedTile(SOLID_DOME_CMD)}
             </div>
             <div className="ribbon-group-footer">Modify</div>
           </div>

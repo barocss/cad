@@ -54,6 +54,7 @@ import type { BeadReport, EndCapReport, GussetReport, BeadJointRef } from '../fr
 import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-section.js';
 import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-curve.js';
 import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } from '../features/surface-emboss.js';
+import type { FaceDomeDirection, FaceDomeReport, FaceDomeShape } from '../features/face-dome.js';
 import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
@@ -317,6 +318,17 @@ export type CadPartFeature = Base & (
     readonly flankAngle?: CadPartDim;
     readonly toleranceClass?: string;
     readonly startOffset?: CadPartDim;
+  }
+  /** Convex or concave spherical/elliptical dome cap on a planar solid face (#2815). */
+  | {
+    readonly kind: 'face-dome';
+    readonly target: string;
+    readonly face: string;
+    readonly height?: CadPartDim;
+    readonly shape?: FaceDomeShape;
+    readonly direction?: FaceDomeDirection;
+    readonly inset?: CadPartDim;
+    readonly continuous?: boolean;
   }
   /**
    * A face fillet of constant `radius` between two planar faces that need not touch (a step, a chamfer or a groove
@@ -1105,6 +1117,7 @@ export interface CadPartOutput {
   readonly bead?: BeadReport;
   /** Thread form, start offset, and optional ISO tolerance class metadata on threaded parts/faces. */
   readonly thread?: CadPartThreadMetadata;
+  readonly dome?: FaceDomeReport;
   /** Non-fatal modeling diagnostics (e.g. a feature pattern whose copies miss the target solid). */
   readonly diagnostics?: readonly CadPartOutputDiagnostic[];
 }
@@ -1210,6 +1223,7 @@ export interface Part {
   readonly gussetPlace?: GussetPlaced;
   readonly bead?: BeadReport;
   readonly thread?: CadPartThreadMetadata;
+  readonly dome?: FaceDomeReport;
   /** Internal patternable steps extracted by feature builders (holes, blind drills, ribs, reliefs, enclosure features). */
   readonly patternSteps?: readonly PatternStep[];
   /** Internal coaxial drill axis used to bundle coaxial counterbores into hole pattern steps. */

@@ -1280,6 +1280,17 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'face-thread': return { ...at, kind: 'face-thread', target: ref(node.parent), face: node.face, pitch: node.pitch, ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
       ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}),
       ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
+    case 'face-dome': return {
+      ...at,
+      kind: 'face-dome',
+      target: ref(node.parent),
+      face: node.face,
+      height: node.height,
+      ...(node.shape ? { shape: node.shape } : {}),
+      ...(node.direction ? { direction: node.direction } : {}),
+      ...(node.inset !== undefined ? { inset: node.inset } : {}),
+      ...(node.continuous === false ? { continuous: false } : {}),
+    };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
     case 'full-round': return { ...at, kind: 'full-round', target: ref(node.parent), faces: node.faces, ...(node.along ? { along: node.along } : {}), ...expectOf(node, node.faces) };
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,

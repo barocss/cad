@@ -27,6 +27,7 @@
     "surface-emboss": "test/surface-emboss.test.ts",
     "full-round": "test/authored-features.test.ts",
     "face-thread": "test/authored-features.test.ts",
+    "face-dome": "test/face-dome.test.ts",
     "face-fillet": "test/remaining-modeling.test.ts",
     "hole": "test/fills.test.ts",
     "blind-drill-hole": "test/operation-matrix.test.ts",

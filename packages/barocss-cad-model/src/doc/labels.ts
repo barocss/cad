@@ -192,6 +192,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'full-round': return `Full round × ${node.faces.length}`;
     case 'face-fillet': return `Face fillet ${n(node.radius)}`;
     case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');
+    case 'face-dome': return `${node.direction === 'concave' ? 'Dish' : 'Dome'} ${n(node.height)}${node.shape === 'spherical' ? ' · sph' : ''}`;
     case 'split-face': return 'Split face';
     case 'thicken': {
       const labels = { sampled: 'Thicken', 'exact-planar': 'Exact planar Thicken', 'exact-cylinder': 'Exact cylinder Thicken' };

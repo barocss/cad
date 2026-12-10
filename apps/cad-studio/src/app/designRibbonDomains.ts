@@ -101,6 +101,7 @@ export const SOLID_FACE_SPLIT: RibbonSplitSpec = {
 };
 
 export const SOLID_THREAD_ID = 'face-thread';
+export const SOLID_DOME_ID = 'face-dome';
 
 export const SOLID_TRANSFORM_SPLIT: RibbonSplitSpec = {
   id: 'transform',
@@ -198,6 +199,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'sweep-curve': 'Sweep',
   'offset-face': 'Face',
   'face-thread': 'Thread',
+  'face-dome': 'Dome',
   'surface-extrude': 'Extrude',
   'surface-revolve': 'Revolve',
   'surface-sweep': 'Sweep',

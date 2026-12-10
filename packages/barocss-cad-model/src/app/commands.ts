@@ -674,6 +674,43 @@ export function buildFaceThread(ctx: Ctx, v: Values): StudioDoc {
   });
 }
 
+/** One planar face on a solid body picked for a dome (raised pillow or concave dish), or why not. */
+function domeFaceOf(ctx: Ctx): { body: BodyResult; face: string; centroid: V3; normal: V3 } | string {
+  const picks = ctx.selection.faces;
+  if (picks.length !== 1) return 'Pick one flat face on a solid body to raise a dome or dish.';
+  const body = ctx.bodies[picks[0].body];
+  const f = body?.mesh.faces[picks[0].face];
+  if (!body || !f) return 'Pick one flat face on a solid body to raise a dome or dish.';
+  if (body.topology?.kind === 'sheet') return 'Pick a flat face on a solid body: open surfaces cannot be domed (use Thicken first).';
+  if (body.family === 'point-cloud' || body.family === 'faceted') return 'Dome works on exact solid B-Rep faces, not mesh or point-cloud bodies.';
+  if (f.kind !== 'plane') return 'Dome requires a flat (planar) face.';
+  const faceName = f.name.split('+')[0].split('#')[0];
+  return { body, face: faceName, centroid: f.centroid, normal: f.normal };
+}
+
+/** Build a `face-dome` node on the picked planar face. */
+export function buildFaceDome(ctx: Ctx, v: Values): StudioDoc {
+  const d = domeFaceOf(ctx);
+  if (typeof d === 'string') throw refusal('FACE_DOME_PICK', d);
+  const height = Number(v.height);
+  if (!(Number.isFinite(height) && height > 0)) throw refusal('VALUE', 'Dome height must be a positive length.');
+  const inset = v.inset === undefined ? 0 : Number(v.inset);
+  if (!(Number.isFinite(inset) && inset >= 0)) throw refusal('VALUE', 'Dome rim inset cannot be negative.');
+  const shape = v.shape === 'spherical' ? 'spherical' : 'elliptical';
+  const direction = v.direction === 'concave' ? 'concave' : 'convex';
+  const continuous = v.style === 'faceted' ? false : true;
+  return withNode(ctx.doc, {
+    kind: 'face-dome',
+    parent: refOf(d.body),
+    face: d.face,
+    height,
+    ...(shape !== 'elliptical' ? { shape } : {}),
+    ...(direction !== 'convex' ? { direction } : {}),
+    ...(inset > 0 ? { inset } : {}),
+    ...(!continuous ? { continuous: false } : {}),
+  });
+}
+
 function boundsOverlap3D(a: BodyResult['mesh']['bounds'], b: BodyResult['mesh']['bounds']): boolean {
   for (let k = 0; k < 3; k++) {
     if (a.max[k] <= b.min[k] + 1e-6 || b.max[k] <= a.min[k] + 1e-6) return false;
@@ -756,6 +793,26 @@ const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3
 const HOLLOW_DEFAULTS: Values = { t: 2, h: 0.5, drain: 4 };
 const LATTICE_DEFAULTS: Values = { kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 };
 const FACE_THREAD_FALLBACK_DEFAULTS: Values = { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '' };
+const FACE_DOME_SHAPE_OPTIONS = [
+  { value: 'elliptical', label: 'Elliptical' },
+  { value: 'spherical', label: 'Spherical' },
+];
+const FACE_DOME_DIRECTION_OPTIONS = [
+  { value: 'convex', label: 'Convex (dome)' },
+  { value: 'concave', label: 'Concave (dish)' },
+];
+const FACE_DOME_STYLE_OPTIONS = [
+  { value: 'continuous', label: 'Smooth' },
+  { value: 'faceted', label: 'Faceted' },
+];
+const FACE_DOME_FIELDS: Field[] = [
+  { key: 'height', label: 'Height', kind: 'mm', min: 0.2, step: 0.5 },
+  { key: 'shape', label: 'Profile', kind: 'choice', options: FACE_DOME_SHAPE_OPTIONS },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: FACE_DOME_DIRECTION_OPTIONS },
+  { key: 'inset', label: 'Rim inset', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'style', label: 'Style', kind: 'choice', options: FACE_DOME_STYLE_OPTIONS },
+];
+const FACE_DOME_DEFAULTS: Values = { height: 5, shape: 'elliptical', direction: 'convex', inset: 0, style: 'continuous' };
 
 const HOLE_TYPE_BASE_OPTIONS = [
   { value: 'through', label: 'Through' },
@@ -1237,6 +1294,49 @@ const allCommands: Command[] = [
       return [{ label: 'Face', text: `${t.external ? 'a shaft' : 'a hole'} Ø${+(2 * t.radius).toFixed(3)}`, done: true },
         { label: 'Thread', text: `M${+d.toFixed(3)}×${v.pitch} ${v.hand === 'left' ? 'left' : 'right'}-hand, ${t.external ? 'external' : `internal, ${v.clear ?? THREAD_CLEARANCE} mm clear of a bolt`}, modelled: ISO 68-1 basic profile as helical B-spline faces${s && Math.abs(s.pitch - Number(v.pitch)) > 1e-9 ? ` (the size row says ×${s.pitch})` : !s ? ' (no size row: the pitch is yours)' : ''}`, done: true }]; },
     build: buildFaceThread,
+  },
+  {
+    id: 'face-dome',
+    label: 'Dome',
+    icon: 'cad-dome',
+    hint: 'Raise a smooth elliptical or spherical dome (or cut a concave dish) on a picked planar face with optional rim inset',
+    group: 'modify',
+    keywords: 'dome dish pillow cap crown convex concave spherical elliptical face',
+    available: ctx => { const d = domeFaceOf(ctx); return typeof d === 'string' ? no(d) : ok; },
+    fields: () => FACE_DOME_FIELDS,
+    defaults: () => FACE_DOME_DEFAULTS,
+    handles: (ctx, v) => {
+      const d = domeFaceOf(ctx);
+      if (typeof d === 'string') return [];
+      const sign = v.direction === 'concave' ? -1 : 1;
+      const h = Math.max(0.2, Number(v.height) || 5);
+      const dir: V3 = [d.normal[0] * sign, d.normal[1] * sign, d.normal[2] * sign];
+      const at: V3 = [
+        d.centroid[0] + dir[0] * h,
+        d.centroid[1] + dir[1] * h,
+        d.centroid[2] + dir[2] * h,
+      ];
+      return [{
+        key: 'height',
+        at,
+        dir,
+        min: 0.2,
+        step: 0.5,
+        flipOnZero: { key: 'direction', normal: 'convex', flipped: 'concave', minAbs: 0.5 },
+      }];
+    },
+    steps: (ctx, v) => {
+      const d = domeFaceOf(ctx);
+      if (typeof d === 'string') return [{ label: 'Face', text: d, done: false }];
+      const dirLabel = v.direction === 'concave' ? 'concave dish' : 'convex dome';
+      const shapeLabel = v.shape === 'spherical' ? 'spherical' : 'elliptical';
+      const insetVal = Number(v.inset ?? 0);
+      return [
+        { label: 'Face', text: `${d.face} (planar face)`, done: true },
+        { label: 'Dome', text: `${shapeLabel} ${dirLabel}, height ${v.height} mm${insetVal > 0 ? `, rim inset ${insetVal} mm` : ''}`, done: true },
+      ];
+    },
+    build: buildFaceDome,
   },
   {
     id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round the picked flat top of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',
