@@ -212,7 +212,7 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
           onClick={() => setTab('bolted-joint')}
           cadTabId="calc-bolted-joint"
         >
-          VDI Bolt
+          Bolt
         </DockTab>
         <DockTab
           active={tab === 'heatsink'}
@@ -226,14 +226,14 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
           onClick={() => setTab('agma-gear')}
           cadTabId="calc-agma-gear"
         >
-          AGMA Gear
+          Gear
         </DockTab>
         <DockTab
           active={tab === 'iso-bearing'}
           onClick={() => setTab('iso-bearing')}
           cadTabId="calc-iso-bearing"
         >
-          ISO Bearing
+          Bearing
         </DockTab>
       </DockTabs>
 

@@ -68,6 +68,9 @@ const SpaceFrameDsmLabPanel = lazy(() =>
 const ShrinkFitVesselLabPanel = lazy(() =>
   import('./ShrinkFitVesselLabPanel').then(m => ({ default: m.ShrinkFitVesselLabPanel })),
 );
+const BatteryHxThermalLabPanel = lazy(() =>
+  import('./BatteryHxThermalLabPanel').then(m => ({ default: m.BatteryHxThermalLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -175,6 +178,7 @@ export type VerificationLabId =
   | 'engineering-calculators'
   | 'space-frame-dsm'
   | 'shrink-fit-vessel'
+  | 'battery-hx-thermal'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -229,6 +233,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'engineering-calculators', label: 'Bolt & Heatsink Calc', category: 'simulation' },
   { id: 'space-frame-dsm', label: '3D Space Frame', category: 'simulation' },
   { id: 'shrink-fit-vessel', label: 'Shrink-Fit & Vessel', category: 'simulation' },
+  { id: 'battery-hx-thermal', label: 'Battery & HX Thermal', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -402,6 +407,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'shrink-fit-vessel' && (
                 <ShrinkFitVesselLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'battery-hx-thermal' && (
+                <BatteryHxThermalLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
