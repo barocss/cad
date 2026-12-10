@@ -48,6 +48,7 @@ import { CamToolpath25dSection } from './CamToolpath25dSection';
 import { FiveAxisCamSection } from './FiveAxisCamSection';
 import { MoldPullCoolingSection } from './MoldPullCoolingSection';
 import { MoldCoreCavitySection } from './MoldCoreCavitySection';
+import { ChatterEdmSection } from './ChatterEdmSection';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
@@ -55,7 +56,7 @@ export interface MoldDesignLabPanelProps {
 }
 
 type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser' | 'rheology';
-type MoldSplitSubMode = 'cooling' | 'cam-25d' | 'cam-5axis';
+type MoldSplitSubMode = 'cooling' | 'cam-25d' | 'cam-5axis' | 'chatter-edm';
 
 export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
@@ -227,7 +228,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
 
       {tab === 'mold-cooling' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-4 gap-1">
             <Button
               type="button"
               size="xs"
@@ -235,7 +236,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
               onClick={() => setSplitSubMode('cooling')}
               data-cad-tab="mold-sub-cooling"
             >
-              Mold Split
+              Split
             </Button>
             <Button
               type="button"
@@ -244,7 +245,7 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
               onClick={() => setSplitSubMode('cam-25d')}
               data-cad-tab="mold-sub-cam25d"
             >
-              2.5D CAM
+              2.5D
             </Button>
             <Button
               type="button"
@@ -255,11 +256,22 @@ export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
             >
               5-Axis
             </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={splitSubMode === 'chatter-edm' ? 'secondary' : 'outline'}
+              onClick={() => setSplitSubMode('chatter-edm')}
+              data-cad-tab="mold-sub-chatter-edm"
+            >
+              SLD/EDM
+            </Button>
           </div>
           {splitSubMode === 'cam-25d' ? (
             <CamToolpath25dSection doc={doc} />
           ) : splitSubMode === 'cam-5axis' ? (
             <FiveAxisCamSection />
+          ) : splitSubMode === 'chatter-edm' ? (
+            <ChatterEdmSection />
           ) : (
         <div className="flex flex-col gap-1.5">
           <div className="grid grid-cols-3 gap-1">
