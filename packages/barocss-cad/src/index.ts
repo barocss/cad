@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateMichaelisMentenRate,
+  analyzeEnzymeMichaelisMenten,
+  type EnzymeInhibitionMode,
+  type EnzymeMichaelisMentenInput,
+  type EnzymeMichaelisMentenResult,
+} from './analysis/bioprocess-enzyme-michaelis-menten.js';
