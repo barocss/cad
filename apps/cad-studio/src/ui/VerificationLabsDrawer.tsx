@@ -80,6 +80,9 @@ const AeroAcousticsLabPanel = lazy(() =>
 const ContactSpringsLabPanel = lazy(() =>
   import('./ContactSpringsLabPanel').then(m => ({ default: m.ContactSpringsLabPanel })),
 );
+const OpticsPhotonicsLabPanel = lazy(() =>
+  import('./OpticsPhotonicsLabPanel').then(m => ({ default: m.OpticsPhotonicsLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -191,6 +194,7 @@ export type VerificationLabId =
   | 'rotor-vibration'
   | 'aero-acoustics'
   | 'contact-springs'
+  | 'optics-photonics'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -249,6 +253,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'rotor-vibration', label: 'Rotor & Vibration', category: 'simulation' },
   { id: 'aero-acoustics', label: 'Aero & Acoustics', category: 'simulation' },
   { id: 'contact-springs', label: 'Contact & Springs', category: 'simulation' },
+  { id: 'optics-photonics', label: 'Optics & Photonics', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -434,6 +439,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'contact-springs' && (
                 <ContactSpringsLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'optics-photonics' && (
+                <OpticsPhotonicsLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
