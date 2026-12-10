@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeBigelowLethalRate,
+  analyzeThermalSterilizationFo,
+  type ThermalProfilePoint,
+  type ThermalSterilizationFoInput,
+  type ThermalSterilizationFoResult,
+} from './analysis/food-thermal-sterilization-fo.js';
