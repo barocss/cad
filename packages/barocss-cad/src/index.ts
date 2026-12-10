@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeIeee80SurfaceFactorCs,
+  computeSverakGridResistance,
+  analyzeSubstationGroundingGrid,
+  type SubstationGroundingInput,
+  type SubstationGroundingResult,
+} from './analysis/substation-grounding-ieee80.js';
