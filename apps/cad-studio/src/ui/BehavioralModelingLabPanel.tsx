@@ -243,7 +243,7 @@ export function BehavioralModelingLabPanel({ doc, onCommit }: BehavioralModeling
             >
               {paramEntries.map(([name, val]) => (
                 <option key={name} value={name}>
-                  {name} ({val} mm)
+                  {name} ({Number(val.toFixed(3))} mm)
                 </option>
               ))}
             </NativeSelect>

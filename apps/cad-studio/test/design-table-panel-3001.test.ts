@@ -56,6 +56,10 @@ test('DesignTablePanel model seeds Baseline + generates feature-suppression fami
   // Applying the second variant produces a valid modified StudioDoc with suppressed feature
   const applied = materializeDesignRow(doc, allRows[1]);
   assert.ok(applied.nodes.some((n) => n.suppressed === true));
+
+  // Re-applying Baseline explicitly unsuppresses features back to active state (#3013)
+  const restored = materializeDesignRow(applied, allRows[0]);
+  assert.equal(restored.nodes.some((n) => n.suppressed === true), false);
 });
 
 test('DesignTablePanel model supports parametric family scaling, manual edits, and lossless CSV round-trip', () => {
