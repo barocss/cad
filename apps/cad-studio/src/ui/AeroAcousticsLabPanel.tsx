@@ -32,6 +32,7 @@ import {
   type ExpansionPresetId,
   type ObliqueShockPresetId,
 } from './supersonicShockPanelModel';
+import { QuarterWaveStubSection } from './QuarterWaveStubSection';
 
 export interface AeroAcousticsLabPanelProps {
   readonly doc: StudioDoc;
@@ -42,6 +43,7 @@ type AeroAcousticsTab = 'airfoil-wing' | 'acoustic-muffler' | 'supersonic';
 
 export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) {
   const [tab, setTab] = useState<AeroAcousticsTab>('airfoil-wing');
+  const [mufSubMode, setMufSubMode] = useState<'chamber' | 'quarter-wave'>('chamber');
 
   // NACA 4-Digit Airfoil & Finite Wing Aero state
   const initWing = WING_AERO_PRESETS[0];
@@ -352,6 +354,29 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
         </div>
       ) : tab === 'acoustic-muffler' ? (
         <div className="flex flex-col gap-2.5" data-acoustic-muffler-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={mufSubMode === 'chamber' ? 'secondary' : 'outline'}
+              onClick={() => setMufSubMode('chamber')}
+              data-cad-tab="muf-sub-chamber"
+            >
+              Chamber / HH
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={mufSubMode === 'quarter-wave' ? 'secondary' : 'outline'}
+              onClick={() => setMufSubMode('quarter-wave')}
+              data-cad-tab="muf-sub-qwave"
+            >
+              1/4-Wave Stub
+            </Button>
+          </div>
+          {mufSubMode === 'quarter-wave' ? (
+            <QuarterWaveStubSection />
+          ) : (
           <InspectorSection
             title="Reactive Muffler &amp; Helmholtz Resonator"
             meta={
@@ -476,6 +501,7 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
               </>
             )}
           </InspectorSection>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-aero-supersonic-panel="true">
