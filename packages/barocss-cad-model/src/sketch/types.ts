@@ -97,6 +97,8 @@ export interface SketchState { plane: SketchPlane; anchor?: SketchAnchor; /** Cl
   mainIds?: string[];
   /** Transient Clear-profile reservation; never serialized into the model. Undo restores it with the draft. */
   clearedSideIds?: string[];
+  /** Selected auto-detected enclosed region IDs for trim-free multi-region extrusion (#2173 Part 2). */
+  selectedRegionIds?: string[];
   /** Explicit linked profile; manual geometry or plane edits detach it. */
   association?: PlanarFaceOutlineInsetAssociation;
   associationDetached?: boolean;

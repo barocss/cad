@@ -674,7 +674,10 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       baseProfileNode = { kind: 'sketch', profile: 'text', texts: textItems } as SketchNode;
     } else {
       const allowNested = hasMultiInstanceOffset(sketch.offsets, docWithParams.parameters);
-      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, docWithParams.parameters) : profileOf(shapes, docWithParams.parameters, { allowNested }));
+      const selectedRegionIds = sketch.selectedRegionIds?.length ? sketch.selectedRegionIds : undefined;
+      const profile = banded ?? (options?.allowOpen
+        ? openProfileOf(shapes, sketch.plane, docWithParams.parameters)
+        : profileOf(shapes, docWithParams.parameters, { allowNested, ...(selectedRegionIds ? { autoRegions: true, selectedRegionIds } : {}) }));
       if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
       profileKindForBezier = profile.node.profile;
       joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);

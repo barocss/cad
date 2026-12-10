@@ -1548,6 +1548,142 @@ export function curveFaceRegionsAudited(
 }
 
 /**
+ * Extracts all minimal enclosed 2D elementary regions from an arbitrary set of intersecting open or
+ * closed curve segments (lines, circular arcs, full circles, smooth curves) without requiring manual
+ * trimming (#2173 Part 2).
+ *
+ * - Splits all pairwise intersections via the planar curve arrangement.
+ * - Iteratively prunes dangling open spurs (degree < 2 vertices) and interior bridge edges.
+ * - Preserves each segment's `tag` on every split boundary piece so downstream features keep
+ *   persistent source-entity identity.
+ */
+export function extractMinimalCurveRegions(
+  segments: readonly CurveSegment2[],
+  tolerance?: number,
+): CurveRegion2[] {
+  if (segments.length === 0) return [];
+  // Normalize full circles (|sweep| >= 2π) into two half-arcs so every piece has distinct endpoints.
+  const normalized: CurveSegment2[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (s.kind === 'line') {
+      if (Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) <= 1e-12) continue;
+      normalized.push(s);
+    } else if (s.kind === 'arc') {
+      if (!(s.r > 1e-12) || Math.abs(s.sweep) <= 1e-12) continue;
+      if (Math.abs(s.sweep) >= TWO_PI - 1e-9) {
+        const half = s.sweep >= 0 ? Math.PI : -Math.PI;
+        normalized.push({ kind: 'arc', c: s.c, r: s.r, t0: s.t0, sweep: half, ...(s.tag !== undefined ? { tag: s.tag } : {}) });
+        normalized.push({ kind: 'arc', c: s.c, r: s.r, t0: s.t0 + half, sweep: half, ...(s.tag !== undefined ? { tag: s.tag } : {}) });
+      } else {
+        normalized.push(s);
+      }
+    } else {
+      normalized.push(s);
+    }
+  }
+  if (normalized.length === 0) return [];
+
+  let arr = arrange(normalized.map(s => ({ polygon: -1, ring: [s] })), tolerance, false);
+  const edgeCount = arr.edges.length;
+  if (edgeCount === 0) return [];
+
+  // Iteratively prune dangling open spurs (vertices with incident degree < 2).
+  const deg = new Int32Array(arr.points.length);
+  const inc: number[][] = Array.from({ length: arr.points.length }, () => []);
+  const alive = new Uint8Array(edgeCount);
+  alive.fill(1);
+  for (let i = 0; i < edgeCount; i++) {
+    const e = arr.edges[i];
+    if (e.u === e.v) {
+      deg[e.u] += 2;
+      inc[e.u].push(i);
+    } else {
+      deg[e.u]++;
+      deg[e.v]++;
+      inc[e.u].push(i);
+      inc[e.v].push(i);
+    }
+  }
+  const queue: number[] = [];
+  for (let v = 0; v < deg.length; v++) {
+    if (deg[v] === 1) queue.push(v);
+  }
+  let pruned = 0;
+  for (let qi = 0; qi < queue.length; qi++) {
+    const v = queue[qi];
+    if (deg[v] !== 1) continue;
+    const list = inc[v];
+    for (let k = 0; k < list.length; k++) {
+      const ei = list[k];
+      if (!alive[ei]) continue;
+      alive[ei] = 0;
+      pruned++;
+      const e = arr.edges[ei];
+      const other = e.u === v ? e.v : e.u;
+      deg[v]--;
+      deg[other]--;
+      if (deg[other] === 1) queue.push(other);
+    }
+  }
+  if (pruned === edgeCount) return [];
+  if (pruned > 0) {
+    const surviving: CurveSegment2[] = [];
+    for (let i = 0; i < edgeCount; i++) {
+      if (alive[i]) surviving.push(arr.edges[i].seg);
+    }
+    arr = arrange(surviving.map(s => ({ polygon: -1, ring: [s] })), tolerance ?? arr.eps, false);
+  }
+
+  const { faceOfCycle, areas } = regions(arr, 0);
+  const { cycles, half, segOfHalf, eps } = arr;
+  const areaEps = Math.max(1e-10, eps * eps * 16);
+  const out = new Map<number, { outer: CurveSegment2[]; holes: CurveSegment2[][] }>();
+
+  for (let i = 0; i < cycles.length; i++) {
+    const f = faceOfCycle[i];
+    if (f < 0) continue;
+    const rawCycle = cycles[i];
+    const cleanCycle: number[] = [];
+    for (let k = 0; k < rawCycle.length; k++) {
+      const h = rawCycle[k];
+      const twinFace = faceOfCycle[half[half[h].twin].face];
+      if (twinFace === f) continue;
+      cleanCycle.push(h);
+    }
+    if (cleanCycle.length === 0) continue;
+    const ring = cleanCycle.map(segOfHalf);
+    if (areas[i] > areaEps && f === i) {
+      const existing = out.get(f);
+      if (existing) existing.outer = ring;
+      else out.set(f, { outer: ring, holes: [] });
+    } else if (areas[i] < -areaEps) {
+      const existing = out.get(f);
+      if (existing) existing.holes.push(ring);
+      else out.set(f, { outer: [], holes: [ring] });
+    }
+  }
+
+  return [...out.values()].filter(r => r.outer.length > 0);
+}
+
+/**
+ * Merges a selection of elementary `CurveRegion2` faces via exact 2D Boolean union, dissolving shared
+ * interior dividing edges while retaining surviving outer boundary segment `tag`s (#2173 Part 2).
+ */
+export function mergeCurveRegions(
+  regionList: readonly CurveRegion2[],
+  tolerance?: number,
+): CurveRegion2[] {
+  if (regionList.length <= 1) return [...regionList];
+  let acc: CurveRegion2[] = [regionList[0]];
+  for (let i = 1; i < regionList.length; i++) {
+    acc = booleanCurveRegions(acc.flatMap(regionRings), regionRings(regionList[i]), 'union', tolerance);
+  }
+  return acc;
+}
+
+/**
  * Horizontal-line crossings of a ring set at height y (half-open rule). A vertex shared by two
  * segments is read once (the previous segment's end), so both sides agree on which side of the
  * line it lies even when the two segments reach it through slightly different parameters.

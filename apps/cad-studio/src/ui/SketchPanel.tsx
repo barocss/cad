@@ -13,7 +13,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
 import { constructionPlaneIndices, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
-import { commitDimension, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
+import { commitDimension, detectSketchRegions, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
 import { evaluateNumericExpressionDetailed, initialExpressionPrefix, isDuplicatePromotedInput, isFeatureExpressionTriggerKey, type PromotedExpressionGuard } from '../app/mathExpression';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
@@ -62,8 +62,8 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   onEditEllipseAxes?(): boolean;
   onFinishOpenPath?(): void;
   onDrivingDimension?(source: Polygon, field: 'lengths' | 'radii', edge: number, value: number): boolean;
-  /** Sets the picked outline entities or the dimension being edited in the viewport. */
-  onUi?(patch: Pick<SketchState, 'picked' | 'editDim'>): void;
+  /** Sets the picked outline entities, active region selection, or the dimension being edited in the viewport. */
+  onUi?(patch: Pick<SketchState, 'picked' | 'editDim' | 'selectedRegionIds'>): void;
   /** Independently owned outline/offset tools, composed without forwarding their actions. */
   outlineTools?: ReactNode;
   /** B1: Make band from the picked shapes (offset, width mm; no width: filled), edit the band's offset / width (`width: null`: filled), remove it (the sources stay construction). */
@@ -521,6 +521,49 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
         </div>;
       })()}
       <VertexPlaneSummary anchor={sketch.anchor} plane={sketch.plane} />
+      {(() => {
+        const allShapes = [...(sketch.done ?? []), ...(s ? [s] : [])];
+        const nonConstCount = allShapes.filter(sh => !sh.construction && sh.kind !== 'bezier' && sh.kind !== 'text').length;
+        if (nonConstCount < 2) return null;
+        const detected = detectSketchRegions(allShapes);
+        if (detected.length < 2) return null;
+        const activeIds = new Set(sketch.selectedRegionIds ?? []);
+        const toggleRegion = (id: string) => {
+          const next = new Set(activeIds);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          onUi?.({ selectedRegionIds: next.size ? [...next] : undefined });
+        };
+        return (
+          <div className="sk-auto-regions" data-sketch-auto-regions role="group" aria-label="Detected sketch regions" style={{ marginBottom: 8 }}>
+            <div className="field" style={{ marginBottom: 4 }}>
+              <span>Regions ({detected.length})</span>
+              <span className="row-actions" style={{ gap: 4 }}>
+                <button type="button" className="ghost small" data-action="select-all-regions" onClick={() => onUi?.({ selectedRegionIds: detected.map(r => r.id) })}>All</button>
+                {activeIds.size > 0 && <button type="button" className="ghost small" data-action="clear-selected-regions" onClick={() => onUi?.({ selectedRegionIds: undefined })}>Clear</button>}
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {detected.map((region, idx) => {
+                const selected = activeIds.has(region.id);
+                return (
+                  <button
+                    key={region.id}
+                    type="button"
+                    className={selected ? 'primary small' : 'ghost small'}
+                    data-region-id={region.id}
+                    aria-pressed={selected}
+                    title={`Source entities: ${region.sourceEntityIds.join(', ')}`}
+                    onClick={() => toggleRegion(region.id)}
+                  >
+                    R{idx + 1} · {Math.round(region.area)} mm²
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
       {outlines.length > 1 &&
         <label className={FIELD}><span>Active outline</span>
           <NativeSelect className={CONTROL} aria-label="Active outline" value={activeOutline}
