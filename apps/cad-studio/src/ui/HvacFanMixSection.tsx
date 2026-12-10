@@ -16,6 +16,7 @@ import {
   FAN_UNIT_PRESETS,
   type HvacFanMixMode,
 } from './hvacFanMixPanelModel';
+import { PumpOperatingSection } from './PumpOperatingSection';
 
 export function HvacFanMixSection() {
   const [mode, setMode] = useState<HvacFanMixMode>('fan-curve');
@@ -78,7 +79,7 @@ export function HvacFanMixSection() {
 
   return (
     <div className="flex flex-col gap-2.5" data-hvac-fan-mix-section="true">
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-3 gap-1">
         <Button
           type="button"
           size="xs"
@@ -86,7 +87,16 @@ export function HvacFanMixSection() {
           onClick={() => setMode('fan-curve')}
           data-cad-tab="hvac-sub-fan"
         >
-          Fan &amp; Affinity
+          Fan Curve
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={mode === 'pump-curve' ? 'secondary' : 'outline'}
+          onClick={() => setMode('pump-curve')}
+          data-cad-tab="hvac-sub-pump"
+        >
+          Pump H-Q
         </Button>
         <Button
           type="button"
@@ -95,11 +105,13 @@ export function HvacFanMixSection() {
           onClick={() => setMode('air-mix')}
           data-cad-tab="hvac-sub-mix"
         >
-          Air Mixing
+          Air Mix
         </Button>
       </div>
 
-      {mode === 'fan-curve' ? (
+      {mode === 'pump-curve' ? (
+        <PumpOperatingSection />
+      ) : mode === 'fan-curve' ? (
         <InspectorSection
           title="AMCA 210 Fan-System Operating Point"
           meta={

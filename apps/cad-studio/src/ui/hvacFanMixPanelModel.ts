@@ -7,7 +7,7 @@ import {
   type MoistAirMixResult,
 } from '@barocss/cad-cae/multiphysics';
 
-export type HvacFanMixMode = 'fan-curve' | 'air-mix';
+export type HvacFanMixMode = 'fan-curve' | 'pump-curve' | 'air-mix';
 
 export const FAN_UNIT_PRESETS: readonly {
   readonly id: 'rack-blower' | 'ahu-supply' | 'cleanroom-hepa';
