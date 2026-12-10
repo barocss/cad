@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRotaryAtomizerSauterDiameterUm,
+  analyzeIndustrialSprayDryer,
+  type RotaryAtomizerInput,
+  type SprayDryerInput,
+  type SprayDryerResult,
+} from './analysis/industrial-spray-dryer.js';
