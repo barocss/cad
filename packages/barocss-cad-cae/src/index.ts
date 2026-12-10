@@ -475,3 +475,5 @@ export * from './multiphysics.js';
 export * from './mechanical.js';
 
 export * from './structural.js';
+
+export * from './manufacturing.js';
