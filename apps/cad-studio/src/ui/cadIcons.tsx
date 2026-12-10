@@ -477,6 +477,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-crush-rib': <>{face('M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 6.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11Z', TONE.top)}{line('M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11Z')}{ac('M10.7 6.7L12 9.4L13.3 6.7M16.1 13.7L14.2 13.3L15.1 15.8M7.9 13.7L9.8 13.3L8.9 15.8')}</>,
   // Handwheel: DIN 950 3-spoke circular rim wheel with center keyed hub and revolving crank handle.
   'cad-handwheel': <><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" strokeWidth={2.2} /><circle cx="12" cy="12" r="2.7" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><path d="M12 3.8v5.5M5.1 16l4.7-2.7M18.9 16l-4.7-2.7" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" /><circle cx="18.2" cy="6.2" r="2.2" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.5} /></>,
+  // Eye bolt: DIN 580 forged shoulder lifting eye ring with collar and threaded stud shank.
+  'cad-eye-bolt': <><circle cx="12" cy="8.2" r="5.2" fill="none" stroke="currentColor" strokeWidth={2.2} /><circle cx="12" cy="8.2" r="2.7" fill="none" stroke="var(--accent)" strokeWidth={1.1} /><rect x="7.8" y="13.2" width="8.4" height="3.2" rx="0.8" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><path d="M10 16.4v4.2l1 1h2l1-1v-4.2" fill="currentColor" fillOpacity={TONE.left} stroke="currentColor" strokeWidth={1.3} strokeLinejoin="round" /></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

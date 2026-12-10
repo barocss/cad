@@ -71,6 +71,10 @@ const RATCHET_HAND_CHOICE_OPTIONS = [
   { value: 'ccw', label: 'CCW (standard)' },
   { value: 'cw', label: 'CW (reversed)' },
 ] as const;
+const EYE_BOLT_STYLE_OPTIONS = [
+  { value: 'bolt', label: 'DIN 580 Eye Bolt (stud)' },
+  { value: 'nut', label: 'DIN 582 Eye Nut (bored)' },
+] as const;
 const FRAME_CORNERS_OPTIONS = [
   { value: 'mitre', label: 'Mitre' },
   { value: 'butt', label: 'Butt' },
@@ -597,6 +601,40 @@ export function editFieldsMechanical(
         number('handleDiameter', 'Handle grip Ø', 'mm', (n, ctx) => ctx.num((n as H).handleDiameter ?? 14), (n, handleDiameter) => ({ ...(n as H), handleDiameter }));
       }
       number('rotation', 'Rotation', '°', n => (n as H).rotation ?? 0, (n, rotation) => ({ ...(n as H), rotation }));
+      return out;
+    }
+    case 'eye-bolt': {
+      type E = Extract<ModelNode, { kind: 'eye-bolt' }>;
+      out.push({
+        kind: 'choice',
+        key: 'style',
+        label: 'Style',
+        options: EYE_BOLT_STYLE_OPTIONS,
+        get: n => self<E>(n).style ?? 'bolt',
+        set: (n, v) => {
+          const cur = self<E>(n);
+          const style = v === 'nut' ? 'nut' as const : 'bolt' as const;
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style === 'bolt'
+              ? { shankDiameter: cur.shankDiameter ?? 12, shankLength: cur.shankLength ?? 22 }
+              : { boreDiameter: cur.boreDiameter ?? 10, boreDepth: cur.boreDepth ?? 10 }),
+          });
+        },
+      });
+      number('eyeInnerDiameter', 'Eye inner Ø', 'mm', (n, ctx) => ctx.num((n as E).eyeInnerDiameter), (n, eyeInnerDiameter) => ({ ...(n as E), eyeInnerDiameter }));
+      number('ringDiameter', 'Ring thickness', 'mm', (n, ctx) => ctx.num((n as E).ringDiameter), (n, ringDiameter) => ({ ...(n as E), ringDiameter }));
+      number('shoulderDiameter', 'Shoulder Ø', 'mm', (n, ctx) => ctx.num((n as E).shoulderDiameter), (n, shoulderDiameter) => ({ ...(n as E), shoulderDiameter }));
+      number('shoulderHeight', 'Shoulder height', 'mm', (n, ctx) => ctx.num((n as E).shoulderHeight), (n, shoulderHeight) => ({ ...(n as E), shoulderHeight }));
+      if ((node.style ?? 'bolt') === 'bolt') {
+        number('shankDiameter', 'Shank Ø', 'mm', (n, ctx) => ctx.num((n as E).shankDiameter ?? 12), (n, shankDiameter) => ({ ...(n as E), shankDiameter }));
+        number('shankLength', 'Shank length', 'mm', (n, ctx) => ctx.num((n as E).shankLength ?? 22), (n, shankLength) => ({ ...(n as E), shankLength }));
+      } else {
+        number('boreDiameter', 'Base bore Ø', 'mm', (n, ctx) => ctx.num((n as E).boreDiameter ?? 10), (n, boreDiameter) => ({ ...(n as E), boreDiameter }));
+        number('boreDepth', 'Bore depth', 'mm', (n, ctx) => ctx.num((n as E).boreDepth ?? 10), (n, boreDepth) => ({ ...(n as E), boreDepth }));
+      }
+      number('rotation', 'Rotation', '°', n => (n as E).rotation ?? 0, (n, rotation) => ({ ...(n as E), rotation }));
       return out;
     }
     case 'cam': {
