@@ -395,37 +395,35 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
       ) : tab === 'heatsink' ? (
         <div className="flex flex-col gap-2.5">
           <InspectorSection title="Plate-Fin Heatsink Geometry &amp; Load">
-            <div className="grid grid-cols-2 gap-1.5">
-              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
-                <span>Material</span>
-                <NativeSelect
-                  value={hsMaterial}
-                  onChange={(e) => setHsMaterial(e.target.value as HeatSinkMaterialId)}
-                  className="h-7 text-[11px]"
-                >
-                  {HEATSINK_MATERIAL_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </label>
+            <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+              <span>Material</span>
+              <NativeSelect
+                value={hsMaterial}
+                onChange={(e) => setHsMaterial(e.target.value as HeatSinkMaterialId)}
+                className="h-7 text-[11px]"
+              >
+                {HEATSINK_MATERIAL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
 
-              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
-                <span>Convection</span>
-                <NativeSelect
-                  value={convectionMode}
-                  onChange={(e) => setConvectionMode(e.target.value as 'natural' | 'forced')}
-                  className="h-7 text-[11px]"
-                >
-                  {CONVECTION_MODE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </label>
-            </div>
+            <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+              <span>Convection</span>
+              <NativeSelect
+                value={convectionMode}
+                onChange={(e) => setConvectionMode(e.target.value as 'natural' | 'forced')}
+                className="h-7 text-[11px]"
+              >
+                {CONVECTION_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
 
             <div className="grid grid-cols-3 gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -695,10 +693,15 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
                 <MetricCard
                   label="Rated Power"
                   value={`${(gearResult.ratedPowerW / 1000).toFixed(2)} kW`}
+                  wide
                 />
                 <MetricCard
                   label="Governing Mode"
-                  value={gearResult.governingMode}
+                  value={gearResult.governingMode
+                    .split('-')
+                    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                    .join(' ')}
+                  wide
                 />
               </MetricGrid>
             </InspectorSection>

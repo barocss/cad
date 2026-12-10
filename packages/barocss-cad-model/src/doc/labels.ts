@@ -72,6 +72,7 @@ function memberLength(node: Extract<ModelNode, { kind: 'frame-member' }>): strin
 }
 
 export function featureLabel(node: ModelNode, index: number, nodes: readonly ModelNode[]): string {
+  if (!node) return `Feature ${index + 1}`;
   const n = (v: Dim) => formatDim(v, fmt);
   const dia = (r: Dim) => typeof r === 'number' ? fmt(r * 2) : isDimLinear(r) && Math.abs((r.scale ?? 1) - 0.5) <= 1e-12 && !r.offset ? r.parameter : formatDim(r, fmt);
   if ('made' in node && node.made) return shapeLabel(node.made);
