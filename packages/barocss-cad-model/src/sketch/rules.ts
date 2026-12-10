@@ -142,6 +142,16 @@ const pairRule = (kind: SketchRule['kind'], a: number, b: number) => (r: SketchR
   r.kind === kind && 'b' in r && ((r.a === a && r.b === b) || (r.a === b && r.b === a));
 
 const tangentSelectionHint = 'Select two adjacent segments with an arc, a straight edge or arc and a circle, or two circles';
+const ERR_ALREADY_EQUAL: EditResult = { ok: false, reason: 'Already equal' };
+const ERR_TANGENT_HINT: EditResult = { ok: false, reason: tangentSelectionHint };
+const ERR_DIM_POSITIVE: EditResult = { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
+const ERR_PATTERN_MISSING: EditResult = { ok: false, reason: 'Pattern copy no longer exists on this outline', classification: 'invalid' };
+const ERR_AXIS_DIAM_MIN: EditResult = { ok: false, reason: 'An axis diameter must be at least 0.002 mm', classification: 'invalid' };
+const ERR_GAP_POSITIVE: EditResult = { ok: false, reason: 'A circumference gap must be greater than 0', classification: 'invalid' };
+const ERR_GAP_TARGET: EditResult = { ok: false, reason: 'Measure a circumference gap from a horizontal or vertical edge whose perpendicular foot lies strictly inside the edge, to a circle clear of the edge', classification: 'invalid' };
+const ERR_CIRCLE_EDGE_TARGET: EditResult = { ok: false, reason: 'Measure a circle from a horizontal or vertical edge (or from a point)', classification: 'invalid' };
+const ERR_UNKNOWN_DIM: EditResult = { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+const ERR_ANGLE_RANGE: EditResult = { ok: false, reason: 'An angle must be between 0° and 180° (use Parallel for 0° or 180°)', classification: 'invalid' };
 
 function selectedTangentJoint(s: Polygon, picks: readonly SketchPick[]): number | null {
   const n = s.points.length;
@@ -305,11 +315,11 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
     case 'equal': {
       if (arcs.length) {
         const pairs = arcs.slice(1).map(b => pairOf(arcs[0], b)).filter(p => !(s.equalRadii ?? []).some(q => samePair(p, q)));
-        if (!pairs.length) return { ok: false, reason: 'Already equal' };
+        if (!pairs.length) return ERR_ALREADY_EQUAL;
         return checkEdit({ ...s, hv, equalRadii: [...(s.equalRadii ?? []), ...pairs] }, s, `Equal radius ${list(arcs.map(i => edgeName(s, i)))}`);
       }
       const added = lines.slice(1).filter(b => !hasRule(s, pairRule('equal', lines[0], b))).map((b): SketchRule => ({ kind: 'equal', a: lines[0], b }));
-      if (!added.length) return { ok: false, reason: 'Already equal' };
+      if (!added.length) return ERR_ALREADY_EQUAL;
       return checkEdit({ ...s, hv, rules: [...rules, ...added] }, s, `Equal length ${list(lines.map(i => edgeName(s, i)))}`);
     }
     case 'symmetric':
@@ -321,7 +331,7 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
     }
     case 'tangent': {
       const joint = selectedTangentJoint(s, picks);
-      if (joint === null) return { ok: false, reason: tangentSelectionHint };
+      if (joint === null) return ERR_TANGENT_HINT;
       const tangents = [...(s.tangents ?? []), joint].sort((a, b) => a - b);
       return checkEdit({ ...s, hv, tangents }, s, `Tangent at point ${joint + 1}`);
     }
@@ -512,9 +522,9 @@ function editDimension(
   const s = maybeScaleFirstDimension(originalS, key, value, options?.autoScale !== false);
   const pk = parsePatternCopyKey(key);
   if (pk) {
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
+    if (!Number.isFinite(value) || value < 0.001) return ERR_DIM_POSITIVE;
     const a = s.points[pk.a], dc = findDerivedPatternCircle(s, pk.pattern, pk.ordinal);
-    if (!a || !dc) return { ok: false, reason: 'Pattern copy no longer exists on this outline', classification: 'invalid' };
+    if (!a || !dc) return ERR_PATTERN_MISSING;
     const axis: 0 | 1 = pk.kind === 'pcdx' ? 0 : 1;
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
     const match = (r: SketchRule) => r.kind === pk.kind && r.a === pk.a && r.pattern === pk.pattern && r.ordinal === pk.ordinal;
@@ -527,7 +537,7 @@ function editDimension(
   }
   const ad = parseAxisDiameterKey(key);
   if (ad) {
-    if (!Number.isFinite(value) || value < AXIS_DIAMETER_MIN_MM) return { ok: false, reason: 'An axis diameter must be at least 0.002 mm', classification: 'invalid' };
+    if (!Number.isFinite(value) || value < AXIS_DIAMETER_MIN_MM) return ERR_AXIS_DIAM_MIN;
     const geom = axisDiameterGeometry(s, ad.point, ad.axis);
     if (!geom) return { ok: false, reason: `Point ${ad.point + 1} lies on the ${ad.axis.toUpperCase()} revolution axis — select a point off the axis`, classification: 'invalid' };
     const what = `${dimensionLabel(s, key)} = Ø${round(value)}`, base = { ...s, hv: hvOf(s) };
@@ -540,9 +550,9 @@ function editDimension(
   const l = parseLinkKey(key);
   if (l) {
     if (l.kind === 'cgap') {
-      if (!Number.isFinite(value) || value < EDGE_CIRCLE_GAP_MIN_MM) return { ok: false, reason: 'A circumference gap must be greater than 0', classification: 'invalid' };
+      if (!Number.isFinite(value) || value < EDGE_CIRCLE_GAP_MIN_MM) return ERR_GAP_POSITIVE;
       const geom = edgeCircleGapGeometry(s, l.edge, l.j);
-      if (!geom) return { ok: false, reason: 'Measure a circumference gap from a horizontal or vertical edge whose perpendicular foot lies strictly inside the edge, to a circle clear of the edge', classification: 'invalid' };
+      if (!geom) return ERR_GAP_TARGET;
       if ((s.rules ?? []).some(r => r.kind === 'cedge' && r.edge === l.edge && r.circle === l.j)) {
         return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a centre distance constraint — remove it before adding a circumference gap`, classification: 'inconsistent' };
       }
@@ -553,8 +563,8 @@ function editDimension(
       const rules = upsertRule(s.rules, match, { kind: 'cgap', edge: l.edge, circle: l.j, axis: geom.axis, side, value });
       return checkEdit({ ...base, rules }, originalS, what);
     }
-    if (dimensionValue(s, key) === null) return { ok: false, reason: l.kind === 'cedge' ? 'Measure a circle from a horizontal or vertical edge (or from a point)' : 'Unknown dimension', classification: 'invalid' };
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
+    if (dimensionValue(s, key) === null) return l.kind === 'cedge' ? ERR_CIRCLE_EDGE_TARGET : ERR_UNKNOWN_DIM;
+    if (!Number.isFinite(value) || value < 0.001) return ERR_DIM_POSITIVE;
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
     if (l.kind === 'cedge') {
       if ((s.rules ?? []).some(r => r.kind === 'cgap' && r.edge === l.edge && r.circle === l.j)) {
@@ -568,23 +578,23 @@ function editDimension(
   }
   const c = parseCircleKey(key);
   if (c) {
-    if (!s.circles?.[c.j] || (c.kind !== 'cdia' && !s.points[c.a])) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
-    if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
+    if (!s.circles?.[c.j] || (c.kind !== 'cdia' && !s.points[c.a])) return ERR_UNKNOWN_DIM;
+    if (!Number.isFinite(value) || value < 0.001) return ERR_DIM_POSITIVE;
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
     if (c.kind === 'cdia') return checkEdit({ ...base, circles: s.circles.map((x, j) => j === c.j ? { ...x, r: value / 2 } : x) }, originalS, what);
     const rules = upsertRule(s.rules, r => r.kind === c.kind && r.a === c.a && r.circle === c.j, { kind: c.kind, a: c.a, circle: c.j, value });
     return checkEdit({ ...base, rules }, originalS, what);
   }
-  const d = parseKey(key); if (!d) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+  const d = parseKey(key); if (!d) return ERR_UNKNOWN_DIM;
   if (d.kind === 'ang') {
-    if (!isLine(s, d.a) || !isLine(s, d.b) || d.a === d.b) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
-    if (!Number.isFinite(value) || value <= 0 || value >= 180) return { ok: false, reason: 'An angle must be between 0° and 180° (use Parallel for 0° or 180°)', classification: 'invalid' };
+    if (!isLine(s, d.a) || !isLine(s, d.b) || d.a === d.b) return ERR_UNKNOWN_DIM;
+    if (!Number.isFinite(value) || value <= 0 || value >= 180) return ERR_ANGLE_RANGE;
     const rules = upsertRule(s.rules, r => r.kind === 'angle' && r.a === d.a && r.b === d.b, { kind: 'angle', a: d.a, b: d.b, value });
     return checkEdit({ ...s, hv: hvOf(s), rules }, originalS, `${dimensionLabel(s, key)} = ${round(value)}°`);
   }
-  if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
-  if ('a' in d && (!s.points[d.a] || !s.points[d.b] || d.a === d.b)) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
-  if ('i' in d && (d.i >= s.points.length || (d.kind === 'rad') !== isArc(s, d.i))) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
+  if (!Number.isFinite(value) || value < 0.001) return ERR_DIM_POSITIVE;
+  if ('a' in d && (!s.points[d.a] || !s.points[d.b] || d.a === d.b)) return ERR_UNKNOWN_DIM;
+  if ('i' in d && (d.i >= s.points.length || (d.kind === 'rad') !== isArc(s, d.i))) return ERR_UNKNOWN_DIM;
   const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
   if ('a' in d) {
     const kind = ruleKind[d.kind];
