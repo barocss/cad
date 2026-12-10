@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeWayWignerDecayPowerMw,
+  computeWayWignerIntegratedEnergyGj,
+  analyzeNuclearDecayHeat,
+  type NuclearDecayHeatInput,
+  type NuclearDecayHeatResult,
+} from './analysis/nuclear-decay-heat-way-wigner.js';
