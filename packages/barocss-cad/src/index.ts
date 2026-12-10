@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateTwoCompartmentConcentration,
+  analyzeTwoCompartmentPk,
+  type TwoCompartmentPkInput,
+  type TwoCompartmentPkResult,
+} from './analysis/biomedical-drug-pk-two-compartment.js';
