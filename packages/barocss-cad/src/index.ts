@@ -2116,3 +2116,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  lookupIeee519TddLimitPct,
+  analyzePassiveHarmonicFilter,
+  type HarmonicComponent,
+  type HarmonicFilterInput,
+  type HarmonicOrderEvaluation,
+  type HarmonicFilterResult,
+} from './analysis/harmonic-filter-ieee519.js';
