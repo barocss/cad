@@ -25,13 +25,28 @@ import {
   getRobotDhPreset,
   type RobotDhPresetId,
 } from './roboticsDhPanelModel';
+import {
+  INDUCTION_MOTOR_PRESETS,
+  SOLENOID_PRESETS,
+  VOICE_COIL_PRESETS,
+  evaluateMotorPanel,
+  evaluateSolenoidPanel,
+  evaluateVoiceCoilPanel,
+  getInductionMotorPreset,
+  getSolenoidPreset,
+  getVoiceCoilPreset,
+  type InductionMotorPresetId,
+  type SolenoidPresetId,
+  type VoiceCoilPresetId,
+} from './roboticsMotorActuatorModel';
 
 export interface RoboticsUrdfIkLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type RoboticsLabTab = 'urdf-ik' | 'dh-jacobian';
+type RoboticsLabTab = 'urdf-ik' | 'dh-jacobian' | 'actuators';
+type ActuatorMode = 'solenoid' | 'vca';
 
 export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps) {
   const [tab, setTab] = useState<RoboticsLabTab>('urdf-ik');
@@ -76,6 +91,100 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
     }
   }, [dhPresetId, jointValues, payloadForceZN, lateralForceXN]);
 
+  // Induction motor & electromagnetic actuators state (#3083)
+  const initMotor = INDUCTION_MOTOR_PRESETS[0];
+  const [motorPresetId, setMotorPresetId] = useState<InductionMotorPresetId>(initMotor.id);
+  const [motorVoltageV, setMotorVoltageV] = useState<number>(initMotor.input.lineVoltageV);
+  const [motorFreqHz, setMotorFreqHz] = useState<number>(initMotor.input.frequencyHz);
+  const [motorPoles, setMotorPoles] = useState<number>(initMotor.input.poles);
+  const [motorSlipPct, setMotorSlipPct] = useState<number>(Number((initMotor.input.slip * 100).toFixed(2)));
+
+  const [actuatorMode, setActuatorMode] = useState<ActuatorMode>('solenoid');
+  const initSol = SOLENOID_PRESETS[0];
+  const [solPresetId, setSolPresetId] = useState<SolenoidPresetId>(initSol.id);
+  const [solVoltageV, setSolVoltageV] = useState<number>(initSol.input.supplyVoltageV ?? 24);
+  const [solAirGapMm, setSolAirGapMm] = useState<number>(Number((initSol.input.airGapM * 1000).toFixed(2)));
+  const [solDutyPct, setSolDutyPct] = useState<number>(Math.round((initSol.input.dutyCycle ?? 1) * 100));
+
+  const initVca = VOICE_COIL_PRESETS[0];
+  const [vcaPresetId, setVcaPresetId] = useState<VoiceCoilPresetId>(initVca.id);
+  const [vcaCurrentA, setVcaCurrentA] = useState<number>(initVca.input.currentA);
+  const [vcaMassG, setVcaMassG] = useState<number>(Math.round(initVca.input.movingMassKg * 1000));
+
+  const selectMotorPreset = (nextId: InductionMotorPresetId) => {
+    const p = getInductionMotorPreset(nextId);
+    setMotorPresetId(p.id);
+    setMotorVoltageV(p.input.lineVoltageV);
+    setMotorFreqHz(p.input.frequencyHz);
+    setMotorPoles(p.input.poles);
+    setMotorSlipPct(Number((p.input.slip * 100).toFixed(2)));
+  };
+
+  const selectSolenoidPreset = (nextId: SolenoidPresetId) => {
+    const p = getSolenoidPreset(nextId);
+    setSolPresetId(p.id);
+    setSolVoltageV(p.input.supplyVoltageV ?? 24);
+    setSolAirGapMm(Number((p.input.airGapM * 1000).toFixed(2)));
+    setSolDutyPct(Math.round((p.input.dutyCycle ?? 1) * 100));
+  };
+
+  const selectVcaPreset = (nextId: VoiceCoilPresetId) => {
+    const p = getVoiceCoilPreset(nextId);
+    setVcaPresetId(p.id);
+    setVcaCurrentA(p.input.currentA);
+    setVcaMassG(Math.round(p.input.movingMassKg * 1000));
+  };
+
+  const motorEval = useMemo(() => {
+    try {
+      const base = getInductionMotorPreset(motorPresetId).input;
+      return evaluateMotorPanel({
+        ...base,
+        lineVoltageV: Math.max(50, motorVoltageV),
+        frequencyHz: Math.max(10, motorFreqHz),
+        poles: Math.max(2, Math.round(motorPoles / 2) * 2),
+        slip: Math.min(1, Math.max(0.005, motorSlipPct / 100)),
+      });
+    } catch {
+      return null;
+    }
+  }, [motorPresetId, motorVoltageV, motorFreqHz, motorPoles, motorSlipPct]);
+
+  const motorCurveUri = useMemo(
+    () =>
+      motorEval
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(motorEval.torqueSpeedCurveSvg)}`
+        : '',
+    [motorEval],
+  );
+
+  const solenoidEval = useMemo(() => {
+    try {
+      const base = getSolenoidPreset(solPresetId).input;
+      return evaluateSolenoidPanel({
+        ...base,
+        supplyVoltageV: Math.max(1, solVoltageV),
+        airGapM: Math.max(0.0002, solAirGapMm / 1000),
+        dutyCycle: Math.min(1, Math.max(0.05, solDutyPct / 100)),
+      });
+    } catch {
+      return null;
+    }
+  }, [solPresetId, solVoltageV, solAirGapMm, solDutyPct]);
+
+  const vcaEval = useMemo(() => {
+    try {
+      const base = getVoiceCoilPreset(vcaPresetId).input;
+      return evaluateVoiceCoilPanel({
+        ...base,
+        currentA: Math.max(0.1, vcaCurrentA),
+        movingMassKg: Math.max(0.005, vcaMassG / 1000),
+      });
+    } catch {
+      return null;
+    }
+  }, [vcaPresetId, vcaCurrentA, vcaMassG]);
+
   const loadPose = (next: RobotPosePreset) => {
     setPreset(next);
     onCommit(buildRoboticsArmStudioDoc(next), true);
@@ -107,7 +216,14 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
           onClick={() => setTab('dh-jacobian')}
           cadTabId="robotics-dh-jacobian"
         >
-          DH Jacobian
+          DH
+        </DockTab>
+        <DockTab
+          active={tab === 'actuators'}
+          onClick={() => setTab('actuators')}
+          cadTabId="robotics-actuators"
+        >
+          Actuators
         </DockTab>
       </DockTabs>
 
@@ -168,7 +284,7 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
             </div>
           )}
         </div>
-      ) : (
+      ) : tab === 'dh-jacobian' ? (
         <div className="flex flex-col gap-2.5" data-robotics-dh-panel="true">
           <InspectorSection title="Denavit-Hartenberg Manipulator &amp; Wrench">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -289,6 +405,322 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
               </InspectorSection>
             </>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-robotics-actuators-panel="true">
+          <InspectorSection
+            title="3-Phase Induction Motor (Steinmetz)"
+            meta={
+              motorEval && (
+                <Badge
+                  variant={motorEval.result.efficiencyPct >= 82 ? 'secondary' : 'warn'}
+                  className="font-mono text-[10px]"
+                >
+                  η {motorEval.result.efficiencyPct.toFixed(1)}%
+                </Badge>
+              )
+            }
+          >
+            <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+              <span>Motor Preset</span>
+              <NativeSelect
+                value={motorPresetId}
+                onChange={e => selectMotorPreset(e.target.value as InductionMotorPresetId)}
+                className="h-7 text-[11px]"
+              >
+                {INDUCTION_MOTOR_PRESETS.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Line V_LL (V)</span>
+                <Input
+                  type="number"
+                  min="100"
+                  step="10"
+                  value={motorVoltageV}
+                  onChange={e => setMotorVoltageV(Math.max(50, Number(e.target.value) || 50))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Freq (Hz)</span>
+                <Input
+                  type="number"
+                  min="10"
+                  step="10"
+                  value={motorFreqHz}
+                  onChange={e => setMotorFreqHz(Math.max(10, Number(e.target.value) || 50))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Poles</span>
+                <Input
+                  type="number"
+                  min="2"
+                  max="12"
+                  step="2"
+                  value={motorPoles}
+                  onChange={e => setMotorPoles(Math.max(2, Number(e.target.value) || 4))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Slip (%)</span>
+                <Input
+                  type="number"
+                  min="0.5"
+                  max="50"
+                  step="0.5"
+                  value={motorSlipPct}
+                  onChange={e => setMotorSlipPct(Math.max(0.5, Number(e.target.value) || 3))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+
+            {motorEval && (
+              <>
+                <div className="overflow-hidden rounded-md border border-[var(--line-soft)] bg-[#14171c]">
+                  <img
+                    src={motorCurveUri}
+                    alt="Induction motor Steinmetz torque-speed curve"
+                    className="block w-full"
+                  />
+                </div>
+                <MetricGrid>
+                  <MetricCard
+                    label="Shaft Power"
+                    value={`${(motorEval.result.shaftPowerW / 1000).toFixed(2)} kW`}
+                  />
+                  <MetricCard
+                    label="Rotor Speed"
+                    value={`${motorEval.result.rotorSpeedRpm.toFixed(0)} RPM`}
+                  />
+                  <MetricCard
+                    label="Shaft Torque"
+                    value={`${motorEval.result.shaftTorqueNm.toFixed(1)} N·m`}
+                  />
+                  <MetricCard
+                    label="Pull-Out T_max"
+                    value={`${motorEval.result.breakdownTorqueNm.toFixed(1)} N·m`}
+                  />
+                  <MetricCard
+                    label="Stator I₁ / PF"
+                    value={`${motorEval.result.statorCurrentA.toFixed(1)} A · ${motorEval.result.inputPowerFactor.toFixed(2)}`}
+                  />
+                  <MetricCard
+                    label="Start T / I"
+                    value={`${motorEval.result.startingTorqueNm.toFixed(0)} N·m · ${motorEval.result.startingCurrentA.toFixed(0)} A`}
+                  />
+                </MetricGrid>
+              </>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Electromagnetic Actuators"
+            meta={
+              actuatorMode === 'solenoid' && solenoidEval ? (
+                <Badge
+                  variant={
+                    solenoidEval.thermallySafe && solenoidEval.fillFactorFeasible
+                      ? solenoidEval.magneticallySaturated
+                        ? 'warn'
+                        : 'secondary'
+                      : 'destructive'
+                  }
+                  className="font-mono text-[10px]"
+                >
+                  {!solenoidEval.thermallySafe
+                    ? 'OVER-TEMP'
+                    : !solenoidEval.fillFactorFeasible
+                      ? 'FILL >65%'
+                      : solenoidEval.magneticallySaturated
+                        ? 'SATURATED'
+                        : 'SAFE'}
+                </Badge>
+              ) : vcaEval ? (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {vcaEval.peakAccelerationG.toFixed(1)} g
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant={actuatorMode === 'solenoid' ? 'secondary' : 'outline'}
+                onClick={() => setActuatorMode('solenoid')}
+                className="flex-1"
+              >
+                DC Solenoid
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={actuatorMode === 'vca' ? 'secondary' : 'outline'}
+                onClick={() => setActuatorMode('vca')}
+                className="flex-1"
+              >
+                Voice-Coil (VCA)
+              </Button>
+            </div>
+
+            {actuatorMode === 'solenoid' ? (
+              <>
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                  <span>Solenoid Preset</span>
+                  <NativeSelect
+                    value={solPresetId}
+                    onChange={e => selectSolenoidPreset(e.target.value as SolenoidPresetId)}
+                    className="h-7 text-[11px]"
+                  >
+                    {SOLENOID_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>Supply (V)</span>
+                    <Input
+                      type="number"
+                      min="1"
+                      step="2"
+                      value={solVoltageV}
+                      onChange={e => setSolVoltageV(Math.max(1, Number(e.target.value) || 12))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>Gap (mm)</span>
+                    <Input
+                      type="number"
+                      min="0.2"
+                      step="0.2"
+                      value={solAirGapMm}
+                      onChange={e => setSolAirGapMm(Math.max(0.2, Number(e.target.value) || 1))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>Duty (%)</span>
+                    <Input
+                      type="number"
+                      min="5"
+                      max="100"
+                      step="5"
+                      value={solDutyPct}
+                      onChange={e => setSolDutyPct(Math.min(100, Math.max(5, Number(e.target.value) || 50)))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                {solenoidEval && (
+                  <MetricGrid>
+                    <MetricCard label="Pull Force" value={`${solenoidEval.pullForceN.toFixed(1)} N`} />
+                    <MetricCard label="Air-Gap Flux B" value={`${solenoidEval.fluxDensityT.toFixed(2)} T`} />
+                    <MetricCard
+                      label="Coil Temp"
+                      value={`${solenoidEval.steadyStateCoilTempC.toFixed(1)} °C`}
+                    />
+                    <MetricCard
+                      label="Time Const τ"
+                      value={`${solenoidEval.electricalTimeConstantMs.toFixed(1)} ms`}
+                    />
+                    <MetricCard
+                      label="Current / Avg P"
+                      value={`${solenoidEval.operatingCurrentA.toFixed(2)} A · ${solenoidEval.averagePowerW.toFixed(1)} W`}
+                    />
+                    <MetricCard
+                      label="Cu Fill Factor"
+                      value={`${(solenoidEval.copperFillFactor * 100).toFixed(1)}%`}
+                    />
+                  </MetricGrid>
+                )}
+              </>
+            ) : (
+              <>
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                  <span>Voice-Coil Preset</span>
+                  <NativeSelect
+                    value={vcaPresetId}
+                    onChange={e => selectVcaPreset(e.target.value as VoiceCoilPresetId)}
+                    className="h-7 text-[11px]"
+                  >
+                    {VOICE_COIL_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Drive Current (A)</span>
+                    <Input
+                      type="number"
+                      min="0.1"
+                      step="0.5"
+                      value={vcaCurrentA}
+                      onChange={e => setVcaCurrentA(Math.max(0.1, Number(e.target.value) || 1))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Moving Mass (g)</span>
+                    <Input
+                      type="number"
+                      min="5"
+                      step="10"
+                      value={vcaMassG}
+                      onChange={e => setVcaMassG(Math.max(5, Number(e.target.value) || 50))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                {vcaEval && (
+                  <MetricGrid>
+                    <MetricCard label="Lorentz Force" value={`${vcaEval.lorentzForceN.toFixed(1)} N`} />
+                    <MetricCard
+                      label="Force Const K_f"
+                      value={`${vcaEval.forceConstantNPerA.toFixed(2)} N/A`}
+                    />
+                    <MetricCard
+                      label="Motor Const K_m"
+                      value={`${vcaEval.motorConstantNPerSqrtW.toFixed(2)} N/√W`}
+                    />
+                    <MetricCard
+                      label="Elec BW (-3dB)"
+                      value={`${vcaEval.electricalBandwidthHz.toFixed(0)} Hz`}
+                    />
+                    <MetricCard
+                      label="Peak Accel"
+                      value={`${vcaEval.peakAccelerationMs2.toFixed(1)} m/s²`}
+                    />
+                    <MetricCard
+                      label="Joule Power"
+                      value={`${vcaEval.powerDissipationW.toFixed(1)} W`}
+                    />
+                  </MetricGrid>
+                )}
+              </>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
