@@ -24,6 +24,7 @@ import {
 } from './precisionDrivesPanelModel';
 import { RackPinionSection } from './RackPinionSection';
 import { CamKinematicsSection } from './CamKinematicsSection';
+import { BoltGroupSplineSection } from './BoltGroupSplineSection';
 
 export interface PrecisionDrivesLabPanelProps {
   readonly doc: StudioDoc;
@@ -34,6 +35,7 @@ type DrivesTab = 'cycloidal' | 'harmonic' | 'rack-pinion' | 'cam';
 
 export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelProps) {
   const [tab, setTab] = useState<DrivesTab>('cycloidal');
+  const [cycSubMode, setCycSubMode] = useState<'cycloidal' | 'bolt-spline'>('cycloidal');
 
   // Cycloidal Pin-Wheel Reducer state
   const initCyc = CYCLOIDAL_PRESETS[0];
@@ -159,6 +161,29 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
 
       {tab === 'cycloidal' ? (
         <div className="flex flex-col gap-2.5" data-cycloidal-drive-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={cycSubMode === 'cycloidal' ? 'secondary' : 'outline'}
+              onClick={() => setCycSubMode('cycloidal')}
+              data-cad-tab="drives-sub-cycloid"
+            >
+              Cycloidal
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={cycSubMode === 'bolt-spline' ? 'secondary' : 'outline'}
+              onClick={() => setCycSubMode('bolt-spline')}
+              data-cad-tab="drives-sub-bolt-spline"
+            >
+              Bolt &amp; Spline
+            </Button>
+          </div>
+          {cycSubMode === 'bolt-spline' ? (
+            <BoltGroupSplineSection />
+          ) : (
           <InspectorSection
             title="Cycloidal Pin-Wheel Reducer"
             meta={
@@ -305,6 +330,7 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
               </>
             )}
           </InspectorSection>
+          )}
         </div>
       ) : tab === 'harmonic' ? (
         <div className="flex flex-col gap-2.5" data-harmonic-drive-panel="true">
