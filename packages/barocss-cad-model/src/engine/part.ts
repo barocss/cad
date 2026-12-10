@@ -1306,6 +1306,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.end ? { end: node.end } : {}),
     };
+    case 'face-knurl': return {
+      ...at,
+      kind: 'face-knurl',
+      target: ref(node.parent),
+      face: node.face,
+      ...(node.pattern ? { pattern: node.pattern } : {}),
+      ...(node.mode ? { mode: node.mode } : {}),
+      ...(node.count !== undefined ? { count: node.count } : {}),
+      ...(node.depth !== undefined ? { depth: node.depth } : {}),
+      ...(node.helixAngle !== undefined ? { helixAngle: node.helixAngle } : {}),
+      ...(node.length !== undefined ? { length: node.length } : {}),
+      ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}),
+      ...(node.end ? { end: node.end } : {}),
+    };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
     case 'full-round': return { ...at, kind: 'full-round', target: ref(node.parent), faces: node.faces, ...(node.along ? { along: node.along } : {}), ...expectOf(node, node.faces) };
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,

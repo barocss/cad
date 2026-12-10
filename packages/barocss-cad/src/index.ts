@@ -545,6 +545,10 @@ export {
   type CrushRibProfile, type CrushRibBrepOptions, type CrushRibReport,
 } from './features/crush-rib.js';
 export {
+  buildKnurlSleeveBrep, FaceKnurlError,
+  type KnurlPattern, type KnurlMode, type KnurlSleeveOptions, type KnurlReport,
+} from './features/face-knurl.js';
+export {
   extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
   type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
   type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,

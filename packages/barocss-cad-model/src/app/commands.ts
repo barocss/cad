@@ -793,6 +793,75 @@ const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3
 const HOLLOW_DEFAULTS: Values = { t: 2, h: 0.5, drain: 4 };
 const LATTICE_DEFAULTS: Values = { kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 };
 const FACE_THREAD_FALLBACK_DEFAULTS: Values = { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '' };
+const FACE_KNURL_PATTERN_OPTIONS = [
+  { value: 'diamond', label: 'Diamond (RGE)' },
+  { value: 'straight', label: 'Straight (RAA)' },
+  { value: 'diagonal-right', label: 'Diagonal R (RBL)' },
+  { value: 'diagonal-left', label: 'Diagonal L (RBR)' },
+] as const;
+const FACE_KNURL_MODE_OPTIONS = [
+  { value: 'raised', label: 'Raised (proud)' },
+  { value: 'cut', label: 'Cut (flush OD)' },
+] as const;
+const FACE_KNURL_END_OPTIONS = [
+  { value: '+', label: 'The + end' },
+  { value: '-', label: 'The − end' },
+] as const;
+const FACE_KNURL_FIELDS: readonly Field[] = [
+  { key: 'pattern', label: 'Pattern', kind: 'choice', options: FACE_KNURL_PATTERN_OPTIONS },
+  { key: 'mode', label: 'Mode', kind: 'choice', options: FACE_KNURL_MODE_OPTIONS },
+  { key: 'count', label: 'Teeth', kind: 'count', min: 8, max: 64 },
+  { key: 'depth', label: 'Depth', kind: 'mm', min: 0.15, max: 3, step: 0.1 },
+  { key: 'helixAngle', label: 'Helix angle', kind: 'deg', min: 15, max: 45, step: 5, when: (v: Values) => v.pattern !== 'straight' },
+  { key: 'len', label: 'Length (0: auto)', kind: 'mm', min: 0, step: 1 },
+  { key: 'startOffset', label: 'Start offset', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'end', label: 'From', kind: 'choice', options: FACE_KNURL_END_OPTIONS },
+];
+const FACE_KNURL_DEFAULTS: Values = {
+  pattern: 'diamond',
+  mode: 'raised',
+  count: 24,
+  depth: 0.6,
+  helixAngle: 30,
+  len: 0,
+  startOffset: 1,
+  end: '+',
+};
+
+function knurlFaceOf(ctx: Ctx) {
+  const t = threadFaceOf(ctx);
+  if (typeof t === 'string') return 'Pick one external cylindrical face (shaft, knob, or grip ring) to knurl.';
+  if (!t.external) return 'Knurling requires an external cylindrical face, not an internal hole.';
+  return t;
+}
+
+function buildFaceKnurl(ctx: Ctx, v: Values): StudioDoc {
+  const t = knurlFaceOf(ctx);
+  if (typeof t === 'string') throw refusal('VALUE', t);
+  const pattern = (v.pattern === 'straight' || v.pattern === 'diagonal-right' || v.pattern === 'diagonal-left' ? v.pattern : 'diamond') as 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left';
+  const mode = v.mode === 'cut' ? 'cut' as const : 'raised' as const;
+  const count = Math.max(8, Math.min(64, Math.round(Number(v.count ?? 24))));
+  const depth = Number(v.depth ?? 0.6);
+  const helixAngle = Math.max(15, Math.min(45, Number(v.helixAngle ?? 30)));
+  const len = Number(v.len ?? 0);
+  const startOffset = Math.max(0, Number(v.startOffset ?? 1));
+  const end = v.end === '-' ? '-' as const : '+' as const;
+  if (!(depth > 0)) throw refusal('VALUE', 'Give a positive knurl depth.');
+  const node: ModelNode = {
+    kind: 'face-knurl',
+    parent: refOf(t.body),
+    face: t.face,
+    pattern,
+    mode,
+    count,
+    depth,
+    ...(pattern !== 'straight' && helixAngle !== 30 ? { helixAngle } : {}),
+    ...(len > 0 ? { length: len } : {}),
+    ...(startOffset !== 1 ? { startOffset } : {}),
+    ...(end === '-' ? { end } : {}),
+  };
+  return withNode(ctx.doc, node);
+}
 const FACE_DOME_SHAPE_OPTIONS = [
   { value: 'elliptical', label: 'Elliptical' },
   { value: 'spherical', label: 'Spherical' },
@@ -1467,6 +1536,56 @@ const allCommands: Command[] = [
       ];
     },
     build: buildCrushRib,
+  },
+  {
+    id: 'face-knurl', label: 'Knurl', icon: 'cad-knurl',
+    hint: 'Machine a DIN 82 diamond, straight, or diagonal helical knurling pattern on a picked external cylindrical face',
+    group: 'modify', keywords: 'knurl knurling diamond straight diagonal grip texture knob thumbscrew din 82',
+    available: ctx => { const t = knurlFaceOf(ctx); return typeof t === 'string' ? no(t) : ok; },
+    fields: () => FACE_KNURL_FIELDS,
+    defaults: () => ({ ...FACE_KNURL_DEFAULTS }),
+    handles: (ctx, v) => {
+      const t = knurlFaceOf(ctx); if (typeof t === 'string') return [];
+      const pick = ctx.selection.faces[0];
+      const ax = roundFaceAxis(t.body.mesh, pick.face);
+      if (!ax) return [];
+      const m = t.body.mesh, P = m.positions;
+      let tMin = Infinity, tMax = -Infinity;
+      for (let i = 0; i < m.faceOfVertex.length; i++) {
+        if (m.faceOfVertex[i] !== pick.face) continue;
+        const s = (P[3 * i] - ax.point[0]) * ax.dir[0] + (P[3 * i + 1] - ax.point[1]) * ax.dir[1] + (P[3 * i + 2] - ax.point[2]) * ax.dir[2];
+        if (s < tMin) tMin = s;
+        if (s > tMax) tMax = s;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return [];
+      const fromPlus = v.end !== '-';
+      const faceSpan = Math.max(0, tMax - tMin);
+      const rawLen = Number(v.len ?? 0);
+      const startOff = Math.max(0, Number(v.startOffset ?? 1));
+      const shownLen = Number.isFinite(rawLen) && rawLen > 0 ? Math.min(rawLen, Math.max(0, faceSpan - startOff)) : Math.max(0, faceSpan - 2 * startOff);
+      const sAt = fromPlus ? tMax - startOff - shownLen : tMin + startOff + shownLen;
+      const dir: V3 = fromPlus ? [-ax.dir[0], -ax.dir[1], -ax.dir[2]] : [ax.dir[0], ax.dir[1], ax.dir[2]];
+      const ref: V3 = Math.abs(ax.dir[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const rx = ref[1] * ax.dir[2] - ref[2] * ax.dir[1];
+      const ry = ref[2] * ax.dir[0] - ref[0] * ax.dir[2];
+      const rz = ref[0] * ax.dir[1] - ref[1] * ax.dir[0];
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      const at: V3 = [
+        ax.point[0] + ax.dir[0] * sAt + (rx / rLen) * t.radius,
+        ax.point[1] + ax.dir[1] * sAt + (ry / rLen) * t.radius,
+        ax.point[2] + ax.dir[2] * sAt + (rz / rLen) * t.radius,
+      ];
+      return [{ key: 'len', at, dir, min: 0, max: faceSpan > 0 ? r1(faceSpan) : undefined, step: 0.5 }];
+    },
+    steps: (ctx, v) => {
+      const t = knurlFaceOf(ctx);
+      if (typeof t === 'string') return [{ label: 'Face', text: t, done: false }];
+      return [
+        { label: 'Face', text: `External cylinder Ø${+(2 * t.radius).toFixed(2)} mm`, done: true },
+        { label: 'Knurl', text: `${String(v.pattern ?? 'diamond')} · ${v.count ?? 24} teeth · ${v.depth ?? 0.6} mm (${v.mode === 'cut' ? 'cut' : 'raised'})`, done: true },
+      ];
+    },
+    build: buildFaceKnurl,
   },
   {
     id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round the picked flat top of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',

@@ -1114,6 +1114,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
   | { kind: 'face-dome'; parent: BodyRef; face: string; height: Dim; shape?: 'elliptical' | 'spherical'; direction?: 'convex' | 'concave'; inset?: Dim; continuous?: boolean }
   | { kind: 'crush-rib'; parent: BodyRef; face: string; count?: number; profile?: 'pointed' | 'flat'; height?: Dim; width?: Dim; leadIn?: Dim; length?: Dim; startOffset?: Dim; angle?: number; end?: '+' | '-' }
+  | { kind: 'face-knurl'; parent: BodyRef; face: string; pattern?: 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left'; mode?: 'raised' | 'cut'; count?: number; depth?: Dim; helixAngle?: number; length?: Dim; startOffset?: Dim; end?: '+' | '-' }
   | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate' | 'normal-offset' | 'resize-cylinder'; distance?: Dim; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim; radius?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
   | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean } & (
