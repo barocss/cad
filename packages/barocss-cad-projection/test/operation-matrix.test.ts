@@ -8,7 +8,7 @@ import {ORIGINAL_INPUT_SHA256 as blindInputSha256,BLIND_MODES,prepareBlindNative
 import {verifyFiniteNative as verifyPrismaticNative} from './operation-matrix-prismatic-native.mjs';
 import {verifyPrismaticTop} from './operation-matrix-prismatic.js';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
@@ -117,9 +117,24 @@ const cases = [
 ] as const;
 const camera = { position: [340,-420,300], target: [65,0,65], up: [0,0,1] } as const;
 const sizes = [{ width:900,height:700,padding:40,hiddenLines:false },{ width:320,height:240,padding:16,hiddenLines:false }] as const;
+const CONFORMANCE_ROOTS = [
+  '../barocss-cad/conformance',
+  '../barocss-cad-sheet/conformance',
+  '../barocss-cad-frames/conformance',
+  '../barocss-cad-parts/conformance',
+] as const;
+
+function resolveConformanceFile(file: string): string {
+  for (const rootDir of CONFORMANCE_ROOTS) {
+    const candidate = resolve(rootDir, file);
+    if (existsSync(candidate)) return candidate;
+  }
+  return resolve(CONFORMANCE_ROOTS[0], file);
+}
+
 const wire = (value: unknown) => JSON.stringify(value);
 function buildCase(item: typeof cases[number]) {
-  const bytes=readFileSync(resolve('../barocss-cad/conformance',item.file));assert.equal(createHash('sha256').update(bytes).digest('hex'),item.sha256);
+  const bytes=readFileSync(resolveConformanceFile(item.file));assert.equal(createHash('sha256').update(bytes).digest('hex'),item.sha256);
   const source=JSON.parse(bytes.toString()) as { id:string;input:{partDocument:CadPartDocument};expect:{outputs:ExpectedOutput[]} };
   const input=source.input.partDocument,before=wire(input);assert.equal(source.id,item.id);assert.equal(input.features.at(-1)!.kind,item.kind);assert.equal(input.features.at(-1)!.id,item.feature);
   const snapshot=evaluateCadPart(input,undefined,{profile:true});assert.equal(wire(input),before);assert.equal(snapshot.outputs.length,source.expect.outputs.length);assert.ok(snapshot.outputs.length>0);
@@ -187,7 +202,7 @@ const originalVariantCases = [
     "id": "r12-accept-l-bracket",
     "originalVariantKind": "sheet-contour",
     "file": "r12/accept-l-bracket.json",
-    "sha256": "961e5a90a2ea69d69b9a480ad8165cfbe322b1a9f2c1553d7498d4a4c277a45e",
+    "sha256": "288470b1cc8cabb31c8cf55ed06e0529880d6b9c85b81c997f345f702a33aca7",
     "qualifiedMembers": [
       {
         "id": "n0",
@@ -209,7 +224,7 @@ const originalVariantCases = [
   }
 ] as const;
 function buildOriginalCase(item: { readonly id: string; readonly file: string; readonly sha256: string; readonly qualifiedMembers: readonly { readonly id: string; readonly kind: string }[] }) {
-  const bytes = readFileSync(resolve('../barocss-cad/conformance', item.file));
+  const bytes = readFileSync(resolveConformanceFile(item.file));
   assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256);
   const source = JSON.parse(bytes.toString()) as { id: string; input: { partDocument: CadPartDocument }; expect: { outputs: ExpectedOutput[] } };
   const input = source.input.partDocument, before = wire(input);

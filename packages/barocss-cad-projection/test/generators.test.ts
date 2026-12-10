@@ -74,13 +74,14 @@ test('cam RIGHT keeps both complete exterior contours with and without fills', a
     for (const [actual, expected] of [[projection.right, [0, 1, 0]], [projection.up, [0, 0, 1]], [projection.toward, [1, 0, 0]]] as const) assert.ok(actual.every((value, k) => value === expected[k]));
     const svg = renderSvg(document, camRegressionRender), png = image(await renderPng(document, camRegressionRender));
     assert.match(svg, /<g fill="none" stroke="#1e2026" stroke-width="1.6">/); assert.doesNotMatch(svg, /stroke-dasharray/);
-    for (const [x, nativeId] of [[20, 'f_o0ev'], [-28, 'f_o28ev']] as const) {
+    for (const [x, expectedEdgeName] of [[20, 'f.dwell2#6|f.rise1#1~sil'], [-28, 'f.dwell1#6|f.return1#1~sil']] as const) {
       const pieces = projection.edges.flatMap(edge => edge.pieces).filter(piece => piece.visible && piece.ink !== false).flatMap(piece => piece.curve.kind === 'line' && Math.abs(piece.curve.a[0] - x) <= 1e-8 && Math.abs(piece.curve.b[0] - x) <= 1e-8 ? [{ lo: Math.min(piece.curve.a[1], piece.curve.b[1]), hi: Math.max(piece.curve.a[1], piece.curve.b[1]) }] : []).sort((a, b) => a.lo - b.lo);
       let end = 0;
       assert.ok(pieces.length > 0, `the complete exterior at projected x=${x} must have visible exact-line pieces`);
       for (const piece of pieces) { assert.ok(piece.lo <= end + 1e-8, 'the 8 mm exterior has no missing interval'); end = Math.max(end, piece.hi); }
       assert.ok(end >= 8 - 1e-8, 'the visible exterior reaches the upper cap');
-      const edgeGroups = [...svg.matchAll(new RegExp(`<g data-edge="${nativeId}~sil">([\\s\\S]*?)</g>`, 'g'))];
+      const escaped = expectedEdgeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const edgeGroups = [...svg.matchAll(new RegExp(`<g data-edge="${escaped}">([\\s\\S]*?)</g>`, 'g'))];
       const segments = edgeGroups.flatMap(group => [...group[1].matchAll(/d="M ([^"]+)"/g)].map(match => match[1].split(/[\sML]+/).filter(Boolean).map(Number)));
       for (let i = 1; i <= 15; i++) {
         const z = i / 2;
