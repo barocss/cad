@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeWellerSteinerPermeateFraction,
+  analyzeMembraneGasSeparation,
+  type GasMembraneInput,
+  type GasMembraneResult,
+} from './analysis/membrane-gas-separation.js';
