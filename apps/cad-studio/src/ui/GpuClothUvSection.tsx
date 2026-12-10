@@ -144,7 +144,7 @@ export function GpuClothUvSection() {
               )}
 
               {res.uvExpr && (
-                <pre className="m-0 max-h-16 overflow-x-auto rounded border border-border/60 bg-[#0f172a] p-1.5 font-mono text-[9px] text-slate-300">
+                <pre className="m-0 max-h-16 overflow-y-auto whitespace-pre-wrap break-all rounded border border-border/60 bg-[#0f172a] p-1.5 font-mono text-[9px] text-slate-300">
                   {res.uvExpr}
                 </pre>
               )}
