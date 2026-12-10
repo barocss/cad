@@ -1,4 +1,13 @@
 export { Viewer, Mesh, Geometry, ImageTexture, ViewerError, createViewer, clipBox, packColorMap, FRAME_PASSES } from './viewer.js';
+export {
+  detectGpuCapabilities,
+  probeGpuCapabilities,
+  type GpuRecommendedBackend,
+  type GpuAdapterLimitsSummary,
+  type GpuCapabilities,
+  type GpuCapabilityEnvironment,
+  type ProbeGpuCapabilitiesOptions,
+} from './capabilities.js';
 export type { Material, ShaderMaterial, AddMeshOptions, CapHatch, CapHatchPattern, ClipPlane, ColorMap, InstancesInput, TextureSource, TextureOptions, ViewerOptions, DeviceLostInfo, ViewerResourceStats, ViewerPipelineStats, BackgroundInput, GridOptions, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, PickHit, LineHit, PointHit, TextLabel, FrameStats, FramePass, MeshCost } from './viewer.js';
 export { Camera } from './camera.js';
 export type { CameraState, Projection, Ray } from './camera.js';

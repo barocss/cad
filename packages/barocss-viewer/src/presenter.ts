@@ -219,6 +219,14 @@ export class Presenter {
     catch (error) { geometry.dispose(); throw error; }
   }
 
+  /** Update viewport background color live without recreating GPU resources (#2883). */
+  setBackground(background: Vec3): void {
+    if (this.disposed) return;
+    this.core.setBackground(background);
+    const render = (this.core as { render?: () => void }).render;
+    if (typeof render === 'function') render.call(this.core);
+  }
+
   /** Replace what is drawn. */
   show(drawing: Drawing): void {
     const core = this.core;
