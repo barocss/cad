@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRuthCakeResistance,
+  analyzePlateAndFrameFilterPress,
+  type FilterPressInput,
+  type FilterPressResult,
+} from './analysis/industrial-filter-press-cake.js';
