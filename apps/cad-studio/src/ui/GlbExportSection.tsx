@@ -15,6 +15,7 @@ import {
   GLB_SOURCE_PRESETS,
   type GlbSourcePresetId,
 } from './glbExportPanelModel';
+import { NativeFaceGlbSection } from './NativeFaceGlbSection';
 
 export interface GlbExportSectionProps {
   readonly doc: StudioDoc;
@@ -34,6 +35,7 @@ function downloadGlb(filename: string, bytes: Uint8Array): void {
 }
 
 export function GlbExportSection({ doc }: GlbExportSectionProps) {
+  const [glbMode, setGlbMode] = useState<'preview' | 'native-face'>('preview');
   const [sourceId, setSourceId] = useState<GlbSourcePresetId>(
     GLB_EXPORT_DEFAULTS.sourceId,
   );
@@ -54,6 +56,29 @@ export function GlbExportSection({ doc }: GlbExportSectionProps) {
 
   return (
     <div className="flex flex-col gap-2.5" data-glb-export-section="true">
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={glbMode === 'preview' ? 'secondary' : 'outline'}
+          onClick={() => setGlbMode('preview')}
+          data-cad-tab="glb-sub-preview"
+        >
+          Preview GLB
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={glbMode === 'native-face' ? 'secondary' : 'outline'}
+          onClick={() => setGlbMode('native-face')}
+          data-cad-tab="glb-sub-native"
+        >
+          Native Face
+        </Button>
+      </div>
+      {glbMode === 'native-face' ? (
+        <NativeFaceGlbSection doc={doc} />
+      ) : (
       <InspectorSection
         title="Binary glTF 2.0 (.glb) Asset Exporter"
         meta={
@@ -156,6 +181,7 @@ export function GlbExportSection({ doc }: GlbExportSectionProps) {
           )}
         </div>
       </InspectorSection>
+      )}
     </div>
   );
 }
