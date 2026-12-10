@@ -45,6 +45,7 @@ import {
   runParallelKeyCalc,
 } from './toleranceAdhesiveKeyModel';
 import { IsoFitsSection } from './IsoFitsSection';
+import { ToleranceAllocationSection } from './ToleranceAllocationSection';
 
 export interface ToleranceStackUpLabPanelProps {
   doc: StudioDoc;
@@ -61,6 +62,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
   const hasParams = Object.keys(doc.parameters).length > 0;
 
   const [tab, setTab] = useState<ToleranceLabTab>('parametric-vsa');
+  const [stackSubMode, setStackSubMode] = useState<'shaft-stack' | 'cost-alloc'>('shaft-stack');
   const [rows, setRows] = useState<VsaParameterTolRow[]>(() => seedVsaToleranceRows(doc));
   const [metricKind, setMetricKind] = useState<VsaStandardMetricKind>('mass');
   const [qmcSamples, setQmcSamples] = useState<number>(32);
@@ -548,7 +550,30 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
         </div>
       ) : tab === 'assembly-stack' ? (
         <div className="flex flex-col gap-2">
-          <InspectorSection title="Assembly Shaft-Bearing Stack (100k MC)">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={stackSubMode === 'shaft-stack' ? 'secondary' : 'outline'}
+              onClick={() => setStackSubMode('shaft-stack')}
+              data-cad-tab="stack-sub-shaft"
+            >
+              Shaft Stack
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={stackSubMode === 'cost-alloc' ? 'secondary' : 'outline'}
+              onClick={() => setStackSubMode('cost-alloc')}
+              data-cad-tab="stack-sub-alloc"
+            >
+              Cost Alloc.
+            </Button>
+          </div>
+          {stackSubMode === 'cost-alloc' ? (
+            <ToleranceAllocationSection />
+          ) : (
+            <InspectorSection title="Assembly Shaft-Bearing Stack (100k MC)">
             <MetricGrid>
               <MetricCard
                 label="Critical Gap"
@@ -598,6 +623,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
               />
             )}
           </InspectorSection>
+          )}
         </div>
       ) : tab === 'adhesive-key' ? (
         <div className="flex flex-col gap-2.5" data-adhesive-key-panel="true">
