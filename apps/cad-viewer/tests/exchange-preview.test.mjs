@@ -40,4 +40,21 @@ test('refuses malformed, oversized, ambiguous unit, and assembly input', async (
   await assert.rejects(open('centimetres.step',step.replace('.MILLI.,.METRE.','.CENTI.,.METRE.')),/millimetre/);
   await assert.rejects(open('assembly.step',step.replace('ENDSEC;\nEND-ISO-10303-21;', '#9876=MAPPED_ITEM($,$);\nENDSEC;\nEND-ISO-10303-21;')),/assemblies/);
 });
+test('production budget accepts STL files >256 KiB and >1365 triangles while bounded default refuses them', async () => {
+  const triCount = 5500; // 84 + 5500 * 50 = 275,084 bytes (> 256 KiB) and 16,500 vertices (> 4,096 bounded limit)
+  const binary = Buffer.alloc(84 + triCount * 50);
+  binary.writeUInt32LE(triCount, 80);
+  for (let i = 0; i < triCount; i++) {
+    const off = 84 + i * 50;
+    binary.writeFloatLE(0, off + 12); binary.writeFloatLE(0, off + 16); binary.writeFloatLE(0, off + 20);
+    binary.writeFloatLE(10, off + 24); binary.writeFloatLE(0, off + 28); binary.writeFloatLE(0, off + 32);
+    binary.writeFloatLE(0, off + 36); binary.writeFloatLE(8, off + 40); binary.writeFloatLE(0, off + 44);
+  }
+  await assert.rejects(readExchangePreview(new File([binary], 'large.stl'), 1), /256 KiB/);
+  const prod = await readExchangePreview(new File([binary], 'large.stl'), 2, { budget: 'production' });
+  assert.equal(prod.format, 'STL');
+  assert.equal(prod.triangles, triCount);
+  assert.equal(prod.meshes.budget, 'production');
+  assert.deepEqual(prod.extent, [10, 8, 0]);
+});
 
