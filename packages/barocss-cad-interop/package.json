@@ -531,7 +531,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build:library": "tsc -p tsconfig.json",
+    "build:library": "node ../../scripts/build-workspace-tsc.mjs",
     "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-interop.tsbuildinfo",
     "lint": "eslint src",
     "test": "pnpm build:library && node --test test/interop.test.mjs test/point-cloud.test.mjs && node scripts/test-interop-io.mjs && node examples/paired-surface-material-body-world-points-codec-verify.mjs && tsc -p tsconfig.world-reader-contract.json && tsc -p tsconfig.world-reader-physical.json",

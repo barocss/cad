@@ -19,6 +19,36 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+export interface ModelHostNativeDiagnostics {
+  key: string;
+  volume: BodyResult['volume'];
+  centroid: [number, number, number] | null;
+  bounds: { min: [number, number, number]; max: [number, number, number] };
+  pieces?: BodyResult['pieces'];
+  deferred: boolean;
+  vertices: number;
+  triangles: number;
+}
+
+export interface ModelHostDiagnostics {
+  status: 'disposed' | 'failed' | 'ready' | 'pending';
+  error: string | null;
+  pendingModel: boolean;
+  checkpoints: number;
+  requests: number;
+  merges: number;
+  ignored: number;
+  submitted: { fingerprint: string; revision: number }[];
+  currentDocument: StudioDoc | null;
+  documentJSON: string | null;
+  fingerprint: string | null;
+  nativeOwner: Owner | null;
+  renderedOwner: Owner | null;
+  native: ModelHostNativeDiagnostics | null;
+  adapter: State | null;
+  viewer: unknown;
+}
+
 export class ModelHost implements ModelLifecycle {
   private adapter: EngineAdapter;
   private sink: ExistingViewerSink;
@@ -51,8 +81,8 @@ export class ModelHost implements ModelLifecycle {
     });
   }
   /** Subscribe after React commit, never during render. Constructor is inert. */
-  connect() { this.adapter.connect(); }
-  dirty() {
+  connect(): void { this.adapter.connect(); }
+  dirty(): void {
     if (this.disposed) return;
     this.pendingModel = true;
     if (!this.barrier) {
@@ -63,17 +93,17 @@ export class ModelHost implements ModelLifecycle {
     // Presentation/observation freshness is blocked by pendingModel immediately.
   }
   private settle() { const pending = this.barrier; this.barrier = null; pending?.resolve(); }
-  invalid(error: unknown) {
+  invalid(error: unknown): void {
     if (this.disposed) return;
     this.error = errorMessage(error);
     this.pendingModel = false; this.desired = null;
     this.adapter.invalid(error); this.settle();
   }
-  detached() {
+  detached(): void {
     if (this.disposed) return;
     this.pendingModel = true; this.desired = null; this.adapter.pending(); this.settle();
   }
-  complete(model: Compiled) {
+  complete(model: Compiled): void {
     if (this.disposed) return;
     this.checkpoints++;
     const parsed = readStudioDoc(JSON.stringify(model.doc));
@@ -113,7 +143,7 @@ export class ModelHost implements ModelLifecycle {
       && this.adapter.state.desired === owner && this.adapter.state.freshNative;
   }
   /** Detached host-owned diagnostics; Owner identities and extension payloads retain their own contracts. */
-  read() {
+  read(): ModelHostDiagnostics {
     const owner = this.native?.owner;
     const current = !!owner && this.current(owner);
     const body = current ? this.native!.bodies[0] : null;
@@ -130,7 +160,7 @@ export class ModelHost implements ModelLifecycle {
         deferred: body.massRef !== undefined, vertices: body.mesh.positions.length / 3, triangles: body.mesh.indices.length / 3 } : null,
       adapter: this.state ? { ...this.state } : null, viewer: this.sink.snapshot() };
   }
-  dispose() {
+  dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.settle(); this.adapter.dispose(); if (this.options.ownsSink) this.sink.dispose();
   }

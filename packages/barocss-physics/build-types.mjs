@@ -1,12 +1,13 @@
-/** Use the installed workspace compiler, independent of a global tsc command. */
+/** Emit declarations and JS using emitted workspace .d.ts boundaries when available. */
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
-const result = spawnSync(process.execPath, [require.resolve('typescript/lib/tsc.js')], {
-  cwd: dirname(fileURLToPath(import.meta.url)), stdio: 'inherit',
+const pkgDir = dirname(fileURLToPath(import.meta.url));
+const helper = resolve(pkgDir, '../../scripts/build-workspace-tsc.mjs');
+const result = spawnSync(process.execPath, [helper], {
+  cwd: pkgDir,
+  stdio: 'inherit',
 });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

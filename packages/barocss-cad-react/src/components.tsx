@@ -114,7 +114,7 @@ function unsupportedChild(children:React.ReactNode):IrError|undefined {
 }
 const SessionContext = React.createContext<Session | null>(null);
 const ParentContext = React.createContext<object | null>(null);
-export function Part({ lifecycle, admission, units='mm', children }: { lifecycle: ModelLifecycle; admission:'synchronous'; units?:'mm'; children: React.ReactNode }) {
+export function Part({ lifecycle, admission, units='mm', children }: { lifecycle: ModelLifecycle; admission:'synchronous'; units?:'mm'; children: React.ReactNode }): React.ReactElement {
   const [session] = React.useState(() => new Session());
   const token = React.useRef(null), marker = React.useRef<HTMLSpanElement | null>(null);
   React.useLayoutEffect(() => {
@@ -138,27 +138,27 @@ function Host({ kind, props, binding, children }: { kind: Exclude<Kind, 'part'>;
   React.useImperativeHandle(binding ?? null, () => ({kind}) as ProfileHandle | SolidHandle, [kind]);
   return <ParentContext.Provider value={token}><span hidden ref={marker}>{children}</span></ParentContext.Provider>;
 }
-export function Rectangle({ref,...props}: {min:Point2;max:Point2;ref?:ProfileRef}) { return <Host kind="rectangle" props={props} binding={ref}/>; }
-export function Circle({ref,...props}: {center:Point2;radius:number;ref?:ProfileRef}) { return <Host kind="circle" props={props} binding={ref}/>; }
+export function Rectangle({ref,...props}: {min:Point2;max:Point2;ref?:ProfileRef}): React.ReactElement { return <Host kind="rectangle" props={props} binding={ref}/>; }
+export function Circle({ref,...props}: {center:Point2;radius:number;ref?:ProfileRef}): React.ReactElement { return <Host kind="circle" props={props} binding={ref}/>; }
 export interface PolygonProps { points: readonly Point2[]; ref?: ProfileRef }
-export function Polygon({ref,...props}: PolygonProps) { return <Host kind="polygon" props={props} binding={ref}/>; }
+export function Polygon({ref,...props}: PolygonProps): React.ReactElement { return <Host kind="polygon" props={props} binding={ref}/>; }
 export type ExtrudeProps = {distance:number;from?:number;ref?:SolidRef} & ({children:React.ReactNode;profile?:never}|{profile:ProfileRef;children?:never});
-export function Extrude({ref,children,...props}:ExtrudeProps) {return <Host kind="extrude" props={props} binding={ref}>{children}</Host>;}
-export function Union({ref,children}:{ref?:SolidRef;children:React.ReactNode}) {return <Host kind="union" props={{}} binding={ref}>{children}</Host>;}
-export function Difference({ref,children}:{ref?:SolidRef;children:React.ReactNode}) {return <Host kind="difference" props={{}} binding={ref}>{children}</Host>;}
+export function Extrude({ref,children,...props}:ExtrudeProps): React.ReactElement {return <Host kind="extrude" props={props} binding={ref}>{children}</Host>;}
+export function Union({ref,children}:{ref?:SolidRef;children:React.ReactNode}): React.ReactElement {return <Host kind="union" props={{}} binding={ref}>{children}</Host>;}
+export function Difference({ref,children}:{ref?:SolidRef;children:React.ReactNode}): React.ReactElement {return <Host kind="difference" props={{}} binding={ref}>{children}</Host>;}
 export type TargetProps = {children:React.ReactNode;solid?:never}|{solid:SolidRef;children?:never};
-export function Target({children,...props}:TargetProps) {return <Host kind="target" props={props}>{children}</Host>;}
-export function Tools({children}:{children:React.ReactNode}) {return <Host kind="tools" props={{}}>{children}</Host>;}
-export function Definitions({children}:{children:React.ReactNode}) {return <Host kind="definitions" props={{}}>{children}</Host>;}
+export function Target({children,...props}:TargetProps): React.ReactElement {return <Host kind="target" props={props}>{children}</Host>;}
+export function Tools({children}:{children:React.ReactNode}): React.ReactElement {return <Host kind="tools" props={{}}>{children}</Host>;}
+export function Definitions({children}:{children:React.ReactNode}): React.ReactElement {return <Host kind="definitions" props={{}}>{children}</Host>;}
 
 export type SolidInput = {children:React.ReactNode;solid?:never}|{solid:SolidRef;children?:never};
 export type TranslateProps={offset:Point3;ref?:SolidRef}&SolidInput;
 export type RotateProps={axis:Axis;angle:number;pivot?:Point3;ref?:SolidRef}&SolidInput;
-export function Translate({ref,children,...props}:TranslateProps){return <Host kind="translate" props={props} binding={ref}>{children}</Host>;}
-export function Rotate({ref,children,...props}:RotateProps){return <Host kind="rotate" props={props} binding={ref}>{children}</Host>;}
+export function Translate({ref,children,...props}:TranslateProps): React.ReactElement {return <Host kind="translate" props={props} binding={ref}>{children}</Host>;}
+export function Rotate({ref,children,...props}:RotateProps): React.ReactElement {return <Host kind="rotate" props={props} binding={ref}>{children}</Host>;}
 
 export type RevolveProps={axis:'x'|'y';angle:number;origin?:Point2;ref?:SolidRef}&({children:React.ReactNode;profile?:never}|{profile:ProfileRef;children?:never});
-export function Revolve({ref,children,...props}:RevolveProps){return <Host kind="revolve" props={props} binding={ref}>{children}</Host>;}
+export function Revolve({ref,children,...props}:RevolveProps): React.ReactElement {return <Host kind="revolve" props={props} binding={ref}>{children}</Host>;}
 
 export interface LoopProps {children:React.ReactNode;ref?:ProfileRef}
 export interface LineSegmentProps {start:Point2}
@@ -166,12 +166,12 @@ export interface ArcSegmentProps {start:Point2;center:Point2;direction:'ccw'|'cw
 export interface ProfileProps {children:React.ReactNode;ref?:ProfileRef}
 export type OuterProps={children:React.ReactNode;profile?:never}|{profile:ProfileRef;children?:never};
 export type VoidsProps={children:React.ReactNode;profiles?:never}|{profiles:readonly ProfileRef[];children?:never};
-export function Loop({ref,children}:LoopProps){return <Host kind="loop" props={{}} binding={ref}>{children}</Host>;}
-export function LineSegment(props:LineSegmentProps){return <Host kind="line-segment" props={{start:props.start}}/>;}
-export function ArcSegment(props:ArcSegmentProps){return <Host kind="arc-segment" props={{start:props.start,center:props.center,direction:props.direction}}/>;}
-export function Profile({ref,children}:ProfileProps){return <Host kind="profile" props={{}} binding={ref}>{children}</Host>;}
-export function Outer({children,...props}:OuterProps){return <Host kind="outer" props={props}>{children}</Host>;}
-export function Voids({children,...props}:VoidsProps){return <Host kind="voids" props={props}>{children}</Host>;}
+export function Loop({ref,children}:LoopProps): React.ReactElement {return <Host kind="loop" props={{}} binding={ref}>{children}</Host>;}
+export function LineSegment(props:LineSegmentProps): React.ReactElement {return <Host kind="line-segment" props={{start:props.start}}/>;}
+export function ArcSegment(props:ArcSegmentProps): React.ReactElement {return <Host kind="arc-segment" props={{start:props.start,center:props.center,direction:props.direction}}/>;}
+export function Profile({ref,children}:ProfileProps): React.ReactElement {return <Host kind="profile" props={{}} binding={ref}>{children}</Host>;}
+export function Outer({children,...props}:OuterProps): React.ReactElement {return <Host kind="outer" props={props}>{children}</Host>;}
+export function Voids({children,...props}:VoidsProps): React.ReactElement {return <Host kind="voids" props={props}>{children}</Host>;}
 
 export type HoleProps={center:Point2;radius:number;axis?:Axis;side?:'min'|'max';depth?:number;ref?:SolidRef}&SolidInput;
-export function Hole({ref,children,...props}:HoleProps){return <Host kind="hole" props={props} binding={ref}>{children}</Host>;}
+export function Hole({ref,children,...props}:HoleProps): React.ReactElement {return <Host kind="hole" props={props} binding={ref}>{children}</Host>;}

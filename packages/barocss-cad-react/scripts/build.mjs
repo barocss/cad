@@ -1,21 +1,31 @@
-import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 
 const require = createRequire(import.meta.url);
+const ts = require('typescript');
 
 const root = resolve(import.meta.dirname, '..');
 const srcDir = resolve(root, 'src');
 const distDir = resolve(root, 'dist');
 
+const DECLARATION_COMPILER_OPTIONS = Object.freeze({
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  jsx: ts.JsxEmit.ReactJSX,
+  declaration: true,
+  emitDeclarationOnly: true,
+  isolatedDeclarations: true,
+});
+
 rmSync(distDir, { recursive: true, force: true });
 
-const entryPoints = readdirSync(srcDir)
+const sourceFiles = readdirSync(srcDir)
   .filter(name => /\.(?:ts|tsx)$/.test(name) && !name.endsWith('.d.ts'))
-  .sort()
-  .map(name => resolve(srcDir, name));
+  .sort();
+
+const entryPoints = sourceFiles.map(name => resolve(srcDir, name));
 
 await build({
   entryPoints,
@@ -27,37 +37,28 @@ await build({
   logLevel: 'warning',
 });
 
-const baseConfig = JSON.parse(readFileSync(resolve(root, 'tsconfig.json'), 'utf8'));
-const dtsConfig = {
-  ...baseConfig,
-  compilerOptions: {
-    ...baseConfig.compilerOptions,
-    noEmit: false,
-    incremental: false,
-    declaration: true,
-    emitDeclarationOnly: true,
-    outDir: './dist',
-    rootDir: './src',
-    preserveSymlinks: true,
-    paths: undefined,
-  },
-  include: ['src/**/*.ts', 'src/**/*.tsx'],
-};
-delete dtsConfig.compilerOptions.paths;
-delete dtsConfig.compilerOptions.tsBuildInfoFile;
-
-const tempTsconfig = resolve(root, '.build-tsconfig.json');
-writeFileSync(tempTsconfig, JSON.stringify(dtsConfig, null, 2));
-
-try {
-  const tscBin = require.resolve('typescript/bin/tsc');
-  const result = spawnSync(process.execPath, [tscBin, '-p', tempTsconfig], {
-    cwd: root,
-    stdio: 'inherit',
+const errors = [];
+for (const name of sourceFiles) {
+  const filePath = resolve(srcDir, name);
+  const sourceText = readFileSync(filePath, 'utf8');
+  const result = ts.transpileDeclaration(sourceText, {
+    fileName: filePath,
+    compilerOptions: DECLARATION_COMPILER_OPTIONS,
   });
-  if ((result.status ?? 1) !== 0) {
-    process.exitCode = result.status ?? 1;
+  if (result.diagnostics?.length) {
+    const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022);
+    for (const diagnostic of result.diagnostics) {
+      const pos = diagnostic.start !== undefined ? sf.getLineAndCharacterOfPosition(diagnostic.start) : null;
+      const loc = pos ? `${name}:${pos.line + 1}:${pos.character + 1}` : name;
+      errors.push(`${loc} - TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
+    }
+    continue;
   }
-} finally {
-  rmSync(tempTsconfig, { force: true });
+  const dtsName = name.replace(/\.tsx?$/, '.d.ts');
+  writeFileSync(resolve(distDir, dtsName), result.outputText, 'utf8');
+}
+
+if (errors.length > 0) {
+  process.stderr.write(`Declaration emit failed for @barocss/cad-react:\n${errors.join('\n')}\n`);
+  process.exitCode = 1;
 }
