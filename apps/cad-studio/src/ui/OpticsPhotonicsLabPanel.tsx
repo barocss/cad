@@ -124,7 +124,7 @@ export function OpticsPhotonicsLabPanel(_props: OpticsPhotonicsLabPanelProps) {
           onClick={() => setTab('thin-film')}
           cadTabId="optics-thin-film"
         >
-          Thin-Film TMM
+          Thin-Film
         </DockTab>
         <DockTab
           active={tab === 'dispersion'}

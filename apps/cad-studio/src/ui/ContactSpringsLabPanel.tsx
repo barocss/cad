@@ -298,8 +298,8 @@ export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
                   value={`${hertzEval.maxShearDepthMM.toFixed(3)} mm`}
                 />
                 <MetricCard
-                  label="Patch a × b"
-                  value={`${hertzEval.contactSemiMajorMM.toFixed(2)} × ${hertzEval.contactSemiMinorMM.toFixed(2)} mm`}
+                  label="Patch a × b (mm)"
+                  value={`${hertzEval.contactSemiMajorMM.toFixed(2)} × ${hertzEval.contactSemiMinorMM.toFixed(2)}`}
                 />
                 <MetricCard
                   label="Approach δ"
@@ -439,8 +439,8 @@ export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
                     value={`${bellEval.result.idealForceN.toFixed(0)} N`}
                   />
                   <MetricCard
-                    label="Load / Unload"
-                    value={`${bellEval.result.loadingForceWithFrictionN.toFixed(0)} / ${bellEval.result.unloadingForceWithFrictionN.toFixed(0)} N`}
+                    label="Load / Unload (N)"
+                    value={`${bellEval.result.loadingForceWithFrictionN.toFixed(0)} / ${bellEval.result.unloadingForceWithFrictionN.toFixed(0)}`}
                   />
                   <MetricCard
                     label="Tangent Rate"

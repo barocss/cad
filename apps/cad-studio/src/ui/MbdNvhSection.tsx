@@ -186,8 +186,8 @@ export function MbdNvhSection() {
             value={`${(res.mbd.peakDisplacementM * 1000).toFixed(1)} mm`}
           />
           <MetricCard
-            label="Mode 1 / 2 Hz"
-            value={`${res.nvh.modes[0]?.frequencyHz.toFixed(1)} / ${res.nvh.modes[1]?.frequencyHz.toFixed(1)} Hz`}
+            label="Mode 1 / 2 (Hz)"
+            value={`${res.nvh.modes[0]?.frequencyHz.toFixed(1)} / ${res.nvh.modes[1]?.frequencyHz.toFixed(1)}`}
           />
           <MetricCard
             label="Mode 1 SWL"

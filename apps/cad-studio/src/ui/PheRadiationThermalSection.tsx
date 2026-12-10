@@ -188,8 +188,8 @@ export function PheRadiationThermalSection() {
             />
             <MetricCard label="LMTD" value={`${pheRes.lmtdK.toFixed(1)} K`} />
             <MetricCard
-              label="Req / Inst A"
-              value={`${pheRes.requiredAreaM2.toFixed(1)} / ${pheRes.totalInstalledAreaM2.toFixed(1)} m²`}
+              label="Req / Inst A (m²)"
+              value={`${pheRes.requiredAreaM2.toFixed(1)} / ${pheRes.totalInstalledAreaM2.toFixed(1)}`}
             />
           </MetricGrid>
         )}

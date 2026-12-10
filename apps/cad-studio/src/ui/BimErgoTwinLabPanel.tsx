@@ -289,8 +289,8 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
 
           <MetricGrid>
             <MetricCard
-              label="Stature / Eye"
-              value={`${ergoRes.anthropometry.statureMM} / ${ergoRes.anthropometry.eyeHeightMM} mm`}
+              label="Stature / Eye (mm)"
+              value={`${ergoRes.anthropometry.statureMM} / ${ergoRes.anthropometry.eyeHeightMM}`}
             />
             <MetricCard
               label="Arm Reach"
@@ -308,7 +308,7 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
               <>
                 <MetricCard
                   label="EV Bay Accuracy"
-                  value={`Reach ${evBench.reachAccuracyPct}% · Swing ${evBench.toolSwingAccuracyPct}% · Vis ${evBench.visionAccuracyPct}%`}
+                  value={`R ${evBench.reachAccuracyPct}% · Sw ${evBench.toolSwingAccuracyPct}% · Vis ${evBench.visionAccuracyPct}%`}
                   wide
                 />
                 <MetricCard

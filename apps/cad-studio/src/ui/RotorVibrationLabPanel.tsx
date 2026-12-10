@@ -216,14 +216,14 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
           onClick={() => setTab('psd-srs')}
           cadTabId="rotor-psd-srs"
         >
-          PSD/SRS
+          PSD
         </DockTab>
         <DockTab
           active={tab === 'mbd-nvh'}
           onClick={() => setTab('mbd-nvh')}
           cadTabId="rotor-mbd-nvh"
         >
-          MBD/NVH
+          NVH
         </DockTab>
       </DockTabs>
 

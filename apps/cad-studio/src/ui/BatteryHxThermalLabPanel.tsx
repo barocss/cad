@@ -633,6 +633,7 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
                 <MetricCard
                   label="Elec V / P"
                   value={`${tecRes.coupled.voltageV.toFixed(1)} V · ${tecRes.coupled.electricalPowerW.toFixed(1)} W`}
+                  wide
                 />
                 <MetricCard
                   label="Hot Reject Q_h"

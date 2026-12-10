@@ -220,14 +220,14 @@ export function MountsSealsLabPanel(_props: MountsSealsLabPanelProps) {
           onClick={() => setTab('hydrostatic')}
           cadTabId="ms-hydro"
         >
-          Hydrostatic
+          Hydro
         </DockTab>
         <DockTab
           active={tab === 'gas-spring'}
           onClick={() => setTab('gas-spring')}
           cadTabId="ms-gas"
         >
-          Gas Spring
+          Gas Spr
         </DockTab>
       </DockTabs>
 

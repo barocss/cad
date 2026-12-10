@@ -518,6 +518,7 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
                   <MetricCard
                     label="Start T / I"
                     value={`${motorEval.result.startingTorqueNm.toFixed(0)} N·m · ${motorEval.result.startingCurrentA.toFixed(0)} A`}
+                    wide
                   />
                 </MetricGrid>
               </>
