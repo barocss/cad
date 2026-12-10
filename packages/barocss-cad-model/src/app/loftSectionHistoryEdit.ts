@@ -6,6 +6,14 @@ import { canonical } from '../util/revision';
 import type { Command, Field, Values } from './commands';
 
 const OK = { ok: true as const };
+const LOFT_SECTION_STALE = { ok: false as const, reason: 'Open the current Loft in History again.' };
+const RECT_COPY_KEYS: readonly string[] = ['id', 'kind', 'profile', 'segments'];
+const LINE_SEG_KEYS: readonly string[] = ['kind', 'start'];
+const RECT_SRC_KEYS: readonly string[] = ['id', 'kind', 'profile', 'min', 'max', 'plane'];
+const PLANE_KEYS: readonly string[] = ['origin', 'normal', 'xAxis'];
+const DOC_KEYS: readonly string[] = ['format', 'schema', 'units', 'parameters', 'nextId', 'nodes', 'outputs', 'direct'];
+const LOFT_KEYS: readonly string[] = ['id', 'kind', 'sections', 'from', 'smooth'];
+const SECTION_KEYS: readonly string[] = ['sketch', 'z'];
 const LOFT_SECTION_DEFAULTS: Values = { middle: 'keep' };
 const LOFT_SECTION_FIELDS: readonly Field[] = [{
   key: 'middle', label: 'Middle section', kind: 'choice', options: [
@@ -18,8 +26,8 @@ const only = (value: object, keys: readonly string[]) => Object.keys(value).ever
 const point = (value: readonly unknown[]) => value.length === 2 && value.every(v => typeof v === 'number' && Number.isFinite(v));
 /** Test the saved copy, never regenerate it from its independently editable source. */
 function rectangleCopy(node: ModelNode): boolean {
-  if (node.kind !== 'sketch' || node.profile !== 'loop' || !only(node, ['id', 'kind', 'profile', 'segments'])
-    || node.segments.length !== 4 || node.segments.some(s => s.kind !== 'line' || !only(s, ['kind', 'start']) || !point(s.start))) return false;
+  if (node.kind !== 'sketch' || node.profile !== 'loop' || !only(node, RECT_COPY_KEYS)
+    || node.segments.length !== 4 || node.segments.some(s => s.kind !== 'line' || !only(s, LINE_SEG_KEYS) || !point(s.start))) return false;
   const vertices = node.segments.map(s => s.start as [number, number]);
   if (new Set(vertices.map(v => canonical(v))).size !== 4
     || new Set(vertices.map(v => v[0])).size !== 2 || new Set(vertices.map(v => v[1])).size !== 2) return false;
@@ -29,22 +37,22 @@ function rectangleCopy(node: ModelNode): boolean {
   });
 }
 function rectangleSource(node: ModelNode): boolean {
-  if (node.kind !== 'sketch' || node.profile !== 'rectangle' || !only(node, ['id', 'kind', 'profile', 'min', 'max', 'plane'])
+  if (node.kind !== 'sketch' || node.profile !== 'rectangle' || !only(node, RECT_SRC_KEYS)
     || !point(node.min) || !point(node.max) || !(Number(node.max[0]) > Number(node.min[0]) && Number(node.max[1]) > Number(node.min[1]))) return false;
   const p = node.plane;
-  return !p || (only(p, ['origin', 'normal', 'xAxis']) && canonical(p.normal) === '[0,0,1]' && canonical(p.xAxis) === '[1,0,0]'
+  return !p || (only(p, PLANE_KEYS) && canonical(p.normal) === '[0,0,1]' && canonical(p.xAxis) === '[1,0,0]'
     && p.origin.length === 3 && p.origin.every(Number.isFinite) && p.origin[0] === 0 && p.origin[1] === 0);
 }
 /** Explicit 3→2 station edit only; spare source/copy sketches and all History indexes survive. */
 export function loftSectionHistoryEdit(doc: StudioDoc, index: number): Command | null {
   // Live command documents may retain an absent Direct field; actual geometry remains excluded.
   if (index !== 6 || doc.nodes.length !== 7 || doc.direct !== undefined
-    || !only(doc, ['format', 'schema', 'units', 'parameters', 'nextId', 'nodes', 'outputs', 'direct'])) return null;
+    || !only(doc, DOC_KEYS)) return null;
   const node = doc.nodes[index];
-  if (node.kind !== 'loft' || !only(node, ['id', 'kind', 'sections', 'from', 'smooth']) || (node.smooth !== undefined && node.smooth !== false)
+  if (node.kind !== 'loft' || !only(node, LOFT_KEYS) || (node.smooth !== undefined && node.smooth !== false)
     || node.sections.length !== 3 || node.from?.length !== 3 || new Set(node.from).size !== 3
     || node.from.some(i => !Number.isInteger(i) || i < 0 || i > 2)
-    || node.sections.some((s, i) => !only(s, ['sketch', 'z']) || s.sketch !== i + 3 || typeof s.z !== 'number' || !Number.isFinite(s.z)
+    || node.sections.some((s, i) => !only(s, SECTION_KEYS) || s.sketch !== i + 3 || typeof s.z !== 'number' || !Number.isFinite(s.z)
       || (i > 0 && !(s.z > Number(node.sections[i - 1].z))))
     || doc.nodes.slice(0, 3).some(n => !rectangleSource(n)) || doc.nodes.slice(3, 6).some(n => !rectangleCopy(n))
     || doc.nodes.some(n => !n.id) || new Set(doc.nodes.map(n => n.id)).size !== 7
@@ -58,7 +66,7 @@ export function loftSectionHistoryEdit(doc: StudioDoc, index: number): Command |
   };
   return {
     id: 'edit', label: 'Edit Loft sections', icon: 'cad-loft', group: 'modify',
-    available: ctx => current(ctx.doc) ? OK : { ok: false, reason: 'Open the current Loft in History again.' },
+    available: ctx => current(ctx.doc) ? OK : LOFT_SECTION_STALE,
     defaults: () => LOFT_SECTION_DEFAULTS,
     fields: () => LOFT_SECTION_FIELDS,
     steps: () => LOFT_SECTION_STEPS,

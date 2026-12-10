@@ -15,6 +15,29 @@ import { extrudeProfile } from './profileCommands';
 import { refOf } from './bodyRef';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
+const OK = { ok: true as const };
+const no = (reason: string) => ({ ok: false as const, reason });
+const NO_SURFACE_PATCH = no('Select a closed loop of 2 or more edges (or a face loop) to patch.');
+const NO_SURFACE_EXTRUDE_MULTI = no('Select one open or closed sketch (or one planar face) for Extrude surface.');
+const NO_SURFACE_SKETCH_OR_FACE = no('Finish an open or closed sketch (or pick a planar face) first.');
+const NO_SURFACE_REVOLVE_MULTI = no('Select one open or closed sketch for Revolve surface.');
+const NO_SURFACE_LOFT = no('Select two or more open or closed sketches (Shift-click) for Loft surface.');
+const NO_SURFACE_SWEEP = no('Select two sketches (Shift-click: Profile, then Path) for Sweep surface.');
+const NO_OFFSET_SURFACE_FACES = no('Select one or more faces on a body to copy or offset as a surface.');
+const NO_OFFSET_SURFACE_ONE_BODY = no('Select faces from one body for Offset surface.');
+const NO_BODY_UNAVAILABLE = no('Selected body is unavailable.');
+const NO_PERSISTENT_FACE_NAMES = no('Selected faces do not carry persistent face names.');
+const NO_RULED_SURFACE = no('Select 1 or more edges on a single body for the ruled surface.');
+const NO_TRIM_SURFACE = no('Select a sheet body to trim (optionally plus a cutting body).');
+const NO_EXTEND_SURFACE = no('Select an open sheet body or its boundary edges.');
+const NO_BOUNDARY_FILL = no('Select 1 or more sheets/solids (with a cap plane, or 2+ intersecting bodies) to enclose a solid.');
+const NO_SPLIT_FACE_ONE = no('Select one face to split.');
+const NO_SPLIT_FACE_STABLE = no('Select one single face with a stable name.');
+const NO_CAP_SURFACE = no('Select an open sheet surface body to cap its planar openings.');
+const NO_REVERSE_SURFACE = no('Select an open sheet surface body to flip its normal orientation.');
+const NO_UNSTITCH_SURFACE = no('Select a solid or multi-face surface body (2+ faces), or pick faces on one body to detach.');
+const NO_UNTRIM_SURFACE = no('Select an open sheet surface body, or pick one or more faces to untrim.');
+
 const EMPTY_FIELDS: readonly Field[] = [];
 const EMPTY_DEFAULTS: Values = {};
 const SURFACE_PATCH_DEFAULTS: Values = { continuity: 'G1', bulge: 0 };
@@ -214,8 +237,8 @@ export const surfacePatchCommand: Command = {
   available: ctx => {
     const sides = collectSidesFromSelection(ctx);
     return sides.reduce((s, x) => s + x.edges.length, 0) >= 2
-      ? { ok: true }
-      : { ok: false, reason: 'Select a closed loop of 2 or more edges (or a face loop) to patch.' };
+      ? OK
+      : NO_SURFACE_PATCH;
   },
   fields: () => SURFACE_PATCH_FIELDS,
   defaults: () => SURFACE_PATCH_DEFAULTS,
@@ -298,11 +321,11 @@ export const surfaceExtrudeCommand: Command = {
   keywords: 'extrude surface sheet open hollow tube shroud shell wall sketch draft symmetric',
   available: ctx => {
     const p = extrudeProfile(ctx);
-    if (p) return { ok: true };
+    if (p) return OK;
     if ((ctx.selection.sketches?.length ?? 0) > 1) {
-      return { ok: false, reason: 'Select one open or closed sketch (or one planar face) for Extrude surface.' };
+      return NO_SURFACE_EXTRUDE_MULTI;
     }
-    return { ok: false, reason: 'Finish an open or closed sketch (or pick a planar face) first.' };
+    return NO_SURFACE_SKETCH_OR_FACE;
   },
   steps(ctx) {
     const p = extrudeProfile(ctx);
@@ -411,11 +434,11 @@ export const surfaceRevolveCommand: Command = {
   keywords: 'revolve surface lathe turn vase funnel dome shell open hollow torus symmetric',
   available: ctx => {
     const p = extrudeProfile(ctx);
-    if (p) return { ok: true };
+    if (p) return OK;
     if ((ctx.selection.sketches?.length ?? 0) > 1) {
-      return { ok: false, reason: 'Select one open or closed sketch for Revolve surface.' };
+      return NO_SURFACE_REVOLVE_MULTI;
     }
-    return { ok: false, reason: 'Finish an open or closed sketch (or pick a planar face) first.' };
+    return NO_SURFACE_SKETCH_OR_FACE;
   },
   steps(ctx) {
     const p = extrudeProfile(ctx);
@@ -684,8 +707,8 @@ export const surfaceLoftCommand: Command = {
   available: ctx => {
     const secs = surfaceLoftSectionIndices(ctx);
     return secs.length >= 2
-      ? { ok: true }
-      : { ok: false, reason: 'Select two or more open or closed sketches (Shift-click) for Loft surface.' };
+      ? OK
+      : NO_SURFACE_LOFT;
   },
   steps(ctx) {
     const secs = surfaceLoftSectionIndices(ctx);
@@ -725,8 +748,8 @@ export const surfaceSweepCommand: Command = {
   available: ctx => {
     const sks = surfaceLoftSectionIndices(ctx);
     return sks.length === 2
-      ? { ok: true }
-      : { ok: false, reason: 'Select two sketches (Shift-click: Profile, then Path) for Sweep surface.' };
+      ? OK
+      : NO_SURFACE_SWEEP;
   },
   steps(ctx) {
     const sks = surfaceLoftSectionIndices(ctx);
@@ -794,21 +817,21 @@ export const offsetSurfaceCommand: Command = {
   keywords: 'offset surface copy extract duplicate face sheet shell zero distance',
   available: ctx => {
     if (!ctx.selection.faces.length) {
-      return { ok: false, reason: 'Select one or more faces on a body to copy or offset as a surface.' };
+      return NO_OFFSET_SURFACE_FACES;
     }
     const bodyIndices = new Set(ctx.selection.faces.map(f => f.body));
     if (bodyIndices.size !== 1) {
-      return { ok: false, reason: 'Select faces from one body for Offset surface.' };
+      return NO_OFFSET_SURFACE_ONE_BODY;
     }
     const bi = ctx.selection.faces[0].body;
     const body = ctx.bodies[bi];
-    if (!body) return { ok: false, reason: 'Selected body is unavailable.' };
+    if (!body) return NO_BODY_UNAVAILABLE;
     const names = ctx.selection.faces
       .map(f => body.mesh.faces[f.face]?.name)
       .filter((n): n is string => typeof n === 'string' && n.length > 0);
     return names.length > 0
-      ? { ok: true }
-      : { ok: false, reason: 'Selected faces do not carry persistent face names.' };
+      ? OK
+      : NO_PERSISTENT_FACE_NAMES;
   },
   steps(ctx) {
     const count = ctx.selection.faces.length;
@@ -884,8 +907,8 @@ export const ruledSurfaceCommand: Command = {
   available: ctx => {
     const sides = collectSidesFromSelection(ctx);
     return sides.length === 1 && sides[0].edges.length >= 1
-      ? { ok: true }
-      : { ok: false, reason: 'Select 1 or more edges on a single body for the ruled surface.' };
+      ? OK
+      : NO_RULED_SURFACE;
   },
   fields: () => RULED_SURFACE_FIELDS,
   defaults: () => RULED_SURFACE_DEFAULTS,
@@ -1002,8 +1025,8 @@ export const trimSurfaceCommand: Command = {
   available: ctx => {
     const bodies = selectedBodyList(ctx);
     return bodies.some(isSheetBody)
-      ? { ok: true }
-      : { ok: false, reason: 'Select a sheet body to trim (optionally plus a cutting body).' };
+      ? OK
+      : NO_TRIM_SURFACE;
   },
   fields: () => TRIM_SURFACE_FIELDS,
   defaults: ctx => {
@@ -1105,8 +1128,8 @@ export const extendSurfaceCommand: Command = {
   available: ctx => {
     const bodies = selectedBodyList(ctx);
     return bodies.some(isSheetBody)
-      ? { ok: true }
-      : { ok: false, reason: 'Select an open sheet body or its boundary edges.' };
+      ? OK
+      : NO_EXTEND_SURFACE;
   },
   fields: () => EXTEND_SURFACE_FIELDS,
   defaults: () => EXTEND_SURFACE_DEFAULTS,
@@ -1205,8 +1228,8 @@ export const boundaryFillCommand: Command = {
   available: ctx => {
     const bodies = selectedBodyList(ctx);
     return bodies.length >= 1
-      ? { ok: true }
-      : { ok: false, reason: 'Select 1 or more sheets/solids (with a cap plane, or 2+ intersecting bodies) to enclose a solid.' };
+      ? OK
+      : NO_BOUNDARY_FILL;
   },
   fields: () => BOUNDARY_FILL_FIELDS,
   defaults: ctx => {
@@ -1284,12 +1307,12 @@ export const splitFaceCommand: Command = {
   hint: 'Split a selected face along a projected curve or a silhouette/parting pull direction.',
   keywords: 'split face parting line silhouette curve divide surface',
   available: ctx => {
-    if (ctx.selection.faces.length !== 1) return { ok: false, reason: 'Select one face to split.' };
+    if (ctx.selection.faces.length !== 1) return NO_SPLIT_FACE_ONE;
     const pick = ctx.selection.faces[0];
     const body = ctx.bodies[pick.body];
     const face = body?.mesh.faces[pick.face];
-    if (!body || !face?.name || face.name.includes('+')) return { ok: false, reason: 'Select one single face with a stable name.' };
-    return { ok: true };
+    if (!body || !face?.name || face.name.includes('+')) return NO_SPLIT_FACE_STABLE;
+    return OK;
   },
   fields: ctx => (latestProjectCurveNode(ctx.doc) !== null ? SPLIT_FACE_CURVE_FIELDS : SPLIT_FACE_PULL_FIELDS),
   defaults: ctx => (latestProjectCurveNode(ctx.doc) !== null ? SPLIT_FACE_CURVE_DEFAULTS : SPLIT_FACE_PULL_DEFAULTS),
@@ -1345,8 +1368,8 @@ export const capSurfaceCommand: Command = {
   available: ctx => {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
     return sheet
-      ? { ok: true }
-      : { ok: false, reason: 'Select an open sheet surface body to cap its planar openings.' };
+      ? OK
+      : NO_CAP_SURFACE;
   },
   steps: ctx => {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
@@ -1384,8 +1407,8 @@ export const reverseSurfaceCommand: Command = {
   available: ctx => {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
     return sheet
-      ? { ok: true }
-      : { ok: false, reason: 'Select an open sheet surface body to flip its normal orientation.' };
+      ? OK
+      : NO_REVERSE_SURFACE;
   },
   steps: ctx => {
     const sheet = selectedBodyList(ctx).find(isSheetBody);
@@ -1439,8 +1462,8 @@ export const unstitchSurfaceCommand: Command = {
   available: ctx => {
     const target = unstitchTargetInfo(ctx);
     return target
-      ? { ok: true }
-      : { ok: false, reason: 'Select a solid or multi-face surface body (2+ faces), or pick faces on one body to detach.' };
+      ? OK
+      : NO_UNSTITCH_SURFACE;
   },
   steps: ctx => {
     const target = unstitchTargetInfo(ctx);
@@ -1529,7 +1552,7 @@ export const untrimSurfaceCommand: Command = {
     const target = untrimTargetInfo(ctx);
     return target
       ? UNTRIM_SURFACE_OK
-      : { ok: false, reason: 'Select an open sheet surface body, or pick one or more faces to untrim.' };
+      : NO_UNTRIM_SURFACE;
   },
   steps: ctx => {
     const target = untrimTargetInfo(ctx);

@@ -324,6 +324,9 @@ const steps = (ctx: Ctx, v: Values) => {
   ];
 };
 
+const BLEND_OK = { ok: true as const };
+const BLEND_CHANGED = { ok: false as const, reason: 'The blend surface changed. Select it again.' };
+
 export const blendSurfaceCommand: Command = {
   id: 'blend-surface',
   label: 'Blend surface',
@@ -333,7 +336,7 @@ export const blendSurfaceCommand: Command = {
   keywords: 'blend surface bridge tangent curvature g1 g2 smooth transition fillet skin',
   available: ctx => {
     const s = initialSidesFromSelection(ctx);
-    return typeof s === 'string' ? { ok: false, reason: s } : { ok: true };
+    return typeof s === 'string' ? { ok: false, reason: s } : BLEND_OK;
   },
   fields: () => BLEND_CREATE_FIELDS,
   defaults: ctx => {
@@ -375,7 +378,7 @@ export class BlendSurfaceEdit implements Command {
     return node;
   }
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string } {
-    try { this.node(ctx); return { ok: true }; } catch { return { ok: false, reason: 'The blend surface changed. Select it again.' }; }
+    try { this.node(ctx); return BLEND_OK; } catch { return BLEND_CHANGED; }
   }
   fields(): Field[] { return BLEND_EDIT_FIELDS; }
   defaults(ctx: Ctx): Values {
