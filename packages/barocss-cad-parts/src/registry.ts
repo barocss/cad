@@ -43,6 +43,7 @@ export const CAD_PARTS_MACHINE_KINDS = [
   'geneva-wheel',
   'handwheel',
   'eye-bolt',
+  'shaft-collar',
 ] as const;
 
 export const CAD_PARTS_REGISTERED_KINDS = [

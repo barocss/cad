@@ -448,6 +448,20 @@ export interface EyeBoltNode {
   from?: Dim;
   rotation?: number;
 }
+export interface ShaftCollarNode {
+  kind: 'shaft-collar';
+  style?: 'set-screw' | 'split-clamp';
+  boreDiameter: Dim;
+  outerDiameter: Dim;
+  width: Dim;
+  chamfer?: Dim;
+  screwDiameter?: Dim;
+  screwCount?: number;
+  slitWidth?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1163,6 +1177,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | GenevaWheelNode
   | HandwheelNode
   | EyeBoltNode
+  | ShaftCollarNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

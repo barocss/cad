@@ -18,6 +18,7 @@ import { buildRatchetWheel, type RatchetHand } from './ratchet-wheel.js';
 import { buildGenevaWheel } from './geneva-wheel.js';
 import { buildHandwheel } from './handwheel.js';
 import { buildEyeBolt, type EyeBoltStyle } from './eye-bolt.js';
+import { buildShaftCollar, type ShaftCollarStyle } from './shaft-collar.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -504,6 +505,34 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       return () => {
         const raw = buildEyeBolt(
           { style, eyeInnerDiameter, ringDiameter, shoulderDiameter, shoulderHeight, shankDiameter, shankLength, boreDiameter, boreDepth },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }    case 'shaft-collar': {
+      const style = (f.style ?? 'split-clamp') as ShaftCollarStyle;
+      if (style !== 'set-screw' && style !== 'split-clamp') fail('PARAMETER', `shaft-collar style must be set-screw or split-clamp (got ${String(style)})`);
+      const boreDiameter = dim(f.boreDiameter as CadPartDim, 'boreDiameter', true);
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const chamfer = f.chamfer === undefined ? 1.0 : dim(f.chamfer as CadPartDim, 'chamfer');
+      const screwDiameter = f.screwDiameter === undefined ? 4.5 : dim(f.screwDiameter as CadPartDim, 'screwDiameter', true);
+      const screwCount = f.screwCount === undefined ? 1 : Number(f.screwCount);
+      if (!Number.isInteger(screwCount)) fail('PARAMETER', 'shaft-collar screwCount must be an integer');
+      const slitWidth = f.slitWidth === undefined ? 2.0 : dim(f.slitWidth as CadPartDim, 'slitWidth', style === 'split-clamp');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'shaft-collar rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildShaftCollar(
+          { style, boreDiameter, outerDiameter, width, chamfer, screwDiameter, screwCount, slitWidth },
           at,
           fail,
         );
