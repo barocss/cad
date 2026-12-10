@@ -31,6 +31,7 @@ import {
   type WormGearPresetId,
 } from './brakesClutchesPanelModel';
 import { BevelInternalGearSection } from './BevelInternalGearSection';
+import { CentrifugalClutchSection } from './CentrifugalClutchSection';
 
 export interface BrakesClutchesLabPanelProps {
   readonly doc: StudioDoc;
@@ -41,6 +42,7 @@ type BrakesClutchesTab = 'clutch' | 'brake' | 'worm-gear' | 'bevel-ring';
 
 export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps) {
   const [tab, setTab] = useState<BrakesClutchesTab>('clutch');
+  const [clutchSubMode, setClutchSubMode] = useState<'plate-cone' | 'centrifugal'>('plate-cone');
 
   // Friction Plate / Cone Clutch state
   const initClutch = CLUTCH_PRESETS[0];
@@ -217,6 +219,30 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
 
       {tab === 'clutch' ? (
         <div className="flex flex-col gap-2.5" data-friction-clutch-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={clutchSubMode === 'plate-cone' ? 'secondary' : 'outline'}
+              onClick={() => setClutchSubMode('plate-cone')}
+              data-cad-tab="bc-sub-plate"
+            >
+              Plate/Cone
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={clutchSubMode === 'centrifugal' ? 'secondary' : 'outline'}
+              onClick={() => setClutchSubMode('centrifugal')}
+              data-cad-tab="bc-sub-centrifugal"
+            >
+              Centrif. &amp; ΔT
+            </Button>
+          </div>
+          {clutchSubMode === 'centrifugal' ? (
+            <CentrifugalClutchSection />
+          ) : (
+          <>
           <InspectorSection
             title="Multi-Plate &amp; Cone Friction Clutch"
             meta={
@@ -358,6 +384,8 @@ export function BrakesClutchesLabPanel({ onCommit }: BrakesClutchesLabPanelProps
                 }
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'brake' ? (
