@@ -815,6 +815,24 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as TB).rotation ?? 0, (n, rotation) => ({ ...(n as TB), rotation }));
       return out;
     }
+    case 'pillow-block': {
+      type PB = Extract<ModelNode, { kind: 'pillow-block' }>;
+      number('boreDiameter', 'Bearing bore Ø', 'mm', (n, ctx) => ctx.num((n as PB).boreDiameter), (n, boreDiameter) => ({ ...(n as PB), boreDiameter }));
+      number('housingOuterDiameter', 'Housing outer Ø', 'mm', (n, ctx) => ctx.num((n as PB).housingOuterDiameter), (n, housingOuterDiameter) => ({ ...(n as PB), housingOuterDiameter }));
+      number('centerHeight', 'Shaft center height', 'mm', (n, ctx) => ctx.num((n as PB).centerHeight), (n, centerHeight) => ({ ...(n as PB), centerHeight }));
+      number('housingWidth', 'Housing width', 'mm', (n, ctx) => ctx.num((n as PB).housingWidth), (n, housingWidth) => ({ ...(n as PB), housingWidth }));
+      number('baseLength', 'Base length', 'mm', (n, ctx) => ctx.num((n as PB).baseLength), (n, baseLength) => ({ ...(n as PB), baseLength }));
+      number('baseWidth', 'Base width', 'mm', (n, ctx) => ctx.num((n as PB).baseWidth), (n, baseWidth) => ({ ...(n as PB), baseWidth }));
+      number('baseThickness', 'Base thickness', 'mm', (n, ctx) => ctx.num((n as PB).baseThickness), (n, baseThickness) => ({ ...(n as PB), baseThickness }));
+      number('boltHoleDiameter', 'Bolt hole Ø (0: none)', 'mm', (n, ctx) => ctx.num((n as PB).boltHoleDiameter ?? 10), (n, boltHoleDiameter) => ({ ...(n as PB), boltHoleDiameter: Math.max(0, boltHoleDiameter) }));
+      if ((node.boltHoleDiameter !== undefined ? dimNumber(node.boltHoleDiameter, parameters) : 10) > 0) {
+        number('boltSpacing', 'Bolt spacing', 'mm', (n, ctx) => ctx.num((n as PB).boltSpacing ?? 90), (n, boltSpacing) => ({ ...(n as PB), boltSpacing }));
+        number('boltSlotLength', 'Bolt slot travel (0: round)', 'mm', (n, ctx) => ctx.num((n as PB).boltSlotLength ?? 6), (n, boltSlotLength) => ({ ...(n as PB), boltSlotLength: Math.max(0, boltSlotLength) }));
+      }
+      number('greaseBossHeight', 'Grease boss height (0: none)', 'mm', (n, ctx) => ctx.num((n as PB).greaseBossHeight ?? 5), (n, greaseBossHeight) => ({ ...(n as PB), greaseBossHeight: Math.max(0, greaseBossHeight) }));
+      number('rotation', 'Rotation', '°', n => (n as PB).rotation ?? 0, (n, rotation) => ({ ...(n as PB), rotation }));
+      return out;
+    }
 
     case 't-slot-nut': {
       type T = Extract<ModelNode, { kind: 't-slot-nut' }>;

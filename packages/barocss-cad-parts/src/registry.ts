@@ -49,6 +49,7 @@ export const CAD_PARTS_MACHINE_KINDS = [
   'clevis-fork',
   'turnbuckle',
   'jaw-coupling',
+  'pillow-block',
 ] as const;
 
 export const CAD_PARTS_REGISTERED_KINDS = [

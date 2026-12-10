@@ -554,6 +554,25 @@ export interface JawCouplingNode {
   keywayWidth?: Dim;
   keywayDepth?: Dim;
   setScrewDiameter?: Dim;
+  center?: [number, number];
+  from?: number;
+  rotation?: number;
+  made?: Made;
+}
+
+export interface PillowBlockNode {
+  kind: 'pillow-block';
+  boreDiameter: Dim;
+  housingOuterDiameter: Dim;
+  centerHeight: Dim;
+  housingWidth: Dim;
+  baseLength: Dim;
+  baseWidth: Dim;
+  baseThickness: Dim;
+  boltSpacing?: Dim;
+  boltHoleDiameter?: Dim;
+  boltSlotLength?: Dim;
+  greaseBossHeight?: Dim;
   center?: [Dim, Dim];
   from?: Dim;
   rotation?: number;
@@ -1293,6 +1312,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ClevisForkNode
   | TurnbuckleNode
   | JawCouplingNode
+  | PillowBlockNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

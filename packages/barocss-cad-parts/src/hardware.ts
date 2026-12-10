@@ -74,6 +74,10 @@ export {
   type ClevisForkSpec,
 } from './clevis-fork.js';
 export {
+  buildPillowBlock,
+  type PillowBlockSpec,
+} from './pillow-block.js';
+export {
   buildHexStandoff,
   type HexStandoffStyle,
   type HexStandoffSpec,
