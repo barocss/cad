@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeEdLimitingCurrentDensity,
+  analyzeElectrodialysisStack,
+  type ElectrodialysisInput,
+  type ElectrodialysisResult,
+} from './analysis/electrodialysis-stack-ed.js';
