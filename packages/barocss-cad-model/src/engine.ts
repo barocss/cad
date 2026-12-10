@@ -127,3 +127,12 @@ export {
 export { circularPatternOverlapDiagnostic } from './engine/circularPatternSpan';
 export { resolveSkeletons } from './frames/skeleton';
 export type { Mat3 } from './util/rotation';
+
+export {
+  studioDocToCodeCad,
+  codeCadToStudioDoc,
+  diffCodeCadDocs,
+  CodeCadSyntaxError,
+  type CodeCadEmitOptions,
+  type CodeCadDiffReport,
+} from './io/codeCadDsl';
