@@ -203,17 +203,25 @@ function checkPlainThroughHoleNode(doc: StudioDoc, ownerId: string): { ok: true;
   return { ok: true, node };
 }
 
+const HOLE_TABLE_ERR_ASSEMBLY = { ok: false, reason: 'Assembly instance holes are outside the v1 base-part hole table scope.' } as const;
+const HOLE_TABLE_ERR_PATTERN = { ok: false, reason: 'Patterned hole copies are outside the v1 hole table scope.' } as const;
+const HOLE_TABLE_ERR_NOT_HOLE = { ok: false, reason: 'Selected circle is not an authored Hole feature rim (bosses, fillets, and extrusions are excluded).' } as const;
+const HOLE_TABLE_ERR_ORTHO_ONLY = { ok: false, reason: 'Hole tables are supported only on ordinary front, top, and right views.' } as const;
+const HOLE_TABLE_ERR_NOT_CIRCLE = { ok: false, reason: 'Select a visible full-circle hole rim.' } as const;
+const HOLE_TABLE_ERR_NOT_ROUND = { ok: false, reason: 'Hole rim must appear true round (perpendicular to the view direction).' } as const;
+const HOLE_TABLE_ERR_NOT_FULL = { ok: false, reason: 'Hole rim must be a fully visible, unclipped 360° circle.' } as const;
+
 function extractPlainHoleOwnerFromEdgeName(edgeName: string): { ok: true; owner: string } | { ok: false; reason: string } {
   const faces = edgeName.split('|');
   for (const face of faces) {
     const any = ANY_HOLE_SIDE.exec(face);
     if (!any) continue;
-    if (any[1]) return { ok: false, reason: 'Assembly instance holes are outside the v1 base-part hole table scope.' };
-    if (any[3]) return { ok: false, reason: 'Patterned hole copies are outside the v1 hole table scope.' };
+    if (any[1]) return HOLE_TABLE_ERR_ASSEMBLY;
+    if (any[3]) return HOLE_TABLE_ERR_PATTERN;
     const exact = PLAIN_HOLE_SIDE.exec(face);
     if (exact) return { ok: true, owner: exact[1] };
   }
-  return { ok: false, reason: 'Selected circle is not an authored Hole feature rim (bosses, fillets, and extrusions are excluded).' };
+  return HOLE_TABLE_ERR_NOT_HOLE;
 }
 
 function findMatchingRimEdge(pr: BrepProjection, rim: EdgeRef): ProjectedEdge | null {
@@ -238,16 +246,16 @@ export function qualifyHoleTableRim(
   edge: ProjectedEdge,
 ): QualifiedHoleRim {
   if (!SECTION_VIEWS.includes(view as SectionViewId)) {
-    return { ok: false, reason: 'Hole tables are supported only on ordinary front, top, and right views.' };
+    return HOLE_TABLE_ERR_ORTHO_ONLY;
   }
   if (edge.kind !== 'circle' || !edge.circle) {
-    return { ok: false, reason: 'Select a visible full-circle hole rim.' };
+    return HOLE_TABLE_ERR_NOT_CIRCLE;
   }
   if (!isRoundInView(pr, edge)) {
-    return { ok: false, reason: 'Hole rim must appear true round (perpendicular to the view direction).' };
+    return HOLE_TABLE_ERR_NOT_ROUND;
   }
   if (!isVisibleFullCircle(pr, edge)) {
-    return { ok: false, reason: 'Hole rim must be a fully visible, unclipped 360° circle.' };
+    return HOLE_TABLE_ERR_NOT_FULL;
   }
   const ownerHit = extractPlainHoleOwnerFromEdgeName(edge.name);
   if (!ownerHit.ok) return ownerHit;

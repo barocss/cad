@@ -22,15 +22,21 @@ interface Props {
 const r2 = (v: number) => fmt(Math.round(v * 100) / 100);
 const r2Signed = (v: number) => `${v >= 0 ? '+' : ''}${r2(v)}`;
 
+const REV_PILL_COMPARING = { text: 'COMPARING…', color: 'var(--muted)' } as const;
+const REV_PILL_READY = { text: 'READY', color: 'var(--muted)' } as const;
+const REV_PILL_BLOCKED = { text: 'AMBIGUOUS · 차단됨', color: '#f87171' } as const;
+const REV_PILL_NO_CHANGES = { text: 'NO CHANGES', color: 'var(--muted)' } as const;
+const REV_PILL_DIFF_READY = { text: 'DIFF READY', color: '#38bdf8' } as const;
+
 function revStatusPill(
   busy: boolean,
   diff: PcbRevisionDiffReport | null,
-): { text: string; color: string } {
-  if (busy) return { text: 'COMPARING…', color: 'var(--muted)' };
-  if (!diff) return { text: 'READY', color: 'var(--muted)' };
-  if (diff.blocked) return { text: 'AMBIGUOUS · 차단됨', color: '#f87171' };
-  if (diff.status === 'no_changes') return { text: 'NO CHANGES', color: 'var(--muted)' };
-  return { text: 'DIFF READY', color: '#38bdf8' };
+): { readonly text: string; readonly color: string } {
+  if (busy) return REV_PILL_COMPARING;
+  if (!diff) return REV_PILL_READY;
+  if (diff.blocked) return REV_PILL_BLOCKED;
+  if (diff.status === 'no_changes') return REV_PILL_NO_CHANGES;
+  return REV_PILL_DIFF_READY;
 }
 
 function BoardOutlineOverlay({ board }: { board: PcbRevisionBoardDiff }) {

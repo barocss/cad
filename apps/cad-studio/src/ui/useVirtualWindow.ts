@@ -43,6 +43,21 @@ export function rowIndexAtOffset(offsets: Float64Array, y: number): number {
  * Variable-height virtualization range from prefix sums: two binary searches, O(log n) per scroll update.
  * Same results as computeVirtualWindowLinear for the same heights.
  */
+const EMPTY_VIRTUAL_WINDOW: VirtualWindowRange = {
+  startIndex: 0,
+  endIndex: 0,
+  topSpacerPx: 0,
+  bottomSpacerPx: 0,
+  totalPx: 0,
+};
+
+const EMPTY_HORIZONTAL_WINDOW = {
+  startIndex: 0,
+  endIndex: 0,
+  leftSpacerPx: 0,
+  rightSpacerPx: 0,
+} as const;
+
 export function computeVirtualWindowFromPrefix(
   offsets: Float64Array,
   scrollOffsetPx: number,
@@ -50,7 +65,7 @@ export function computeVirtualWindowFromPrefix(
   overscanPx = VERTICAL_OVERSCAN_PX,
 ): VirtualWindowRange {
   const count = offsets.length - 1;
-  if (count <= 0) return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, totalPx: 0 };
+  if (count <= 0) return EMPTY_VIRTUAL_WINDOW;
   const viewSpan = Math.max(OUTLINER_ROW_HEIGHT_PX, viewportSpanPx);
   const startTarget = Math.max(0, scrollOffsetPx - overscanPx);
   const endTarget = Math.max(viewSpan, scrollOffsetPx + viewSpan + overscanPx);
@@ -108,7 +123,7 @@ export function computeHorizontalChipWindow(
   viewportWidthPx: number,
   overscanPx = HORIZONTAL_OVERSCAN_PX,
 ): { startIndex: number; endIndex: number; leftSpacerPx: number; rightSpacerPx: number } {
-  if (totalCount <= 0) return { startIndex: 0, endIndex: 0, leftSpacerPx: 0, rightSpacerPx: 0 };
+  if (totalCount <= 0) return EMPTY_HORIZONTAL_WINDOW;
   const span = Math.max(stridePx, viewportWidthPx);
   const startIndex = Math.max(0, Math.floor((scrollLeftPx - overscanPx) / stridePx));
   const endIndex = Math.min(totalCount, Math.ceil((scrollLeftPx + span + overscanPx) / stridePx));

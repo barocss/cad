@@ -56,8 +56,12 @@ export function formatVolumeDelta(deltaMm3: number | null): string {
   return `${sign}${cm3.toFixed(1)} cm³`;
 }
 
-export function specBadgeInfo(spec: VariantSpecSummary): { label: string; tone: 'ok' | 'fail' | 'warn' | 'muted' } {
-  if (spec.status === 'none' || spec.total === 0) return { label: 'Spec —', tone: 'muted' };
+const SPEC_NONE_BADGE = { label: 'Spec —', tone: 'muted' } as const;
+const DFM_PASS_BADGE = { label: 'DFM PASS', tone: 'ok' } as const;
+const DFM_NONE_BADGE = { label: 'DFM —', tone: 'muted' } as const;
+
+export function specBadgeInfo(spec: VariantSpecSummary): { readonly label: string; readonly tone: 'ok' | 'fail' | 'warn' | 'muted' } {
+  if (spec.status === 'none' || spec.total === 0) return SPEC_NONE_BADGE;
   if (spec.status === 'pass') return { label: `Spec ${spec.pass}/${spec.total}`, tone: 'ok' };
   if (spec.status === 'fail') {
     return {
@@ -68,11 +72,11 @@ export function specBadgeInfo(spec: VariantSpecSummary): { label: string; tone: 
   return { label: `Spec ${spec.pass}/${spec.total}`, tone: 'warn' };
 }
 
-export function dfmBadgeInfo(dfm: VariantDfmSummary): { label: string; tone: 'ok' | 'fail' | 'warn' | 'muted' } {
-  if (dfm.status === 'pass') return { label: 'DFM PASS', tone: 'ok' };
+export function dfmBadgeInfo(dfm: VariantDfmSummary): { readonly label: string; readonly tone: 'ok' | 'fail' | 'warn' | 'muted' } {
+  if (dfm.status === 'pass') return DFM_PASS_BADGE;
   if (dfm.status === 'fail') return { label: `DFM ${dfm.fail} fail`, tone: 'fail' };
   if (dfm.status === 'warn') return { label: `DFM ${dfm.warn} warn`, tone: 'warn' };
-  return { label: 'DFM —', tone: 'muted' };
+  return DFM_NONE_BADGE;
 }
 
 function VariantThumbnailSvg({ thumbnail, label }: { thumbnail: VariantThumbnail | null; label: string }) {
