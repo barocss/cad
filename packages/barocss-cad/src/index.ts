@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeLaserCavityThreshold,
+  type LaserCavityThresholdInput,
+  type LaserCavityThresholdResult,
+} from './analysis/photonics-laser-cavity-threshold-gain.js';
