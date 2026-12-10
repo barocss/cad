@@ -26,13 +26,14 @@ import {
   getLpbfAlloyOption,
   runLpbfProcessAnalysis,
 } from './additiveLpbfPanelModel';
+import { VoxelSdfSection } from './VoxelSdfSection';
 
 export interface AdditiveTpmsSimpLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type AdditiveLabTab = 'tpms-simp' | 'metal-lpbf';
+type AdditiveLabTab = 'tpms-simp' | 'metal-lpbf' | 'voxel-sdf';
 
 export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabPanelProps) {
   const [tab, setTab] = useState<AdditiveLabTab>('tpms-simp');
@@ -102,18 +103,27 @@ export function AdditiveTpmsSimpLabPanel({ doc, onCommit }: AdditiveTpmsSimpLabP
           onClick={() => setTab('tpms-simp')}
           cadTabId="additive-tpms-simp"
         >
-          TPMS &amp; SIMP
+          TPMS
         </DockTab>
         <DockTab
           active={tab === 'metal-lpbf'}
           onClick={() => setTab('metal-lpbf')}
           cadTabId="additive-metal-lpbf"
         >
-          Metal LPBF DfAM
+          LPBF DfAM
+        </DockTab>
+        <DockTab
+          active={tab === 'voxel-sdf'}
+          onClick={() => setTab('voxel-sdf')}
+          cadTabId="additive-voxel-sdf"
+        >
+          Voxel SDF
         </DockTab>
       </DockTabs>
 
-      {tab === 'tpms-simp' ? (
+      {tab === 'voxel-sdf' ? (
+        <VoxelSdfSection doc={doc} onCommit={onCommit} />
+      ) : tab === 'tpms-simp' ? (
         <div className="flex flex-col gap-2">
           <div className="block-title">ADDITIVE TPMS, SIMP &amp; 3MF</div>
           <div className="kv">
