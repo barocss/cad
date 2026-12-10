@@ -36,13 +36,14 @@ import {
   type HeatPipePresetId,
   type TecPresetId,
 } from './tecHeatPipePanelModel';
+import { PheRadiationThermalSection } from './PheRadiationThermalSection';
 
 export interface BatteryHxThermalLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe';
+type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe' | 'phe-rad';
 
 export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) {
   const [tab, setTab] = useState<ThermalTab>('battery-pack');
@@ -251,6 +252,13 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
           cadTabId="thermal-tec-pipe"
         >
           TEC/Pipe
+        </DockTab>
+        <DockTab
+          active={tab === 'phe-rad'}
+          onClick={() => setTab('phe-rad')}
+          cadTabId="thermal-phe-rad"
+        >
+          PHE/Rad
         </DockTab>
       </DockTabs>
 
@@ -534,7 +542,7 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'tec-pipe' ? (
         <div className="flex flex-col gap-2.5" data-tec-heatpipe-panel="true">
           <InspectorSection
             title="Peltier TEC + Coupled Heatsink"
@@ -771,6 +779,8 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <PheRadiationThermalSection />
       )}
     </div>
   );
