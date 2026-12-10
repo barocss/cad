@@ -34,6 +34,19 @@ export type ChamferEdgePickResult =
 const IN_PLANE_TOL = 1e-4;
 const ANGLE_TOL_DEG = 0.01;
 const PERP_TOL = 1e-4;
+const END_INDICES = [0, 1] as const;
+const ERR_CH_ORTHO_ONLY = { ok: false, reason: 'Chamfer dimensions are supported only on ordinary front, top, and right views.' } as const;
+const ERR_CH_SILHOUETTE = { ok: false, reason: 'Silhouettes are not supported for chamfer dimensions. Select a straight chamfer bevel edge.' } as const;
+const ERR_CH_NOT_LINE = { ok: false, reason: 'Select a straight edge. Curves, fillets, and circles are not supported for chamfer dimensions.' } as const;
+const ERR_CH_NOT_VISIBLE = { ok: false, reason: 'Select a visible straight edge in this view.' } as const;
+const ERR_CH_TOO_SHORT = { ok: false, reason: 'The selected edge is too short for a chamfer dimension.' } as const;
+const ERR_CH_FORESHORTENED = { ok: false, reason: 'This edge is foreshortened in this view. Dimension a 45° chamfer where it shows true shape.' } as const;
+const ERR_CH_DISTINCT = { ok: false, reason: 'Select two distinct edges: the 45° chamfer bevel and an adjacent straight wall.' } as const;
+const ERR_CH_SHARED_VERTEX = { ok: false, reason: 'The chamfer bevel and adjacent edge must share one 3D corner vertex.' } as const;
+const ERR_CH_ZERO_LEN = { ok: false, reason: 'The chamfer or adjacent edge has zero length.' } as const;
+const ERR_CH_NOT_45 = { ok: false, reason: 'The selected edges do not form a 45° corner chamfer.' } as const;
+const ERR_CH_NO_OPP_WALL = { ok: false, reason: 'Could not verify a perpendicular opposite parent wall at the other end of the 45° chamfer.' } as const;
+const ERR_CH_UNEQUAL_LEGS = { ok: false, reason: 'The chamfer does not have equal 45° setback legs.' } as const;
 
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -65,24 +78,24 @@ export function pickChamferLineEdge(
   view: DimView,
 ): ChamferEdgePickResult {
   if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Chamfer dimensions are supported only on ordinary front, top, and right views.' };
+    return ERR_CH_ORTHO_ONLY;
   }
   if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for chamfer dimensions. Select a straight chamfer bevel edge.' };
+    return ERR_CH_SILHOUETTE;
   }
   if (edge.kind !== 'line' || !edge.ends || edge.circle) {
-    return { ok: false, reason: 'Select a straight edge. Curves, fillets, and circles are not supported for chamfer dimensions.' };
+    return ERR_CH_NOT_LINE;
   }
   if (!edge.pieces.some(p => p.visible)) {
-    return { ok: false, reason: 'Select a visible straight edge in this view.' };
+    return ERR_CH_NOT_VISIBLE;
   }
   const len = dist3(edge.ends[0], edge.ends[1]);
   if (len <= 1e-4) {
-    return { ok: false, reason: 'The selected edge is too short for a chamfer dimension.' };
+    return ERR_CH_TOO_SHORT;
   }
   const dir = unit3(sub3(edge.ends[1], edge.ends[0]));
   if (!dir || Math.abs(dot(dir, pr.toward)) > IN_PLANE_TOL) {
-    return { ok: false, reason: 'This edge is foreshortened in this view. Dimension a 45° chamfer where it shows true shape.' };
+    return ERR_CH_FORESHORTENED;
   }
   return { ok: true, ref: { edge: edge.name, near: mid3(edge.ends[0], edge.ends[1]) } };
 }
@@ -148,7 +161,7 @@ export function resolveChamferEdges(
   view: DimView,
 ): ChamferResolveResult {
   if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Chamfer dimensions are supported only on ordinary front, top, and right views.' };
+    return ERR_CH_ORTHO_ONLY;
   }
   const cRes = resolveUniqueStraightEdge(pr, chamferRef, 'chamfer');
   if (!cRes.ok) return cRes;
@@ -157,7 +170,7 @@ export function resolveChamferEdges(
   const cEdge = cRes.edge;
   const aEdge = aRes.edge;
   if (cEdge === aEdge) {
-    return { ok: false, reason: 'Select two distinct edges: the 45° chamfer bevel and an adjacent straight wall.' };
+    return ERR_CH_DISTINCT;
   }
   const cEnds = cEdge.ends!;
   const aEnds = aEdge.ends!;
@@ -167,15 +180,15 @@ export function resolveChamferEdges(
 
   // Find shared 3D vertex (must be unique; rejects screen-only crossings at different depths).
   const matches: { ci: 0 | 1; ai: 0 | 1 }[] = [];
-  for (const ci of [0, 1] as const) {
-    for (const ai of [0, 1] as const) {
+  for (const ci of END_INDICES) {
+    for (const ai of END_INDICES) {
       if (dist3(cEnds[ci], aEnds[ai]) <= vertTol) {
         matches.push({ ci, ai });
       }
     }
   }
   if (matches.length !== 1) {
-    return { ok: false, reason: 'The chamfer bevel and adjacent edge must share one 3D corner vertex.' };
+    return ERR_CH_SHARED_VERTEX;
   }
 
   const { ci, ai } = matches[0];
@@ -186,13 +199,13 @@ export function resolveChamferEdges(
   const uC = unit3(sub3(opposite3, shared3));
   const uA = unit3(sub3(adjacentFar3, shared3));
   if (!uC || !uA) {
-    return { ok: false, reason: 'The chamfer or adjacent edge has zero length.' };
+    return ERR_CH_ZERO_LEN;
   }
 
   // Raw angle between bevel and adjacent wall: exterior 90° corner chamfer meets wall at 135° (bevel angle 45°).
   const cosInterior = dot(uC, uA);
   if (cosInterior >= 0) {
-    return { ok: false, reason: 'The selected edges do not form a 45° corner chamfer.' };
+    return ERR_CH_NOT_45;
   }
   const bevelAngleDeg = Math.acos(Math.max(-1, Math.min(1, -cosInterior))) * 180 / Math.PI;
   if (Math.abs(bevelAngleDeg - 45) > ANGLE_TOL_DEG) {
@@ -231,7 +244,7 @@ export function resolveChamferEdges(
     }
   }
   if (!verifiedOpp) {
-    return { ok: false, reason: 'Could not verify a perpendicular opposite parent wall at the other end of the 45° chamfer.' };
+    return ERR_CH_NO_OPP_WALL;
   }
 
   // Compute both setback legs independently from raw 3D coordinates and verify equality.
@@ -239,7 +252,7 @@ export function resolveChamferEdges(
   const legAlongAdjacent = Math.abs(dot(bevelVec, uA));
   const legAlongOpposite = Math.abs(dot(bevelVec, verifiedOpp));
   if (Math.abs(legAlongAdjacent - legAlongOpposite) > 1e-4 * Math.max(1, legAlongAdjacent)) {
-    return { ok: false, reason: 'The chamfer does not have equal 45° setback legs.' };
+    return ERR_CH_UNEQUAL_LEGS;
   }
   const setback = (legAlongAdjacent + legAlongOpposite) / 2;
   const mp3 = mid3(shared3, opposite3);

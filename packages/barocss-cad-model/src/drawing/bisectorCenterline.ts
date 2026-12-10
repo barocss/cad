@@ -46,6 +46,19 @@ export type ResolvedBisectorCenterline =
 
 const PARALLEL_TOL = 1e-6;
 const MIN_LENGTH = 1e-4;
+const EMPTY_BISECTORS: readonly DrawingBisectorCenterline[] = [];
+const ERR_BC_ORTHO_ONLY = { ok: false, reason: 'Parallel-edge centerlines are supported only on ordinary front, top, and right views.' } as const;
+const ERR_BC_SILHOUETTE = { ok: false, reason: 'Silhouettes are not supported for parallel-edge centerlines. Select two parallel straight edges.' } as const;
+const ERR_BC_NOT_LINE = { ok: false, reason: 'Select a visible straight edge. Curves and circular arcs are not supported.' } as const;
+const ERR_BC_ZERO_LEN = { ok: false, reason: 'The selected straight edge has zero or invalid length.' } as const;
+const ERR_BC_NOT_TRUE_LEN = { ok: false, reason: 'Select a straight edge parallel to the view plane (true length in this view).' } as const;
+const ERR_BC_NOT_VISIBLE = { ok: false, reason: 'Select a fully visible, unclipped straight edge in this view.' } as const;
+const ERR_BC_SAME_BODY = { ok: false, reason: 'Both parallel edges must belong to the same body.' } as const;
+const ERR_BC_SAME_DEPTH = { ok: false, reason: 'The two straight edges do not lie at the same depth plane.' } as const;
+const ERR_BC_NOT_PARALLEL = { ok: false, reason: 'The two straight edges are not parallel.' } as const;
+const ERR_BC_SAME_SPAN = { ok: false, reason: 'The two parallel edges must share the same axial span and length.' } as const;
+const ERR_BC_SEPARATED = { ok: false, reason: 'Select two distinct, separated parallel straight edges.' } as const;
+const ERR_BC_PROJ_TRUE = { ok: false, reason: 'The bisector centerline does not project at true length in this view.' } as const;
 
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -88,7 +101,7 @@ function isFullyVisibleUnclippedLine(pr: BrepProjection, edge: ProjectedEdge): b
 }
 
 /** Generate the next unused straight bisector centerline ID (`cl1`, `cl2`, ...). */
-export function newBisectorCenterlineId(existing: readonly DrawingBisectorCenterline[] = []): string {
+export function newBisectorCenterlineId(existing: readonly DrawingBisectorCenterline[] = EMPTY_BISECTORS): string {
   return nextFreeId('cl', new Set(existing.map(item => item.id)));
 }
 
@@ -99,26 +112,26 @@ export function pickBisectorCenterlineEdge(
   view: string,
 ): BisectorCenterlineEdgePickResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Parallel-edge centerlines are supported only on ordinary front, top, and right views.' };
+    return ERR_BC_ORTHO_ONLY;
   }
   if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for parallel-edge centerlines. Select two parallel straight edges.' };
+    return ERR_BC_SILHOUETTE;
   }
   if (edge.kind !== 'line' || !edge.ends) {
-    return { ok: false, reason: 'Select a visible straight edge. Curves and circular arcs are not supported.' };
+    return ERR_BC_NOT_LINE;
   }
   const [p0, p1] = edge.ends;
   const len3 = dist3(p0, p1);
   if (!Number.isFinite(len3) || len3 <= MIN_LENGTH) {
-    return { ok: false, reason: 'The selected straight edge has zero or invalid length.' };
+    return ERR_BC_ZERO_LEN;
   }
   const d3 = sub3(p1, p0);
   const u3: Vec3 = [d3[0] / len3, d3[1] / len3, d3[2] / len3];
   if (Math.abs(dot(u3, pr.toward)) > PARALLEL_TOL) {
-    return { ok: false, reason: 'Select a straight edge parallel to the view plane (true length in this view).' };
+    return ERR_BC_NOT_TRUE_LEN;
   }
   if (!isFullyVisibleUnclippedLine(pr, edge)) {
-    return { ok: false, reason: 'Select a fully visible, unclipped straight edge in this view.' };
+    return ERR_BC_NOT_VISIBLE;
   }
   const a2 = projectPoint(pr, p0);
   const b2 = projectPoint(pr, p1);
@@ -198,7 +211,7 @@ export function resolveBisectorCenterline(
   view: string,
 ): BisectorCenterlineResolveResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Parallel-edge centerlines are supported only on ordinary front, top, and right views.' };
+    return ERR_BC_ORTHO_ONLY;
   }
   const r1 = resolveUniqueVisibleTrueStraightEdge(pr, firstRef, 'first');
   if (!r1.ok) return r1;
@@ -206,7 +219,7 @@ export function resolveBisectorCenterline(
   if (!r2.ok) return r2;
 
   if (bodyPrefixOf(r1.edge.name) !== bodyPrefixOf(r2.edge.name)) {
-    return { ok: false, reason: 'Both parallel edges must belong to the same body.' };
+    return ERR_BC_SAME_BODY;
   }
 
   const maxLen = Math.max(r1.length, r2.length);
@@ -216,13 +229,13 @@ export function resolveBisectorCenterline(
   const depth1 = dot(mid3(r1.p0, r1.p1), pr.toward);
   const depth2 = dot(mid3(r2.p0, r2.p1), pr.toward);
   if (Math.abs(depth1 - depth2) > geomTol) {
-    return { ok: false, reason: 'The two straight edges do not lie at the same depth plane.' };
+    return ERR_BC_SAME_DEPTH;
   }
 
   // Strict 3D parallelism check (rejects non-parallel and near-parallel edges beyond tolerance).
   const cosAngle = dot(r1.unit, r2.unit);
   if (Math.abs(Math.abs(cosAngle) - 1) > PARALLEL_TOL) {
-    return { ok: false, reason: 'The two straight edges are not parallel.' };
+    return ERR_BC_NOT_PARALLEL;
   }
 
   // Canonical shared 3D axis direction (order- and traversal-independent).
@@ -242,7 +255,7 @@ export function resolveBisectorCenterline(
 
   // Strict equal axial span check (rejects unequal lengths and staggered/partial overlaps).
   if (Math.abs(s1Min - s2Min) > geomTol || Math.abs(s1Max - s2Max) > geomTol) {
-    return { ok: false, reason: 'The two parallel edges must share the same axial span and length.' };
+    return ERR_BC_SAME_SPAN;
   }
 
   // Strict non-zero perpendicular separation check (rejects same edge and collinear edges).
@@ -250,7 +263,7 @@ export function resolveBisectorCenterline(
   const along = dot(delta, u);
   const separation = Math.hypot(delta[0] - along * u[0], delta[1] - along * u[1], delta[2] - along * u[2]);
   if (separation <= geomTol) {
-    return { ok: false, reason: 'Select two distinct, separated parallel straight edges.' };
+    return ERR_BC_SEPARATED;
   }
 
   const start3 = mid3(e1Start, e2Start);
@@ -262,7 +275,7 @@ export function resolveBisectorCenterline(
   const dy = end[1] - start[1];
   const len2 = Math.hypot(dx, dy);
   if (len2 <= MIN_LENGTH || Math.abs(len2 - length) > 1e-3 * Math.max(1, length)) {
-    return { ok: false, reason: 'The bisector centerline does not project at true length in this view.' };
+    return ERR_BC_PROJ_TRUE;
   }
 
   return {

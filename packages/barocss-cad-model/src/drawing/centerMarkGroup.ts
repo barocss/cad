@@ -47,6 +47,27 @@ export type ResolvedCenterMarkGroup =
 
 const TWO_PI = 2 * Math.PI;
 const NORMAL_TOL = 1e-6;
+const EMPTY_GROUPS: readonly DrawingCenterMarkGroup[] = [];
+const VALIDATE_OK = { ok: true } as const;
+const ERR_ORTHO_ONLY = { ok: false, reason: 'Hole row center mark groups are supported only on ordinary front, top, and right views.' } as const;
+const ERR_SILHOUETTE = { ok: false, reason: 'Silhouettes are not supported for hole row center mark groups. Select visible full circular holes.' } as const;
+const ERR_NOT_CIRCLE = { ok: false, reason: 'Select a visible full circular hole. Straight edges and non-circular curves are not supported.' } as const;
+const ERR_NOT_VISIBLE = { ok: false, reason: 'Select a fully visible, unclipped circular hole in this view.' } as const;
+const ERR_NOT_ROUND = { ok: false, reason: 'This circle does not show round in this view. Select holes in a view where they show true.' } as const;
+const ERR_BAD_RADIUS = { ok: false, reason: 'The selected circle has an invalid radius.' } as const;
+const ERR_PARTIAL_ARC = { ok: false, reason: 'Partial or clipped arcs are not supported for hole row center mark groups. Select full circular holes.' } as const;
+const ERR_MAX_MEMBERS = { ok: false, reason: `A hole row can contain at most ${MAX_CENTER_MARK_GROUP_MEMBERS} holes.` } as const;
+const ERR_MEMBER_RANGE = { ok: false, reason: `A hole row requires between ${MIN_CENTER_MARK_GROUP_MEMBERS} and ${MAX_CENTER_MARK_GROUP_MEMBERS} circular holes.` } as const;
+const ERR_SAME_PLANE = { ok: false, reason: 'All holes in a row must lie in the same 3D plane.' } as const;
+const ERR_SAME_RADIUS = { ok: false, reason: 'All holes in a row must have the same radius.' } as const;
+const ERR_DUPLICATE_HOLE = { ok: false, reason: 'That hole is already in the row. Select a distinct circular hole.' } as const;
+const ERR_PARALLEL_PLANES = { ok: false, reason: 'The selected holes do not lie in parallel planes.' } as const;
+const ERR_DIFF_PLANE = { ok: false, reason: 'The selected holes do not lie in the same 3D plane.' } as const;
+const ERR_DIFF_RADIUS = { ok: false, reason: 'The selected holes do not share the same radius.' } as const;
+const ERR_COINCIDENT = { ok: false, reason: 'Duplicate or coincident hole centers are not allowed in a hole row.' } as const;
+const ERR_TOO_CLOSE = { ok: false, reason: 'The selected hole centers are too close to define a row axis.' } as const;
+const ERR_NOT_COLLINEAR = { ok: false, reason: 'The selected hole centers are not collinear.' } as const;
+const ERR_TRUE_SPACING = { ok: false, reason: 'The hole row does not project at true spacing in this view.' } as const;
 
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -87,7 +108,7 @@ function isVisibleFullCircleInProjection(pr: BrepProjection, edge: ProjectedEdge
 }
 
 /** Generate the next unused hole-row center mark group ID (`cmg1`, `cmg2`, ...). */
-export function newCenterMarkGroupId(existing: readonly DrawingCenterMarkGroup[] = []): string {
+export function newCenterMarkGroupId(existing: readonly DrawingCenterMarkGroup[] = EMPTY_GROUPS): string {
   return nextFreeId('cmg', new Set(existing.map(item => item.id)));
 }
 
@@ -98,25 +119,25 @@ export function pickCenterMarkGroupCircle(
   view: string,
 ): CenterMarkGroupCirclePickResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Hole row center mark groups are supported only on ordinary front, top, and right views.' };
+    return ERR_ORTHO_ONLY;
   }
   if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for hole row center mark groups. Select visible full circular holes.' };
+    return ERR_SILHOUETTE;
   }
   if (edge.kind !== 'circle' || !edge.circle) {
-    return { ok: false, reason: 'Select a visible full circular hole. Straight edges and non-circular curves are not supported.' };
+    return ERR_NOT_CIRCLE;
   }
   if (!edge.pieces.length || !edge.pieces.every(p => p.visible)) {
-    return { ok: false, reason: 'Select a fully visible, unclipped circular hole in this view.' };
+    return ERR_NOT_VISIBLE;
   }
   if (!isRoundInView(pr, edge)) {
-    return { ok: false, reason: 'This circle does not show round in this view. Select holes in a view where they show true.' };
+    return ERR_NOT_ROUND;
   }
   if (!Number.isFinite(edge.circle.radius) || edge.circle.radius <= 1e-6) {
-    return { ok: false, reason: 'The selected circle has an invalid radius.' };
+    return ERR_BAD_RADIUS;
   }
   if (!isVisibleFullCircleInProjection(pr, edge)) {
-    return { ok: false, reason: 'Partial or clipped arcs are not supported for hole row center mark groups. Select full circular holes.' };
+    return ERR_PARTIAL_ARC;
   }
   const center3: Vec3 = [edge.circle.center[0], edge.circle.center[1], edge.circle.center[2]];
   return {
@@ -193,14 +214,14 @@ export function validateCenterMarkGroupCandidate(
   view: string,
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Hole row center mark groups are supported only on ordinary front, top, and right views.' };
+    return ERR_ORTHO_ONLY;
   }
   if (existing.length >= MAX_CENTER_MARK_GROUP_MEMBERS) {
-    return { ok: false, reason: `A hole row can contain at most ${MAX_CENTER_MARK_GROUP_MEMBERS} holes.` };
+    return ERR_MAX_MEMBERS;
   }
   const cand = resolveUniqueVisibleFullCircle(pr, candidate, existing.length);
   if (!cand.ok) return cand;
-  if (existing.length === 0) return { ok: true };
+  if (existing.length === 0) return VALIDATE_OK;
 
   const cc = cand.edge.circle!;
   const baseResolved = resolveUniqueVisibleFullCircle(pr, existing[0], 0);
@@ -209,23 +230,23 @@ export function validateCenterMarkGroupCandidate(
   const tol = 1e-4 * Math.max(1, bc.radius);
 
   if (Math.abs(dot(cc.normal, bc.normal)) < 1 - NORMAL_TOL || Math.abs(dot(sub3(cc.center, bc.center), bc.normal)) > tol) {
-    return { ok: false, reason: 'All holes in a row must lie in the same 3D plane.' };
+    return ERR_SAME_PLANE;
   }
   if (Math.abs(cc.radius - bc.radius) > tol) {
-    return { ok: false, reason: 'All holes in a row must have the same radius.' };
+    return ERR_SAME_RADIUS;
   }
   for (let i = 0; i < existing.length; i++) {
     const prev = resolveUniqueVisibleFullCircle(pr, existing[i], i);
     if (!prev.ok) return prev;
     if (dist3(cc.center, prev.edge.circle!.center) <= tol) {
-      return { ok: false, reason: 'That hole is already in the row. Select a distinct circular hole.' };
+      return ERR_DUPLICATE_HOLE;
     }
   }
   if (existing.length >= 2) {
     const full = resolveCenterMarkGroup(pr, [...existing, candidate], view);
     if (!full.ok) return { ok: false, reason: full.reason };
   }
-  return { ok: true };
+  return VALIDATE_OK;
 }
 
 /**
@@ -238,10 +259,10 @@ export function resolveCenterMarkGroup(
   view: string,
 ): CenterMarkGroupResolveResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Hole row center mark groups are supported only on ordinary front, top, and right views.' };
+    return ERR_ORTHO_ONLY;
   }
   if (members.length < MIN_CENTER_MARK_GROUP_MEMBERS || members.length > MAX_CENTER_MARK_GROUP_MEMBERS) {
-    return { ok: false, reason: `A hole row requires between ${MIN_CENTER_MARK_GROUP_MEMBERS} and ${MAX_CENTER_MARK_GROUP_MEMBERS} circular holes.` };
+    return ERR_MEMBER_RANGE;
   }
 
   const resolved: { edge: ProjectedEdge; center3: Vec3; center: XY; normal: Vec3; radius: number }[] = [];
@@ -267,13 +288,13 @@ export function resolveCenterMarkGroup(
   for (let i = 1; i < resolved.length; i++) {
     const cur = resolved[i];
     if (Math.abs(dot(cur.normal, base.normal)) < 1 - NORMAL_TOL) {
-      return { ok: false, reason: 'The selected holes do not lie in parallel planes.' };
+      return ERR_PARALLEL_PLANES;
     }
     if (Math.abs(dot(sub3(cur.center3, base.center3), base.normal)) > baseTol) {
-      return { ok: false, reason: 'The selected holes do not lie in the same 3D plane.' };
+      return ERR_DIFF_PLANE;
     }
     if (Math.abs(cur.radius - base.radius) > baseTol) {
-      return { ok: false, reason: 'The selected holes do not share the same radius.' };
+      return ERR_DIFF_RADIUS;
     }
   }
 
@@ -285,7 +306,7 @@ export function resolveCenterMarkGroup(
     for (let j = i + 1; j < resolved.length; j++) {
       const d = dist3(resolved[i].center3, resolved[j].center3);
       if (d <= baseTol) {
-        return { ok: false, reason: 'Duplicate or coincident hole centers are not allowed in a hole row.' };
+        return ERR_COINCIDENT;
       }
       if (d > maxSpan) {
         maxSpan = d;
@@ -295,7 +316,7 @@ export function resolveCenterMarkGroup(
     }
   }
   if (maxSpan <= baseTol) {
-    return { ok: false, reason: 'The selected hole centers are too close to define a row axis.' };
+    return ERR_TOO_CLOSE;
   }
 
   // Strict 3D collinearity relative to the farthest-pair line A -> B.
@@ -309,7 +330,7 @@ export function resolveCenterMarkGroup(
     const t = dot(w, u3);
     const perp = Math.hypot(w[0] - t * u3[0], w[1] - t * u3[1], w[2] - t * u3[2]);
     if (perp > lineTol) {
-      return { ok: false, reason: 'The selected hole centers are not collinear.' };
+      return ERR_NOT_COLLINEAR;
     }
   }
 
@@ -320,7 +341,7 @@ export function resolveCenterMarkGroup(
   const dy = pB[1] - pA[1];
   const span2 = Math.hypot(dx, dy);
   if (span2 <= baseTol || Math.abs(span2 - maxSpan) > 1e-3 * Math.max(1, maxSpan)) {
-    return { ok: false, reason: 'The hole row does not project at true spacing in this view.' };
+    return ERR_TRUE_SPACING;
   }
   let axis: XY = [dx / span2, dy / span2];
   if (axis[0] < -1e-9 || (Math.abs(axis[0]) <= 1e-9 && axis[1] < 0)) {
