@@ -1,5 +1,5 @@
-import { fmt } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { fmt } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import { cadContractAttrs } from './cadContract';
 import {
   formatMassBodyLabel,
@@ -14,18 +14,23 @@ export interface MassSummaryBadge {
   tone: 'partial' | 'warn' | 'muted';
 }
 
+const MASS_BADGE_UPDATING: MassSummaryBadge = { label: 'UPDATING', tone: 'muted' };
+const MASS_BADGE_STALE: MassSummaryBadge = { label: 'STALE', tone: 'warn' };
+const MASS_SUMMARY_KIND_BADGES: Readonly<Partial<Record<GroupMassSummary['kind'], MassSummaryBadge>>> = {
+  pending: { label: 'PENDING', tone: 'muted' },
+  partial: { label: 'PARTIAL', tone: 'partial' },
+  incomplete: { label: 'INCOMPLETE', tone: 'warn' },
+  unavailable: { label: 'UNAVAILABLE', tone: 'warn' },
+  excluded: { label: 'NO SOLIDS', tone: 'muted' },
+};
+
 export function massSummaryBadge(
   summary: GroupMassSummary | null,
   state: { fresh: boolean; busy: boolean },
 ): MassSummaryBadge | null {
-  if (!state.fresh) return { label: state.busy ? 'UPDATING' : 'STALE', tone: state.busy ? 'muted' : 'warn' };
+  if (!state.fresh) return state.busy ? MASS_BADGE_UPDATING : MASS_BADGE_STALE;
   if (!summary) return null;
-  if (summary.kind === 'pending') return { label: 'PENDING', tone: 'muted' };
-  if (summary.kind === 'partial') return { label: 'PARTIAL', tone: 'partial' };
-  if (summary.kind === 'incomplete') return { label: 'INCOMPLETE', tone: 'warn' };
-  if (summary.kind === 'unavailable') return { label: 'UNAVAILABLE', tone: 'warn' };
-  if (summary.kind === 'excluded') return { label: 'NO SOLIDS', tone: 'muted' };
-  return null;
+  return MASS_SUMMARY_KIND_BADGES[summary.kind] ?? null;
 }
 
 const formatMassG = (mass: number) => `${quantityText(mass, fmt(Math.round(mass * 10) / 10))} g`;

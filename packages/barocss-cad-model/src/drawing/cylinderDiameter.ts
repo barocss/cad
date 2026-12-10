@@ -55,41 +55,54 @@ function distPointToSegment3(p: readonly number[], a: readonly number[], b: read
 }
 
 
+const CYL_ERR_NOT_SILHOUETTE: CylinderDiameterResolveResult = { ok: false, reason: 'Select a straight silhouette of a cylindrical face. Non-silhouette edges and circles are not supported.' };
+const CYL_ERR_NO_FACE: CylinderDiameterResolveResult = { ok: false, reason: 'This silhouette does not come from a native cylindrical face.' };
+const CYL_ERR_NOT_VISIBLE: CylinderDiameterResolveResult = { ok: false, reason: 'Select a visible cylinder silhouette in this view.' };
+const CYL_ERR_INVALID_RADIUS: CylinderDiameterResolveResult = { ok: false, reason: 'The selected cylinder has an invalid radius.' };
+const CYL_ERR_INVALID_AXIS: CylinderDiameterResolveResult = { ok: false, reason: 'The selected cylinder has an invalid axis.' };
+const CYL_ERR_OBLIQUE: CylinderDiameterResolveResult = { ok: false, reason: 'This cylinder is oblique or end-on in this view. Dimension its diameter where its axis shows true in side view.' };
+const CYL_ERR_SHORT: CylinderDiameterResolveResult = { ok: false, reason: 'The cylinder silhouette has negligible length in this view.' };
+const CYL_ERR_NO_AXIS_PROJ: CylinderDiameterResolveResult = { ok: false, reason: 'The cylinder axis does not project onto this view plane.' };
+const CYL_ERR_OFF_RADIUS: CylinderDiameterResolveResult = { ok: false, reason: 'The silhouette does not lie at the cylinder radius.' };
+const CYL_ERR_NOT_TRUE_RADIUS: CylinderDiameterResolveResult = { ok: false, reason: 'The cylinder silhouette does not show at true radius in this view.' };
+const CYL_ERR_ORTHO_ONLY = { ok: false, reason: 'Cylinder side diameter dimensions are supported only on ordinary front, top, and right views.' } as const;
+const CYL_ERR_NO_SILHOUETTE_IN_VIEW: CylinderDiameterResolveResult = { ok: false, reason: 'The cylindrical face it measured no longer shows a silhouette in this view.' };
+
 function geometryFromEdge(pr: BrepProjection, edge: ProjectedEdge): CylinderDiameterResolveResult {
   if (edge.kind !== 'silhouette' || edge.circle || !edge.ends) {
-    return { ok: false, reason: 'Select a straight silhouette of a cylindrical face. Non-silhouette edges and circles are not supported.' };
+    return CYL_ERR_NOT_SILHOUETTE;
   }
   const cyl = edge.cylinder;
   if (!cyl || !cyl.face) {
-    return { ok: false, reason: 'This silhouette does not come from a native cylindrical face.' };
+    return CYL_ERR_NO_FACE;
   }
   if (!edge.pieces.some(p => p.visible)) {
-    return { ok: false, reason: 'Select a visible cylinder silhouette in this view.' };
+    return CYL_ERR_NOT_VISIBLE;
   }
   if (!Number.isFinite(cyl.radius) || cyl.radius <= 1e-6) {
-    return { ok: false, reason: 'The selected cylinder has an invalid radius.' };
+    return CYL_ERR_INVALID_RADIUS;
   }
   const axisLen = len3(cyl.axis);
   if (axisLen <= 1e-9) {
-    return { ok: false, reason: 'The selected cylinder has an invalid axis.' };
+    return CYL_ERR_INVALID_AXIS;
   }
   const axisUnit: Vec3 = [cyl.axis[0] / axisLen, cyl.axis[1] / axisLen, cyl.axis[2] / axisLen];
   // Require the cylinder axis to lie parallel to the view plane (perpendicular to pr.toward).
   if (Math.abs(dot(axisUnit, pr.toward)) > AXIS_ORTHO_TOL) {
-    return { ok: false, reason: 'This cylinder is oblique or end-on in this view. Dimension its diameter where its axis shows true in side view.' };
+    return CYL_ERR_OBLIQUE;
   }
   const [A3, B3] = edge.ends;
   const A2 = projectPoint(pr, A3);
   const B2 = projectPoint(pr, B3);
   const genLen = Math.hypot(B2[0] - A2[0], B2[1] - A2[1]);
   if (genLen <= 1e-4) {
-    return { ok: false, reason: 'The cylinder silhouette has negligible length in this view.' };
+    return CYL_ERR_SHORT;
   }
   const axisU = dot(axisUnit, pr.right);
   const axisV = dot(axisUnit, pr.up);
   const axis2Len = Math.hypot(axisU, axisV);
   if (axis2Len <= 1e-6) {
-    return { ok: false, reason: 'The cylinder axis does not project onto this view plane.' };
+    return CYL_ERR_NO_AXIS_PROJ;
   }
   const axisDir: XY = [axisU / axis2Len, axisV / axis2Len];
   const anchor3: Vec3 = [(A3[0] + B3[0]) / 2, (A3[1] + B3[1]) / 2, (A3[2] + B3[2]) / 2];
@@ -103,7 +116,7 @@ function geometryFromEdge(pr: BrepProjection, edge: ProjectedEdge): CylinderDiam
   const radial3 = sub3(anchor3, axisMid3);
   const radialLen = len3(radial3);
   if (Math.abs(radialLen - cyl.radius) > 1e-3 * Math.max(1, cyl.radius)) {
-    return { ok: false, reason: 'The silhouette does not lie at the cylinder radius.' };
+    return CYL_ERR_OFF_RADIUS;
   }
   const anchor = projectPoint(pr, anchor3);
   const axisPoint = projectPoint(pr, axisMid3);
@@ -111,7 +124,7 @@ function geometryFromEdge(pr: BrepProjection, edge: ProjectedEdge): CylinderDiam
   const radDy = anchor[1] - axisPoint[1];
   const rad2Len = Math.hypot(radDx, radDy);
   if (Math.abs(rad2Len - cyl.radius) > 1e-3 * Math.max(1, cyl.radius)) {
-    return { ok: false, reason: 'The cylinder silhouette does not show at true radius in this view.' };
+    return CYL_ERR_NOT_TRUE_RADIUS;
   }
   const radialDir: XY = [radDx / rad2Len, radDy / rad2Len];
   const diameter = 2 * cyl.radius;
@@ -140,7 +153,7 @@ export function pickCylinderSilhouette(
   view: DimView,
 ): CylinderSilhouettePickResult {
   if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Cylinder side diameter dimensions are supported only on ordinary front, top, and right views.' };
+    return CYL_ERR_ORTHO_ONLY;
   }
   const res = geometryFromEdge(pr, edge);
   if (!res.ok) return res;
@@ -162,11 +175,11 @@ export function resolveCylinderDiameter(
   view: DimView,
 ): CylinderDiameterResolveResult {
   if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Cylinder side diameter dimensions are supported only on ordinary front, top, and right views.' };
+    return CYL_ERR_ORTHO_ONLY;
   }
   const matchingFace = pr.edges.filter(e => e.kind === 'silhouette' && e.cylinder?.face === ref.face);
   if (!matchingFace.length) {
-    return { ok: false, reason: 'The cylindrical face it measured no longer shows a silhouette in this view.' };
+    return CYL_ERR_NO_SILHOUETTE_IN_VIEW;
   }
   const valid: { geometry: CylinderDiameterGeometry; distance: number }[] = [];
   let rejectedReason: string | null = null;

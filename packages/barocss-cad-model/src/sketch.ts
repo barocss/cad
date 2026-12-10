@@ -20,3 +20,4 @@ export { nextIdOf, sidesOf, withIds } from './sketch/entityIds';
 export * from './sketch/redundant';
 export * from './sketch/gcsBridge';
 export * from './sketch/rigidBlock';
+export { liveBand } from './sketch/band';
