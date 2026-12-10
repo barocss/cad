@@ -122,6 +122,7 @@
     "chamfer": "test/operations.test.ts",
     "fillet": "test/operations.test.ts",
     "cell-grid": "test/cell-grid.test.ts",
-    "web": "test/enclosure-web.test.ts"
+    "web": "test/enclosure-web.test.ts",
+    "untrim-surface": "test/untrim-surface.test.ts"
   }
 }

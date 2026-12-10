@@ -1619,6 +1619,19 @@ export function editFieldsCore(
         },
       });
       break;
+    case 'untrim-surface':
+      out.push({
+        kind: 'choice',
+        key: 'mode',
+        label: 'Mode',
+        options: [
+          { value: 'internal', label: 'Internal holes' },
+          { value: 'all', label: 'All edges (full surface)' },
+        ],
+        get: n => (self<typeof node>(n).mode === 'all' ? 'all' : 'internal'),
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'all' ? 'all' : 'internal' }),
+      });
+      break;
     case 'subd':
       out.push({
         kind: 'choice',

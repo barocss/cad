@@ -51,6 +51,7 @@ import {
   capSurfaceCommand,
   reverseSurfaceCommand,
   unstitchSurfaceCommand,
+  untrimSurfaceCommand,
   boundaryFillCommand,
   splitFaceCommand,
 } from './freeformSurfaceCommands';
@@ -794,6 +795,7 @@ const allCommands: Command[] = [
   capSurfaceCommand,
   reverseSurfaceCommand,
   unstitchSurfaceCommand,
+  untrimSurfaceCommand,
   boundaryFillCommand,
   convertToSubdCommand,
   splitFaceCommand,

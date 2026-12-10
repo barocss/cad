@@ -436,6 +436,38 @@ export function unstitchSurfaceNodeProblem(
   return null;
 }
 
+const UNTRIM_SURFACE_ALLOWED = new Set(['kind', 'version', 'parent', 'faces', 'mode', 'keepParent', ...NODE_EXTRA_FIELDS]);
+
+export function untrimSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+): string | null {
+  if (!textRecord(input) || input.kind !== 'untrim-surface') return 'Untrim surface: an untrim-surface node is required.';
+  const u = unknownFieldsProblem(input, UNTRIM_SURFACE_ALLOWED, 'Untrim surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Untrim surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Untrim surface parent');
+  if (parentProb) return parentProb;
+  if (input.mode !== undefined && input.mode !== 'internal' && input.mode !== 'all') {
+    return 'Untrim surface: mode must be "internal" or "all".';
+  }
+  if (input.keepParent !== undefined && typeof input.keepParent !== 'boolean') {
+    return 'Untrim surface: keepParent must be a boolean.';
+  }
+  if (input.faces !== undefined) {
+    if (!Array.isArray(input.faces) || input.faces.length > BAND_MAX_EDGES * 4) {
+      return `Untrim surface: faces must be an array of up to ${BAND_MAX_EDGES * 4} face names.`;
+    }
+    for (const name of input.faces) {
+      if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) {
+        return 'Untrim surface: exact individual face names are required.';
+      }
+    }
+  }
+  return null;
+}
+
 const BOUNDARY_FILL_ALLOWED = new Set(['kind', 'version', 'tools', 'select', 'consume', ...NODE_EXTRA_FIELDS]);
 
 export function boundaryFillNodeProblem(

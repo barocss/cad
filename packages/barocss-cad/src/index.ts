@@ -526,6 +526,10 @@ export {
   type UnstitchSurfaceSheetOptions, type UnstitchSurfaceSheetReport, type UnstitchSurfaceSheetResult,
 } from './features/unstitch-surface.js';
 export {
+  untrimSurfaceSheet, UntrimSurfaceError,
+  type UntrimSurfaceMode, type UntrimSurfaceSheetOptions, type UntrimSurfaceSheetReport, type UntrimSurfaceSheetResult,
+} from './features/untrim-surface.js';
+export {
   ruledSurface, RuledSurfaceError,
   type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
 } from './features/ruled-surface.js';

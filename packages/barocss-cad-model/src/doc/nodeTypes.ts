@@ -788,6 +788,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'cap-surface'; version: 1; parent: BodyRef; mode?: 'solid' | 'sheet' }
   | { kind: 'reverse-surface'; version: 1; parent: BodyRef }
   | { kind: 'unstitch-surface'; version: 1; parent: BodyRef; faces?: string[]; pieces?: number }
+  | { kind: 'untrim-surface'; version: 1; parent: BodyRef; faces?: string[]; mode?: 'internal' | 'all'; keepParent?: boolean }
   | { kind: 'boundary-fill'; version: 1; tools: BoundaryFillToolNode[]; select?: 'largest' | 'all' | 'outer-added' | { indices: number[] } | { seedPoints: [number, number, number][] }; consume?: boolean }
   | { kind: 'thicken'; name: string; surface?: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }; parent?: BodyRef; thickness: Dim; side?: 'normal' | 'reverse' | 'both'; mode?: ThickenOptions['mode'] }
   | { kind: 'library'; name: string; library: CadLibraryOrigin; prefix: string; features: CadPartFeature[]; outputs: string[]; interfaces: CadLibraryInterface[]; warnings: string[]; placement?: { rotation: [number, number, number]; position: [number, number, number] }; addTo?: BodyRef; on?: { face: string; point: [number, number, number] }; context?: Record<string, number>; cut?: boolean }
