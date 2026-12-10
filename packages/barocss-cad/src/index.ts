@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluatePlittPartition,
+  analyzeSlurryHydrocyclonePlitt,
+  type PlittCalibrationFactors,
+  type SlurryHydrocycloneInput,
+  type HydrocyclonePartitionPoint,
+  type SlurryHydrocycloneResult,
+} from './analysis/slurry-hydrocyclone-plitt.js';
