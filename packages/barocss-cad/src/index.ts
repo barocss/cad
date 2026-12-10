@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeIeeeAgingFactorFaa,
+  analyzeTransformerThermalIeee,
+  type TransformerCoolingClass,
+  type TransformerThermalIeeeInput,
+  type TransformerThermalIeeeResult,
+} from './analysis/electrical-transformer-oil-thermal-ieee.js';
