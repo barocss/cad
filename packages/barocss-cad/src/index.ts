@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBridgeScourHec18,
+  type PierNoseShape,
+  type ScourBedCondition,
+  type ScourTransportRegime,
+  type BridgeScourHec18Input,
+  type BridgeScourHec18Result,
+} from './analysis/bridge-scour-hec18-pier.js';
