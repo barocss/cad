@@ -46,6 +46,7 @@ import {
 } from './toleranceAdhesiveKeyModel';
 import { IsoFitsSection } from './IsoFitsSection';
 import { ToleranceAllocationSection } from './ToleranceAllocationSection';
+import { Tolerance3dVectorSection } from './Tolerance3dVectorSection';
 
 export interface ToleranceStackUpLabPanelProps {
   doc: StudioDoc;
@@ -62,7 +63,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
   const hasParams = Object.keys(doc.parameters).length > 0;
 
   const [tab, setTab] = useState<ToleranceLabTab>('parametric-vsa');
-  const [stackSubMode, setStackSubMode] = useState<'shaft-stack' | 'cost-alloc'>('shaft-stack');
+  const [stackSubMode, setStackSubMode] = useState<'shaft-stack' | 'cost-alloc' | 'vector-3d'>('shaft-stack');
   const [rows, setRows] = useState<VsaParameterTolRow[]>(() => seedVsaToleranceRows(doc));
   const [metricKind, setMetricKind] = useState<VsaStandardMetricKind>('mass');
   const [qmcSamples, setQmcSamples] = useState<number>(32);
@@ -550,7 +551,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
         </div>
       ) : tab === 'assembly-stack' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -558,7 +559,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
               onClick={() => setStackSubMode('shaft-stack')}
               data-cad-tab="stack-sub-shaft"
             >
-              Shaft Stack
+              1D Stack
             </Button>
             <Button
               type="button"
@@ -569,9 +570,20 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
             >
               Cost Alloc.
             </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={stackSubMode === 'vector-3d' ? 'secondary' : 'outline'}
+              onClick={() => setStackSubMode('vector-3d')}
+              data-cad-tab="stack-sub-3d"
+            >
+              3D Vector
+            </Button>
           </div>
           {stackSubMode === 'cost-alloc' ? (
             <ToleranceAllocationSection />
+          ) : stackSubMode === 'vector-3d' ? (
+            <Tolerance3dVectorSection />
           ) : (
             <InspectorSection title="Assembly Shaft-Bearing Stack (100k MC)">
             <MetricGrid>
