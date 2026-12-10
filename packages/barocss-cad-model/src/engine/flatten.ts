@@ -294,6 +294,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
         ? { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } }
         : { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'cylindrical-wrap': case 'text-relief': case 'delete-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
+    case 'defeature': return {
+      ...node,
+      parent: ref(node.parent),
+      ...(node.keepFaces?.length ? { keepFaces: node.keepFaces.map(name) } : {}),
+    };
     case 'profile-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) };
     case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };

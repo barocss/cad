@@ -177,6 +177,15 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
+    case 'defeature': {
+      const parts: string[] = [];
+      if (node.removeHoles) parts.push(typeof node.removeHoles === 'object' && node.removeHoles.maxDiameter !== undefined ? `Holes ≤${fmt(node.removeHoles.maxDiameter)}` : 'Holes');
+      if (node.removeFillets) parts.push(typeof node.removeFillets === 'object' && node.removeFillets.maxRadius !== undefined ? `Fillets ≤${fmt(node.removeFillets.maxRadius)}` : 'Fillets');
+      if (node.removeChamfers) parts.push(typeof node.removeChamfers === 'object' && node.removeChamfers.maxWidth !== undefined ? `Chamfers ≤${fmt(node.removeChamfers.maxWidth)}` : 'Chamfers');
+      if (node.removePockets) parts.push(typeof node.removePockets === 'object' && node.removePockets.maxDepth !== undefined ? `Pockets ≤${fmt(node.removePockets.maxDepth)}` : 'Pockets');
+      if (node.removeBosses) parts.push(typeof node.removeBosses === 'object' && node.removeBosses.maxDiameter !== undefined ? `Bosses ≤${fmt(node.removeBosses.maxDiameter)}` : 'Bosses');
+      return parts.length ? `Defeature (${parts.join(', ')})` : 'Defeature';
+    }
     case 'transform-face': return node.mode === 'normal-offset'
       ? `Offset faces ${n(node.distance ?? 0)} mm` : node.mode === 'resize-cylinder'
       ? `Resize cylinder R${n(node.radius ?? 0)} mm` : node.mode === 'translate'

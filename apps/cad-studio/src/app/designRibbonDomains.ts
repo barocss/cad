@@ -97,7 +97,7 @@ export const SOLID_FACE_SPLIT: RibbonSplitSpec = {
   primaryId: 'offset-face',
   label: 'Face tools',
   sectionTitle: 'Direct Face Edit',
-  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face', 'pivot-face', 'split-face', 'remove-history'],
+  menuIds: ['offset-face', 'replace-face', 'transform-face', 'delete-face', 'pivot-face', 'split-face', 'defeature', 'remove-history'],
 };
 
 export const SOLID_THREAD_ID = 'face-thread';
@@ -454,6 +454,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'project-to-sketch': 'Project',
   'sketch-at-midpoint': 'Midpoint',
   'split-face': 'Split Face',
+  defeature: 'Defeature',
   'sheet-plate': 'Plate',
   'sheet-profile': 'Profile',
   'sheet-convert': 'Convert',

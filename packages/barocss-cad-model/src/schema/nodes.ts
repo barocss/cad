@@ -546,6 +546,17 @@ export const DeleteFaceNodeSchema = NodeExtrasSchema.extend({
   faces: z.tuple([z.string().min(1)]),
 });
 
+export const DefeatureNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('defeature'),
+  parent: BodyRefSchema,
+  removeHoles: z.union([z.boolean(), z.object({ maxDiameter: FiniteNumberSchema.optional() })]).optional(),
+  removeFillets: z.union([z.boolean(), z.object({ maxRadius: FiniteNumberSchema.optional() })]).optional(),
+  removeChamfers: z.union([z.boolean(), z.object({ maxWidth: FiniteNumberSchema.optional() })]).optional(),
+  removePockets: z.union([z.boolean(), z.object({ maxDepth: FiniteNumberSchema.optional() })]).optional(),
+  removeBosses: z.union([z.boolean(), z.object({ maxDiameter: FiniteNumberSchema.optional() })]).optional(),
+  keepFaces: z.array(z.string().min(1)).optional(),
+});
+
 export const TransformFaceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('transform-face'),
   parent: BodyRefSchema,
@@ -1592,6 +1603,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
+  DefeatureNodeSchema,
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,

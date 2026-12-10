@@ -15691,7 +15691,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[NOT_PLANAR]` | `robot` | … is not a turn about the pin's axis direction |
 | `[NOT_READ]` | `chat`, `engine` | … could not be read: … |
 | `[NO_BASELINE]` | `team` | no baseline …; baselines: … |
-| `[NO_BODY]` | `app`, `engine` | Select one body to remove its history. |
+| `[NO_BODY]` | `app`, `engine` | Select one solid body to defeature. |
 | `[NO_CHANGE]` | `app`, `team` | It is already there. |
 | `[NO_CLOSURE]` | `robot` | … at … rad: the loop does not close (its pin … mm apart after … steps) |
 | `[NO_CUT]` | `assembly` | No cut "…"; cuts: …. |

@@ -8,6 +8,7 @@ const FEATURE_KIND_ICONS: Readonly<Record<string, string>> = {
 export function iconFor(n: ModelNode) {
   if ('made' in n && n.made) return 'cad-' + n.made.command;
   if (n.kind === 'delete-face') return 'delete';
+  if (n.kind === 'defeature') return 'cad-defeature';
   if (n.kind === 'transform-face') return 'cad-offset-face';
   if (n.kind === 'replace-face') return 'cad-offset-face';
   return FEATURE_KIND_ICONS[n.kind] ?? 'category';
