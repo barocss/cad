@@ -68,6 +68,24 @@ export function minForeshortenSheetSpan(arrowLength: number): number {
  * Guarantees that `rim` lies on the true circle (`|rim - centerSheet| === radiusSheet`)
  * and the final segment arriving at `rim` runs strictly along the true radial ray `radialDir`.
  */
+const FALLBACK_RADIAL_DIR: XY = [1, 0];
+const FORESHORTEN_INVALID_RADIUS: ForeshortenedRadiusCheck = {
+  ok: false,
+  reason: 'The arc radius is not valid for foreshortening.',
+};
+const FORESHORTEN_ORIGIN_TOO_FAR: ForeshortenedRadiusCheck = {
+  ok: false,
+  reason: 'The foreshortened origin must lie closer to the rim than the true center.',
+};
+const FORESHORTEN_OFF_RADIAL: ForeshortenedRadiusCheck = {
+  ok: false,
+  reason: 'The foreshortened origin is too far off the radial line.',
+};
+const FORESHORTEN_ARC_TOO_SMALL: DefaultForeshortenResult = {
+  ok: false,
+  reason: 'This arc is too small at the current sheet scale to foreshorten cleanly.',
+};
+
 export function foreshortenGeometry(
   centerSheet: XY,
   radiusSheet: number,
@@ -76,12 +94,10 @@ export function foreshortenGeometry(
   arrowLength: number,
   attachedRim?: XY,
 ): ForeshortenedRadiusCheck {
-  if (!Number.isFinite(radiusSheet) || radiusSheet <= 0) {
-    return { ok: false, reason: 'The arc radius is not valid for foreshortening.' };
-  }
+  if (!Number.isFinite(radiusSheet) || radiusSheet <= 0) return FORESHORTEN_INVALID_RADIUS;
   const toPlace = sub(placeSheet, centerSheet);
   const dist = Math.hypot(toPlace[0], toPlace[1]);
-  const radialDir: XY = attachedRim ? unit(sub(attachedRim, centerSheet)) : dist > 1e-9 ? unit(toPlace) : [1, 0];
+  const radialDir: XY = attachedRim ? unit(sub(attachedRim, centerSheet)) : dist > 1e-9 ? unit(toPlace) : FALLBACK_RADIAL_DIR;
   const normal: XY = [-radialDir[1], radialDir[0]];
   const rim = attachedRim ?? add(centerSheet, radialDir, radiusSheet);
 
@@ -93,12 +109,8 @@ export function foreshortenGeometry(
   if (span < minSpan) {
     return { ok: false, reason: `The foreshortened origin must lie inside the arc at least ${Math.ceil(minSpan)} mm on paper from the rim.` };
   }
-  if (span >= radiusSheet - 1) {
-    return { ok: false, reason: 'The foreshortened origin must lie closer to the rim than the true center.' };
-  }
-  if (Math.abs(perp) > Math.max(radiusSheet * 0.5, 80)) {
-    return { ok: false, reason: 'The foreshortened origin is too far off the radial line.' };
-  }
+  if (span >= radiusSheet - 1) return FORESHORTEN_ORIGIN_TOO_FAR;
+  if (Math.abs(perp) > Math.max(radiusSheet * 0.5, 80)) return FORESHORTEN_OFF_RADIAL;
 
   const midDist = Math.max(
     arrowLength + FORESHORTEN_JOG_HALF_LEN + 3,
@@ -150,10 +162,10 @@ export function defaultForeshortenOrigin(
   const radiusSheet = radiusView * scale;
   const minSpan = minForeshortenSheetSpan(arrowLength);
   if (!Number.isFinite(radiusSheet) || !Number.isFinite(scale) || scale <= 0 || radiusSheet <= minSpan + 2) {
-    return { ok: false, reason: 'This arc is too small at the current sheet scale to foreshorten cleanly.' };
+    return FORESHORTEN_ARC_TOO_SMALL;
   }
   const toPlace = sub(placeView, centerView);
-  const radialView: XY = Math.hypot(toPlace[0], toPlace[1]) > 1e-9 ? unit(toPlace) : [1, 0];
+  const radialView: XY = Math.hypot(toPlace[0], toPlace[1]) > 1e-9 ? unit(toPlace) : FALLBACK_RADIAL_DIR;
   const rimView = add(centerView, radialView, radiusView);
   const desiredSheetSpan = Math.min(radiusSheet - 2, Math.max(minSpan + 6, Math.min(24, radiusSheet * 0.35)));
   const originModelSpan = desiredSheetSpan / scale;

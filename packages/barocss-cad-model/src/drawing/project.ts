@@ -9,10 +9,13 @@ import type { SectionCut } from './section';
 /** `empty`: the part has no body yet (nothing is wrong with it). */
 export type DrawingResult = { ok: true; views: DrawingViews; ms: number; sections?: SectionCut[] } | { ok: false; error: string; empty?: true };
 
+const EMPTY_PROJECT_OPTIONS: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = {};
+const NO_BODY_TO_DRAW: DrawingResult = { ok: false, error: 'There is no body to draw.', empty: true };
+
 /** `orientation` (R14.3b): the side the front view looks from (default −Y). */
-export function projectViews(breps: readonly Brep[], prefixes?: readonly string[], options: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = {}): DrawingResult {
+export function projectViews(breps: readonly Brep[], prefixes?: readonly string[], options: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = EMPTY_PROJECT_OPTIONS): DrawingResult {
   const t0 = performance.now();
-  if (!breps.length) return { ok: false, error: 'There is no body to draw.', empty: true };
+  if (!breps.length) return NO_BODY_TO_DRAW;
   try {
     const views = {} as DrawingViews, defs = allViewsFor(options.orientation);
     const targetIds = options.views ? [...new Set([...VIEW_IDS, ...options.views])] : ALL_VIEW_IDS;
