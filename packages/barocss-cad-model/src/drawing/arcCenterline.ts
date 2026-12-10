@@ -45,6 +45,23 @@ export type ResolvedArcCenterline =
 
 const TWO_PI = 2 * Math.PI;
 const ANGLE_TOL = 1e-3;
+const EMPTY_ARC_CENTERLINES: readonly DrawingArcCenterline[] = [];
+const ERR_PRINCIPAL_ORTHO_ONLY = {
+  ok: false as const,
+  reason: 'Curved centerlines are supported only on ordinary front, top, and right views.',
+};
+const ERR_NOT_CONCENTRIC = {
+  ok: false as const,
+  reason: 'The two arcs are not concentric in the same 3D plane.',
+};
+const ERR_SAME_RADIUS = {
+  ok: false as const,
+  reason: 'Select two distinct concentric partial arcs with different radii.',
+};
+const ERR_DIFFERENT_SPAN = {
+  ok: false as const,
+  reason: 'The two concentric arcs do not share the same angular span.',
+};
 
 function norm2pi(angle: number): number {
   return ((angle % TWO_PI) + TWO_PI) % TWO_PI;
@@ -61,7 +78,7 @@ function isPrincipalOrthoView(view: string): view is SectionViewId {
 }
 
 /** Generate the next unused curved centerline ID (`ac1`, `ac2`, ...). */
-export function newArcCenterlineId(existing: readonly DrawingArcCenterline[] = []): string {
+export function newArcCenterlineId(existing: readonly DrawingArcCenterline[] = EMPTY_ARC_CENTERLINES): string {
   return nextFreeId('ac', new Set(existing.map(item => item.id)));
 }
 
@@ -72,7 +89,7 @@ export function pickArcCenterlineEdge(
   view: string,
 ): ArcCenterlineEdgePickResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Curved centerlines are supported only on ordinary front, top, and right views.' };
+    return ERR_PRINCIPAL_ORTHO_ONLY;
   }
   const extracted = extractArcLengthGeometry(pr, edge, false);
   if (!extracted.ok) {
@@ -99,7 +116,7 @@ export function resolveArcCenterline(
   view: string,
 ): ArcCenterlineResolveResult {
   if (!isPrincipalOrthoView(view)) {
-    return { ok: false, reason: 'Curved centerlines are supported only on ordinary front, top, and right views.' };
+    return ERR_PRINCIPAL_ORTHO_ONLY;
   }
   const r1 = resolveArcLengthEdge(pr, firstRef, view, false);
   if (!r1.ok) return { ok: false, reason: `First arc: ${r1.reason}` };
@@ -113,20 +130,20 @@ export function resolveArcCenterline(
 
   // Strict 3D concentricity & coplanarity (rejects non-concentric and depth-offset arcs).
   if (dist3(g1.center3, g2.center3) > centerTol) {
-    return { ok: false, reason: 'The two arcs are not concentric in the same 3D plane.' };
+    return ERR_NOT_CONCENTRIC;
   }
 
   const innerRadius = Math.min(g1.radius, g2.radius);
   const outerRadius = Math.max(g1.radius, g2.radius);
   if (outerRadius - innerRadius <= 1e-4) {
-    return { ok: false, reason: 'Select two distinct concentric partial arcs with different radii.' };
+    return ERR_SAME_RADIUS;
   }
 
   // Require identical normalized angular span regardless of traversal direction or 0/2π wraparound.
   const start1 = norm2pi(g1.startAngle);
   const start2 = norm2pi(g2.startAngle);
   if (angularDiff(start1, start2) > ANGLE_TOL || Math.abs(g1.sweep - g2.sweep) > ANGLE_TOL) {
-    return { ok: false, reason: 'The two concentric arcs do not share the same angular span.' };
+    return ERR_DIFFERENT_SPAN;
   }
 
   const center3: Vec3 = [

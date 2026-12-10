@@ -36,6 +36,35 @@ import { r6 as round6 } from '../util/round';
 export const INSPECTION_NUMBER_MIN = 1;
 export const INSPECTION_NUMBER_MAX = 9999;
 
+const EMPTY_BASELINES: readonly DrawingInspectionBaseline[] = [];
+const EMPTY_ITEMS: readonly DrawingInspectionItem[] = [];
+const EMPTY_RESOLVED: readonly Resolved[] = [];
+const INSPECTION_ELIGIBLE_OK = { ok: true as const };
+const ERR_ELIGIBLE_KIND = { ok: false as const, reason: 'Inspection items currently support linear and diameter dimensions only.' };
+const ERR_ELIGIBLE_BASIC = { ok: false as const, reason: 'Basic (reference) dimensions cannot carry an inspection item.' };
+const ERR_EMPTY_INSPECTION_CSV: InspectionCsvResultErr = { ok: false, error: 'Add at least one inspection item before exporting an inspection CSV.' };
+const NONE_TOLERANCE_DETAIL: InspectionToleranceDetail = { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null };
+const INSPECTION_CSV_HEADER: readonly string[] = [
+  'report_scope',
+  'drawing_title',
+  'revision',
+  'item_id',
+  'item_number',
+  'dim_id',
+  'sheet',
+  'view',
+  'nominal_mm',
+  'display_unit',
+  'display_text',
+  'tolerance_kind',
+  'tolerance_code',
+  'lower_mm',
+  'upper_mm',
+  'status',
+  'reused_from_revision',
+  'status_reason',
+];
+
 export type InspectionItemStatus = 'ok' | 'lost' | 'stale';
 
 export interface InspectionToleranceDetail {
@@ -95,18 +124,18 @@ export function dimensionTargetKey(dim: DrawingDimension): string {
 /** Whether a dimension is eligible for a new inspection item in v1 (linear/diameter, non-basic). */
 export function inspectionItemEligible(dim: DrawingDimension): { ok: true } | { ok: false; reason: string } {
   if (dim.kind !== 'linear' && dim.kind !== 'diameter') {
-    return { ok: false, reason: 'Inspection items currently support linear and diameter dimensions only.' };
+    return ERR_ELIGIBLE_KIND;
   }
   if (dim.basic === true) {
-    return { ok: false, reason: 'Basic (reference) dimensions cannot carry an inspection item.' };
+    return ERR_ELIGIBLE_BASIC;
   }
-  return { ok: true };
+  return INSPECTION_ELIGIBLE_OK;
 }
 
 /** Allocates the next unique internal item identity (`ii1`, `ii2`, …). */
 export function newInspectionItemId(
   items: readonly Pick<DrawingInspectionItem, 'id'>[],
-  baselines: readonly DrawingInspectionBaseline[] = [],
+  baselines: readonly DrawingInspectionBaseline[] = EMPTY_BASELINES,
 ): string {
   const used = new Set<string>([
     ...items.map(i => i.id),
@@ -121,7 +150,7 @@ export function newInspectionItemId(
 /** Allocates the next unused positive integer display number, never automatically recycling retired baseline numbers. */
 export function nextInspectionNumber(
   items: readonly Pick<DrawingInspectionItem, 'number'>[],
-  baselines: readonly DrawingInspectionBaseline[] = [],
+  baselines: readonly DrawingInspectionBaseline[] = EMPTY_BASELINES,
 ): number {
   let max = 0;
   for (const item of items) if (item.number > max) max = item.number;
@@ -147,7 +176,7 @@ export function validateInspectionNumber(
 /** Returns the earliest baseline revision where `item.number` was assigned to a DIFFERENT requirement ID/target, or null. */
 export function inspectionNumberReuseRevision(
   item: Pick<DrawingInspectionItem, 'id' | 'number' | 'targetKey'>,
-  baselines: readonly DrawingInspectionBaseline[] = [],
+  baselines: readonly DrawingInspectionBaseline[] = EMPTY_BASELINES,
 ): string | null {
   for (const b of baselines) {
     for (const entry of b.entries) {
@@ -161,7 +190,7 @@ export function inspectionNumberReuseRevision(
 
 
 function toleranceDetail(nominalMm: number, tol: Tolerance | undefined, preset: StandardPreset): InspectionToleranceDetail {
-  if (!tol) return { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null };
+  if (!tol) return NONE_TOLERANCE_DETAIL;
   if (tol.kind === 'symmetric') {
     return {
       kind: 'symmetric',
@@ -209,7 +238,7 @@ function resolveOneItem(
       view: null,
       nominalMm: null,
       displayText: null,
-      tolerance: { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null },
+      tolerance: NONE_TOLERANCE_DETAIL,
       reusedFromRevision,
     };
   }
@@ -223,7 +252,7 @@ function resolveOneItem(
       view: dim.view,
       nominalMm: null,
       displayText: null,
-      tolerance: { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null },
+      tolerance: NONE_TOLERANCE_DETAIL,
       reusedFromRevision,
     };
   }
@@ -236,7 +265,7 @@ function resolveOneItem(
       view: dim.view,
       nominalMm: null,
       displayText: null,
-      tolerance: { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null },
+      tolerance: NONE_TOLERANCE_DETAIL,
       reusedFromRevision,
     };
   }
@@ -249,7 +278,7 @@ function resolveOneItem(
       view: dim.view,
       nominalMm: null,
       displayText: null,
-      tolerance: { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null },
+      tolerance: NONE_TOLERANCE_DETAIL,
       reusedFromRevision,
     };
   }
@@ -275,12 +304,12 @@ export function resolveInspectionItems(
   resolvedDimensions: readonly Resolved[],
   preset: StandardPreset = presetFor(settings),
 ): ResolvedInspectionItem[] {
-  const items = settings.inspectionItems ?? [];
+  const items = settings.inspectionItems ?? EMPTY_ITEMS;
   if (!items.length) return [];
   const byDim = new Map(settings.dimensions.map(d => [d.id, d]));
   const byResolved = new Map(resolvedDimensions.map(r => [r.dim.id, r]));
   const where = settings.sheetContext?.where;
-  const baselines = settings.inspectionBaselines ?? [];
+  const baselines = settings.inspectionBaselines ?? EMPTY_BASELINES;
   const defaultSheet = settings.sheetContext?.n ?? 1;
   return [...items]
     .sort((a, b) => a.number - b.number || a.id.localeCompare(b.id))
@@ -298,17 +327,17 @@ export function resolveInspectionItems(
 export function resolveAllInspectionItems(
   views: DrawingViews,
   settings: DrawingSettings,
-  currentSheetResolved: readonly Resolved[] = [],
+  currentSheetResolved: readonly Resolved[] = EMPTY_RESOLVED,
   preset: StandardPreset = presetFor(settings),
 ): ResolvedInspectionItem[] {
-  const allItems = settings.sheetContext?.allInspectionItems ?? settings.inspectionItems ?? [];
+  const allItems = settings.sheetContext?.allInspectionItems ?? settings.inspectionItems ?? EMPTY_ITEMS;
   if (!allItems.length) return [];
   const allDims = settings.sheetContext?.allDimensions ?? settings.dimensions;
   const byDim = new Map(allDims.map(d => [d.id, d]));
   const byResolved = new Map(currentSheetResolved.map(r => [r.dim.id, r]));
   const whereMap = settings.sheetContext?.where;
   const computedMap = whereMap ? null : sheetMap(settings);
-  const baselines = settings.inspectionBaselines ?? [];
+  const baselines = settings.inspectionBaselines ?? EMPTY_BASELINES;
 
   return [...allItems]
     .sort((a, b) => a.number - b.number || a.id.localeCompare(b.id))
@@ -475,28 +504,9 @@ export function inspectionListCsv(
   preset: StandardPreset = presetFor(settings),
 ): InspectionCsvResult {
   if (!resolvedItems.length) {
-    return { ok: false, error: 'Add at least one inspection item before exporting an inspection CSV.' };
+    return ERR_EMPTY_INSPECTION_CSV;
   }
-  const rows: (string | number | null)[][] = [[
-    'report_scope',
-    'drawing_title',
-    'revision',
-    'item_id',
-    'item_number',
-    'dim_id',
-    'sheet',
-    'view',
-    'nominal_mm',
-    'display_unit',
-    'display_text',
-    'tolerance_kind',
-    'tolerance_code',
-    'lower_mm',
-    'upper_mm',
-    'status',
-    'reused_from_revision',
-    'status_reason',
-  ]];
+  const rows: (readonly (string | number | null)[])[] = [INSPECTION_CSV_HEADER];
   for (const r of resolvedItems) {
     rows.push([
       'non-issued-inspection-list',
