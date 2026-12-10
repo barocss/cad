@@ -30,9 +30,9 @@ export const BRACKET_GUSSET_OPTIONS: readonly {
   readonly value: FrameCornerBracketGussetStyle;
   readonly label: string;
 }[] = [
-  { value: 'twin-side', label: 'Twin-Side Gussets' },
-  { value: 'center', label: 'Center Rib Gusset' },
-  { value: 'none', label: 'Plain L-Bracket' },
+  { value: 'twin-side', label: 'Twin-Side' },
+  { value: 'center', label: 'Center Rib' },
+  { value: 'none', label: 'Plain L' },
 ];
 
 export interface FrameCatalogBracketInput {
