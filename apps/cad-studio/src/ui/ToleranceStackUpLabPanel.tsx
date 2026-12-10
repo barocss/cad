@@ -44,13 +44,14 @@ import {
   runAdhesiveLapJointCalc,
   runParallelKeyCalc,
 } from './toleranceAdhesiveKeyModel';
+import { IsoFitsSection } from './IsoFitsSection';
 
 export interface ToleranceStackUpLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type ToleranceLabTab = 'parametric-vsa' | 'assembly-stack' | 'adhesive-key';
+type ToleranceLabTab = 'parametric-vsa' | 'assembly-stack' | 'adhesive-key' | 'iso-fits';
 
 export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabPanelProps) {
   const paramKeysSig = useMemo(
@@ -272,14 +273,14 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
           onClick={() => setTab('parametric-vsa')}
           cadTabId="vsa-parametric"
         >
-          B-rep VSA
+          VSA
         </DockTab>
         <DockTab
           active={tab === 'assembly-stack'}
           onClick={() => setTab('assembly-stack')}
           cadTabId="vsa-assembly"
         >
-          100k MC
+          Stack
         </DockTab>
         <DockTab
           active={tab === 'adhesive-key'}
@@ -287,6 +288,13 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
           cadTabId="vsa-adhesive-key"
         >
           Joints
+        </DockTab>
+        <DockTab
+          active={tab === 'iso-fits'}
+          onClick={() => setTab('iso-fits')}
+          cadTabId="vsa-iso-fits"
+        >
+          ISO 286
         </DockTab>
       </DockTabs>
 
@@ -591,7 +599,7 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'adhesive-key' ? (
         <div className="flex flex-col gap-2.5" data-adhesive-key-panel="true">
           <InspectorSection
             title="Adhesive Bonded Lap-Shear Joint"
@@ -805,6 +813,8 @@ export function ToleranceStackUpLabPanel({ doc, onCommit }: ToleranceStackUpLabP
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <IsoFitsSection />
       )}
     </div>
   );
