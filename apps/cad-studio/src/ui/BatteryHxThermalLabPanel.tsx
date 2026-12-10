@@ -40,6 +40,7 @@ import {
 import { PheRadiationThermalSection } from './PheRadiationThermalSection';
 import { ThermalLbmCfdSection } from './ThermalLbmCfdSection';
 import { ThermalNtuNetSection } from './ThermalNtuNetSection';
+import { ThermalRadTecSection } from './ThermalRadTecSection';
 
 export interface BatteryHxThermalLabPanelProps {
   readonly doc: StudioDoc;
@@ -51,6 +52,7 @@ type ThermalTab = 'battery-pack' | 'heat-exchanger' | 'tec-pipe' | 'phe-rad';
 export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) {
   const [tab, setTab] = useState<ThermalTab>('battery-pack');
   const [hxSubMode, setHxSubMode] = useState<'lmtd' | 'ntu-net' | 'thermal-cfd'>('lmtd');
+  const [tecSubMode, setTecSubMode] = useState<'coupled' | 'rad-curve'>('coupled');
 
   // EV Battery Pack inputs
   const initBat = BATTERY_PACK_PRESETS[0];
@@ -583,6 +585,30 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
         </div>
       ) : tab === 'tec-pipe' ? (
         <div className="flex flex-col gap-2.5" data-tec-heatpipe-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={tecSubMode === 'coupled' ? 'secondary' : 'outline'}
+              onClick={() => setTecSubMode('coupled')}
+              data-cad-tab="tec-sub-coupled"
+            >
+              TEC + Pipe
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={tecSubMode === 'rad-curve' ? 'secondary' : 'outline'}
+              onClick={() => setTecSubMode('rad-curve')}
+              data-cad-tab="tec-sub-rad-curve"
+            >
+              TEC / Rad
+            </Button>
+          </div>
+          {tecSubMode === 'rad-curve' ? (
+            <ThermalRadTecSection />
+          ) : (
+          <>
           <InspectorSection
             title="Peltier TEC + Coupled Heatsink"
             meta={
@@ -818,6 +844,8 @@ export function BatteryHxThermalLabPanel(_props: BatteryHxThermalLabPanelProps) 
               </MetricGrid>
             )}
           </InspectorSection>
+          </>
+          )}
         </div>
       ) : (
         <PheRadiationThermalSection />
