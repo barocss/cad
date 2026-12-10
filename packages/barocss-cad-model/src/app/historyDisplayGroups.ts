@@ -61,6 +61,16 @@ export interface CreateHistoryDisplayGroupInput {
   readonly id?: string;
 }
 
+const ERR_GROUP_NAME_EMPTY: HistoryGroupMutationResult = { ok: false, reason: 'Group name cannot be empty.' };
+const ERR_GROUP_STEPS_NOT_VISIBLE: HistoryGroupMutationResult = {
+  ok: false,
+  reason: 'Selected start and end steps must be visible history features.',
+};
+const ERR_GROUP_EMPTY_SELECTION: HistoryGroupMutationResult = {
+  ok: false,
+  reason: 'Select at least one history feature to group.',
+};
+
 /**
  * Creates a named display group from a contiguous slice of `visibleNodeIndices`.
  * Refuses empty names, out-of-range indices, or overlap with any existing group (no nesting/overlap).
@@ -72,19 +82,19 @@ export function createHistoryDisplayGroup(
   input: CreateHistoryDisplayGroupInput,
 ): HistoryGroupMutationResult {
   const name = input.name.trim();
-  if (!name) return { ok: false, reason: 'Group name cannot be empty.' };
+  if (!name) return ERR_GROUP_NAME_EMPTY;
 
   const startPos = visibleNodeIndices.indexOf(input.startIndex);
   const endPos = visibleNodeIndices.indexOf(input.endIndex);
   if (startPos < 0 || endPos < 0) {
-    return { ok: false, reason: 'Selected start and end steps must be visible history features.' };
+    return ERR_GROUP_STEPS_NOT_VISIBLE;
   }
 
   const lo = Math.min(startPos, endPos);
   const hi = Math.max(startPos, endPos);
   const sliceIndices = visibleNodeIndices.slice(lo, hi + 1);
   if (sliceIndices.length === 0) {
-    return { ok: false, reason: 'Select at least one history feature to group.' };
+    return ERR_GROUP_EMPTY_SELECTION;
   }
 
   const sliceFeatureIds = sliceIndices.map(idx => featureId(doc.nodes, idx));
@@ -116,7 +126,7 @@ export function renameHistoryDisplayGroup(
   nextName: string,
 ): HistoryGroupMutationResult {
   const trimmed = nextName.trim();
-  if (!trimmed) return { ok: false, reason: 'Group name cannot be empty.' };
+  if (!trimmed) return ERR_GROUP_NAME_EMPTY;
   const idx = groups.findIndex(g => g.id === groupId);
   if (idx < 0) return { ok: false, reason: `Display group "${groupId}" not found.` };
   const updated: HistoryDisplayGroup = { ...groups[idx], name: trimmed };
