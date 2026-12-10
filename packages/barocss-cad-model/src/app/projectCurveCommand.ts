@@ -18,7 +18,11 @@ const MAX_FACES = 64;
 const OK = { ok: true as const };
 const PROJECT_CURVE_CHANGED = { ok: false as const, reason: 'The projected curve feature changed. Select it again.' };
 const NO_NAMED_FACE_ERROR = { error: 'Pick a named face on the body.' } as const;
+const MAX_FACES_ERROR = { error: `Select at most ${MAX_FACES} target faces.` } as const;
 const PICK_TARGET_STEP = { label: 'Target faces', text: 'Click one or more faces on a body', done: false } as const;
+const MODE_CLOSEST_STEP = { label: 'Mode', text: 'Closest point', done: true } as const;
+const MODE_DIRECTION_STEP = { label: 'Mode', text: 'Along direction', done: true } as const;
+const DEFAULT_DIR: readonly [number, number, number] = [0, 0, 1];
 const PROJECT_MODE_FIELD: Field = {
   key: 'mode',
   label: 'Projection mode',
@@ -200,7 +204,7 @@ function pickTargetFace(
   } else {
     faces = [...current.faces, ...added.filter(n => !current.faces.includes(n))];
   }
-  if (faces.length > MAX_FACES) return { error: `Select at most ${MAX_FACES} target faces.` };
+  if (faces.length > MAX_FACES) return MAX_FACES_ERROR;
   return { ...v, target: faces.length ? serializeTarget({ parent, faces }) : '' };
 }
 
@@ -236,7 +240,7 @@ export const projectCurveCommand: Command = {
     const src = selectedCurveSource(ctx);
     const faces = selectedFacesTarget(ctx);
     const hasSketch = typeof src !== 'string' && src.kind === 'sketch';
-    const normal = typeof src !== 'string' && src.kind === 'sketch' ? src.normal : [0, 0, 1];
+    const normal = typeof src !== 'string' && src.kind === 'sketch' ? src.normal : DEFAULT_DIR;
     return {
       target: typeof faces === 'string' ? '' : serializeTarget(faces),
       mode: 'along-direction',
@@ -253,7 +257,7 @@ export const projectCurveCommand: Command = {
     return [
       { label: 'Curve', text: typeof src === 'string' ? src : src.label, done: typeof src !== 'string' },
       targetStepText(ctx, target),
-      { label: 'Mode', text: v.mode === 'closest-point' ? 'Closest point' : 'Along direction', done: true },
+      v.mode === 'closest-point' ? MODE_CLOSEST_STEP : MODE_DIRECTION_STEP,
     ];
   },
   onPick: (ctx, v, hit) => pickTargetFace(ctx, v, hit),
@@ -318,7 +322,7 @@ export class ProjectCurveEdit implements Command {
   defaults(ctx: Ctx): Values {
     const n = this.node(ctx);
     const hasSketch = n.sketch !== undefined;
-    const dir = n.direction ?? [0, 0, 1];
+    const dir = n.direction ?? DEFAULT_DIR;
     return {
       target: serializeTarget({ parent: n.parent, faces: n.faces }),
       mode: n.mode,
@@ -336,7 +340,7 @@ export class ProjectCurveEdit implements Command {
     return [
       { label: 'Curve', text: n.name ?? (n.sketch !== undefined ? `Sketch ${n.sketch + 1}` : 'Curve'), done: true },
       targetStepText(ctx, parseTarget(v.target)),
-      { label: 'Mode', text: v.mode === 'closest-point' ? 'Closest point' : 'Along direction', done: true },
+      v.mode === 'closest-point' ? MODE_CLOSEST_STEP : MODE_DIRECTION_STEP,
     ];
   }
 
