@@ -2124,3 +2124,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateInhourReactivity,
+  analyzeNuclearPointKinetics,
+  type ReactorFissileFuel,
+  type NuclearPointKineticsInput,
+  type NuclearPointKineticsResult,
+} from './analysis/nuclear-reactor-point-kinetics-inhour.js';
