@@ -451,6 +451,33 @@ const T_SLOT_NUT_DEFAULTS_BASE = {
   neckBevel: 1.2,
   rotation: 0,
 } as const;
+const CLEVIS_FORK_FIELDS: readonly Field[] = [
+  { key: 'forkLength', label: 'Fork length', kind: 'mm', min: 16 },
+  { key: 'forkWidth', label: 'Fork width', kind: 'mm', min: 8 },
+  { key: 'forkHeight', label: 'Fork height', kind: 'mm', min: 8 },
+  { key: 'slotWidth', label: 'Tang slot width', kind: 'mm', min: 3 },
+  { key: 'slotDepth', label: 'Tang slot depth', kind: 'mm', min: 8 },
+  { key: 'pinBoreDiameter', label: 'Pin bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'shankLength', label: 'Shank length (0: weld-on)', kind: 'mm', min: 0 },
+  { key: 'shankDiameter', label: 'Shank Ø', kind: 'mm', min: 6, when: v => Number(v.shankLength ?? 16) > 0 },
+  { key: 'rodBoreDiameter', label: 'Rod bore Ø (0: solid stud)', kind: 'mm', min: 0, when: v => Number(v.shankLength ?? 16) > 0 },
+  { key: 'rodBoreDepth', label: 'Rod bore depth', kind: 'mm', min: 3, when: v => Number(v.shankLength ?? 16) > 0 && Number(v.rodBoreDiameter ?? 10) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const CLEVIS_FORK_DEFAULTS_BASE: Readonly<Record<string, number>> = {
+  forkLength: 36,
+  forkWidth: 20,
+  forkHeight: 20,
+  slotWidth: 10,
+  slotDepth: 22,
+  pinBoreDiameter: 10,
+  shankDiameter: 18,
+  shankLength: 16,
+  rodBoreDiameter: 10,
+  rodBoreDepth: 14,
+  rotation: 0,
+};
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1294,6 +1321,66 @@ export const primitives: Command[] = [
         boreDiameter: boreD,
         ...(boreD > 0 && boreDep > 0 ? { boreDepth: boreDep } : {}),
         neckBevel: bev,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'clevis-fork',
+    label: 'Clevis Fork',
+    icon: 'cad-clevis-fork',
+    hint: 'A DIN 71752 / ISO 8140 U-yoke clevis fork rod end with rounded ears, mating tang slot, transverse pin bore, and coaxial rear shank',
+    group: 'create',
+    keywords: 'clevis fork yoke rod end linkage pin bore pneumatic cylinder din 71752 iso 8140 u-fork',
+    available: () => ok,
+    fields: () => CLEVIS_FORK_FIELDS,
+    defaults: ctx => ({
+      ...CLEVIS_FORK_DEFAULTS_BASE,
+      ...beside(ctx, 26),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [fl, fw, fh, sd, sl, rotDeg, x, y, zz] = n(
+        v,
+        'forkLength', 'forkWidth', 'forkHeight', 'shankDiameter', 'shankLength', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const rxNeg: V3 = [-cs, -sn, 0];
+      const zMid = zz + Math.max(fh, sl > 0 ? sd : 0) / 2;
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('forkLength', [x + rx[0] * fl, y + rx[1] * fl, zMid], rx, { scale: 1, min: 16 }),
+        arrow('forkWidth', [x + rx[0] * (fl * 0.5) + ry[0] * (fw / 2), y + rx[1] * (fl * 0.5) + ry[1] * (fw / 2), zMid], ry, { scale: 2, min: 8 }),
+        arrow('forkHeight', [x + rx[0] * (fl * 0.5), y + rx[1] * (fl * 0.5), zMid + fh / 2], Z, { scale: 2, min: 8 }),
+      ];
+      if (sl > 0) {
+        out.push(arrow('shankLength', [x + rxNeg[0] * sl, y + rxNeg[1] * sl, zMid], rxNeg, { scale: 1, min: 0 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const [fl, fw, fh, sw, sdep, pinD, sd, sl, rodD, rodDep, rot, x, y, zz] = n(
+        v,
+        'forkLength', 'forkWidth', 'forkHeight', 'slotWidth', 'slotDepth',
+        'pinBoreDiameter', 'shankDiameter', 'shankLength', 'rodBoreDiameter', 'rodBoreDepth',
+        'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'clevis-fork',
+        forkLength: fl,
+        forkWidth: fw,
+        forkHeight: fh,
+        slotWidth: sw,
+        slotDepth: sdep,
+        pinBoreDiameter: pinD,
+        shankDiameter: sd,
+        shankLength: sl,
+        ...(sl > 0 ? { rodBoreDiameter: rodD } : { rodBoreDiameter: 0 }),
+        ...(sl > 0 && rodD > 0 ? { rodBoreDepth: rodDep } : {}),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

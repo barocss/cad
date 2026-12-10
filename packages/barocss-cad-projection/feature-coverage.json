@@ -155,6 +155,7 @@
     "eye-bolt": "test/eye-bolt.test.ts",
     "shaft-collar": "test/shaft-collar.test.ts",
     "bellcrank": "test/bellcrank.test.ts",
-    "t-slot-nut": "test/t-slot-nut.test.ts"
+    "t-slot-nut": "test/t-slot-nut.test.ts",
+    "clevis-fork": "test/clevis-fork.test.ts"
   }
 }

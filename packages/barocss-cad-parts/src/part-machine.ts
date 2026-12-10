@@ -21,6 +21,7 @@ import { buildEyeBolt, type EyeBoltStyle } from './eye-bolt.js';
 import { buildShaftCollar, type ShaftCollarStyle } from './shaft-collar.js';
 import { buildBellcrank } from './bellcrank.js';
 import { buildTSlotNut, type TSlotNutStyle } from './t-slot-nut.js';
+import { buildClevisFork } from './clevis-fork.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -614,6 +615,46 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       return () => {
         const raw = buildTSlotNut(
           { style, flangeWidth, flangeThickness, neckWidth, neckHeight, length, boreDiameter, boreDepth, neckBevel },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'clevis-fork': {
+      const forkLength = dim(f.forkLength as CadPartDim, 'forkLength', true);
+      const forkWidth = dim(f.forkWidth as CadPartDim, 'forkWidth', true);
+      const forkHeight = dim(f.forkHeight as CadPartDim, 'forkHeight', true);
+      const slotWidth = dim(f.slotWidth as CadPartDim, 'slotWidth', true);
+      const slotDepth = dim(f.slotDepth as CadPartDim, 'slotDepth', true);
+      const pinBoreDiameter = f.pinBoreDiameter === undefined ? 10 : dim(f.pinBoreDiameter as CadPartDim, 'pinBoreDiameter');
+      const shankDiameter = f.shankDiameter === undefined ? 18 : dim(f.shankDiameter as CadPartDim, 'shankDiameter', true);
+      const shankLength = f.shankLength === undefined ? 16 : dim(f.shankLength as CadPartDim, 'shankLength');
+      const rodBoreDiameter = f.rodBoreDiameter === undefined ? 10 : dim(f.rodBoreDiameter as CadPartDim, 'rodBoreDiameter');
+      const rodBoreDepth = f.rodBoreDepth === undefined ? 14 : dim(f.rodBoreDepth as CadPartDim, 'rodBoreDepth');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'clevis-fork rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildClevisFork(
+          {
+            forkLength,
+            forkWidth,
+            forkHeight,
+            slotWidth,
+            slotDepth,
+            pinBoreDiameter,
+            shankDiameter,
+            shankLength,
+            rodBoreDiameter,
+            rodBoreDepth,
+          },
           at,
           fail,
         );

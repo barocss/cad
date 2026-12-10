@@ -738,6 +738,37 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as BC).rotation ?? 0, (n, rotation) => ({ ...(n as BC), rotation }));
       return out;
     }
+    case 'clevis-fork': {
+      type CF = Extract<ModelNode, { kind: 'clevis-fork' }>;
+      number('forkLength', 'Fork length', 'mm', (n, ctx) => ctx.num((n as CF).forkLength), (n, forkLength) => ({ ...(n as CF), forkLength }));
+      number('forkWidth', 'Fork width', 'mm', (n, ctx) => ctx.num((n as CF).forkWidth), (n, forkWidth) => ({ ...(n as CF), forkWidth }));
+      number('forkHeight', 'Fork height', 'mm', (n, ctx) => ctx.num((n as CF).forkHeight), (n, forkHeight) => ({ ...(n as CF), forkHeight }));
+      number('slotWidth', 'Tang slot width', 'mm', (n, ctx) => ctx.num((n as CF).slotWidth), (n, slotWidth) => ({ ...(n as CF), slotWidth }));
+      number('slotDepth', 'Tang slot depth', 'mm', (n, ctx) => ctx.num((n as CF).slotDepth), (n, slotDepth) => ({ ...(n as CF), slotDepth }));
+      number('pinBoreDiameter', 'Pin bore Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as CF).pinBoreDiameter ?? 10), (n, pinBoreDiameter) => ({ ...(n as CF), pinBoreDiameter: Math.max(0, pinBoreDiameter) }));
+      number('shankLength', 'Shank length (0: weld-on)', 'mm', (n, ctx) => ctx.num((n as CF).shankLength ?? 16), (n, shankLength) => {
+        const cur = n as CF;
+        if (shankLength > 0) return { ...cur, shankLength };
+        const next: CF = { ...cur, shankLength: 0, rodBoreDiameter: 0 };
+        delete next.rodBoreDepth;
+        return next;
+      });
+      if ((node.shankLength !== undefined ? dimNumber(node.shankLength, parameters) : 16) > 0) {
+        number('shankDiameter', 'Shank Ø', 'mm', (n, ctx) => ctx.num((n as CF).shankDiameter ?? 18), (n, shankDiameter) => ({ ...(n as CF), shankDiameter }));
+        number('rodBoreDiameter', 'Rod bore Ø (0: solid stud)', 'mm', (n, ctx) => ctx.num((n as CF).rodBoreDiameter ?? 10), (n, rodBoreDiameter) => {
+          const cur = n as CF;
+          if (rodBoreDiameter > 0) return { ...cur, rodBoreDiameter, rodBoreDepth: cur.rodBoreDepth ?? 14 };
+          const next: CF = { ...cur, rodBoreDiameter: 0 };
+          delete next.rodBoreDepth;
+          return next;
+        });
+        if ((node.rodBoreDiameter !== undefined ? dimNumber(node.rodBoreDiameter, parameters) : 10) > 0) {
+          number('rodBoreDepth', 'Rod bore depth', 'mm', (n, ctx) => ctx.num((n as CF).rodBoreDepth ?? 14), (n, rodBoreDepth) => ({ ...(n as CF), rodBoreDepth }));
+        }
+      }
+      number('rotation', 'Rotation', '°', n => (n as CF).rotation ?? 0, (n, rotation) => ({ ...(n as CF), rotation }));
+      return out;
+    }
 
     case 't-slot-nut': {
       type T = Extract<ModelNode, { kind: 't-slot-nut' }>;

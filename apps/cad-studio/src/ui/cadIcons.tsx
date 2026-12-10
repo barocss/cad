@@ -487,6 +487,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-shaft-collar': <><path d="M19.8 10.4 A8 8 0 1 0 19.8 13.6 L15.4 13.6 A3.8 3.8 0 1 1 15.4 10.4 Z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.4} strokeLinejoin="round" /><path d="M17.4 6.5 V17.5" stroke="var(--accent)" strokeWidth={1.5} strokeLinecap="round" /><circle cx="17.4" cy="6.2" r="1.4" fill="var(--accent)" stroke="none" /></>,
   // T-Slot Nut: DIN 508 / aluminum extrusion stepped inverted-T nut with highlighted coaxial center bore.
   'cad-t-slot-nut': <><path d="M3 19.2h18v-5.6h-4.6V7.6l-1.4-1.4H9l-1.4 1.4v6H3z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" /><line x1="9.6" y1="6.6" x2="9.6" y2="19.0" stroke="var(--accent)" strokeWidth={1.4} strokeDasharray="2.2 1.6" /><line x1="14.4" y1="6.6" x2="14.4" y2="19.0" stroke="var(--accent)" strokeWidth={1.4} strokeDasharray="2.2 1.6" /></>,
+  // Clevis fork: DIN 71752 U-yoke rod end with twin fork ears, transverse clevis pin bore, and coaxial rear shank.
+  'cad-clevis-fork': <><path d="M2.8 9.2 H7.8 V5.6 H18.2 A2.8 2.8 0 0 1 21 8.4 V9.4 H12.6 V14.6 H21 V15.6 A2.8 2.8 0 0 1 18.2 18.4 H7.8 V14.8 H2.8 Z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.35} strokeLinejoin="round" /><path d="M17.2 4.3 V19.7" stroke="var(--accent)" strokeWidth={1.5} strokeLinecap="round" /><circle cx="17.2" cy="7.5" r="1.2" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.1} /><circle cx="17.2" cy="16.5" r="1.2" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.1} /></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

@@ -70,6 +70,10 @@ export {
   type TSlotNutSpec,
 } from './t-slot-nut.js';
 export {
+  buildClevisFork,
+  type ClevisForkSpec,
+} from './clevis-fork.js';
+export {
   buildHexStandoff,
   type HexStandoffStyle,
   type HexStandoffSpec,
