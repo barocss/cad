@@ -1081,7 +1081,7 @@ export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
   'shell', 'shell-walls',
-  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'vent', 'plastic-rest', 'living-hinge', 'cell-grid', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'sheet-knockout', 'sheet-card-guide', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'vent', 'plastic-rest', 'living-hinge', 'cell-grid', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'sheet-knockout', 'sheet-card-guide', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel', 'handwheel',
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 

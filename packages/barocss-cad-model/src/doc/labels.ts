@@ -383,6 +383,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return `Ratchet wheel z${node.toothCount ?? 16} Ø${n(node.outerDiameter)}`;
     }
     case 'geneva-wheel': return `Geneva wheel ${node.slotCount}-slot · C${n(node.centerDistance)} · pin Ø${n(node.pinDiameter)}`;
+    case 'handwheel': {
+      const spokes = node.spokeCount ?? 3;
+      return `Handwheel ${spokes}-spoke Ø${n(node.outerDiameter)}`;
+    }
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }

@@ -1189,7 +1189,25 @@ export const GenevaWheelNodeSchema = NodeExtrasSchema.extend({
   from: DimSchema.optional(),
   rotation: FiniteNumberSchema.optional(),
 });
-;
+
+export const HandwheelNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('handwheel'),
+  outerDiameter: DimSchema,
+  rimDiameter: DimSchema.optional(),
+  spokeCount: z.number().int().min(2).max(6).optional(),
+  spokeWidth: DimSchema.optional(),
+  spokeThickness: DimSchema.optional(),
+  hubDiameter: DimSchema.optional(),
+  hubHeight: DimSchema.optional(),
+  boreDiameter: DimSchema.optional(),
+  keywayWidth: DimSchema.optional(),
+  keywayDepth: DimSchema.optional(),
+  handleHeight: DimSchema.optional(),
+  handleDiameter: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
 
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
@@ -1284,6 +1302,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   LobedKnobNodeSchema,
   RatchetWheelNodeSchema,
   GenevaWheelNodeSchema,
+  HandwheelNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
