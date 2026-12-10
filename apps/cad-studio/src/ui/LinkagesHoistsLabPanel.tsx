@@ -39,6 +39,7 @@ import {
   type HoistPresetId,
   type ScrewGenevaPresetId,
 } from './linkagesHoistsPanelModel';
+import { SliderCrankPlanetarySection } from './SliderCrankPlanetarySection';
 
 export interface LinkagesHoistsLabPanelProps {
   readonly doc: StudioDoc;
@@ -49,6 +50,7 @@ type LinkagesHoistsTab = 'four-bar' | 'cardan' | 'screw-geneva' | 'hoist';
 
 export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps) {
   const [tab, setTab] = useState<LinkagesHoistsTab>('four-bar');
+  const [fourSubMode, setFourSubMode] = useState<'four-bar' | 'crank-planet'>('four-bar');
 
   // Grashof 4-Bar Linkage state
   const initFour = FOUR_BAR_PRESETS[0];
@@ -282,6 +284,30 @@ export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps
 
       {tab === 'four-bar' ? (
         <div className="flex flex-col gap-2.5" data-four-bar-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={fourSubMode === 'four-bar' ? 'secondary' : 'outline'}
+              onClick={() => setFourSubMode('four-bar')}
+              data-cad-tab="lh-sub-fourbar"
+            >
+              4-Bar Curve
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={fourSubMode === 'crank-planet' ? 'secondary' : 'outline'}
+              onClick={() => setFourSubMode('crank-planet')}
+              data-cad-tab="lh-sub-crank-planet"
+            >
+              Crank &amp; Planet
+            </Button>
+          </div>
+          {fourSubMode === 'crank-planet' ? (
+            <SliderCrankPlanetarySection />
+          ) : (
+          <>
           <InspectorSection
             title="Grashof 4-Bar Linkage &amp; Coupler Curve"
             meta={
@@ -452,6 +478,8 @@ export function LinkagesHoistsLabPanel({ onCommit }: LinkagesHoistsLabPanelProps
                 value={fourRes.grashof.inputFullRotation ? 'YES (Grashof)' : 'LIMITED'}
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'cardan' ? (

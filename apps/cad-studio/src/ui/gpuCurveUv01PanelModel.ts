@@ -29,7 +29,7 @@ export const NATIVE_UV01_PRESETS: readonly {
 }[] = [
   {
     id: 'surface-cobalt',
-    label: 'Native UV01 Cobalt',
+    label: 'Cobalt UV01',
     source: `@shader #native_uv01_cobalt {
   @uniform mixK : float(0.0, 1.0, 0.50);
   @let shade : color(mix(#1e3a8a, #38bdf8, clamp(surface_u01 * mixK + surface_v01 * 0.5, 0.0, 1.0)));
@@ -38,7 +38,7 @@ export const NATIVE_UV01_PRESETS: readonly {
   },
   {
     id: 'surface-copper',
-    label: 'Native UV01 Copper',
+    label: 'Copper UV01',
     source: `@shader #native_uv01_copper {
   @uniform bias : float(0.0, 1.0, 0.40);
   @let shade : color(mix(#7c2d12, #fb923c, clamp(surface_v01 * bias + surface_u01 * 0.6, 0.0, 1.0)));
