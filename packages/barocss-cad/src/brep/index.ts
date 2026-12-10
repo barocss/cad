@@ -102,3 +102,9 @@ export {
   brepEnclosingBounds,
   type EnclosingBounds3,
 } from './brep-enclosing-bounds.js';
+
+export { queryFaces, queryEdges, queryVertices, evaluateTopologyQuery, FaceQuery, EdgeQuery, VertexQuery } from './topology-query.js';
+export type {
+  AxisName, SignedAxisName, AxisSpec, FaceSurfaceFilter, EdgeCurveKind, EdgeConvexity,
+  QueriedFace, QueriedEdge, QueriedVertex, TopologyQuerySpec,
+} from './topology-query.js';
