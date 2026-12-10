@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMosfetSwitchingThermal,
+  type MosfetSwitchingThermalInput,
+  type MosfetSwitchingThermalResult,
+} from './analysis/semiconductor-mosfet-switching-loss.js';
