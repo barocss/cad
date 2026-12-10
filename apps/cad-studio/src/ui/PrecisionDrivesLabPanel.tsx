@@ -23,13 +23,14 @@ import {
   type HarmonicPresetId,
 } from './precisionDrivesPanelModel';
 import { RackPinionSection } from './RackPinionSection';
+import { CamKinematicsSection } from './CamKinematicsSection';
 
 export interface PrecisionDrivesLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type DrivesTab = 'cycloidal' | 'harmonic' | 'rack-pinion';
+type DrivesTab = 'cycloidal' | 'harmonic' | 'rack-pinion' | 'cam';
 
 export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelProps) {
   const [tab, setTab] = useState<DrivesTab>('cycloidal');
@@ -131,7 +132,7 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
           onClick={() => setTab('cycloidal')}
           cadTabId="drives-cycloidal"
         >
-          Cycloidal
+          Cycloid
         </DockTab>
         <DockTab
           active={tab === 'harmonic'}
@@ -145,7 +146,14 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
           onClick={() => setTab('rack-pinion')}
           cadTabId="drives-rack-pinion"
         >
-          Rack &amp; Pinion
+          Rack
+        </DockTab>
+        <DockTab
+          active={tab === 'cam'}
+          onClick={() => setTab('cam')}
+          cadTabId="drives-cam"
+        >
+          Cam
         </DockTab>
       </DockTabs>
 
@@ -405,8 +413,10 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'rack-pinion' ? (
         <RackPinionSection onCommit={onCommit} />
+      ) : (
+        <CamKinematicsSection onCommit={onCommit} />
       )}
     </div>
   );
