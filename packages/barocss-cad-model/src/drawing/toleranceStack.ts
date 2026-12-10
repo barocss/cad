@@ -7,6 +7,14 @@ export type ToleranceStackResult =
   | { ok: true; unit: 'mm'; nominal: string; minimum: string; maximum: string }
   | { ok: false; reason: string };
 
+const ERR_UNITS_MM: ToleranceStackResult = { ok: false, reason: 'Stack inputs must use model millimetres.' };
+const ERR_AT_LEAST_TWO: ToleranceStackResult = { ok: false, reason: 'Select at least two dimensions.' };
+const ERR_TERM_ID_REQUIRED: ToleranceStackResult = { ok: false, reason: 'Each term requires a dimension ID.' };
+const ERR_SAME_ORIENT_AND_VIEW: ToleranceStackResult = {
+  ok: false,
+  reason: 'Select dimensions with the same orientation in the same view.',
+};
+
 function deviations(tolerance: Tolerance): readonly [lower: number, upper: number] | null {
   if (tolerance.kind === 'symmetric' && Number.isFinite(tolerance.value) && tolerance.value > 0) {
     return [-tolerance.value, tolerance.value];
@@ -48,8 +56,8 @@ export function calculateToleranceStack(
   terms: readonly ToleranceStackTerm[],
   dimensions: readonly Resolved[],
 ): ToleranceStackResult {
-  if (unit !== 'mm') return { ok: false, reason: 'Stack inputs must use model millimetres.' };
-  if (terms.length < 2) return { ok: false, reason: 'Select at least two dimensions.' };
+  if (unit !== 'mm') return ERR_UNITS_MM;
+  if (terms.length < 2) return ERR_AT_LEAST_TWO;
 
   const byId = new Map<string, Resolved | null>();
   for (const dimension of dimensions) {
@@ -65,7 +73,7 @@ export function calculateToleranceStack(
   let minimum = 0n;
   let maximum = 0n;
   for (const term of terms) {
-    if (typeof term?.id !== 'string' || !term.id.trim()) return { ok: false, reason: 'Each term requires a dimension ID.' };
+    if (typeof term?.id !== 'string' || !term.id.trim()) return ERR_TERM_ID_REQUIRED;
     const { id, sign } = term;
     if (sign !== 1 && sign !== -1) return { ok: false, reason: `Select a plus or minus sign for dimension ${id}.` };
     if (ids.has(id)) return { ok: false, reason: `Use dimension ${id} only once.` };
@@ -81,7 +89,7 @@ export function calculateToleranceStack(
       return { ok: false, reason: `Dimension ${id} must be horizontal or vertical.` };
     }
     if (orientation !== undefined && (orientation !== dim.orient || view !== dim.view)) {
-      return { ok: false, reason: 'Select dimensions with the same orientation in the same view.' };
+      return ERR_SAME_ORIENT_AND_VIEW;
     }
     view = dim.view;
     orientation = dim.orient;

@@ -34,6 +34,42 @@ export const EDGE_CONDITION_SIGNS: readonly EdgeConditionSign[] = ['+', '-', '±
 export const EDGE_CONDITION_DIRECTIONS: readonly EdgeConditionDirection[] = ['any', 'horizontal', 'vertical'];
 export const EDGE_CONDITION_MAX_MM = 1000;
 
+const VALIDATION_OK: EdgeConditionValidationOk = { ok: true };
+const ERR_INVALID_SIGN: EdgeConditionValidationErr = {
+  ok: false,
+  reason: 'Edge-condition sign must be +, -, ±, or unspecified.',
+};
+const ERR_INVALID_DIRECTION: EdgeConditionValidationErr = {
+  ok: false,
+  reason: 'Edge-condition direction must be any, horizontal, or vertical.',
+};
+const ERR_UNSPECIFIED_SIZES: EdgeConditionValidationErr = {
+  ok: false,
+  reason: 'Unspecified edge-condition sign cannot carry numeric size limits.',
+};
+const ERR_INVALID_UPPER_SIZE: EdgeConditionValidationErr = {
+  ok: false,
+  reason: `Upper edge-condition size must be a finite number in (0, ${EDGE_CONDITION_MAX_MM}] mm.`,
+};
+const ERR_LOWER_REQUIRES_UPPER: EdgeConditionValidationErr = {
+  ok: false,
+  reason: 'Lower edge-condition size requires an upper size.',
+};
+const ERR_INVALID_LOWER_SIZE: EdgeConditionValidationErr = {
+  ok: false,
+  reason: `Lower edge-condition size must be a finite number in (0, ${EDGE_CONDITION_MAX_MM}] mm.`,
+};
+const ERR_LOWER_EXCEEDS_UPPER: EdgeConditionValidationErr = {
+  ok: false,
+  reason: 'Lower edge-condition size cannot exceed upper size (no silent swapping).',
+};
+const ERR_VISIBLE_EDGE_REQUIRED = {
+  ok: false,
+  reason: 'Edge-condition symbols require a visible edge in the view.',
+} as const;
+const EMPTY_ITEMS: readonly Pick<DrawingEdgeCondition, 'id'>[] = [];
+const EMPTY_RESERVED: readonly string[] = [];
+
 export interface EdgeConditionValidationOk {
   readonly ok: true;
 }
@@ -72,40 +108,34 @@ export function checkEdgeConditionValues(
   lowerMm: unknown,
 ): EdgeConditionValidation {
   if (typeof sign !== 'string' || !(EDGE_CONDITION_SIGNS as readonly string[]).includes(sign)) {
-    return { ok: false, reason: 'Edge-condition sign must be +, -, ±, or unspecified.' };
+    return ERR_INVALID_SIGN;
   }
   if (typeof direction !== 'string' || !(EDGE_CONDITION_DIRECTIONS as readonly string[]).includes(direction)) {
-    return { ok: false, reason: 'Edge-condition direction must be any, horizontal, or vertical.' };
+    return ERR_INVALID_DIRECTION;
   }
   if (sign === 'unspecified') {
-    if (upperMm !== undefined || lowerMm !== undefined) {
-      return { ok: false, reason: 'Unspecified edge-condition sign cannot carry numeric size limits.' };
-    }
-    return { ok: true };
+    if (upperMm !== undefined || lowerMm !== undefined) return ERR_UNSPECIFIED_SIZES;
+    return VALIDATION_OK;
   }
   if (upperMm !== undefined) {
     if (typeof upperMm !== 'number' || !Number.isFinite(upperMm) || upperMm <= 0 || upperMm > EDGE_CONDITION_MAX_MM) {
-      return { ok: false, reason: `Upper edge-condition size must be a finite number in (0, ${EDGE_CONDITION_MAX_MM}] mm.` };
+      return ERR_INVALID_UPPER_SIZE;
     }
   }
   if (lowerMm !== undefined) {
-    if (upperMm === undefined) {
-      return { ok: false, reason: 'Lower edge-condition size requires an upper size.' };
-    }
+    if (upperMm === undefined) return ERR_LOWER_REQUIRES_UPPER;
     if (typeof lowerMm !== 'number' || !Number.isFinite(lowerMm) || lowerMm <= 0 || lowerMm > EDGE_CONDITION_MAX_MM) {
-      return { ok: false, reason: `Lower edge-condition size must be a finite number in (0, ${EDGE_CONDITION_MAX_MM}] mm.` };
+      return ERR_INVALID_LOWER_SIZE;
     }
-    if (lowerMm > upperMm) {
-      return { ok: false, reason: 'Lower edge-condition size cannot exceed upper size (no silent swapping).' };
-    }
+    if (lowerMm > upperMm) return ERR_LOWER_EXCEEDS_UPPER;
   }
-  return { ok: true };
+  return VALIDATION_OK;
 }
 
 /** Allocates the next unique edge-condition annotation ID (`ec1`, `ec2`, …). */
 export function newEdgeConditionId(
-  items: readonly Pick<DrawingEdgeCondition, 'id'>[] = [],
-  reserved: readonly string[] = [],
+  items: readonly Pick<DrawingEdgeCondition, 'id'>[] = EMPTY_ITEMS,
+  reserved: readonly string[] = EMPTY_RESERVED,
 ): string {
   const used = new Set([...items.map(i => i.id), ...reserved]);
   for (let i = 1; ; i++) {
@@ -182,9 +212,7 @@ export function pickEdgeConditionEdge(
   edge: ProjectedEdge,
   view: SectionViewId,
 ): { ok: true; ref: EdgeRef; anchor2: XY } | { ok: false; reason: string } {
-  if (!edge.pieces.some(p => p.visible)) {
-    return { ok: false, reason: 'Edge-condition symbols require a visible edge in the view.' };
-  }
+  if (!edge.pieces.some(p => p.visible)) return ERR_VISIBLE_EDGE_REQUIRED;
   const near = edgeMid3D(edge);
   const anchor2 = edgeAnchor2D(pr, edge);
   if (!near || !anchor2) {

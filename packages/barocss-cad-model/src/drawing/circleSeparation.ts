@@ -43,6 +43,63 @@ const TWO_PI = 2 * Math.PI;
 const NORMAL_TOL = 1e-6;
 const DISJOINT_TOL = 1e-4;
 
+const ERR_ORTHO_ONLY = {
+  ok: false,
+  reason: 'Circle separation dimensions are supported only on ordinary front, top, and right views.',
+} as const;
+const ERR_SILHOUETTE = {
+  ok: false,
+  reason: 'Silhouettes are not supported for circle separation dimensions. Select two disjoint full circles.',
+} as const;
+const ERR_NOT_CIRCLE = {
+  ok: false,
+  reason: 'Select a full circular edge. Straight lines and non-circular curves are not supported.',
+} as const;
+const ERR_NOT_VISIBLE = {
+  ok: false,
+  reason: 'Select a visible circular edge in this view.',
+} as const;
+const ERR_NOT_ROUND_IN_VIEW = {
+  ok: false,
+  reason: 'This circle does not show round in this view. Dimension circle separation where both circles show true.',
+} as const;
+const ERR_INVALID_RADIUS = {
+  ok: false,
+  reason: 'The selected circle has an invalid radius.',
+} as const;
+const ERR_PARTIAL_ARC = {
+  ok: false,
+  reason: 'Partial arcs are not supported for circle separation dimensions. Select two full disjoint circles.',
+} as const;
+const ERR_INVALID_MODE = {
+  ok: false,
+  reason: 'Circle separation mode must be min or max.',
+} as const;
+const ERR_NOT_PARALLEL_PLANES = {
+  ok: false,
+  reason: 'The two circles do not lie in parallel planes.',
+} as const;
+const ERR_NOT_COPLANAR = {
+  ok: false,
+  reason: 'The two circles do not lie in the same 3D plane.',
+} as const;
+const ERR_CONCENTRIC = {
+  ok: false,
+  reason: 'Concentric or identical circles are not supported for circle separation. Use Wall thickness instead.',
+} as const;
+const ERR_OVERLAPPING = {
+  ok: false,
+  reason: 'Overlapping or contained circles are not supported. Select two strictly externally disjoint circles.',
+} as const;
+const ERR_TANGENT = {
+  ok: false,
+  reason: 'Externally tangent circles have zero clearance and are not supported. Select two strictly disjoint circles.',
+} as const;
+const ERR_NOT_TRUE_SEPARATION = {
+  ok: false,
+  reason: 'The two circles do not show at true separation in this view.',
+} as const;
+
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
@@ -81,27 +138,13 @@ export function pickCircleSeparationEdge(
   edge: ProjectedEdge,
   view: DimView,
 ): CircleSeparationEdgePickResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Circle separation dimensions are supported only on ordinary front, top, and right views.' };
-  }
-  if (edge.kind === 'silhouette') {
-    return { ok: false, reason: 'Silhouettes are not supported for circle separation dimensions. Select two disjoint full circles.' };
-  }
-  if (edge.kind !== 'circle' || !edge.circle) {
-    return { ok: false, reason: 'Select a full circular edge. Straight lines and non-circular curves are not supported.' };
-  }
-  if (!edge.pieces.some(p => p.visible)) {
-    return { ok: false, reason: 'Select a visible circular edge in this view.' };
-  }
-  if (!isRoundInView(pr, edge)) {
-    return { ok: false, reason: 'This circle does not show round in this view. Dimension circle separation where both circles show true.' };
-  }
-  if (!Number.isFinite(edge.circle.radius) || edge.circle.radius <= 1e-6) {
-    return { ok: false, reason: 'The selected circle has an invalid radius.' };
-  }
-  if (!isFullCircleInProjection(pr, edge)) {
-    return { ok: false, reason: 'Partial arcs are not supported for circle separation dimensions. Select two full disjoint circles.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
+  if (edge.kind === 'silhouette') return ERR_SILHOUETTE;
+  if (edge.kind !== 'circle' || !edge.circle) return ERR_NOT_CIRCLE;
+  if (!edge.pieces.some(p => p.visible)) return ERR_NOT_VISIBLE;
+  if (!isRoundInView(pr, edge)) return ERR_NOT_ROUND_IN_VIEW;
+  if (!Number.isFinite(edge.circle.radius) || edge.circle.radius <= 1e-6) return ERR_INVALID_RADIUS;
+  if (!isFullCircleInProjection(pr, edge)) return ERR_PARTIAL_ARC;
   const center3: Vec3 = [edge.circle.center[0], edge.circle.center[1], edge.circle.center[2]];
   return {
     ok: true,
@@ -173,12 +216,8 @@ export function resolveCircleSeparationEdges(
   mode: CircleSeparationMode,
   view: DimView,
 ): CircleSeparationResolveResult {
-  if (!isOrthographicView(view)) {
-    return { ok: false, reason: 'Circle separation dimensions are supported only on ordinary front, top, and right views.' };
-  }
-  if (mode !== 'min' && mode !== 'max') {
-    return { ok: false, reason: 'Circle separation mode must be min or max.' };
-  }
+  if (!isOrthographicView(view)) return ERR_ORTHO_ONLY;
+  if (mode !== 'min' && mode !== 'max') return ERR_INVALID_MODE;
   const r1 = resolveUniqueFullCircle(pr, firstRef, 'first');
   if (!r1.ok) return r1;
   const r2 = resolveUniqueFullCircle(pr, secondRef, 'second');
@@ -190,26 +229,15 @@ export function resolveCircleSeparationEdges(
   const planeTol = 1e-4 * Math.max(1, maxR);
 
   // Strict 3D coplanarity check (rejects screen-only overlap at different depths).
-  if (Math.abs(dot(c1.normal, c2.normal)) < 1 - NORMAL_TOL) {
-    return { ok: false, reason: 'The two circles do not lie in parallel planes.' };
-  }
+  if (Math.abs(dot(c1.normal, c2.normal)) < 1 - NORMAL_TOL) return ERR_NOT_PARALLEL_PLANES;
   const delta3 = sub3(c2.center, c1.center);
-  if (Math.abs(dot(delta3, c1.normal)) > planeTol) {
-    return { ok: false, reason: 'The two circles do not lie in the same 3D plane.' };
-  }
+  if (Math.abs(dot(delta3, c1.normal)) > planeTol) return ERR_NOT_COPLANAR;
 
   const d = dist3(c1.center, c2.center);
-  if (d <= planeTol) {
-    return { ok: false, reason: 'Concentric or identical circles are not supported for circle separation. Use Wall thickness instead.' };
-  }
+  if (d <= planeTol) return ERR_CONCENTRIC;
   const sumR = c1.radius + c2.radius;
   if (d <= sumR + DISJOINT_TOL) {
-    return {
-      ok: false,
-      reason: d < sumR - DISJOINT_TOL
-        ? 'Overlapping or contained circles are not supported. Select two strictly externally disjoint circles.'
-        : 'Externally tangent circles have zero clearance and are not supported. Select two strictly disjoint circles.',
-    };
+    return d < sumR - DISJOINT_TOL ? ERR_OVERLAPPING : ERR_TANGENT;
   }
 
   const centerA = projectPoint(pr, c1.center);
@@ -218,7 +246,7 @@ export function resolveCircleSeparationEdges(
   const dy = centerB[1] - centerA[1];
   const d2 = Math.hypot(dx, dy);
   if (Math.abs(d2 - d) > 1e-3 * Math.max(1, d) || d2 <= DISJOINT_TOL) {
-    return { ok: false, reason: 'The two circles do not show at true separation in this view.' };
+    return ERR_NOT_TRUE_SEPARATION;
   }
   const ux = dx / d2;
   const uy = dy / d2;
