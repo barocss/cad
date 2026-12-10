@@ -328,6 +328,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const bolts = node.boltPattern === 'none' ? 'blank' : (node.boltPattern ?? '4-bolt');
       return `Base plate ${n(node.width)} × ${n(node.length)} × ${n(node.thickness)} (${bolts})`;
     }
+    case 'frame-lug': {
+      const style = node.style === 'clevis' ? 'clevis' : 'lug';
+      return `Mounting ${style} ${n(node.width)} × ${n(node.height)} · Ø${n(node.holeDiameter)}`;
+    }
     case 'weld-bead': {
       const on = 'member' in node.on ? `member ${node.on.member + 1}'s ${node.on.end}`
         : 'gusset' in node.on ? `gusset n${node.on.gusset}` : `cap n${node.on.cap}`;

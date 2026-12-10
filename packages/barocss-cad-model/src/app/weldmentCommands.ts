@@ -2,7 +2,7 @@
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
-import type { FrameBasePlateNode } from '../doc/nodeTypes';
+import type { FrameBasePlateNode, FrameLugNode } from '../doc/nodeTypes';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 import { dot } from '../engine/vec3';
 import { refOf } from './bodyRef';
@@ -404,4 +404,136 @@ export const frameBasePlateCommand: Command = {
   },
 };
 
-export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, weldBeadCommand];
+const FRAME_LUG_NO_FACE = no('Select one planar member or frame face to place the mounting lug on.');
+const FRAME_LUG_STYLE_OPTIONS = [
+  { value: 'single', label: 'Single lifting lug' },
+  { value: 'clevis', label: 'Twin clevis bracket' },
+] as const;
+const FRAME_LUG_JOIN_OPTIONS = [
+  { value: 'separate', label: 'Separate weldment lug' },
+  { value: 'join', label: 'Union with member' },
+] as const;
+const FRAME_LUG_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: FRAME_LUG_STYLE_OPTIONS },
+  { key: 'width', label: 'Lug width', kind: 'mm', min: 6 },
+  { key: 'height', label: 'Pin reach', kind: 'mm', min: 4 },
+  { key: 'thickness', label: 'Ear thickness', kind: 'mm', min: 1 },
+  { key: 'holeDiameter', label: 'Pin hole Ø', kind: 'mm', min: 1 },
+  { key: 'clevisGap', label: 'Clevis gap', kind: 'mm', min: 2, when: v => v.style === 'clevis' },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_LUG_JOIN_OPTIONS },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+export const frameLugCommand: Command = {
+  id: 'frame-lug',
+  label: 'Mounting Lug',
+  icon: 'cad-frame-lug',
+  group: 'create',
+  keywords: 'frame mounting lug lifting ear clevis bracket tab pin shackle weldment structural',
+  hint: 'Add a welded single lifting lug or twin-ear clevis mounting bracket with coaxial pin bore on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : FRAME_LUG_NO_FACE,
+  defaults: (ctx): Values => {
+    const pickedFace = selectedPlanarFace(ctx);
+    const centroidUV = pickedFace ? projectWorldToFaceUV(ctx.pick ?? pickedFace.face.centroid, pickedFace.face.normal) : [0, 0];
+    return {
+      style: 'single',
+      width: 24,
+      height: 20,
+      thickness: 6,
+      holeDiameter: 10,
+      clevisGap: 14,
+      angle: 0,
+      result: 'separate',
+      x: rHalf(centroidUV[0]),
+      y: rHalf(centroidUV[1]),
+    };
+  },
+  fields: () => FRAME_LUG_FIELDS,
+  steps: ctx => {
+    const pickedFace = selectedPlanarFace(ctx);
+    return pickedFace ? [{ label: 'Face', text: pickedFace.faceName, done: true }] : [];
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(pickedFace.face.normal);
+    const u = Number(v.x), w = Number(v.y), wid = Number(v.width), hgt = Number(v.height), dia = Number(v.holeDiameter);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, wid, hgt, dia, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(pickedFace.face.centroid, nAxis);
+    const base: V3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: V3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const pinCenter: V3 = [
+      base[0] + nAxis[0] * hgt,
+      base[1] + nAxis[1] * hgt,
+      base[2] + nAxis[2] * hgt,
+    ];
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      { key: 'height', at: pinCenter, dir: nAxis, min: 4 },
+      {
+        key: 'width',
+        at: [
+          base[0] + rotU[0] * (wid / 2) + nAxis[0] * (hgt * 0.5),
+          base[1] + rotU[1] * (wid / 2) + nAxis[1] * (hgt * 0.5),
+          base[2] + rotU[2] * (wid / 2) + nAxis[2] * (hgt * 0.5),
+        ],
+        dir: rotU,
+        min: 6,
+        scale: 2,
+      },
+      {
+        key: 'holeDiameter',
+        at: [
+          pinCenter[0] - rotU[0] * (dia / 2),
+          pinCenter[1] - rotU[1] * (dia / 2),
+          pinCenter[2] - rotU[2] * (dia / 2),
+        ],
+        dir: [-rotU[0], -rotU[1], -rotU[2]],
+        min: 1,
+        scale: 2,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) throw refusal('BAD_REFERENCE', 'Select one planar member or frame face to place the mounting lug on.');
+    const style = v.style === 'clevis' ? 'clevis' : 'single';
+    const width = Number(v.width);
+    const height = Number(v.height);
+    const thickness = Number(v.thickness);
+    const holeDiameter = Number(v.holeDiameter);
+    const clevisGap = Number(v.clevisGap ?? 14);
+    const angle = Number(v.angle ?? 0);
+    const join = v.result === 'join';
+    const x = Number(v.x), y = Number(v.y);
+    const node: FrameLugNode = {
+      kind: 'frame-lug',
+      parent: refOf(pickedFace.body),
+      face: pickedFace.faceName,
+      center: [x, y],
+      style,
+      width,
+      height,
+      thickness,
+      holeDiameter,
+      ...(style === 'clevis' ? { clevisGap } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      ...(join ? { join: true } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, frameLugCommand, weldBeadCommand];

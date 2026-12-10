@@ -1021,6 +1021,21 @@ export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   join: z.boolean().optional(),
 });
 
+export const FrameLugNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-lug'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['single', 'clevis']).optional(),
+  width: DimSchema,
+  height: DimSchema,
+  thickness: DimSchema,
+  holeDiameter: DimSchema,
+  clevisGap: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  join: z.boolean().optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1106,6 +1121,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ProfileReliefNodeSchema,
   WeldBeadNodeSchema,
   FrameBasePlateNodeSchema,
+  FrameLugNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

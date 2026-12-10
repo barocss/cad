@@ -445,6 +445,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-frame-base-plate': <>{block(0, 0, 0, 1, 1, 0.26, { accent: i => i === 2 })}{dots([iso([0.16, 0.16, 0.26]), iso([0.84, 0.16, 0.26]), iso([0.84, 0.84, 0.26]), iso([0.16, 0.84, 0.26])])}{block(0.32, 0.32, 0.26, 0.68, 0.68, 0.96)}</>,
   // Snap groove: mating recessed catch pocket with sloped lead-in on an enclosure wall.
   'cad-snap-groove': <>{block(0, 0, 0, 1, 1, 0.36)}{ac(isoPath([[0.22, 0.24, 0.36], [0.78, 0.24, 0.36], [0.78, 0.76, 0.36], [0.22, 0.76, 0.36]]))}{ac(isoPath([[0.22, 0.24, 0.36], [0.22, 0.24, 0.14], [0.78, 0.24, 0.14], [0.78, 0.24, 0.36]], false))}{ac(isoPath([[0.22, 0.76, 0.36], [0.22, 0.24, 0.14]], false))}</>,
+  // Frame mounting lug: structural base with vertical welded lifting ear and pin bore.
+  'cad-frame-lug': <>{block(0, 0, 0, 1, 1, 0.24)}{block(0.24, 0.36, 0.24, 0.76, 0.64, 0.92, { accent: i => i === 0 || i === 2 })}{dots([iso([0.5, 0.36, 0.64])])}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {
