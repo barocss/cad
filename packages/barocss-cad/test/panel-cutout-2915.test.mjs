@@ -117,3 +117,26 @@ test('panel-cutout refuses invalid flatSpan or overlapping mounting holes cleanl
     },
   ]), /mountHoleSpacing/);
 });
+
+test('panel-cutout auto-through probes perimeter when centered directly over an existing pilot hole (#2928)', () => {
+  const res = evalPart([
+    { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32] },
+    { kind: 'extrude', sketch: 'f1', height: 8 },
+    { kind: 'hole', target: 'f2', face: 'f2.top', center: [32, 16], radius: 4 },
+    {
+      kind: 'panel-cutout',
+      target: 'f3',
+      face: 'f2.top',
+      center: [32, 16],
+      style: 'double-d',
+      diameter: 16,
+      flatSpan: 13.5,
+      mountHoleDiameter: 3.2,
+      mountHoleSpacing: 26,
+    },
+  ]);
+  const brep = res.outputs[0]?.brep;
+  assert.ok(brep, 'expected auto-through panel-cutout over existing pilot hole to succeed');
+  const checked = checkBrep(brep, { strict: true });
+  assert.equal(checked.valid, true, checked.issues.join('; '));
+});
