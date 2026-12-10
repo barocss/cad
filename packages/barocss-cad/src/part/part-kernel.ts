@@ -75,6 +75,7 @@ export {
 export { KernelError, isFrom, kernelRefusal } from '../core/barocss-error.js';
 export { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 export {
+  basis,
   curveDomain,
   curveEvaluator,
   evaluateCurve,
