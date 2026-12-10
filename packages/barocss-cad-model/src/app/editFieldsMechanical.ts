@@ -71,6 +71,10 @@ const RATCHET_HAND_CHOICE_OPTIONS = [
   { value: 'ccw', label: 'CCW (standard)' },
   { value: 'cw', label: 'CW (reversed)' },
 ] as const;
+const SHAFT_COLLAR_STYLE_OPTIONS = [
+  { value: 'split-clamp', label: 'Split clamping collar' },
+  { value: 'set-screw', label: 'DIN 705 set-screw collar' },
+] as const;
 const EYE_BOLT_STYLE_OPTIONS = [
   { value: 'bolt', label: 'DIN 580 Eye Bolt (stud)' },
   { value: 'nut', label: 'DIN 582 Eye Nut (bored)' },
@@ -636,7 +640,38 @@ export function editFieldsMechanical(
       }
       number('rotation', 'Rotation', '°', n => (n as E).rotation ?? 0, (n, rotation) => ({ ...(n as E), rotation }));
       return out;
+    }    case 'shaft-collar': {
+      type S = Extract<ModelNode, { kind: 'shaft-collar' }>;
+      out.push({
+        kind: 'choice',
+        key: 'style',
+        label: 'Style',
+        options: SHAFT_COLLAR_STYLE_OPTIONS,
+        get: n => self<S>(n).style ?? 'split-clamp',
+        set: (n, v) => {
+          const cur = self<S>(n);
+          const style = v === 'set-screw' ? 'set-screw' as const : 'split-clamp' as const;
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style === 'set-screw' ? { screwCount: cur.screwCount ?? 1 } : { slitWidth: cur.slitWidth ?? 2.0 }),
+          });
+        },
+      });
+      number('boreDiameter', 'Bore Ø', 'mm', (n, ctx) => ctx.num((n as S).boreDiameter), (n, boreDiameter) => ({ ...(n as S), boreDiameter }));
+      number('outerDiameter', 'Outer Ø', 'mm', (n, ctx) => ctx.num((n as S).outerDiameter), (n, outerDiameter) => ({ ...(n as S), outerDiameter }));
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as S).width), (n, width) => ({ ...(n as S), width }));
+      number('chamfer', 'End chamfer', 'mm', (n, ctx) => ctx.num((n as S).chamfer ?? 1.0), (n, chamfer) => ({ ...(n as S), chamfer }));
+      number('screwDiameter', 'Screw Ø', 'mm', (n, ctx) => ctx.num((n as S).screwDiameter ?? 4.5), (n, screwDiameter) => ({ ...(n as S), screwDiameter }));
+      if ((node.style ?? 'split-clamp') === 'set-screw') {
+        number('screwCount', 'Set screws (1–2)', undefined, n => (n as S).screwCount ?? 1, (n, screwCount) => ({ ...(n as S), screwCount: Math.round(screwCount) }), { min: 1, max: 2 });
+      } else {
+        number('slitWidth', 'Clamp slit width', 'mm', (n, ctx) => ctx.num((n as S).slitWidth ?? 2.0), (n, slitWidth) => ({ ...(n as S), slitWidth }));
+      }
+      number('rotation', 'Rotation', '°', n => (n as S).rotation ?? 0, (n, rotation) => ({ ...(n as S), rotation }));
+      return out;
     }
+
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
       number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));

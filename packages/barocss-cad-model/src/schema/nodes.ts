@@ -1240,6 +1240,21 @@ export const EyeBoltNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const ShaftCollarNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('shaft-collar'),
+  style: z.enum(['set-screw', 'split-clamp']).optional(),
+  boreDiameter: DimSchema,
+  outerDiameter: DimSchema,
+  width: DimSchema,
+  chamfer: DimSchema.optional(),
+  screwDiameter: DimSchema.optional(),
+  screwCount: z.number().int().min(1).max(2).optional(),
+  slitWidth: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1336,6 +1351,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   GenevaWheelNodeSchema,
   HandwheelNodeSchema,
   EyeBoltNodeSchema,
+  ShaftCollarNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

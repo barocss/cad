@@ -60,6 +60,11 @@ export {
   type EyeBoltSpec,
 } from './eye-bolt.js';
 export {
+  buildShaftCollar,
+  type ShaftCollarStyle,
+  type ShaftCollarSpec,
+} from './shaft-collar.js';
+export {
   buildHexStandoff,
   type HexStandoffStyle,
   type HexStandoffSpec,

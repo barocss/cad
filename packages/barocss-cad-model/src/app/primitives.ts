@@ -389,6 +389,22 @@ const EYE_BOLT_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const SHAFT_COLLAR_STYLE_OPTIONS = [
+  { value: 'split-clamp', label: 'Split clamping collar' },
+  { value: 'set-screw', label: 'DIN 705 set-screw collar' },
+] as const;
+const SHAFT_COLLAR_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: SHAFT_COLLAR_STYLE_OPTIONS },
+  { key: 'boreDiameter', label: 'Bore Ø', kind: 'mm', min: 3 },
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 8 },
+  { key: 'width', label: 'Width', kind: 'mm', min: 4 },
+  { key: 'chamfer', label: 'End chamfer', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'screwDiameter', label: 'Screw Ø', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'screwCount', label: 'Set screws (1–2)', kind: 'count', min: 1, max: 2, when: v => v.style === 'set-screw' },
+  { key: 'slitWidth', label: 'Clamp slit width', kind: 'mm', min: 0.8, step: 0.2, when: v => v.style !== 'set-screw' },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -1045,6 +1061,59 @@ export const primitives: Command[] = [
         shoulderDiameter: shD,
         shoulderHeight: shH,
         ...(style === 'bolt' ? { shankDiameter: shankD, shankLength: shankL } : { boreDiameter: boreD, boreDepth: boreDep }),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'shaft-collar',
+    label: 'Shaft Collar',
+    icon: 'cad-shaft-collar',
+    hint: 'A single-split clamping shaft collar with radial saw-cut slit & tangential bolt or DIN 705 set-screw shaft collar',
+    group: 'create',
+    keywords: 'shaft collar clamping split din 705 set screw stop ring lock collar shaft stop',
+    available: () => ok,
+    fields: () => SHAFT_COLLAR_FIELDS,
+    defaults: ctx => ({
+      style: 'split-clamp',
+      boreDiameter: 20,
+      outerDiameter: 40,
+      width: 14,
+      chamfer: 1.0,
+      screwDiameter: 4.5,
+      screwCount: 1,
+      slitWidth: 2.0,
+      rotation: 0,
+      ...beside(ctx, 26),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [boreD, outD, w, x, y, zz] = n(v, 'boreDiameter', 'outerDiameter', 'width', 'x', 'y', 'z');
+      const rBore = Math.max(1.5, boreD / 2);
+      const rOut = Math.max(rBore + 3, outD / 2);
+      return [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x - rOut, y, zz + w / 2], [-1, 0, 0], { scale: 2, min: 8 }),
+        arrow('boreDiameter', [x, y + rBore, zz + w], Y, { scale: 2, min: 3 }),
+        arrow('width', [x, y - (rBore + rOut) / 2, zz + w], Z, { scale: 1, min: 4 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const style = v.style === 'set-screw' ? 'set-screw' as const : 'split-clamp' as const;
+      const [boreD, outD, w, cham, screwD, screwN, slitW, rot, x, y, zz] = n(
+        v,
+        'boreDiameter', 'outerDiameter', 'width', 'chamfer', 'screwDiameter', 'screwCount', 'slitWidth', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'shaft-collar',
+        style,
+        boreDiameter: boreD,
+        outerDiameter: outD,
+        width: w,
+        chamfer: cham,
+        screwDiameter: screwD,
+        ...(style === 'set-screw' ? { screwCount: Math.round(screwN) } : { slitWidth: slitW }),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

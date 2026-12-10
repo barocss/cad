@@ -191,7 +191,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
   },
 ];
 
-export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob', 'handwheel', 'eye-bolt'] as const;
+export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob', 'handwheel', 'eye-bolt', 'shaft-collar'] as const;
 export const PARTS_MECHANISM_IDS = ['spring', 'cam', 'ratchet-wheel', 'geneva-wheel'] as const;
 export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
 
@@ -274,6 +274,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'pipe-flange': 'Flange',
   'lobed-knob': 'Star Knob',
   'eye-bolt': 'Eye Bolt',
+  'shaft-collar': 'Shaft Collar',
   'ratchet-wheel': 'Ratchet',
   'geneva-wheel': 'Geneva',
   handwheel: 'Handwheel',

@@ -479,6 +479,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-handwheel': <><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" strokeWidth={2.2} /><circle cx="12" cy="12" r="2.7" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><path d="M12 3.8v5.5M5.1 16l4.7-2.7M18.9 16l-4.7-2.7" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" /><circle cx="18.2" cy="6.2" r="2.2" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.5} /></>,
   // Eye bolt: DIN 580 forged shoulder lifting eye ring with collar and threaded stud shank.
   'cad-eye-bolt': <><circle cx="12" cy="8.2" r="5.2" fill="none" stroke="currentColor" strokeWidth={2.2} /><circle cx="12" cy="8.2" r="2.7" fill="none" stroke="var(--accent)" strokeWidth={1.1} /><rect x="7.8" y="13.2" width="8.4" height="3.2" rx="0.8" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><path d="M10 16.4v4.2l1 1h2l1-1v-4.2" fill="currentColor" fillOpacity={TONE.left} stroke="currentColor" strokeWidth={1.3} strokeLinejoin="round" /></>,
+  // Shaft collar: split clamping shaft collar ring with radial slit and tangential clamping screw.
+  'cad-shaft-collar': <><path d="M19.8 10.4 A8 8 0 1 0 19.8 13.6 L15.4 13.6 A3.8 3.8 0 1 1 15.4 10.4 Z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.4} strokeLinejoin="round" /><path d="M17.4 6.5 V17.5" stroke="var(--accent)" strokeWidth={1.5} strokeLinecap="round" /><circle cx="17.4" cy="6.2" r="1.4" fill="var(--accent)" stroke="none" /></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

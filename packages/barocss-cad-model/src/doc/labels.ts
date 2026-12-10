@@ -395,6 +395,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const label = node.style === 'nut' ? 'Eye nut' : 'Eye bolt';
       return `${label} Ø${n(node.eyeInnerDiameter)} × ${n(node.ringDiameter)}`;
     }
+    case 'shaft-collar': {
+      const style = node.style === 'set-screw' ? 'Set-screw' : 'Split-clamp';
+      return `Shaft collar (${style}) Ø${n(node.boreDiameter)}/${n(node.outerDiameter)}`;
+    }
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
