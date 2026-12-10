@@ -32,7 +32,9 @@
     "./unit-input": { "types": "./src/unit-input.tsx", "import": "./src/unit-input.tsx" }
   },
   "files": [
-    "src"
+    "src",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "type-check": "tsc --noEmit -p tsconfig.json",
