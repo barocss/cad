@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeThorntonFlooding,
+  analyzeLiquidLiquidExtractionColumn,
+  type LiquidLiquidExtractionInput,
+  type LiquidLiquidExtractionResult,
+} from './analysis/liquid-liquid-extraction-column.js';
