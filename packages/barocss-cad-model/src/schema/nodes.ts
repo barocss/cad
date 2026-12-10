@@ -1064,6 +1064,22 @@ export const FrameLugNodeSchema = NodeExtrasSchema.extend({
   join: z.boolean().optional(),
 });
 
+export const FrameClampNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-clamp'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['u-strap', 'p-clip']).optional(),
+  tubeDiameter: DimSchema,
+  bandWidth: DimSchema,
+  thickness: DimSchema,
+  earLength: DimSchema,
+  boltHoleDiameter: DimSchema.optional(),
+  standoff: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  join: z.boolean().optional(),
+});
+
 export const PipeFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('pipe-flange'),
   style: z.enum(['slip-on', 'weld-neck', 'blind']).optional(),
@@ -1209,6 +1225,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   WeldBeadNodeSchema,
   FrameBasePlateNodeSchema,
   FrameLugNodeSchema,
+  FrameClampNodeSchema,
   PipeFlangeNodeSchema,
   LobedKnobNodeSchema,
   RatchetWheelNodeSchema,

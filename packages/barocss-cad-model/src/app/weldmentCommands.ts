@@ -2,7 +2,7 @@
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
-import type { FrameBasePlateNode, FrameLugNode } from '../doc/nodeTypes';
+import type { FrameBasePlateNode, FrameClampNode, FrameLugNode } from '../doc/nodeTypes';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 import { dot } from '../engine/vec3';
 import { refOf } from './bodyRef';
@@ -536,4 +536,144 @@ export const frameLugCommand: Command = {
   },
 };
 
-export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, frameLugCommand, weldBeadCommand];
+const FRAME_CLAMP_NO_FACE = no('Select one planar face on a frame member, tube wall, or mounting plate.');
+const FRAME_CLAMP_STYLE_OPTIONS = [
+  { value: 'u-strap', label: 'Two-bolt U-strap' },
+  { value: 'p-clip', label: 'Single-ear P-clip' },
+] as const;
+const FRAME_CLAMP_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: FRAME_CLAMP_STYLE_OPTIONS },
+  { key: 'tubeDiameter', label: 'Tube OD', kind: 'mm', min: 6 },
+  { key: 'bandWidth', label: 'Band width', kind: 'mm', min: 4 },
+  { key: 'thickness', label: 'Strap thickness', kind: 'mm', min: 1, step: 0.5 },
+  { key: 'earLength', label: 'Ear length', kind: 'mm', min: 4 },
+  { key: 'boltHoleDiameter', label: 'Bolt hole Ø (0: none)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'standoff', label: 'Standoff height', kind: 'mm', min: 0 },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_LUG_JOIN_OPTIONS },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+export const frameClampCommand: Command = {
+  id: 'frame-clamp',
+  label: 'Tube Clamp',
+  icon: 'cad-frame-clamp',
+  group: 'create',
+  keywords: 'frame tube clamp pipe saddle u-strap p-clip conduit bracket bolt collar weldment structural',
+  hint: 'Add a bolted U-strap or single-ear P-clip tube saddle clamp on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : FRAME_CLAMP_NO_FACE,
+  defaults: (ctx): Values => {
+    const pickedFace = selectedPlanarFace(ctx);
+    const centroidUV = pickedFace ? projectWorldToFaceUV(ctx.pick ?? pickedFace.face.centroid, pickedFace.face.normal) : [0, 0];
+    return {
+      style: 'u-strap',
+      tubeDiameter: 20,
+      bandWidth: 16,
+      thickness: 3,
+      earLength: 14,
+      boltHoleDiameter: 5.5,
+      standoff: 0,
+      angle: 0,
+      result: 'separate',
+      x: rHalf(centroidUV[0]),
+      y: rHalf(centroidUV[1]),
+    };
+  },
+  fields: () => FRAME_CLAMP_FIELDS,
+  steps: ctx => {
+    const pickedFace = selectedPlanarFace(ctx);
+    return pickedFace ? [{ label: 'Face', text: pickedFace.faceName, done: true }] : [];
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(pickedFace.face.normal);
+    const u = Number(v.x), w = Number(v.y);
+    const tubeD = Number(v.tubeDiameter), bw = Number(v.bandWidth), thk = Number(v.thickness);
+    const ear = Number(v.earLength), stand = Number(v.standoff ?? 0);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, tubeD, bw, thk, ear, stand, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(pickedFace.face.centroid, nAxis);
+    const base: V3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: V3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: V3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const rOut = tubeD / 2 + thk;
+    const crownZ = tubeD + stand + thk;
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'tubeDiameter',
+        at: [base[0] + nAxis[0] * crownZ, base[1] + nAxis[1] * crownZ, base[2] + nAxis[2] * crownZ],
+        dir: nAxis,
+        min: 6,
+      },
+      {
+        key: 'bandWidth',
+        at: [
+          base[0] + rotV[0] * (bw / 2) + nAxis[0] * (crownZ * 0.65),
+          base[1] + rotV[1] * (bw / 2) + nAxis[1] * (crownZ * 0.65),
+          base[2] + rotV[2] * (bw / 2) + nAxis[2] * (crownZ * 0.65),
+        ],
+        dir: rotV,
+        min: 4,
+        scale: 2,
+      },
+      {
+        key: 'earLength',
+        at: [
+          base[0] + rotU[0] * (rOut + ear) + nAxis[0] * (thk / 2),
+          base[1] + rotU[1] * (rOut + ear) + nAxis[1] * (thk / 2),
+          base[2] + rotU[2] * (rOut + ear) + nAxis[2] * (thk / 2),
+        ],
+        dir: rotU,
+        min: 4,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) throw refusal('BAD_REFERENCE', 'Select one planar member or frame face to place the tube clamp on.');
+    const style = v.style === 'p-clip' ? 'p-clip' : 'u-strap';
+    const tubeDiameter = Number(v.tubeDiameter);
+    const bandWidth = Number(v.bandWidth);
+    const thickness = Number(v.thickness);
+    const earLength = Number(v.earLength);
+    const boltHoleDiameter = Number(v.boltHoleDiameter ?? 5.5);
+    const standoff = Number(v.standoff ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const join = v.result === 'join';
+    const x = Number(v.x), y = Number(v.y);
+    const node: FrameClampNode = {
+      kind: 'frame-clamp',
+      parent: refOf(pickedFace.body),
+      face: pickedFace.faceName,
+      center: [x, y],
+      style,
+      tubeDiameter,
+      bandWidth,
+      thickness,
+      earLength,
+      ...(boltHoleDiameter > 0 ? { boltHoleDiameter } : { boltHoleDiameter: 0 }),
+      ...(standoff > 0 ? { standoff } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      ...(join ? { join: true } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, frameLugCommand, frameClampCommand, weldBeadCommand];
