@@ -15,6 +15,7 @@ import { MeshRepairQemSection } from './MeshRepairQemSection';
 import { PointCloudSectionFitSection } from './PointCloudSectionFitSection';
 import { ProfileSimilaritySection } from './ProfileSimilaritySection';
 import { RansacScanFitSection } from './RansacScanFitSection';
+import { CmmInspectionSection } from './CmmInspectionSection';
 
 export interface ReverseEngineeringLabPanelProps {
   doc: StudioDoc;
@@ -28,7 +29,7 @@ export function ReverseEngineeringLabPanel({
   onCommit,
 }: ReverseEngineeringLabPanelProps) {
   const [tab, setTab] = useState<ReverseEngTab>('hybrid-mesh');
-  const [scanSubMode, setScanSubMode] = useState<'scan-brep' | 'octree-section' | 'ransac-fit'>('scan-brep');
+  const [scanSubMode, setScanSubMode] = useState<'scan-brep' | 'octree-section' | 'ransac-fit' | 'cmm-5axis'>('scan-brep');
   const [preset, setPreset] = useState<ReverseScanPreset>(REVERSE_SCAN_PRESETS[0]);
   const [audit, setAudit] = useState<ReverseEngineeringStressReport | null>(null);
 
@@ -91,7 +92,7 @@ export function ReverseEngineeringLabPanel({
         <MeshRepairQemSection doc={doc} onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-1.5" data-reverse-point-cloud-panel="true">
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-4 gap-1">
             <Button
               type="button"
               size="xs"
@@ -99,7 +100,7 @@ export function ReverseEngineeringLabPanel({
               onClick={() => setScanSubMode('scan-brep')}
               data-cad-tab="scan-sub-brep"
             >
-              Scan→B-Rep
+              B-Rep
             </Button>
             <Button
               type="button"
@@ -119,11 +120,22 @@ export function ReverseEngineeringLabPanel({
             >
               RANSAC
             </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={scanSubMode === 'cmm-5axis' ? 'secondary' : 'outline'}
+              onClick={() => setScanSubMode('cmm-5axis')}
+              data-cad-tab="scan-sub-cmm"
+            >
+              CMM
+            </Button>
           </div>
           {scanSubMode === 'octree-section' ? (
             <PointCloudSectionFitSection doc={doc} />
           ) : scanSubMode === 'ransac-fit' ? (
             <RansacScanFitSection />
+          ) : scanSubMode === 'cmm-5axis' ? (
+            <CmmInspectionSection />
           ) : (
           <>
           <div className="block-title mb-0">
