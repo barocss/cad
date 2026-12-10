@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeNceerCrr75,
+  analyzeSeismicLiquefactionNceer,
+  type LiquefactionRiskStatus,
+  type SeismicLiquefactionInput,
+  type SeismicLiquefactionResult,
+} from './analysis/seismic-liquefaction-seed-idriss.js';
