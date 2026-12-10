@@ -1080,6 +1080,25 @@ export const FrameClampNodeSchema = NodeExtrasSchema.extend({
   join: z.boolean().optional(),
 });
 
+export const FrameSpliceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-splice'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  length: DimSchema,
+  width: DimSchema,
+  thickness: DimSchema,
+  chamfer: DimSchema.optional(),
+  boltDiameter: DimSchema,
+  boltsPerSide: z.number().int().min(1).max(4).optional(),
+  boltRows: z.union([z.literal(1), z.literal(2)]).optional(),
+  seamSpan: DimSchema.optional(),
+  boltPitch: DimSchema.optional(),
+  rowGauge: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  join: z.boolean().optional(),
+});
+
 export const PipeFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('pipe-flange'),
   style: z.enum(['slip-on', 'weld-neck', 'blind']).optional(),
@@ -1245,6 +1264,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameBasePlateNodeSchema,
   FrameLugNodeSchema,
   FrameClampNodeSchema,
+  FrameSpliceNodeSchema,
   PipeFlangeNodeSchema,
   LobedKnobNodeSchema,
   RatchetWheelNodeSchema,

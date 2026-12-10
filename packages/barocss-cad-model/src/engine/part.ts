@@ -1087,6 +1087,23 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.join === true ? { join: true } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'frame-splice': return {
+      ...at, kind: 'frame-splice', target: ref(node.parent), face: node.face,
+      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+      length: structuredClone(node.length),
+      width: structuredClone(node.width),
+      thickness: structuredClone(node.thickness),
+      ...(node.chamfer !== undefined ? { chamfer: structuredClone(node.chamfer) } : {}),
+      boltDiameter: structuredClone(node.boltDiameter),
+      ...(node.boltsPerSide !== undefined ? { boltsPerSide: node.boltsPerSide } : {}),
+      ...(node.boltRows !== undefined ? { boltRows: node.boltRows } : {}),
+      ...(node.seamSpan !== undefined ? { seamSpan: structuredClone(node.seamSpan) } : {}),
+      ...(node.boltPitch !== undefined ? { boltPitch: structuredClone(node.boltPitch) } : {}),
+      ...(node.rowGauge !== undefined ? { rowGauge: structuredClone(node.rowGauge) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.join === true ? { join: true } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'weld-bead': {
       const on = 'member' in node.on
         ? { member: node.on.member, end: node.on.end }
@@ -1857,7 +1874,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
         || (node.planeRef !== undefined && gone.has(node.planeRef))

@@ -2,7 +2,7 @@
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
-import type { FrameBasePlateNode, FrameClampNode, FrameLugNode } from '../doc/nodeTypes';
+import type { FrameBasePlateNode, FrameClampNode, FrameLugNode, FrameSpliceNode } from '../doc/nodeTypes';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 import { dot } from '../engine/vec3';
 import { refOf } from './bodyRef';
@@ -676,4 +676,165 @@ export const frameClampCommand: Command = {
   },
 };
 
-export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, frameLugCommand, frameClampCommand, weldBeadCommand];
+const FRAME_SPLICE_NO_FACE = no('Select one planar member or frame face to place the bolted splice plate on.');
+const FRAME_SPLICE_ROWS_OPTIONS = [
+  { value: '2', label: '2 rows (double)' },
+  { value: '1', label: '1 row (single)' },
+] as const;
+const FRAME_SPLICE_JOIN_OPTIONS = [
+  { value: 'separate', label: 'Separate bolted plate' },
+  { value: 'join', label: 'Union with member' },
+] as const;
+const FRAME_SPLICE_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Plate length', kind: 'mm', min: 16 },
+  { key: 'width', label: 'Plate width', kind: 'mm', min: 8 },
+  { key: 'thickness', label: 'Thickness', kind: 'mm', min: 1 },
+  { key: 'chamfer', label: 'Corner chamfer', kind: 'mm', min: 0 },
+  { key: 'boltDiameter', label: 'Bolt hole Ø', kind: 'mm', min: 1 },
+  { key: 'boltsPerSide', label: 'Bolts / side', kind: 'count', min: 1, max: 4 },
+  { key: 'boltRows', label: 'Bolt rows', kind: 'choice', options: FRAME_SPLICE_ROWS_OPTIONS },
+  { key: 'seamSpan', label: 'Seam span', kind: 'mm', min: 4 },
+  { key: 'boltPitch', label: 'Bolt pitch', kind: 'mm', min: 4, when: v => Number(v.boltsPerSide ?? 2) > 1 },
+  { key: 'rowGauge', label: 'Row gauge', kind: 'mm', min: 4, when: v => String(v.boltRows ?? '2') === '2' },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_SPLICE_JOIN_OPTIONS },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+export const frameSpliceCommand: Command = {
+  id: 'frame-splice',
+  label: 'Splice Plate',
+  icon: 'cad-frame-splice',
+  group: 'create',
+  keywords: 'frame splice plate fish plate bolted joint connector beam column weldment structural',
+  hint: 'Add a bolted structural splice / fish plate with symmetric two-sided bolt hole arrays flush on a frame member face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : FRAME_SPLICE_NO_FACE,
+  defaults: (ctx): Values => {
+    const pickedFace = selectedPlanarFace(ctx);
+    const bounds = pickedFace ? faceUVBounds(pickedFace) : null;
+    const centroidUV = pickedFace ? projectWorldToFaceUV(ctx.pick ?? pickedFace.face.centroid, pickedFace.face.normal) : [0, 0];
+    const spanU = bounds ? bounds.spanU : 140;
+    const spanV = bounds ? bounds.spanV : 50;
+    const landscape = spanU >= spanV;
+    const longSpan = Math.max(spanU, spanV);
+    const shortSpan = Math.min(spanU, spanV);
+    const defW = Math.max(24, Math.min(80, rHalf(shortSpan > 0 ? Math.min(shortSpan, 44) : 44)));
+    const defL = Math.max(60, Math.min(180, rHalf(longSpan > 0 ? Math.min(longSpan * 0.85, 120) : 120)));
+    const rows = defW >= 34 ? '2' : '1';
+    const defGauge = Math.max(14, rHalf(defW * 0.55));
+    const defSeam = Math.max(20, rHalf(Math.min(32, defL * 0.28)));
+    const defPitch = Math.max(16, rHalf(Math.min(24, (defL - defSeam - 20) / 2)));
+    const defPerSide = defL >= 88 ? 2 : 1;
+    return {
+      length: defL,
+      width: defW,
+      thickness: 6,
+      chamfer: 4,
+      boltDiameter: 8.4,
+      boltsPerSide: defPerSide,
+      boltRows: rows,
+      seamSpan: defSeam,
+      boltPitch: defPitch,
+      rowGauge: defGauge,
+      angle: landscape ? 0 : 90,
+      result: 'separate',
+      x: rHalf(centroidUV[0]),
+      y: rHalf(centroidUV[1]),
+    };
+  },
+  fields: () => FRAME_SPLICE_FIELDS,
+  steps: ctx => {
+    const pickedFace = selectedPlanarFace(ctx);
+    return pickedFace ? [{ label: 'Face', text: pickedFace.faceName, done: true }] : [];
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(pickedFace.face.normal);
+    const u = Number(v.x), w = Number(v.y), len = Number(v.length), wid = Number(v.width), thk = Number(v.thickness);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, len, wid, thk, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(pickedFace.face.centroid, nAxis);
+    const base: V3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: V3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: V3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      { key: 'thickness', at: [base[0] + nAxis[0] * thk, base[1] + nAxis[1] * thk, base[2] + nAxis[2] * thk], dir: nAxis, min: 1 },
+      {
+        key: 'length',
+        at: [
+          base[0] + rotU[0] * (len / 2) + nAxis[0] * thk,
+          base[1] + rotU[1] * (len / 2) + nAxis[1] * thk,
+          base[2] + rotU[2] * (len / 2) + nAxis[2] * thk,
+        ],
+        dir: rotU,
+        min: 16,
+        scale: 2,
+      },
+      {
+        key: 'width',
+        at: [
+          base[0] + rotV[0] * (wid / 2) + nAxis[0] * thk,
+          base[1] + rotV[1] * (wid / 2) + nAxis[1] * thk,
+          base[2] + rotV[2] * (wid / 2) + nAxis[2] * thk,
+        ],
+        dir: rotV,
+        min: 8,
+        scale: 2,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const pickedFace = selectedPlanarFace(ctx);
+    if (!pickedFace) throw refusal('BAD_REFERENCE', 'Select one planar frame member face to place the bolted splice plate on.');
+    const length = Number(v.length);
+    const width = Number(v.width);
+    const thickness = Number(v.thickness);
+    const chamfer = Number(v.chamfer ?? 4);
+    const boltDiameter = Number(v.boltDiameter);
+    const boltsPerSide = Math.max(1, Math.min(4, Math.round(Number(v.boltsPerSide ?? 2))));
+    const boltRows: 1 | 2 = String(v.boltRows) === '1' ? 1 : 2;
+    const seamSpan = Number(v.seamSpan ?? 32);
+    const boltPitch = Number(v.boltPitch ?? 24);
+    const rowGauge = Number(v.rowGauge ?? 24);
+    const angle = Number(v.angle ?? 0);
+    const join = v.result === 'join';
+    const x = Number(v.x), y = Number(v.y);
+    const node: FrameSpliceNode = {
+      kind: 'frame-splice',
+      parent: refOf(pickedFace.body),
+      face: pickedFace.faceName,
+      center: [x, y],
+      length,
+      width,
+      thickness,
+      ...(chamfer !== 4 ? { chamfer } : {}),
+      boltDiameter,
+      ...(boltsPerSide !== 2 ? { boltsPerSide } : {}),
+      ...(boltRows !== 2 ? { boltRows } : {}),
+      ...(seamSpan !== 32 ? { seamSpan } : {}),
+      ...(boltsPerSide > 1 && boltPitch !== 24 ? { boltPitch } : {}),
+      ...(boltRows === 2 && rowGauge !== 24 ? { rowGauge } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      ...(join ? { join: true } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, frameBasePlateCommand, frameLugCommand, frameClampCommand, frameSpliceCommand, weldBeadCommand];

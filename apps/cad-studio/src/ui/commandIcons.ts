@@ -70,6 +70,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'frame-base-plate': 'cad-frame-base-plate',
   'frame-lug': 'cad-frame-lug',
   'frame-clamp': 'cad-frame-clamp',
+  'frame-splice': 'cad-frame-splice',
   'pipe-flange': 'cad-pipe-flange',
   'lobed-knob': 'cad-lobed-knob',
   'ratchet-wheel': 'cad-ratchet-wheel',

@@ -36,6 +36,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'frame-base-plate',
   'frame-lug',
   'frame-clamp',
+  'frame-splice',
   'attached-rib',
   'rib',
   'thicken',

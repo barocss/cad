@@ -89,6 +89,10 @@ const FRAME_CLAMP_STYLE_OPTIONS = [
   { value: 'u-strap', label: 'Two-bolt U-strap' },
   { value: 'p-clip', label: 'Single-ear P-clip' },
 ] as const;
+const FRAME_SPLICE_ROWS_OPTIONS = [
+  { value: '2', label: '2 rows (double)' },
+  { value: '1', label: '1 row (single)' },
+] as const;
 
 const PIPE_FLANGE_STYLE_OPTIONS = [
   { value: 'slip-on', label: 'Slip-on collar' },
@@ -915,6 +919,36 @@ export function editFieldsMechanical(
       number('angle', 'Rotation', '°', n => (n as C).angle ?? 0, (n, angle) => ({ ...(n as C), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as C).center[0]), (n, u) => ({ ...(n as C), center: [u, (n as C).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as C).center[1]), (n, v) => ({ ...(n as C), center: [(n as C).center[0], v] }));
+      return out;
+    }
+    case 'frame-splice': {
+      type S = Extract<ModelNode, { kind: 'frame-splice' }>;
+      number('length', 'Plate length', 'mm', (n, ctx) => ctx.num((n as S).length), (n, length) => ({ ...(n as S), length }));
+      number('width', 'Plate width', 'mm', (n, ctx) => ctx.num((n as S).width), (n, width) => ({ ...(n as S), width }));
+      number('thickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as S).thickness), (n, thickness) => ({ ...(n as S), thickness }));
+      number('chamfer', 'Corner chamfer', 'mm', (n, ctx) => ctx.num((n as S).chamfer ?? 4), (n, chamfer) => ({ ...(n as S), chamfer: Math.max(0, chamfer) }));
+      number('boltDiameter', 'Bolt hole Ø', 'mm', (n, ctx) => ctx.num((n as S).boltDiameter), (n, boltDiameter) => ({ ...(n as S), boltDiameter }));
+      number('boltsPerSide', 'Bolts / side', undefined, n => (n as S).boltsPerSide ?? 2, (n, count) => ({ ...(n as S), boltsPerSide: Math.max(1, Math.min(4, Math.round(count))) }));
+      out.push({
+        kind: 'choice', key: 'boltRows', label: 'Bolt rows',
+        options: FRAME_SPLICE_ROWS_OPTIONS,
+        get: n => String(self<S>(n).boltRows ?? 2),
+        set: (n, v) => {
+          const cur = self<S>(n);
+          const boltRows: 1 | 2 = v === '1' ? 1 : 2;
+          return replace(n, i, { ...cur, boltRows, ...(boltRows === 2 ? { rowGauge: cur.rowGauge ?? 24 } : {}) });
+        },
+      });
+      number('seamSpan', 'Seam span', 'mm', (n, ctx) => ctx.num((n as S).seamSpan ?? 32), (n, seamSpan) => ({ ...(n as S), seamSpan }));
+      if ((node.boltsPerSide ?? 2) > 1) {
+        number('boltPitch', 'Bolt pitch', 'mm', (n, ctx) => ctx.num((n as S).boltPitch ?? 24), (n, boltPitch) => ({ ...(n as S), boltPitch }));
+      }
+      if ((node.boltRows ?? 2) === 2) {
+        number('rowGauge', 'Row gauge', 'mm', (n, ctx) => ctx.num((n as S).rowGauge ?? 24), (n, rowGauge) => ({ ...(n as S), rowGauge }));
+      }
+      number('angle', 'Rotation', '°', n => (n as S).angle ?? 0, (n, angle) => ({ ...(n as S), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as S).center[0]), (n, u) => ({ ...(n as S), center: [u, (n as S).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as S).center[1]), (n, v) => ({ ...(n as S), center: [(n as S).center[0], v] }));
       return out;
     }
     case 'weld-bead': {

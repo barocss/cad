@@ -451,6 +451,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-frame-lug': <>{block(0, 0, 0, 1, 1, 0.24)}{block(0.24, 0.36, 0.24, 0.76, 0.64, 0.92, { accent: i => i === 0 || i === 2 })}{dots([iso([0.5, 0.36, 0.64])])}</>,
   // Frame tube clamp: bolted DIN 3567 U-strap pipe saddle with arched bridge and two anchor feet.
   'cad-frame-clamp': <><path d="M2.8 16.8 H6.4 V11.6 A5.6 5.6 0 0 1 17.6 11.6 V16.8 H21.2 V19.4 H15 V11.6 A3 3 0 0 0 9 11.6 V19.4 H2.8 Z" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} strokeLinejoin="round" /><circle cx="12" cy="11.6" r="2.2" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.2} strokeDasharray="2.2 1.6" />{dots([[4.6, 18.1], [19.4, 18.1]])}</>,
+  // A structural splice / fish plate spanning a joint seam with symmetric bolt holes.
+  'cad-frame-splice': <>{block(0.05, 0.22, 0.14, 0.95, 0.78, 0.56, { accent: i => i === 2 })}{ghost(isoPath([[0.5, 0.22, 0.56], [0.5, 0.78, 0.56]], false))}{dots([iso([0.24, 0.38, 0.56]), iso([0.24, 0.62, 0.56]), iso([0.76, 0.38, 0.56]), iso([0.76, 0.62, 0.56])])}</>,
   // Pipe flange: circular bolted flange disc with raised hub collar and PCD bolt circle holes.
   'cad-pipe-flange': <><ellipse cx="12" cy="14" rx="9" ry="5" fill="currentColor" fillOpacity={TONE.top} stroke="currentColor" strokeWidth={1.3} /><ellipse cx="12" cy="11.5" rx="4.2" ry="2.3" fill="currentColor" fillOpacity={TONE.left} stroke="var(--accent)" strokeWidth={1.35} /><ellipse cx="12" cy="11.5" rx="2.1" ry="1.15" fill="var(--bg)" stroke="var(--accent)" strokeWidth={1.1} />{dots([[6.2, 14], [17.8, 14], [9.2, 16.9], [14.8, 16.9]])}</>,
   // Keyhole slot: wall-mount plate with circular screw-head entry bore leading into narrow locking slot.
