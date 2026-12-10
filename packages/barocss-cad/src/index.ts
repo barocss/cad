@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeIrrigationPenmanMonteith,
+  type IrrigationPenmanMonteithInput,
+  type IrrigationPenmanMonteithResult,
+} from './analysis/agriculture-irrigation-penman-monteith.js';
