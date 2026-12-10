@@ -130,7 +130,7 @@ function renderBendTreeSvg(
     rects,
     cutSvg,
     probeSvg,
-    `<text x="12" y="${H - 7}" fill="#94a3b8" font-family="monospace" font-size="8.5">Blue: Base · Amber: Bend Zone · Green: Flange · Red: Refolded Flat Cut</text>`,
+    `<text x="12" y="${H - 7}" fill="#94a3b8" font-family="monospace" font-size="8.5">Blue: Base · Amber: Bend · Green: Flange · Red: Cut</text>`,
     `</svg>`,
   ].join('');
 }
