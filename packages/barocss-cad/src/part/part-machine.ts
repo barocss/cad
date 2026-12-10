@@ -16,6 +16,7 @@ import { type XY } from '../brep/curved-arrangement.js';
 import { buildLobedKnob, type KnobPocketSide } from '../machine/lobed-knob.js';
 import { buildPipeFlange, type PipeFlangeStyle } from '../machine/pipe-flange.js';
 import { buildRatchetWheel, type RatchetHand } from '../machine/ratchet-wheel.js';
+import { buildGenevaWheel } from '../machine/geneva-wheel.js';
 import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from './part-model.js';
@@ -381,6 +382,49 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             tipLand,
             rakeAngle,
             hand,
+            hubDiameter,
+            hubHeight,
+            boreDiameter,
+            keywayWidth,
+            keywayDepth,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'geneva-wheel': {
+      const slotCount = Number(f.slotCount);
+      if (!Number.isInteger(slotCount)) fail('PARAMETER', 'geneva-wheel slotCount must be an integer');
+      const centerDistance = dim(f.centerDistance as CadPartDim, 'centerDistance', true);
+      const pinDiameter = dim(f.pinDiameter as CadPartDim, 'pinDiameter', true);
+      const slotClearance = f.slotClearance === undefined ? 0.2 : dim(f.slotClearance as CadPartDim, 'slotClearance');
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const lockingRadius = f.lockingRadius === undefined ? undefined : dim(f.lockingRadius as CadPartDim, 'lockingRadius');
+      const hubHeight = f.hubHeight === undefined ? 0 : dim(f.hubHeight as CadPartDim, 'hubHeight');
+      const hubDiameter = f.hubDiameter === undefined ? (hubHeight > 0 ? 22 : 0) : dim(f.hubDiameter as CadPartDim, 'hubDiameter', hubHeight > 0);
+      const boreDiameter = f.boreDiameter === undefined ? 0 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const keywayWidth = f.keywayWidth === undefined ? 0 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
+      const keywayDepth = f.keywayDepth === undefined ? 0 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'geneva-wheel rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildGenevaWheel(
+          {
+            slotCount,
+            centerDistance,
+            pinDiameter,
+            slotClearance,
+            thickness,
+            ...(lockingRadius !== undefined && lockingRadius > 0 ? { lockingRadius } : {}),
             hubDiameter,
             hubHeight,
             boreDiameter,

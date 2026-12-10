@@ -492,6 +492,60 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as R).rotation ?? 0, (n, rotation) => ({ ...(n as R), rotation }));
       return out;
     }
+    case 'geneva-wheel': {
+      type G = Extract<ModelNode, { kind: 'geneva-wheel' }>;
+      number('slotCount', 'Slots (stations)', undefined, n => (n as G).slotCount ?? 6, (n, slotCount) => ({ ...(n as G), slotCount: Math.round(slotCount) }), { min: 3, max: 12 });
+      number('centerDistance', 'Center distance', 'mm', (n, ctx) => ctx.num((n as G).centerDistance), (n, centerDistance) => ({ ...(n as G), centerDistance }));
+      number('pinDiameter', 'Drive pin Ø', 'mm', (n, ctx) => ctx.num((n as G).pinDiameter), (n, pinDiameter) => ({ ...(n as G), pinDiameter }));
+      number('slotClearance', 'Slot clearance', 'mm', (n, ctx) => ctx.num((n as G).slotClearance ?? 0.2), (n, slotClearance) => ({ ...(n as G), slotClearance }));
+      number('thickness', 'Wheel thickness', 'mm', (n, ctx) => ctx.num((n as G).thickness), (n, thickness) => ({ ...(n as G), thickness }));
+      number('lockingRadius', 'Locking R (0: auto)', 'mm', (n, ctx) => (n as G).lockingRadius !== undefined ? ctx.num((n as G).lockingRadius!) : 0, (n, lockingRadius) => {
+        const cur = n as G;
+        if (lockingRadius > 0) return { ...cur, lockingRadius };
+        const next: G = { ...cur };
+        delete next.lockingRadius;
+        return next;
+      });
+      number('hubHeight', 'Hub height (0: flat)', 'mm', (n, ctx) => (n as G).hubHeight !== undefined ? ctx.num((n as G).hubHeight!) : 0, (n, hubHeight) => {
+        const cur = n as G;
+        if (hubHeight > 0) return { ...cur, hubHeight, hubDiameter: cur.hubDiameter ?? 24 };
+        const next: G = { ...cur, hubHeight: 0 };
+        delete next.hubDiameter;
+        return next;
+      });
+      if ((node.hubHeight !== undefined ? dimNumber(node.hubHeight, parameters) : 0) > 0) {
+        number('hubDiameter', 'Hub Ø', 'mm', (n, ctx) => ctx.num((n as G).hubDiameter ?? 24), (n, hubDiameter) => ({ ...(n as G), hubDiameter }));
+      }
+      number('boreDiameter', 'Bore Ø (0: solid)', 'mm', (n, ctx) => (n as G).boreDiameter !== undefined ? ctx.num((n as G).boreDiameter!) : 0, (n, boreDiameter) => {
+        const cur = n as G;
+        if (boreDiameter > 0) return { ...cur, boreDiameter };
+        const next: G = { ...cur, boreDiameter: 0 };
+        delete next.keywayWidth;
+        delete next.keywayDepth;
+        return next;
+      });
+      if ((node.boreDiameter !== undefined ? dimNumber(node.boreDiameter, parameters) : 0) > 0) {
+        number('keywayWidth', 'Keyway width', 'mm', (n, ctx) => (n as G).keywayWidth !== undefined ? ctx.num((n as G).keywayWidth!) : 0, (n, keywayWidth) => {
+          const cur = n as G;
+          if (keywayWidth > 0) return { ...cur, keywayWidth, keywayDepth: cur.keywayDepth ?? 1.4 };
+          const next: G = { ...cur };
+          delete next.keywayWidth;
+          delete next.keywayDepth;
+          return next;
+        });
+        if ((node.keywayWidth !== undefined ? dimNumber(node.keywayWidth, parameters) : 0) > 0) {
+          number('keywayDepth', 'Keyway depth', 'mm', (n, ctx) => (n as G).keywayDepth !== undefined ? ctx.num((n as G).keywayDepth!) : 0, (n, keywayDepth) => {
+            const cur = n as G;
+            if (keywayDepth > 0) return { ...cur, keywayDepth };
+            const next: G = { ...cur };
+            delete next.keywayDepth;
+            return next;
+          });
+        }
+      }
+      number('rotation', 'Rotation', '°', n => (n as G).rotation ?? 0, (n, rotation) => ({ ...(n as G), rotation }));
+      return out;
+    }
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
       number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));
