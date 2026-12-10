@@ -26,13 +26,14 @@ import {
   type MosfetPresetId,
   type VacuumPresetId,
 } from './powerVacuumPanelModel';
+import { PneumaticBlowdownSection } from './PneumaticBlowdownSection';
 
 export interface PowerVacuumLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type PowerVacTab = 'mosfet' | 'busbar-sc' | 'vacuum';
+type PowerVacTab = 'mosfet' | 'busbar-sc' | 'vacuum' | 'pneumatic';
 
 export function PowerVacuumLabPanel(_props: PowerVacuumLabPanelProps) {
   const [tab, setTab] = useState<PowerVacTab>('mosfet');
@@ -154,6 +155,13 @@ export function PowerVacuumLabPanel(_props: PowerVacuumLabPanelProps) {
         </DockTab>
         <DockTab active={tab === 'vacuum'} onClick={() => setTab('vacuum')} cadTabId="pv-vacuum">
           Vacuum
+        </DockTab>
+        <DockTab
+          active={tab === 'pneumatic'}
+          onClick={() => setTab('pneumatic')}
+          cadTabId="pv-pneumatic"
+        >
+          Pneum.
         </DockTab>
       </DockTabs>
 
@@ -392,6 +400,8 @@ export function PowerVacuumLabPanel(_props: PowerVacuumLabPanelProps) {
             )}
           </InspectorSection>
         </div>
+      ) : tab === 'pneumatic' ? (
+        <PneumaticBlowdownSection />
       ) : (
         <div className="flex flex-col gap-2.5" data-vacuum-pumpdown-panel="true">
           <InspectorSection
