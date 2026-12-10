@@ -3,6 +3,7 @@
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
+  buildCableGrommetTools,
   buildCaptiveNutSlotTools,
   buildEnclosureWebTools,
   buildKeyholeSlotTools,
@@ -17,6 +18,7 @@ import {
   buildVentCutoutTools,
   resolveEnclosureFaceFrame,
   worldToFrame2D,
+  type CableGrommetStyle,
   type CaptiveNutEntry,
   type KeyholeSlotStyle,
   type LipGrooveMode,
@@ -716,6 +718,69 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           kind: 'solid',
           parts: [{
             solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'panel-cutout', fail),
+            patternSteps,
+          }],
+        };
+      };
+    }
+
+    case 'cable-grommet': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'cable-grommet target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'cable-grommet requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const style = (f.style ?? 'round') as CableGrommetStyle;
+      if (style !== 'round' && style !== 'slot' && style !== 'twin') {
+        fail('PARAMETER', `cable-grommet style must be round, slot, or twin (got ${String(style)})`);
+      }
+      const boreDiameter = dim(f.boreDiameter as CadPartDim, 'boreDiameter', true);
+      const span = f.span === undefined
+        ? (style === 'slot' ? boreDiameter * 2.2 : boreDiameter + 6)
+        : dim(f.span as CadPartDim, 'span', style !== 'round');
+      const flangeDiameter = f.flangeDiameter === undefined ? 0 : dim(f.flangeDiameter as CadPartDim, 'flangeDiameter');
+      const flangeDepth = f.flangeDepth === undefined ? 0 : dim(f.flangeDepth as CadPartDim, 'flangeDepth');
+      const collarHeight = f.collarHeight === undefined ? 6 : dim(f.collarHeight as CadPartDim, 'collarHeight');
+      const collarWall = f.collarWall === undefined ? 2.2 : dim(f.collarWall as CadPartDim, 'collarWall', collarHeight > 0);
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'cable-grommet angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'cable-grommet target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const built = buildCableGrommetTools(
+          brep,
+          frame,
+          { center, style, boreDiameter, span, flangeDiameter, flangeDepth, collarHeight, collarWall, depth, angleDeg },
+          at,
+          fail,
+        );
+        let acc: Solid = source.solid;
+        const patternSteps: PatternStep[] = [];
+        for (let i = 0; i < built.preCutters.length; i++) {
+          const cutterSolid: Solid = { kind: 'brep', brep: built.preCutters[i] };
+          acc = boolean(acc, cutterSolid, 'difference', `${at}_cg_pre${i}`);
+          patternSteps.push({ op: 'difference', solid: cutterSolid });
+        }
+        for (let i = 0; i < built.additions.length; i++) {
+          const addSolid: Solid = { kind: 'brep', brep: built.additions[i] };
+          acc = boolean(acc, addSolid, 'union', `${at}_cg_add${i}`);
+          patternSteps.push({ op: 'union', solid: addSolid });
+        }
+        for (let i = 0; i < built.postCutters.length; i++) {
+          const cutterSolid: Solid = { kind: 'brep', brep: built.postCutters[i] };
+          acc = boolean(acc, cutterSolid, 'difference', `${at}_cg_post${i}`);
+          patternSteps.push({ op: 'difference', solid: cutterSolid });
+        }
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'cable-grommet', fail),
             patternSteps,
           }],
         };

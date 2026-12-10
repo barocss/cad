@@ -153,6 +153,7 @@
     "handwheel": "test/handwheel.test.ts",
     "captive-nut-slot": "test/captive-nut-slot.test.ts",
     "panel-cutout": "test/panel-cutout.test.ts",
+    "cable-grommet": "test/cable-grommet.test.ts",
     "eye-bolt": "test/eye-bolt.test.ts",
     "shaft-collar": "test/shaft-collar.test.ts",
     "bellcrank": "test/bellcrank.test.ts",

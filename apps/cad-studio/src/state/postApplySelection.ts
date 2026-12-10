@@ -30,6 +30,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'keyhole-slot',
   'captive-nut-slot',
   'panel-cutout',
+  'cable-grommet',
   'lip-groove',
   'vent',
   'web',

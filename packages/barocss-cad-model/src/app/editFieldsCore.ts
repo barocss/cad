@@ -128,6 +128,11 @@ const PANEL_CUTOUT_STYLE_OPTIONS = [
   { value: 'd-flat', label: 'Single D-flat' },
   { value: 'keyed', label: 'Keyed notch' },
 ] as const;
+const CABLE_GROMMET_STYLE_OPTIONS = [
+  { value: 'round', label: 'Round cable bore' },
+  { value: 'slot', label: 'Stadium cable slot' },
+  { value: 'twin', label: 'Twin parallel bores' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1655,6 +1660,54 @@ export function editFieldsCore(
       });
       if ((node.mountHoleDiameter !== undefined ? dimNumber(node.mountHoleDiameter, parameters) : 0) > 0) {
         number('mountHoleSpacing', 'Mount hole spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).mountHoleSpacing ?? ctx.num((n as typeof node).diameter) + 10), (n, mountHoleSpacing) => ({ ...(n as typeof node), mountHoleSpacing }));
+      }
+      number('depth', 'Cut depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
+      number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'cable-grommet':
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: CABLE_GROMMET_STYLE_OPTIONS,
+        get: n => self<typeof node>(n).style ?? 'round',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const style = v === 'slot' ? 'slot' : v === 'twin' ? 'twin' : 'round';
+          const bore = dimNumber(cur.boreDiameter, parameters);
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style !== 'round' && cur.span === undefined ? { span: style === 'slot' ? Math.round(bore * 2.2) : Math.round(bore + 6) } : {}),
+          });
+        },
+      });
+      number('boreDiameter', 'Cable bore Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).boreDiameter), (n, boreDiameter) => ({ ...(n as typeof node), boreDiameter }));
+      if ((node.style ?? 'round') !== 'round') {
+        number('span', node.style === 'slot' ? 'Slot length' : 'Twin pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).span ?? (node.style === 'slot' ? ctx.num((n as typeof node).boreDiameter) * 2.2 : ctx.num((n as typeof node).boreDiameter) + 6)), (n, span) => ({ ...(n as typeof node), span }));
+      }
+      number('flangeDepth', 'Recess flange depth (0: none)', 'mm', (n, ctx) => ctx.num((n as typeof node).flangeDepth ?? 0), (n, flangeDepth) => {
+        const cur = n as typeof node;
+        if (flangeDepth > 0) return { ...cur, flangeDepth, flangeDiameter: cur.flangeDiameter ?? Math.round((dimNumber(cur.boreDiameter, parameters) + 10) * 10) / 10 };
+        const next = { ...cur, flangeDepth: 0 };
+        delete next.flangeDiameter;
+        return next;
+      });
+      if ((node.flangeDepth !== undefined ? dimNumber(node.flangeDepth, parameters) : 0) > 0) {
+        number('flangeDiameter', 'Recess flange Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).flangeDiameter ?? ctx.num((n as typeof node).boreDiameter) + 10), (n, flangeDiameter) => ({ ...(n as typeof node), flangeDiameter }));
+      }
+      number('collarHeight', 'Anti-chafe collar height (0: none)', 'mm', (n, ctx) => ctx.num((n as typeof node).collarHeight ?? 0), (n, collarHeight) => {
+        const cur = n as typeof node;
+        if (collarHeight > 0) return { ...cur, collarHeight, collarWall: cur.collarWall ?? 2.2 };
+        return { ...cur, collarHeight: 0 };
+      });
+      if ((node.collarHeight !== undefined ? dimNumber(node.collarHeight, parameters) : 0) > 0) {
+        number('collarWall', 'Collar wall thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).collarWall ?? 2.2), (n, collarWall) => ({ ...(n as typeof node), collarWall }));
       }
       number('depth', 'Cut depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
         const next = { ...(n as typeof node) };

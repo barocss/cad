@@ -1107,6 +1107,22 @@ export const PanelCutoutNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const CableGrommetNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('cable-grommet'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['round', 'slot', 'twin']).optional(),
+  boreDiameter: DimSchema,
+  span: DimSchema.optional(),
+  flangeDiameter: DimSchema.optional(),
+  flangeDepth: DimSchema.optional(),
+  collarHeight: DimSchema.optional(),
+  collarWall: DimSchema.optional(),
+  depth: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('frame-base-plate'),
   parent: BodyRefSchema,
@@ -1518,6 +1534,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   KeyholeSlotNodeSchema,
   CaptiveNutSlotNodeSchema,
   PanelCutoutNodeSchema,
+  CableGrommetNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

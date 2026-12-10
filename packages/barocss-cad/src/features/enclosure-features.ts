@@ -2439,3 +2439,211 @@ export function buildPanelCutoutTools(
 
   return { cutters };
 }
+
+export type CableGrommetStyle = 'round' | 'slot' | 'twin';
+
+export interface CableGrommetParams {
+  readonly center: readonly [number, number];
+  readonly style: CableGrommetStyle;
+  /** Cable pass-through bore diameter (or slot width) in mm. */
+  readonly boreDiameter: number;
+  /** Overall stadium slot length in mm (`slot` style) or center-to-center cable pitch (`twin` style). */
+  readonly span: number;
+  /** Optional recessed snap-in grommet flange outer diameter / width in mm (`0` = no recess). */
+  readonly flangeDiameter: number;
+  /** Recessed grommet flange pocket depth in mm (`0` = no recess). */
+  readonly flangeDepth: number;
+  /** Optional raised anti-chafe guide collar height above host face in mm (`0` = flush). */
+  readonly collarHeight: number;
+  /** Radial wall thickness of the raised anti-chafe collar in mm. */
+  readonly collarWall: number;
+  /** Explicit cut depth in mm, or `null` for auto-through wall thickness. */
+  readonly depth: number | null;
+  /** In-plane orientation angle in degrees. */
+  readonly angleDeg: number;
+}
+
+export interface CableGrommetBuildResult {
+  readonly preCutters: readonly Brep[];
+  readonly additions: readonly Brep[];
+  readonly postCutters: readonly Brep[];
+}
+
+function grommetCircleProfile(cx: number, r: number): ProfileSegmentInput[] {
+  return [
+    { kind: 'arc', start: [cx + r, 0], center: [cx, 0], direction: 'ccw' },
+    { kind: 'arc', start: [cx - r, 0], center: [cx, 0], direction: 'ccw' },
+  ];
+}
+
+function grommetStadiumProfile(halfSpan: number, r: number): ProfileSegmentInput[] {
+  return [
+    { kind: 'line', start: [-halfSpan, -r] },
+    { kind: 'arc', start: [halfSpan, -r], center: [halfSpan, 0], direction: 'ccw' },
+    { kind: 'line', start: [halfSpan, r] },
+    { kind: 'arc', start: [-halfSpan, r], center: [-halfSpan, 0], direction: 'ccw' },
+  ];
+}
+
+/**
+ * Build exact analytical B-rep tools for a Plastic -> Openings -> Cable Grommet (#2947):
+ * optional recessed flange pocket -> optional raised anti-chafe guide collar -> through/blind cable bore(s).
+ */
+export function buildCableGrommetTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: CableGrommetParams,
+  at: string,
+  fail: EnclosureFail,
+): CableGrommetBuildResult {
+  const {
+    center,
+    style,
+    boreDiameter,
+    span,
+    flangeDiameter,
+    flangeDepth,
+    collarHeight,
+    collarWall,
+    depth,
+    angleDeg,
+  } = params;
+
+  if (style !== 'round' && style !== 'slot' && style !== 'twin') {
+    fail('PARAMETER', `cable-grommet style must be round, slot, or twin (got ${String(style)})`);
+  }
+  if (!(boreDiameter >= 2)) fail('PARAMETER', 'cable-grommet boreDiameter must be at least 2 mm');
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'cable-grommet angle must be a finite number');
+  if (depth !== null && !(depth >= 0.4)) fail('PARAMETER', 'cable-grommet depth must be at least 0.4 mm when specified');
+  if (flangeDepth < 0 || flangeDiameter < 0) fail('PARAMETER', 'cable-grommet flange dimensions must be non-negative');
+  if (collarHeight < 0 || collarWall < 0) fail('PARAMETER', 'cable-grommet collar dimensions must be non-negative');
+
+  const rBore = boreDiameter / 2;
+  let halfSpan = 0;
+  if (style === 'slot') {
+    if (!(span >= boreDiameter + 2)) {
+      fail('PARAMETER', `cable-grommet slot length (${span} mm) must exceed boreDiameter by at least 2 mm`);
+    }
+    halfSpan = (span - boreDiameter) / 2;
+  } else if (style === 'twin') {
+    if (!(span >= boreDiameter + 1.6)) {
+      fail('PARAMETER', `cable-grommet twin pitch (${span} mm) must exceed boreDiameter by at least 1.6 mm`);
+    }
+    halfSpan = span / 2;
+  }
+
+  const hasCollar = collarHeight > 0;
+  if (hasCollar && !(collarWall >= 0.8)) {
+    fail('PARAMETER', 'cable-grommet collarWall must be at least 0.8 mm when collarHeight > 0');
+  }
+  const hasFlange = flangeDepth > 0 && flangeDiameter > 0;
+  if (hasFlange) {
+    const minFlangeD = hasCollar ? boreDiameter + 2 * collarWall + 1.2 : boreDiameter + 1.2;
+    if (flangeDiameter < minFlangeD) {
+      fail('PARAMETER', `cable-grommet flangeDiameter (${flangeDiameter} mm) must be at least ${minFlangeD.toFixed(1)} mm`);
+    }
+  }
+
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const probeR = halfSpan + Math.max(rBore, flangeDiameter / 2, rBore + collarWall) + 0.5;
+  const wallProbes: Point[] = [center3D];
+  for (let i = 0; i < PANEL_CUTOUT_PROBE_DIRS.length; i++) {
+    const [du, dv] = PANEL_CUTOUT_PROBE_DIRS[i];
+    wallProbes.push(frameToWorld(frame, center[0] + du * probeR, center[1] + dv * probeR, 0));
+  }
+  const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
+
+  const over = 0.4;
+  let cutDepth: number;
+  if (depth !== null) {
+    cutDepth = depth;
+  } else {
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'cable-grommet could not determine local wall thickness; specify an explicit cut depth');
+    }
+    cutDepth = wallT + over;
+  }
+
+  const effectiveWall = Number.isFinite(wallT) && wallT > 0 ? wallT : cutDepth;
+  if (hasFlange && flangeDepth >= effectiveWall - 0.3) {
+    fail('PARAMETER', `cable-grommet flangeDepth (${flangeDepth} mm) must be shallower than wall thickness (${effectiveWall.toFixed(1)} mm)`);
+  }
+
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+  const preCutters: Brep[] = [];
+  const additions: Brep[] = [];
+  const postCutters: Brep[] = [];
+
+  // 1. Optional recessed snap-in grommet flange counterbore.
+  if (hasFlange) {
+    const rFlange = flangeDiameter / 2;
+    const flangeProfile = style === 'round'
+      ? grommetCircleProfile(0, rFlange)
+      : grommetStadiumProfile(halfSpan, rFlange);
+    const flPrism = prismaticFromProfile({
+      outer: flangeProfile,
+      from: -flangeDepth,
+      height: flangeDepth + over,
+      tag: `${at}.flange`,
+    });
+    const flPlaced = transformBrep(brepFromPrismatic(flPrism, { id: `${at}_flange_raw` }), placement);
+    const flCheck = checkBrep(flPlaced, { strict: true });
+    if (!flCheck.valid) fail('GEOMETRY', `cable-grommet flange cutter is invalid: ${flCheck.issues[0]}`);
+    preCutters.push(flPlaced);
+  }
+
+  // 2. Optional raised anti-chafe guide collar sleeve (anchored cleanly below wall/flange floor).
+  if (hasCollar) {
+    const rCollar = rBore + collarWall;
+    const collarProfile = style === 'round'
+      ? grommetCircleProfile(0, rCollar)
+      : grommetStadiumProfile(halfSpan, rCollar);
+    const embed = Math.min(1.0, Math.max(0.25, (effectiveWall - flangeDepth) * 0.45));
+    const zStart = -(flangeDepth + embed);
+    const colPrism = prismaticFromProfile({
+      outer: collarProfile,
+      from: zStart,
+      height: collarHeight - zStart,
+      tag: `${at}.collar`,
+    });
+    const colPlaced = transformBrep(brepFromPrismatic(colPrism, { id: `${at}_collar_raw` }), placement);
+    const colCheck = checkBrep(colPlaced, { strict: true });
+    if (!colCheck.valid) fail('GEOMETRY', `cable-grommet collar solid is invalid: ${colCheck.issues[0]}`);
+    additions.push(colPlaced);
+  }
+
+  // 3. Central cable pass-through bore(s) cutting cleanly through both collar and enclosure wall.
+  const boreHeight = cutDepth + collarHeight + over;
+  if (style === 'twin') {
+    for (let i = 0; i < MOUNT_EAR_SIGNS.length; i++) {
+      const cx = MOUNT_EAR_SIGNS[i] * halfSpan;
+      const bPrism = prismaticFromProfile({
+        outer: grommetCircleProfile(cx, rBore),
+        from: -cutDepth,
+        height: boreHeight,
+        tag: `${at}.bore_${i}`,
+      });
+      const bPlaced = transformBrep(brepFromPrismatic(bPrism, { id: `${at}_bore_${i}_raw` }), placement);
+      const bCheck = checkBrep(bPlaced, { strict: true });
+      if (!bCheck.valid) fail('GEOMETRY', `cable-grommet twin bore cutter is invalid: ${bCheck.issues[0]}`);
+      postCutters.push(bPlaced);
+    }
+  } else {
+    const boreProfile = style === 'round'
+      ? grommetCircleProfile(0, rBore)
+      : grommetStadiumProfile(halfSpan, rBore);
+    const bPrism = prismaticFromProfile({
+      outer: boreProfile,
+      from: -cutDepth,
+      height: boreHeight,
+      tag: `${at}.bore`,
+    });
+    const bPlaced = transformBrep(brepFromPrismatic(bPrism, { id: `${at}_bore_raw` }), placement);
+    const bCheck = checkBrep(bPlaced, { strict: true });
+    if (!bCheck.valid) fail('GEOMETRY', `cable-grommet bore cutter is invalid: ${bCheck.issues[0]}`);
+    postCutters.push(bPlaced);
+  }
+
+  return { preCutters, additions, postCutters };
+}

@@ -277,7 +277,7 @@ const PLASTIC_OPENINGS_ITEMS: readonly DomainRibbonItem[] = [
     primaryId: 'panel-cutout',
     label: 'Cutouts & Traps',
     sectionTitle: 'Cutouts, Keyholes & Nut Traps',
-    menuIds: ['panel-cutout', 'keyhole-slot', 'captive-nut-slot'],
+    menuIds: ['panel-cutout', 'keyhole-slot', 'captive-nut-slot', 'cable-grommet'],
   },
   {
     id: 'plastic-port-split',
@@ -483,6 +483,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'keyhole-slot': 'Keyhole',
   'captive-nut-slot': 'Nut Trap',
   'panel-cutout': 'Panel Cutout',
+  'cable-grommet': 'Cable Grommet',
   'mounting-boss': 'Boss',
   'crush-rib': 'Crush Rib',
   'plastic-rest': 'Rest',
