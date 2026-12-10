@@ -27,11 +27,11 @@ export const LIVE_FEA_MATERIALS: readonly {
   readonly value: FeaMaterialId;
   readonly label: string;
 }[] = [
-  { value: 'aluminum-6061', label: 'Al 6061-T6 (68.9 GPa)' },
-  { value: 'steel-a36', label: 'Steel A36 (200 GPa)' },
-  { value: 'stainless-304', label: 'Stainless 304 (193 GPa)' },
-  { value: 'titanium-ti6al4v', label: 'Ti-6Al-4V (114 GPa)' },
-  { value: 'abs', label: 'ABS Polymer (2.3 GPa)' },
+  { value: 'aluminum-6061', label: 'Al 6061-T6' },
+  { value: 'steel-a36', label: 'Steel A36' },
+  { value: 'stainless-304', label: 'SS 304' },
+  { value: 'titanium-ti6al4v', label: 'Ti-6Al-4V' },
+  { value: 'abs', label: 'ABS Polymer' },
 ];
 
 export interface LiveHexFeaInput {

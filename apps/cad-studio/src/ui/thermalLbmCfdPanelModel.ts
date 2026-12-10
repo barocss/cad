@@ -382,7 +382,7 @@ export function evaluateThermal3D(input: Thermal3DInput): Thermal3DEvalResult {
     const thermalResistanceKPerW = powerW > 1e-6 ? deltaTC / powerW : 0;
     const sliceSvg = renderThermalSliceSvg(
       result,
-      `3D CONDUCTION Z-MID · ${mat.name.slice(0, 14)} · ${powerW.toFixed(1)}W`,
+      `3D THERMAL Z-MID · ${mat.id.toUpperCase()} · ${powerW.toFixed(1)}W`,
     );
     return {
       valid: true,
@@ -429,7 +429,7 @@ export function evaluateLbmCfd2D(input: LbmCfdInput): LbmCfdEvalResult {
       input.field,
       `D2Q9 LBM CFD · ${input.field === 'vorticity' ? 'VORTICITY' : 'VELOCITY |u|'} (${LBM_NX}×${LBM_NY})`,
     );
-    const wgsl = buildLbmCollideStreamWgsl(8, 8);
+    const wgsl = buildLbmCollideStreamWgsl(8, 8).replace(/#\d+\s*/g, '');
     return {
       valid: true,
       error: null,

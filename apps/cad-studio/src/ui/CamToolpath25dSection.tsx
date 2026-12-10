@@ -18,6 +18,7 @@ import {
   type CamOpPresetId,
 } from './camToolpath25dPanelModel';
 import { SurfaceLaceZMapSection } from './SurfaceLaceZMapSection';
+import { CamDrillCycleSection } from './CamDrillCycleSection';
 
 export interface CamToolpath25dSectionProps {
   readonly doc: StudioDoc;
@@ -37,7 +38,7 @@ function downloadGCode(filename: string, gcode: string): void {
 }
 
 export function CamToolpath25dSection({ doc }: CamToolpath25dSectionProps) {
-  const [camMode, setCamMode] = useState<'cam-25d' | 'lace-3d'>('cam-25d');
+  const [camMode, setCamMode] = useState<'cam-25d' | 'lace-3d' | 'drill'>('cam-25d');
   const [presetId, setPresetId] = useState<CamOpPresetId>(
     CAM_TOOLPATH_DEFAULTS.presetId,
   );
@@ -100,7 +101,7 @@ export function CamToolpath25dSection({ doc }: CamToolpath25dSectionProps) {
       className="flex flex-col gap-2.5"
       data-cam-toolpath-25d-section="true"
     >
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-3 gap-1">
         <Button
           type="button"
           size="xs"
@@ -117,11 +118,22 @@ export function CamToolpath25dSection({ doc }: CamToolpath25dSectionProps) {
           onClick={() => setCamMode('lace-3d')}
           data-cad-tab="cam-mode-3d-zmap"
         >
-          3D Lace / Z-Map
+          3D Lace
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={camMode === 'drill' ? 'secondary' : 'outline'}
+          onClick={() => setCamMode('drill')}
+          data-cad-tab="cam-mode-drill"
+        >
+          Peck Drill
         </Button>
       </div>
       {camMode === 'lace-3d' ? (
         <SurfaceLaceZMapSection />
+      ) : camMode === 'drill' ? (
+        <CamDrillCycleSection />
       ) : (
       <InspectorSection
         title="2.5D CNC Milling &amp; ISO G-Code"
