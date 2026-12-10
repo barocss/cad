@@ -13,6 +13,10 @@ export type EditableStepCopy = { family: 'plate' | 'shaft'; sourceUnit?: 'cm' | 
 export const editableStepByteLimit = 96 * 1024;
 
 const unsupported = 'Use one STEP solid that matches a supported recipe: a rectangular plate with one through hole or a millimetre two-step shaft.';
+const ERR_SINGLE_STEP_SOLID: EditableStepCopy = { error: 'Open one STEP solid in its own document.' };
+const ERR_STEP_SIZE_LIMIT: EditableStepCopy = { error: 'This STEP file exceeds the editable copy size limit (96 KiB).' };
+const ERR_STEP_UNIT: EditableStepCopy = { error: 'Use declared millimetres or a supported centimetre or inch import.' };
+const ERR_UNSUPPORTED_RECIPE: EditableStepCopy = { error: unsupported };
 
 function recipeTopology(brep: Brep): boolean {
   return brep.bodies.length === 1 && brep.bodies[0].kind === 'solid'
@@ -61,41 +65,41 @@ export function editableStepCopy(source: StudioDoc, includeNamed = false): Edita
   const node = source.nodes[0];
   const sourceShape = editableStepSourceShape(source);
   if (node?.kind !== 'import' || !sourceShape)
-    return { error: 'Open one STEP solid in its own document.' };
+    return ERR_SINGLE_STEP_SOLID;
   // This recognition runs only on small files and has no fallback to a mesh or mass fit.
   if (node.step.length > editableStepByteLimit || new TextEncoder().encode(node.step).byteLength > editableStepByteLimit)
-    return { error: 'This STEP file exceeds the editable copy size limit (96 KiB).' };
+    return ERR_STEP_SIZE_LIMIT;
   try {
     const unit = stepLengthUnit(node.step);
     const sourceUnit = sourceShape === 'cm' && unit.to === 10 ? 'cm'
       : sourceShape === 'in' && unit.to === MM_PER_INCH ? 'in' : undefined;
     if (!unit.declared || !(sourceUnit || unit.to === 1 && sourceShape === 'raw'))
-      return { error: 'Use declared millimetres or a supported centimetre or inch import.' };
+      return ERR_STEP_UNIT;
     const originalKey = stepGeometryRecipeKey(node.step, sourceUnit);
     const outputs = partBreps(source);
-    if (outputs.length !== 1 || !recipeTopology(outputs[0].brep)) return { error: unsupported };
+    if (outputs.length !== 1 || !recipeTopology(outputs[0].brep)) return ERR_UNSUPPORTED_RECIPE;
     const imported = outputs[0].brep;
     const family = imported.faces.length === 8 && imported.vertices.length === 12 ? 'plate'
       : imported.faces.length === 10 && imported.vertices.length === 10 ? 'shaft' : undefined;
-    if (!family || sourceUnit && family !== 'plate') return { error: unsupported };
+    if (!family || sourceUnit && family !== 'plate') return ERR_UNSUPPORTED_RECIPE;
     const shaft = family === 'shaft' ? twoStepShaftDimensions(imported) : undefined;
     const candidate = shaft ? withNode(emptyDoc(), { kind: 'shaft', generator: 'shaft@0', center: [0, 0], steps: shaft.steps })
       : family === 'plate' ? plateRecipe(imported) : undefined;
-    if (!candidate) return { error: unsupported };
+    if (!candidate) return ERR_UNSUPPORTED_RECIPE;
     const check = checkBrep(imported, { strict: true });
-    if (!check.valid || check.topology[0]?.genus !== (family === 'plate' ? 1 : 0)) return { error: unsupported };
+    if (!check.valid || check.topology[0]?.genus !== (family === 'plate' ? 1 : 0)) return ERR_UNSUPPORTED_RECIPE;
     const step = exportStudioStep(candidate, { name: 'Editable check' }).text;
-    if (stepGeometryRecipeKey(step) !== originalKey) return { error: unsupported };
+    if (stepGeometryRecipeKey(step) !== originalKey) return ERR_UNSUPPORTED_RECIPE;
     const copyOutputs = partBreps(candidate);
-    if (copyOutputs.length !== 1) return { error: unsupported };
+    if (copyOutputs.length !== 1) return ERR_UNSUPPORTED_RECIPE;
     const evidence = editableStepEvidence(outputs[0], copyOutputs[0], candidate);
-    if (!evidence) return { error: unsupported };
+    if (!evidence) return ERR_UNSUPPORTED_RECIPE;
     const named = includeNamed && family === 'plate' ? withNamedDrivers(candidate, originalKey) : undefined;
     const namedOutput = named ? partBreps(named)[0] : undefined;
     const namedEvidence = named && namedOutput ? editableStepEvidence(outputs[0], namedOutput, named) : undefined;
     return { family, doc: candidate, evidence, ...(sourceUnit ? { sourceUnit } : {}),
       ...(named && JSON.stringify(namedEvidence) === JSON.stringify(evidence) ? { named } : {}) };
   } catch {
-    return { error: unsupported };
+    return ERR_UNSUPPORTED_RECIPE;
   }
 }
