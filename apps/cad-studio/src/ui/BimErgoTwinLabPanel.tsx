@@ -26,6 +26,7 @@ import {
   type DigitalTwinPresetId,
 } from './bimErgoTwinPanelModel';
 import { WebXrSpatialSection } from './WebXrSpatialSection';
+import { ErgoIkVisionSection } from './ErgoIkVisionSection';
 
 export interface BimErgoTwinLabPanelProps {
   readonly doc: StudioDoc;
@@ -45,6 +46,7 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
   const [bimMinPenMm, setBimMinPenMm] = useState<number>(5);
 
   // Ergonomics Manikin state
+  const [ergoSubMode, setErgoSubMode] = useState<'rula' | 'ik-tool'>('rula');
   const [ergoPct, setErgoPct] = useState<ManikinPercentile>('50th-male');
   const [ergoShoulderDeg, setErgoShoulderDeg] = useState<number>(38);
   const [ergoTrunkDeg, setErgoTrunkDeg] = useState<number>(15);
@@ -217,6 +219,30 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
         </div>
       ) : tab === 'ergonomics' ? (
         <div className="flex flex-col gap-2.5" data-ergonomics-manikin-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={ergoSubMode === 'rula' ? 'secondary' : 'outline'}
+              onClick={() => setErgoSubMode('rula')}
+              data-cad-tab="ergo-sub-rula"
+            >
+              RULA / REBA
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={ergoSubMode === 'ik-tool' ? 'secondary' : 'outline'}
+              onClick={() => setErgoSubMode('ik-tool')}
+              data-cad-tab="ergo-sub-ik-tool"
+            >
+              Arm IK &amp; Tool
+            </Button>
+          </div>
+          {ergoSubMode === 'ik-tool' ? (
+            <ErgoIkVisionSection />
+          ) : (
+          <>
           <InspectorSection
             title="Ergonomics Manikin &amp; RULA/REBA"
             meta={
@@ -327,6 +353,8 @@ export function BimErgoTwinLabPanel(_props: BimErgoTwinLabPanelProps) {
               </>
             )}
           </MetricGrid>
+          </>
+          )}
         </div>
       ) : tab === 'webxr' ? (
         <WebXrSpatialSection />
