@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeMasonryArchHeyman,
+  type MasonryArchHeymanInput,
+  type MasonryArchHeymanResult,
+} from './analysis/structural-masonry-arch-heyman.js';
