@@ -52,6 +52,7 @@
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
+    "@barocss/cad-cae": "workspace:*",
     "@barocss/cad-projection": "workspace:*",
     "@barocss/physics": "workspace:*",
     "zod": "4.6.5"

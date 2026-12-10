@@ -39,6 +39,18 @@ export default tseslint.config(
     rules: {
       'no-restricted-imports': ['error', { patterns: [
         { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: 'The kernel (@barocss/cad) imports nothing of the model above it.' },
+        { group: ['@barocss/cad-cae', '@barocss/cad-cae/*'], message: 'The kernel (@barocss/cad) imports nothing of @barocss/cad-cae above it.' },
+      ] }],
+    },
+  },
+  {
+    files: ['packages/barocss-cad-cae/**/*.{ts,mjs,js}'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['react', 'react/*', 'react-dom', 'react-dom/*'], message: '@barocss/cad-cae has no UI: React stays in the app.' },
+        { group: ['@barocss/gpu', '@barocss/gpu/*'], message: '@barocss/cad-cae has no GPU: rendering stays in the app.' },
+        { group: ['**/apps/**', '@barocss/cad-studio-app', '@barocss/cad-studio-app/*'], message: '@barocss/cad-cae imports nothing of an app.' },
+        { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: '@barocss/cad-cae sits below @barocss/cad-model and may only depend on @barocss/cad.' },
       ] }],
     },
   },
@@ -63,7 +75,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['**/*.test.ts', '**/*.spec.ts'],
+    files: ['**/*.test.ts', '**/*.test.mjs', '**/*.spec.ts'],
     rules: {
       'no-console': 'off',
     },

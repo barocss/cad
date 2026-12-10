@@ -36,13 +36,14 @@ const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
  */
 const LIBRARIES = [
   { id: 'barocss-cad', dir: 'packages/barocss-cad', tsconfig: 'tsconfig.json', deps: [] },
+  { id: 'barocss-cad-cae', dir: 'packages/barocss-cad-cae', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-studio-ui', dir: 'packages/barocss-studio-ui', tsconfig: 'tsconfig.json', deps: [] },
   { id: 'barocss-cad-projection', dir: 'packages/barocss-cad-projection', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-physics', dir: 'packages/barocss-physics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-gpu', dir: 'packages/barocss-gpu', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-cad-interop', dir: 'packages/barocss-cad-interop', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
-  { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-physics'] },
+  { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-projection', 'barocss-physics'] },
   { id: 'barocss-cad-worker', dir: 'packages/barocss-cad-worker', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-worker', 'barocss-viewer'] },
 ];
@@ -52,7 +53,7 @@ const LIBRARIES = [
  */
 const CHECKS = [
   { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
-  { id: 'cad-studio', dir: 'apps/cad-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-worker', 'barocss-gpu', 'barocss-studio-ui'] },
+  { id: 'cad-studio', dir: 'apps/cad-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model', 'barocss-cad-worker', 'barocss-gpu', 'barocss-studio-ui'] },
   { id: 'casual-studio', dir: 'apps/casual-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model', 'barocss-cad-worker'] },
   { id: 'cad-viewer', dir: 'apps/cad-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-react', 'barocss-viewer', 'barocss-cad-interop', 'barocss-gpu', 'barocss-studio-ui'] },
 ];

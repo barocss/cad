@@ -11,7 +11,7 @@ import {
   type FemCantileverSolveResult,
   type FemCantileverValidationReport,
   type FemGridKey,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import { emptyDoc, type StudioDoc } from '../doc/types';
 import { evaluateDoc } from '../engine/evaluate';
 

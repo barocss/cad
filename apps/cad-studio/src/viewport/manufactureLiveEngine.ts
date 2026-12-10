@@ -22,7 +22,7 @@ import {
   type ViewportCostDriverTag,
   type VolumePriceCurvePoint,
   type WorkholdingPlanResult,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { BodyResult } from '@barocss/cad-model/engine';
 
 export type StudioToleranceTier = 'standard' | 'precision' | 'tight';

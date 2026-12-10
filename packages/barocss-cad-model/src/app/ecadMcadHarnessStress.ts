@@ -10,7 +10,7 @@ import {
   type MultiBranchHarnessReport,
   type PcbComponentBox,
   type ThermalViaPathResult,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type EcadScenarioId = 'compliant-assembly' | 'clearance-clash-c12';

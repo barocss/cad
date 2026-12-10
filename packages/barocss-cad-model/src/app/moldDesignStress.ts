@@ -8,7 +8,7 @@ import {
   translateMoldBrep,
   type MoldResinId,
   type WatertightMoldToolingAssembly,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type MoldViewMode = 'exploded-tooling' | 'closed-shutoff';

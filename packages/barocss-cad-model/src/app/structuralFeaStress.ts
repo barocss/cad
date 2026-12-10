@@ -1,16 +1,14 @@
+import { booleanAnalytic, evaluateCadPart, type Brep } from '@barocss/cad';
 import {
   FEA_MATERIALS,
-  booleanAnalytic,
   buildFeaMatvecWgsl,
-  evaluateCadPart,
   generateHexBoxFeaMesh,
   renderFeaStressHeatmapSvg,
   selectFeaNodesOnPlane,
   solveStructuralFea3D,
   voxelizeBrepToHexFeaMesh,
-  type Brep,
   type FeaMaterialId,
-} from '@barocss/cad';
+} from '@barocss/cad-cae';
 import type { StudioDoc } from '../doc/types';
 
 export type StructuralFeaBenchmarkId = 'l-bracket-800n' | 'l-bracket-thick' | 'cantilever-100n';
