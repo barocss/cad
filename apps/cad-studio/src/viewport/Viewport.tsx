@@ -909,6 +909,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
     try {
       renderer.current?.setClip?.(props.clip ?? null);
     } catch (error) {
+      // eslint-disable-next-line no-console -- diagnostic surface for invalid section clip rejection
       console.warn('Viewport setClip rejected invalid clip state:', error);
     }
     request();

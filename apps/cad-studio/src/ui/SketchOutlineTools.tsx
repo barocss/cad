@@ -3,7 +3,6 @@ import type { SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec } from
 import type { SketchState } from '../viewport/Viewport';
 import {
   formatSketchOffsetDimValue,
-  OFFSET_MAGNITUDE_ERROR,
   parseOffsetInstancesOrExpr,
   parseOffsetMagnitudeOrExpr,
 } from '../app/sketchOffsetDistance';

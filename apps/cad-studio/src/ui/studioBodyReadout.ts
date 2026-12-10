@@ -1,4 +1,4 @@
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import { bodyTopologyCounts } from './bodyTopologyLabel';
 
 export interface RenderedInstanceBodies {

@@ -1,9 +1,9 @@
-import { roundFaceAxis } from '@barocss/cad-model/app/measure';
-import type { Selection } from '@barocss/cad-model/app/commands';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { DisplayEdge, DisplayFace, DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad-model/engine/vec3';
+import { roundFaceAxis } from '@barocss/cad-model/app';
+import type { Selection } from '@barocss/cad-model/app';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { DisplayEdge, DisplayFace, DisplayMesh, Vec3 } from '@barocss/cad-model/engine';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad-model/engine';
 
 export type QuickMeasurementKind = 'edge' | 'face' | 'vertex' | 'pair';
 export type QuickMeasurementUnit = 'mm' | 'inch';

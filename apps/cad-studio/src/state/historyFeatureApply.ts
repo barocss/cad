@@ -28,7 +28,6 @@ import { rectangularCutEditProblem } from '../app/rectangularCutEdit';
 import { preparePatternNodeCandidate } from '../app/directCurveCandidate';
 import { linkedInsetHistoryFailure, failedFeatureText, loftHistoryFailure, splitDependentHoleFailure, holeDepthContactFailure } from '../app/failedFeature';
 import { applyInlineParameterBatch } from '@barocss/cad-model/engine';
-import type { InlineParameterBatchItem } from '../ui/NodeEditor';
 import { applyPromotedModelDimsToNodes } from '../viewport/modelSketchDimensions';
 import { isRectangleFinishResize, isRectangleFinishHeightResize, proveRectangleFinishResize } from './rectangleFinishResize';
 

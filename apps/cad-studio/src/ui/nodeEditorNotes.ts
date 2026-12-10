@@ -1,7 +1,7 @@
 // Structured editing-rule notes for NodeEditor, quarantined inside AuditDisclosure
 // instead of stacking always-visible manual paragraphs inside the feature form.
 import type { ModelNode } from '@barocss/cad-model/doc';
-import { circularPatternOverlapDiagnostic } from '@barocss/cad-model/engine/circularPatternSpan';
+import { circularPatternOverlapDiagnostic } from '@barocss/cad-model/engine';
 import { isShellKind } from '@barocss/cad-model/engine';
 
 export interface NodeEditorNote {

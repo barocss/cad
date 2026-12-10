@@ -2,7 +2,7 @@
 // expression-aware filter, optional batch Apply mode, and saved configurations.
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { newParameterInput, type NewParameterInput } from './newParameterInput';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { StudioDoc } from '@barocss/cad-model/doc';
 import { expressionParameterNames } from '@barocss/cad-model/engine';
 import {
   getActiveExpressionEditorId,
@@ -13,7 +13,7 @@ import {
   evaluateDrivenDimensionsFromBodies,
   type DrivenBodyInput,
   type DrivenDimensionEntry,
-} from '@barocss/cad-model/engine/drivenDimensions';
+} from '@barocss/cad-model/engine';
 import {
   addParameters,
   applyParameterBatch,
@@ -30,8 +30,8 @@ import {
   type ParameterReader,
   type ParameterUsage,
   type ParameterUsageReport,
-} from '@barocss/cad-model/engine/parameters';
-import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
+} from '@barocss/cad-model/engine';
+import { resolveSketchDims } from '@barocss/cad-model/sketch';
 import { isExpressionTriggerKey } from '../app/mathExpression';
 import { formatParameterDelta } from '../app/editChangeDiffHelpers';
 import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
@@ -45,7 +45,7 @@ const without = <T,>(o: Record<string, T>, key: string): Record<string, T> =>
   Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 
 /** (The parameters' functions are cad-model's core, engine/parameters.ts, O21: the agent's features.parameters calls them too.) */
-export { parameterUses, referencesRenamed as renameParameter } from '@barocss/cad-model/engine/parameters';
+export { parameterUses, referencesRenamed as renameParameter } from '@barocss/cad-model/engine';
 
 export interface HighlightedParameterReaders {
   readonly parameter: string;

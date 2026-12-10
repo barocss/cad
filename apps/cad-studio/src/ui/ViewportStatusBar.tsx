@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import type { Selection } from '@barocss/cad-model/app/commands';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { Selection } from '@barocss/cad-model/app';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { Vec3 } from '@barocss/cad-model/engine';
 import type { MeshAssemblyGpuDrivenStats } from '../viewport/meshAssembly';
 import { GPU_DRIVEN_INSTANCE_THRESHOLD } from '../viewport/meshAssembly';
 import { computeQuickMeasurement } from '../app/quickMeasurement';

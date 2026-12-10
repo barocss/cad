@@ -1,7 +1,7 @@
 import { evaluateDocStability } from '@barocss/cad-model/app';
-import { BASE } from '@barocss/cad-model/assembly/mates';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { BASE } from '@barocss/cad-model/assembly';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import type { StabilityHealthInput } from './designHealth';
 
 const CONTACT_TOLERANCE_MM = 0.5;

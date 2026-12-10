@@ -6,12 +6,12 @@
  * Loading happens only on an explicit user click (in the Library panel or a prerequisite notice).
  */
 import type { Command, Ctx } from '@barocss/cad-model/app';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { editBearingRows } from '@barocss/cad-model/engine/bearings';
-import { editConnectorRows } from '@barocss/cad-model/engine/connectors';
-import { editDriveRows } from '@barocss/cad-model/engine/drives';
-import { editORingRows } from '@barocss/cad-model/engine/orings';
-import { editRingRows } from '@barocss/cad-model/engine/rings';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import { editBearingRows } from '@barocss/cad-model/engine';
+import { editConnectorRows } from '@barocss/cad-model/engine';
+import { editDriveRows } from '@barocss/cad-model/engine';
+import { editORingRows } from '@barocss/cad-model/engine';
+import { editRingRows } from '@barocss/cad-model/engine';
 import sizesSample from '@barocss/cad-model/samples/rows/fastener-sizes.json';
 import mountsSample from '@barocss/cad-model/samples/rows/mounts.json';
 import { loadShopFile, sampleFile } from './sizesFile';

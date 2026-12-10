@@ -7,9 +7,9 @@ import {
   placeOnFaceSourceFrame,
   placeOnFaceSpinStep,
   placeOnFaceValuesFromHit,
-} from '@barocss/cad-model/app/placeOnFaceCommand';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { SurfaceRayHit } from '@barocss/cad-model/engine/placeOnFace';
+} from '@barocss/cad-model/app';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { SurfaceRayHit } from '@barocss/cad-model/engine';
 import type { ValueStore } from '../state/valueStore';
 import { useStoreValue } from '../state/valueStore';
 import { heldPreviewOf, placementHoverUpdate, presentedActive } from '../state/heldPreview';

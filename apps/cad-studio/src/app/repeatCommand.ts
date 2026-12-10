@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Command } from '@barocss/cad-model/app/commands';
-import { DRAFT_EDIT } from '@barocss/cad-model/app/draftEdit';
-import { EXTRUDE_END_FACE_EDIT } from '@barocss/cad-model/app/extrudeEndFacePick';
-import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
-import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
-import type { SketchTool } from '@barocss/cad-model/sketch/types';
+import type { Command } from '@barocss/cad-model/app';
+import { DRAFT_EDIT } from '@barocss/cad-model/app';
+import { EXTRUDE_END_FACE_EDIT } from '@barocss/cad-model/app';
+import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app';
+import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app';
+import type { SketchTool } from '@barocss/cad-model/sketch';
 import { SHARED_HOLE_LAYOUT_EDIT } from './sharedHoleLayout';
 
 export const REPEAT_LAST_COMMAND_ID = 'repeat-last-command';

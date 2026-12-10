@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Values } from '@barocss/cad-model/app/commands';
+import type { Values } from '@barocss/cad-model/app';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';

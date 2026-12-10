@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
-import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
+import { resolveOccurrence } from '@barocss/cad-model/assembly';
 import {
   type PcbEnclosureFitSpec,
   pcbPopulationManifestProblem,
   type PcbStepManifest,
 } from '@barocss/cad-model/assembly';
 import { usePcbRevisionController } from './usePcbRevisionController';
-import { commands, patchValues, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
+import { commands, patchValues, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
-import { isRefusal } from '@barocss/cad-model/engine/refusal';
-import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
+import { isRefusal } from '@barocss/cad-model/engine';
+import { bodyName, lookOf } from '@barocss/cad-model/app';
 import {
   allPrinterProfiles,
   assessDocumentPrintBedPlacement,
@@ -36,23 +36,23 @@ import { placeReference, readReferences } from '@barocss/cad-model/chat/referenc
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
-import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/doc';
 import { withSectionViews, type SectionView } from '@barocss/cad-model/doc';
-import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
-import { withParameters, type ParameterReader, type ParameterUsageReport } from '@barocss/cad-model/engine/parameters';
-import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine/drivenDimensions';
+import { withInspectionViews } from '@barocss/cad-model/engine';
+import { withParameters, type ParameterReader, type ParameterUsageReport } from '@barocss/cad-model/engine';
+import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
-import type { BodyResult, ProjectedCurveResult } from '@barocss/cad-model/engine/evaluate';
-import { nextSerial } from '@barocss/cad-model/engine/ids';
+import type { BodyResult, ProjectedCurveResult } from '@barocss/cad-model/engine';
+import { nextSerial } from '@barocss/cad-model/doc';
 import { defaultRender, type RenderSettings } from '@barocss/cad-model/engine/render';
 import { resolveShopRows } from '@barocss/cad-model/engine/shopRows';
 import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/libraries';
 import { processProfile } from '@barocss/cad-model/library/materials';
-import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
+import { resolveSketchDims } from '@barocss/cad-model/sketch';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
-import type { SketchTool } from '@barocss/cad-model/sketch/types';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { SketchTool } from '@barocss/cad-model/sketch';
+import type { Vec3 } from '@barocss/cad-model/engine';
 import { pickPlacedPart } from '../../assembly/groundSelection';
 import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/nestedSelection';
 import { useAssembly } from '../../assembly/useAssembly';
@@ -69,7 +69,7 @@ import { useModelExports } from '../../files/useModelExports';
 import { useStudioDocumentFiles } from '../../files/useStudioDocumentFiles';
 import { columnShown } from '../../layout/ChatColumn';
 import { type PreviewMode } from '../../layout/PreviewSection';
-import { CHAT_DEFAULT, CHAT_STRIP, LEFT_PANEL_WIDTH, LEFT_STRIP, useLayout } from '../../layout/useLayout';
+import { CHAT_DEFAULT, LEFT_PANEL_WIDTH, LEFT_STRIP, useLayout } from '../../layout/useLayout';
 import { useSkeletonEditor } from '../../skeleton/useSkeletonEditor';
 import { listSkeletonItems, skeletonBoundsOf } from '../../skeleton/skeletonBounds';
 import { clearConstraintInspection, createConstraintInspection } from '../../sketch/constraintInspection';
