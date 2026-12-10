@@ -5,15 +5,28 @@ import {
   type HiddenLineView,
 } from '@barocss/cad';
 import { curvePoints } from './curves.js';
-import { inspectionMeshesFromBreps, type InspectionMesh } from './inspect.js';
+import { inspectionMeshesFromBreps, type InspectionMesh, type InspectionViewInput } from './inspect.js';
 import { encodePng } from './png.js';
 import type { ProjectionCamera } from './project.js';
 import { rasterDepthTriangle, rasterSegment } from './raster.js';
-import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
+import {
+  cameraToView,
+  PRINCIPAL_VIEW_IDS,
+  principalViewsFor,
+  VIEW_IDS,
+  viewsFor,
+  type Orientation,
+  type PrincipalViewId,
+  type ViewId,
+} from './views.js';
 
 export interface VisualDiffOptions {
-  /** Single custom orthographic camera; omit for standard 4-view sheet. */
+  /** Custom view specs (1–6 views). When omitted, uses camera, sixViews, or standard 4-view sheet. */
+  readonly views?: readonly InspectionViewInput[];
+  /** Single custom orthographic camera; omit for standard 4-view or 6-view sheet. */
   readonly camera?: ProjectionCamera;
+  /** Render the 6 standard third-angle principal orthographic views in a 3×2 diff sheet. */
+  readonly sixViews?: boolean;
   /** Standard orientation ('y-' default). */
   readonly orientation?: Orientation;
   /** Pixel size per cell. Default: 500. */
@@ -55,18 +68,6 @@ export interface VisualDiffResult {
   readonly views: Record<string, VisualDiffViewSummary>;
 }
 
-function cameraToView(camera: ProjectionCamera): HiddenLineView {
-  const tx = camera.position[0] - camera.target[0];
-  const ty = camera.position[1] - camera.target[1];
-  const tz = camera.position[2] - camera.target[2];
-  const d = Math.hypot(tx, ty, tz);
-  const ul = Math.hypot(camera.up[0], camera.up[1], camera.up[2]);
-  if (!Number.isFinite(d) || d === 0 || !Number.isFinite(ul) || ul === 0) {
-    throw new Error('Diff camera position and target must differ, and up must be nonzero.');
-  }
-  return { toward: [tx / d, ty / d, tz / d], up: [camera.up[0] / ul, camera.up[1] / ul, camera.up[2] / ul] };
-}
-
 function rasterMeshIntoCell(
   meshes: readonly InspectionMesh[],
   pr: Pick<BrepProjection, 'right' | 'up' | 'toward'>,
@@ -79,20 +80,31 @@ function rasterMeshIntoCell(
   ids.fill(-1);
   depth.fill(-Infinity);
   const R = pr.right, U = pr.up, T = pr.toward;
+  const r0 = R[0], r1 = R[1], r2 = R[2];
+  const u0 = U[0], u1 = U[1], u2 = U[2];
+  const t0 = T[0], t1 = T[1], t2 = T[2];
   const faceNames: string[] = [];
   let base = 0;
   for (const m of meshes) {
     const P = m.positions, I = m.indices;
     for (const f of m.faces) faceNames.push(f.name);
+    const vCount = P.length / 3;
+    const proj = new Float64Array(vCount * 3);
+    for (let v = 0, o = 0; v < vCount; v++, o += 3) {
+      const x = P[o], y = P[o + 1], z = P[o + 2];
+      proj[o] = X(x * r0 + y * r1 + z * r2);
+      proj[o + 1] = Y(x * u0 + y * u1 + z * u2);
+      proj[o + 2] = x * t0 + y * t1 + z * t2;
+    }
     const drawRange = (start: number, end: number, fixedFace?: number) => {
       for (let t = start; t < end; t += 3) {
         const ia = I[t] * 3, ib = I[t + 1] * 3, ic = I[t + 2] * 3;
         const fid = fixedFace !== undefined ? base + fixedFace : base + (m.faceOfVertex ? m.faceOfVertex[I[t]] : 0);
         rasterDepthTriangle(
           ids, depth, cellSize, cellSize,
-          X(P[ia] * R[0] + P[ia + 1] * R[1] + P[ia + 2] * R[2]), Y(P[ia] * U[0] + P[ia + 1] * U[1] + P[ia + 2] * U[2]), P[ia] * T[0] + P[ia + 1] * T[1] + P[ia + 2] * T[2],
-          X(P[ib] * R[0] + P[ib + 1] * R[1] + P[ib + 2] * R[2]), Y(P[ib] * U[0] + P[ib + 1] * U[1] + P[ib + 2] * U[2]), P[ib] * T[0] + P[ib + 1] * T[1] + P[ib + 2] * T[2],
-          X(P[ic] * R[0] + P[ic + 1] * R[1] + P[ic + 2] * R[2]), Y(P[ic] * U[0] + P[ic + 1] * U[1] + P[ic + 2] * U[2]), P[ic] * T[0] + P[ic + 1] * T[1] + P[ic + 2] * T[2],
+          proj[ia], proj[ia + 1], proj[ia + 2],
+          proj[ib], proj[ib + 1], proj[ib + 2],
+          proj[ic], proj[ic + 1], proj[ic + 2],
           fid, true,
         );
       }
@@ -129,15 +141,27 @@ export async function renderVisualDiff(
   if (!Number.isInteger(cellSize) || cellSize < 64 || cellSize > 4096) {
     throw new Error('cellSize must be an integer between 64 and 4096.');
   }
+  if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= cellSize) {
+    throw new Error('padding must leave a positive drawing area inside each cell.');
+  }
 
-  const viewSpecs: readonly { id: string; view: HiddenLineView }[] = options.camera
-    ? [{ id: 'camera', view: cameraToView(options.camera) }]
-    : (() => {
-      const defs = viewsFor(options.orientation ?? 'y-');
-      return VIEW_IDS.map((id: ViewId) => ({ id, view: defs[id] }));
-    })();
+  let viewSpecs: readonly { id: string; view: HiddenLineView }[];
+  if (options.views?.length) {
+    viewSpecs = options.views;
+  } else if (options.camera) {
+    viewSpecs = [{ id: 'camera', view: cameraToView(options.camera, 'Diff camera') }];
+  } else if (options.sixViews) {
+    const defs = principalViewsFor(options.orientation ?? 'y-');
+    viewSpecs = PRINCIPAL_VIEW_IDS.map((id: PrincipalViewId) => ({ id, view: defs[id] }));
+  } else {
+    const defs = viewsFor(options.orientation ?? 'y-');
+    viewSpecs = VIEW_IDS.map((id: ViewId) => ({ id, view: defs[id] }));
+  }
+  if (!viewSpecs.length || viewSpecs.length > 6) {
+    throw new Error('Visual diff supports between 1 and 6 views.');
+  }
 
-  const cols = viewSpecs.length === 1 ? 1 : 2;
+  const cols = viewSpecs.length === 1 ? 1 : viewSpecs.length <= 4 ? 2 : 3;
   const rows = Math.ceil(viewSpecs.length / cols);
   const W = cols * cellSize;
   const H = rows * cellSize;

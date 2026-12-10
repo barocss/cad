@@ -120,4 +120,33 @@ export function viewProjectionMatrix(view: HiddenLineView): ViewProjectionMatrix
   return { right, up, toward, matrix: [right, up, toward], axisScales };
 }
 
+export interface CameraViewInput {
+  readonly position: readonly [number, number, number];
+  readonly target: readonly [number, number, number];
+  readonly up: readonly [number, number, number];
+}
+
+/** Convert an orthographic camera (position, target, up) into a validated HiddenLineView. */
+export function cameraToView(camera: CameraViewInput, label = 'Camera'): HiddenLineView {
+  if (
+    !camera ||
+    !Array.isArray(camera.position) || camera.position.length !== 3 || !camera.position.every(n => typeof n === 'number' && Number.isFinite(n)) ||
+    !Array.isArray(camera.target) || camera.target.length !== 3 || !camera.target.every(n => typeof n === 'number' && Number.isFinite(n)) ||
+    !Array.isArray(camera.up) || camera.up.length !== 3 || !camera.up.every(n => typeof n === 'number' && Number.isFinite(n))
+  ) {
+    throw new Error(`${label} position, target, and up must be finite three-component vectors.`);
+  }
+  const tx = camera.position[0] - camera.target[0];
+  const ty = camera.position[1] - camera.target[1];
+  const tz = camera.position[2] - camera.target[2];
+  const d = Math.hypot(tx, ty, tz);
+  const ul = Math.hypot(camera.up[0], camera.up[1], camera.up[2]);
+  if (!Number.isFinite(d) || d === 0 || !Number.isFinite(ul) || ul === 0) {
+    throw new Error(`${label} position and target must differ, and up must be nonzero.`);
+  }
+  const view: HiddenLineView = { toward: [tx / d, ty / d, tz / d], up: [camera.up[0] / ul, camera.up[1] / ul, camera.up[2] / ul] };
+  viewProjectionMatrix(view);
+  return view;
+}
+
 export const VIEWS: Record<ViewId, HiddenLineView & { label: string }> = viewsFor('y-');

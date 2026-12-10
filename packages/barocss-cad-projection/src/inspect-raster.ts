@@ -282,3 +282,132 @@ export function clipTriangleByPlane(
   if (poly.length === 4) return [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]];
   return [];
 }
+
+/** Return the 3D intersection segment where a triangle strictly crosses the clip plane, or null. */
+export function clipTriangleCutSegment(
+  p0: readonly [number, number, number],
+  p1: readonly [number, number, number],
+  p2: readonly [number, number, number],
+  nx: number, ny: number, nz: number, offset: number,
+): [[number, number, number], [number, number, number]] | null {
+  const pts = [p0, p1, p2];
+  const d = [
+    p0[0] * nx + p0[1] * ny + p0[2] * nz - offset,
+    p1[0] * nx + p1[1] * ny + p1[2] * nz - offset,
+    p2[0] * nx + p2[1] * ny + p2[2] * nz - offset,
+  ];
+  const inside = [d[0] <= 1e-9, d[1] <= 1e-9, d[2] <= 1e-9];
+  const count = (inside[0] ? 1 : 0) + (inside[1] ? 1 : 0) + (inside[2] ? 1 : 0);
+  if (count === 0 || count === 3) return null;
+  const cuts: [number, number, number][] = [];
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    if (inside[i] !== inside[j]) {
+      const a = pts[i], b = pts[j];
+      const t = d[i] / (d[i] - d[j]);
+      cuts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+    }
+  }
+  if (cuts.length !== 2) return null;
+  const dx = cuts[1][0] - cuts[0][0], dy = cuts[1][1] - cuts[0][1], dz = cuts[1][2] - cuts[0][2];
+  return Math.hypot(dx, dy, dz) > 1e-6 ? [cuts[0], cuts[1]] : null;
+}
+
+/** Clip a 3D line segment to the half-space dot(p, n) <= offset. */
+export function clipSegmentByPlane(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  nx: number, ny: number, nz: number, offset: number,
+): [[number, number, number], [number, number, number]] | null {
+  const da = a[0] * nx + a[1] * ny + a[2] * nz - offset;
+  const db = b[0] * nx + b[1] * ny + b[2] * nz - offset;
+  const inA = da <= 1e-9;
+  const inB = db <= 1e-9;
+  if (!inA && !inB) return null;
+  if (inA && inB) return [[a[0], a[1], a[2]], [b[0], b[1], b[2]]];
+  const t = da / (da - db);
+  const hit: [number, number, number] = [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+  return inA ? [[a[0], a[1], a[2]], hit] : [hit, [b[0], b[1], b[2]]];
+}
+
+/**
+ * Antialiased 3D depth-tested line segment rasterizer inside a single inspection cell.
+ * Tests each pixel against the 3x3 minimum of the clipped surface Z-buffer so silhouettes
+ * and corner edges render crisply while rear occluded edges are hidden (or dashed).
+ */
+export function rasterDepthTestedSegment(
+  img: Uint8ClampedArray,
+  W: number,
+  H: number,
+  depth: Float32Array,
+  cellSize: number,
+  ox: number,
+  oy: number,
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  width: number,
+  r: number, g: number, b: number,
+  dash: number,
+  phase: number,
+  depthBias: number,
+  visiblePass: boolean,
+): number {
+  const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, l = Math.sqrt(l2), h = width / 2 + 1;
+  const xa = Math.max(0, Math.floor(Math.min(x0, x1) - h));
+  const xb = Math.min(cellSize - 1, Math.ceil(Math.max(x0, x1) + h));
+  const ya = Math.max(0, Math.floor(Math.min(y0, y1) - h));
+  const yb = Math.min(cellSize - 1, Math.ceil(Math.max(y0, y1) + h));
+  if (xa > xb || ya > yb) return phase + l;
+
+  const invL2 = l2 > 0 ? 1 / l2 : 0;
+  const halfWidthPlusHalf = width / 2 + 0.5;
+  const hasDash = dash > 0;
+  const dashPeriod = 2 * dash;
+  const dz = z1 - z0;
+
+  for (let ly = ya; ly <= yb; ly++) {
+    const py = ly + 0.5 - y0;
+    const dstRow = (oy + ly) * W + ox;
+    for (let lx = xa; lx <= xb; lx++) {
+      const px = lx + 0.5 - x0;
+      let t = l2 > 0 ? (px * dx + py * dy) * invL2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      if (hasDash && ((phase + t * l) % dashPeriod) > dash) continue;
+      const ex = px - t * dx, ey = py - t * dy;
+      const a = halfWidthPlusHalf - Math.sqrt(ex * ex + ey * ey);
+      if (a <= 0) continue;
+
+      const pz = z0 + t * dz;
+      // 3x3 minimum surface depth: if any neighbor is at or behind the edge, the edge is visible.
+      let minSurf = Infinity;
+      const ny0 = ly > 0 ? ly - 1 : 0;
+      const ny1 = ly + 1 < cellSize ? ly + 1 : cellSize - 1;
+      const nx0 = lx > 0 ? lx - 1 : 0;
+      const nx1 = lx + 1 < cellSize ? lx + 1 : cellSize - 1;
+      for (let ny = ny0; ny <= ny1; ny++) {
+        const row = ny * cellSize;
+        for (let nx = nx0; nx <= nx1; nx++) {
+          const dVal = depth[row + nx];
+          if (dVal < minSurf) minSurf = dVal;
+        }
+      }
+      const isVisible = pz >= minSurf - depthBias;
+      if (isVisible !== visiblePass) continue;
+
+      const gx = ox + lx, gy = oy + ly;
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+      const i = (dstRow + lx) * 4;
+      const k = a < 1 ? a : 1;
+      const invK = 1 - k;
+      img[i] = img[i] * invK + r * k;
+      img[i + 1] = img[i + 1] * invK + g * k;
+      img[i + 2] = img[i + 2] * invK + b * k;
+    }
+  }
+  return phase + l;
+}

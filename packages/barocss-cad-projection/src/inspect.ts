@@ -1,4 +1,6 @@
 import {
+  curveDomain,
+  evaluateCurve,
   projectBrepHiddenLines,
   type Brep,
   type BrepProjection,
@@ -9,12 +11,24 @@ import { preparedMeshFor } from './fill-visibility.js';
 import { encodePng } from './png.js';
 import { rasterSegment } from './raster.js';
 import {
+  clipSegmentByPlane,
   clipTriangleByPlane,
+  clipTriangleCutSegment,
   computeDistanceTransform,
   drawBadge,
+  rasterDepthTestedSegment,
   rasterShadedDepthTriangle,
 } from './inspect-raster.js';
-import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
+import {
+  cameraToView,
+  PRINCIPAL_VIEW_IDS,
+  principalViewsFor,
+  VIEW_IDS,
+  viewsFor,
+  type Orientation,
+  type PrincipalViewId,
+  type ViewId,
+} from './views.js';
 import type { ProjectionCamera } from './project.js';
 
 export type InspectionShading = 'none' | 'flat' | 'shaded';
@@ -42,10 +56,12 @@ export interface InspectionViewInput {
 }
 
 export interface InspectionOptions {
-  /** Custom view specs. When omitted, uses camera (if set) or standard 4-view sheet. */
+  /** Custom view specs (1–6 views). When omitted, uses camera, sixViews, or standard 4-view sheet. */
   readonly views?: readonly InspectionViewInput[];
   /** Single custom orthographic camera (mutually exclusive with views). */
   readonly camera?: ProjectionCamera;
+  /** Render the 6 standard third-angle principal orthographic views in a 3×2 sheet. */
+  readonly sixViews?: boolean;
   /** Standard orientation ('y-' default, 'y+' for opposite four-view). */
   readonly orientation?: Orientation;
   /** Optional display view ID remapping (e.g. front->back, right->left for opposite sheets). */
@@ -94,18 +110,6 @@ export interface InspectionResult {
   readonly edgeLegend: Record<string, string>;
   readonly views: Record<string, InspectionViewStats>;
   readonly notes: string[];
-}
-
-function cameraToView(camera: ProjectionCamera): HiddenLineView {
-  const tx = camera.position[0] - camera.target[0];
-  const ty = camera.position[1] - camera.target[1];
-  const tz = camera.position[2] - camera.target[2];
-  const d = Math.hypot(tx, ty, tz);
-  const ul = Math.hypot(camera.up[0], camera.up[1], camera.up[2]);
-  if (!Number.isFinite(d) || d === 0 || !Number.isFinite(ul) || ul === 0) {
-    throw new Error('Inspection camera position and target must differ, and up must be nonzero.');
-  }
-  return { toward: [tx / d, ty / d, tz / d], up: [camera.up[0] / ul, camera.up[1] / ul, camera.up[2] / ul] };
 }
 
 /** Build InspectionMesh descriptors from native B-reps using the shared WeakMap tessellation cache. */
@@ -163,16 +167,19 @@ export async function renderInspectionSheet(
   if (options.views?.length) {
     viewSpecs = options.views;
   } else if (options.camera) {
-    viewSpecs = [{ id: 'camera', view: cameraToView(options.camera) }];
+    viewSpecs = [{ id: 'camera', view: cameraToView(options.camera, 'Inspection camera') }];
+  } else if (options.sixViews) {
+    const defs = principalViewsFor(options.orientation ?? 'y-');
+    viewSpecs = PRINCIPAL_VIEW_IDS.map((id: PrincipalViewId) => ({ id, view: defs[id] }));
   } else {
     const defs = viewsFor(options.orientation ?? 'y-');
     viewSpecs = VIEW_IDS.map((id: ViewId) => ({ id, view: defs[id] }));
   }
-  if (!viewSpecs.length || viewSpecs.length > 4) {
-    throw new Error('Inspection sheet supports between 1 and 4 views.');
+  if (!viewSpecs.length || viewSpecs.length > 6) {
+    throw new Error('Inspection sheet supports between 1 and 6 views.');
   }
 
-  const cols = viewSpecs.length === 1 ? 1 : 2;
+  const cols = viewSpecs.length === 1 ? 1 : viewSpecs.length <= 4 ? 2 : 3;
   const rows = Math.ceil(viewSpecs.length / cols);
   const W = cols * cellSize;
   const H = rows * cellSize;
@@ -282,7 +289,9 @@ export async function renderInspectionSheet(
       rasterShadedDepthTriangle(ids, depth, shadeBuf, cellSize, cellSize, ax, ay, az, bx, by, bz, cxp, cyp, cz, faceId, sVal);
     };
 
-    if (shading !== 'none' || labelFaces) {
+    const cutSegments: [[number, number, number], [number, number, number]][] = [];
+
+    if (shading !== 'none' || labelFaces || clip) {
       const r0 = R[0], r1 = R[1], r2 = R[2];
       const u0 = U[0], u1 = U[1], u2 = U[2];
       const t0 = T[0], t1 = T[1], t2 = T[2];
@@ -340,6 +349,8 @@ export async function renderInspectionSheet(
             for (const tri of clipTriangleByPlane(p0, p1, p2, clip.nx, clip.ny, clip.nz, clip.offset)) {
               emitTri(tri[0], tri[1], tri[2], fid);
             }
+            const cutSeg = clipTriangleCutSegment(p0, p1, p2, clip.nx, clip.ny, clip.nz, clip.offset);
+            if (cutSeg) cutSegments.push(cutSeg);
           }
         };
         if (m.faceRanges) {
@@ -404,51 +415,125 @@ export async function renderInspectionSheet(
     const visibleEdges: string[] = [];
     const edgeAnchors: { name: string; x: number; y: number; len: number; hot: boolean }[] = [];
 
-    for (const pass of [false, true]) {
-      if (!pass && !hiddenLines) continue;
-      for (const e of pr.edges) {
-        const isHotEdge = pass && hotEdges.has(e.name);
-        let bestLen = 0;
-        let bestMidX = 0;
-        let bestMidY = 0;
-        let hasVisible = false;
-
-        for (const piece of e.pieces) {
-          if (piece.ink === false || piece.visible !== pass) continue;
-          if (pass) hasVisible = true;
-          const pts = curvePoints(piece.curve);
-          let phase = 0;
-          let pieceLen = 0;
-          const segLens: number[] = [];
-          for (let k = 0; k + 1 < pts.length; k++) {
-            const sx0 = ox + X(pts[k][0]), sy0 = oy + Y(pts[k][1]);
-            const sx1 = ox + X(pts[k + 1][0]), sy1 = oy + Y(pts[k + 1][1]);
-            const segLen = Math.hypot(sx1 - sx0, sy1 - sy0);
-            segLens.push(segLen);
-            pieceLen += segLen;
-            phase = pass
-              ? rasterSegment(img, W, H, sx0, sy0, sx1, sy1, isHotEdge ? 2.4 : 1.6, isHotEdge ? 210 : 30, isHotEdge ? 32 : 32, isHotEdge ? 32 : 38, 0, phase)
-              : rasterSegment(img, W, H, sx0, sy0, sx1, sy1, 0.9, 150, 155, 165, 4, phase);
-          }
-          if (pass && !e.faceGuide && pieceLen > bestLen) {
-            bestLen = pieceLen;
-            let acc = 0;
-            const half = pieceLen / 2;
-            for (let k = 0; k < segLens.length; k++) {
-              if (acc + segLens[k] >= half && segLens[k] > 0) {
-                const frac = (half - acc) / segLens[k];
-                bestMidX = ox + X(pts[k][0] + (pts[k + 1][0] - pts[k][0]) * frac);
-                bestMidY = oy + Y(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * frac);
-                break;
+    if (clip) {
+      const depthBias = Math.max(0.15, mmPerPx * 2.5);
+      const project3 = (p: readonly [number, number, number]): [number, number, number] => [
+        X(p[0] * R[0] + p[1] * R[1] + p[2] * R[2]),
+        Y(p[0] * U[0] + p[1] * U[1] + p[2] * U[2]),
+        p[0] * T[0] + p[1] * T[1] + p[2] * T[2],
+      ];
+      const curveSteps = Math.max(12, segmentsPerQuarter * 4);
+      for (const pass of [false, true]) {
+        if (!pass && !hiddenLines) continue;
+        breps.forEach((brep, bi) => {
+          const prefix = options.prefixes?.[bi] ?? '';
+          for (const edge of brep.edges) {
+            const edgeName = prefix + (edge.name ?? edge.id);
+            const isHotEdge = pass && hotEdges.has(edgeName);
+            const [t0, t1] = curveDomain(edge.curve);
+            const steps = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2 ? 1 : curveSteps;
+            const pts3: [number, number, number][] = [];
+            for (let s = 0; s <= steps; s++) {
+              const t = s === steps ? t1 : t0 + ((t1 - t0) * s) / steps;
+              const p = evaluateCurve(edge.curve, t);
+              pts3.push([p[0], p[1], p[2]]);
+            }
+            let phase = 0;
+            let bestLen = 0;
+            let bestMidX = 0;
+            let bestMidY = 0;
+            let hasKept = false;
+            for (let k = 0; k + 1 < pts3.length; k++) {
+              const clipped = clipSegmentByPlane(pts3[k], pts3[k + 1], clip.nx, clip.ny, clip.nz, clip.offset);
+              if (!clipped) continue;
+              hasKept = true;
+              const a = project3(clipped[0]);
+              const b = project3(clipped[1]);
+              const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+              if (pass && segLen > bestLen) {
+                bestLen = segLen;
+                bestMidX = ox + (a[0] + b[0]) * 0.5;
+                bestMidY = oy + (a[1] + b[1]) * 0.5;
               }
-              acc += segLens[k];
+              phase = pass
+                ? rasterDepthTestedSegment(
+                  img, W, H, depth, cellSize, ox, oy,
+                  a[0], a[1], a[2], b[0], b[1], b[2],
+                  isHotEdge ? 2.4 : 1.5, isHotEdge ? 210 : 30, 32, isHotEdge ? 32 : 38,
+                  0, phase, depthBias, true,
+                )
+                : rasterDepthTestedSegment(
+                  img, W, H, depth, cellSize, ox, oy,
+                  a[0], a[1], a[2], b[0], b[1], b[2],
+                  0.9, 150, 155, 165, 4, phase, depthBias, false,
+                );
+            }
+            if (pass && hasKept) {
+              if (!visibleEdges.includes(edgeName)) visibleEdges.push(edgeName);
+              if (labelEdges && bestLen >= edgeLabelMinPixels) {
+                edgeAnchors.push({ name: edgeName, x: bestMidX, y: bestMidY, len: bestLen, hot: isHotEdge });
+              }
             }
           }
-        }
-        if (pass && hasVisible && !e.faceGuide) {
-          if (!visibleEdges.includes(e.name)) visibleEdges.push(e.name);
-          if (labelEdges && bestLen >= edgeLabelMinPixels) {
-            edgeAnchors.push({ name: e.name, x: bestMidX, y: bestMidY, len: bestLen, hot: isHotEdge });
+        });
+      }
+      // Stroke crisp section-cut boundary contours directly on the clip plane.
+      for (const [c0, c1] of cutSegments) {
+        const a = project3(c0);
+        const b = project3(c1);
+        rasterDepthTestedSegment(
+          img, W, H, depth, cellSize, ox, oy,
+          a[0], a[1], a[2], b[0], b[1], b[2],
+          1.7, 30, 32, 38, 0, 0, depthBias, true,
+        );
+      }
+    } else {
+      for (const pass of [false, true]) {
+        if (!pass && !hiddenLines) continue;
+        for (const e of pr.edges) {
+          const isHotEdge = pass && hotEdges.has(e.name);
+          let bestLen = 0;
+          let bestMidX = 0;
+          let bestMidY = 0;
+          let hasVisible = false;
+
+          for (const piece of e.pieces) {
+            if (piece.ink === false || piece.visible !== pass) continue;
+            if (pass) hasVisible = true;
+            const pts = curvePoints(piece.curve);
+            let phase = 0;
+            let pieceLen = 0;
+            const segLens: number[] = [];
+            for (let k = 0; k + 1 < pts.length; k++) {
+              const sx0 = ox + X(pts[k][0]), sy0 = oy + Y(pts[k][1]);
+              const sx1 = ox + X(pts[k + 1][0]), sy1 = oy + Y(pts[k + 1][1]);
+              const segLen = Math.hypot(sx1 - sx0, sy1 - sy0);
+              segLens.push(segLen);
+              pieceLen += segLen;
+              phase = pass
+                ? rasterSegment(img, W, H, sx0, sy0, sx1, sy1, isHotEdge ? 2.4 : 1.6, isHotEdge ? 210 : 30, isHotEdge ? 32 : 32, isHotEdge ? 32 : 38, 0, phase)
+                : rasterSegment(img, W, H, sx0, sy0, sx1, sy1, 0.9, 150, 155, 165, 4, phase);
+            }
+            if (pass && !e.faceGuide && pieceLen > bestLen) {
+              bestLen = pieceLen;
+              let acc = 0;
+              const half = pieceLen / 2;
+              for (let k = 0; k < segLens.length; k++) {
+                if (acc + segLens[k] >= half && segLens[k] > 0) {
+                  const frac = (half - acc) / segLens[k];
+                  bestMidX = ox + X(pts[k][0] + (pts[k + 1][0] - pts[k][0]) * frac);
+                  bestMidY = oy + Y(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * frac);
+                  break;
+                }
+                acc += segLens[k];
+              }
+            }
+          }
+          if (pass && hasVisible && !e.faceGuide) {
+            if (!visibleEdges.includes(e.name)) visibleEdges.push(e.name);
+            if (labelEdges && bestLen >= edgeLabelMinPixels) {
+              edgeAnchors.push({ name: e.name, x: bestMidX, y: bestMidY, len: bestLen, hot: isHotEdge });
+            }
           }
         }
       }
@@ -547,7 +632,7 @@ export async function renderInspectionSheet(
     "edges by the kernel's exact hidden-line projection: solid visible, thin dashed hidden",
     `face fill (${shading}) and labels from display tessellation; faces under ${labelMinPixels} px are listed but not labelled`,
   ];
-  if (clip) notes.push('raster surface preview clipped by inspection clipPlane (HLR edges remain uncut unless pre-split)');
+  if (clip) notes.push('surfaces and 3D edges clipped by inspection clipPlane with section-cut contours');
   if (hotFaces.size) notes.push('highlighted faces filled red, their labels ringed red');
   if (hotEdges.size) notes.push('highlighted edges stroked red, their labels ringed red');
 

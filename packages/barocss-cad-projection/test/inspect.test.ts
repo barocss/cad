@@ -68,3 +68,16 @@ test('inspectBreps supports single custom camera and is safely re-entrant under 
   assert.equal(sha(parB.png), sha(seqB.png), 'concurrent call B must match sequential output');
   assert.notEqual(sha(parA.png), sha(parB.png));
 });
+
+test('inspectBreps supports sixViews 3x2 sheet and validates camera/view limits (#2958)', async () => {
+  const breps = makePlateWithHole();
+  const res = await inspectBreps(breps, { sixViews: true, cellSize: 200, shading: 'shaded', labels: 'faces' });
+  assert.equal(res.width, 600);
+  assert.equal(res.height, 400);
+  assert.deepEqual(Object.keys(res.views), ['front', 'back', 'top', 'bottom', 'right', 'left']);
+
+  await assert.rejects(
+    () => inspectBreps(breps, { camera: { position: [0, 0, 100], target: [0, 0, 0], up: [0, 0, 1] } }),
+    /parallel/i,
+  );
+});

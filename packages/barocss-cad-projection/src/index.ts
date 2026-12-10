@@ -16,6 +16,8 @@ export {
   allViewsFor,
   isExtendedViewId,
   viewProjectionMatrix,
+  cameraToView,
+  type CameraViewInput,
   type Orientation,
   type ViewId,
   type PrincipalViewId,
