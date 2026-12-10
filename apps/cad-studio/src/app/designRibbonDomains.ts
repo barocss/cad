@@ -121,27 +121,200 @@ export const SOLID_TRANSFORM_SPLIT: RibbonSplitSpec = {
   ],
 };
 
+export type DomainRibbonItem = string | RibbonSplitSpec;
+
 export interface DomainRibbonGroup {
   readonly label: string;
   readonly ids: readonly string[];
+  readonly items?: readonly DomainRibbonItem[];
 }
+
+function collectRibbonItemIds(items: readonly DomainRibbonItem[]): readonly string[] {
+  const ids: string[] = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      ids.push(item);
+    } else {
+      ids.push(...item.menuIds);
+    }
+  }
+  return ids;
+}
+
+const SURFACE_CREATE_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'surface-sweep-split',
+    primaryId: 'surface-extrude',
+    label: 'Extrude Surface',
+    sectionTitle: 'Sweep & Loft Surfaces',
+    menuIds: ['surface-extrude', 'surface-revolve', 'surface-sweep', 'surface-loft'],
+  },
+  {
+    id: 'surface-patch-split',
+    primaryId: 'surface-patch',
+    label: 'Patch Surface',
+    sectionTitle: 'Patch & Ruled Surfaces',
+    menuIds: ['surface-patch', 'network-surface', 'ruled-surface'],
+  },
+  {
+    id: 'surface-blend-split',
+    primaryId: 'offset-surface',
+    label: 'Offset & Blend',
+    sectionTitle: 'Offset, Band & Blend',
+    menuIds: ['offset-surface', 'band-surface', 'blend-surface'],
+  },
+];
+
+const SURFACE_EDIT_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'surface-trim-split',
+    primaryId: 'trim-surface',
+    label: 'Trim Surface',
+    sectionTitle: 'Trim, Extend & Split',
+    menuIds: ['trim-surface', 'untrim-surface', 'extend-surface', 'split-face', 'reverse-surface'],
+  },
+  {
+    id: 'surface-sew-split',
+    primaryId: 'sew',
+    label: 'Sew & Cap',
+    sectionTitle: 'Sew, Unstitch & Cap',
+    menuIds: ['sew', 'unstitch-surface', 'cap-surface'],
+  },
+  {
+    id: 'surface-solidify-split',
+    primaryId: 'thicken',
+    label: 'Solidify',
+    sectionTitle: 'Thicken & Solidify',
+    menuIds: ['thicken', 'boundary-fill'],
+  },
+];
+
+const SHEET_BEND_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'sheet-flange-split',
+    primaryId: 'sheet-flange',
+    label: 'Flanges',
+    sectionTitle: 'Flanges',
+    menuIds: ['sheet-flange', 'sheet-path-flange', 'sheet-lofted-flange'],
+  },
+  {
+    id: 'sheet-bend-split',
+    primaryId: 'sheet-bend',
+    label: 'Bends & Hems',
+    sectionTitle: 'Bends, Hems & Jogs',
+    menuIds: ['sheet-bend', 'sheet-hem', 'sheet-jog'],
+  },
+  {
+    id: 'sheet-gusset-split',
+    primaryId: 'sheet-gusset',
+    label: 'Gusset & Relief',
+    sectionTitle: 'Gussets & Corner Reliefs',
+    menuIds: ['sheet-gusset', 'sheet-corner-relief'],
+  },
+];
+
+const SHEET_FORM_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'sheet-stamp-split',
+    primaryId: 'sheet-bead',
+    label: 'Stamps & Guides',
+    sectionTitle: 'Beads, Dimples & Guides',
+    menuIds: ['sheet-bead', 'sheet-dimple', 'sheet-half-shear', 'sheet-card-guide'],
+  },
+  {
+    id: 'sheet-punch-split',
+    primaryId: 'sheet-louver',
+    label: 'Punches & Lances',
+    sectionTitle: 'Louvers, Lances & Punches',
+    menuIds: ['sheet-louver', 'sheet-bridge-lance', 'sheet-extruded-hole', 'sheet-knockout', 'sheet-perforate'],
+  },
+];
+
+const SHEET_JOINERY_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'sheet-joinery-split',
+    primaryId: 'tab-and-slot',
+    label: 'Joinery',
+    sectionTitle: 'Sheet Joinery',
+    menuIds: ['tab-and-slot', 'finger-joint', 'dogbone'],
+  },
+];
+
+const PLASTIC_ENCLOSURE_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'plastic-ribs-split',
+    primaryId: 'rib',
+    label: 'Ribs & Rests',
+    sectionTitle: 'Ribs, Webs & Rests',
+    menuIds: ['rib', 'web', 'crush-rib', 'plastic-rest'],
+  },
+  {
+    id: 'plastic-boss-split',
+    primaryId: 'mounting-boss',
+    label: 'Boss & Lip',
+    sectionTitle: 'Bosses & Lip / Groove',
+    menuIds: ['mounting-boss', 'lip-groove'],
+  },
+  {
+    id: 'plastic-snap-split',
+    primaryId: 'snap-fit',
+    label: 'Snap-Fits',
+    sectionTitle: 'Snap-Fits',
+    menuIds: ['snap-fit', 'snap-groove'],
+  },
+];
+
+const PLASTIC_OPENINGS_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'plastic-vent-split',
+    primaryId: 'vent',
+    label: 'Vents & Hinges',
+    sectionTitle: 'Vents & Living Hinges',
+    menuIds: ['vent', 'living-hinge'],
+  },
+  {
+    id: 'plastic-cutout-split',
+    primaryId: 'panel-cutout',
+    label: 'Cutouts & Traps',
+    sectionTitle: 'Cutouts, Keyholes & Nut Traps',
+    menuIds: ['panel-cutout', 'keyhole-slot', 'captive-nut-slot'],
+  },
+  {
+    id: 'plastic-port-split',
+    primaryId: 'connector',
+    label: 'Ports & Seals',
+    sectionTitle: 'Connectors & O-Ring Glands',
+    menuIds: ['connector', 'oring-gland'],
+  },
+];
+
+const PLASTIC_DETAIL_ITEMS: readonly DomainRibbonItem[] = [
+  {
+    id: 'plastic-text-split',
+    primaryId: 'text-relief',
+    label: 'Text & Profile Relief',
+    sectionTitle: 'Text & Profile Relief',
+    menuIds: ['text-relief', 'profile-relief', 'explode-text'],
+  },
+  'cylindrical-wrap',
+];
 
 export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' | 'parts'>, readonly DomainRibbonGroup[]> = {
   surface: [
-    { label: 'Create', ids: ['surface-extrude', 'surface-revolve', 'surface-sweep', 'surface-loft', 'surface-patch', 'offset-surface', 'ruled-surface', 'band-surface', 'blend-surface', 'network-surface'] },
-    { label: 'Edit', ids: ['trim-surface', 'untrim-surface', 'extend-surface', 'split-face', 'reverse-surface', 'sew', 'unstitch-surface', 'cap-surface', 'thicken', 'boundary-fill'] },
+    { label: 'Create', ids: collectRibbonItemIds(SURFACE_CREATE_ITEMS), items: SURFACE_CREATE_ITEMS },
+    { label: 'Edit', ids: collectRibbonItemIds(SURFACE_EDIT_ITEMS), items: SURFACE_EDIT_ITEMS },
     { label: 'Detail', ids: ['surface-emboss', 'project-curve'] },
   ],
   sheet: [
     { label: 'Base', ids: ['sheet-plate', 'sheet-profile', 'sheet-convert'] },
-    { label: 'Bend', ids: ['sheet-flange', 'sheet-bend', 'sheet-hem', 'sheet-jog', 'sheet-path-flange', 'sheet-lofted-flange', 'sheet-gusset', 'sheet-corner-relief'] },
-    { label: 'Form', ids: ['sheet-bead', 'sheet-louver', 'sheet-bridge-lance', 'sheet-extruded-hole', 'sheet-knockout', 'sheet-card-guide', 'sheet-half-shear', 'sheet-dimple', 'sheet-perforate'] },
-    { label: 'Joinery', ids: ['tab-and-slot', 'finger-joint', 'dogbone'] },
+    { label: 'Bend', ids: collectRibbonItemIds(SHEET_BEND_ITEMS), items: SHEET_BEND_ITEMS },
+    { label: 'Form', ids: collectRibbonItemIds(SHEET_FORM_ITEMS), items: SHEET_FORM_ITEMS },
+    { label: 'Joinery', ids: collectRibbonItemIds(SHEET_JOINERY_ITEMS), items: SHEET_JOINERY_ITEMS },
   ],
   plastic: [
-    { label: 'Enclosure', ids: ['rib', 'web', 'lip-groove', 'snap-fit', 'snap-groove', 'mounting-boss', 'crush-rib', 'plastic-rest'] },
-    { label: 'Openings', ids: ['vent', 'living-hinge', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'connector', 'oring-gland'] },
-    { label: 'Detail', ids: ['text-relief', 'cylindrical-wrap', 'profile-relief', 'explode-text'] },
+    { label: 'Enclosure', ids: collectRibbonItemIds(PLASTIC_ENCLOSURE_ITEMS), items: PLASTIC_ENCLOSURE_ITEMS },
+    { label: 'Openings', ids: collectRibbonItemIds(PLASTIC_OPENINGS_ITEMS), items: PLASTIC_OPENINGS_ITEMS },
+    { label: 'Detail', ids: collectRibbonItemIds(PLASTIC_DETAIL_ITEMS), items: PLASTIC_DETAIL_ITEMS },
   ],
   mesh: [
     { label: 'Reverse', ids: ['convert-mesh-to-cad', 'fit-mesh-section', 'decimate'] },
@@ -191,9 +364,64 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
   },
 ];
 
-export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob', 'handwheel', 'eye-bolt', 'shaft-collar', 't-slot-nut', 'clevis-fork', 'pillow-block'] as const;
-export const PARTS_MECHANISM_IDS = ['spring', 'cam', 'ratchet-wheel', 'geneva-wheel', 'bellcrank', 'turnbuckle', 'jaw-coupling'] as const;
-export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
+export const PARTS_HARDWARE_SPLITS: readonly RibbonSplitSpec[] = [
+  {
+    id: 'parts-bearing',
+    primaryId: 'bearing',
+    label: 'Bearings & Pins',
+    sectionTitle: 'Bearings & Pins',
+    menuIds: ['bearing', 'pin', 'pillow-block'],
+  },
+  {
+    id: 'parts-fastener',
+    primaryId: 'fastener',
+    label: 'Fasteners & Anchors',
+    sectionTitle: 'Fasteners & Anchors',
+    menuIds: ['fastener', 'eye-bolt', 't-slot-nut'],
+  },
+  {
+    id: 'parts-handles',
+    primaryId: 'lobed-knob',
+    label: 'Knobs & Handwheels',
+    sectionTitle: 'Knobs & Handwheels',
+    menuIds: ['lobed-knob', 'handwheel'],
+  },
+  {
+    id: 'parts-mounts',
+    primaryId: 'mount',
+    label: 'Mounts & Flanges',
+    sectionTitle: 'Mounts, Flanges & Collars',
+    menuIds: ['mount', 'pipe-flange', 'shaft-collar', 'clevis-fork'],
+  },
+];
+
+export const PARTS_MECHANISM_SPLITS: readonly RibbonSplitSpec[] = [
+  {
+    id: 'parts-spring',
+    primaryId: 'spring',
+    label: 'Springs & Cams',
+    sectionTitle: 'Springs & Cams',
+    menuIds: ['spring', 'cam'],
+  },
+  {
+    id: 'parts-indexing',
+    primaryId: 'ratchet-wheel',
+    label: 'Indexing Wheels',
+    sectionTitle: 'Indexing Wheels',
+    menuIds: ['ratchet-wheel', 'geneva-wheel'],
+  },
+  {
+    id: 'parts-linkages',
+    primaryId: 'bellcrank',
+    label: 'Linkages & Couplings',
+    sectionTitle: 'Linkages & Couplings',
+    menuIds: ['bellcrank', 'turnbuckle', 'jaw-coupling'],
+  },
+];
+
+export const PARTS_HARDWARE_IDS: readonly string[] = PARTS_HARDWARE_SPLITS.flatMap(s => s.menuIds);
+export const PARTS_MECHANISM_IDS: readonly string[] = PARTS_MECHANISM_SPLITS.flatMap(s => s.menuIds);
+export const PARTS_DIRECT_IDS: readonly string[] = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS];
 
 /** Concise display labels for stacked 2-tier ribbon tiles (accessible aria-label keeps full command.label). */
 export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {

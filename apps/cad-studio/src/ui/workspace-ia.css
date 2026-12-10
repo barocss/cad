@@ -347,6 +347,16 @@
   opacity: 1;
 }
 
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-command-viewport {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  height: 84px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-command-row {
   display: flex;
   flex-direction: row;
@@ -355,8 +365,130 @@
   flex: 1 1 auto;
   height: 84px;
   padding: 4px 10px 2px;
-  overflow: visible;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   min-width: 0;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-command-row::-webkit-scrollbar {
+  display: none;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-btn {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 12;
+  width: 28px;
+  border: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-left {
+  left: 0;
+  background: linear-gradient(to right, var(--panel-solid) 64%, transparent);
+  border-right: 1px solid var(--line-soft);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-right {
+  right: 0;
+  background: linear-gradient(to left, var(--panel-solid) 64%, transparent);
+  border-left: 1px solid var(--line-soft);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-btn:hover {
+  color: var(--accent);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-left:hover {
+  background: linear-gradient(to right, var(--panel-solid) 78%, rgba(255, 255, 255, 0.04));
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-scroll-right:hover {
+  background: linear-gradient(to left, var(--panel-solid) 78%, rgba(255, 255, 255, 0.04));
+}
+
+/* Portal-rendered ribbon dropdown menus (never clipped by horizontal ribbon scrolling) */
+.ribbon-portal-menu.rail-sublist.ribbon-dropdown {
+  position: fixed;
+  z-index: 1200;
+  margin: 0;
+  min-width: 224px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-theme='light'] .ribbon-portal-menu.rail-sublist.ribbon-dropdown {
+  box-shadow: 0 12px 32px rgba(20, 30, 45, 0.16);
+}
+
+.ribbon-portal-menu.ribbon-dropdown-grid {
+  min-width: 316px;
+}
+
+.ribbon-portal-menu .ribbon-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
+}
+
+.ribbon-portal-menu .tool.model-command {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  gap: 7px;
+  border-radius: 6px;
+  font: 500 11.5px var(--sans);
+  white-space: nowrap;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.ribbon-portal-menu .tool-btn-label {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.ribbon-portal-menu .kbd {
+  margin-left: auto;
+  font-size: 9.5px;
+  height: 16px;
+  padding: 0 4px;
+  opacity: 0.72;
+}
+
+.ribbon-portal-menu .ribbon-menu-section {
+  padding: 5px 8px 3px;
+  font: 600 9.5px/1 var(--sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ribbon-portal-menu .ribbon-menu-section:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-group {
