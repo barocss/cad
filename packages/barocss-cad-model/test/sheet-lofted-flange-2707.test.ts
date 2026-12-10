@@ -37,17 +37,34 @@ test('Sheet -> Bend -> Lofted Flange builds parametric square-to-round transitio
   assert.equal(ev1.bodies[0].sheet?.thickness, 1.5);
   assert.ok(ev1.bodies[0].mesh.faces.length >= 48, 'expected faceted transition faces');
 
-  // Live Inspector edit: switch to formed + closed seam (seamGap = 0)
-  const fields = editFields(doc1.nodes, lfIdx);
+  // Live Inspector edit: switch to formed + closed seam (seamGap = 0) + edit Height, Base width, and Top Ø (#2748)
+  const fields = editFields(doc1.nodes, lfIdx, {});
   const formingField = fields.find(f => f.key === 'forming');
   const seamField = fields.find(f => f.key === 'seamGap');
+  const heightField = fields.find(f => f.key === 'height');
+  const baseWField = fields.find(f => f.key === 'baseW');
+  const topDField = fields.find(f => f.key === 'topD');
   assert.ok(formingField && formingField.kind === 'choice', 'forming choice field present');
   assert.ok(seamField && seamField.kind === 'number', 'seamGap number field present');
+  assert.ok(heightField && heightField.kind === 'number', 'height number field present (#2748)');
+  assert.ok(baseWField && baseWField.kind === 'number', 'baseW number field present (#2748)');
+  assert.ok(topDField && topDField.kind === 'number', 'topD number field present (#2748)');
+  assert.equal(heightField.get(doc1.nodes), 45);
+  assert.equal(baseWField.get(doc1.nodes), 60);
+  assert.equal(topDField.get(doc1.nodes), 36);
 
-  const nodes2 = formingField.set(doc1.nodes, 'formed');
-  const nodes3 = seamField.set(nodes2, 0);
-  const doc2 = { ...doc1, nodes: nodes3 };
+  let nodes2 = formingField.set(doc1.nodes, 'formed');
+  nodes2 = seamField.set(nodes2, 0);
+  nodes2 = heightField.set(nodes2, 55);
+  nodes2 = topDField.set(nodes2, 44);
+  const doc2 = { ...doc1, nodes: nodes2 };
   assert.equal(featureLabel(doc2.nodes[lfIdx], lfIdx, doc2.nodes), 'Lofted Flange T1.5 · Formed');
+  assert.equal(heightField.get(doc2.nodes), 55);
+  assert.equal(topDField.get(doc2.nodes), 44);
   const ev2 = evaluateDoc(doc2, 0);
   assert.equal(ev2.ok, true, ev2.ok ? '' : JSON.stringify(ev2.error));
+  if (ev2.ok) {
+    const bb = ev2.bodies[0].mesh.bounds;
+    assert.ok(Math.abs((bb.max[2] - bb.min[2]) - 55) < 0.5, `expected updated height ~55 mm, got ${bb.max[2] - bb.min[2]}`);
+  }
 });

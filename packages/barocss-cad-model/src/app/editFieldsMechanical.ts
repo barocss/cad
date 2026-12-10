@@ -921,6 +921,131 @@ export function editFieldsMechanical(
     }
     case 'sheet-lofted-flange': {
       type LF = Extract<ModelNode, { kind: 'sheet-lofted-flange' }>;
+      type SK = Extract<ModelNode, { kind: 'sketch' }>;
+      const skAIdx = node.sketchA;
+      const skBIdx = node.sketchB;
+      const skA = nodes[skAIdx];
+      const skB = nodes[skBIdx];
+      const sketchZ = (s: SK): number | null => {
+        if (!s.plane) return 0;
+        const nrm = s.plane.normal;
+        return Math.abs(nrm[0]) < 1e-6 && Math.abs(nrm[1]) < 1e-6 && Math.abs(Math.abs(nrm[2]) - 1) < 1e-6
+          ? s.plane.origin[2]
+          : null;
+      };
+      if (skA?.kind === 'sketch' && skB?.kind === 'sketch') {
+        const zA0 = sketchZ(skA);
+        const zB0 = sketchZ(skB);
+        if (zA0 !== null && zB0 !== null) {
+          const sign = zB0 >= zA0 ? 1 : -1;
+          out.push({
+            kind: 'number', key: 'height', label: 'Height', unit: 'mm',
+            get: n => {
+              const a = n[skAIdx], b = n[skBIdx];
+              if (a?.kind !== 'sketch' || b?.kind !== 'sketch') return 45;
+              const za = sketchZ(a) ?? 0, zb = sketchZ(b) ?? 0;
+              return Math.abs(zb - za);
+            },
+            set: (n, v) => {
+              const a = n[skAIdx], b = n[skBIdx];
+              if (a?.kind !== 'sketch' || b?.kind !== 'sketch') return [...n];
+              const za = sketchZ(a) ?? 0;
+              const h = Math.max(2, v);
+              const prevPlane = b.plane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+              return replace(n, skBIdx, {
+                ...b,
+                plane: { ...prevPlane, origin: [prevPlane.origin[0], prevPlane.origin[1], za + sign * h] },
+              });
+            },
+          });
+        }
+        if (skA.profile === 'circle') {
+          out.push({
+            kind: 'number', key: 'baseW', label: 'Base Ø', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const a = n[skAIdx];
+              return a?.kind === 'sketch' && a.profile === 'circle' ? 2 * ctx.num(a.radius) : 60;
+            },
+            set: (n, v) => {
+              const a = n[skAIdx];
+              if (a?.kind !== 'sketch' || a.profile !== 'circle') return [...n];
+              return replace(n, skAIdx, { ...a, radius: Math.max(2, v / 2) });
+            },
+          });
+        } else if (skA.profile === 'rectangle') {
+          out.push({
+            kind: 'number', key: 'baseW', label: 'Base width', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const a = n[skAIdx];
+              return a?.kind === 'sketch' && a.profile === 'rectangle' ? Math.abs(ctx.num(a.max[0]) - ctx.num(a.min[0])) : 60;
+            },
+            set: (n, v, ctx = EMPTY_DIM_CONTEXT) => {
+              const a = n[skAIdx];
+              if (a?.kind !== 'sketch' || a.profile !== 'rectangle') return [...n];
+              const cx = (ctx.num(a.min[0]) + ctx.num(a.max[0])) / 2;
+              const half = Math.max(2, v / 2);
+              return replace(n, skAIdx, { ...a, min: [cx - half, a.min[1]], max: [cx + half, a.max[1]] });
+            },
+          });
+          out.push({
+            kind: 'number', key: 'baseD', label: 'Base depth', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const a = n[skAIdx];
+              return a?.kind === 'sketch' && a.profile === 'rectangle' ? Math.abs(ctx.num(a.max[1]) - ctx.num(a.min[1])) : 60;
+            },
+            set: (n, v, ctx = EMPTY_DIM_CONTEXT) => {
+              const a = n[skAIdx];
+              if (a?.kind !== 'sketch' || a.profile !== 'rectangle') return [...n];
+              const cy = (ctx.num(a.min[1]) + ctx.num(a.max[1])) / 2;
+              const half = Math.max(2, v / 2);
+              return replace(n, skAIdx, { ...a, min: [a.min[0], cy - half], max: [a.max[0], cy + half] });
+            },
+          });
+        }
+        if (skB.profile === 'circle') {
+          out.push({
+            kind: 'number', key: 'topD', label: 'Top Ø', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const b = n[skBIdx];
+              return b?.kind === 'sketch' && b.profile === 'circle' ? 2 * ctx.num(b.radius) : 36;
+            },
+            set: (n, v) => {
+              const b = n[skBIdx];
+              if (b?.kind !== 'sketch' || b.profile !== 'circle') return [...n];
+              return replace(n, skBIdx, { ...b, radius: Math.max(2, v / 2) });
+            },
+          });
+        } else if (skB.profile === 'rectangle') {
+          out.push({
+            kind: 'number', key: 'topD', label: 'Top width', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const b = n[skBIdx];
+              return b?.kind === 'sketch' && b.profile === 'rectangle' ? Math.abs(ctx.num(b.max[0]) - ctx.num(b.min[0])) : 36;
+            },
+            set: (n, v, ctx = EMPTY_DIM_CONTEXT) => {
+              const b = n[skBIdx];
+              if (b?.kind !== 'sketch' || b.profile !== 'rectangle') return [...n];
+              const cx = (ctx.num(b.min[0]) + ctx.num(b.max[0])) / 2;
+              const half = Math.max(2, v / 2);
+              return replace(n, skBIdx, { ...b, min: [cx - half, b.min[1]], max: [cx + half, b.max[1]] });
+            },
+          });
+          out.push({
+            kind: 'number', key: 'topDepth', label: 'Top depth', unit: 'mm',
+            get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+              const b = n[skBIdx];
+              return b?.kind === 'sketch' && b.profile === 'rectangle' ? Math.abs(ctx.num(b.max[1]) - ctx.num(b.min[1])) : 36;
+            },
+            set: (n, v, ctx = EMPTY_DIM_CONTEXT) => {
+              const b = n[skBIdx];
+              if (b?.kind !== 'sketch' || b.profile !== 'rectangle') return [...n];
+              const cy = (ctx.num(b.min[1]) + ctx.num(b.max[1])) / 2;
+              const half = Math.max(2, v / 2);
+              return replace(n, skBIdx, { ...b, min: [b.min[0], cy - half], max: [b.max[0], cy + half] });
+            },
+          });
+        }
+      }
       out.push({
         kind: 'choice', key: 'forming', label: 'Forming',
         options: SHEET_LOFTED_FORMING_CHOICE_OPTIONS,
