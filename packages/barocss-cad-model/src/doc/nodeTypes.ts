@@ -1203,6 +1203,18 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       angle?: number;
     }
   | {
+      kind: 'sheet-lance-tab';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      length: Dim;
+      width: Dim;
+      bendAngle?: number;
+      holeDiameter?: Dim;
+      direction?: 'up' | 'down';
+      angle?: number;
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;

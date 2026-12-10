@@ -967,6 +967,19 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.direction !== undefined ? { direction: node.direction } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
     };
+    case 'sheet-lance-tab': return {
+      ...at,
+      kind: 'sheet-lance-tab',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      length: structuredClone(node.length),
+      width: structuredClone(node.width),
+      ...(node.bendAngle !== undefined ? { bendAngle: node.bendAngle } : {}),
+      ...(node.holeDiameter !== undefined ? { holeDiameter: structuredClone(node.holeDiameter) } : {}),
+      ...(node.direction !== undefined ? { direction: node.direction } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+    };
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',

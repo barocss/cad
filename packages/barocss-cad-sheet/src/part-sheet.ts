@@ -17,6 +17,7 @@ import { buildSheetDimple, type SheetDimpleShape } from './sheet-dimple.js';
 import { buildSheetConvert } from './sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from './sheet-gusset.js';
 import { buildSheetHalfShearTools, type SheetHalfShearDirection, type SheetHalfShearShape } from './sheet-half-shear.js';
+import { buildSheetLanceTabTools, type SheetLanceTabDirection } from './sheet-lance-tab.js';
 import {
   buildSheetLoftedFlange, SheetLoftedFlangeError,
   type LoftedFlangeForming, type LoftedFlangeSide,
@@ -819,6 +820,48 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         const check = checkBrep(outBrep, { strict: true });
         if (!check.valid || outBrep.bodies.length !== 1) {
           fail('GEOMETRY', `sheet-half-shear did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
+      };
+    }
+    case 'sheet-lance-tab': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet lance tab takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const bendAngle = f.bendAngle === undefined ? 90 : Number(f.bendAngle);
+      if (!Number.isFinite(bendAngle)) fail('PARAMETER', 'sheet-lance-tab bendAngle must be a finite number');
+      const holeDiameter = f.holeDiameter === undefined ? 3.2 : dim(f.holeDiameter as CadPartDim, 'holeDiameter', false);
+      const direction = (f.direction ?? 'up') as SheetLanceTabDirection;
+      if (direction !== 'up' && direction !== 'down') {
+        fail('PARAMETER', `sheet-lance-tab direction must be up or down (got ${String(direction)})`);
+      }
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-lance-tab angle must be a finite number');
+      return () => {
+        const brep = brepOf({ solid: p.solid }, at);
+        const frame = resolveEnclosureFaceFrame(brep, f.face as string, fail);
+        const tools = buildSheetLanceTabTools(
+          frame,
+          { center, length, width, bendAngle, holeDiameter, direction, angleDeg, sheetThickness: sheet.thickness },
+          at,
+          fail,
+        );
+        let acc: Solid = p.solid;
+        for (let i = 0; i < tools.cutters.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.cutters[i] }, 'difference', `${at}_ltc${i}`);
+        }
+        for (let i = 0; i < tools.additions.length; i++) {
+          acc = boolean(acc, { kind: 'brep', brep: tools.additions[i] }, 'union', `${at}_lta${i}`);
+        }
+        const outBrep = brepOf({ solid: acc }, at);
+        const check = checkBrep(outBrep, { strict: true });
+        if (!check.valid || outBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `sheet-lance-tab did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: acc, sheet }] };
       };
