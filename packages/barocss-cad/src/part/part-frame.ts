@@ -6,6 +6,7 @@ import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type Wel
 import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from '../frame-sheet/frame-base-plate.js';
 import { buildFrameLugSolids, type FrameLugStyle } from '../frame-sheet/frame-lug.js';
 import { buildFrameClampSolid, type FrameClampStyle } from '../frame-sheet/frame-clamp.js';
+import { buildFrameSplicePlate, type FrameSpliceBoltRows } from '../frame-sheet/frame-splice.js';
 import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
 import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -236,6 +237,64 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         const check = checkBrep(unitedBrep, { strict: true });
         if (!check.valid || unitedBrep.bodies.length !== 1) {
           fail('GEOMETRY', `frame-base-plate union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: plateSolid }] }] };
+      };
+    }
+
+    case 'frame-splice': {
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'frame-splice requires a planar face name');
+      const center = xy(f.center as readonly [CadPartDim, CadPartDim], 'center');
+      const length = dim(f.length as CadPartDim, 'length', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const chamfer = f.chamfer === undefined ? 4 : dim(f.chamfer as CadPartDim, 'chamfer');
+      const boltDiameter = dim(f.boltDiameter as CadPartDim, 'boltDiameter', true);
+      const boltsPerSide = f.boltsPerSide === undefined ? 2 : Number(f.boltsPerSide);
+      const boltRows = (f.boltRows === undefined ? 2 : Number(f.boltRows)) as FrameSpliceBoltRows;
+      const seamSpan = f.seamSpan === undefined ? 32 : dim(f.seamSpan as CadPartDim, 'seamSpan', true);
+      const boltPitch = f.boltPitch === undefined ? 24 : dim(f.boltPitch as CadPartDim, 'boltPitch', boltsPerSide > 1);
+      const rowGauge = f.rowGauge === undefined ? 24 : dim(f.rowGauge as CadPartDim, 'rowGauge', boltRows === 2);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-splice angle must be a finite number');
+      const join = f.join === true;
+
+      let source: Part;
+      if (join) {
+        const picked = solids(f.target, 'target');
+        if (picked.length !== 1) fail('REFERENCE', 'frame-splice target must be one nonempty solid');
+        source = picked[0];
+      } else {
+        const looked = ref(f.target, 'target');
+        if (looked.result.kind !== 'solid') return fail('REFERENCE', `frame-splice target: ${looked.id} is a ${looked.result.kind}, not a solid`);
+        const parts = looked.part === null ? looked.result.parts : [looked.result.parts[looked.part]];
+        if (parts.length !== 1 || empty(parts[0].solid)) fail('REFERENCE', 'frame-splice target must resolve to one nonempty solid');
+        source = parts[0];
+      }
+
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'frame-splice target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const plateBrep = buildFrameSplicePlate(
+          frame,
+          { center, length, width, thickness, chamfer, boltDiameter, boltsPerSide, boltRows, seamSpan, boltPitch, rowGauge, angleDeg, embed },
+          at,
+          fail,
+        );
+        const plateSolid: Solid = { kind: 'brep', brep: plateBrep };
+        if (!join) {
+          return { kind: 'solid', parts: [{ solid: plateSolid }] };
+        }
+        const united = boolean(source.solid, plateSolid, 'union', `${at}_splice`);
+        const unitedBrep = brepOf({ solid: united }, at);
+        const check = checkBrep(unitedBrep, { strict: true });
+        if (!check.valid || unitedBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `frame-splice union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: plateSolid }] }] };
       };

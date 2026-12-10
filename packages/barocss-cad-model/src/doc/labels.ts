@@ -341,6 +341,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const style = node.style === 'p-clip' ? 'P-clip' : 'U-strap';
       return `Tube clamp ${style} Ø${n(node.tubeDiameter)} × ${n(node.bandWidth)}`;
     }
+    case 'frame-splice': {
+      const bolts = 2 * (node.boltsPerSide ?? 2) * (node.boltRows ?? 2);
+      return `Splice plate ${n(node.length)} × ${n(node.width)} (${bolts}×Ø${n(node.boltDiameter)})`;
+    }
     case 'weld-bead': {
       const on = 'member' in node.on ? `member ${node.on.member + 1}'s ${node.on.end}`
         : 'gusset' in node.on ? `gusset n${node.on.gusset}` : `cap n${node.on.cap}`;

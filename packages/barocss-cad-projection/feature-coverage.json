@@ -136,6 +136,7 @@
     "sheet-knockout": "test/sheet-knockout.test.ts",
     "snap-groove": "test/snap-groove.test.ts",
     "frame-lug": "test/frame-lug.test.ts",
+    "frame-splice": "test/frame-splice.test.ts",
     "pipe-flange": "test/pipe-flange.test.ts",
     "keyhole-slot": "test/keyhole-slot.test.ts",
     "lobed-knob": "test/lobed-knob.test.ts",

@@ -310,6 +310,25 @@ export interface FrameClampNode {
   join?: boolean;
 }
 
+export interface FrameSpliceNode {
+  kind: 'frame-splice';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  length: Dim;
+  width: Dim;
+  thickness: Dim;
+  chamfer?: Dim;
+  boltDiameter: Dim;
+  boltsPerSide?: number;
+  boltRows?: 1 | 2;
+  seamSpan?: Dim;
+  boltPitch?: Dim;
+  rowGauge?: Dim;
+  angle?: number;
+  join?: boolean;
+}
+
 export interface PipeFlangeNode {
   kind: 'pipe-flange';
   style?: 'slip-on' | 'weld-neck' | 'blind';
@@ -1075,6 +1094,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | FrameBasePlateNode
   | FrameLugNode
   | FrameClampNode
+  | FrameSpliceNode
   | PipeFlangeNode
   | LobedKnobNode
   | RatchetWheelNode

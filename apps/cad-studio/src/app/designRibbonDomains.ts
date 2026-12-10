@@ -148,7 +148,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
   frames: [
     { label: 'Sketch', ids: ['sketch3d'] },
     { label: 'Members', ids: ['frame', 'frame-member'] },
-    { label: 'Connections', ids: ['gusset', 'end-cap', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'weld-bead'] },
+    { label: 'Connections', ids: ['gusset', 'end-cap', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'weld-bead'] },
   ],
   subd: [
     { label: 'Primitives', ids: ['subd-box', 'subd-sphere', 'subd-cylinder', 'subd-cone', 'subd-torus', 'subd-tube', 'subd-plane', 'subd-from-body'] },
@@ -251,6 +251,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'frame-base-plate': 'Base Plate',
   'frame-lug': 'Lug',
   'frame-clamp': 'Clamp',
+  'frame-splice': 'Splice',
   web: 'Web',
   connector: 'Connector',
   'oring-gland': 'O-Ring',
