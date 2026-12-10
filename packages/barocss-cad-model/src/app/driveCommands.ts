@@ -103,10 +103,11 @@ const BELT_CHAIN_FIELDS: readonly Field[] = [
 ];
 const EMPTY_FIELDS: readonly Field[] = [];
 const BELT_DEFAULTS = { links: 'whole', snap: 'move' } as const;
+const NO_BELT_WHEELS = no('Pick two sprockets (or two pulleys) made for one chain or belt row.');
 const beltCommand: Command = {
   id: 'belt-drive', label: 'Belt or chain', icon: 'cad-belt', group: 'create', keywords: 'belt chain drive',
   hint: 'A belt or chain on the two picked wheels of one row, as a band about its pitch path: its length 2C cos β + (π + 2β)R + (π − 2β)r; a chain rounded to whole links, the second sprocket moved to the distance they need (or left, with a warning)',
-  available: ctx => pickedWheels(ctx) ? ok : no('Pick two sprockets (or two pulleys) made for one chain or belt row.'),
+  available: ctx => pickedWheels(ctx) ? ok : NO_BELT_WHEELS,
   fields: ctx => pickedWheels(ctx)?.row.kind === 'chain' ? BELT_CHAIN_FIELDS : EMPTY_FIELDS,
   defaults: () => BELT_DEFAULTS,
   build: (ctx, v) => {

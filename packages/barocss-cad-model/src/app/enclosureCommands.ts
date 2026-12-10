@@ -87,6 +87,23 @@ function defaultVentDimensions(picked: SelectedPlanarFace | null): { width: numb
 
 const ok = { ok: true } as const;
 const no = (reason: string) => ({ ok: false as const, reason });
+const MOUNTING_BOSS_NO_FACE = no('Select one planar face to place the mounting boss on.');
+const LIP_GROOVE_NO_FACE = no('Select the open rim face of a shelled enclosure body.');
+const SNAP_FIT_NO_FACE = no('Select one planar face to mount the snap-fit hook on.');
+const VENT_NO_FACE = no('Select one planar face to cut the vent grill into.');
+const WEB_NO_FACE = no('Select one planar face (e.g. an enclosure floor or plate face) to build a stiffening rib web on.');
+const PLASTIC_REST_NO_FACE = no('Select one planar face to place the rest pad on.');
+const WEB_DEFAULTS: Values = {
+  pattern: 'grid',
+  rows: 2,
+  columns: 2,
+  spokeCount: 6,
+  ribThickness: 1.6,
+  height: 8,
+  draft: 0,
+  margin: 0,
+  angle: 0,
+};
 
 type HeatSetInsertPresetId = 'm2' | 'm2.5' | 'm3' | 'm4' | 'm5';
 interface HeatSetInsertPreset {
@@ -155,7 +172,7 @@ export const mountingBossCommand: Command = {
   group: 'create',
   keywords: 'boss standoff screw mount enclosure injection dfm rib pilot hole heat set insert m2 m3 m4 m5 brass',
   hint: 'Add a parametric screw or heat-set insert mounting boss (M2–M5 presets or custom) with pilot hole, draft, and radial stiffening ribs',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to place the mounting boss on.'),
+  available: ctx => selectedPlanarFace(ctx) ? ok : MOUNTING_BOSS_NO_FACE,
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
     return {
@@ -276,7 +293,7 @@ const lipGrooveCommand: Command = {
   group: 'modify',
   keywords: 'lip groove rim flange mating shell enclosure housing step rabbet dfm',
   hint: 'Create a stepped mating lip or rabbet groove around the open rim of a shelled enclosure half',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select the open rim face of a shelled enclosure body.'),
+  available: ctx => selectedPlanarFace(ctx) ? ok : LIP_GROOVE_NO_FACE,
   defaults: () => LIP_GROOVE_DEFAULTS,
   fields: () => LIP_GROOVE_FIELDS,
   steps: ctx => {
@@ -324,7 +341,7 @@ export const snapFitCommand: Command = {
   group: 'create',
   keywords: 'snap fit hook cantilever latch clip enclosure injection dfm undercut',
   hint: 'Add a tapered cantilever snap-fit latch with hook undercut, entry ramp, and retention angle',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to mount the snap-fit hook on.'),
+  available: ctx => selectedPlanarFace(ctx) ? ok : SNAP_FIT_NO_FACE,
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
     return {
@@ -390,7 +407,7 @@ export const ventCommand: Command = {
   group: 'modify',
   keywords: 'vent grill cooling slot honeycomb radial perforation airflow enclosure dfm',
   hint: 'Cut a parametric linear, honeycomb, or radial cooling vent pattern into a planar wall',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to cut the vent grill into.'),
+  available: ctx => selectedPlanarFace(ctx) ? ok : VENT_NO_FACE,
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
     const { width, height } = defaultVentDimensions(picked);
@@ -518,18 +535,8 @@ export const webCommand: Command = {
   group: 'create',
   keywords: 'web rib grid stiffening ribs enclosure plastic internal ribs cross diagonal radial draft',
   hint: 'Add a stiffening rib network (Grid, Cross, Diagonal, or Radial) clipped to a planar face boundary with optional mold draft',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face (e.g. an enclosure floor or plate face) to build a stiffening rib web on.'),
-  defaults: (): Values => ({
-    pattern: 'grid',
-    rows: 2,
-    columns: 2,
-    spokeCount: 6,
-    ribThickness: 1.6,
-    height: 8,
-    draft: 0,
-    margin: 0,
-    angle: 0,
-  }),
+  available: ctx => selectedPlanarFace(ctx) ? ok : WEB_NO_FACE,
+  defaults: () => WEB_DEFAULTS,
   fields: (_ctx, values): Field[] => {
     const pattern = String(values?.pattern ?? 'grid');
     return [
@@ -653,7 +660,7 @@ export const plasticRestCommand: Command = {
   group: 'create',
   keywords: 'plastic rest mounting pad landing boss seat pocket label pcb enclosure recess draft',
   hint: 'Add a raised, recessed, or stepped flat mounting pad/rest on an enclosure wall with draft angle',
-  available: ctx => selectedPlanarFace(ctx) ? ok : no('Select one planar face to place the rest pad on.'),
+  available: ctx => selectedPlanarFace(ctx) ? ok : PLASTIC_REST_NO_FACE,
   defaults: (ctx): Values => {
     const picked = selectedPlanarFace(ctx);
     const bounds = picked ? faceUVBounds(picked) : null;

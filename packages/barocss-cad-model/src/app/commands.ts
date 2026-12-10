@@ -876,6 +876,22 @@ const SPLIT_BED_TAIL_FIELDS: readonly Field[] = [
   { key: 'wall', label: 'Wall round a bore', kind: 'mm' },
 ];
 
+const NO_MESH_BODY = no('Select one mesh body (an imported STL, OBJ or scan).');
+const NO_SLICE_BODY = no('Select one mesh or solid body to slice.');
+const NO_SCALE_BODY = no('Select one solid or mesh body to scale.');
+const NO_MIRROR_BODY = no('Select one solid or mesh body to mirror.');
+const NO_COPY_BODY = no('Select one solid or mesh body to copy.');
+const NO_HOLLOW_SELECT = no('Select one solid body to hollow for printing.');
+const NO_HOLLOW_EMPTY = no('There is no body to hollow.');
+const NO_LATTICE_MULTI = no('The part has several bodies: the lattice fills one hollowed body.');
+const NO_LATTICE_EMPTY = no('There is no body to fill.');
+const NO_LATTICE_NOT_HOLLOW = no('Hollow the part for printing first: the lattice fills its closed shell.');
+const NO_SPLIT_BED_SELECT = no('Select one solid body to split for the print bed.');
+const NO_SPLIT_BED_EMPTY = no('There is no body to split.');
+const NO_INTERFERENCE = no('Interference needs two or more bodies.');
+const NO_ASSEMBLY_CUT = no('Assembly cut needs placed parts: add a part to the assembly first.');
+const NO_SUBD_BODY = no('Pick a SubD body (its cage is edited).');
+
 const allCommands: Command[] = [
   {
     id: 'sketch', label: 'Sketch', icon: 'cad-sketch', hint: 'Draw a profile on a plane or a flat face', shortcut: 'S', group: 'create', keywords: 'profile draw rectangle circle polygon',
@@ -1323,7 +1339,7 @@ const allCommands: Command[] = [
   // (R9, D85: a mesh body simplified; its faces keep their regions and names, its report in the body's notes.)
   {
     id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan): target a keep percentage or exact triangle count while keeping region boundaries and open edges', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
+    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : NO_MESH_BODY; },
     fields: () => DECIMATE_FIELDS,
     defaults: ctx => {
       const b = selectedBodies(ctx.selection);
@@ -1344,7 +1360,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'convert-mesh-to-cad', label: 'Convert to B-Rep', icon: 'cad-solid', hint: 'Recognize planar, cylindrical, conical, and spherical faces from a mesh body into a watertight editable B-rep solid exportable to STEP', group: 'modify', keywords: 'convert mesh to cad brep stl reverse engineer analytic cylinder plane step',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : no('Select one mesh body (an imported STL, OBJ or scan).'); },
+    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : NO_MESH_BODY; },
     fields: () => CONVERT_MESH_TO_CAD_FIELDS,
     defaults: () => CONVERT_MESH_TO_CAD_DEFAULTS,
     build: (ctx, v) => {
@@ -1362,7 +1378,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
-    available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : no('Select one mesh or solid body to slice.'); },
+    available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : NO_SLICE_BODY; },
     fields: () => FIT_MESH_SECTION_FIELDS,
     defaults: ctx => {
       const b = ctx.bodies[selectedBodies(ctx.selection)[0]];
@@ -1388,7 +1404,7 @@ const allCommands: Command[] = [
   rotateCommand,
   {
     id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body uniformly or per axis (X / Y / Z) about a pivot', group: 'modify', keywords: 'resize enlarge shrink factor nonuniform stretch',
-    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to scale.'),
+    available: ctx => oneModelBody(ctx) ? ok : NO_SCALE_BODY,
     fields: () => SCALE_FIELDS,
     defaults: ctx => { const c = centreOf(oneBody(ctx)); return { mode: 'uniform', factor: 1, sx: 1, sy: 1, sz: 1, px: c[0], py: c[1], pz: c[2] }; },
     handles: (ctx, v) => {
@@ -1429,7 +1445,7 @@ const allCommands: Command[] = [
   placeOnFaceCommand,
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
-    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to mirror.'),
+    available: ctx => oneModelBody(ctx) ? ok : NO_MIRROR_BODY,
     fields: ctx => (oneBody(ctx)?.sheet ? MIRROR_SHEET_FIELDS : MIRROR_SOLID_FIELDS),
     // Across its own +X face by default: the copy lands beside it, touching.
     defaults: ctx => {
@@ -1492,7 +1508,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'duplicate', label: 'Duplicate', icon: 'cad-duplicate', hint: 'A copy of a body as a body of its own (⌘D): slide it with the puck or the arrow', group: 'pattern', keywords: 'copy clone paste duplicate',
-    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to copy.'),
+    available: ctx => oneModelBody(ctx) ? ok : NO_COPY_BODY,
     fields: () => DUPLICATE_FIELDS,
     defaults: ctx => { const b = oneBody(ctx); return { dx: b ? r1(b.mesh.bounds.max[0] - b.mesh.bounds.min[0] + 10) : 20, dy: 0, dz: 0 }; },
     // Where the copy stands: a puck under it, an arrow up.
@@ -1686,7 +1702,7 @@ const allCommands: Command[] = [
   {
     // AM7a (O53, O56): a part hollowed for printing — the kernel's exact closed shell, else an SDF voxel cavity — drained from the bottom.
     id: 'hollow', label: 'Hollow for printing', icon: 'cad-shell', hint: 'Hollow a solid part to a wall thickness, its outside kept exact, with a drain hole into each cavity', group: 'modify', keywords: 'print hollow shell wall cavity drain resin save material voxel sdf',
-    available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to hollow for printing.' : 'There is no body to hollow.'),
+    available: ctx => singlePrintTargetBody(ctx) ? ok : (ctx.bodies.length ? NO_HOLLOW_SELECT : NO_HOLLOW_EMPTY),
     fields: () => HOLLOW_FIELDS,
     defaults: () => HOLLOW_DEFAULTS,
     handles: (ctx, v) => {
@@ -1711,7 +1727,7 @@ const allCommands: Command[] = [
   {
     // AM7b (O57): a gyroid lattice inside a part hollowed for printing — a separate mesh body, the shell's B-rep exact, drains for each empty region.
     id: 'lattice', label: 'Fill with a lattice', icon: 'cad-shell', hint: 'Fill a hollowed part with a TPMS lattice (Gyroid, Schwarz-P, Diamond, or Lidinoid): a separate mesh body inside the exact wall, with a drain into each empty region', group: 'modify', keywords: 'print lattice infill gyroid schwarz diamond lidinoid tpms hollow cavity strength light weight',
-    available: ctx => ctx.bodies.length !== 1 ? no(ctx.bodies.length ? 'The part has several bodies: the lattice fills one hollowed body.' : 'There is no body to fill.') : isHollowed(ctx.doc) ? ok : no('Hollow the part for printing first: the lattice fills its closed shell.'),
+    available: ctx => ctx.bodies.length !== 1 ? (ctx.bodies.length ? NO_LATTICE_MULTI : NO_LATTICE_EMPTY) : isHollowed(ctx.doc) ? ok : NO_LATTICE_NOT_HOLLOW,
     fields: () => LATTICE_FIELDS,
     defaults: () => LATTICE_DEFAULTS,
     handles: (ctx, v) => {
@@ -1732,7 +1748,7 @@ const allCommands: Command[] = [
   {
     // AM6 (O51): a part too big for the printer's bed, cut into the fewest even pieces that fit, with dowels or plugs.
     id: 'split-bed', label: 'Split to fit the bed', icon: 'cad-split', hint: 'Cut a part too big for the printer into pieces that fit, joined by dowels or plugs at the printing fit', group: 'modify', keywords: 'print bed build volume too big pieces dowel plug pin connector join large',
-    available: ctx => singlePrintTargetBody(ctx) ? ok : no(ctx.bodies.length ? 'Select one solid body to split for the print bed.' : 'There is no body to split.'),
+    available: ctx => singlePrintTargetBody(ctx) ? ok : (ctx.bodies.length ? NO_SPLIT_BED_SELECT : NO_SPLIT_BED_EMPTY),
     fields: ctx => {
       const printers = allPrinterProfiles(ctx.printers);
       return [
@@ -1893,13 +1909,13 @@ const allCommands: Command[] = [
     },
   },
   { id: 'interference', label: 'Interference', icon: 'cad-interference', hint: 'Where bodies overlap, and by how much (the picked bodies, or all of them)', group: 'inspect', keywords: 'clash collision overlap check',
-    available: ctx => (ctx.bodies.length + (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0)) > 1 ? ok : no('Interference needs two or more bodies.'), action: 'interference' },
+    available: ctx => (ctx.bodies.length + (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0)) > 1 ? ok : NO_INTERFERENCE, action: 'interference' },
   // (Roadmap 10 ⑤: a hole or pocket across placed parts, made in the assembly; the HUD is the studio's, the cut the model's, assembly/cuts.ts.)
   { id: 'assembly-cut', label: 'Assembly cut', icon: 'cad-hole', hint: 'A hole or pocket across placed parts, cut in the assembly: each part keeps its own definition', group: 'modify', keywords: 'cut hole pocket through across parts assembly occurrence',
-    available: ctx => (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0) > 0 ? ok : no('Assembly cut needs placed parts: add a part to the assembly first.'), action: 'assembly-cut' },
+    available: ctx => (ctx.placedPartCount ?? ctx.doc.instances?.length ?? 0) > 0 ? ok : NO_ASSEMBLY_CUT, action: 'assembly-cut' },
   // (R8.2, D81: the picked SubD body's cage, or the part's only SubD.)
   { id: 'subd-edit', label: 'Edit cage', icon: 'cad-subd', hint: 'Edit a SubD body\u2019s cage: pick vertices, edges or faces; move, extrude, insert loops, bridge, fill, weld, crease, mirror', group: 'modify', keywords: 'subd subdivision cage edit vertex edge face loop extrude crease mirror',
-    available: ctx => subdNodeOf(ctx) !== null ? ok : no('Pick a SubD body (its cage is edited).'), action: 'cage' },
+    available: ctx => subdNodeOf(ctx) !== null ? ok : NO_SUBD_BODY, action: 'cage' },
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
   selectEdgeLoopCommand,
   selectBoundaryEdgesCommand,

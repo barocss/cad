@@ -116,11 +116,17 @@ const seatsOf = (s: Extract<ModelNode, { kind: 'shaft' }>) => s.steps.flatMap(x 
 /** Each step's ring grooves, in order, with the step's diameter (a ring row's shaft size, O139). */
 const groovesOf = (s: Extract<ModelNode, { kind: 'shaft' }>) => s.steps.flatMap(x => (x.grooves ?? []).map(g => ({ ...g, shaftDiameter: Number(x.diameter) })));
 const no = (reason: string) => ({ ok: false as const, reason });
+const NO_SHAFT_SELECTED = no('Select a shaft (from the Shaft command).');
+const NO_SHAFT_KEYSEAT = no('The shaft has no keyseat: give it one (edit the shaft).');
+const NO_HUB_BORE = no('Select one bore (a cylindrical hole\'s face) of the hub.');
+const NO_RING_GROOVE = no('The shaft has no ring groove: give it one (edit the shaft).');
+const NO_CROSS_HOLE = no('The shaft has no cross hole: give it one (edit the shaft).');
+const NO_BEARING_ROWS = no('Load your bearing rows first (Library panel, BEARINGS): none is built in.');
 
 const keyCommand: Command = {
   id: 'key', label: 'Key', icon: 'cad-key', group: 'create', keywords: 'key parallel feather',
   hint: 'A parallel key in a keyseat of the selected shaft — its height yours, its width and length the seat\'s unless given — checked against the seat and, with a hub keyway, against its width and the clearance over its top. Not validated for manufacturing',
-  available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : seatsOf(s.node).length ? ok : no('The shaft has no keyseat: give it one (edit the shaft).'); },
+  available: ctx => { const s = pickedShaft(ctx); return !s ? NO_SHAFT_SELECTED : seatsOf(s.node).length ? ok : NO_SHAFT_KEYSEAT; },
   fields: ctx => {
     const ways = ctx.doc.nodes.map((n, i) => ({ n, i })).filter(x => x.n.kind === 'keyway');
     return [{ key: 'seat', label: 'Keyseat', kind: 'count', min: 1, max: Math.max(1, seatsOf(pickedShaft(ctx)?.node ?? { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' }).length) },
@@ -150,7 +156,7 @@ function pickedBore(ctx: Ctx): { ref: NonNullable<Ctx['bodies'][number]['ref']>;
 const keywayCommand: Command = {
   id: 'keyway', label: 'Keyway', icon: 'cad-key', group: 'modify', keywords: 'keyway hub broach',
   hint: 'A keyway cut into the selected bore of a hub, through its length: its width and depth t2 from the bore\'s surface are yours (the prefills are estimates); a key in the shaft\'s seat is checked against it',
-  available: ctx => pickedBore(ctx) ? ok : no('Select one bore (a cylindrical hole\'s face) of the hub.'),
+  available: ctx => pickedBore(ctx) ? ok : NO_HUB_BORE,
   fields: () => KEYWAY_FIELDS,
   defaults: () => KEYWAY_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
@@ -175,7 +181,7 @@ const keywayCommand: Command = {
 const ringCommand: Command = {
   id: 'retaining-ring', label: 'Retaining ring', icon: 'cad-key', group: 'create', keywords: 'retaining ring circlip snap ring',
   hint: 'A retaining ring\'s envelope in a groove of the selected shaft — its thickness and outer diameter from your ring\'s row (the prefills are estimates) — checked against the groove\'s width',
-  available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : groovesOf(s.node).length ? ok : no('The shaft has no ring groove: give it one (edit the shaft).'); },
+  available: ctx => { const s = pickedShaft(ctx); return !s ? NO_SHAFT_SELECTED : groovesOf(s.node).length ? ok : NO_RING_GROOVE; },
   fields: ctx => [{ key: 'groove', label: 'Groove', kind: 'count', min: 1, max: Math.max(1, groovesOf(pickedShaft(ctx)?.node ?? { kind: 'shaft', steps: [], center: [0, 0], generator: 'shaft@0' }).length) },
     { key: 's', label: 'Thickness (estimate)', kind: 'mm', min: 0.05 }, { key: 'D', label: 'Outer Ø (estimate)', kind: 'mm', min: 0.5 },
     // (O139: the user's ring row it is checked against — none built in; none: an estimate.)
@@ -210,7 +216,7 @@ const ringCommand: Command = {
 const pinCommand: Command = {
   id: 'pin', label: 'Dowel pin', icon: 'cad-key', group: 'create', keywords: 'dowel pin',
   hint: 'A pin in a cross hole of the selected shaft — the hole\'s diameter and the step\'s diameter as its length unless given; flat ends are not trimmed to the shaft surface; its fit on the hole by fit classes (Fit class, Fit pair) from your tables',
-  available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : s.node.holes?.length ? ok : no('The shaft has no cross hole: give it one (edit the shaft).'); },
+  available: ctx => { const s = pickedShaft(ctx); return !s ? NO_SHAFT_SELECTED : s.node.holes?.length ? ok : NO_CROSS_HOLE; },
   fields: ctx => [{ key: 'hole', label: 'Cross hole', kind: 'count', min: 1, max: Math.max(1, pickedShaft(ctx)?.node.holes?.length ?? 1) }, { key: 'd', label: 'Ø (0: the hole\'s)', kind: 'mm', min: 0 }, { key: 'L', label: 'Length (0: shaft step diameter)', kind: 'mm', min: 0 }],
   defaults: () => PIN_DEFAULTS,
   build: (ctx, v) => { const d = n(v, 'd'), L = n(v, 'L'); return withNode(ctx.doc, { kind: 'pin', shaft: pickedShaft(ctx)!.index, hole: Math.round(n(v, 'hole')), ...(d > 0 ? { diameter: d } : {}), ...(L > 0 ? { length: L } : {}) }); },
@@ -248,7 +254,7 @@ export function bearingHousingOptions(nodes: readonly ModelNode[], assembly?: Be
 const bearingCommand: Command = {
   id: 'bearing', label: 'Bearing', icon: 'cad-bearing', group: 'create', keywords: 'bearing rolling ball roller',
   hint: 'A rolling bearing\'s envelope from your catalogue rows (none built in) on a step of the selected shaft, against a shoulder: the shoulder checked against the row\'s da and ra, the other side\'s location, an optional housing\'s bore and the seats\' fit classes from your fit tables. Not for structural calculation',
-  available: ctx => !ctx.doc.bearings?.rows.length ? no('Load your bearing rows first (Library panel, BEARINGS): none is built in.') : pickedShaft(ctx) ? ok : no('Select a shaft (from the Shaft command).'),
+  available: ctx => !ctx.doc.bearings?.rows.length ? NO_BEARING_ROWS : pickedShaft(ctx) ? ok : NO_SHAFT_SELECTED,
   fields: ctx => {
     const rows = ctx.doc.bearings?.rows ?? [], classes = [...new Set((ctx.doc.fits?.tables ?? []).flatMap(t => t.rows.map(r => r.class)))];
     return [{ key: 'row', label: 'Bearing row', kind: 'choice', options: rows.map(r => ({ value: r.id, label: `${r.designation ?? r.id} · Ø${r.bore} × Ø${r.outside} × ${r.width}${r.estimate ? ' (estimate)' : ''}` })) },

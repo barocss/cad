@@ -39,10 +39,13 @@ function pickedFace(ctx: Ctx) {
   return { ref: body.ref, name: face.name, kind: bore === true ? 'rod' as const : 'piston' as const, diameter: 2 * e.r, length: at.length ? Math.max(...at) - minAlong : 0, centroid: face.centroid, normal: face.normal, axis: [e.a[0], e.a[1], e.a[2]] as Vec3, origin: [e.c[0], e.c[1], e.c[2]] as Vec3, minAlong };
 }
 
+const NO_ORING_ROWS = no('Load your O-ring rows first (Library panel, O-RINGS): none is built in.');
+const NO_ORING_FACE = no('Pick one face: a shaft\'s outside, a bore, or a flat face.');
+
 const glandCommand: Command = {
   id: 'oring-gland', label: 'O-ring gland', icon: 'cad-oring', group: 'modify', keywords: 'o-ring oring gland',
   hint: 'An O-ring gland cut into the picked face — a shaft\'s outside (piston), a bore (rod) or a flat face — for one of your O-ring rows (none built in), with the ring in it: its stretch, squeeze and fill checked against the guidance ranges (estimates unless yours). The squeezed ring\'s shape is not modelled',
-  available: ctx => !ctx.doc.orings?.rows.length ? no('Load your O-ring rows first (Library panel, O-RINGS): none is built in.') : pickedFace(ctx) ? ok : no('Pick one face: a shaft\'s outside, a bore, or a flat face.'),
+  available: ctx => !ctx.doc.orings?.rows.length ? NO_ORING_ROWS : pickedFace(ctx) ? ok : NO_ORING_FACE,
   fields: ctx => {
     const p = pickedFace(ctx), rows = ctx.doc.orings?.rows ?? [], radial = p?.kind !== 'face';
     return [{ key: 'ring', label: 'O-ring row', kind: 'choice', options: rows.map(r => ({ value: r.id, label: `${r.dash ?? r.id} · ID ${r.insideDiameter} × CS ${r.crossSection}${r.estimate ? ' (estimate)' : ''}` })) },
