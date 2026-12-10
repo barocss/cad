@@ -8,6 +8,7 @@ import { oneProfile } from './profileCommands';
 import { planeOf, profileMiddle } from './profiles';
 import { toWorld } from '../sketch/plane';
 import { refOf } from './bodyRef';
+import { faceUVBasis, projectWorldToFaceUV } from './enclosureCommands';
 import type { Command, Field, HandleSpec, Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayEdge, DisplayMesh } from '../engine/mesh';
@@ -1022,7 +1023,7 @@ export const sheetKnockoutCommand: Command = {
   fields: () => SHEET_KNOCKOUT_FIELDS,
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
-    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+    const uv = p ? projectWorldToFaceUV(ctx.pick ?? p.face.centroid, p.face.normal).map(v => Math.round(v * 2) / 2) : [0, 0];
     return {
       diameter: 20,
       outerDiameter: 0,
@@ -1041,14 +1042,19 @@ export const sheetKnockoutCommand: Command = {
     const diameter = Number(v.diameter), outerDiameter = Number(v.outerDiameter ?? 0);
     const u = Number(v.u), vv = Number(v.v);
     if (![diameter, outerDiameter, u, vv].every(Number.isFinite)) return [];
-    const f = sheetFaceFrame(p.face);
-    const c = add(f.origin, add(scale(f.uAxis, u), scale(f.vAxis, vv)));
+    const { uAxis, vAxis, nAxis } = faceUVBasis(p.face.normal);
+    const planeDist = dot(p.face.centroid, nAxis);
+    const c: Vec3 = [
+      u * uAxis[0] + vv * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + vv * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + vv * vAxis[2] + planeDist * nAxis[2],
+    ];
     const out: HandleSpec[] = [
-      { key: 'u', at: c, dir: f.uAxis, pair: { key: 'v', dir: f.vAxis } },
-      { key: 'diameter', at: add(c, scale(f.uAxis, diameter / 2)), dir: f.uAxis, scale: 2, min: 6, step: 1 },
+      { key: 'u', at: c, dir: uAxis, pair: { key: 'v', dir: vAxis } },
+      { key: 'diameter', at: add(c, scale(uAxis, diameter / 2)), dir: uAxis, scale: 2, min: 6, step: 1 },
     ];
     if (outerDiameter > 0) {
-      out.push({ key: 'outerDiameter', at: add(c, scale(f.vAxis, outerDiameter / 2)), dir: f.vAxis, scale: 2, min: 10, step: 1 });
+      out.push({ key: 'outerDiameter', at: add(c, scale(vAxis, outerDiameter / 2)), dir: vAxis, scale: 2, min: 10, step: 1 });
     }
     return out;
   },
