@@ -118,9 +118,11 @@ export const SKETCH_TOOL_GROUPS: readonly SketchToolGroup[] = [
  * What the sketch camera frames: the bodies' XY extent (at least 60 mm, so the 1 mm snap stays usable),
  * or a 120 × 80 mm working area with the origin near the lower left when the part is empty.
  */
+const DEFAULT_SKETCH_REGION: [[number, number], [number, number]] = [[-20, -20], [100, 60]];
+
 /** The bodies' extent seen on a sketch plane (plane coordinates), at least 60 mm across. */
 export function sketchRegion(bodies: BodyResult[], plane: SketchPlane): [[number, number], [number, number]] {
-  if (!bodies.length) return [[-20, -20], [100, 60]];
+  if (!bodies.length) return DEFAULT_SKETCH_REGION;
   const min: [number, number] = [Infinity, Infinity], max: [number, number] = [-Infinity, -Infinity];
   for (const b of bodies) { const [lo, hi] = boxOnPlane(plane, b.mesh.bounds.min, b.mesh.bounds.max); for (const k of [0, 1]) { min[k] = Math.min(min[k], lo[k]); max[k] = Math.max(max[k], hi[k]); } }
   for (const k of [0, 1]) { const c = (min[k] + max[k]) / 2, half = Math.max(30, (max[k] - min[k]) / 2); min[k] = c - half; max[k] = c + half; }

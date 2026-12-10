@@ -229,19 +229,23 @@ export function buildAcceptedNativeGeometryModel(
 
 // ---- Strict Own-Plain-Record Validator (Rejects Accessors, Symbols, Foreign/Non-Enum Keys, Strings) ----
 
+const ERR_INVALID_REQUEST_TYPE = { ok: false as const, code: 'INVALID_REQUEST_TYPE', message: 'Native query request must be a plain object.' };
+const ERR_NON_PLAIN_PROTOTYPE = { ok: false as const, code: 'NON_PLAIN_PROTOTYPE', message: 'Native query request must not use a custom prototype.' };
+const ERR_SYMBOL_KEY_FORBIDDEN = { ok: false as const, code: 'SYMBOL_KEY_FORBIDDEN', message: 'Symbol keys are forbidden on native query requests.' };
+
 function assertStrictPlainRecord(
   value: unknown,
   allowedKeys: readonly string[],
 ): { ok: true; record: Record<string, unknown> } | { ok: false; code: string; message: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { ok: false, code: 'INVALID_REQUEST_TYPE', message: 'Native query request must be a plain object.' };
+    return ERR_INVALID_REQUEST_TYPE;
   }
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
-    return { ok: false, code: 'NON_PLAIN_PROTOTYPE', message: 'Native query request must not use a custom prototype.' };
+    return ERR_NON_PLAIN_PROTOTYPE;
   }
   if (Object.getOwnPropertySymbols(value).length > 0) {
-    return { ok: false, code: 'SYMBOL_KEY_FORBIDDEN', message: 'Symbol keys are forbidden on native query requests.' };
+    return ERR_SYMBOL_KEY_FORBIDDEN;
   }
   const allOwnKeys = Object.getOwnPropertyNames(value);
   const allowedSet = new Set(allowedKeys);

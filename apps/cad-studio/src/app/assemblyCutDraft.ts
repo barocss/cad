@@ -77,9 +77,11 @@ export function withDraftCut(doc: StudioDoc, draft: CutDraft | null): StudioDoc 
 export function cuttableOf(doc: StudioDoc, selection: readonly string[]): string[] {
   return selection.filter(id => !id.includes('/') && doc.instances?.some(i => i.id === id && !i.doc.instances?.length));
 }
+const DEFAULT_CUT_ORIGIN: Vec3 = [0, 0, 0];
+
 /** Where a cut starts on a part: the middle of its box in X and Y, on its top face, going down. */
 export function defaultCutAt(bounds: { min: readonly number[]; max: readonly number[] }[]): Vec3 {
-  if (!bounds.length) return [0, 0, 0];
+  if (!bounds.length) return DEFAULT_CUT_ORIGIN;
   const lo = [0, 1, 2].map(k => Math.min(...bounds.map(b => b.min[k]))), hi = [0, 1, 2].map(k => Math.max(...bounds.map(b => b.max[k])));
   return [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]].map(v => +v.toFixed(3)) as Vec3;
 }
