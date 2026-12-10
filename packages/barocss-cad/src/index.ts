@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateWesOgeeProfileY,
+  analyzeOgeeSpillway,
+  type UsbrStillingBasinType,
+  type OgeeSpillwayInput,
+  type OgeeSpillwayResult,
+} from './analysis/hydraulic-spillway-ogee-creager.js';
