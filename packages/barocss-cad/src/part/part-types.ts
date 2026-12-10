@@ -13,6 +13,7 @@ import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 import type { SubdSummary } from '../features/subd.js';
 import type { CadBandReport } from '../features/band-surface.js';
 import type {
+  BlendContinuity, BlendSurfaceReport,
   CapSurfaceMode, CapSurfaceSheetReport, ExtendBoundarySide, ExtendSurfaceMode, ExtendSurfaceReport,
   ExtrudeSurfaceSheetReport, LoftSurfaceSheetReport, OffsetSurfaceSheetReport, PatchContinuity, ReverseSurfaceSheetReport, RevolveSurfaceSheetReport, RuledDirectionMode, RuledSurfaceReport, UnstitchSurfaceSheetReport, UntrimSurfaceMode, UntrimSurfaceSheetReport,
   SurfacePatchReport, SurfaceSweepOrientation, SweepSurfaceSheetReport, TrimKeepSide, TrimSurfaceReport,
@@ -519,6 +520,7 @@ export type CadPartFeature = Base & (
    * `band` report). `flip` runs B the other way. `expect` is each name's signature when stored (checked as a fillet's is).
    */
   | { readonly kind: 'band-surface'; readonly a: { readonly target: string; readonly edges: readonly string[] }; readonly b: { readonly target: string; readonly edges: readonly string[] }; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'blend-surface'; readonly a: { readonly target: string; readonly edges: readonly string[]; readonly face?: string }; readonly b: { readonly target: string; readonly edges: readonly string[]; readonly face?: string }; readonly continuity?: BlendContinuity; readonly bulge1?: number; readonly bulge2?: number; readonly flipA?: boolean; readonly flipB?: boolean; readonly reverse?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'surface-patch'; readonly sides?: readonly { readonly target: string; readonly edges: readonly string[]; readonly face?: string }[]; readonly curves?: readonly Curve[]; readonly continuity?: PatchContinuity; readonly bulge?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'surface-extrude'; readonly sketch: string; readonly distance: CadPartDim; readonly direction?: 'one' | 'symmetric' | 'two'; readonly distance2?: CadPartDim; readonly draftAngle?: number; readonly flip?: boolean }
   | { readonly kind: 'surface-revolve'; readonly sketch: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly direction?: 'one' | 'symmetric' | 'two'; readonly angle2?: number; readonly flip?: boolean }
@@ -1045,6 +1047,7 @@ export interface CadPartOutput {
   readonly reverseSurface?: ReverseSurfaceSheetReport;
   readonly unstitchSurface?: UnstitchSurfaceSheetReport;
   readonly untrimSurface?: UntrimSurfaceSheetReport;
+  readonly blendSurface?: BlendSurfaceReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;
@@ -1157,6 +1160,7 @@ export interface Part {
   readonly reverseSurface?: ReverseSurfaceSheetReport;
   readonly unstitchSurface?: UnstitchSurfaceSheetReport;
   readonly untrimSurface?: UntrimSurfaceSheetReport;
+  readonly blendSurface?: BlendSurfaceReport;
   readonly offsetSurface?: OffsetSurfaceSheetReport;
   readonly ruledSurface?: RuledSurfaceReport;
   readonly trimSurface?: TrimSurfaceReport;

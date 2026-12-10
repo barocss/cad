@@ -5,6 +5,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // fields, app/editFields.ts) as a command, with arrows in the viewport where they act. Selecting a body
 // shows them; dragging one opens the edit with the usual preview, limits and Apply.
 import { bandSurfaceEditCommand } from './bandSurfaceCommand';
+import { blendSurfaceEditCommand } from './blendSurfaceCommand';
 import { projectCurveEditCommand } from './projectCurveCommand';
 import { surfaceEmbossEditCommand } from './surfaceEmbossCommand';
 import { dropStaleMade, parentsOf, prefixDoc } from '../doc/graph';
@@ -334,6 +335,7 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
   if (node.kind === 'text') return textEditCommand(index, node);
   if (node.kind === 'cylindrical-wrap') return cylindricalWrapEditCommand(index, node);
   if (node.kind === 'band-surface') return bandSurfaceEditCommand(index, node);
+  if (node.kind === 'blend-surface') return blendSurfaceEditCommand(index, node);
   if (node.kind === 'project-curve') return projectCurveEditCommand(index, node);
   if (node.kind === 'surface-emboss') return surfaceEmbossEditCommand(index, node);
   if (node.kind === 'text-relief') return textReliefEditCommand(index, node);

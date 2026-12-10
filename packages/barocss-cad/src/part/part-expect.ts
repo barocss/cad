@@ -31,8 +31,8 @@ const isVec = (v: unknown): v is [number, number, number] => Array.isArray(v) &&
 
 /** The names a feature stores, by kind: a fillet's or chamfer's edges, a shell's open faces, a draft's faces. */
 export function storedNames(f: { readonly kind: string } & Record<string, unknown>): { names: readonly string[]; edges: boolean } | null {
-  // (A band surface stores the edge names of both its sides.)
-  if (f.kind === 'band-surface') {
+  // (Band and blend surfaces store the edge names of both their sides.)
+  if (f.kind === 'band-surface' || f.kind === 'blend-surface') {
     const side = (x: unknown) => (typeof x === 'object' && x !== null && Array.isArray((x as { edges?: unknown }).edges) ? (x as { edges: unknown[] }).edges : []).filter((n): n is string => typeof n === 'string');
     return { names: [...side(f.a), ...side(f.b)], edges: true };
   }

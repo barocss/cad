@@ -89,7 +89,7 @@ function goneNodeIndices(nodes: readonly ModelNode[]): Set<number> {
       }
       continue;
     }
-    if (node.kind === 'band-surface') {
+    if (node.kind === 'band-surface' || node.kind === 'blend-surface') {
       if (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node)) gone.add(i);
       continue;
     }

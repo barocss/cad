@@ -1,4 +1,5 @@
 import { BandSurfaceEdit, bandPicksOf } from '@barocss/cad-model/app/bandSurfaceCommand';
+import { BlendSurfaceEdit } from '@barocss/cad-model/app';
 import type { Active } from './commandState';
 import type { BodyRef, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DisplayMesh } from '@barocss/cad-model/engine/mesh';
@@ -21,8 +22,8 @@ export function bandHighlight(bodies: readonly { ref?: BodyRef; mesh: Pick<Displ
  * never carry accepted-body indices into a differently ordered preview or infer a consumed parent. */
 export function activeBandHighlight(active: Active | null, doc: StudioDoc, shown: Parameters<typeof bandHighlight>[0]): BandHighlight | null {
   if (!active || active.ctx.doc !== doc || (active.ownsSource && !active.ownsSource())) return null;
-  const edit = active.cmd instanceof BandSurfaceEdit;
-  if (active.cmd.id !== 'band-surface' && !edit) return null;
+  const edit = active.cmd instanceof BandSurfaceEdit || active.cmd instanceof BlendSurfaceEdit;
+  if (active.cmd.id !== 'band-surface' && active.cmd.id !== 'blend-surface' && !edit) return null;
   if (edit && !active.cmd.available(active.ctx).ok) return null;
   return bandHighlight(shown, bandPicksOf(active.values));
 }

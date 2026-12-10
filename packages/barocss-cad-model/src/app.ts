@@ -1,5 +1,6 @@
 // Curated domain entrypoint (`@barocss/cad-model/app`): modelling commands, body queries, profile commands, editing, measurement, mass, and fasteners.
 export * from './app/commands';
+export { BlendSurfaceEdit } from './app/blendSurfaceCommand';
 export * from './app/planeAlongPathCommand';
 export * from './app/constructionPlaneCommands';
 export * from './app/bodies';
