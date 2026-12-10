@@ -30,6 +30,79 @@ type SectionProps = ComponentProps<typeof SectionBar>;
 type AnalysisMode = 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
 type AnalysisMap = MapKind | 'parting' | 'halves' | null;
 
+const SHADING_STYLE_TILES: readonly { readonly value: DisplayMode; readonly short: string; readonly label: string }[] = [
+  { value: 'shaded-with-edges', short: 'Shaded', label: 'Shaded with edges' },
+  { value: 'technical', short: 'Tech', label: 'Technical (Gooch)' },
+  { value: 'x-ray', short: 'X-Ray', label: 'X-ray' },
+  { value: 'hidden-lines-removed', short: 'HLR', label: 'Hidden lines removed' },
+  { value: 'hidden-lines-dashed', short: 'Hidden', label: 'Hidden lines dashed' },
+  { value: 'wireframe', short: 'Wire', label: 'Wireframe' },
+];
+
+const MATCAP_SWATCHES: readonly {
+  readonly value: DisplayMode;
+  readonly short: string;
+  readonly label: string;
+  readonly swatchClass: string;
+}[] = [
+  { value: 'matcap-clay', short: 'Clay', label: 'MatCap · Studio Clay', swatchClass: 'matcap-swatch-clay' },
+  { value: 'matcap-steel', short: 'Steel', label: 'MatCap · Brushed Steel', swatchClass: 'matcap-swatch-steel' },
+  { value: 'matcap-ceramic', short: 'Ceramic', label: 'MatCap · Ceramic White', swatchClass: 'matcap-swatch-ceramic' },
+  { value: 'matcap-anodized', short: 'Anodized', label: 'MatCap · Anodized Aluminum', swatchClass: 'matcap-swatch-anodized' },
+];
+
+function ShadingModeGlyph({ mode }: { readonly mode: DisplayMode }) {
+  switch (mode) {
+    case 'shaded-with-edges':
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 10,10 3,6.2" fill="currentColor" fillOpacity="0.48" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <polygon points="3,6.2 10,10 10,17.5 3,13.8" fill="currentColor" fillOpacity="0.24" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <polygon points="17,6.2 10,10 10,17.5 17,13.8" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'hidden-lines-removed':
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 10,10 3,6.2" fill="var(--bg)" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+          <polygon points="3,6.2 10,10 10,17.5 3,13.8" fill="var(--bg)" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+          <polygon points="17,6.2 10,10 10,17.5 17,13.8" fill="var(--bg)" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'technical':
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 10,10 3,6.2" fill="#e6b86a" fillOpacity="0.55" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <polygon points="3,6.2 10,10 10,17.5 3,13.8" fill="#5b8ce6" fillOpacity="0.48" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <polygon points="17,6.2 10,10 10,17.5 17,13.8" fill="#2d4c8a" fillOpacity="0.55" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'x-ray':
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 17,13.8 10,17.5 3,13.8 3,6.2" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.15" strokeLinejoin="round" />
+          <path d="M10,2.5 V10 M10,10 L17,13.8 M10,10 L3,13.8" stroke="currentColor" strokeWidth="1" strokeDasharray="2 1.8" opacity="0.65" />
+          <path d="M3,6.2 L10,10 L17,6.2 M10,10 V17.5" stroke="currentColor" strokeWidth="1.15" opacity="0.9" />
+        </svg>
+      );
+    case 'hidden-lines-dashed':
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 17,13.8 10,17.5 3,13.8 3,6.2" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <path d="M3,6.2 L10,10 L17,6.2 M10,10 V17.5" stroke="currentColor" strokeWidth="1.15" />
+          <path d="M10,2.5 V10 M3,13.8 L10,10 L17,13.8" stroke="currentColor" strokeWidth="1" strokeDasharray="1.8 1.8" opacity="0.55" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <polygon points="10,2.5 17,6.2 17,13.8 10,17.5 3,13.8 3,6.2" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <path d="M3,6.2 L10,10 L17,6.2 M10,10 V17.5" stroke="currentColor" strokeWidth="1.15" />
+        </svg>
+      );
+  }
+}
+
 function keepViewToggleKeys(event: KeyboardEvent<HTMLButtonElement>) {
   if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
 }
@@ -265,20 +338,68 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             {displayTab === 'viewport' ? (
               <>
                 <div className="display-section">
-                  <div className="display-section-title">Shading &amp; Isolation</div>
-                  <div className="display-section-grid">
-                    <label className="cad-display-control"><span className="sr">CAD display mode</span>
+                  <div className="display-section-head">
+                    <span className="display-section-title">Shading Style</span>
+                    <label className="cad-display-control cad-display-control-compact"><span className="sr">CAD display mode</span>
                       <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
                         data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
                         onChange={event => { clearDisplayModeFailure(); setDisplayMode(event.target.value as DisplayMode); }}>
                         {CAD_DISPLAY_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                       </select>
                     </label>
-                    <Button size="sm" variant={isIsolated ? 'default' : 'ghost'} aria-label={isIsolated ? 'Restore view' : 'Isolate selection'} aria-pressed={isIsolated} className={isIsolated ? 'on' : ''}
-                      disabled={!isIsolated && !!isolationReason} title={isIsolated ? 'Restore view' : isolationReason ?? 'Isolate selected bodies or instances'}
-                      onClick={toggleIsolation}>{isIsolated ? 'Restore view' : 'Isolate selection'}</Button>
+                  </div>
+                  <div className="display-shading-grid" role="group" aria-label="Shading styles">
+                    {SHADING_STYLE_TILES.map(tile => {
+                      const active = effectiveDisplayMode === tile.value;
+                      return (
+                        <button
+                          key={tile.value}
+                          type="button"
+                          className={`display-shading-tile${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          disabled={!!displayScopeReason}
+                          title={tile.label}
+                          onClick={() => { clearDisplayModeFailure(); setDisplayMode(tile.value); }}
+                        >
+                          <ShadingModeGlyph mode={tile.value} />
+                          <span>{tile.short}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="display-section">
+                  <div className="display-section-head">
+                    <span className="display-section-title">MatCap Studio</span>
+                    <span className="display-section-badge">WebGPU</span>
+                  </div>
+                  <div className="display-matcap-grid" role="group" aria-label="MatCap shading presets">
+                    {MATCAP_SWATCHES.map(swatch => {
+                      const active = effectiveDisplayMode === swatch.value;
+                      return (
+                        <button
+                          key={swatch.value}
+                          type="button"
+                          className={`display-matcap-tile${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          disabled={!!displayScopeReason}
+                          title={swatch.label}
+                          onClick={() => { clearDisplayModeFailure(); setDisplayMode(swatch.value); }}
+                        >
+                          <span className={`display-matcap-sphere ${swatch.swatchClass}`} aria-hidden="true" />
+                          <span>{swatch.short}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
+                  {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
+                </div>
+                <div className="display-section display-section-divider">
+                  <div className="display-section-head">
+                    <span className="display-section-title">Isolation &amp; Visibility</span>
                     {setIsolationContextMode && (
-                      <label className="cad-display-control"><span className="sr">Isolate context</span>
+                      <label className="cad-display-control cad-display-control-compact"><span className="sr">Isolate context</span>
                         <select aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
                           onChange={event => setIsolationContextMode(event.target.value as 'hide' | 'ghost' | 'wireframe')}>
                           <option value="ghost">Context: Ghost</option>
@@ -287,17 +408,20 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
                         </select>
                       </label>
                     )}
+                  </div>
+                  <div className="display-action-row">
+                    <Button size="sm" variant={isIsolated ? 'default' : 'outline'} aria-label={isIsolated ? 'Restore view' : 'Isolate selection'} aria-pressed={isIsolated} className={`display-action-btn${isIsolated ? ' on' : ''}`}
+                      disabled={!isIsolated && !!isolationReason} title={isIsolated ? 'Restore view' : isolationReason ?? 'Isolate selected bodies or instances'}
+                      onClick={toggleIsolation}>{isIsolated ? 'Restore view' : 'Isolate selection'}</Button>
                     {onTogglePeekHidden && (
-                      <Button size="sm" variant={peekHiddenActive ? 'default' : 'ghost'} aria-label="Peek hidden under cursor" aria-pressed={!!peekHiddenActive}
-                        className={peekHiddenActive ? 'on' : ''} title="Preview hidden/ghost parts under cursor (Shift+H)"
+                      <Button size="sm" variant={peekHiddenActive ? 'default' : 'outline'} aria-label="Peek hidden under cursor" aria-pressed={!!peekHiddenActive}
+                        className={`display-action-btn${peekHiddenActive ? ' on' : ''}`} title="Preview hidden/ghost parts under cursor (Shift+H)"
                         onClick={onTogglePeekHidden}>Peek hidden</Button>
                     )}
                   </div>
-                  {/* (Why a mode cannot apply, said where the mode is chosen: never over the panels.) */}
-                  {displayModeNotice && <span id="cad-display-mode-status" className="cad-display-status" role="status">{displayModeNotice} Shaded with edges is active.</span>}
                 </div>
                 {inspection && (
-                  <div className="display-section">
+                  <div className="display-section display-section-divider">
                     <NamedInspectionViews inspection={inspection} selectedKeys={inspection.selectedKeys} />
                   </div>
                 )}

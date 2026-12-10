@@ -82,6 +82,12 @@ test('#1800 Display popover renders compact 2-tab Viewport / Preferences layout 
   assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>Viewport</);
   assert.match(html, /role="tab"[^>]*aria-selected="false"[^>]*>Preferences</);
   assert.match(html, /aria-label="CAD display mode"/);
+  assert.match(html, /aria-label="Shading styles"/);
+  assert.match(html, /aria-label="MatCap shading presets"/);
+  assert.match(html, /matcap-swatch-clay/);
+  assert.match(html, /matcap-swatch-steel/);
+  assert.match(html, /matcap-swatch-ceramic/);
+  assert.match(html, /matcap-swatch-anodized/);
   assert.match(html, /aria-label="Isolate selection"/);
   assert.match(html, /aria-label="Peek hidden under cursor"/);
   // Sketch-only toggles must NOT clutter the default Viewport tab when not sketching
