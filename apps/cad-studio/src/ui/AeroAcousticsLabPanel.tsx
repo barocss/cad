@@ -22,13 +22,23 @@ import {
   runAcousticMufflerCalc,
   runWingAeroCalc,
 } from './aeroAcousticsPanelModel';
+import {
+  EXPANSION_PRESETS,
+  OBLIQUE_SHOCK_PRESETS,
+  evaluateObliqueShockPanel,
+  evaluatePrandtlMeyerPanel,
+  getExpansionPreset,
+  getObliqueShockPreset,
+  type ExpansionPresetId,
+  type ObliqueShockPresetId,
+} from './supersonicShockPanelModel';
 
 export interface AeroAcousticsLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type AeroAcousticsTab = 'airfoil-wing' | 'acoustic-muffler';
+type AeroAcousticsTab = 'airfoil-wing' | 'acoustic-muffler' | 'supersonic';
 
 export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) {
   const [tab, setTab] = useState<AeroAcousticsTab>('airfoil-wing');
@@ -54,6 +64,33 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
   const [hhNeckDiaMM, setHhNeckDiaMM] = useState<number>(initMuf.helmholtzNeckDiaMM);
   const [hhNeckLenMM, setHhNeckLenMM] = useState<number>(initMuf.helmholtzNeckLenMM);
   const [hhEnd, setHhEnd] = useState<NeckEndCondition>(initMuf.endCondition);
+
+  // Supersonic Oblique Shock & Prandtl-Meyer Expansion state (#3099)
+  const initShock = OBLIQUE_SHOCK_PRESETS[0];
+  const [shockPresetId, setShockPresetId] = useState<ObliqueShockPresetId>(initShock.id);
+  const [shockMach, setShockMach] = useState<number>(initShock.input.upstreamMach);
+  const [shockWedgeDeg, setShockWedgeDeg] = useState<number>(initShock.input.deflectionAngleDeg);
+  const [shockGamma, setShockGamma] = useState<number>(initShock.input.gamma ?? 1.4);
+
+  const initExp = EXPANSION_PRESETS[0];
+  const [expPresetId, setExpPresetId] = useState<ExpansionPresetId>(initExp.id);
+  const [expMach, setExpMach] = useState<number>(initExp.upstreamMach);
+  const [expTurnDeg, setExpTurnDeg] = useState<number>(initExp.turnAngleDeg);
+
+  const applyShockPreset = (id: ObliqueShockPresetId) => {
+    const p = getObliqueShockPreset(id);
+    setShockPresetId(p.id);
+    setShockMach(p.input.upstreamMach);
+    setShockWedgeDeg(p.input.deflectionAngleDeg);
+    setShockGamma(p.input.gamma ?? 1.4);
+  };
+
+  const applyExpPreset = (id: ExpansionPresetId) => {
+    const p = getExpansionPreset(id);
+    setExpPresetId(p.id);
+    setExpMach(p.upstreamMach);
+    setExpTurnDeg(p.turnAngleDeg);
+  };
 
   const applyWingPreset = (id: string) => {
     setWingPresetId(id);
@@ -123,6 +160,34 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildAcousticTlSpectrumSvg(mufReport))}`;
   }, [mufReport]);
 
+  const shockEval = useMemo(() => {
+    try {
+      return evaluateObliqueShockPanel({
+        upstreamMach: Math.max(1.05, shockMach),
+        deflectionAngleDeg: Math.max(0.5, shockWedgeDeg),
+        gamma: Math.max(1.1, Math.min(1.67, shockGamma)),
+      });
+    } catch {
+      return null;
+    }
+  }, [shockMach, shockWedgeDeg, shockGamma]);
+
+  const shockSvgUri = useMemo(
+    () =>
+      shockEval
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(shockEval.thetaBetaSvg)}`
+        : null,
+    [shockEval],
+  );
+
+  const expRes = useMemo(() => {
+    try {
+      return evaluatePrandtlMeyerPanel(Math.max(1.0, expMach), Math.max(0.5, expTurnDeg), shockGamma);
+    } catch {
+      return null;
+    }
+  }, [expMach, expTurnDeg, shockGamma]);
+
   const load3dWing = () => {
     const doc = buildNacaWingStudioDoc(nacaCode, Math.round(chordM * 1000), Math.min(360, Math.round(spanM * 120)));
     onCommit(doc, true);
@@ -136,14 +201,21 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
           onClick={() => setTab('airfoil-wing')}
           cadTabId="aero-airfoil-wing"
         >
-          NACA Airfoil
+          Airfoil
         </DockTab>
         <DockTab
           active={tab === 'acoustic-muffler'}
           onClick={() => setTab('acoustic-muffler')}
           cadTabId="aero-acoustic-muffler"
         >
-          Acoustics TL
+          Acoustics
+        </DockTab>
+        <DockTab
+          active={tab === 'supersonic'}
+          onClick={() => setTab('supersonic')}
+          cadTabId="aero-supersonic"
+        >
+          Supersonic
         </DockTab>
       </DockTabs>
 
@@ -278,7 +350,7 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'acoustic-muffler' ? (
         <div className="flex flex-col gap-2.5" data-acoustic-muffler-panel="true">
           <InspectorSection
             title="Reactive Muffler &amp; Helmholtz Resonator"
@@ -402,6 +474,198 @@ export function AeroAcousticsLabPanel({ onCommit }: AeroAcousticsLabPanelProps) 
                   />
                 </MetricGrid>
               </>
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-aero-supersonic-panel="true">
+          <InspectorSection
+            title="Oblique Shock (θ-β-M, NACA 1135)"
+            meta={
+              shockEval && (
+                <Badge
+                  variant={shockEval.result.isShockDetached ? 'destructive' : 'secondary'}
+                  className="font-mono text-[10px]"
+                >
+                  {shockEval.result.isShockDetached
+                    ? 'BOW DETACHED'
+                    : `β ${(shockEval.result.weakShockAngleDeg ?? 0).toFixed(1)}°`}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Shock Ramp Preset
+                <NativeSelect
+                  aria-label="Oblique Shock Preset"
+                  value={shockPresetId}
+                  onChange={(e) => applyShockPreset(e.target.value as ObliqueShockPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {OBLIQUE_SHOCK_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Mach M₁
+                  <Input
+                    type="number"
+                    min="1.1"
+                    step="0.2"
+                    value={shockMach}
+                    onChange={(e) => setShockMach(Math.max(1.1, Number(e.target.value) || 2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wedge θ (°)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="2"
+                    value={shockWedgeDeg}
+                    onChange={(e) => setShockWedgeDeg(Math.max(1, Number(e.target.value) || 10))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Gamma γ
+                  <Input
+                    type="number"
+                    min="1.1"
+                    max="1.67"
+                    step="0.05"
+                    value={shockGamma}
+                    onChange={(e) => setShockGamma(Math.max(1.1, Number(e.target.value) || 1.4))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {shockEval && (
+              <>
+                {shockSvgUri && (
+                  <div className="overflow-hidden rounded-md border border-border/60 bg-[#14171c]">
+                    <img
+                      src={shockSvgUri}
+                      alt="Supersonic oblique shock theta-beta-M curve"
+                      className="block w-full"
+                    />
+                  </div>
+                )}
+                <MetricGrid>
+                  <MetricCard
+                    label="Downstream M₂"
+                    value={
+                      shockEval.result.downstreamMach !== null
+                        ? shockEval.result.downstreamMach.toFixed(2)
+                        : 'Detached'
+                    }
+                  />
+                  <MetricCard
+                    label="Max Attached θ"
+                    value={`${shockEval.result.maxDeflectionAngleDeg.toFixed(1)}°`}
+                  />
+                  <MetricCard
+                    label="p₂/p₁ · T₂/T₁"
+                    value={
+                      shockEval.result.staticPressureRatioP2OverP1 !== null &&
+                      shockEval.result.staticTemperatureRatioT2OverT1 !== null
+                        ? `${shockEval.result.staticPressureRatioP2OverP1.toFixed(2)}× · ${shockEval.result.staticTemperatureRatioT2OverT1.toFixed(2)}×`
+                        : 'Bow Shock'
+                    }
+                    wide
+                  />
+                  <MetricCard
+                    label="Total P Recovery"
+                    value={
+                      shockEval.result.totalPressureRecoveryP02OverP01 !== null
+                        ? `${(shockEval.result.totalPressureRecoveryP02OverP01 * 100).toFixed(1)}%`
+                        : '—'
+                    }
+                  />
+                  <MetricCard
+                    label="Mach Angle μ₁"
+                    value={`${shockEval.result.machWaveAngleDeg.toFixed(1)}°`}
+                  />
+                </MetricGrid>
+              </>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Prandtl-Meyer Expansion Fan"
+            meta={
+              expRes && (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  M₂ {expRes.downstreamMach.toFixed(2)}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Expansion Corner Preset
+                <NativeSelect
+                  aria-label="Prandtl-Meyer Expansion Preset"
+                  value={expPresetId}
+                  onChange={(e) => applyExpPreset(e.target.value as ExpansionPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EXPANSION_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Upstream M₁
+                  <Input
+                    type="number"
+                    min="1.0"
+                    step="0.2"
+                    value={expMach}
+                    onChange={(e) => setExpMach(Math.max(1.0, Number(e.target.value) || 2))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Turn Angle (°)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="2"
+                    value={expTurnDeg}
+                    onChange={(e) => setExpTurnDeg(Math.max(1, Number(e.target.value) || 10))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+            {expRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="ν(M₁) → ν(M₂)"
+                  value={`${expRes.upstreamPrandtlMeyerDeg.toFixed(1)}° → ${expRes.downstreamPrandtlMeyerDeg.toFixed(1)}°`}
+                  wide
+                />
+                <MetricCard
+                  label="Pressure p₂/p₁"
+                  value={`${expRes.staticPressureRatioP2OverP1.toFixed(3)}×`}
+                />
+                <MetricCard
+                  label="Temp T₂/T₁"
+                  value={`${expRes.staticTemperatureRatioT2OverT1.toFixed(3)}×`}
+                />
+              </MetricGrid>
             )}
           </InspectorSection>
         </div>
