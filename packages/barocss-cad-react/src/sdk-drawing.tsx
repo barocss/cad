@@ -9,7 +9,10 @@ import type { Brep, CadPartSnapshot, HiddenLineView } from '@barocss/cad';
 import {
   projectGeometry,
   projectGeometryFourViews,
+  projectGeometrySixViews,
   renderSvg,
+  type DetailRenderSpec,
+  type ExtendedViewId,
   type FaceGuideStyle,
   type GeometryProjectionDocument,
   type Orientation,
@@ -18,7 +21,6 @@ import {
   type RenderOptions,
   type SceneFillSelection,
   type SceneProjectionOptions,
-  type ViewId,
 } from '@barocss/cad-projection';
 
 export type CadDrawingEdgeKind = 'line' | 'circle' | 'curve' | 'silhouette' | 'tangent' | 'face-guide';
@@ -58,8 +60,9 @@ export interface CadDrawingRenderInput {
   readonly brep?: Brep | null;
   readonly breps?: readonly Brep[];
   readonly items?: readonly ProjectionItem[];
-  readonly view?: ViewId | HiddenLineView;
+  readonly view?: ExtendedViewId | HiddenLineView;
   readonly fourViews?: boolean;
+  readonly sixViews?: boolean;
   readonly camera?: ProjectionCamera;
   readonly orientation?: Orientation;
   readonly hiddenLines?: boolean;
@@ -70,6 +73,8 @@ export interface CadDrawingRenderInput {
   readonly compactFills?: boolean;
   /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, `data-visible` attributes in SVG. */
   readonly semanticMetadata?: boolean;
+  /** Optional magnified detail callouts appended alongside the drawing view(s). */
+  readonly details?: readonly DetailRenderSpec[];
   readonly fills?: readonly SceneFillSelection[];
   readonly segmentsPerQuarter?: number;
   readonly chordTolerance?: number;
@@ -244,6 +249,9 @@ function projectCadDrawingDocument(input: CadDrawingRenderInput): GeometryProjec
     ...(input.strict !== undefined ? { strict: input.strict } : {}),
   };
 
+  if (input.sixViews) {
+    return projectGeometrySixViews(items, sharedProjectionOptions);
+  }
   return input.fourViews
     ? projectGeometryFourViews(items, sharedProjectionOptions)
     : projectGeometry(items, {
@@ -255,7 +263,7 @@ function projectCadDrawingDocument(input: CadDrawingRenderInput): GeometryProjec
 
 function buildRenderOptions(input: Pick<
   CadDrawingRenderInput,
-  'width' | 'height' | 'padding' | 'hiddenLines' | 'faceGuideStyle' | 'compactFills' | 'semanticMetadata'
+  'width' | 'height' | 'padding' | 'hiddenLines' | 'faceGuideStyle' | 'compactFills' | 'semanticMetadata' | 'details'
 >): RenderOptions {
   return {
     ...(input.width !== undefined ? { width: input.width } : {}),
@@ -265,6 +273,7 @@ function buildRenderOptions(input: Pick<
     ...(input.faceGuideStyle !== undefined ? { faceGuideStyle: input.faceGuideStyle } : {}),
     ...(input.compactFills !== undefined ? { compactFills: input.compactFills } : {}),
     ...(input.semanticMetadata !== undefined ? { semanticMetadata: input.semanticMetadata } : {}),
+    ...(input.details !== undefined ? { details: input.details } : {}),
   };
 }
 
@@ -303,6 +312,7 @@ export const CadDrawing = React.memo(function CadDrawing({
   items,
   view,
   fourViews,
+  sixViews,
   camera,
   orientation,
   hiddenLines,
@@ -312,6 +322,7 @@ export const CadDrawing = React.memo(function CadDrawing({
   faceGuideStyle,
   compactFills,
   semanticMetadata,
+  details,
   fills,
   segmentsPerQuarter,
   chordTolerance,
@@ -349,6 +360,7 @@ export const CadDrawing = React.memo(function CadDrawing({
         items,
         view,
         fourViews,
+        sixViews,
         camera,
         orientation,
         fills,
@@ -369,6 +381,7 @@ export const CadDrawing = React.memo(function CadDrawing({
     items,
     view,
     fourViews,
+    sixViews,
     camera,
     orientation,
     fills,
@@ -396,6 +409,7 @@ export const CadDrawing = React.memo(function CadDrawing({
           faceGuideStyle,
           compactFills,
           semanticMetadata: effectiveSemanticMetadata,
+          details,
         }),
       );
       return { status: 'ready', result: { document: projected.document, svg } };
@@ -412,6 +426,7 @@ export const CadDrawing = React.memo(function CadDrawing({
     faceGuideStyle,
     compactFills,
     effectiveSemanticMetadata,
+    details,
   ]);
 
   const onProjectedRef = React.useRef(onProjected);

@@ -630,3 +630,34 @@ test('useCadDocument preserves stable EMPTY_OUTPUTS and avoids re-evaluating on 
   assert.ok(snapshots[2] !== null);
   assert.equal(snapshots[3], snapshots[2], 'inline equivalent evaluationOptions should not trigger full re-evaluation');
 });
+
+test('renderCadDrawingSvg and <CadDrawing /> support ExtendedViewId, sixViews, and detail callouts (#2961)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const cad = await loadSource(t, '../barocss-cad/src/index.ts');
+
+  const doc = dsl.compileCadElement(
+    h(dsl.Part, null, h(dsl.Box, { id: 'block', width: 40, depth: 24, height: 14 })),
+  );
+  const snapshot = cad.evaluateCadPart(doc);
+
+  const backRes = sdk.renderCadDrawingSvg({ snapshot, view: 'back' });
+  assert.ok(backRes && backRes.document.views.length === 1);
+  assert.equal(backRes.document.views[0].id, 'back');
+
+  const dimRes = sdk.renderCadDrawingSvg({ snapshot, view: 'dimetric' });
+  assert.ok(dimRes && dimRes.document.views[0].id === 'dimetric');
+
+  const sixRes = sdk.renderCadDrawingSvg({
+    snapshot,
+    sixViews: true,
+    hiddenLines: true,
+    details: [{ id: 'A', parentId: 'front', region: { shape: 'circle', center: [20, 7], radius: 8 }, scale: 2 }],
+  });
+  assert.ok(sixRes);
+  assert.deepEqual(sixRes.document.views.map(v => v.id), ['front', 'back', 'top', 'bottom', 'right', 'left']);
+  assert.ok(sixRes.svg.includes('data-view="back"'));
+  assert.ok(sixRes.svg.includes('data-view="bottom"'));
+  assert.ok(sixRes.svg.includes('data-view="left"'));
+  assert.ok(sixRes.svg.includes('data-detail="A"'));
+});

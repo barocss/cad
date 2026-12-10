@@ -46,17 +46,33 @@ export async function exportInspection(
 ### Scene & B-Rep Projection
 - `projectGeometry(items, options?)` — project mixed scenes (`brep`, `curve`, `surface` with UV trims, `mesh`, `hidden`, `empty`) with per-item `coverage` receipts and `complete` / `partial` flags.
 - `projectGeometryFourViews(items, options?)` — front, top, right, and isometric four-view projection of a mixed scene.
-- `projectGeometrySixViews(items, options?)` — standard six-view orthographic projection (`front`, `back`, `top`, `bottom`, `right`, `left`) of a mixed scene (renders as a 3 × 2 sheet, default `1500 × 1000`).
-- `projectBreps(breps, options?)` / `projectFourViews(breps, options?)` / `projectSixViews(breps, options?)` — direct B-rep projection returning unchanged kernel `BrepProjection` views and diagnostics.
+- `projectGeometrySixViews(items, options?)` — standard six-view third-angle orthographic projection (`front`, `back`, `top`, `bottom`, `right`, `left`) of a mixed scene (renders as a 3 × 2 sheet, default `1500 × 1000`).
+- `projectBreps(breps, options?)` / `projectFourViews(breps, options?)` / `projectSixViews(breps, options?)` — direct B-rep projection returning unchanged kernel `BrepProjection` views, optional vector/raster fills (`fillMode: 'vector' | 'raster'`), `adaptiveQuality`, and diagnostics.
 - `projectDirectGeometry(data, options?)` / `projectModel(model, options?)` — compile Direct sources or native `Model` objects without importing CAD Model or Studio.
 - `projectionGeometryFromDirect(data)` / `projectionGeometryFromModel(model)` — convert sources into tagged `ProjectionItem[]` for composition.
+- `projectExplodedText(contours, options?)` / `explodedTextProjectionItems(contours, options?)` — convert glyph contours into exact cubic NURBS curves and optional extruded solid B-reps.
+
+### AI Visual Oracle, Visual Diff, Explode & Detail Views
+- `inspectBreps(breps, options?)` / `renderInspectionSheet(meshes, breps, options?)` — re-entrant headless AI Visual Oracle rendering 1–6 views with exact HLR edges, CPU shading (`'none' | 'flat' | 'shaded'`), Set-of-Mark face & edge labels (`legend` / `edgeLegend`), highlight filters, and 3D `clipPlane` cutaway sections.
+- `renderVisualDiff(beforeBreps, afterBreps, options?)` — deterministic Before/After visual diff highlighting added (green), removed (red), and depth-modified regions with per-view pixel and face change statistics.
+- `explodeBreps(breps, options?)` / `explodeProjectionItems(items, options?)` — immutable radial or explicit-offset assembly explosion for B-reps, meshes, NURBS surfaces, and free curves.
+- `createDetailView(view, options)` / `clipProjectionToRegion(...)` / `RenderOptions.details` — magnified circular or rectangular detail callouts with exact analytic arc/segment clipping.
 
 ### Rendering & Low-Level Helpers
-- `renderSvg(document, options?)` — standalone SVG string preserving exact kernel lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation).
+- `renderSvg(document, options?)` — standalone SVG string preserving exact kernel lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), `compactFills` (directed-edge cancellation), `semanticMetadata` (`data-item`, `data-face`, `data-edge-kind`, `data-visible`), and `details` callouts.
 - `renderPng(document, options?)` — deterministic RGB PNG (`Promise<Uint8Array>`) rasterized purely on CPU using `CompressionStream`.
-- `viewsFor(orientation?)`, `principalViewsFor(orientation?)`, `allViewsFor(orientation?)`, `VIEWS`, `VIEW_IDS`, `PRINCIPAL_VIEW_IDS`, `EXTENDED_VIEW_IDS`, `ORIENTATIONS` — standard third-angle six-principal orthographic and axonometric (`iso`, `dimetric`, `trimetric`) view frames.
-- `curvePoints(curve)`, `curveSvg(curve)`, `rasterSegment(...)`, `rasterDepthTriangle(...)`, `encodePng(...)`, `compactFillPolygons(...)`.
-- `@barocss/cad-projection/compression` — shared `crc32`, `compress`, and `deflateZlib`.
+- `viewsFor(orientation?)`, `principalViewsFor(orientation?)`, `allViewsFor(orientation?)`, `dimetricView(o?)`, `trimetricView(o?)`, `viewProjectionMatrix(view)`, `cameraToView(camera)`, `VIEWS`, `VIEW_IDS`, `PRINCIPAL_VIEW_IDS`, `AXONOMETRIC_VIEW_IDS`, `EXTENDED_VIEW_IDS`, `ORIENTATIONS` — standard third-angle six-principal orthographic and axonometric (`iso`, `dimetric`, `trimetric`) view frames.
+- `curvePoints(curve)`, `curveSvg(curve)`, `rasterSegment(...)`, `rasterDepthTriangle(...)`, `rasterFillPolygons(...)`, `rasterFillMeshes(...)`, `encodePng(...)`, `compactFillPolygons(...)`.
+
+### Subpath Exports
+- `@barocss/cad-projection` — full public API
+- `@barocss/cad-projection/views` — view frames, projection matrices, `cameraToView`
+- `@barocss/cad-projection/render` — `renderSvg`, `renderPng`, `curveSvg`
+- `@barocss/cad-projection/detail` — detail-view clipping primitives
+- `@barocss/cad-projection/inspect` — headless AI Visual Oracle (`inspectBreps`, `renderInspectionSheet`)
+- `@barocss/cad-projection/diff` — Before/After visual diff (`renderVisualDiff`)
+- `@barocss/cad-projection/explode` — immutable assembly explosion (`explodeBreps`, `explodeProjectionItems`)
+- `@barocss/cad-projection/compression` — shared `crc32`, `compress`, and `deflateZlib`
 
 ## Input Coverage & Limits
 

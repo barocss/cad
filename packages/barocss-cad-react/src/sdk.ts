@@ -91,5 +91,8 @@ export type {
 export type {
   ProjectionItem,
   ViewId,
+  PrincipalViewId,
+  ExtendedViewId,
+  DetailRenderSpec,
   GeometryProjectionDocument,
 } from '@barocss/cad-projection';
