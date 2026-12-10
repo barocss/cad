@@ -27,6 +27,7 @@ import {
 } from './sheetFormingPanelModel';
 import { LiveSheetNestSection } from './LiveSheetNestSection';
 import { PressBrakeSeqSection } from './PressBrakeSeqSection';
+import { SheetBendTreeSection } from './SheetBendTreeSection';
 
 export interface SheetMetalNestingLabPanelProps {
   doc: StudioDoc;
@@ -39,6 +40,7 @@ type NestSubMode = 'enclosure' | 'live-nest';
 export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPanelProps) {
   const [tab, setTab] = useState<SheetLabTab>('nesting');
   const [nestSubMode, setNestSubMode] = useState<NestSubMode>('enclosure');
+  const [brakeSubMode, setBrakeSubMode] = useState<'press-brake' | 'bend-tree'>('press-brake');
   const [preset, setPreset] = useState<SheetEnclosurePreset>(SHEET_ENCLOSURE_PRESETS[0]);
   const [report, setReport] = useState<SheetMetalNestingStressReport | null>(null);
 
@@ -502,7 +504,33 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
           )}
         </div>
       ) : (
-        <PressBrakeSeqSection />
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={brakeSubMode === 'press-brake' ? 'secondary' : 'outline'}
+              onClick={() => setBrakeSubMode('press-brake')}
+              data-cad-tab="brake-sub-seq"
+            >
+              Press Brake
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={brakeSubMode === 'bend-tree' ? 'secondary' : 'outline'}
+              onClick={() => setBrakeSubMode('bend-tree')}
+              data-cad-tab="brake-sub-bend-tree"
+            >
+              Bend Tree
+            </Button>
+          </div>
+          {brakeSubMode === 'bend-tree' ? (
+            <SheetBendTreeSection />
+          ) : (
+            <PressBrakeSeqSection />
+          )}
+        </div>
       )}
     </div>
   );
