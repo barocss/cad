@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { HybridReverseEngSection } from './HybridReverseEngSection';
 import { MeshRepairQemSection } from './MeshRepairQemSection';
+import { PointCloudSectionFitSection } from './PointCloudSectionFitSection';
 import { ProfileSimilaritySection } from './ProfileSimilaritySection';
 
 export interface ReverseEngineeringLabPanelProps {
@@ -26,6 +27,7 @@ export function ReverseEngineeringLabPanel({
   onCommit,
 }: ReverseEngineeringLabPanelProps) {
   const [tab, setTab] = useState<ReverseEngTab>('hybrid-mesh');
+  const [scanSubMode, setScanSubMode] = useState<'scan-brep' | 'octree-section'>('scan-brep');
   const [preset, setPreset] = useState<ReverseScanPreset>(REVERSE_SCAN_PRESETS[0]);
   const [audit, setAudit] = useState<ReverseEngineeringStressReport | null>(null);
 
@@ -88,6 +90,30 @@ export function ReverseEngineeringLabPanel({
         <MeshRepairQemSection doc={doc} onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-1.5" data-reverse-point-cloud-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={scanSubMode === 'scan-brep' ? 'secondary' : 'outline'}
+              onClick={() => setScanSubMode('scan-brep')}
+              data-cad-tab="scan-sub-brep"
+            >
+              Scan→B-Rep
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={scanSubMode === 'octree-section' ? 'secondary' : 'outline'}
+              onClick={() => setScanSubMode('octree-section')}
+              data-cad-tab="scan-sub-octree"
+            >
+              Octree &amp; Fit
+            </Button>
+          </div>
+          {scanSubMode === 'octree-section' ? (
+            <PointCloudSectionFitSection doc={doc} />
+          ) : (
+          <>
           <div className="block-title mb-0">
             REVERSE ENGINEERING · SCAN TO B-REP
           </div>
@@ -143,6 +169,8 @@ export function ReverseEngineeringLabPanel({
                 {audit.qualified ? 'QUALIFIED' : 'FAILED'} · {audit.summary}
               </span>
             </div>
+          )}
+          </>
           )}
         </div>
       )}
