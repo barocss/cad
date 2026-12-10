@@ -541,6 +541,10 @@ export {
   type FaceDomeShape, type FaceDomeDirection, type FaceDomeOptions, type FaceDomeReport,
 } from './features/face-dome.js';
 export {
+  buildSingleCrushRibBrep, CrushRibError,
+  type CrushRibProfile, type CrushRibBrepOptions, type CrushRibReport,
+} from './features/crush-rib.js';
+export {
   extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
   type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
   type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,

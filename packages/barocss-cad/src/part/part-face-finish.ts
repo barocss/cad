@@ -8,6 +8,10 @@ import {
   buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
+import {
+  buildSingleCrushRibBrep, CrushRibError,
+  type CrushRibProfile,
+} from '../features/crush-rib.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -410,6 +414,140 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               inset,
               continuous,
               faceArea: Number(built.faceArea.toFixed(3)),
+            },
+          }],
+        };
+      };
+    }
+    case 'crush-rib': {
+      const target = solids(f.target, 'target'), name = f.face;
+      if (typeof name !== 'string' || !name) fail('INPUT', 'face must name an internal cylindrical bore face');
+      if (target.length !== 1) fail('REFERENCE', 'crush ribs take one body at a time (name it as id/k)');
+      const count = f.count === undefined ? 3 : Number(f.count);
+      if (!Number.isInteger(count) || count < 3 || count > 12) {
+        fail('PARAMETER', 'crush rib count must be an integer between 3 and 12');
+      }
+      const profile = (f.profile ?? 'pointed') as CrushRibProfile;
+      if (profile !== 'pointed' && profile !== 'flat') {
+        fail('PARAMETER', 'crush rib profile must be pointed or flat');
+      }
+      const height = f.height === undefined ? 0.4 : dim(f.height as CadPartDim, 'height', true);
+      const width = f.width === undefined ? Math.max(0.8, Number((height * 2.2).toFixed(3))) : dim(f.width as CadPartDim, 'width', true);
+      const leadIn = f.leadIn === undefined ? 1.0 : dim(f.leadIn as CadPartDim, 'leadIn');
+      if (!Number.isFinite(leadIn) || leadIn < 0) fail('PARAMETER', 'crush rib leadIn must be non-negative');
+      const wantLen = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
+      const startOffset = f.startOffset === undefined ? 0.5 : dim(f.startOffset as CadPartDim, 'startOffset');
+      if (!Number.isFinite(startOffset) || startOffset < 0) fail('PARAMETER', 'crush rib startOffset must be non-negative');
+      const angle = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angle)) fail('PARAMETER', 'crush rib angle must be finite');
+      const end = (f.end ?? '+') as '+' | '-';
+      if (end !== '+' && end !== '-') fail('INPUT', "crush rib end must be '+' or '-'");
+
+      return () => {
+        const source = target[0].solid;
+        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
+          fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet');
+        }
+        const brep = brepOf(target[0], at);
+        const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+        if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
+        const g = faceGeometry(group[0]);
+        if (g.kind !== 'cylinder') return fail('CAPABILITY', `[CRUSH_RIB_FACE] ${name} is not a cylindrical face`);
+        if (g.out !== -1) return fail('CAPABILITY', `[CRUSH_RIB_FACE] crush ribs require an internal cylindrical bore face, not an external shaft`);
+        for (const x of group.slice(1)) {
+          const h = faceGeometry(x);
+          if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
+            fail('CAPABILITY', `[CRUSH_RIB_FACE] the faces named ${name} are not one cylindrical bore`);
+          }
+        }
+
+        const loops = new Set(group.flatMap(x => x.loops));
+        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0);
+        const a = unit(g.a[k0] < 0 ? scale(g.a, -1) : g.a);
+        const R = g.r;
+        const points = new Map(brep.vertices.map(v => [v.id, v.point]));
+        const edges = new Map(brep.edges.map(e => [e.id, e]));
+        const own = brep.coedges.filter(c => loops.has(c.loop));
+        const tOf = (q: Point) => dot(sub(q, g.c), a);
+        const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
+        const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
+        const tol = 1e-7 * Math.max(1, R, L);
+        if (!(L > 1.2)) fail('PARAMETER', 'bore is too short for crush ribs (minimum 1.2 mm)');
+
+        const maxAvail = L - startOffset;
+        if (!(maxAvail >= 1.0)) fail('PARAMETER', `startOffset (${startOffset} mm) leaves less than 1.0 mm on bore depth ${+L.toFixed(2)} mm`);
+        const span = wantLen !== null ? wantLen : Math.max(1.0, maxAvail - (startOffset > 0 ? Math.min(0.25, maxAvail * 0.1) : 0.25));
+        if (startOffset + span > L + tol) {
+          fail('PARAMETER', `crush rib startOffset (${startOffset} mm) + length (${span} mm) exceeds bore depth (${+L.toFixed(2)} mm)`);
+        }
+
+        let r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset;
+        let r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
+        const capEps = Math.min(0.05, (r1 - r0) * 0.02);
+        if (Math.abs(r0 - t0) < capEps) r0 = t0 + capEps;
+        if (Math.abs(t1 - r1) < capEps) r1 = t1 - capEps;
+        const actualLen = r1 - r0;
+        const effLeadIn = Math.min(leadIn, actualLen * 0.45);
+        const embed = Math.min(0.45, Math.max(0.15, height * 0.45, R * 0.04));
+
+        // Guard circumferential overlap between adjacent ribs
+        const circumPitch = (2 * Math.PI * R) / count;
+        if (width >= circumPitch * 0.85) {
+          fail('PARAMETER', `crush rib width (${width} mm) × ${count} ribs overlaps around Ø${+(2 * R).toFixed(2)} mm bore`);
+        }
+
+        const e1 = Math.abs(a[2] - 1) <= 1e-15
+          ? [1, 0, 0] as Point
+          : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a));
+        const e2 = cross(a, e1);
+        const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
+        const o: Point = [g.c[0], g.c[1], g.c[2]];
+        const local = (s: Solid) => affine(s, m, o);
+
+        const baseRad = (angle * Math.PI) / 180;
+        let cur: Solid = source;
+        for (let k = 0; k < count; k++) {
+          const theta = baseRad + (2 * Math.PI * k) / count;
+          let ribBrep: Brep;
+          try {
+            ribBrep = buildSingleCrushRibBrep({
+              id: `${at}_r${k}`,
+              boreRadius: R,
+              height,
+              width,
+              embed,
+              z0: r0,
+              z1: r1,
+              leadIn: effLeadIn,
+              end,
+              profile,
+              theta,
+            });
+          } catch (cause) {
+            if (cause instanceof CrushRibError) return fail(cause.refusal, cause.message);
+            throw cause;
+          }
+          cur = boolean(cur, local({ kind: 'brep', brep: ribBrep }), 'union', `${at}_r${k}`);
+        }
+
+        const boreDiameter = Number((2 * R).toFixed(4));
+        const effectivePinDiameter = Number((2 * (R - height)).toFixed(4));
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: cur,
+            crushRib: {
+              count,
+              profile,
+              height,
+              width,
+              leadIn: Number(effLeadIn.toFixed(4)),
+              boreDiameter,
+              effectivePinDiameter,
+              length: Number(actualLen.toFixed(4)),
+              startOffset,
+              angle,
+              end,
             },
           }],
         };
