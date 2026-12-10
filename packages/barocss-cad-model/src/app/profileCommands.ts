@@ -82,7 +82,103 @@ function baseOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | n
   if (index < 0 || ctx.bodies[index]?.topology?.kind === 'sheet') return null;
   return { ref: node.on, index };
 }
-const opFields = (base: boolean): Field[] => base ? [{ key: 'op', label: 'Operation', kind: 'choice', options: [{ value: 'join', label: 'Join to body' }, { value: 'new', label: 'New body' }, { value: 'cut', label: 'Cut from body' }] }] : [];
+const OP_CHOICE_OPTIONS = [
+  { value: 'join', label: 'Join to body' },
+  { value: 'new', label: 'New body' },
+  { value: 'cut', label: 'Cut from body' },
+] as const;
+const OP_FIELD: Field = { key: 'op', label: 'Operation', kind: 'choice', options: OP_CHOICE_OPTIONS };
+const OP_FIELDS_WITH_BASE: readonly Field[] = [OP_FIELD];
+const EMPTY_FIELDS: readonly Field[] = [];
+const opFields = (base: boolean): readonly Field[] => (base ? OP_FIELDS_WITH_BASE : EMPTY_FIELDS);
+const DIRECTION_OPTIONS = [
+  { value: 'one-side', label: 'One side' },
+  { value: 'symmetric', label: 'Symmetric' },
+  { value: 'two-sided', label: 'Two-sided' },
+] as const;
+const DISTANCE_DEPTH_OPTION = { value: 'distance', label: 'Distance' } as const;
+const EXTRUDE_DEPTH_THROUGH_OPTIONS = [DISTANCE_DEPTH_OPTION, { value: 'through', label: 'Through all' }] as const;
+const EXTRUDE_DEPTH_TO_FACE_OPTIONS = [DISTANCE_DEPTH_OPTION, { value: 'to-face', label: 'To face' }] as const;
+const REVOLVE_AXIS_OPTIONS = [
+  { value: 'y', label: 'Sketch Y' },
+  { value: 'x', label: 'Sketch X' },
+] as const;
+const REVOLVE_AXIS_WITH_EDGE_OPTIONS = [
+  ...REVOLVE_AXIS_OPTIONS,
+  { value: 'edge', label: 'Picked edge' },
+] as const;
+const REVOLVE_AXIS_FIELD: Field = { key: 'axis', label: 'Axis', kind: 'choice', options: REVOLVE_AXIS_OPTIONS };
+const REVOLVE_AXIS_WITH_EDGE_FIELD: Field = { key: 'axis', label: 'Axis', kind: 'choice', options: REVOLVE_AXIS_WITH_EDGE_OPTIONS };
+const REVOLVE_AXIS_OFFSET_FIELD: Field = { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1, when: vals => vals.axis !== 'edge' };
+const REVOLVE_DIRECTION_FIELD: Field = { key: 'direction', label: 'Direction', kind: 'choice', options: DIRECTION_OPTIONS };
+const PIPE_TOWARD_OPTIONS = [
+  { value: 'x', label: '+X' },
+  { value: '-x', label: '−X' },
+  { value: 'y', label: '+Y' },
+  { value: '-y', label: '−Y' },
+] as const;
+const PIPE_CORE_FIELDS: readonly Field[] = [
+  { key: 'h', label: 'First run', kind: 'mm', min: 0.1 },
+  { key: 'h2', label: 'Second run', kind: 'mm', min: 0.1 },
+  { key: 'bend', label: 'Bend radius', kind: 'mm', min: 0.1 },
+  { key: 'bendAngle', label: 'Bend angle', kind: 'deg', min: 0, max: 180, step: 15 },
+  { key: 'toward', label: 'Bends toward', kind: 'choice', options: PIPE_TOWARD_OPTIONS },
+  { key: 'wall', label: 'Wall thickness (0: solid)', kind: 'mm', min: 0 },
+];
+const PIPE_BASE_FIELDS: readonly Field[] = [...PIPE_CORE_FIELDS, OP_FIELD];
+const PIPE_DEFAULTS: Values = { h: 8, h2: 8, bend: 20, bendAngle: 90, toward: 'x', wall: 0 };
+const PIPE_BASE_DEFAULTS: Values = { ...PIPE_DEFAULTS, op: 'join' };
+const THIN_EXTRUDE_WALL_THICKNESS_FIELD: Field = { key: 'wallThickness', label: 'Thickness', kind: 'mm', min: 0.05 };
+const THIN_EXTRUDE_WALL_SIDE_FIELD: Field = {
+  key: 'wallSide',
+  label: 'Side',
+  kind: 'choice',
+  options: [
+    { value: 'one-side', label: 'One side' },
+    { value: 'other-side', label: 'Other side' },
+    { value: 'symmetric', label: 'Symmetric' },
+  ],
+};
+const THIN_EXTRUDE_END_CAP_FIELD: Field = {
+  key: 'endCap',
+  label: 'End cap',
+  kind: 'choice',
+  options: [
+    { value: 'miter', label: 'Miter' },
+    { value: 'round', label: 'Round' },
+    { value: 'square', label: 'Square' },
+  ],
+};
+const THIN_EXTRUDE_EXTENT_OPTIONS = [
+  { value: 'blind', label: 'Distance' },
+  { value: 'symmetric', label: 'Symmetric' },
+  { value: 'two-sided', label: 'Two sides' },
+] as const;
+const THIN_EXTRUDE_EXTENT_TO_OBJECT_OPTIONS = [
+  ...THIN_EXTRUDE_EXTENT_OPTIONS,
+  { value: 'to-object', label: 'To object' },
+] as const;
+const THIN_EXTRUDE_EXTENT_FIELD: Field = { key: 'extent', label: 'Extent', kind: 'choice', options: THIN_EXTRUDE_EXTENT_OPTIONS };
+const THIN_EXTRUDE_EXTENT_TO_OBJECT_FIELD: Field = { key: 'extent', label: 'Extent', kind: 'choice', options: THIN_EXTRUDE_EXTENT_TO_OBJECT_OPTIONS };
+const THIN_EXTRUDE_H_FIELD: Field = { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: v => v.extent !== 'to-object' };
+const THIN_EXTRUDE_H1_FIELD: Field = { key: 'h', label: 'Distance 1', kind: 'mm', min: 0.1, when: v => v.extent !== 'to-object' };
+const THIN_EXTRUDE_TRAILING_FIELDS: readonly Field[] = [
+  { key: 'height2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.extent === 'two-sided' },
+  { key: 'from', label: 'Start offset', kind: 'mm', min: -10000 },
+  { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1 },
+  { key: 'draft2', label: 'Draft 2', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.extent === 'two-sided' },
+];
+const THIN_EXTRUDE_OP_FIELD: Field = {
+  key: 'op',
+  label: 'Operation',
+  kind: 'choice',
+  options: [
+    { value: 'new', label: 'New body' },
+    { value: 'join', label: 'Join' },
+    { value: 'cut', label: 'Cut' },
+    { value: 'intersect', label: 'Intersect' },
+  ],
+};
 const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
 const TEXT_SKETCH_REASON = 'This sketch contains unexploded text: run Explode text first to turn it into profile curves.';
 /** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
@@ -243,7 +339,7 @@ export const extrudeCommand: Command = {
   fields: (ctx, values) => {
     const p = extrudeProfile(ctx), base = !!(p && baseOf(ctx, p.node));
     const fields: Field[] = [
-      { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'one-side', label: 'One side' }, { value: 'symmetric', label: 'Symmetric' }, { value: 'two-sided', label: 'Two-sided' }], when: supportsExtrudeDirection },
+      { key: 'direction', label: 'Direction', kind: 'choice', options: DIRECTION_OPTIONS, when: supportsExtrudeDirection },
       { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: fixedExtrudeDepth },
       { key: 'h2', label: 'Distance 2', kind: 'mm', min: 0.1, when: v => supportsExtrudeDirection(v) && v.direction === 'two-sided' },
       { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: supportsExtrudeDirection },
@@ -256,9 +352,8 @@ export const extrudeCommand: Command = {
         ...(hasRegionExtrude(ctx, p.index) ? [{ value: '', label: 'Choose a region' }] : []),
         { value: 'all', label: 'All regions' },
         ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` }))] });
-    const distance = { value: 'distance', label: 'Distance' };
-    if (base) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: [distance, { value: 'through', label: 'Through all' }], when: v => v.op === 'cut' && regionValue(v) === null });
-    else if (canExtrudeToFace(ctx, p) && !explicitExtrudeJoin(values?.op)) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: [distance, { value: 'to-face', label: 'To face' }] });
+    if (base) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_THROUGH_OPTIONS, when: v => v.op === 'cut' && regionValue(v) === null });
+    else if (canExtrudeToFace(ctx, p) && !explicitExtrudeJoin(values?.op)) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_TO_FACE_OPTIONS });
     return fields;
   },
   defaults: ctx => {
@@ -596,9 +691,9 @@ export const revolveCommand: Command = {
     const dir = String(v?.direction ?? 'one-side');
     const deg1 = Number(v?.deg ?? 360), deg2 = Number(v?.deg2 ?? 90);
     return [
-      { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }, ...(v?.dx !== undefined ? [{ value: 'edge', label: 'Picked edge' }] : [])] },
-      { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1, when: vals => vals.axis !== 'edge' },
-      { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'one-side', label: 'One side' }, { value: 'symmetric', label: 'Symmetric' }, { value: 'two-sided', label: 'Two-sided' }] },
+      v?.dx !== undefined ? REVOLVE_AXIS_WITH_EDGE_FIELD : REVOLVE_AXIS_FIELD,
+      REVOLVE_AXIS_OFFSET_FIELD,
+      REVOLVE_DIRECTION_FIELD,
       {
         key: 'deg',
         label: dir === 'symmetric' ? 'Total angle' : dir === 'two-sided' ? 'Angle 1' : 'Angle',
@@ -773,15 +868,8 @@ export const pipeCommand: Command = {
     if (isOpenSketch(p.node)) return no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
     return ok;
   },
-  fields: ctx => { const p = oneProfile(ctx); return [
-    { key: 'h', label: 'First run', kind: 'mm', min: 0.1 },
-    { key: 'h2', label: 'Second run', kind: 'mm', min: 0.1 },
-    { key: 'bend', label: 'Bend radius', kind: 'mm', min: 0.1 },
-    { key: 'bendAngle', label: 'Bend angle', kind: 'deg', min: 0, max: 180, step: 15 },
-    { key: 'toward', label: 'Bends toward', kind: 'choice', options: [{ value: 'x', label: '+X' }, { value: '-x', label: '−X' }, { value: 'y', label: '+Y' }, { value: '-y', label: '−Y' }] },
-    { key: 'wall', label: 'Wall thickness (0: solid)', kind: 'mm', min: 0 },
-    ...opFields(!!(p && baseOf(ctx, p.node)))]; },
-  defaults: ctx => { const p = oneProfile(ctx); return { h: 8, h2: 8, bend: 20, bendAngle: 90, toward: 'x', wall: 0, ...(p && baseOf(ctx, p.node) ? { op: 'join' } : {}) }; },
+  fields: ctx => { const p = oneProfile(ctx); return p && baseOf(ctx, p.node) ? PIPE_BASE_FIELDS : PIPE_CORE_FIELDS; },
+  defaults: ctx => { const p = oneProfile(ctx); return p && baseOf(ctx, p.node) ? PIPE_BASE_DEFAULTS : PIPE_DEFAULTS; },
   handles: (ctx, v) => {
     const p = oneProfile(ctx); if (!p) return [];
     let c: Vec3;
@@ -1322,44 +1410,13 @@ export const thinExtrudeCommand: Command = {
     const isOpen = !!direct?.length || (!!p && (isOpenSketch(p.node) || p.node.profile === 'curve'));
     const hasBodies = ctx.bodies.some(isSolidThinTarget);
     const fields: Field[] = [
-      { key: 'wallThickness', label: 'Thickness', kind: 'mm', min: 0.05 },
-      { key: 'wallSide', label: 'Side', kind: 'choice', options: [
-        { value: 'one-side', label: 'One side' },
-        { value: 'other-side', label: 'Other side' },
-        { value: 'symmetric', label: 'Symmetric' },
-      ] },
-      ...(isOpen ? [{
-        key: 'endCap',
-        label: 'End cap',
-        kind: 'choice' as const,
-        options: [
-          { value: 'miter', label: 'Miter' },
-          { value: 'round', label: 'Round' },
-          { value: 'square', label: 'Square' },
-        ],
-      }] : []),
-      { key: 'extent', label: 'Extent', kind: 'choice', options: [
-        { value: 'blind', label: 'Distance' },
-        { value: 'symmetric', label: 'Symmetric' },
-        { value: 'two-sided', label: 'Two sides' },
-        ...(hasBodies ? [{ value: 'to-object', label: 'To object' }] : []),
-      ] },
-      { key: 'h', label: values?.extent === 'two-sided' ? 'Distance 1' : 'Distance', kind: 'mm', min: 0.1, when: v => v.extent !== 'to-object' },
-      { key: 'height2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.extent === 'two-sided' },
-      { key: 'from', label: 'Start offset', kind: 'mm', min: -10000 },
-      { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1 },
-      { key: 'draft2', label: 'Draft 2', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.extent === 'two-sided' },
-      ...(hasBodies ? [{
-        key: 'op',
-        label: 'Operation',
-        kind: 'choice' as const,
-        options: [
-          { value: 'new', label: 'New body' },
-          { value: 'join', label: 'Join' },
-          { value: 'cut', label: 'Cut' },
-          { value: 'intersect', label: 'Intersect' },
-        ],
-      }] : []),
+      THIN_EXTRUDE_WALL_THICKNESS_FIELD,
+      THIN_EXTRUDE_WALL_SIDE_FIELD,
+      ...(isOpen ? [THIN_EXTRUDE_END_CAP_FIELD] : []),
+      hasBodies ? THIN_EXTRUDE_EXTENT_TO_OBJECT_FIELD : THIN_EXTRUDE_EXTENT_FIELD,
+      values?.extent === 'two-sided' ? THIN_EXTRUDE_H1_FIELD : THIN_EXTRUDE_H_FIELD,
+      ...THIN_EXTRUDE_TRAILING_FIELDS,
+      ...(hasBodies ? [THIN_EXTRUDE_OP_FIELD] : []),
     ];
     return fields;
   },
