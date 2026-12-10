@@ -39,13 +39,14 @@ import {
   type SolenoidPresetId,
   type VoiceCoilPresetId,
 } from './roboticsMotorActuatorModel';
+import { RobotUrdfMjcfSection } from './RobotUrdfMjcfSection';
 
 export interface RoboticsUrdfIkLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type RoboticsLabTab = 'urdf-ik' | 'dh-jacobian' | 'actuators';
+type RoboticsLabTab = 'urdf-ik' | 'dh-jacobian' | 'actuators' | 'mjcf-export';
 type ActuatorMode = 'solenoid' | 'vca';
 
 export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps) {
@@ -209,7 +210,7 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
           onClick={() => setTab('urdf-ik')}
           cadTabId="robotics-urdf-ik"
         >
-          URDF &amp; IK
+          IK
         </DockTab>
         <DockTab
           active={tab === 'dh-jacobian'}
@@ -223,11 +224,20 @@ export function RoboticsUrdfIkLabPanel({ onCommit }: RoboticsUrdfIkLabPanelProps
           onClick={() => setTab('actuators')}
           cadTabId="robotics-actuators"
         >
-          Actuators
+          Act
+        </DockTab>
+        <DockTab
+          active={tab === 'mjcf-export'}
+          onClick={() => setTab('mjcf-export')}
+          cadTabId="robotics-mjcf-export"
+        >
+          MJCF
         </DockTab>
       </DockTabs>
 
-      {tab === 'urdf-ik' ? (
+      {tab === 'mjcf-export' ? (
+        <RobotUrdfMjcfSection />
+      ) : tab === 'urdf-ik' ? (
         <div className="flex flex-col gap-1.5">
           <div className="block-title">ROBOTICS URDF/MJCF &amp; 6-DOF IK</div>
 
