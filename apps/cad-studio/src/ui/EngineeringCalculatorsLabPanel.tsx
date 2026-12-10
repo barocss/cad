@@ -59,7 +59,7 @@ export interface EngineeringCalculatorsLabPanelProps {
 type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear' | 'iso-bearing';
 type BearingSubMode = 'rolling' | 'journal' | 'flywheel' | 'tapered-belt';
 
-export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLabPanelProps) {
+export function EngineeringCalculatorsLabPanel({ onCommit }: EngineeringCalculatorsLabPanelProps) {
   const [tab, setTab] = useState<CalcTab>('bolted-joint');
 
   // VDI 2230 Bolted Joint inputs
@@ -1239,7 +1239,7 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
               </InspectorSection>
             </div>
           ) : (
-            <TaperedBeltSection />
+            <TaperedBeltSection onCommit={onCommit} />
           )}
         </div>
       )}
