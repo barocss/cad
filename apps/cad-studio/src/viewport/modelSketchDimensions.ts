@@ -8,7 +8,6 @@ import {
   dimParameterNames,
   dropStaleMade,
   featureId,
-  isDimExpr,
   isDimLinear,
   resolveDim,
   type Dim,
@@ -21,7 +20,6 @@ import {
   dimFromExpression,
   evaluateDoc,
   evaluateInlineExpression,
-  parseInlineParameterInput,
   singleParameterOfDim,
   type BodyResult,
   type Vec3,
@@ -101,6 +99,42 @@ export interface RejectedModelDimInput {
 
 const SIGNED_OR_ANGLE_PREFIXES = ['dx', 'dy', 'ang', 'cdx', 'cdy', 'ccdx', 'ccdy', 'pcdx', 'pcdy'] as const;
 const PARAMETERIZED_MODEL_DIM_KEYS = new Set(['rect:width', 'rect:depth', 'circle:dia']);
+const EMPTY_PARAMETERS: Readonly<Record<string, number>> = {};
+const EMPTY_EXTENSIONS: readonly [[number, number], [number, number]][] = [];
+const EMPTY_NUMBERS: readonly number[] = [];
+
+const ERR_EMPTY_NUMERIC_INPUT: RejectedModelDimInput = {
+  ok: false,
+  error: 'Enter a numeric value or expression.',
+};
+const ERR_ANGLE_OUT_OF_RANGE: RejectedModelDimInput = {
+  ok: false,
+  error: 'Angle must be within (-360°, 360°).',
+};
+const ERR_SLOT_NOT_EDITABLE = {
+  ok: false,
+  error: 'Slot geometry could not be edited.',
+} as const;
+const ERR_REOPEN_OUTLINE = {
+  ok: false,
+  error: 'Could not reopen sketch outline constraints.',
+} as const;
+const ERR_RESOLVE_OUTLINE = {
+  ok: false,
+  error: 'Sketch outline could not be resolved.',
+} as const;
+const ERR_CONSTRAINT_REJECTED = {
+  ok: false,
+  error: 'Constraint rejected this dimension value.',
+} as const;
+const ERR_DIM_NOT_EDITABLE = {
+  ok: false,
+  error: 'Dimension cannot be edited on this sketch.',
+} as const;
+const ERR_TARGET_SKETCH_MISSING: ApplyModelDimEditResult = {
+  ok: false,
+  error: 'Target sketch no longer exists.',
+};
 
 export function formatModelDimNumber(value: number): string {
   if (!Number.isFinite(value)) return '0';
@@ -128,13 +162,13 @@ function allowsSignedValue(key: string): boolean {
 export function parseModelDimensionInput(
   raw: string,
   kind: ModelDimValueKind,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMETERS,
   allowSigned = false,
 ): ParsedModelDimInput | RejectedModelDimInput {
   const trimmed = raw.trim();
-  if (!trimmed) return { ok: false, error: 'Enter a numeric value or expression.' };
+  if (!trimmed) return ERR_EMPTY_NUMERIC_INPUT;
   const body = (trimmed.startsWith('=') ? trimmed.slice(1) : trimmed).trim();
-  if (!body) return { ok: false, error: 'Enter a numeric value or expression.' };
+  if (!body) return ERR_EMPTY_NUMERIC_INPUT;
 
   const res = evaluateInlineExpression(body, parameters, {
     unitKind: kind,
@@ -143,7 +177,7 @@ export function parseModelDimensionInput(
   if (!res.ok) return { ok: false, error: res.error };
 
   if (kind === 'angle' && Math.abs(res.value) >= 360 && !allowSigned) {
-    return { ok: false, error: 'Angle must be within (-360°, 360°).' };
+    return ERR_ANGLE_OUT_OF_RANGE;
   }
 
   const isPlainNumberOrUnit = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*(?:mm|cm|m|inches|inch|in|ft|deg|rad|°|"))?$/i.test(body);
@@ -319,10 +353,6 @@ function rectAxisBindingInfo(minDim: Dim, maxDim: Dim, currentVal: number): {
   return { editText: formatModelDimNumber(currentVal), ...(deps.length ? { dependsOn: deps } : {}) };
 }
 
-function rectAxisEditText(minDim: Dim, maxDim: Dim, currentVal: number): string {
-  return rectAxisBindingInfo(minDim, maxDim, currentVal).editText;
-}
-
 function polygonSignedArea(points: readonly (readonly [number, number])[]): number {
   let a = 0;
   for (let i = 0; i < points.length; i++) {
@@ -336,7 +366,7 @@ function polygonSignedArea(points: readonly (readonly [number, number])[]): numb
 function outlineDimGeometry2D(
   poly: Polygon,
   key: string,
-): { line: [[number, number], [number, number]]; extensions: [[number, number], [number, number]][]; anchor: [number, number] } | null {
+): { line: [[number, number], [number, number]]; extensions: readonly [[number, number], [number, number]][]; anchor: [number, number] } | null {
   const pts = poly.points;
   if (!pts.length) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -384,7 +414,7 @@ function outlineDimGeometry2D(
     const nx = s * (dy / d), ny = s * (-dx / d);
     const arcPt: [number, number] = [mid[0] + (-dy / 2) * bulge, mid[1] + (dx / 2) * bulge];
     const tip: [number, number] = [arcPt[0] + nx * off, arcPt[1] + ny * off];
-    return { line: [arcPt, tip], extensions: [], anchor: tip };
+    return { line: [arcPt, tip], extensions: EMPTY_EXTENSIONS, anchor: tip };
   }
 
   const cdiaMatch = /^cdia(\d+)$/.exec(key);
@@ -393,7 +423,7 @@ function outlineDimGeometry2D(
     if (!c) return null;
     const p0: [number, number] = [c.c[0] - c.r, c.c[1]];
     const tip: [number, number] = [c.c[0] + c.r + off, c.c[1]];
-    return { line: [p0, tip], extensions: [], anchor: tip };
+    return { line: [p0, tip], extensions: EMPTY_EXTENSIONS, anchor: tip };
   }
 
   const pairMatch = /^(dist|dx|dy|ang)(\d+)_(\d+)$/.exec(key);
@@ -420,7 +450,7 @@ function outlineDimGeometry2D(
     if (kind === 'ang') {
       const c = pts[(Number(aStr) + 1) % pts.length] ?? b;
       const anchor: [number, number] = [(a[0] + b[0] + c[0]) / 3 + off * 0.4, (a[1] + b[1] + c[1]) / 3 + off * 0.4];
-      return { line: [a, anchor], extensions: [], anchor };
+      return { line: [a, anchor], extensions: EMPTY_EXTENSIONS, anchor };
     }
     const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1;
     const nx = -dy / d, ny = dx / d;
@@ -446,15 +476,15 @@ function outlineDimGeometry2D(
       const x = maxX + off * 1.25;
       return { line: [[x, a[1]], [x, c[1]]], extensions: [[a, [x, a[1]]], [c, [x, c[1]]]], anchor: [x, (a[1] + c[1]) / 2] };
     }
-    return { line: [a, c], extensions: [], anchor: [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2] };
+    return { line: [a, c], extensions: EMPTY_EXTENSIONS, anchor: [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2] };
   }
 
   // Fallback for remaining constraint keys (cedge, cgap, adia, ccdist, pcdx, etc.): place along circle or polygon rim.
-  const anyNums = key.match(/\d+/g)?.map(Number) ?? [];
+  const anyNums = key.match(/\d+/g)?.map(Number) ?? EMPTY_NUMBERS;
   const p0 = pts[anyNums[0] ?? 0] ?? pts[0];
   const c0 = poly.circles?.[anyNums[1] ?? anyNums[0] ?? 0]?.c ?? pts[anyNums[1] ?? 1] ?? pts[0];
   const anchor: [number, number] = [(p0[0] + c0[0]) / 2, (p0[1] + c0[1]) / 2 - off * 0.5];
-  return { line: [p0, c0], extensions: [], anchor };
+  return { line: [p0, c0], extensions: EMPTY_EXTENSIONS, anchor };
 }
 
 export function extractModelSketchDimensions(
@@ -752,7 +782,7 @@ function applySingleModelDimToSketch(
   }
   if (dimKey === 'slot:length') {
     const slot = authoredSlot(sketch);
-    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
+    if (!slot || sketch.profile !== 'loop') return ERR_SLOT_NOT_EDITABLE;
     const dx = slot.b[0] - slot.a[0], dy = slot.b[1] - slot.a[1], d = Math.hypot(dx, dy);
     const ux = d > 1e-6 ? dx / d : 1, uy = d > 1e-6 ? dy / d : 0;
     const mx = (slot.a[0] + slot.b[0]) / 2, my = (slot.a[1] + slot.b[1]) / 2;
@@ -769,7 +799,7 @@ function applySingleModelDimToSketch(
   }
   if (dimKey === 'slot:width') {
     const slot = authoredSlot(sketch);
-    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
+    if (!slot || sketch.profile !== 'loop') return ERR_SLOT_NOT_EDITABLE;
     const r = parsed.value / 2;
     const nextExprs = { ...(slot.expressions ?? {}) };
     if (parsed.expr) nextExprs.width = parsed.expr;
@@ -785,12 +815,12 @@ function applySingleModelDimToSketch(
     try {
       reopened = sketchShapes(sketch, parameters);
     } catch {
-      return { ok: false, error: 'Could not reopen sketch outline constraints.' };
+      return ERR_REOPEN_OUTLINE;
     }
     const { shape, done } = reopened;
-    if (!shape || shape.kind !== 'polygon') return { ok: false, error: 'Sketch outline could not be resolved.' };
+    if (!shape || shape.kind !== 'polygon') return ERR_RESOLVE_OUTLINE;
     const committed = commitDimension(shape, outlineKey, parsed.value);
-    if (!committed.ok) return { ok: false, error: 'Constraint rejected this dimension value.' };
+    if (!committed.ok) return ERR_CONSTRAINT_REJECTED;
     const nextExprs = { ...(sketch.outline.expressions ?? {}) };
     if (parsed.expr) nextExprs[outlineKey] = parsed.expr;
     else delete nextExprs[outlineKey];
@@ -809,7 +839,7 @@ function applySingleModelDimToSketch(
     }
     return { ok: true, sketch: nextSketch };
   }
-  return { ok: false, error: 'Dimension cannot be edited on this sketch.' };
+  return ERR_DIM_NOT_EDITABLE;
 }
 
 export type ApplyModelDimEditResult =
@@ -850,9 +880,7 @@ export function applyModelSketchDimensionEdit({
   promotions?: readonly StagedDimensionPromotion[];
 }): ApplyModelDimEditResult {
   const sketch = doc.nodes[sketchIndex];
-  if (!sketch || sketch.kind !== 'sketch') {
-    return { ok: false, error: 'Target sketch no longer exists.' };
-  }
+  if (!sketch || sketch.kind !== 'sketch') return ERR_TARGET_SKETCH_MISSING;
   const outlineKey = dimKey.startsWith('outline:') ? dimKey.slice('outline:'.length) : null;
   const kind: ModelDimValueKind = outlineKey?.startsWith('ang') ? 'angle' : 'linear';
   const allowSigned = outlineKey ? allowsSignedValue(outlineKey) : false;
@@ -931,9 +959,7 @@ export function applyModelSketchDimensionEdit({
   }
 
   const targetSketch = workingNodes[sketchIndex];
-  if (!targetSketch || targetSketch.kind !== 'sketch') {
-    return { ok: false, error: 'Target sketch no longer exists.' };
-  }
+  if (!targetSketch || targetSketch.kind !== 'sketch') return ERR_TARGET_SKETCH_MISSING;
   const boundExpr = evalDraft.parsed.kind === 'assign'
     ? evalDraft.parsed.name
     : evalDraft.parsed.kind === 'expr'
