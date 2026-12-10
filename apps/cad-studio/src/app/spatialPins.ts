@@ -152,10 +152,11 @@ export function formatSpatialPinPlaceholder(
   return 'Ask AI about this model…';
 }
 
+const PIN_ENTITY_KIND_ORDER: readonly SpatialPinEntityKind[] = ['face', 'edge', 'body', 'vertex'];
+
 function formatPinEntities(entities: readonly SpatialPinEntity[]): string {
-  const order: readonly SpatialPinEntityKind[] = ['face', 'edge', 'body', 'vertex'];
   const parts: string[] = [];
-  for (const kind of order) {
+  for (const kind of PIN_ENTITY_KIND_ORDER) {
     const names = entities.filter(entity => entity.kind === kind).map(entity => entity.name);
     if (!names.length) continue;
     const plural = names.length > 1 ? (kind === 'body' ? 'bodies' : kind === 'vertex' ? 'vertices' : `${kind}s`) : kind;

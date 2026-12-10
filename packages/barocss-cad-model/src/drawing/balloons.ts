@@ -102,10 +102,12 @@ export function targetEdge(pr: BrepProjection, t: Target, elements: ReadonlyMap<
   return best && { name: best.name, mid: best.mid };
 }
 
+const BALLOON_VIEW_ORDER: readonly ViewId[] = ['iso', 'front', 'top', 'right'];
+
 /** One balloon per BOM line: prefer iso, then front, top and right, using only shown views and visible target edges. */
 export function balloonMarks(layout: SheetLayout, views: DrawingViews, bom: Bom, taken: readonly Rect[], bodyFaces?: BodyFaces): Balloons {
   const bodies = faceSets(bodyFaces);
-  const order: readonly ViewId[] = ['iso', 'front', 'top', 'right'], shown = order.filter(view => !layout.views[view].hidden);
+  const shown = BALLOON_VIEW_ORDER.filter(view => !layout.views[view].hidden);
   const elements = new Map<string, Set<string>>();
   for (const l of bom.lines) if ((l.kind !== undefined && l.kind !== 'fastener') || l.plate) for (const id of l.parts) { const t = targetOf(l, id, bodies); (elements.get(t.inst) ?? elements.set(t.inst, new Set()).get(t.inst)!).add(t.node!); }
   const found: { no: number; item: string; view: ViewId; tip: XY; edge: string; side: Side }[] = [], noEdge: number[] = [];
@@ -119,7 +121,7 @@ export function balloonMarks(layout: SheetLayout, views: DrawingViews, bom: Bom,
     noEdge.push(k + 1);
   });
   // (By side and along it, so neighbouring balloons' leaders do not cross; each the first clear place from its tip.)
-  found.sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view) || SIDES.indexOf(a.side) - SIDES.indexOf(b.side) || a.tip[alongOf(a.side)] - b.tip[alongOf(b.side)]);
+  found.sort((a, b) => BALLOON_VIEW_ORDER.indexOf(a.view) - BALLOON_VIEW_ORDER.indexOf(b.view) || SIDES.indexOf(a.side) - SIDES.indexOf(b.side) || a.tip[alongOf(a.side)] - b.tip[alongOf(b.side)]);
   const groups: MarkGroup[] = [], placed: BalloonPlaced[] = [], unclear: number[] = [], mine: Rect[] = [];
   for (const f of found) {
     const view = f.view, v = layout.views[view];

@@ -241,20 +241,35 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
 
 const withMode = (s: DrawingSettings, mode: 'plus-minus' | 'geometric'): DrawingSettings => { const next = { ...s }; delete next.tolerancing; return mode === 'geometric' ? { ...next, tolerancing: 'geometric' } : next; };
 
+const DRAWING_ALLOWED_SETTING_KEYS: readonly string[] = [
+  'scope', 'sheet', 'scale', 'projection', 'standard', 'front', 'views', 'tolerancing',
+  'title', 'units', 'dual', 'precision', 'inchFraction',
+  ...Object.keys(manufacturingDrawingProperties),
+  'response_format', 'because',
+];
+const DRAWING_SETTING_CHOICES: Readonly<Record<string, readonly unknown[]>> = {
+  sheet: ['A4', 'A3'],
+  projection: ['third', 'first'],
+  standard: ['iso', 'asme', 'none'],
+  units: ['mm', 'inch'],
+  front: ['y-', 'x+', 'y+', 'x-'],
+  tolerancing: ['plus-minus', 'geometric'],
+  response_format: ['auto', 'concise', 'detailed'],
+};
+const DRAWING_STRING_KEYS = ['title', 'because'] as const;
+
 /** The handler also validates input: dispatch and saved proposal replay do not enforce JSON schema. */
 function setDrawingProblem(args: Record<string, unknown>, frames: DrawingSettings['frames']): string | null {
-  const allowed = ['scope', 'sheet', 'scale', 'projection', 'standard', 'front', 'views', 'tolerancing', 'title', 'units', 'dual', 'precision', 'inchFraction', ...Object.keys(manufacturingDrawingProperties), 'response_format', 'because'];
-  const unknown = Object.keys(args).find(k => !allowed.includes(k));
+  const unknown = Object.keys(args).find(k => !DRAWING_ALLOWED_SETTING_KEYS.includes(k));
   if (unknown) return `[DRAWING_OPTIONS] Unknown drawing setting ${unknown}.`;
-  const choices: Record<string, readonly unknown[]> = { sheet: ['A4', 'A3'], projection: ['third', 'first'], standard: ['iso', 'asme', 'none'], units: ['mm', 'inch'], front: ['y-', 'x+', 'y+', 'x-'], tolerancing: ['plus-minus', 'geometric'], response_format: ['auto', 'concise', 'detailed'] };
-  for (const [key, values] of Object.entries(choices)) if (key in args && !values.includes(args[key])) return `[DRAWING_OPTIONS] ${key} must be one of ${values.join(', ')}.`;
+  for (const [key, values] of Object.entries(DRAWING_SETTING_CHOICES)) if (key in args && !values.includes(args[key])) return `[DRAWING_OPTIONS] ${key} must be one of ${values.join(', ')}.`;
   if ('scope' in args) { const why = firstProblem(checkDrawingScope(args.scope)); if (why) return why; }
   if ('scale' in args && args.scale !== 'auto' && (typeof args.scale !== 'number' || !SCALES.includes(args.scale))) return '[DRAWING_OPTIONS] scale must be a standard numeric scale or "auto".';
   if ('dual' in args && typeof args.dual !== 'boolean') return '[DRAWING_OPTIONS] dual must be true or false.';
   const precision = args.precision;
   if ('precision' in args && !(isRecord(precision) && Object.entries(precision).every(([k, v]) => (k === 'mm' || k === 'inch') && precisionOk(v)))) return '[DRAWING_OPTIONS] precision is decimals from 0 to 6 for mm and inch, such as {inch: 4}.';
   if ('inchFraction' in args && args.inchFraction !== 'none' && !inchFractionOk(args.inchFraction)) return `[DRAWING_OPTIONS] inchFraction must be one of ${INCH_FRACTION_DENOMINATORS.join(', ')} or "none".`;
-  for (const key of ['title', 'because']) if (key in args && typeof args[key] !== 'string') return `[DRAWING_OPTIONS] ${key} must be a string.`;
+  for (const key of DRAWING_STRING_KEYS) if (key in args && typeof args[key] !== 'string') return `[DRAWING_OPTIONS] ${key} must be a string.`;
   if ('views' in args && (!Array.isArray(args.views) || !args.views.every(v => (ALL_VIEW_IDS as readonly unknown[]).includes(v)) || new Set(args.views).size !== args.views.length)) return '[DRAWING_OPTIONS] views must be unique front/top/right/iso/dimetric/trimetric names.';
   return firstProblem(checkManufacturingDrawing(args, frames));
 }

@@ -23,6 +23,8 @@ import { stepLengthUnit } from '../engine/stepUnits';
 import { isVec3 as isV3 } from '../util/guards';
 import { nextFreeId } from '../util/ids';
 import { boundsOf } from '../engine/bounds';
+
+const KEEPOUT_SHAPE_KEYS = ['box', 'cylinder', 'around'] as const;
 import { REFERENCE_CODES, type Evaluate, type Placement, type Reference, type Datum, type KeepoutShape, type Keepout, type ReferenceSet, type Verdict, type KeepoutResult } from '../engine/schema/references';
 import { isRefusal, refusal } from '../engine/refusal';
 
@@ -425,7 +427,7 @@ export async function runReferenceTool(doc: StudioDoc, bodies: readonly BodyResu
     if (name === 'add_keepout') {
       const id = newKeepoutId(set), label = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : id, clearance = args.clearance === undefined ? 0 : args.clearance;
       if (typeof clearance !== 'number' || !(clearance >= 0)) return { error: '[BAD_KEEPOUT] clearance is a distance of 0 mm or more.' };
-      const given = ['box', 'cylinder', 'around'].filter(k => args[k] !== undefined);
+      const given = KEEPOUT_SHAPE_KEYS.filter(k => args[k] !== undefined);
       if (given.length !== 1) return { error: '[BAD_KEEPOUT] give one of box {frame, size}, cylinder {frame, radius, height} or around (a reference) with offset.' };
       let k: Keepout;
       if (args.around !== undefined) {

@@ -13,6 +13,8 @@ const FACES: { n: Vec3; label: string }[] = [
 ];
 const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const SIZE = 96, HALF = 26, CUT = 0.28;
+const VIEW_CUBE_CELLS = [-1, -1 + CUT, 1 - CUT, 1] as const;
+const DIRECTION_SIGNS = [-1, 0, 1] as const;
 
 const unit = (v: Vec3): Vec3 => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 
@@ -22,8 +24,7 @@ function directionGroups() {
     { label: 'Edges', directions: [] },
     { label: 'Corners', directions: [] },
   ];
-  const signs = [-1, 0, 1];
-  for (const x of signs) for (const y of signs) for (const z of signs) {
+  for (const x of DIRECTION_SIGNS) for (const y of DIRECTION_SIGNS) for (const z of DIRECTION_SIGNS) {
     const from: Vec3 = [x, y, z];
     const faces = FACES.filter(face => dot(face.n, from) > 0);
     if (faces.length < 2) continue;
@@ -77,7 +78,7 @@ function ViewCubeView({ right, up, forward, onLook, onOrbit }: ViewCubeProps) {
     if (toward(f.n) <= 0.02) continue;
     const k = f.n.findIndex(x => x !== 0), [i, j] = [0, 1, 2].filter(a => a !== k), s = f.n[k];
     const at = (u: number, v: number): Vec3 => { const p: Vec3 = [0, 0, 0]; p[k] = s; p[i] = u; p[j] = v; return p; };
-    const cells = [-1, -1 + CUT, 1 - CUT, 1];
+    const cells = VIEW_CUBE_CELLS;
     for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) {
       const [u0, u1, v0, v1] = [cells[a], cells[a + 1], cells[b], cells[b + 1]];
       const from: Vec3 = [...f.n] as Vec3;

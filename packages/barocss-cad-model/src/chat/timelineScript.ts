@@ -353,13 +353,8 @@ function mateArgsFromDoc(
     face: remapFace(mate.b.part, mate.b.face),
     ...(mate.b.at ? { at: structuredClone(mate.b.at) } : {}),
   };
-  const optionalKeys = [
-    'distance', 'angle', 'pathDistance', 'pathRatio', 'orientation', 'upVector',
-    'ratio', 'teethA', 'teethB', 'reverse', 'pitchRadius', 'pitchMmPerRev',
-    'hand', 'driveAngle', 'driveDistance', 'flip',
-  ] as const;
   const extras: Record<string, unknown> = {};
-  for (const k of optionalKeys) {
+  for (const k of MATE_OPTIONAL_KEYS) {
     const val = mate[k];
     if (val !== undefined) extras[k] = structuredClone(val);
   }
@@ -368,6 +363,12 @@ function mateArgsFromDoc(
     args: { kind: mate.kind, a: aRef, b: bRef, ...extras },
   };
 }
+
+const MATE_OPTIONAL_KEYS = [
+  'distance', 'angle', 'pathDistance', 'pathRatio', 'orientation', 'upVector',
+  'ratio', 'teethA', 'teethB', 'reverse', 'pitchRadius', 'pitchMmPerRev',
+  'hand', 'driveAngle', 'driveDistance', 'flip',
+] as const;
 
 /** Builds a deterministic `TimelineScriptDocument` describing how to recreate `doc` from scratch. */
 export function buildTimelineScript(doc: StudioDoc, options: ExportTimelineScriptOptions = {}): TimelineScriptDocument {

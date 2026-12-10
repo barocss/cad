@@ -41,6 +41,10 @@ export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayM
 export const lineDisplayMode = (mode: DisplayMode): boolean =>
   mode === 'hidden-lines-removed' || mode === 'hidden-lines-dashed' || mode === 'wireframe';
 
+const KNOWN_DISPLAY_MODES: ReadonlySet<string> = new Set([
+  'shaded-with-edges', 'technical', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray',
+]);
+
 /** Unsupported requests preserve the last effective appearance and leave geometry/clip state alone. */
 export function displayModeStatus(
   view: Pick<ViewState, 'displayMode' | 'displayModeUnsupported'>,
@@ -48,7 +52,7 @@ export function displayModeStatus(
   localReason?: string,
 ): DisplayModeStatus {
   const requested = view.displayMode ?? 'shaded-with-edges';
-  const known = ['shaded-with-edges', 'technical', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray'].includes(requested);
+  const known = KNOWN_DISPLAY_MODES.has(requested);
   const reason = !known ? 'Unknown CAD display mode.' : requested === 'shaded-with-edges' ? undefined : view.displayModeUnsupported ?? localReason;
   return { requested, effective: reason ? previous : requested, supported: !reason, ...(reason ? { reason } : {}) };
 }

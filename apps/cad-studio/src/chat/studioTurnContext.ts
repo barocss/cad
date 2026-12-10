@@ -647,10 +647,9 @@ function enforceSerializedBudget(ctx: StudioTurnContext): StudioTurnContext {
     trimmed.diagnostics.items.pop();
     trimmed.diagnostics.truncated = true;
   }
-  const selKeys = ['faces', 'edges', 'bodies', 'instances', 'direct'] as const;
   while (utf8ByteLength(JSON.stringify(trimmed)) > limit) {
     let shrank = false;
-    for (const key of selKeys) {
+    for (const key of TRIM_SELECTION_KEYS) {
       if (trimmed.selection[key].length > 4) {
         trimmed.selection[key] = trimmed.selection[key].slice(0, Math.max(4, Math.floor(trimmed.selection[key].length / 2)));
         trimmed.selection.truncated = true;
@@ -666,6 +665,8 @@ function enforceSerializedBudget(ctx: StudioTurnContext): StudioTurnContext {
   }
   return trimmed;
 }
+
+const TRIM_SELECTION_KEYS = ['faces', 'edges', 'bodies', 'instances', 'direct'] as const;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isFiniteVec3 = (v: unknown): v is [number, number, number] =>

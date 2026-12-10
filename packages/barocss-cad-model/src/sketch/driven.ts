@@ -33,11 +33,30 @@ const index = (x: unknown, n: number): x is number => Number.isInteger(x) && Num
 function indices(x: unknown, accepts: (i: unknown) => boolean, label: string): asserts x is number[] {
   input(Array.isArray(x) && x.every(accepts) && new Set(x).size === x.length, `${label} must contain distinct existing indices`);
 }
+const LINE_SEG_KEYS = ['kind', 'start'] as const;
+const ARC_SEG_KEYS = ['kind', 'start', 'center', 'direction'] as const;
+const RULE_KEYS_AB = ['kind', 'a', 'b'] as const;
+const RULE_KEYS_AB_AT = ['kind', 'a', 'b', 'at'] as const;
+const RULE_KEYS_FIX = ['kind', 'point', 'at'] as const;
+const RULE_KEYS_COINCIDENT = ['kind', 'point', 'arc'] as const;
+const RULE_KEYS_AB_VALUE = ['kind', 'a', 'b', 'value'] as const;
+const RULE_KEYS_ACIRCLE_VALUE = ['kind', 'a', 'circle', 'value'] as const;
+const RULE_KEYS_CEDGE = ['kind', 'edge', 'circle', 'axis', 'value'] as const;
+const RULE_KEYS_CGAP = ['kind', 'edge', 'circle', 'axis', 'side', 'value'] as const;
+const RULE_KEYS_ARC_CIRCLE = ['kind', 'arc', 'circle'] as const;
+const RULE_KEYS_EDGE_CIRCLE = ['kind', 'edge', 'circle'] as const;
+const RULE_KEYS_AB_LINE = ['kind', 'a', 'b', 'line'] as const;
+const RULE_KEYS_ADIA = ['kind', 'point', 'axis', 'side', 'value'] as const;
+const OUTLINE_ALLOWED_KEYS = ['points', 'bulges', 'lengths', 'radii', 'tangents', 'equalRadii', 'concentric', 'hv', 'rules', 'circles'] as const;
+const OUTLINE_REQUIRED_KEYS = ['points', 'lengths'] as const;
+const OUTLINE_NUMERIC_MAP_KEYS = ['lengths', 'radii'] as const;
+
 function loop(x: unknown, label: string): asserts x is Obj[] {
   input(Array.isArray(x) && x.length >= 1, `${label} must be a closed line/arc loop`);
   for (const s of x) {
     input(record(s), `${label} segment must be an object`);
-    keys(s, s.kind === 'line' ? ['kind', 'start'] : ['kind', 'start', 'center', 'direction'], s.kind === 'line' ? ['kind', 'start'] : ['kind', 'start', 'center', 'direction'], label);
+    const segKeys = s.kind === 'line' ? LINE_SEG_KEYS : ARC_SEG_KEYS;
+    keys(s, segKeys, segKeys, label);
     input(point(s.start) && (s.kind === 'line' || s.kind === 'arc' && point(s.center) && (s.direction === 'cw' || s.direction === 'ccw')), `${label} needs finite numeric line/arc coordinates`);
   }
   for (let i = 0; i < x.length; i++) {
@@ -53,33 +72,32 @@ function rule(x: unknown, n: number, bulges: number[], circles: number, points: 
   input(record(x) && typeof x.kind === 'string', 'outline rule must have a supported kind');
   const p = (v: unknown) => index(v, n), l = (v: unknown) => p(v) && !bulges[v as number], a = (v: unknown) => p(v) && !!bulges[v as number], c = (v: unknown) => index(v, circles);
   const pair = (check: (v: unknown) => boolean) => check(x.a) && check(x.b) && x.a !== x.b;
-  let fields: string[], valid: boolean;
+  let fields: readonly string[], valid: boolean;
   switch (x.kind) {
     case 'perpendicular':
-      fields = hasEndpointMarker(x) ? ['kind', 'a', 'b', 'at'] : ['kind', 'a', 'b'];
+      fields = hasEndpointMarker(x) ? RULE_KEYS_AB_AT : RULE_KEYS_AB;
       valid = hasEndpointMarker(x) ? !endpointRuleProblem(x, points, bulges) : pair(l); break;
-    case 'parallel': case 'equal': fields = ['kind', 'a', 'b']; valid = pair(l); break;
-    case 'fix': fields = ['kind', 'point', 'at']; valid = p(x.point) && point(x.at); break;
-    case 'coincident': fields = ['kind', 'point', 'arc']; valid = p(x.point) && a(x.arc); break;
-    case 'distance': case 'dx': case 'dy': fields = ['kind', 'a', 'b', 'value']; valid = pair(p) && num(x.value) && x.value >= .001; break;
-    case 'angle': fields = ['kind', 'a', 'b', 'value']; valid = pair(l) && num(x.value) && x.value > 0 && x.value < 180; break;
-    case 'cdist': case 'cdx': case 'cdy': fields = ['kind', 'a', 'circle', 'value']; valid = p(x.a) && c(x.circle) && num(x.value) && x.value >= .001; break;
-    case 'cedge': fields = ['kind', 'edge', 'circle', 'axis', 'value']; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && num(x.value) && x.value >= .001; break;
-    case 'cgap': fields = ['kind', 'edge', 'circle', 'axis', 'side', 'value']; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .001; break;
-    case 'ccdist': case 'ccdx': case 'ccdy': fields = ['kind', 'a', 'b', 'value']; valid = pair(c) && num(x.value) && x.value >= .001; break;
-    case 'cconc': case 'cctan': fields = ['kind', 'a', 'b']; valid = pair(c); break;
-    case 'carcconc': case 'actan': fields = ['kind', 'arc', 'circle']; valid = a(x.arc) && c(x.circle); break;
-    case 'ctan': fields = ['kind', 'edge', 'circle']; valid = l(x.edge) && c(x.circle); break;
-    case 'symmetric': fields = ['kind', 'a', 'b', 'line']; valid = pair(p) && l(x.line); break;
-    case 'csym': fields = ['kind', 'a', 'b', 'line']; valid = pair(c) && l(x.line); break;
-    case 'adia': fields = ['kind', 'point', 'axis', 'side', 'value']; valid = p(x.point) && (x.axis === 'x' || x.axis === 'y') && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .002; break;
+    case 'parallel': case 'equal': fields = RULE_KEYS_AB; valid = pair(l); break;
+    case 'fix': fields = RULE_KEYS_FIX; valid = p(x.point) && point(x.at); break;
+    case 'coincident': fields = RULE_KEYS_COINCIDENT; valid = p(x.point) && a(x.arc); break;
+    case 'distance': case 'dx': case 'dy': fields = RULE_KEYS_AB_VALUE; valid = pair(p) && num(x.value) && x.value >= .001; break;
+    case 'angle': fields = RULE_KEYS_AB_VALUE; valid = pair(l) && num(x.value) && x.value > 0 && x.value < 180; break;
+    case 'cdist': case 'cdx': case 'cdy': fields = RULE_KEYS_ACIRCLE_VALUE; valid = p(x.a) && c(x.circle) && num(x.value) && x.value >= .001; break;
+    case 'cedge': fields = RULE_KEYS_CEDGE; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && num(x.value) && x.value >= .001; break;
+    case 'cgap': fields = RULE_KEYS_CGAP; valid = l(x.edge) && c(x.circle) && (x.axis === 0 || x.axis === 1) && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .001; break;
+    case 'ccdist': case 'ccdx': case 'ccdy': fields = RULE_KEYS_AB_VALUE; valid = pair(c) && num(x.value) && x.value >= .001; break;
+    case 'cconc': case 'cctan': fields = RULE_KEYS_AB; valid = pair(c); break;
+    case 'carcconc': case 'actan': fields = RULE_KEYS_ARC_CIRCLE; valid = a(x.arc) && c(x.circle); break;
+    case 'ctan': fields = RULE_KEYS_EDGE_CIRCLE; valid = l(x.edge) && c(x.circle); break;
+    case 'symmetric': fields = RULE_KEYS_AB_LINE; valid = pair(p) && l(x.line); break;
+    case 'csym': fields = RULE_KEYS_AB_LINE; valid = pair(c) && l(x.line); break;
+    case 'adia': fields = RULE_KEYS_ADIA; valid = p(x.point) && (x.axis === 'x' || x.axis === 'y') && (x.side === -1 || x.side === 1) && num(x.value) && x.value >= .002; break;
     default: input(false, `unsupported outline rule ${x.kind}`);
   }
   keys(x, fields, fields, 'outline rule'); input(valid, 'outline rule has invalid numeric values or references');
 }
 function outline(x: unknown, segments: Obj[]): void {
-  const allowed = ['points', 'bulges', 'lengths', 'radii', 'tangents', 'equalRadii', 'concentric', 'hv', 'rules', 'circles'];
-  keys(x, allowed, ['points', 'lengths'], 'outline');
+  keys(x, OUTLINE_ALLOWED_KEYS, OUTLINE_REQUIRED_KEYS, 'outline');
   const n = segments.length;
   input(Array.isArray(x.points) && x.points.length === n && x.points.every(p => point(p)), 'outline needs one finite point per segment');
   const points = x.points as [number, number][];
@@ -91,7 +109,7 @@ function outline(x: unknown, segments: Obj[]): void {
     input(s.kind === t.kind && point(s.start) && s.start.every((v, j) => Math.abs(v - t.start[j]) <= 1e-9), 'source segments disagree with the authored outline');
     if (s.kind === 'arc' && t.kind === 'arc') input(s.direction === t.direction && point(s.center) && s.center.every((v, j) => Math.abs(v - Number(t.center[j])) <= 1e-9), 'source arc disagrees with its outline bulge');
   }
-  for (const key of ['lengths', 'radii']) if (x[key] !== undefined) {
+  for (const key of OUTLINE_NUMERIC_MAP_KEYS) if (x[key] !== undefined) {
     input(record(x[key]), `outline ${key} must be a numeric index map`);
     for (const [i, v] of Object.entries(x[key] as Obj)) input(/^(0|[1-9]\d*)$/.test(i) && (key === 'lengths' ? line(+i) : arc(+i)) && num(v) && v >= .001, `outline ${key} must name existing ${key === 'lengths' ? 'lines' : 'arcs'} with finite positive values`);
   }
