@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSpacecraftReactionWheel,
+  type SpacecraftReactionWheelInput,
+  type SpacecraftReactionWheelResult,
+} from './analysis/spacecraft-reaction-wheel-momentum.js';
