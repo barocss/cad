@@ -19,6 +19,7 @@ import { buildGenevaWheel } from './geneva-wheel.js';
 import { buildHandwheel } from './handwheel.js';
 import { buildEyeBolt, type EyeBoltStyle } from './eye-bolt.js';
 import { buildShaftCollar, type ShaftCollarStyle } from './shaft-collar.js';
+import { buildBellcrank } from './bellcrank.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -533,6 +534,53 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       return () => {
         const raw = buildShaftCollar(
           { style, boreDiameter, outerDiameter, width, chamfer, screwDiameter, screwCount, slitWidth },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'bellcrank': {
+      const armAngle = f.armAngle === undefined ? 90 : Number(f.armAngle);
+      if (!Number.isFinite(armAngle)) fail('PARAMETER', 'bellcrank armAngle must be a finite number');
+      const arm1Length = dim(f.arm1Length as CadPartDim, 'arm1Length', true);
+      const arm2Length = dim(f.arm2Length as CadPartDim, 'arm2Length', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const pivotOuterDiameter = f.pivotOuterDiameter === undefined ? 24 : dim(f.pivotOuterDiameter as CadPartDim, 'pivotOuterDiameter', true);
+      const pivotBoreDiameter = f.pivotBoreDiameter === undefined ? 10 : dim(f.pivotBoreDiameter as CadPartDim, 'pivotBoreDiameter');
+      const endOuterDiameter = f.endOuterDiameter === undefined ? 16 : dim(f.endOuterDiameter as CadPartDim, 'endOuterDiameter', true);
+      const endBoreDiameter = f.endBoreDiameter === undefined ? 6 : dim(f.endBoreDiameter as CadPartDim, 'endBoreDiameter');
+      const hubHeight = f.hubHeight === undefined ? 6 : dim(f.hubHeight as CadPartDim, 'hubHeight');
+      const slotLength = f.slotLength === undefined ? 0 : dim(f.slotLength as CadPartDim, 'slotLength');
+      const slotWidth = f.slotWidth === undefined ? 6 : dim(f.slotWidth as CadPartDim, 'slotWidth', slotLength > 0);
+      const keywayWidth = f.keywayWidth === undefined ? 0 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
+      const keywayDepth = f.keywayDepth === undefined ? 0 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'bellcrank rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildBellcrank(
+          {
+            armAngle,
+            arm1Length,
+            arm2Length,
+            thickness,
+            pivotOuterDiameter,
+            pivotBoreDiameter,
+            endOuterDiameter,
+            endBoreDiameter,
+            hubHeight,
+            slotLength,
+            slotWidth,
+            keywayWidth,
+            keywayDepth,
+          },
           at,
           fail,
         );

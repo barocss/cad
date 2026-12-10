@@ -1270,6 +1270,26 @@ export const ShaftCollarNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const BellcrankNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('bellcrank'),
+  armAngle: FiniteNumberSchema.optional(),
+  arm1Length: DimSchema,
+  arm2Length: DimSchema,
+  thickness: DimSchema,
+  pivotOuterDiameter: DimSchema.optional(),
+  pivotBoreDiameter: DimSchema.optional(),
+  endOuterDiameter: DimSchema.optional(),
+  endBoreDiameter: DimSchema.optional(),
+  hubHeight: DimSchema.optional(),
+  slotLength: DimSchema.optional(),
+  slotWidth: DimSchema.optional(),
+  keywayWidth: DimSchema.optional(),
+  keywayDepth: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1367,6 +1387,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   HandwheelNodeSchema,
   EyeBoltNodeSchema,
   ShaftCollarNodeSchema,
+  BellcrankNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
