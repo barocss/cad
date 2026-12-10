@@ -174,3 +174,35 @@ test('<CadViewport /> avoids recreating WebGPU context on interactive/background
   assert.ok(events.includes('bg:0.95,0.96,0.98'), 'setBackground should update live when supported');
   assert.equal(events.includes('disposeViewer'), false, 'viewer must remain alive across theme/interactive toggles');
 });
+
+test('CadViewport defaults snapshot display meshes to production budget and forwards explicit budget overrides (#2905)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+  const snapshot = dsl.evaluateCadElement(h(dsl.Box, { id: 'b1', width: 30, depth: 20, height: 10 }));
+  assert.equal(sdk.snapshotToDisplayMeshes(snapshot, 1).budget, undefined);
+  assert.equal(sdk.snapshotToDisplayMeshes(snapshot, 1, undefined, 'production').budget, 'production');
+
+  const loaded = [];
+  const makeViewer = async () => ({
+    loadDisplayMeshes(input) { loaded.push(input); },
+    fit() {},
+    attachPointerControls() { return { dispose() {} }; },
+    attachKeyboardControls() { return { dispose() {} }; },
+    setBackground() {},
+    resize() {},
+    dispose() {},
+  });
+
+  await host.render(
+    h(sdk.CadViewport, { snapshot, width: 400, height: 300, createViewer: makeViewer }),
+  );
+  await React.act(async () => { await Promise.resolve(); });
+  assert.equal(loaded.at(-1)?.budget, 'production', 'default CadViewport should opt into production display mesh budget');
+
+  await host.render(
+    h(sdk.CadViewport, { snapshot, budget: 'bounded', width: 400, height: 300, createViewer: makeViewer }),
+  );
+  await React.act(async () => { await Promise.resolve(); });
+  assert.equal(loaded.at(-1)?.budget, 'bounded', 'explicit budget override should propagate to loadDisplayMeshes');
+});

@@ -14,6 +14,7 @@ import {
 import type { ViewId } from '@barocss/cad-projection';
 import {
   createViewer as defaultCreateViewer,
+  type DisplayMeshBudgetProfile,
   type Viewer,
   type ViewerDisplayMeshInputV0,
   type ViewerOptions,
@@ -31,6 +32,8 @@ export interface CadViewportProps {
   /** Pre-tessellated display meshes; takes precedence over `snapshot` when provided. */
   readonly meshes?: ViewerDisplayMeshInputV0 | null;
   readonly tessellationOptions?: BrepTessellationOptions;
+  /** Display-mesh validation budget profile for `snapshot` inputs. Default: `'production'`. */
+  readonly budget?: DisplayMeshBudgetProfile;
   /** Container CSS width. Default: '100%'. */
   readonly width?: number | string;
   /** Container CSS height. Default: '100%'. */
@@ -221,11 +224,22 @@ export function snapshotToDisplayMeshes(
   snapshot: CadPartSnapshot,
   revision = 1,
   options?: BrepTessellationOptions,
+  budget?: DisplayMeshBudgetProfile,
 ): ViewerDisplayMeshInputV0 | null {
   if (snapshot.outputs.length === 0) return null;
   const bodies = snapshot.outputs.map(output =>
     cloneDisplayBody(output.id, cachedDisplayBody(output.brep, options)),
   );
+  if (budget !== undefined) {
+    return {
+      version: 0,
+      sourceFrame: 'right-handed-z-up',
+      sourceUnit: 'mm',
+      revision,
+      budget,
+      bodies,
+    };
+  }
   return {
     version: 0,
     sourceFrame: 'right-handed-z-up',
@@ -248,6 +262,7 @@ export const CadViewport = React.memo(function CadViewport({
   snapshot,
   meshes,
   tessellationOptions,
+  budget = 'production',
   width = '100%',
   height = '100%',
   background = DEFAULT_BACKGROUND,
@@ -309,8 +324,9 @@ export const CadViewport = React.memo(function CadViewport({
       snapshot,
       revisionRef.current,
       tessSpq !== undefined ? { segmentsPerQuarter: tessSpq } : undefined,
+      budget,
     );
-  }, [meshes, snapshot, tessSpq]);
+  }, [meshes, snapshot, tessSpq, budget]);
 
   const handleRetry = React.useCallback(() => {
     setInitError(null);
@@ -432,7 +448,7 @@ export const CadViewport = React.memo(function CadViewport({
 
   // Update background live when supported without recreating WebGPU context.
   React.useEffect(() => {
-    const viewer = viewerRef.current as (Viewer & { setBackground?: (bg: [number, number, number]) => void }) | null;
+    const viewer = viewerRef.current;
     if (!viewer || typeof viewer.setBackground !== 'function') return;
     try {
       viewer.setBackground([bg0, bg1, bg2]);
