@@ -45,6 +45,7 @@ import {
 } from './ecadRfEmiPanelModel';
 import { FdtdAntennaSection } from './FdtdAntennaSection';
 import { KicadPcbSection } from './KicadPcbSection';
+import { ConnectorCutoutSection } from './ConnectorCutoutSection';
 
 export interface EcadMcadHarnessLabPanelProps {
   doc: StudioDoc;
@@ -52,7 +53,7 @@ export interface EcadMcadHarnessLabPanelProps {
 }
 
 type EcadLabTab = 'harness' | 'pcb-trace' | 'busbar' | 'rf-emi';
-type HarnessSubMode = 'loom' | 'kicad';
+type HarnessSubMode = 'loom' | 'kicad' | 'panel-io';
 
 export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelProps) {
   const [tab, setTab] = useState<EcadLabTab>('harness');
@@ -255,7 +256,7 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
 
       {tab === 'harness' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -263,7 +264,7 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
               onClick={() => setHarnessSubMode('loom')}
               data-cad-tab="ecad-sub-loom"
             >
-              Harness &amp; Loom
+              Loom
             </Button>
             <Button
               type="button"
@@ -272,11 +273,22 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
               onClick={() => setHarnessSubMode('kicad')}
               data-cad-tab="ecad-sub-kicad"
             >
-              KiCad .kicad_pcb
+              KiCad
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={harnessSubMode === 'panel-io' ? 'secondary' : 'outline'}
+              onClick={() => setHarnessSubMode('panel-io')}
+              data-cad-tab="ecad-sub-panel-io"
+            >
+              Panel I/O
             </Button>
           </div>
           {harnessSubMode === 'kicad' ? (
             <KicadPcbSection onCommit={onCommit} />
+          ) : harnessSubMode === 'panel-io' ? (
+            <ConnectorCutoutSection onCommit={onCommit} />
           ) : (
             <>
               <div className="block-title">ECAD–MCAD &amp; WIRE HARNESS</div>
