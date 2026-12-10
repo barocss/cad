@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeElastomericShapeFactor,
+  analyzeBridgeElastomericBearingAashto,
+  type ElastomericBridgeBearingInput,
+  type ElastomericBridgeBearingResult,
+} from './analysis/bridge-elastomeric-bearing-aashto.js';
