@@ -11,13 +11,14 @@ import {
 import { Button } from '@/components/ui/button';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { HybridReverseEngSection } from './HybridReverseEngSection';
+import { ProfileSimilaritySection } from './ProfileSimilaritySection';
 
 export interface ReverseEngineeringLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type ReverseEngTab = 'point-cloud' | 'hybrid-mesh';
+type ReverseEngTab = 'point-cloud' | 'hybrid-mesh' | 'similarity';
 
 export function ReverseEngineeringLabPanel({
   doc,
@@ -53,19 +54,28 @@ export function ReverseEngineeringLabPanel({
           onClick={() => setTab('hybrid-mesh')}
           cadTabId="reverse-hybrid-mesh"
         >
-          Hybrid Mesh→CAD
+          Mesh→CAD
         </DockTab>
         <DockTab
           active={tab === 'point-cloud'}
           onClick={() => setTab('point-cloud')}
           cadTabId="reverse-point-cloud"
         >
-          1M Point Cloud
+          Scan
+        </DockTab>
+        <DockTab
+          active={tab === 'similarity'}
+          onClick={() => setTab('similarity')}
+          cadTabId="reverse-similarity"
+        >
+          Similarity
         </DockTab>
       </DockTabs>
 
       {tab === 'hybrid-mesh' ? (
         <HybridReverseEngSection doc={doc} onCommit={onCommit} />
+      ) : tab === 'similarity' ? (
+        <ProfileSimilaritySection />
       ) : (
         <div className="flex flex-col gap-1.5" data-reverse-point-cloud-panel="true">
           <div className="block-title mb-0">
