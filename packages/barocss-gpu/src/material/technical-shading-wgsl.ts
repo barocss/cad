@@ -754,20 +754,21 @@ ${bodyWgsl}
  * Matches the analytical lighting profiles of `generateProceduralMatCapTexture` with infinite angular precision.
  */
 export const MATCAP_SURFACE_SHADERS: Readonly<Record<MatCapPresetName, { readonly declarations: string; readonly expression: string }>> = {
-  'studio-clay': makeMatCapSurfaceShader(`  let diff = 0.24 + 0.62 * ndl + 0.14 * rim;
-  let spec = 0.10 * pow(ndh, 18.0);
-  return clamp(vec3f(0.84, 0.74, 0.66) * diff + vec3f(spec), vec3f(0.0), vec3f(1.0));`),
-  'brushed-steel': makeMatCapSurfaceShader(`  let aniso = exp(-pow(vn.y * 2.4 - 0.35, 2.0) * 3.0);
-  let env = 0.20 + 0.45 * ndl + 0.30 * aniso + 0.22 * rim;
-  let spec = 0.55 * pow(ndh, 64.0);
-  return clamp(vec3f(0.76, 0.80, 0.86) * env + vec3f(spec), vec3f(0.0), vec3f(1.0));`),
-  'ceramic-white': makeMatCapSurfaceShader(`  let diff = 0.30 + 0.58 * ndl + 0.18 * rim;
-  let fresnel = pow(clamp(1.0 - vn.z, 0.0, 1.0), 3.0) * 0.28;
-  let spec = 0.48 * pow(ndh, 96.0);
-  return clamp(vec3f(0.94, 0.95, 0.97) * diff + vec3f(fresnel + spec), vec3f(0.0), vec3f(1.0));`),
-  'anodized-aluminum': makeMatCapSurfaceShader(`  let diff = 0.22 + 0.54 * ndl + 0.26 * rim;
-  let spec = 0.36 * pow(ndh, 28.0);
-  return clamp(vec3f(0.52, 0.66, 0.82) * diff + vec3f(0.75, 0.85, 0.96) * spec, vec3f(0.0), vec3f(1.0));`),
+  'studio-clay': makeMatCapSurfaceShader(`  let diff = 0.12 + 0.96 * pow(ndl, 0.85) + 0.28 * rim;
+  let spec = 0.26 * pow(ndh, 24.0);
+  return max(vec3f(1.48, 0.38, 0.20) * diff + vec3f(1.15, 0.88, 0.76) * spec, vec3f(0.0));`),
+  'brushed-steel': makeMatCapSurfaceShader(`  let aniso = exp(-pow(vn.y * 3.0 - 0.32, 2.0) * 4.5);
+  let sky = 0.14 + 0.58 * max(0.0, vn.y) + 0.52 * ndl + 0.92 * aniso + 0.42 * rim;
+  let spec = 1.80 * pow(ndh, 64.0);
+  return max(vec3f(0.84, 0.90, 1.02) * sky + vec3f(spec), vec3f(0.0));`),
+  'ceramic-white': makeMatCapSurfaceShader(`  let shadow = vec3f(0.24, 0.28, 0.36);
+  let lit = vec3f(1.62, 1.64, 1.70) * ndl + vec3f(0.42, 0.46, 0.54) * rim;
+  let fresnel = pow(clamp(1.0 - vn.z, 0.0, 1.0), 2.6) * 0.72;
+  let spec = 2.10 * pow(ndh, 112.0);
+  return max(shadow + lit + vec3f(fresnel + spec), vec3f(0.0));`),
+  'anodized-aluminum': makeMatCapSurfaceShader(`  let diff = 0.14 + 0.92 * ndl + 0.44 * rim;
+  let spec = pow(ndh, 32.0);
+  return max(vec3f(0.16, 0.62, 1.56) * diff + vec3f(0.88, 1.16, 1.65) * spec, vec3f(0.0));`),
 };
 
 /**
