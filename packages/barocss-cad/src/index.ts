@@ -2116,3 +2116,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeGeosyntheticMseWall,
+  type MseWallInput,
+  type MseLayerStabilityResult,
+  type MseWallResult,
+} from './analysis/geosynthetic-mse-wall.js';
