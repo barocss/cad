@@ -14,12 +14,16 @@ import {
   type FrameAlloyId,
   type FrameProfilePresetId,
 } from './frameSection3dPanelModel';
+import { FrameConnectionsSection } from './FrameConnectionsSection';
 
 export interface FrameSection3dSectionProps {
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
+type Frame3dSubMode = 'profile' | 'connections';
+
 export function FrameSection3dSection({ onCommit }: FrameSection3dSectionProps) {
+  const [subMode, setSubMode] = useState<Frame3dSubMode>('profile');
   const init = FRAME_PROFILE_PRESETS[0];
   const [presetId, setPresetId] = useState<FrameProfilePresetId>(init.id);
   const [alloyId, setAlloyId] = useState<FrameAlloyId>(init.defaultAlloy);
@@ -57,6 +61,29 @@ export function FrameSection3dSection({ onCommit }: FrameSection3dSectionProps) 
 
   return (
     <div className="flex flex-col gap-2.5" data-frame-section-3d-panel="true">
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'profile' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('profile')}
+          data-cad-tab="frame-3d-profile"
+        >
+          3D Profiles
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'connections' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('connections')}
+          data-cad-tab="frame-3d-connections"
+        >
+          Connections
+        </Button>
+      </div>
+      {subMode === 'connections' ? (
+        <FrameConnectionsSection onCommit={onCommit} />
+      ) : (
       <InspectorSection
         title="Structural Section &amp; 3D Frame Builder"
         meta={
@@ -199,6 +226,7 @@ export function FrameSection3dSection({ onCommit }: FrameSection3dSectionProps) 
           </div>
         )}
       </InspectorSection>
+      )}
     </div>
   );
 }
