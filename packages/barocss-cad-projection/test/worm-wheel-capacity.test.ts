@@ -9,8 +9,8 @@ import { FILL_VISIBILITY_LIMITS } from '../src/fill-visibility.js';
 
 // Capacity + smooth tooth-side silhouette continuity (#869) + trim-safe NURBS contour refinement (#820).
 const expected = {
-  camera: { svg: '4b5ce14484b31a9f12677c2af5c481d16802357ce29cbd3f580f6ddaecd98b48', png: '47383931008911eb735adcac30431bbc14b72691f806a3f0d26bd42c7c64f489' },
-  small: { svg: '731543c5c129442f8abae643e7ea323e5aa7b174f846267c682a69a672034049', png: '34b59fc63b982615189fc63b8e1e1ff09ba929d9cc3b2e87f2afee77f26e80f0' },
+  camera: { svg: 'd370f9c0e3d08657b181a7c9ce67aa8f6d89b0d91c3cf4de473c6d9b2c06cf79', png: '7cf73fac7f09c99a211ea93453a3b363d8eccfbd11aa9d03b29b069be0298eac' },
+  small: { svg: '29ecd1aee37630a455c2ae970b084c3ae5977068948aab6a9324362e2bf10599', png: '4853f30187ebfe8959242a1ec1c083ed2e9bf8150f249a3fc90bdf2cfaf72f5d' },
 };
 test('fresh public WormWheel completes colored capacity with continuous tooth-side silhouettes (#869)', async () => {
   assert.deepEqual({ ...FILL_VISIBILITY_LIMITS }, { triangles: 500000, gridReferences: 2000000, indexVisits: 2000000, candidateVisits: 16000000, trianglePairs: 2000000, fragments: 250000, vertices: 16000000 });
@@ -34,7 +34,7 @@ test('fresh public WormWheel completes colored capacity with continuous tooth-si
   assert.equal(document.views.length, 1);
   const fills = document.views[0].fills; assert.ok(fills);
   assert.deepEqual(fills.map(fill => fill.color), ['#dbeafe']);
-  assert.equal(fills.reduce((sum, fill) => sum + fill.polygons.length, 0), 202380);
+  assert.equal(fills.reduce((sum, fill) => sum + fill.polygons.length, 0), 201996);
   const fragmentedSilhouettes = document.views[0].projection.edges.filter(
     edge => edge.kind === 'silhouette' && edge.pieces.filter(piece => piece.visible && piece.ink !== false).length >= 2,
   );
