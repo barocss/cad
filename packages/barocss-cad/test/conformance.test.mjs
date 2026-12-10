@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { evaluateCadPart, tessellateBrep, exportStep, importStep, checkBrep, brepMassProperties, brepSurfaceArea, subdReport, flatPattern, cutPiece, cutList, checkFit, massPropertiesOf, checkOutput, surfaceAreaOf, flatPatternOf } from '../dist/index.js';
+import { evaluateCadPart, tessellateBrep, exportStep, importStep, checkBrep, brepMassProperties, brepSurfaceArea, subdReport, flatPattern, checkFit, massPropertiesOf, checkOutput, surfaceAreaOf, flatPatternOf } from '../dist/index.js';
 import { openEdges } from '../scripts/rb/stages.mjs';
 
 // Every conformance case (conformance/<step>/*.json) against this kernel: see conformance/README.md.
@@ -115,18 +115,6 @@ for (const file of cases) {
         assert.deepEqual([r.limits.kind, r.limits.clearanceMin, r.limits.clearanceMax, r.contradicted], [w.kind, expected[0], expected[1], w.contradicted], 'fit');
         close(r.mmc.overlap, w.mmcOverlapMM3, 'MMC overlap'); close(r.lmc.overlap, w.lmcOverlapMM3, 'LMC overlap');
       }
-    }
-    if (c.expect.cutList) {
-      // A frame's cut list (FR4a, D127): its rows in order — quantity, pieces, axis length, long point, each end's cut, mass — and the totals.
-      const w = c.expect.cutList, list = cutList(outputs.filter(o => o.member).map(o => cutPiece(o)), { density: w.density }), close = (x, y, what) => assert.ok(Math.abs(x - y) <= w.absTol * Math.max(1, Math.abs(y)), `cut list ${what}: ${x} vs ${y}`);
-      assert.equal(list.rows.length, w.rows.length, 'cut list rows');
-      w.rows.forEach((r, i) => {
-        const g = list.rows[i];
-        assert.deepEqual([g.quantity, g.pieces, g.fromVolume], [r.quantity, r.pieces, r.fromVolume], `row ${i}`);
-        close(g.axisLength, r.axisLength, `row ${i} axis`); close(g.longPoint, r.longPoint, `row ${i} long point`); close(g.mass, r.mass, `row ${i} mass`);
-        r.ends.forEach((e, k) => { assert.equal(g.ends[k].kind, e.kind, `row ${i} end ${k}`); close(g.ends[k].mitre, e.mitre, `row ${i} end ${k} mitre`); close(g.ends[k].bevel, e.bevel, `row ${i} end ${k} bevel`); });
-      });
-      assert.equal(list.totals.quantity, w.totals.quantity); close(list.totals.axisLength, w.totals.axisLength, 'total length'); close(list.totals.mass, w.totals.mass, 'total mass');
     }
     if (c.expect.stepRoundTrip) {
       const back = importStep(exportStep(outputs.map(o => o.brep), { name: c.id })), r = checkBrep(back, { strict: true }), tol = c.expect.stepRoundTrip.relTol;

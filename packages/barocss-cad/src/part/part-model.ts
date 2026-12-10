@@ -85,7 +85,7 @@ import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from 
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
-import { getPartOperation, type PartOperationContext } from './part-registry.js';
+import { getFrameEndpointBeadHooks, getKernelPartOperation, getPartOperation, type EndpointBeadFeature, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
 import { shellOperation, brepBodies } from './part-shell.js';
 import { bandOperation } from './part-band.js';
@@ -102,8 +102,6 @@ import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
 import { transformFaceBrep } from '../features/transform-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
-import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } from './part-frame.js';
-import type { EndpointBead } from './part-frame.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import { isAbortError, reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel } from '../core/cancel.js';
@@ -377,10 +375,14 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
   const consumed = new Map<string, Set<number> | 'all'>(), features: { id: string; kind: CadPartFeature['kind']; dependencies: string[] }[] = [];
   const evaluated: string[] = [], reusedIds: string[] = [], profile: Record<string, CadPartFeatureProfile> | null = options.profile === true ? {} : null;
   // One frame plan per evaluation. A participant cannot escape a peer's refusal through the result cache.
-  const beadPlans = new Map<string, ReturnType<typeof planEndpointBeads>>();
+  const beadPlans = new Map<string, Map<string, Result | CadPartError>>();
   const endpointBead: Tools['endpointBead'] = (f, byMember, frame) => {
+    const hooks = getFrameEndpointBeadHooks();
+    if (!hooks) {
+      throw new CadPartError('CAPABILITY', f.id, 'frame weld-bead evaluation requires @barocss/cad-frames (call registerCadFramesOperations())');
+    }
     let plan = beadPlans.get(frame);
-    if (!plan) { plan = planEndpointBeads(doc.features, byMember, frame, doc.parameters); beadPlans.set(frame, plan); }
+    if (!plan) { plan = hooks.planEndpointBeads(doc.features, byMember, frame, doc.parameters); beadPlans.set(frame, plan); }
     const entry = plan.get(f.id)!;
     if (entry instanceof CadPartError) throw entry;
     return entry;
@@ -1054,7 +1056,7 @@ export type Tools = {
   featureKind: (id: string) => CadPartFeature['kind'] | undefined;
   cutSource: (r: unknown, source?: unknown, pattern?: PriorCircularPattern) => { seed: Part; resolveSteps: (at: string) => readonly PatternStep[]; prior?: PriorRectangularCut; priorCircular?: PriorCircularCut };
   fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never; at: string;
-  endpointBead: (f: EndpointBead, byMember: ReadonlyMap<number, Part>, frame: string) => Result;
+  endpointBead: (f: EndpointBeadFeature, byMember: ReadonlyMap<number, Part>, frame: string) => Result;
 };
 
 function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail']): Frame {
@@ -1821,7 +1823,6 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       }) }, target);
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
-    case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': case 'frame-base-plate': case 'frame-lug': case 'frame-clamp': case 'frame-splice': return frameOperation(f, t);
     case 'sheet-base': case 'sheet-contour': case 'sheet-convert': case 'sheet-gusset': case 'sheet-lofted-flange': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-bend': case 'sheet-path-flange': case 'sheet-bead': case 'sheet-louver': case 'sheet-bridge-lance': case 'sheet-extruded-hole': case 'sheet-knockout': case 'sheet-card-guide': case 'sheet-dimple': case 'sheet-perforate': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
     case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
@@ -2002,6 +2003,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'chamfer': case 'fillet': return finishOperation(f, t, HELPERS);
   }
   const kind = String((f as { kind?: unknown }).kind);
+  const kernelOp = getKernelPartOperation(kind);
+  if (kernelOp) return kernelOp(f, t, HELPERS);
   const registered = getPartOperation(kind);
   if (registered) {
     const ctx: PartOperationContext = {
@@ -2271,7 +2274,8 @@ function lookupSketchMemo(feature: object, parameters: Readonly<Record<string, n
 }
 
 function featureMemoKey(at: string, f: CadPartFeature & Record<string, unknown>, doc: CadPartDocument, pendingMemos: PendingFeatureMemo[]): string {
-  if (isEndpointBead(f)) return JSON.stringify([at, f.kind, resolvedDefinition(f, doc.parameters), endpointContext(doc.features, f.frame, doc.parameters)]);
+  const beadHooks = getFrameEndpointBeadHooks();
+  if (beadHooks?.isEndpointBead(f)) return JSON.stringify([at, f.kind, resolvedDefinition(f, doc.parameters), beadHooks.endpointContext(doc.features, f.frame, doc.parameters)]);
   if (admittedFrozen.has(f)) {
     const hit = featureKeyMemos.get(f);
     if (hit && hit.at === at && paramsMatch(hit.params, doc.parameters)) return hit.key;

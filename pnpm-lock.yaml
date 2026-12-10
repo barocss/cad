@@ -50,6 +50,9 @@ importers:
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-cae
+      '@barocss/cad-frames':
+        specifier: workspace:*
+        version: link:../../packages/barocss-cad-frames
       '@barocss/cad-interop':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-interop
@@ -265,6 +268,19 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
 
+  packages/barocss-cad-frames:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/barocss-cad-interop:
     dependencies:
       '@barocss/cad':
@@ -295,6 +311,9 @@ importers:
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../barocss-cad-cae
+      '@barocss/cad-frames':
+        specifier: workspace:*
+        version: link:../barocss-cad-frames
       '@barocss/cad-interop':
         specifier: workspace:*
         version: link:../barocss-cad-interop
@@ -334,6 +353,9 @@ importers:
         specifier: workspace:*
         version: link:../barocss-cad
     devDependencies:
+      '@barocss/cad-frames':
+        specifier: workspace:*
+        version: link:../barocss-cad-frames
       '@types/node':
         specifier: 26.6.4
         version: 26.6.4

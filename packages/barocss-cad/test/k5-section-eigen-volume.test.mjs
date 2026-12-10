@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { polygonSectionProperties, symmetricEigen3, symmetricEigen3InPlace, meshVolume, frameSection, convexHull } from '../dist/index.js';
+import { polygonSectionProperties, symmetricEigen3, symmetricEigen3InPlace, meshVolume, convexHull } from '../dist/index.js';
 
 // K5 (D144): a polygonal section's properties, a symmetric 3 × 3 eigen decomposition, a closed mesh's volume. Oracles,
 // none of them the kernel's routines: closed forms (a rectangle's bh³/12, a hollow one, an I-beam by its parts, a
@@ -46,9 +46,6 @@ test('K5 sections: a rotation leaves the principal moments and turns their axis;
   // An equal angle 50 × 50 × 5: its principal axes along and across the diagonal (±45°).
   const L = polygonSectionProperties([[[0, 0], [50, 0], [50, 5], [5, 5], [5, 50], [0, 50]]]);
   near(Math.abs(Math.abs(L.angle) - Math.PI / 4), 0, 1e-12, 'L at 45°'); near(L.Ixx, L.Iyy, 1e-13, 'L symmetric');
-  // FR's sections (D123): a sharp rectangular tube's area and centroid in their closed forms.
-  const fr = frameSection({ kind: 'rect-tube', width: 60, height: 40, wall: 3, outerRadius: 0 }), [x0, y0] = fr.box.min, [x1, y1] = fr.box.max, poly = polygonSectionProperties([rect(x0, y0, x1, y1), rect(x0 + 3, y0 + 3, x1 - 3, y1 - 3)]);
-  near(poly.area, fr.area, 1e-13, 'FR area'); near(poly.centroid[0], fr.centroid[0], 1e-12, 'FR cx'); near(poly.centroid[1], fr.centroid[1], 1e-12, 'FR cy');
 });
 
 test('K5 eigen: random symmetric matrices — AV = VΛ, VᵀV = I, ascending, trace and determinant; repeated and closed-form cases; in place the same', () => {

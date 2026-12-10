@@ -35,7 +35,7 @@ import type { KeyReport, KeywayReport, PinReport, RingReport } from '../machine/
 import type { FitTable } from '../machine/fits.js';
 import type { ShaftReport } from '../machine/shaft.js';
 import type { DriveRow, SprocketReport, PulleyReport, BeltReport, CouplingReport } from '../machine/drive.js';
-import type { SectionTable } from '../features/section-table.js';
+import type { SectionTable } from './part-frame-types.js';
 import type { ConnectorReport, ConnectorRow } from '../machine/connector.js';
 import type { CamLaw, CamReport } from '../machine/cam.js';
 import type { HookedSpringReport, SpringReport } from '../machine/spring.js';
@@ -50,15 +50,13 @@ import type {
   ThinChainSegmentInput, ThinEndCap, ThinExtrudeBooleanOp, ThinExtrudeExtent, ThinWallSide,
 } from '../features/thin-extrude.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import type { BeadReport, EndCapReport, GussetReport, BeadJointRef } from '../frame-sheet/frame-weldment.js';
-import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-section.js';
+import type { BeadReport, EndCapReport, GussetReport, BeadJointRef, FrameAnchor, FrameMemberReport, GussetPlaced, MemberPlaced } from './part-frame-types.js';
 import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-curve.js';
 import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } from '../features/surface-emboss.js';
 import type { FaceDomeDirection, FaceDomeReport, FaceDomeShape } from '../features/face-dome.js';
 import type { CrushRibProfile, CrushRibReport } from '../features/crush-rib.js';
 import type { KnurlMode, KnurlPattern, KnurlReport } from '../features/face-knurl.js';
 import type { Curve, Point } from '../types.js';
-import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
 import type { CadPartDim, CadPartDimExpr, CadPartDimLinear } from './part-dim.js';
 import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '../sketch/equation-curve.js';

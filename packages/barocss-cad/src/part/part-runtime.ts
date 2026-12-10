@@ -22,7 +22,7 @@ import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { validateProfileHoles2D } from '../features/holed-profile.js';
-import type { BeadSharedComponent } from '../frame-sheet/frame-weldment.js';
+import type { BeadSharedComponent } from './part-frame-types.js';
 import type { FacetPatch, Point } from '../types.js';
 import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';

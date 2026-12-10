@@ -57,6 +57,17 @@ export default tseslint.config(
     },
   },
   {
+    files: ['packages/barocss-cad-frames/**/*.{ts,mjs,js}'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['react', 'react/*', 'react-dom', 'react-dom/*'], message: '@barocss/cad-frames has no UI: React stays in the app.' },
+        { group: ['@barocss/gpu', '@barocss/gpu/*'], message: '@barocss/cad-frames has no GPU: rendering stays in the app.' },
+        { group: ['**/apps/**', '@barocss/cad-studio-app', '@barocss/cad-studio-app/*'], message: '@barocss/cad-frames imports nothing of an app.' },
+        { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: '@barocss/cad-frames sits below @barocss/cad-model and may only depend on @barocss/cad.' },
+      ] }],
+    },
+  },
+  {
     files: ['packages/barocss-cad-parts/**/*.{ts,mjs,js}'],
     rules: {
       'no-restricted-imports': ['error', { patterns: [

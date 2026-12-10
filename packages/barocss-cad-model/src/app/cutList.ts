@@ -1,7 +1,7 @@
 // A part's cut list (FR4a, D127): every frame member's body as a piece, in its own material (its look's, else the part's),
 // grouped by the kernel. The studio's densities are the materials library's — every one an estimate (D67) — so the list
 // says so.
-import { cutList, type CutList } from '@barocss/cad';
+import { cutList, type CutList } from '@barocss/cad-frames';
 import type { StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { TableContent } from '../doc/tableTypes';

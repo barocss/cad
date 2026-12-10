@@ -6,7 +6,10 @@
 import type { Brep } from '../brep/brep-core.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
-import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3 } from './part-types.js';
+import type { BeadJointRef } from './part-frame-types.js';
+import type { CadPartError } from './part-runtime.js';
+import type { CadPartDim, CadPartErrorCode, CadPartFeature, CadPartPoint2, CadPartPoint3 } from './part-types.js';
+import type { Part, PartHelpers, Result, Tools } from './part-model.js';
 
 /** Public evaluation context passed to registered domain-package part operations. */
 export interface PartOperationContext {
@@ -108,4 +111,49 @@ export function listRegisteredPartOperations(): readonly PartOperationRegistrati
   return Object.freeze(
     [...registry.values()].sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)),
   );
+}
+
+// ---- Official sibling-package kernel operation hooks (#2821 Phase 2) ----
+
+/** Internal two-phase evaluator registered by official sibling domain packages (`@barocss/cad-frames`, `@barocss/cad-sheet`, `@barocss/cad-parts`). */
+export type KernelPartOperationHandler = (
+  f: CadPartFeature & Record<string, unknown>,
+  t: Tools,
+  helpers: PartHelpers,
+) => () => Result;
+
+export type EndpointBeadFeature = Extract<CadPartFeature, { kind: 'weld-bead' }> & { readonly on: BeadJointRef };
+
+export interface FrameEndpointBeadHooks {
+  readonly isEndpointBead: (f: CadPartFeature) => f is EndpointBeadFeature;
+  readonly endpointContext: (features: readonly CadPartFeature[], frame: string, parameters: Readonly<Record<string, number>>) => unknown;
+  readonly planEndpointBeads: (features: readonly CadPartFeature[], byMember: ReadonlyMap<number, Part>, frame: string, parameters: Readonly<Record<string, number>>) => Map<string, Result | CadPartError>;
+}
+
+const kernelRegistry = new Map<string, KernelPartOperationHandler>();
+let frameEndpointBeadHooks: FrameEndpointBeadHooks | undefined;
+
+/** Register an official domain package's internal part-operation dispatcher for a list of feature kinds. */
+export function registerKernelPartOperation(
+  kinds: readonly string[],
+  handler: KernelPartOperationHandler,
+): void {
+  for (const kind of kinds) {
+    kernelRegistry.set(kind, handler);
+  }
+}
+
+/** Look up a registered official domain package's kernel part-operation dispatcher. */
+export function getKernelPartOperation(kind: string): KernelPartOperationHandler | undefined {
+  return kernelRegistry.get(kind);
+}
+
+/** Register frame endpoint weld-bead planning hooks from `@barocss/cad-frames`. */
+export function registerFrameEndpointBeadHooks(hooks: FrameEndpointBeadHooks): void {
+  frameEndpointBeadHooks = hooks;
+}
+
+/** Retrieve registered frame endpoint weld-bead planning hooks (undefined when `@barocss/cad-frames` is not registered). */
+export function getFrameEndpointBeadHooks(): FrameEndpointBeadHooks | undefined {
+  return frameEndpointBeadHooks;
 }
