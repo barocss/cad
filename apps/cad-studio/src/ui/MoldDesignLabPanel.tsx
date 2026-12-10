@@ -38,13 +38,19 @@ import {
   formatDurationSeconds,
   runCastingSolidificationAndGating,
 } from './moldCastingRiserModel';
+import {
+  EXTRUSION_DIE_PRESETS,
+  evaluateExtrusionDiePanel,
+  getExtrusionDiePreset,
+  type ExtrusionDiePresetId,
+} from './moldPolymerRheologyModel';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser';
+type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser' | 'rheology';
 
 export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
@@ -73,6 +79,21 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
   const [sprueHeadMm, setSprueHeadMm] = useState<number>(initCast.sprueHeadHeightMm);
   const [cavityHeightMm, setCavityHeightMm] = useState<number>(initCast.cavityHeightAboveGateMm);
   const [ingateAreaMm2, setIngateAreaMm2] = useState<number>(initCast.ingateAreaMm2);
+
+  // Polymer Melt Extrusion Die Rheology state (#3101)
+  const initRheo = EXTRUSION_DIE_PRESETS[0];
+  const [rheoPresetId, setRheoPresetId] = useState<ExtrusionDiePresetId>(initRheo.id);
+  const [rheoTempC, setRheoTempC] = useState<number>(initRheo.input.meltTempC);
+  const [rheoFlowCm3S, setRheoFlowCm3S] = useState<number>(initRheo.input.volumetricFlowCm3PerS);
+  const [rheoBagley, setRheoBagley] = useState<number>(initRheo.input.bagleyEntranceCorrection ?? 2.0);
+
+  const applyRheoPreset = (id: ExtrusionDiePresetId) => {
+    const p = getExtrusionDiePreset(id);
+    setRheoPresetId(p.id);
+    setRheoTempC(p.input.meltTempC);
+    setRheoFlowCm3S(p.input.volumetricFlowCm3PerS);
+    setRheoBagley(p.input.bagleyEntranceCorrection ?? 1.5);
+  };
 
   const applyCastingPreset = (id: string) => {
     setCastPresetId(id);
@@ -140,6 +161,19 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
     }
   }, [castAlloy, riserConfig, gatingMode, castVolCm3, castAreaCm2, sprueHeadMm, cavityHeightMm, ingateAreaMm2]);
 
+  const rheoRes = useMemo(() => {
+    try {
+      return evaluateExtrusionDiePanel(
+        rheoPresetId,
+        Math.max(100, rheoTempC),
+        Math.max(0.05, rheoFlowCm3S),
+        Math.max(0, rheoBagley),
+      );
+    } catch {
+      return null;
+    }
+  }, [rheoPresetId, rheoTempC, rheoFlowCm3S, rheoBagley]);
+
   const selectPreset = (next: MoldDesignPreset) => {
     setPreset(next);
     onCommit(buildMoldToolingStudioDoc(next), true);
@@ -159,21 +193,28 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
           onClick={() => setTab('mold-cooling')}
           cadTabId="mold-cooling"
         >
-          Mold Split
+          Split
         </DockTab>
         <DockTab
           active={tab === 'snap-fit'}
           onClick={() => setTab('snap-fit')}
           cadTabId="mold-snap-fit"
         >
-          Snap-Fit
+          Snap
         </DockTab>
         <DockTab
           active={tab === 'casting-riser'}
           onClick={() => setTab('casting-riser')}
           cadTabId="mold-casting-riser"
         >
-          Casting
+          Cast
+        </DockTab>
+        <DockTab
+          active={tab === 'rheology'}
+          onClick={() => setTab('rheology')}
+          cadTabId="mold-rheology"
+        >
+          Rheo
         </DockTab>
       </DockTabs>
 
@@ -392,7 +433,7 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
             </InspectorSection>
           )}
         </div>
-      ) : (
+      ) : tab === 'casting-riser' ? (
         <div className="flex flex-col gap-2.5" data-mold-casting-riser-panel="true">
           <InspectorSection
             title="Chvorinov Solidification &amp; Riser"
@@ -581,6 +622,106 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
                 />
                 <MetricCard label="Fill Time" value={`${castingReport.gating.fillTimeS.toFixed(1)} s`} />
                 <MetricCard label="Pour Rate" value={`${castingReport.gating.meanPouringRateKgS.toFixed(2)} kg/s`} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-mold-rheology-panel="true">
+          <InspectorSection
+            title="Non-Newtonian Extrusion Die Rheology"
+            meta={
+              rheoRes && (
+                <Badge
+                  variant={rheoRes.sharkskinRisk ? 'destructive' : 'secondary'}
+                  className="font-mono text-[10px]"
+                >
+                  {rheoRes.sharkskinRisk ? 'SHARKSKIN RISK' : `ΔP ${rheoRes.totalPressureDropMPa.toFixed(1)} MPa`}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Polymer &amp; Die Preset
+                <NativeSelect
+                  aria-label="Polymer Extrusion Die Preset"
+                  value={rheoPresetId}
+                  onChange={(e) => applyRheoPreset(e.target.value as ExtrusionDiePresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EXTRUSION_DIE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Melt (°C)
+                  <Input
+                    type="number"
+                    min="120"
+                    step="5"
+                    value={rheoTempC}
+                    onChange={(e) => setRheoTempC(Math.max(120, Number(e.target.value) || 200))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Q (cm³/s)
+                  <Input
+                    type="number"
+                    min="0.1"
+                    step="1"
+                    value={rheoFlowCm3S}
+                    onChange={(e) => setRheoFlowCm3S(Math.max(0.1, Number(e.target.value) || 10))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Bagley e_B
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={rheoBagley}
+                    onChange={(e) => setRheoBagley(Math.max(0, Number(e.target.value) || 0))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {rheoRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Total / Land ΔP"
+                  value={`${rheoRes.totalPressureDropMPa.toFixed(1)} / ${rheoRes.landPressureDropMPa.toFixed(1)} MPa`}
+                  wide
+                />
+                <MetricCard
+                  label="Wall Shear τ_w"
+                  value={`${(rheoRes.wallShearStressPa / 1000).toFixed(1)} kPa`}
+                />
+                <MetricCard
+                  label="True γ̇_w (Rab.)"
+                  value={`${rheoRes.trueWallShearRatePerS.toFixed(0)} s⁻¹`}
+                />
+                <MetricCard
+                  label="Wall Visc η_w"
+                  value={`${rheoRes.wallViscosityPaS.toFixed(0)} Pa·s`}
+                />
+                <MetricCard
+                  label="Shear Heat ΔT"
+                  value={`+${rheoRes.adiabaticTempRiseC.toFixed(1)} °C`}
+                />
+                <MetricCard
+                  label="Throughput / P_hyd"
+                  value={`${rheoRes.massFlowRateKgPerHr.toFixed(1)} kg/h · ${rheoRes.hydraulicPowerW.toFixed(0)} W`}
+                  wide
+                />
               </MetricGrid>
             )}
           </InspectorSection>
