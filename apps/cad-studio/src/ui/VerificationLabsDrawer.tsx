@@ -71,6 +71,9 @@ const ShrinkFitVesselLabPanel = lazy(() =>
 const BatteryHxThermalLabPanel = lazy(() =>
   import('./BatteryHxThermalLabPanel').then(m => ({ default: m.BatteryHxThermalLabPanel })),
 );
+const RotorVibrationLabPanel = lazy(() =>
+  import('./RotorVibrationLabPanel').then(m => ({ default: m.RotorVibrationLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -179,6 +182,7 @@ export type VerificationLabId =
   | 'space-frame-dsm'
   | 'shrink-fit-vessel'
   | 'battery-hx-thermal'
+  | 'rotor-vibration'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -234,6 +238,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'space-frame-dsm', label: '3D Space Frame', category: 'simulation' },
   { id: 'shrink-fit-vessel', label: 'Shrink-Fit & Vessel', category: 'simulation' },
   { id: 'battery-hx-thermal', label: 'Battery & HX Thermal', category: 'simulation' },
+  { id: 'rotor-vibration', label: 'Rotor & Vibration', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -410,6 +415,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'battery-hx-thermal' && (
                 <BatteryHxThermalLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'rotor-vibration' && (
+                <RotorVibrationLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
