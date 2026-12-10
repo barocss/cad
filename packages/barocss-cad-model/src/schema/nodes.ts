@@ -1355,6 +1355,23 @@ export const TurnbuckleNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const JawCouplingNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('jaw-coupling'),
+  outerDiameter: DimSchema,
+  hubLength: DimSchema,
+  jawHeight: DimSchema,
+  jawCount: z.number().int().min(2).max(6).optional(),
+  jawInnerDiameter: DimSchema.optional(),
+  jawFillRatio: FiniteNumberSchema.optional(),
+  boreDiameter: DimSchema.optional(),
+  keywayWidth: DimSchema.optional(),
+  keywayDepth: DimSchema.optional(),
+  setScrewDiameter: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1457,6 +1474,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TSlotNutNodeSchema,
   ClevisForkNodeSchema,
   TurnbuckleNodeSchema,
+  JawCouplingNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

@@ -23,6 +23,7 @@ import { buildBellcrank } from './bellcrank.js';
 import { buildTSlotNut, type TSlotNutStyle } from './t-slot-nut.js';
 import { buildClevisFork } from './clevis-fork.js';
 import { buildTurnbuckle, type TurnbuckleStyle } from './turnbuckle.js';
+import { buildJawCoupling } from './jaw-coupling.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -687,6 +688,47 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       return () => {
         const raw = buildTurnbuckle(
           { style, bodyLength, bodyWidth, bodyHeight, windowLength, windowWidth, bossDiameter, bossLength, boreDiameter },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'jaw-coupling': {
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const hubLength = dim(f.hubLength as CadPartDim, 'hubLength', true);
+      const jawHeight = dim(f.jawHeight as CadPartDim, 'jawHeight', true);
+      const jawCount = f.jawCount === undefined ? 3 : Number(f.jawCount);
+      if (!Number.isInteger(jawCount)) fail('PARAMETER', 'jaw-coupling jawCount must be an integer');
+      const jawInnerDiameter = f.jawInnerDiameter === undefined ? Math.round(outerDiameter * 0.55 * 10) / 10 : dim(f.jawInnerDiameter as CadPartDim, 'jawInnerDiameter', true);
+      const jawFillRatio = f.jawFillRatio === undefined ? 0.44 : Number(f.jawFillRatio);
+      const boreDiameter = f.boreDiameter === undefined ? 12 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const keywayWidth = f.keywayWidth === undefined ? 0 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
+      const keywayDepth = f.keywayDepth === undefined ? 0 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');
+      const setScrewDiameter = f.setScrewDiameter === undefined ? 5 : dim(f.setScrewDiameter as CadPartDim, 'setScrewDiameter');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'jaw-coupling rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildJawCoupling(
+          {
+            outerDiameter,
+            hubLength,
+            jawHeight,
+            jawCount,
+            jawInnerDiameter,
+            jawFillRatio,
+            boreDiameter,
+            keywayWidth,
+            keywayDepth,
+            setScrewDiameter,
+          },
           at,
           fail,
         );

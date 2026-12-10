@@ -845,6 +845,45 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as T).rotation ?? 0, (n, rotation) => ({ ...(n as T), rotation }));
       return out;
     }
+    case 'jaw-coupling': {
+      type JC = Extract<ModelNode, { kind: 'jaw-coupling' }>;
+      number('outerDiameter', 'Outer Ø', 'mm', (n, ctx) => ctx.num((n as JC).outerDiameter), (n, outerDiameter) => ({ ...(n as JC), outerDiameter }));
+      number('hubLength', 'Hub length', 'mm', (n, ctx) => ctx.num((n as JC).hubLength), (n, hubLength) => ({ ...(n as JC), hubLength }));
+      number('jawHeight', 'Jaw height', 'mm', (n, ctx) => ctx.num((n as JC).jawHeight), (n, jawHeight) => ({ ...(n as JC), jawHeight }));
+      number('jawCount', 'Jaw count (2–6)', undefined, n => (n as JC).jawCount ?? 3, (n, jawCount) => ({ ...(n as JC), jawCount: Math.max(2, Math.min(6, Math.round(jawCount))) }), { min: 2, max: 6 });
+      number('jawInnerDiameter', 'Spider pocket Ø', 'mm', (n, ctx) => (n as JC).jawInnerDiameter !== undefined ? ctx.num((n as JC).jawInnerDiameter!) : Math.round(ctx.num((n as JC).outerDiameter) * 0.55 * 10) / 10, (n, jawInnerDiameter) => ({ ...(n as JC), jawInnerDiameter }));
+      number('jawFillRatio', 'Jaw fill ratio', undefined, n => (n as JC).jawFillRatio ?? 0.44, (n, jawFillRatio) => ({ ...(n as JC), jawFillRatio }), { min: 0.25, max: 0.65 });
+      number('boreDiameter', 'Shaft bore Ø (0: solid)', 'mm', (n, ctx) => (n as JC).boreDiameter !== undefined ? ctx.num((n as JC).boreDiameter!) : 12, (n, boreDiameter) => {
+        const cur = n as JC;
+        if (boreDiameter > 0) return { ...cur, boreDiameter };
+        const next: JC = { ...cur, boreDiameter: 0 };
+        delete next.keywayWidth;
+        delete next.keywayDepth;
+        return next;
+      });
+      if ((node.boreDiameter !== undefined ? dimNumber(node.boreDiameter, parameters) : 12) > 0) {
+        number('keywayWidth', 'Keyway width', 'mm', (n, ctx) => (n as JC).keywayWidth !== undefined ? ctx.num((n as JC).keywayWidth!) : 0, (n, keywayWidth) => {
+          const cur = n as JC;
+          if (keywayWidth > 0) return { ...cur, keywayWidth, keywayDepth: cur.keywayDepth ?? 1.8 };
+          const next: JC = { ...cur };
+          delete next.keywayWidth;
+          delete next.keywayDepth;
+          return next;
+        });
+        if ((node.keywayWidth !== undefined ? dimNumber(node.keywayWidth, parameters) : 0) > 0) {
+          number('keywayDepth', 'Keyway depth', 'mm', (n, ctx) => (n as JC).keywayDepth !== undefined ? ctx.num((n as JC).keywayDepth!) : 0, (n, keywayDepth) => {
+            const cur = n as JC;
+            if (keywayDepth > 0) return { ...cur, keywayDepth };
+            const next: JC = { ...cur };
+            delete next.keywayDepth;
+            return next;
+          });
+        }
+      }
+      number('setScrewDiameter', 'Set-screw Ø (0: none)', 'mm', (n, ctx) => (n as JC).setScrewDiameter !== undefined ? ctx.num((n as JC).setScrewDiameter!) : 5, (n, setScrewDiameter) => ({ ...(n as JC), setScrewDiameter: Math.max(0, setScrewDiameter) }));
+      number('rotation', 'Rotation', '°', n => (n as JC).rotation ?? 0, (n, rotation) => ({ ...(n as JC), rotation }));
+      return out;
+    }
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
       number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));
