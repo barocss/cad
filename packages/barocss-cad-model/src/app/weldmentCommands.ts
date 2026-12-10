@@ -536,10 +536,14 @@ export const frameLugCommand: Command = {
   },
 };
 
-const FRAME_CLAMP_NO_FACE = no('Select one planar face on a frame member, tube wall, or mounting plate.');
+const FRAME_CLAMP_NO_FACE = no('Select one planar face on a member, tube wall, or mounting plate.');
 const FRAME_CLAMP_STYLE_OPTIONS = [
   { value: 'u-strap', label: 'Two-bolt U-strap' },
   { value: 'p-clip', label: 'Single-ear P-clip' },
+] as const;
+const FRAME_CLAMP_JOIN_OPTIONS = [
+  { value: 'separate', label: 'Separate clamp' },
+  { value: 'join', label: 'Join to body' },
 ] as const;
 const FRAME_CLAMP_FIELDS: readonly Field[] = [
   { key: 'style', label: 'Style', kind: 'choice', options: FRAME_CLAMP_STYLE_OPTIONS },
@@ -550,7 +554,7 @@ const FRAME_CLAMP_FIELDS: readonly Field[] = [
   { key: 'boltHoleDiameter', label: 'Bolt hole Ø (0: none)', kind: 'mm', min: 0, step: 0.5 },
   { key: 'standoff', label: 'Standoff height', kind: 'mm', min: 0 },
   { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
-  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_LUG_JOIN_OPTIONS },
+  { key: 'result', label: 'Result', kind: 'choice', options: FRAME_CLAMP_JOIN_OPTIONS },
   { key: 'x', label: 'Centre U', kind: 'mm' },
   { key: 'y', label: 'Centre V', kind: 'mm' },
 ];

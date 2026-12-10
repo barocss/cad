@@ -43,6 +43,22 @@ export interface AwaitingSelectionGuidance {
   readonly hint: string;
 }
 
+const GUIDE_FILLET: AwaitingSelectionGuidance = { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to fillet.' };
+const GUIDE_FACE_FILLET: AwaitingSelectionGuidance = { badge: 'pick faces', hint: 'Shift-click two faces in the 3D viewport to create a face fillet.' };
+const GUIDE_FULL_ROUND: AwaitingSelectionGuidance = { badge: 'pick face', hint: 'Select the flat top face of a rib or wall to round side-to-side.' };
+const GUIDE_CHAMFER: AwaitingSelectionGuidance = { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to chamfer.' };
+const GUIDE_SHELL: AwaitingSelectionGuidance = { badge: 'pick face', hint: 'Select one or more open faces on the solid to shell.' };
+const GUIDE_DRAFT: AwaitingSelectionGuidance = { badge: 'pick faces', hint: 'Select one or more side faces to taper along the pull direction.' };
+const GUIDE_HOLE: AwaitingSelectionGuidance = { badge: 'pick face', hint: 'Select a flat face (±X, ±Y, or ±Z) where the hole enters.' };
+const GUIDE_LOFT: AwaitingSelectionGuidance = { badge: 'pick profiles', hint: 'Shift-click two or more finished sketches or flat faces to loft.' };
+const GUIDE_SWEEP_PROFILE: AwaitingSelectionGuidance = { badge: 'pick profile', hint: 'Select a finished sketch profile and a 3D curve path to sweep.' };
+const GUIDE_SWEEP_PATH: AwaitingSelectionGuidance = { badge: 'pick path', hint: 'Select a 3D curve (under Curves & Surfaces) as the sweep path.' };
+const GUIDE_PIPE: AwaitingSelectionGuidance = { badge: 'pick profile', hint: 'Select a finished closed sketch to sweep into a bent pipe.' };
+const GUIDE_REVOLVE: AwaitingSelectionGuidance = { badge: 'pick profile', hint: 'Select a finished closed sketch to revolve around an axis.' };
+const GUIDE_SUBTRACT: AwaitingSelectionGuidance = { badge: 'pick bodies', hint: 'Select the target body first, then Shift-click the cutting body.' };
+const GUIDE_COMBINE: AwaitingSelectionGuidance = { badge: 'pick bodies', hint: 'Shift-click two overlapping solid bodies to combine.' };
+const GUIDE_MIRROR: AwaitingSelectionGuidance = { badge: 'pick body', hint: 'Select a solid body in the viewport or Browser tree to mirror.' };
+
 export function awaitingSelectionGuidance(
   commandId: string,
   selection: Selection,
@@ -54,91 +70,48 @@ export function awaitingSelectionGuidance(
   const sketchCount = selection.sketches?.length ?? 0;
 
   if (commandId === 'fillet') {
-    if (edgeCount === 0 && faceCount === 0) {
-      return { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to fillet.' };
-    }
-    return null;
+    return edgeCount === 0 && faceCount === 0 ? GUIDE_FILLET : null;
   }
   if (commandId === 'face-fillet') {
-    if (faceCount < 2) {
-      return { badge: 'pick faces', hint: 'Shift-click two faces in the 3D viewport to create a face fillet.' };
-    }
-    return null;
+    return faceCount < 2 ? GUIDE_FACE_FILLET : null;
   }
   if (commandId === 'full-round' || commandId === 'full-round-fillet') {
-    if (faceCount === 0) {
-      return { badge: 'pick face', hint: 'Select the flat top face of a rib or wall to round side-to-side.' };
-    }
-    return null;
+    return faceCount === 0 ? GUIDE_FULL_ROUND : null;
   }
   if (commandId === 'chamfer') {
-    if (edgeCount === 0 && faceCount === 0) {
-      return { badge: 'pick edges', hint: 'Select one or more edges or a face in the 3D viewport to chamfer.' };
-    }
-    return null;
+    return edgeCount === 0 && faceCount === 0 ? GUIDE_CHAMFER : null;
   }
   if (commandId === 'shell') {
-    if (faceCount === 0 && bodyCount === 0) {
-      return { badge: 'pick face', hint: 'Select one or more open faces on the solid to shell.' };
-    }
-    return null;
+    return faceCount === 0 && bodyCount === 0 ? GUIDE_SHELL : null;
   }
   if (commandId === 'draft') {
-    if (faceCount === 0) {
-      return { badge: 'pick faces', hint: 'Select one or more side faces to taper along the pull direction.' };
-    }
-    return null;
+    return faceCount === 0 ? GUIDE_DRAFT : null;
   }
   if (commandId === 'hole') {
-    if (faceCount === 0) {
-      return { badge: 'pick face', hint: 'Select a flat face (±X, ±Y, or ±Z) where the hole enters.' };
-    }
-    return null;
+    return faceCount === 0 ? GUIDE_HOLE : null;
   }
   if (commandId === 'loft') {
-    if (sketchCount + faceCount < 2) {
-      return { badge: 'pick profiles', hint: 'Shift-click two or more finished sketches or flat faces to loft.' };
-    }
-    return null;
+    return sketchCount + faceCount < 2 ? GUIDE_LOFT : null;
   }
   if (commandId === 'sweep-curve' || commandId === 'sweep') {
-    if (sketchCount === 0) {
-      return { badge: 'pick profile', hint: 'Select a finished sketch profile and a 3D curve path to sweep.' };
-    }
-    if (directCount === 0) {
-      return { badge: 'pick path', hint: 'Select a 3D curve (under Curves & Surfaces) as the sweep path.' };
-    }
+    if (sketchCount === 0) return GUIDE_SWEEP_PROFILE;
+    if (directCount === 0) return GUIDE_SWEEP_PATH;
     return null;
   }
   if (commandId === 'pipe') {
-    if (sketchCount === 0) {
-      return { badge: 'pick profile', hint: 'Select a finished closed sketch to sweep into a bent pipe.' };
-    }
-    return null;
+    return sketchCount === 0 ? GUIDE_PIPE : null;
   }
   if (commandId === 'revolve') {
-    if (sketchCount === 0) {
-      return { badge: 'pick profile', hint: 'Select a finished closed sketch to revolve around an axis.' };
-    }
-    return null;
+    return sketchCount === 0 ? GUIDE_REVOLVE : null;
   }
   if (commandId === 'subtract') {
-    if (bodyCount < 2) {
-      return { badge: 'pick bodies', hint: 'Select the target body first, then Shift-click the cutting body.' };
-    }
-    return null;
+    return bodyCount < 2 ? GUIDE_SUBTRACT : null;
   }
   if (commandId === 'union' || commandId === 'intersect' || commandId === 'boolean') {
-    if (bodyCount < 2) {
-      return { badge: 'pick bodies', hint: 'Shift-click two overlapping solid bodies to combine.' };
-    }
-    return null;
+    return bodyCount < 2 ? GUIDE_COMBINE : null;
   }
   if (commandId === 'mirror') {
-    if (bodyCount === 0 && faceCount === 0) {
-      return { badge: 'pick body', hint: 'Select a solid body in the viewport or Browser tree to mirror.' };
-    }
-    return null;
+    return bodyCount === 0 && faceCount === 0 ? GUIDE_MIRROR : null;
   }
   return null;
 }
