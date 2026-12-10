@@ -261,6 +261,13 @@ export default defineConfig({
   preview: { proxy: { '/api/chat': chat } },
   build: {
     target: 'es2022', outDir: 'dist',
-    rolldownOptions: { treeshake: workspaceTreeshake },
+    rolldownOptions: {
+      treeshake: workspaceTreeshake,
+      onwarn(warning, defaultHandler) {
+        // Suppress harmless third-party React Server Components `"use client"` directives from Radix/SWR in client bundles.
+        if (warning.code === 'MODULE_LEVEL_DIRECTIVE' && /use client/i.test(warning.message)) return;
+        defaultHandler(warning);
+      },
+    },
   },
 });
