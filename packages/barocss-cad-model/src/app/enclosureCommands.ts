@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { CaptiveNutSlotNode, KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PanelCutoutNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { CableGrommetNode, CaptiveNutSlotNode, KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PanelCutoutNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -746,6 +746,40 @@ const PANEL_CUTOUT_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
   angle: 0,
 };
 
+const CABLE_GROMMET_NO_FACE = no('Select one planar face to place the cable grommet on.');
+
+const CABLE_GROMMET_STYLE_OPTIONS = [
+  { value: 'round', label: 'Round cable bore' },
+  { value: 'slot', label: 'Stadium cable slot' },
+  { value: 'twin', label: 'Twin parallel bores' },
+] as const;
+
+const CABLE_GROMMET_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: CABLE_GROMMET_STYLE_OPTIONS },
+  { key: 'boreDiameter', label: 'Cable bore Ø', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'span', label: 'Slot length / twin pitch', kind: 'mm', min: 6, step: 1, when: v => v.style !== 'round' },
+  { key: 'flangeDepth', label: 'Recess flange depth (0: none)', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'flangeDiameter', label: 'Recess flange Ø', kind: 'mm', min: 6, step: 0.5, when: v => Number(v.flangeDepth ?? 0) > 0 },
+  { key: 'collarHeight', label: 'Anti-chafe collar height (0: none)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'collarWall', label: 'Collar wall thickness', kind: 'mm', min: 0.8, step: 0.2, when: v => Number(v.collarHeight ?? 0) > 0 },
+  { key: 'depth', label: 'Cut depth (0 = through)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+const CABLE_GROMMET_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
+  style: 'round',
+  boreDiameter: 10,
+  span: 22,
+  flangeDiameter: 20,
+  flangeDepth: 1.5,
+  collarHeight: 6,
+  collarWall: 2.2,
+  depth: 0,
+  angle: 0,
+};
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -1437,6 +1471,133 @@ export const panelCutoutCommand: Command = {
   },
 };
 
+export const cableGrommetCommand: Command = {
+  id: 'cable-grommet',
+  label: 'Cable Grommet',
+  icon: 'cad-cable-grommet',
+  group: 'create',
+  keywords: 'cable grommet strain relief bushing bulkhead cord pass through anti chafe collar sleeve enclosure wire exit',
+  hint: 'Add a stepped bulkhead cable grommet pass-through (round, stadium slot, or twin bore) with optional recessed flange seat & raised anti-chafe collar',
+  available: ctx => selectedPlanarFace(ctx) ? ok : CABLE_GROMMET_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      ...CABLE_GROMMET_DEFAULTS_BASE,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => CABLE_GROMMET_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y);
+    const bore = Number(v.boreDiameter);
+    const span = Number(v.span ?? bore * 2.2);
+    const flD = Number(v.flangeDiameter ?? bore + 10);
+    const flDepth = Number(v.flangeDepth ?? 0);
+    const colH = Number(v.collarHeight ?? 0);
+    const colW = Number(v.collarWall ?? 2.2);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, bore, span, flD, flDepth, colH, colW, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const r = bore / 2;
+    const out = [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'boreDiameter',
+        at: [base[0] + rotV[0] * r, base[1] + rotV[1] * r, base[2] + rotV[2] * r] as Vec3,
+        dir: rotV,
+        min: 2,
+        scale: 2,
+      },
+    ];
+    if (colH > 0) {
+      const colR = r + colW;
+      out.push({
+        key: 'collarHeight',
+        at: [
+          base[0] + rotU[0] * colR + nAxis[0] * colH,
+          base[1] + rotU[1] * colR + nAxis[1] * colH,
+          base[2] + rotU[2] * colR + nAxis[2] * colH,
+        ] as Vec3,
+        dir: nAxis,
+        min: 0,
+        scale: 1,
+      });
+    }
+    if (v.style !== 'round') {
+      const reach = v.style === 'slot' ? span / 2 : span / 2 + r;
+      out.push({
+        key: 'span',
+        at: [base[0] + rotU[0] * reach, base[1] + rotU[1] * reach, base[2] + rotU[2] * reach] as Vec3,
+        dir: rotU,
+        min: bore + 2,
+        scale: 2,
+      });
+    } else if (flDepth > 0 && flD > 0) {
+      out.push({
+        key: 'flangeDiameter',
+        at: [base[0] - rotU[0] * (flD / 2), base[1] - rotU[1] * (flD / 2), base[2] - rotU[2] * (flD / 2)] as Vec3,
+        dir: [-rotU[0], -rotU[1], -rotU[2]] as Vec3,
+        min: bore + 2,
+        scale: 2,
+      });
+    }
+    return out;
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to place the cable grommet on.');
+    const style = v.style === 'slot' ? 'slot' : v.style === 'twin' ? 'twin' : 'round';
+    const boreDiameter = Number(v.boreDiameter);
+    const span = Number(v.span ?? (style === 'slot' ? boreDiameter * 2.2 : boreDiameter + 6));
+    const flangeDepth = Number(v.flangeDepth ?? 0);
+    const flangeDiameter = Number(v.flangeDiameter ?? boreDiameter + 10);
+    const collarHeight = Number(v.collarHeight ?? 0);
+    const collarWall = Number(v.collarWall ?? 2.2);
+    const depth = Number(v.depth ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: CableGrommetNode = {
+      kind: 'cable-grommet',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      style,
+      boreDiameter,
+      ...(style !== 'round' ? { span } : {}),
+      ...(flangeDepth > 0 ? { flangeDiameter, flangeDepth } : { flangeDepth: 0 }),
+      collarHeight,
+      ...(collarHeight > 0 ? { collarWall } : {}),
+      ...(depth > 0 ? { depth } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
@@ -1445,6 +1606,7 @@ export const enclosureCommands: Command[] = [
   keyholeSlotCommand,
   captiveNutSlotCommand,
   panelCutoutCommand,
+  cableGrommetCommand,
   ventCommand,
   webCommand,
   plasticRestCommand,

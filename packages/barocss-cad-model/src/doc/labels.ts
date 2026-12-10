@@ -292,6 +292,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const style = node.style === 'd-flat' ? 'D-flat' : node.style === 'keyed' ? 'keyed' : 'Double-D';
       return `Panel cutout (${style}) Ø${n(node.diameter)} mm`;
     }
+    case 'cable-grommet': {
+      const style = node.style === 'slot' ? 'slot' : node.style === 'twin' ? 'twin' : 'round';
+      return `Cable grommet (${style}) Ø${n(node.boreDiameter)} mm`;
+    }
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
     case 'web': return `Web (${node.pattern}) ${n(node.ribThickness)} × ${n(node.height)} mm`;
     case 'plastic-rest': {

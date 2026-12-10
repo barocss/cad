@@ -63,7 +63,7 @@ interface StudioFeatureEntry {
 
 const AUTO_ISO_PULL_COMMAND_IDS: ReadonlySet<string> = new Set([
   'extrude', 'thin-extrude', 'revolve', 'pipe', 'loft',
-  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'vent', 'web', 'plastic-rest', 'living-hinge', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'frame-splice', 'cell-grid',
+  'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'frame-base-plate', 'frame-lug', 'frame-clamp', 'frame-splice', 'frame-splice', 'cell-grid',
 ]);
 
 const PICKED_FACE_NORMAL_COMMAND_IDS: ReadonlySet<string> = new Set([

@@ -63,6 +63,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'keyhole-slot',
   'captive-nut-slot',
   'panel-cutout',
+  'cable-grommet',
   'weld-bead',
   'end-cap',
   'gusset',

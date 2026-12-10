@@ -592,6 +592,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'cable-grommet': return {
+      ...at, kind: 'cable-grommet', target: ref(node.parent), face: node.face,
+      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+      ...(node.style !== undefined ? { style: node.style } : {}),
+      boreDiameter: structuredClone(node.boreDiameter),
+      ...(node.span !== undefined ? { span: structuredClone(node.span) } : {}),
+      ...(node.flangeDiameter !== undefined ? { flangeDiameter: structuredClone(node.flangeDiameter) } : {}),
+      ...(node.flangeDepth !== undefined ? { flangeDepth: structuredClone(node.flangeDepth) } : {}),
+      ...(node.collarHeight !== undefined ? { collarHeight: structuredClone(node.collarHeight) } : {}),
+      ...(node.collarWall !== undefined ? { collarWall: structuredClone(node.collarWall) } : {}),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

@@ -294,6 +294,21 @@ export interface PanelCutoutNode {
   depth?: Dim;
   angle?: number;
 }
+export interface CableGrommetNode {
+  kind: 'cable-grommet';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  style?: 'round' | 'slot' | 'twin';
+  boreDiameter: Dim;
+  span?: Dim;
+  flangeDiameter?: Dim;
+  flangeDepth?: Dim;
+  collarHeight?: Dim;
+  collarWall?: Dim;
+  depth?: Dim;
+  angle?: number;
+}
 export interface FrameBasePlateNode {
   kind: 'frame-base-plate';
   parent: BodyRef;
@@ -1023,7 +1038,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
-  | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | CableGrommetNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';
