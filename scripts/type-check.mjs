@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
-// Parallel DAG workspace type-checker with declaration boundaries and incremental .tsbuildinfo caching (#1298).
+// Parallel DAG workspace type-checker with declaration boundaries, incremental .tsbuildinfo,
+// and deterministic SHA-256 content-hash task caching (#1298, #2990).
 //
 // Why this exists:
 // - Workspace packages export raw `./src/*.ts` for Vite, esbuild, apps/cad-viewer, and api-inventory.mjs.
@@ -8,12 +9,14 @@
 //   over and over.
 // - This orchestrator emits `.d.ts` declarations for workspace libraries into `.tsbuild/types/<pkg>/` with
 //   `--incremental` + `.tsbuildinfo` caching (keeping every package.json `exports` and IDE `tsconfig.json`
-//   100% untouched), prunes stale `.d.ts` for deleted sources, and checks downstream packages in parallel
-//   against the emitted `.d.ts` boundaries.
+//   100% untouched), prunes stale `.d.ts` for deleted sources, skips spawning `tsc` when a task's content digest
+//   (own source files + tsconfig + pnpm-lock + upstream emitted `.d.ts` bytes) is unchanged, and checks downstream
+//   packages in parallel against the emitted `.d.ts` boundaries.
 //
 // Usage:
-//   node scripts/type-check.mjs [--concurrency=N] [--clean] [--model-tests-bench]
+//   node scripts/type-check.mjs [--concurrency=N] [--clean] [--no-cache] [--model-tests-bench]
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
@@ -25,8 +28,13 @@ const CONFIGS_DIR = join(TSBUILD_DIR, 'configs');
 const TYPES_DIR = join(TSBUILD_DIR, 'types');
 const INFO_DIR = join(TSBUILD_DIR, 'info');
 
+const DIGEST_VERSION = 'v1';
+const SKIP_WALK_DIRS = new Set(['node_modules', 'dist', '.tsbuild', '.git']);
+const PRUNE_CANDIDATE_EXTS = Object.freeze(['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts']);
+
 const require = createRequire(join(REPO_ROOT, 'package.json'));
 const TSC_BIN = require.resolve('typescript/bin/tsc');
+const ts = require('typescript');
 
 const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 
@@ -34,7 +42,7 @@ const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
  * Workspace libraries that emit `.d.ts` declarations into `.tsbuild/types/<id>/`.
  * Ordered roughly by dependency tier; scheduling is driven by `deps` + critical-path priority.
  */
-const LIBRARIES = [
+const LIBRARIES = Object.freeze([
   { id: 'barocss-cad', dir: 'packages/barocss-cad', tsconfig: 'tsconfig.json', deps: [] },
   { id: 'barocss-cad-cae', dir: 'packages/barocss-cad-cae', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-cad-frames', dir: 'packages/barocss-cad-frames', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
@@ -49,36 +57,39 @@ const LIBRARIES = [
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
   { id: 'barocss-cad-worker', dir: 'packages/barocss-cad-worker', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-worker', 'barocss-viewer'] },
-];
+]);
 
 /**
  * Default leaf/app type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
-const CHECKS = [
+const CHECKS = Object.freeze([
   { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
   { id: 'cad-studio', dir: 'apps/cad-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-model', 'barocss-cad-worker', 'barocss-gpu', 'barocss-studio-ui'] },
   { id: 'casual-studio', dir: 'apps/casual-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model', 'barocss-cad-worker'] },
   { id: 'cad-viewer', dir: 'apps/cad-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-react', 'barocss-viewer', 'barocss-cad-interop', 'barocss-gpu', 'barocss-studio-ui'] },
-];
+]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));
 
 // The optional full model project keeps tests, type contracts and benchmarks in one program.
-const MODEL_TESTS_BENCH = {
+const MODEL_TESTS_BENCH = Object.freeze({
   ...LIB_BY_ID.get('barocss-cad-model'),
   id: 'barocss-cad-model-tests',
   tsconfig: 'tsconfig.json',
-  nodeArgs: ['--max-old-space-size=6144'],
-};
+  nodeArgs: Object.freeze(['--max-old-space-size=6144']),
+});
 
 function parseArgs(argv) {
   let clean = false;
+  let noCache = false;
   let modelTestsBench = false;
   let concurrency = process.env.TYPECHECK_CONCURRENCY ? Number(process.env.TYPECHECK_CONCURRENCY) : undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--clean') {
       clean = true;
+    } else if (arg === '--no-cache') {
+      noCache = true;
     } else if (arg === '--model-tests-bench') {
       modelTestsBench = true;
     } else if (arg.startsWith('--concurrency=')) {
@@ -93,7 +104,7 @@ function parseArgs(argv) {
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, modelTestsBench, concurrency: effectiveConcurrency };
+  return { clean, noCache, modelTestsBench, concurrency: effectiveConcurrency };
 }
 
 /** Recursively collect transitive upstream library IDs (excluding self). */
@@ -111,7 +122,6 @@ function transitiveDeps(deps) {
 
 /** Strip JSON comments/trailing commas minimally using TypeScript's own config parser. */
 function readTsConfigObject(filePath) {
-  const ts = require('typescript');
   const raw = readFileSync(filePath, 'utf8');
   const parsed = ts.parseConfigFileTextToJson(filePath, raw);
   if (parsed.error) {
@@ -131,6 +141,19 @@ function readTsConfigObject(filePath) {
     };
   }
   return cfg;
+}
+
+function collectTsConfigChain(filePath, out = []) {
+  const abs = resolve(filePath);
+  if (!existsSync(abs) || out.includes(abs)) return out;
+  out.push(abs);
+  const raw = readFileSync(abs, 'utf8');
+  const parsed = ts.parseConfigFileTextToJson(abs, raw);
+  const cfg = parsed.config ?? {};
+  if (typeof cfg.extends === 'string') {
+    collectTsConfigChain(resolve(dirname(abs), cfg.extends), out);
+  }
+  return out;
 }
 
 function relativePosix(fromDir, toPath) {
@@ -201,16 +224,7 @@ function pruneStaleDeclarations(srcDir, typesDir) {
       else if (rel.endsWith('.d.mts')) stem = rel.slice(0, -'.d.mts'.length);
       else if (rel.endsWith('.d.cts')) stem = rel.slice(0, -'.d.cts'.length);
       if (stem === null) continue;
-      const candidates = [
-        `${stem}.ts`,
-        `${stem}.tsx`,
-        `${stem}.d.ts`,
-        `${stem}.mts`,
-        `${stem}.d.mts`,
-        `${stem}.cts`,
-        `${stem}.d.cts`,
-      ];
-      if (!candidates.some(c => existsSync(join(srcDir, c)))) {
+      if (!PRUNE_CANDIDATE_EXTS.some(ext => existsSync(join(srcDir, `${stem}${ext}`)))) {
         rmSync(full, { force: true });
       }
     }
@@ -222,6 +236,120 @@ function pruneStaleDeclarations(srcDir, typesDir) {
 function writeIfChanged(filePath, content) {
   if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) return;
   writeFileSync(filePath, content, 'utf8');
+}
+
+function collectFilesRecursively(dir, filterFn = null, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_WALK_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectFilesRecursively(full, filterFn, out);
+    } else if (entry.isFile() && (!filterFn || filterFn(full, entry.name))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function computeGlobalEnvHash() {
+  const hash = createHash('sha256');
+  hash.update(`version:${DIGEST_VERSION}\0ts:${ts.version}\0`);
+  const lockPath = join(REPO_ROOT, 'pnpm-lock.yaml');
+  if (existsSync(lockPath)) {
+    hash.update('pnpm-lock.yaml\0');
+    hash.update(readFileSync(lockPath));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function computeLibraryOutputDigest(lib) {
+  const typesDir = join(TYPES_DIR, lib.id);
+  const files = collectFilesRecursively(typesDir).sort();
+  if (files.length === 0) return null;
+  const hash = createHash('sha256');
+  for (const full of files) {
+    hash.update(toPosix(relative(typesDir, full)));
+    hash.update('\0');
+    hash.update(readFileSync(full));
+    hash.update('\0');
+  }
+  // Also include non-TS assets (e.g. JSON exports under src/) that downstream packages resolve directly.
+  const srcJsonFiles = collectFilesRecursively(join(REPO_ROOT, lib.dir, 'src'), (_, name) => name.endsWith('.json')).sort();
+  for (const full of srcJsonFiles) {
+    hash.update(`asset:${toPosix(relative(REPO_ROOT, full))}\0`);
+    hash.update(readFileSync(full));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function computeTaskInputDigest(task, configPath, globalEnvHash, depOutputDigests) {
+  const pkgRoot = join(REPO_ROOT, task.dir);
+  const baseTsconfigPath = join(pkgRoot, task.tsconfig);
+  const hash = createHash('sha256');
+  hash.update(`env:${globalEnvHash}\0task:${task.taskKey}\0kind:${task.kind}\0`);
+
+  // Config files (generated tsconfig, base tsconfig + extends chain, package.json)
+  const configFiles = [
+    configPath,
+    join(pkgRoot, 'package.json'),
+    ...collectTsConfigChain(baseTsconfigPath),
+  ];
+  for (const file of configFiles) {
+    if (!existsSync(file)) continue;
+    hash.update(`cfg:${toPosix(relative(REPO_ROOT, file))}\0`);
+    hash.update(readFileSync(file));
+    hash.update('\0');
+  }
+
+  // Exact TypeScript-resolved source file set for this project + any JSON assets in src/
+  const rawBase = ts.parseConfigFileTextToJson(baseTsconfigPath, readFileSync(baseTsconfigPath, 'utf8'));
+  const parsed = ts.parseJsonConfigFileContent(rawBase.config ?? {}, ts.sys, pkgRoot, undefined, baseTsconfigPath);
+  const inputSet = new Set();
+  for (const f of parsed.fileNames) {
+    const abs = resolve(f);
+    const rel = toPosix(relative(REPO_ROOT, abs));
+    if (rel.includes('/node_modules/') || rel.startsWith('.tsbuild/')) continue;
+    inputSet.add(abs);
+  }
+  for (const jsonFile of collectFilesRecursively(join(pkgRoot, 'src'), (_, name) => name.endsWith('.json'))) {
+    inputSet.add(resolve(jsonFile));
+  }
+
+  const sortedInputs = [...inputSet].sort((a, b) => toPosix(relative(REPO_ROOT, a)).localeCompare(toPosix(relative(REPO_ROOT, b))));
+  for (const file of sortedInputs) {
+    if (!existsSync(file)) continue;
+    hash.update(`src:${toPosix(relative(REPO_ROOT, file))}\0`);
+    hash.update(readFileSync(file));
+    hash.update('\0');
+  }
+
+  // Upstream transitive library declaration digests
+  for (const depId of transitiveDeps(task.deps)) {
+    const depDigest = depOutputDigests.get(depId);
+    if (!depDigest) return null;
+    hash.update(`dep:${depId}:${depDigest}\0`);
+  }
+
+  return hash.digest('hex');
+}
+
+function digestFilePath(taskKey) {
+  return join(INFO_DIR, `${taskKey}.digest.json`);
+}
+
+function readSavedDigest(taskKey) {
+  const path = digestFilePath(taskKey);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (parsed?.version !== DIGEST_VERSION || typeof parsed.inputHash !== 'string') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function generateTaskConfig(task) {
@@ -302,7 +430,7 @@ function runTsc(task, configPath) {
 }
 
 async function main() {
-  const { clean, concurrency, modelTestsBench } = parseArgs(process.argv.slice(2));
+  const { clean, noCache, concurrency, modelTestsBench } = parseArgs(process.argv.slice(2));
   if (clean) {
     rmSync(TSBUILD_DIR, { recursive: true, force: true });
   }
@@ -344,11 +472,15 @@ async function main() {
     configPaths.set(task.taskKey, generateTaskConfig(task));
   }
 
+  const globalEnvHash = computeGlobalEnvHash();
+  const depOutputDigests = new Map();
+
   const totalStarted = performance.now();
   const completed = new Set();
   const failed = [];
   const running = new Set();
   const pending = new Set(tasks.map(t => t.taskKey));
+  let cacheHits = 0;
 
   const readyQueue = () => [...pending]
     .filter(key => taskByKey.get(key).depKeys.every(dep => completed.has(dep)))
@@ -357,21 +489,61 @@ async function main() {
       return diff !== 0 ? diff : a.localeCompare(b);
     });
 
-  console.log(`type-check: running ${tasks.length} tasks (concurrency=${concurrency})`);
+  console.log(`type-check: running ${tasks.length} tasks (concurrency=${concurrency}${noCache ? ', no-cache' : ''})`);
 
   await new Promise(resolveAll => {
     const schedule = () => {
-      if (failed.length === 0) {
+      while (failed.length === 0) {
+        let progressedSynchronously = false;
         for (const key of readyQueue()) {
-          if (running.size >= concurrency) break;
+          const task = taskByKey.get(key);
+          const configPath = configPaths.get(key);
+          const inputHash = computeTaskInputDigest(task, configPath, globalEnvHash, depOutputDigests);
+
+          if (!noCache && inputHash) {
+            const saved = readSavedDigest(task.taskKey);
+            const buildInfoExists = existsSync(join(INFO_DIR, `${task.taskKey}.tsbuildinfo`));
+            if (saved && saved.inputHash === inputHash && buildInfoExists) {
+              if (task.kind === 'emit') {
+                const currentOutputHash = computeLibraryOutputDigest(task);
+                if (currentOutputHash && currentOutputHash === saved.outputHash) {
+                  pending.delete(key);
+                  completed.add(key);
+                  depOutputDigests.set(task.id, currentOutputHash);
+                  cacheHits++;
+                  console.log(`  hit  ${task.taskKey.padEnd(30)} 0.0s`);
+                  progressedSynchronously = true;
+                  continue;
+                }
+              } else {
+                pending.delete(key);
+                completed.add(key);
+                cacheHits++;
+                console.log(`  hit  ${task.taskKey.padEnd(30)} 0.0s`);
+                progressedSynchronously = true;
+                continue;
+              }
+            }
+          }
+
+          if (running.size >= concurrency) continue;
           pending.delete(key);
           running.add(key);
-          const task = taskByKey.get(key);
-          runTsc(task, configPaths.get(key)).then(result => {
+          runTsc(task, configPath).then(result => {
             running.delete(key);
             const secs = (result.durationMs / 1000).toFixed(1);
             if (result.code === 0) {
               completed.add(key);
+              const outputHash = task.kind === 'emit' ? computeLibraryOutputDigest(task) : null;
+              if (outputHash) {
+                depOutputDigests.set(task.id, outputHash);
+              }
+              if (inputHash) {
+                writeIfChanged(
+                  digestFilePath(task.taskKey),
+                  JSON.stringify({ version: DIGEST_VERSION, inputHash, outputHash }, null, 2) + '\n',
+                );
+              }
               console.log(`  ok   ${task.taskKey.padEnd(30)} ${secs}s`);
             } else {
               failed.push(result);
@@ -381,6 +553,7 @@ async function main() {
             schedule();
           });
         }
+        if (!progressedSynchronously) break;
       }
       if (running.size === 0) resolveAll();
     };
@@ -396,7 +569,7 @@ async function main() {
     console.error(`type-check: completed ${completed.size}/${tasks.length} tasks (check DAG for cycles)`);
     process.exit(1);
   }
-  console.log(`type-check: all ${tasks.length} tasks passed in ${totalSecs}s`);
+  console.log(`type-check: all ${tasks.length} tasks passed in ${totalSecs}s (${cacheHits} cached)`);
 }
 
 await main();
