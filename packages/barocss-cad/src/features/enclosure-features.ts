@@ -2280,6 +2280,12 @@ export interface PanelCutoutBuildResult {
 }
 
 const MOUNT_EAR_SIGNS: readonly [number, number] = [-1, 1];
+const PANEL_CUTOUT_PROBE_DIRS: readonly (readonly [number, number])[] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
 
 /**
  * Build exact analytical B-rep cutter solid(s) for an anti-rotation bulkhead panel cutout (#2915).
@@ -2376,7 +2382,13 @@ export function buildPanelCutoutTools(
 
   const center3D = frameToWorld(frame, center[0], center[1], 0);
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
-  const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D]);
+  const probeR = r + 0.5;
+  const wallProbes: Point[] = [center3D];
+  for (let i = 0; i < PANEL_CUTOUT_PROBE_DIRS.length; i++) {
+    const [du, dv] = PANEL_CUTOUT_PROBE_DIRS[i];
+    wallProbes.push(frameToWorld(frame, center[0] + du * probeR, center[1] + dv * probeR, 0));
+  }
+  const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
 
   const over = 0.4;
   let cutDepth: number;
