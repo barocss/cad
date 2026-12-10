@@ -8,8 +8,8 @@
  * - Resolves embedded or companion 3D component STEP / VRML models + parametric package bodies
  */
 
-import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
-import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
+import { checkBrep, type Brep, type BrepCheckReport } from '@barocss/cad';
+import { transformBrep, type BrepAffine } from '@barocss/cad';
 import {
   booleanCurveRegions,
   pointInPolygon,
@@ -21,19 +21,18 @@ import {
   type CurveRegion2,
   type CurveSegment2,
   type XY,
-} from '../brep/curved-arrangement.js';
-import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
-import { triangulatePolygon } from '../brep/polygon-triangulate.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import type { SideTags } from '../document/side-names.js';
-import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
-import { brepFromTriangles } from '../mesh/mesh-brep.js';
-import { composeStepPlacement, importStep, importStepAssembly, isStepAssembly, type StepPlacement } from './step.js';
+} from '@barocss/cad';
+import { tessellateBrep, type BrepMesh } from '@barocss/cad';
+import { triangulatePolygon } from '@barocss/cad';
+import type { ProfileSegmentInput } from '@barocss/cad';
+import type { SideTags } from '@barocss/cad';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad';
+import { brepFromTriangles } from '@barocss/cad';
+import { composeStepPlacement, importStep, importStepAssembly, isStepAssembly, type StepPlacement } from '@barocss/cad';
 import { parseVrmlModel, type VrmlTriangleMesh } from './kicad-vrml.js';
 import { kicadStrokeTextPolylines } from './kicad-font.js';
 import {
   canonicalizeKicadLayerName,
-  expandKicadTextVariables,
   parseKicadPcbRaw,
   resolveEmbeddedFilesAsync,
   type KicadBoardSide,
@@ -43,7 +42,6 @@ import {
   type KicadPad,
   type KicadPcbRaw,
   type KicadPoint2,
-  type KicadTitleBlock,
 } from './kicad-pcb-parse.js';
 
 export type {

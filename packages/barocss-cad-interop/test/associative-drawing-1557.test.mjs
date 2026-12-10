@@ -1,15 +1,14 @@
 // #1557: Associative 2D Engineering Drawings, Multi-View HLR Layout, GD&T FCF, Section Hatching & DXF/SVG Export tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { evaluateCadPart, booleanAnalytic } from '@barocss/cad';
 import {
-  evaluateCadPart,
-  booleanAnalytic,
   buildDrawingSheet,
   exportDrawingSheetDxf,
   drawingSheetToDxfDocument,
   exportDrawingSheetSvg,
   DRAWING_SHEET_SIZES,
-} from '../dist/index.js';
+} from '../src/associative-drawing.ts';
 
 function makeBlockWithBore(width, depth, height, holeRadius) {
   const block = evaluateCadPart({

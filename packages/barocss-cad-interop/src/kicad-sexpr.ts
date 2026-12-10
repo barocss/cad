@@ -4,6 +4,7 @@
 
 export type KicadSexprAtom = string | { readonly quoted: string };
 export type KicadSexprNode = KicadSexprAtom | KicadSexprList;
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface KicadSexprList extends Array<KicadSexprNode> {}
 
 /** Return the string value of an atom or quoted string, or null for lists. */

@@ -40,6 +40,7 @@ export default tseslint.config(
       'no-restricted-imports': ['error', { patterns: [
         { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: 'The kernel (@barocss/cad) imports nothing of the model above it.' },
         { group: ['@barocss/cad-cae', '@barocss/cad-cae/*'], message: 'The kernel (@barocss/cad) imports nothing of @barocss/cad-cae above it.' },
+        { group: ['@barocss/cad-interop', '@barocss/cad-interop/*'], message: 'The kernel (@barocss/cad) imports nothing of @barocss/cad-interop above it.' },
       ] }],
     },
   },

@@ -623,21 +623,6 @@ export {
 } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
-export {
-  detectStepLengthUnit,
-  diagnoseStepBrep,
-  healStepBrep,
-  diagnoseAndHealStepSource,
-  runIndustrialStepStressSuite,
-  type StepDiagnosticCode,
-  type StepDiagnosticIssue,
-  type StepBrepDiagnosis,
-  type StepHealOptions,
-  type StepHealResult,
-  type StepSourceDiagnosticsReport,
-  type IndustrialStepScenarioResult,
-  type IndustrialStepStressSuiteResult,
-} from './io/step-healing.js';
 export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';
@@ -952,41 +937,6 @@ export {
   type ParsePointCloudOptions,
 } from './io/point-cloud.js';
 export {
-  importKicadPcb,
-  importKicadPcbAsync,
-  parseKicadPcbRaw,
-  parseKicadSexpr,
-  parseVrmlModel,
-  canonicalizeKicadLayerName,
-  expandKicadTextVariables,
-  type KicadBoardSide,
-  type KicadTitleBlock,
-  type KicadLayerDef,
-  type KicadStackupLayer,
-  type KicadPoint2,
-  type KicadGraphicShape,
-  type KicadTrackSegment,
-  type KicadVia,
-  type KicadZone,
-  type KicadPad,
-  type KicadFootprintModel,
-  type KicadFootprint,
-  type KicadEmbeddedFile,
-  type KicadPcbRaw,
-  type KicadLoopSegment,
-  type KicadBoardProfileRegion,
-  type KicadPcbHole,
-  type KicadLayerOverlayData,
-  type KicadComponent3D,
-  type KicadDrillSelectionOptions,
-  type KicadPcbImportOptions,
-  type KicadPcbImportResult,
-  type VrmlParseOptions,
-  type VrmlTriangleMesh,
-  type KicadSexprList,
-  type KicadSexprNode,
-} from './io/kicad-pcb.js';
-export {
   chordWidthRadiusForAngle,
   analyzeEdgeCurvatureLimits,
   computeChordWidthStations,
@@ -1104,34 +1054,6 @@ export {
   type ThreeMfBuildOptions,
   type ThreeMfPackageFiles,
 } from './mesh/tpms-lattice-3mf.js';
-
-export {
-  DRAWING_SHEET_SIZES,
-  STANDARD_VIEW_DIRECTIONS,
-  buildDrawingSheet,
-  drawingSheetToDxfDocument,
-  exportDrawingSheetDxf,
-  exportDrawingSheetSvg,
-  type DrawingSheetSizeId,
-  type DrawingSheetSpec,
-  type DrawingViewKind,
-  type DrawingProjectionStandard,
-  type DrawingTitleBlock,
-  type DrawingBomEntry,
-  type DrawingDimensionSpec,
-  type ResolvedDrawingDimension,
-  type GdtFcfCharacteristic,
-  type GdtFcfModifier,
-  type GdtFcfDatumRef,
-  type GdtFeatureControlFrame,
-  type DrawingDatumSymbol,
-  type DrawingSectionSpec,
-  type PlacedDrawingView,
-  type PlacedSectionView,
-  type ResolvedGdtFrame,
-  type DrawingSheetInput,
-  type DrawingSheetResult,
-} from './io/associative-drawing.js';
 
 export {
   recognizeDirectFeatures,
@@ -1647,16 +1569,7 @@ export {
   type KernelThroughputTargets,
   type KernelThroughputScalingReport,
 } from './part/throughput-benchmark.js';
-export {
-  reverseEngineerMeshToCad,
-  extractLoftSectionsFromMesh,
-  runHybridReverseEngineeringSuite,
-  type HybridMeshSource,
-  type PrecisionFeatureOp,
-  type HybridReverseEngineeringOptions,
-  type HybridReverseEngineeringReport,
-  type HybridReverseEngineeringResult,
-  type MultiSliceSectionExtraction,
-  type HybridReverseEngineeringScenarioResult,
-  type HybridReverseEngineeringSuiteReport,
-} from './io/hybrid-reverse-engineering.js';
+
+export { pointInPolygon, ringArea, sampleRing, segAt, segEnd, segStart } from './brep/curved-arrangement.js';
+export { triangulatePolygon } from './brep/polygon-triangulate.js';
+export type { SideTags } from './document/side-names.js';

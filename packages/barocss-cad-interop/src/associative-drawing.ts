@@ -1,6 +1,6 @@
 // #1557: Associative 2D Engineering Drawings, Multi-View HLR Layout, GD&T Feature Control Frames,
 // Section Hatching, BOM Tables, and Native DXF / SVG Sheet Export.
-import type { Brep } from '../brep/brep-core.js';
+import type { Brep } from '@barocss/cad';
 import {
   projectBrepHiddenLines,
   type BrepProjection,
@@ -9,10 +9,10 @@ import {
   type ProjectedCurve,
   type ProjectedEdge,
   type ProjectedXY,
-} from '../brep/brep-hidden-line.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
-import type { Point } from '../types.js';
+} from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad';
+import { cross3 as cross, dot3 as dot, sub3 as sub, norm3 as unit } from '@barocss/cad';
+import type { Point } from '@barocss/cad';
 import {
   dxfHatchLines,
   writeDxf,
@@ -22,7 +22,7 @@ import {
   type DxfWriteOptions,
   type DxfWriteResult,
   type DxfXY,
-} from './dxf-writer.js';
+} from '@barocss/cad';
 
 export type DrawingSheetSizeId = 'A4' | 'A3' | 'A2' | 'A1' | 'A0' | 'ANSI-A' | 'ANSI-B' | 'ANSI-C' | 'ANSI-D';
 

@@ -1,7 +1,7 @@
 // Real-World Industrial 10-Model Torture Suite (#1837 / Track 4A)
 // Stress-tests BaroCSS CAD's B-rep kernel, parametric feature graph, STEP AP214 round-trip healing,
 // and incremental rebuild latency across 10 genuine multi-feature mechanical engineering designs.
-import { diagnoseAndHealStepSource } from '@barocss/cad';
+import { diagnoseAndHealStepSource } from '@barocss/cad-interop/step-healing';
 import { emptyDoc, type StudioDoc } from '../doc/types';
 import { evaluateDoc, exportStudioStep, rebuildFromScratch, type EvalResult } from './evaluate';
 

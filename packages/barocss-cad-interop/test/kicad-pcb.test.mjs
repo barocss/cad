@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { importKicadPcb } from '../../barocss-cad/dist/index.js';
-import { encodeKicadPcbGlb, kicadPcbToPreviewPackets } from '../dist/index.js';
+import { encodeKicadPcbGlb, importKicadPcb, kicadPcbToPreviewPackets } from '../src/kicad-pcb-entry.ts';
 
 const SAMPLE_PCB = `(kicad_pcb (version 20240108) (generator "pcbnew")
   (general (thickness 1.6))

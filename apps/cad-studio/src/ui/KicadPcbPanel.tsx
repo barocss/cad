@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import type { KicadDrillSelectionOptions } from '@barocss/cad';
+import type { KicadDrillSelectionOptions } from '@barocss/cad-interop/kicad-pcb';
 import {
   reloadKicadPcbDocumentAsync,
   reloadKicadPcbInstance,

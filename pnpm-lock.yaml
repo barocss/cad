@@ -50,6 +50,9 @@ importers:
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-cae
+      '@barocss/cad-interop':
+        specifier: workspace:*
+        version: link:../../packages/barocss-cad-interop
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../../packages/barocss-cad-model
@@ -292,6 +295,9 @@ importers:
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../barocss-cad-cae
+      '@barocss/cad-interop':
+        specifier: workspace:*
+        version: link:../barocss-cad-interop
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
