@@ -44,6 +44,7 @@ import {
   getExtrusionDiePreset,
   type ExtrusionDiePresetId,
 } from './moldPolymerRheologyModel';
+import { CamToolpath25dSection } from './CamToolpath25dSection';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
@@ -51,9 +52,11 @@ export interface MoldDesignLabPanelProps {
 }
 
 type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser' | 'rheology';
+type MoldSplitSubMode = 'cooling' | 'cam-25d';
 
-export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
+export function MoldDesignLabPanel({ doc, onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
+  const [splitSubMode, setSplitSubMode] = useState<MoldSplitSubMode>('cooling');
   const [preset, setPreset] = useState<MoldDesignPreset>(MOLD_DESIGN_PRESETS[0]);
   const [audit, setAudit] = useState<MoldDesignStressReport | null>(null);
 
@@ -219,6 +222,30 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
       </DockTabs>
 
       {tab === 'mold-cooling' ? (
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={splitSubMode === 'cooling' ? 'secondary' : 'outline'}
+              onClick={() => setSplitSubMode('cooling')}
+              data-cad-tab="mold-sub-cooling"
+            >
+              Mold Split
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={splitSubMode === 'cam-25d' ? 'secondary' : 'outline'}
+              onClick={() => setSplitSubMode('cam-25d')}
+              data-cad-tab="mold-sub-cam25d"
+            >
+              2.5D CAM
+            </Button>
+          </div>
+          {splitSubMode === 'cam-25d' ? (
+            <CamToolpath25dSection doc={doc} />
+          ) : (
         <div className="flex flex-col gap-1.5">
           <div className="block-title">MOLD &amp; DIE · CORE / CAVITY / SLIDER</div>
 
@@ -273,6 +300,8 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
                 {audit.qualified ? 'QUALIFIED' : 'FAILED'} · {audit.summary}
               </span>
             </div>
+          )}
+        </div>
           )}
         </div>
       ) : tab === 'snap-fit' ? (
