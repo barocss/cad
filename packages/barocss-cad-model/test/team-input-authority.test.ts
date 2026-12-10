@@ -21,7 +21,7 @@ const frame = (): StudioDoc => ({ ...withNode(emptyDoc(), { kind: 'frame', point
 const changedRow = (doc: StudioDoc): StudioDoc => ({ ...doc, frames: { ...doc.frames!, sections: [row(50, 30, 4)] } });
 
 async function weldScene(): Promise<{ doc: StudioDoc; next: (doc: StudioDoc) => StudioDoc }> {
-  const scene = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
+  const scene = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../barocss-cad-frames/conformance/frk/bead-tee-flush.json'), 'utf8')) as { input: { partDocument: { features: ModelNode[] } } };
   const { id: _kernelId, ...node } = scene.input.partDocument.features.find(n => n.kind === 'frame')!; void _kernelId;
   const doc = withNode(emptyDoc(), node as ModelNode), e = await evaluate(doc); assert.ok(e.ok);
   const joint = weldList(doc, e.bodies).joints.find(j => j.kind === 'butt')!; assert.ok(joint);

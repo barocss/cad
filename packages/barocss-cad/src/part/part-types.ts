@@ -24,22 +24,44 @@ import type { MeshToCadReport } from '../mesh/mesh-to-cad.js';
 import type { OffsetCavityReport } from '../blend/offset-cavity.js';
 import type { FilletReport } from '../blend/rolling-ball.js';
 import type { SideTags } from '../document/side-names.js';
-import type { SpurRackReport, SpurRackSpec } from '../machine/gear-rack.js';
-import type { SpurGearReport, SpurGearSpec } from '../machine/gear.js';
-import type { InternalGearReport, PlacedInternalGear } from '../machine/gear-internal.js';
-import type { BevelGearReport, PlacedBevelGear } from '../machine/gear-bevel.js';
-import type { WormReport, PlacedWorm } from '../machine/gear-worm.js';
-import type { GlandPlace, GlandRanges, GlandReport } from '../machine/oring.js';
-import type { BearingReport, BearingRow, BearingFitClasses } from '../machine/bearing.js';
-import type { KeyReport, KeywayReport, PinReport, RingReport } from '../machine/shaft-parts.js';
-import type { FitTable } from '../machine/fits.js';
-import type { ShaftReport } from '../machine/shaft.js';
-import type { DriveRow, SprocketReport, PulleyReport, BeltReport, CouplingReport } from '../machine/drive.js';
+import type {
+  BearingFitClasses,
+  BearingReport,
+  BearingRow,
+  BeltReport,
+  BevelGearReport,
+  CamLaw,
+  CamReport,
+  ConnectorReport,
+  ConnectorRow,
+  CouplingReport,
+  DriveRow,
+  FitTable,
+  GlandPlace,
+  GlandRanges,
+  GlandReport,
+  HookedSpringReport,
+  InternalGearReport,
+  KeyReport,
+  KeywayReport,
+  PinReport,
+  PlacedBevelGear,
+  PlacedInternalGear,
+  PlacedThroatedWheel,
+  PlacedWorm,
+  PulleyReport,
+  RingReport,
+  ShaftReport,
+  SpringReport,
+  SprocketReport,
+  SpurGearReport,
+  SpurGearSpec,
+  SpurRackReport,
+  SpurRackSpec,
+  ThroatedWheelReport,
+  WormReport,
+} from './part-parts-types.js';
 import type { SectionTable } from './part-frame-types.js';
-import type { ConnectorReport, ConnectorRow } from '../machine/connector.js';
-import type { CamLaw, CamReport } from '../machine/cam.js';
-import type { HookedSpringReport, SpringReport } from '../machine/spring.js';
-import type { ThroatedWheelReport, PlacedThroatedWheel } from '../machine/gear-worm-wheel.js';
 import type { RevolveInput } from '../features/revolve.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
 import type { MassProperties } from '../brep/solid-mass.js';

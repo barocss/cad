@@ -1,5 +1,6 @@
 // A9-7's geometry seam only. Assembly references and their saved schema are separate.
-import { seatedBearing, transformBrep, type BearingFitClasses, type BearingRow, type Brep, type BrepAffine, type PlacedShaft } from '@barocss/cad';
+import { transformBrep, type BearingFitClasses, type BearingRow, type Brep, type BrepAffine, type PlacedShaft } from '@barocss/cad';
+import { seatedBearing } from '@barocss/cad-parts';
 import { refusal } from './refusal';
 
 /** The existing placementOf result: local point -> assembly point, row-major rigid rotation. */

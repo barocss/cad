@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, evaluateSurface, surfaceDomain, springDimensions } from '@barocss/cad';
+import { checkBrep, evaluateSurface, surfaceDomain } from '@barocss/cad';
+import { springDimensions } from '@barocss/cad-parts';
 import { part } from '../src/api';
 import { partBreps } from '../src/engine/evaluate';
 

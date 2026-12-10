@@ -2,7 +2,8 @@
 // the row says which), a belt or chain on two picked wheels of one row, and couplings' envelopes — none of their sizes
 // built in. A sprocket's tooth form is derived (pivot-clearance); its tip Ø is the user's, prefilled three quarters of
 // the way from the seats' edge to the point (a starting value, said so in its label).
-import { sprocketLimits, chainLinks, sprocketPitchDiameter, type ChainRow, type DriveRow } from '@barocss/cad';
+import { type ChainRow, type DriveRow } from '@barocss/cad';
+import { sprocketLimits, chainLinks, sprocketPitchDiameter } from '@barocss/cad-parts';
 import { withNode } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';

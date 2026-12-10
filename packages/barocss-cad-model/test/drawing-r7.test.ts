@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compressionSpring, evaluateCadPart, hookedSpring, massPropertiesOf, outputOf, tessellateBrep } from '@barocss/cad';
+import { evaluateCadPart, massPropertiesOf, outputOf, tessellateBrep } from '@barocss/cad';
+import { compressionSpring, hookedSpring } from '@barocss/cad-parts';
 import type { BodyResult } from '../src/engine/evaluate';
 import { emptyDoc, starterDoc } from '../src/engine/doc';
 import { springsSource } from '../src/drawing/elementTables';

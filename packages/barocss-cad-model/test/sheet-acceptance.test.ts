@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { flatPatternDxf, writeDxf } from '@barocss/cad';
+import { writeDxf } from '@barocss/cad';
+import { flatPatternDxf } from '@barocss/cad-sheet';
 import { evaluatePart } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { toPartDocument } from '../src/engine/part';
@@ -12,7 +13,7 @@ import { dispatchTool, type ChatState } from '../src/chat/tools';
 // tools from the calls in test/fixtures (the flow sends the same calls through the real chat). Acceptance by closed forms
 // of the outside dimensions and the sheet's rules, none read from the build: the volume, the flat's size, its holes, its
 // bends; the kernel's conformance cases r12/accept-* hold the same part documents (WRITE_ACCEPTANCE=1 rewrites them).
-const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad/conformance/r12');
+const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad-sheet/conformance/r12');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 async function build(name: string): Promise<ChatState> {
   const { calls } = JSON.parse(readFileSync(join(root, 'test/fixtures', `${name}.calls.json`), 'utf8')) as { calls: { tool: string; args: Record<string, unknown> }[] };

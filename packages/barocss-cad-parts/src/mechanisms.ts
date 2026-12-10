@@ -17,6 +17,8 @@ export {
   type SpringReport,
   type SpringDiagnostic,
   type SpringDiagnosticCode,
+} from './spring.js';
+export {
   camLaw,
   camLawPeaks,
   camMotion,
@@ -32,4 +34,13 @@ export {
   type CamSpec,
   type CamReport,
   type CamSegmentReport,
-} from '@barocss/cad';
+} from './cam.js';
+export {
+  buildRatchetWheel,
+  type RatchetHand,
+  type RatchetWheelSpec,
+} from './ratchet-wheel.js';
+export {
+  buildGenevaWheel,
+  type GenevaWheelSpec,
+} from './geneva-wheel.js';

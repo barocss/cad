@@ -13,7 +13,9 @@
 // Conventions (onshape-to-robot): one link a part, the joint at the child, angles in radians, lengths in mm here
 // (export, RM4, writes metres); joint values are 0 at the pose the mates solve to.
 import { hostOf } from '../engine/occurrences';
-import { checkPlacedSpurGears, spurGearDimensions, type GearPlacement } from '@barocss/cad';
+import { type GearPlacement } from '@barocss/cad';
+import { checkPlacedSpurGears } from '@barocss/cad-parts';
+import { spurGearDimensions } from '@barocss/cad-parts';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { BASE, mateFacesOf, mateRefusal, type FaceTable, type Mate, type MateFace, type Vec3 } from '../assembly/mates';
 import { gearRatioOf, localFaceFrame, screwLeadMmPerRad } from '../assembly/mechanicalLinks';

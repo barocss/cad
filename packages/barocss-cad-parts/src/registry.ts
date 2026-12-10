@@ -1,4 +1,4 @@
-// Plugin registration bridge from `@barocss/cad-parts` into `@barocss/cad`'s `PartOperationRegistry` (#2821 Stage 2).
+// Plugin registration bridge from `@barocss/cad-parts` into `@barocss/cad`'s `PartOperationRegistry` (#2821 Phase 2.3).
 import {
   registerPartOperation,
   unregisterPartOperation,
@@ -6,9 +6,50 @@ import {
   type CadPartPoint2,
   type PartOperationHandler,
 } from '@barocss/cad';
+import { registerKernelPartOperation } from '@barocss/cad/internal/part-kernel';
+import { gearOperation } from './part-gears.js';
+import { machineOperation } from './part-machine.js';
 import { buildHexStandoff, type HexStandoffStyle } from './hex-standoff.js';
 
-export const CAD_PARTS_REGISTERED_KINDS = ['hex-standoff'] as const;
+export const CAD_PARTS_GEAR_KINDS = [
+  'spur-gear',
+  'internal-gear',
+  'bevel-gear',
+  'worm',
+  'worm-wheel',
+  'spur-rack',
+] as const;
+
+export const CAD_PARTS_MACHINE_KINDS = [
+  'connector-opening',
+  'connector-body',
+  'oring-gland',
+  'oring',
+  'bearing',
+  'key',
+  'retaining-ring',
+  'pin',
+  'keyway',
+  'shaft',
+  'spring',
+  'sprocket',
+  'pulley',
+  'belt',
+  'coupling',
+  'cam',
+  'pipe-flange',
+  'lobed-knob',
+  'ratchet-wheel',
+  'geneva-wheel',
+  'handwheel',
+  'eye-bolt',
+] as const;
+
+export const CAD_PARTS_REGISTERED_KINDS = [
+  ...CAD_PARTS_GEAR_KINDS,
+  ...CAD_PARTS_MACHINE_KINDS,
+  'hex-standoff',
+] as const;
 
 const hexStandoffHandler: PartOperationHandler = (feature, ctx) => {
   const style = (feature.style ?? 'female-female') as HexStandoffStyle;
@@ -49,18 +90,20 @@ const hexStandoffHandler: PartOperationHandler = (feature, ctx) => {
 };
 
 /**
- * Register `@barocss/cad-parts` domain operations (`hex-standoff`, etc.) into `@barocss/cad`'s
- * `PartOperationRegistry`. Returns a disposer function that cleanly unregisters them.
+ * Register all `@barocss/cad-parts` domain operations (gears, drives, shafts, bearings, springs,
+ * cams, O-rings, connectors, handwheels, knobs, flanges, ratchets, geneva wheels, hex standoffs)
+ * into `@barocss/cad`'s `PartOperationRegistry`.
+ * Returns a disposer function that cleanly unregisters them.
  */
 export function registerCadPartsOperations(options: { readonly replace?: boolean } = {}): () => void {
-  const disposers = [
-    registerPartOperation('hex-standoff', hexStandoffHandler, {
-      domain: 'parts',
-      replace: options.replace,
-    }),
-  ];
+  registerKernelPartOperation(CAD_PARTS_GEAR_KINDS, (f, t, helpers) => gearOperation(f, t, helpers));
+  registerKernelPartOperation(CAD_PARTS_MACHINE_KINDS, (f, t, helpers) => machineOperation(f, t, helpers));
+  const disposeHexStandoff = registerPartOperation('hex-standoff', hexStandoffHandler, {
+    domain: 'parts',
+    replace: options.replace ?? true,
+  });
   return () => {
-    for (const dispose of disposers) dispose();
+    disposeHexStandoff();
   };
 }
 

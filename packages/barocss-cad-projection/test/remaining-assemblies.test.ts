@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -59,7 +61,7 @@ interface AssemblyCase {
 const CASES: readonly AssemblyCase[] = [
   {
     id: 'r12b-accept-planetary',
-    source: 'packages/barocss-cad/conformance/r12b/accept-planetary.json',
+    source: 'packages/barocss-cad-parts/conformance/r12b/accept-planetary.json',
     authoredKinds: ['internal-gear', 'spur-gear'],
     expectOutputs: 5,
     expectArcs: true,
@@ -68,7 +70,7 @@ const CASES: readonly AssemblyCase[] = [
   },
   {
     id: 'r12b-accept-worm-reducer',
-    source: 'packages/barocss-cad/conformance/r12b/accept-worm-reducer.json',
+    source: 'packages/barocss-cad-parts/conformance/r12b/accept-worm-reducer.json',
     authoredKinds: ['worm-wheel', 'worm'],
     expectOutputs: 2,
     expectArcs: true,
@@ -77,7 +79,7 @@ const CASES: readonly AssemblyCase[] = [
   },
   {
     id: 'r12c-oring-piston-gland',
-    source: 'packages/barocss-cad/conformance/r12c/oring-piston-gland.json',
+    source: 'packages/barocss-cad-parts/conformance/r12c/oring-piston-gland.json',
     authoredKinds: ['oring-gland', 'oring'],
     expectOutputs: 2,
     expectArcs: true,
@@ -86,7 +88,7 @@ const CASES: readonly AssemblyCase[] = [
   },
   {
     id: 'r12c-shaft-key-hub-ring-pin',
-    source: 'packages/barocss-cad/conformance/r12c/shaft-key-hub-ring-pin.json',
+    source: 'packages/barocss-cad-parts/conformance/r12c/shaft-key-hub-ring-pin.json',
     authoredKinds: ['shaft', 'keyway', 'key', 'retaining-ring', 'pin'],
     expectOutputs: 5,
     expectArcs: true,
@@ -95,7 +97,7 @@ const CASES: readonly AssemblyCase[] = [
   },
   {
     id: 'r12c-accept-gearbox-shaft',
-    source: 'packages/barocss-cad/conformance/r12c/accept-gearbox-shaft.json',
+    source: 'packages/barocss-cad-parts/conformance/r12c/accept-gearbox-shaft.json',
     authoredKinds: ['shaft', 'spur-gear', 'keyway', 'key', 'bearing', 'retaining-ring', 'oring-gland', 'oring'],
     expectOutputs: 8,
     expectArcs: true,

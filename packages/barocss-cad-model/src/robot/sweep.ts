@@ -30,7 +30,7 @@
 //   into the other's slab (a post) is checked as any other.
 import type { BodyResult } from '../engine/evaluate';
 import type { JointTree } from './joints';
-import { spurGearDimensions } from '@barocss/cad';
+import { spurGearDimensions } from '@barocss/cad-parts';
 import { forwardKinematics, type Motion } from './fk';
 import { refusal } from '../engine/refusal';
 import { convexDistance, meshClearance } from '@barocss/cad';

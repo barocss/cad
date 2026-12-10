@@ -9,7 +9,7 @@ import {addPart} from '../src/assembly/edit';
 import {bomViewOf,deriveBom} from '../src/bom/core';
 const evaluate=(d:StudioDoc)=>evaluateDoc(d,1);
 function fixture(){
- const scene=JSON.parse(readFileSync(resolve(import.meta.dirname,'../../barocss-cad/conformance/frk/bead-tee-wide-post.json'),'utf8'));
+ const scene=JSON.parse(readFileSync(resolve(import.meta.dirname,'../../barocss-cad-frames/conformance/frk/bead-tee-wide-post.json'),'utf8'));
  let doc=emptyDoc();for(const f of scene.input.partDocument.features)if(f.kind==='frame'){const {id:_id,...rest}=f;void _id;doc=withNode(doc,rest);}
  const initial=evaluate(doc);assert.ok(initial.ok);const joint=weldList(doc,initial.bodies).joints.find(j=>j.kind==='butt')!;assert.ok(joint);
  const welded=(size:number):StudioDoc=>({...doc,frames:{version:1,welds:[{joint:joint.id,size}]}});
@@ -63,7 +63,7 @@ test('weld geometry propagates through nested grouping while equal beads still m
 });
 
 test('kernel-refused beads preserve grouping and incomplete accounting', () => {
- const scene=JSON.parse(readFileSync(resolve(import.meta.dirname,'../../barocss-cad/conformance/frk/refuse-bead-mitre.json'),'utf8'));
+ const scene=JSON.parse(readFileSync(resolve(import.meta.dirname,'../../barocss-cad-frames/conformance/frk/refuse-bead-mitre.json'),'utf8'));
  let part=emptyDoc();
  for(const f of scene.input.partDocument.features)if(f.kind==='frame'){const {id:_id,...rest}=f;void _id;part=withNode(part,rest);}
  const initial=evaluate(part);assert.ok(initial.ok);

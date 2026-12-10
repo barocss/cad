@@ -7,7 +7,7 @@ export type HardwareCaseId = typeof hardwareCaseIds[number];
 export const hardwareSources = {
   "r12c-bearing-6204-seat": {
   "kind": "bearing",
-  "source": "packages/barocss-cad/conformance/r12c/bearing-6204-seat.json",
+  "source": "packages/barocss-cad-parts/conformance/r12c/bearing-6204-seat.json",
   "sourceSha256": "e171a9a3a135910805c0632b2b221ee89ad88c4da2c8847d0138c31112dfff53",
   "selection": "conformance-part-document",
   "selectionBasis": "Exact positive FINAL-feature literal input.partDocument, all seven features and three outputs",
@@ -97,7 +97,7 @@ export const hardwareSources = {
 },
   "r12b-internal-m2-z40": {
     "kind": "internal-gear",
-    "source": "packages/barocss-cad/conformance/r12b/internal-m2-z40.json",
+    "source": "packages/barocss-cad-parts/conformance/r12b/internal-m2-z40.json",
     "sourceSha256": "58268a51d2ac91b47473822fc336de10729ea5834a80a9af39552eabfb2604a5",
     "selection": "conformance-part-document",
     "selectionBasis": "Exact positive FINAL-feature literal input.partDocument",
@@ -136,7 +136,7 @@ export const hardwareSources = {
   }
 , "r12c-connector-usb-c-opening": {
   "kind": "connector-body",
-  "source": "packages/barocss-cad/conformance/r12c/connector-usb-c-opening.json",
+  "source": "packages/barocss-cad-parts/conformance/r12c/connector-usb-c-opening.json",
   "sourceSha256": "027d8082d141611ef3903b3a06f8d66ef0561844f0f229a6fecee197992f9a0e",
   "oracle": "The stadium (w \u2212 h)h + \u03c0h\u00b2/4: the panel 8000 less A_o\u00b76.2, its centroid by moments; the body A_b\u00b76.51 from z 3.8 to 10.31 (0.31 out of the face).",
   "expect": {
@@ -195,7 +195,7 @@ export const hardwareSources = {
 }
 , "r12c-shaft-steps-fillets": {
   "kind": "shaft",
-  "source": "packages/barocss-cad/conformance/r12c/shaft-steps-fillets.json",
+  "source": "packages/barocss-cad-parts/conformance/r12c/shaft-steps-fillets.json",
   "sourceSha256": "c1eb7f005c6fa7d0790e17275e5956a7788f297b05e1380dc11b8c787946d5b3",
   "oracle": "Pappus: \u03c0\u222br(z)\u00b2dz and \u03c0\u222bz\u00b7r(z)\u00b2dz over the half-section (the fillets r_s + \u03c1 \u2212 \u221a(\u03c1\u00b2 \u2212 (z \u2212 z_c)\u00b2), the chamfers linear), by Simpson on 200 000 intervals a piece.",
   "expect": {

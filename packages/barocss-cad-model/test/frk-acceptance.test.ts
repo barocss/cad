@@ -8,14 +8,14 @@ import { dispatchTool, type ChatState } from '../src/chat/tools';
 import { toPartDocument } from '../src/engine/part';
 import { evaluateCadPart, massPropertiesOf, checkOutput } from '@barocss/cad';
 // (The I section's area by signed triangles and circular sectors, no kernel code: FRk3's oracle, D172.)
-import { sectionOracle } from '../../barocss-cad/test/frk3-oracle.mjs';
+import { sectionOracle } from '../../barocss-cad-frames/test/frk3-oracle.mjs';
 
 // FRk9 (D183): the FRk track's acceptance by the agent — a welded table frame made a weldment (gussets, caps, beads), a
 // portal of tapered I beams, a bent-tube handrail — each built in one turn by the scripted agent's v2 calls in
 // test/fixtures (dispatchTool, as the chat sends them). Accepted by closed forms of their dimensions, none read from the
 // build: members A·L, a gusset (l₁l₂ − c²)/2·t, a cap's outline × t, a bead's runs a·z²/2 (D166), the I section's area by
 // the kernel-independent triangle/sector oracle (test/frk3-oracle.mjs, D172), a bend by Pappus.
-const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad/conformance/frk');
+const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad-frames/conformance/frk');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 async function build(name: string): Promise<{ state: ChatState; results: Record<string, unknown>[] }> {
   const { calls } = JSON.parse(readFileSync(join(root, 'test/fixtures', `${name}.calls.json`), 'utf8')) as { calls: { tool: string; args: Record<string, unknown> }[] };

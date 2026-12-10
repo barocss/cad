@@ -24,7 +24,7 @@ import { dispatchTool, type ChatState } from '../src/chat/tools';
 //   its volume D153's closed form for these sizes (conformance r12c/spring-closed-ground, 1541.1998773);
 // - the housing π15²·50 − π12²·40, the plunger π11.5²·15; no overlap anywhere (the agent's interference query).
 // The kernel's conformance cases r12c/accept-* hold the same part documents (WRITE_ACCEPTANCE=1).
-const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad/conformance/r12c');
+const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad-parts/conformance/r12c');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 async function build(name: string): Promise<{ state: ChatState; results: string[] }> {
   const f = JSON.parse(readFileSync(join(root, 'test/fixtures', `${name}.calls.json`), 'utf8')) as { rows: Partial<StudioDoc>; calls: { tool: string; args: Record<string, unknown> }[] };

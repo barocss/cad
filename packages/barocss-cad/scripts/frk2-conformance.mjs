@@ -1,7 +1,7 @@
 // FRk2 (D166): writes conformance/frk/'s weld-bead cases, every expected value by closed form here.
 // node scripts/frk2-conformance.mjs [dir]   (default: conformance/frk)
 import { writeFileSync } from 'node:fs';
-const dir = process.argv[2] ?? new URL('../conformance/frk', import.meta.url).pathname;
+const dir = process.argv[2] ?? new URL('../../barocss-cad-frames/conformance/frk', import.meta.url).pathname;
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const write = (name, c) => writeFileSync(`${dir}/${name}.json`, JSON.stringify({ id: `frk-${name}`, step: 'FRk', decisions: ['D166'], ...c }, null, 2) + '\n');
 const SHARP = { kind: 'rect-tube', width: 40, height: 40, wall: 3, outerRadius: 0 }, A = 1600 - 34 * 34, WIDE = { kind: 'rect-tube', width: 80, height: 80, wall: 4, outerRadius: 0 }, AW = 6400 - 72 * 72, z = 3;

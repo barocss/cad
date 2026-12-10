@@ -10,7 +10,7 @@ import type { StudioDoc } from '../src/engine/doc';
 import { readStudioDoc } from '../src/engine/migrate';
 import { dispatchTool } from '../src/chat/tools';
 import { robotViewOf, sweepOf, treeOf } from '../src/robot/verbs';
-import { spurGearDimensions } from '@barocss/cad';
+import { spurGearDimensions } from '@barocss/cad-parts';
 
 const DIR = resolve(resolve(import.meta.dirname, '..'), 'samples/robots');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);

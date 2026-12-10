@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { brepMassProperties, checkPlacedBevelGears, checkPlacedInternalGears, checkPlacedSpurGears, checkPlacedThroatedPair, evaluateCadPart, internalGear, spurGear, type CadPartSnapshot } from '@barocss/cad';
+import { brepMassProperties, evaluateCadPart, type CadPartSnapshot } from '@barocss/cad';
+import { checkPlacedBevelGears, checkPlacedInternalGears, checkPlacedSpurGears, checkPlacedThroatedPair, internalGear, spurGear } from '@barocss/cad-parts';
 import { evaluatePart } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { toPartDocument } from '../src/engine/part';
@@ -16,7 +17,7 @@ import { dispatchTool, type ChatState } from '../src/chat/tools';
 // exact profiles as placed — the pairs no placement made among them (the sun with the second and third planets, which
 // mesh only if (zs + zr)/3 is whole) and, as a control that the check can fail, a planet off its place. The kernel's
 // conformance cases r12b/accept-* hold the same part documents (WRITE_ACCEPTANCE=1).
-const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad/conformance/r12b');
+const root = resolve(import.meta.dirname, '..'), conformance = join(root, '../../packages/barocss-cad-parts/conformance/r12b');
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 async function build(name: string): Promise<{ state: ChatState; results: string[] }> {
   const { calls } = JSON.parse(readFileSync(join(root, 'test/fixtures', `${name}.calls.json`), 'utf8')) as { calls: { tool: string; args: Record<string, unknown> }[] };

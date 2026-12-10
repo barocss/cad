@@ -2,7 +2,8 @@
 // a sheet's and its flat pattern, a gear's and its mesh's, a worm's, a spring's, a cam's, a drive's, a connector's,
 // a gusset's, an end cap's, a bead's, a shaft's and its parts', a bearing's, a gland's, a rack's, a SubD's, a decimation's.
 import { followedStale, staleText } from '../frames/skeleton';
-import { flatPatternOf, checkPlacedSpurGears, checkPlacedSpurRack, checkPlacedInternalGears, checkPlacedBevelGears, checkPlacedWormPair, checkPlacedThroatedPair, spurGearDimensions, type Brep, type CadPartSnapshot, type FlatPattern, type GearPlacement, type RackPlacement } from '@barocss/cad';
+import { flatPatternOf, type Brep, type CadPartSnapshot, type FlatPattern, type GearPlacement, type RackPlacement } from '@barocss/cad';
+import { checkPlacedSpurGears, checkPlacedSpurRack, checkPlacedInternalGears, checkPlacedBevelGears, checkPlacedWormPair, checkPlacedThroatedPair, spurGearDimensions } from '@barocss/cad-parts';
 import { frameSegmentCount } from '../doc/graph';
 import { frameSegmentEnds, type FrameSectionRow, type ModelNode, type StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';

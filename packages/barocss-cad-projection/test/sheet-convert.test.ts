@@ -1,3 +1,5 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
 registerCadSheetOperations();
 import test from 'node:test';

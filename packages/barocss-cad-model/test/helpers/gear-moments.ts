@@ -1,6 +1,7 @@
 // Independent 2D Green integrals of the generated outer profile; analytic radius-4 bore.
 // No B-rep mass quadrature, mesh or exported inertial value enters the reference.
-import { spurGearProfile, type Curve } from '@barocss/cad';
+import { type Curve } from '@barocss/cad';
+import { spurGearProfile } from '@barocss/cad-parts';
 
 function gauss(n: number): [number, number][] {
   const out: [number, number][] = [];

@@ -462,24 +462,26 @@ export { subdBrep, SubdError, subdSummary, type SubdCage, type SubdOptions, type
 export { subdReport, type SubdReport, type SubdReportOptions } from './features/subd-report.js';
 export { cageTopology, validateCage, edgeLoop, edgeRing, moveVertices, selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, compact, boundaryLoop, fillHole, bridge, weldVertices, weldWithin, setCreases, bevelEdges, relaxVertices, planarizeVertices, thickenCage, flattenVertices, mirrorCage, halfCage, keepOnPlane, subdPreviewMesh, type Cage, type CageTopology, type CageValidation, type MirrorAxis, type RelaxVerticesOptions, type PlanarizeVerticesResult, type ThickenCageDirection, type ThickenCageOptions, type ThickenCageResult, type FlattenAxis, type FlattenVerticesResult } from './features/subd-cage.js';
 export { facetBoolean, facetBooleanError, isFacetBooleanError, type FacetBooleanOptions } from './mesh/facet-boolean.js';
-export { spurGear, spurGearProfile, spurGearDimensions, spurGearPairNominal, spurGearCenterDistance, checkSpurGearPair, checkPlacedSpurGears, gearError, isGearError, type PlacedSpurGear, type PlacedSpurGearPairCheck, type SpurGearPairCheck, type SpurGearPairOptions, type SpurGearSpec, type SpurGearReport, type SpurGearDimensions, type GearDiagnostic, type GearDiagnosticCode } from './machine/gear.js';
-export { spurRack, spurRackDimensions, checkSpurGearRack, checkPlacedSpurRack, type PlacedSpurRack, type PlacedSpurRackCheck, type SpurRackSpec, type SpurRackReport, type SpurRackPairOptions, type SpurRackPairCheck } from './machine/gear-rack.js';
-export { internalGear, internalGearDimensions, internalGearCenterDistance, checkInternalGearPair, checkPlacedInternalGears, pinionTurnInside, type InternalGearSpec, type InternalGearReport, type InternalGearPairOptions, type InternalGearPairCheck, type PlacedInternalGear, type PlacedInternalGearPairCheck } from './machine/gear-internal.js';
-export { bevelGear, bevelGearDimensions, checkBevelGearPair, checkPlacedBevelGears, bevelMatePlacement, bevelGearMatrix, type BevelGearSpec, type BevelGearReport, type BevelGearPairOptions, type BevelGearPairCheck, type PlacedBevelGear, type PlacedBevelGearPairCheck } from './machine/gear-bevel.js';
-export { worm, wormDimensions, wormWheelSpec, checkWormPair, wormPlacement, wormMatrix, checkPlacedWormPair, type WormSpec, type WormReport, type WormPairOptions, type WormPairCheck, type PlacedWorm, type PlacedWormWheel, type PlacedWormPairCheck } from './machine/gear-worm.js';
-export { throatedWormWheel, throatedWheelGeom, checkThroatedWormPair, throatedWormPlacement, checkPlacedThroatedPair, throatedWheelWorm, type ThroatedWheelSpec, type ThroatedWheelReport, type ThroatedPairCheck, type PlacedThroatedWheel } from './machine/gear-worm-wheel.js';
-export { glandCheck, glandCut, oringInGland, oringRowProblem, O2_RANGES, glandError, isGlandError, type GlandCode, type ORingRow, type GlandRanges, type GlandSpec, type GlandReport, type GlandPlace } from './machine/oring.js';
-export { connectorRowProblem, connectorSectionArea, connectorFrame, connectorKeepOut, connectorOpening, connectorBody, connectorError, isConnectorError, type ConnectorCode, type ConnectorRow, type ConnectorSection, type ConnectorReport, type ConnectorSpec } from './machine/connector.js';
+export type {
+  PlacedSpurGear, PlacedSpurGearPairCheck, SpurGearPairCheck, SpurGearPairOptions, SpurGearSpec, SpurGearReport, SpurGearDimensions, GearDiagnostic, GearDiagnosticCode,
+  PlacedSpurRack, PlacedSpurRackCheck, SpurRackSpec, SpurRackReport, SpurRackPairOptions, SpurRackPairCheck,
+  InternalGearSpec, InternalGearReport, InternalGearPairOptions, InternalGearPairCheck, PlacedInternalGear, PlacedInternalGearPairCheck,
+  BevelGearSpec, BevelGearReport, BevelGearPairOptions, BevelGearPairCheck, PlacedBevelGear, PlacedBevelGearPairCheck,
+  WormSpec, WormReport, WormDimensions, WormPairOptions, WormPairCheck, PlacedWorm, PlacedWormWheel, PlacedWormPairCheck,
+  ThroatedWheelSpec, ThroatedWheelReport, ThroatedPairCheck, PlacedThroatedWheel,
+  GlandCode, ORingRow, GlandRanges, GlandSpec, GlandReport, GlandPlace,
+  ConnectorCode, ConnectorRow, ConnectorSection, ConnectorReport, ConnectorSpec,
+  DriveCode, DriveRow, ChainRow, TimingBeltRow, VBeltRow, FlatBeltRow, CouplingRow, BeltRow, SprocketSpec, SprocketReport, PulleySpec, PulleyReport, BeltSpec, BeltReport, CouplingReport,
+  CamLaw, CamCode, CamWarningCode, CamSegment, CamSpec, CamReport, CamSegmentReport,
+  BearingCode, BearingRow, BearingReport, BearingFitClasses, BearingRingFit,
+  ShaftPartCode, PlacedShaft, KeywayReport, KeyReport, KeyFitClasses, RingRow, RingReport, PinReport,
+  ShaftSpec, ShaftStep, ShaftGroove, ShaftKeyseat, ShaftHole, ShaftReport, ShaftKeyseatReport, ShaftDiagnosticCode,
+  FitErrorCode, FitSource, FitRow, FitTable, FitLimit, FitLimits, FitFace, FitCondition, FitCheck,
+  HookedSpringSpec, HookedSpringDimensions, HookedSpringReport, HelicalRun, HelicalSweepSpec, HelicalSweepResult, SpringSpec, SpringDimensions, SpringReport, SpringDiagnostic, SpringDiagnosticCode,
+} from './part/part-parts-types.js';
 export type { SectionTable, SectionTableRow, SectionTableKind } from './part/part-frame-types.js';
-export { sprocket, sprocketProfile, sprocketPitchDiameter, sprocketLimits, timingPitchDiameter, pulley, openBeltLength, chainLinks, beltBand, couplingEnvelope, driveRowProblem, driveError, isDriveError, type DriveCode, type DriveRow, type ChainRow, type TimingBeltRow, type VBeltRow, type FlatBeltRow, type CouplingRow, type BeltRow, type SprocketSpec, type SprocketReport, type PulleySpec, type PulleyReport, type BeltSpec, type BeltReport, type CouplingReport } from './machine/drive.js';
-export { camLaw, camLawPeaks, camMotion, camProfile, discCam, CAM_LAWS, camError, isCamError, type CamLaw, type CamCode, type CamWarningCode, type CamSegment, type CamSpec, type CamReport, type CamSegmentReport } from './machine/cam.js';
-export { seatedBearing, bearingEnvelope, bearingRowProblem, bearingError, isBearingError, type BearingCode, type BearingRow, type BearingReport, type BearingFitClasses, type BearingRingFit } from './machine/bearing.js';
-export { keySolid, keywayCut, ringSolid, pinSolid, shaftPartError, isShaftPartError, type ShaftPartCode, type PlacedShaft, type KeywayReport, type KeyReport, type KeyFitClasses, type RingRow, type RingReport, type PinReport } from './machine/shaft-parts.js';
-export { shaftSolid, shaftError, isShaftError, type ShaftSpec, type ShaftStep, type ShaftGroove, type ShaftKeyseat, type ShaftHole, type ShaftReport, type ShaftKeyseatReport, type ShaftDiagnosticCode } from './machine/shaft.js';
-export { fitTableProblem, lookupFit, fitLimits, checkFit, isHoleClass, FitError, type FitErrorCode, type FitSource, type FitRow, type FitTable, type FitLimit, type FitLimits, type FitFace, type FitCondition, type FitCheck } from './machine/fits.js';
-export { helicalSweep, compressionSpring, hookedSpring, springDimensions, springSolidPitch, springError, isSpringError, type HookedSpringSpec, type HookedSpringDimensions, type HookedSpringReport, type HelicalRun, type HelicalSweepSpec, type HelicalSweepResult, type SpringSpec, type SpringDimensions, type SpringReport, type SpringDiagnostic, type SpringDiagnosticCode } from './machine/spring.js';
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
-export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './machine/thread-solid.js';
+export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './features/thread-solid.js';
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
 export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';

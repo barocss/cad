@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { evaluateCadPart, tessellateBrep, outputOf } from '../dist/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -20,7 +18,7 @@ function openEdges(brep, mesh) {
 test('tessellation: a cylinder face keeps no triangle whose corners all lie on one smooth run of its boundary (D193)', () => {
   // (Such a triangle lies in the run's plane where the run is planar, and the planar neighbour has it too: the mesh had
   // it twice and its chords four times. L4 fuzz 5: a cylinder less a closed shell tilted 182.8° about Y; 118: two crossed
-  // cylinders; the notch tees of D182, a branch coped with a V or a hole saw, their cut split into many edges.)
+  // cylinders. Frame notch-tee cases moved to @barocss/cad-frames/test/tessellate-notch-ears.test.mjs.)
   const five = D([circle('cs', 2.5), { id: 'cb', kind: 'extrude', sketch: 'cs', height: 6 }, { id: 'c', kind: 'translate', target: 'cb', offset: [1.5, 0, 0] },
     { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [7.741, 7.004] }, { id: 'bb', kind: 'extrude', sketch: 'bs', height: 3.445 },
     { id: 'bh', kind: 'shell', target: 'bb', thickness: 0.256, open: [] }, { id: 'br0', kind: 'rotate', target: 'bh', axis: 'y', angle: 278.779, pivot: [0, 0, 0] },
@@ -33,9 +31,5 @@ test('tessellation: a cylinder face keeps no triangle whose corners all lie on o
   for (const [name, doc] of [['fuzz 5', five], ['fuzz 118', crossed]]) {
     const brep = outputOf(evaluateCadPart(doc), 'r').brep;
     assert.equal(openEdges(brep, tessellateBrep(brep, { segmentsPerQuarter: 8 })), 0, name);
-  }
-  for (const name of ['notch-v-tee', 'notch-holesaw-tee']) {
-    const doc = JSON.parse(readFileSync(join(import.meta.dirname, `../conformance/frk/${name}.json`), 'utf8')).input.partDocument;
-    for (const o of evaluateCadPart(doc).outputs) assert.equal(openEdges(o.brep, tessellateBrep(o.brep, { segmentsPerQuarter: 8 })), 0, `${name} ${o.id}`);
   }
 });

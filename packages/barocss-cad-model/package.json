@@ -56,6 +56,7 @@
     "@barocss/cad-frames": "workspace:*",
     "@barocss/cad-interop": "workspace:*",
     "@barocss/cad-projection": "workspace:*",
+    "@barocss/cad-parts": "workspace:*",
     "@barocss/cad-sheet": "workspace:*",
     "@barocss/physics": "workspace:*",
     "zod": "4.6.5"

@@ -1,7 +1,7 @@
 // Fits (R12c.2, D155): a tolerance class on a cylindrical face (or a key's width, O138), and a hole–shaft pair declared from two classed faces.
 // The classes offered are the loaded tables' (none built in); evaluation checks each against its face and the pair at
 // its limit sizes (engine/fits.ts).
-import { isHoleClass } from '@barocss/cad';
+import { isHoleClass } from '@barocss/cad-parts';
 import { classOf, fitClasses, keyFitRole, setFaceClass, setFitPair } from '../engine/fits';
 import type { Command, Ctx, Field, Values } from './commands';
 

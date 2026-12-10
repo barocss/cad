@@ -1,5 +1,5 @@
 // A derived list of drawing dimensions, not a census of holes or manufactured parts.
-import { isHoleClass, lookupFit, fitTableProblem } from '@barocss/cad';
+import { isHoleClass, lookupFit, fitTableProblem } from '@barocss/cad-parts';
 import type { StudioDoc } from '../doc/types';
 import type { Resolved } from './dimensions';
 import { fitCallout } from './fits';

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {lookupFit} from '@barocss/cad';
+import { lookupFit } from '@barocss/cad-parts';
 import {emptyDoc,type StudioDoc} from '../src/engine/doc';
 import {editFitTables} from '../src/engine/fits';
 const table=(id:string,upper:number)=>({id,rows:[{class:'H7',over:10,upTo:18,upper,lower:0,estimate:true},{class:'H7',over:18,upTo:30,upper:upper+0.01,lower:0,estimate:true}]});

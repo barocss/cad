@@ -5,7 +5,7 @@ import { createFlow, sha256 } from './flow-helper.mjs';
 import { clickModelCommand } from './model-rail-helper.mjs';
 
 const fixture = 'packages/barocss-cad-model/test/fixtures/sheet-l-bracket.calls.json';
-const canonical = 'packages/barocss-cad/conformance/r12/accept-l-bracket.json';
+const canonical = 'packages/barocss-cad-sheet/conformance/r12/accept-l-bracket.json';
 const repo = new URL('../../../', import.meta.url);
 const plane = process.argv[3] ?? 'yz';
 const baseline = process.argv.includes('--baseline');

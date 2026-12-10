@@ -19,9 +19,11 @@ import type { FaceTable } from '../assembly/mates';
 import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
 import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
+import { registerCadPartsOperations } from '@barocss/cad-parts';
 
 registerCadFramesOperations();
 registerCadSheetOperations();
+registerCadPartsOperations();
 import { pairNativeBounds } from './bounds';
 
 export interface EvalOperationOptions {

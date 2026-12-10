@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bevelGearDimensions } from '@barocss/cad';
+import { bevelGearDimensions } from '@barocss/cad-parts';
 import { emptyDoc, type ModelNode } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { editFields } from '../src/app/editFields';

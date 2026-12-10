@@ -1,7 +1,10 @@
+import { registerCadPartsOperations } from '@barocss/cad-parts';
+registerCadPartsOperations();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
-import { checkBrep, checkPlacedSpurGears } from '@barocss/cad';
+import { checkBrep } from '@barocss/cad';
+import { checkPlacedSpurGears } from '@barocss/cad-parts';
 import { buildReducerRobot } from '../examples/robot-reducer-fixture.js';
 import { projectGeometry, renderPng, renderSvg } from '../src/index.js';
 

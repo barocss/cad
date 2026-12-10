@@ -3,7 +3,8 @@
 // support, a monotone-chain hull for polygons, and the kernel's own volume of the extruded band.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { massPropertiesOf, openBeltLength } from '@barocss/cad';
+import { massPropertiesOf } from '@barocss/cad';
+import { openBeltLength } from '@barocss/cad-parts';
 import { bandLoops, bandProfile, type BandLoops } from '../src/sketch/band';
 import { framedLoftSections, profileMiddle, profileRings } from '../src/app/profiles';
 import { sketchDxfDocument } from '../src/sketch/dxf';

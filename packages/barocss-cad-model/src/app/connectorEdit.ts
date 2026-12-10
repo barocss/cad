@@ -1,4 +1,4 @@
-import { connectorKeepOut } from '@barocss/cad';
+import { connectorKeepOut } from '@barocss/cad-parts';
 import { prefixDoc } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
 import { evaluateDoc } from '../engine/evaluate';
