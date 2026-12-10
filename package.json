@@ -16,7 +16,7 @@
     "build:viewer:static": "pnpm --filter @barocss/cad-viewer-app build",
     "build:docs": "pnpm --filter @barocss/library-docs build",
     "build:site": "node scripts/build-static-site.mjs",
-    "build:library": "pnpm -r run build:library",
+    "build:library": "node scripts/build-library.mjs",
     "type-check": "node scripts/type-check.mjs",
     "type-check:model-tests-bench": "node scripts/type-check.mjs --model-tests-bench",
     "type-check:direct": "pnpm -r --no-sort --workspace-concurrency=4 run type-check",

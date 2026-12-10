@@ -37,6 +37,26 @@ jobs:
       - uses: actions/configure-pages@v5
         id: pages
       - run: pnpm install --frozen-lockfile
+      - name: Restore built library cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .libbuild
+            packages/barocss-cad/dist
+            packages/barocss-cad-cae/dist
+            packages/barocss-cad-frames/dist
+            packages/barocss-cad-sheet/dist
+            packages/barocss-cad-parts/dist
+            packages/barocss-cad-interop/dist
+            packages/barocss-gpu/dist
+            packages/barocss-physics/dist
+            packages/barocss-cad-projection/dist
+            packages/barocss-viewer/dist
+            packages/barocss-cad-react/dist
+          key: libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
+            libbuild-${{ runner.os }}-
       - run: pnpm build:library
       - name: Build unified static site (Docs + /app/ Studio + /review/ BaroCSS Review)
         env:

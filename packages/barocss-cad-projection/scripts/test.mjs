@@ -11,29 +11,48 @@ const allTests = readdirSync(join(root, 'test'))
   .sort();
 
 /**
- * Longest-processing-time-first (LPT) ordering so heavy multi-body projection tests
- * start at t=0 across parallel workers and distribute evenly across `--shard=k/n` shards.
+ * Measured Ubuntu CI test weights (ms) used for both LPT heavy-first worker ordering
+ * and greedy balanced bin-packing across `--shard=k/n` CI matrix runners.
  */
-const HEAVY_TEST_ORDER = Object.freeze([
-  'remaining-assemblies.test.ts',
-  'fills.test.ts',
-  'compact-fills.test.ts',
-  'complex-industrial-assembly.test.ts',
-  'direct-builders.test.ts',
-  'reducer-robot.test.ts',
-  'worm-wheel-capacity.test.ts',
-  'face-guides.test.ts',
-  'racetrack-sweep-hlr.test.ts',
-  'mixed-robot.test.ts',
-  'robot.test.ts',
-  'spring-contour-hlr.test.ts',
-  'remaining-modeling.test.ts',
-  'authored-features.test.ts',
-  'direct.test.ts',
-  'operations.test.ts',
-]);
+const TEST_WEIGHT_MS = Object.freeze({
+  'remaining-assemblies.test.ts': 60000,
+  'fills.test.ts': 45000,
+  'compact-fills.test.ts': 41000,
+  'complex-industrial-assembly.test.ts': 35000,
+  'direct-builders.test.ts': 31000,
+  'reducer-robot.test.ts': 13000,
+  'worm-wheel-capacity.test.ts': 10500,
+  'face-guides.test.ts': 6500,
+  'racetrack-sweep-hlr.test.ts': 5000,
+  'spring-contour-hlr.test.ts': 5500,
+  'mixed-robot.test.ts': 4500,
+  'robot.test.ts': 3500,
+  'authored-features.test.ts': 6000,
+  'remaining-modeling.test.ts': 4500,
+  'direct.test.ts': 3500,
+  'operations.test.ts': 3000,
+  'adjacent-fillet-miter-hlr.test.ts': 2500,
+  'hardware.test.ts': 2500,
+  'fill-render-validation.test.ts': 2500,
+});
+const DEFAULT_TEST_WEIGHT_MS = 1200;
 
-const HEAVY_TEST_RANK = new Map(HEAVY_TEST_ORDER.map((name, index) => [name, index]));
+function testWeight(name) {
+  return TEST_WEIGHT_MS[name] ?? DEFAULT_TEST_WEIGHT_MS;
+}
+
+function assignBalancedShard(sortedTests, index, total) {
+  const buckets = Array.from({ length: total }, () => ({ load: 0, items: [] }));
+  for (const name of sortedTests) {
+    let minBucket = buckets[0];
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].load < minBucket.load) minBucket = buckets[i];
+    }
+    minBucket.items.push(name);
+    minBucket.load += testWeight(name);
+  }
+  return buckets[index - 1].items;
+}
 
 const BASE_GROUPS = Object.freeze({
   core: Object.freeze([
@@ -108,9 +127,8 @@ function parsePositiveInt(raw, label) {
 
 function sortByHeavyFirst(names) {
   return [...names].sort((a, b) => {
-    const ra = HEAVY_TEST_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
-    const rb = HEAVY_TEST_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
-    return ra !== rb ? ra - rb : a.localeCompare(b);
+    const diff = testWeight(b) - testWeight(a);
+    return diff !== 0 ? diff : a.localeCompare(b);
   });
 }
 
@@ -236,7 +254,7 @@ if (excludedGroups.length) {
 tests = sortByHeavyFirst(tests);
 
 if (shard) {
-  tests = tests.filter((_, idx) => idx % shard.total === shard.index - 1);
+  tests = assignBalancedShard(tests, shard.index, shard.total);
 }
 
 if (!tests.length) throw new Error(`No tests match ${args.join(', ')}`);
