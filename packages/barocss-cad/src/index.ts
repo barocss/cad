@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  solveSlabWaveguideModes,
+  analyzePhotonicSlabWaveguide,
+  type WaveguidePolarization,
+  type PhotonicSlabWaveguideInput,
+  type GuidedSlabMode,
+  type PhotonicSlabWaveguideResult,
+} from './analysis/photonic-waveguide-slab.js';
