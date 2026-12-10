@@ -1,3 +1,5 @@
+import { registerCadSheetOperations } from '@barocss/cad-sheet';
+registerCadSheetOperations();
 import { registerCadFramesOperations } from '@barocss/cad-frames';
 registerCadFramesOperations();
 import {ORIGINAL_INPUT_SHA256 as blindInputSha256,BLIND_MODES,prepareBlindNativeProof,verifyBlindTop} from './operation-matrix-blind.js';

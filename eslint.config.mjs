@@ -68,6 +68,17 @@ export default tseslint.config(
     },
   },
   {
+    files: ['packages/barocss-cad-sheet/**/*.{ts,mjs,js}'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['react', 'react/*', 'react-dom', 'react-dom/*'], message: '@barocss/cad-sheet has no UI: React stays in the app.' },
+        { group: ['@barocss/gpu', '@barocss/gpu/*'], message: '@barocss/cad-sheet has no GPU: rendering stays in the app.' },
+        { group: ['**/apps/**', '@barocss/cad-studio-app', '@barocss/cad-studio-app/*'], message: '@barocss/cad-sheet imports nothing of an app.' },
+        { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: '@barocss/cad-sheet sits below @barocss/cad-model and may only depend on @barocss/cad.' },
+      ] }],
+    },
+  },
+  {
     files: ['packages/barocss-cad-parts/**/*.{ts,mjs,js}'],
     rules: {
       'no-restricted-imports': ['error', { patterns: [

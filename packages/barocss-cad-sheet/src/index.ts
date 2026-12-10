@@ -1,0 +1,82 @@
+// Public entrypoint for `@barocss/cad-sheet` (#2821 Phase 2).
+
+export {
+  bendAllowance,
+  outsideSetback,
+  bendDeduction,
+  contourFlangeSection,
+  sheetMetalError,
+  isSheetMetalError,
+  bendTableProblem,
+  lookupBend,
+  rowKFactor,
+  type CornerOverlapMode,
+  type SheetPerforationPattern,
+  type SheetPerforationReport,
+  type SheetReport,
+  type SheetBendReport,
+  type SheetCurvedBendReport,
+  type SheetFormFeature,
+  type SheetFormSegment,
+  type ContourSection,
+  type ContourBend,
+  type BendTable,
+  type BendTableRow,
+  type BendTableSource,
+  type BendTableUse,
+} from './sheet-metal.js';
+
+export {
+  flatPattern,
+  flatPatternDxf,
+  flatPatternError,
+  includedBendAngle,
+  isFlatPatternError,
+  type FlatPattern,
+  type FlatLoop,
+  type FlatSegment,
+  type FlatBend,
+  type FlatFormFeature,
+  type FlatPatternOptions,
+  type FlatPatternErrorCode,
+  type FlatPatternDxfProfile,
+  type FlatPatternDxfOptions,
+} from './sheet-flat.js';
+
+export { flatPatternOf } from '@barocss/cad/internal/part-kernel';
+
+export type { DogboneStyle } from './joinery-dogbone.js';
+
+export {
+  recommendedCornerReliefSize,
+  generateCornerRelief,
+  applyCornerReliefsToLoop,
+  nestSheetParts2D,
+  lookupMaterialKFactor,
+  simulateBendSequence,
+  exportNestedSheetDxf,
+  exportNestedSheetSvg,
+  type XY2D,
+  type CornerReliefStyle,
+  type CornerReliefSpec,
+  type CornerReliefGeometry,
+  type NestPart2D,
+  type NestSheetSpec,
+  type NestedPartPlacement,
+  type NestedSheetSummary,
+  type NestResult2D,
+  type SheetMaterialGrade,
+  type BendProcessKind,
+  type MaterialKFactorResult,
+  type EnclosureFlangeSide,
+  type BendSequenceFlange,
+  type PressBrakeToolingSpec,
+  type BendSequenceStepResult,
+  type BendSequenceSimulationResult,
+} from './sheet-nesting-relief.js';
+
+export {
+  CAD_SHEET_OPERATION_KINDS,
+  CAD_JOINERY_OPERATION_KINDS,
+  registerCadSheetOperations,
+} from './registry.js';

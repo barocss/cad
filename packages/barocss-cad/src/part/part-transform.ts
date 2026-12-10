@@ -17,7 +17,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
 import { add } from '../core/vec3.js';
-import type { SheetReport } from '../frame-sheet/sheet-metal.js';
+import type { SheetReport } from './part-sheet-types.js';
 import type { Point } from '../types.js';
 import type { CadPartAxis, CadPartDim, CadPartFeature, CadPartPoint3, Part, PatternStep, Result, Solid } from './part-types.js';
 import type { Tools } from './part-model.js';

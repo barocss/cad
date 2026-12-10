@@ -1,3 +1,5 @@
+import { registerCadSheetOperations } from '@barocss/cad-sheet';
+registerCadSheetOperations();
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {

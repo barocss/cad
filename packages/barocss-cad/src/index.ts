@@ -672,13 +672,14 @@ export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackC
 /** R11b (O1): an ASCII DXF writer (AC1015, with an R12 option) for drawings, sketches and sections. */
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
 export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock, DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY, DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode } from './io/dxf-writer.js';
-export { bendAllowance, outsideSetback, bendDeduction, contourFlangeSection, sheetMetalError, isSheetMetalError } from './frame-sheet/sheet-metal.js';
-export type { CornerOverlapMode, SheetPerforationPattern, SheetPerforationReport, SheetReport, SheetBendReport, SheetCurvedBendReport, SheetFormFeature, SheetFormSegment, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
-export { flatPattern, flatPatternDxf, flatPatternError, includedBendAngle, isFlatPatternError } from './frame-sheet/sheet-flat.js';
-export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatFormFeature, FlatPatternOptions, FlatPatternErrorCode, FlatPatternDxfProfile, FlatPatternDxfOptions } from './frame-sheet/sheet-flat.js';
-export type { DogboneStyle } from './frame-sheet/joinery-dogbone.js';
-export { bendTableProblem, lookupBend, rowKFactor } from './frame-sheet/sheet-metal.js';
-export type { BendTable, BendTableRow, BendTableSource, BendTableUse } from './frame-sheet/sheet-metal.js';
+// Sheet-metal & joinery runtime modules moved to `@barocss/cad-sheet` (#2821 Phase 2); pure type contracts remain exported here.
+export type {
+  CornerOverlapMode, SheetPerforationPattern, SheetPerforationReport, SheetReport, SheetBendReport, SheetCurvedBendReport,
+  SheetFormFeature, SheetFormSegment, ContourSection, ContourBend,
+  FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatFormFeature, FlatPatternOptions, FlatPatternErrorCode,
+  FlatPatternDxfProfile, FlatPatternDxfOptions, DogboneStyle,
+  BendTable, BendTableRow, BendTableSource, BendTableUse,
+} from './part/part-sheet-types.js';
 // Structural frame & weldment runtime modules moved to `@barocss/cad-frames` (#2821 Phase 2); pure type contracts remain exported here.
 export type { FrameSection, FrameSectionSpec, FrameAnchor, FrameMemberReport, FrameEndReport, FrameNotchReport, GussetReport, EndCapReport, WeldmentSeam, BeadReport, BeadJointRef, BeadSharedComponent, BeadSharedSeam } from './part/part-frame-types.js';
 // R7.3a: the one refusal shape; every error class of the kernel is a BarocssError (api-conventions.md §6).
@@ -1025,33 +1026,6 @@ export {
   type AssemblySolveResult3D,
 } from './document/assembly-mate-solver.js';
 
-export {
-  recommendedCornerReliefSize,
-  generateCornerRelief,
-  applyCornerReliefsToLoop,
-  nestSheetParts2D,
-  lookupMaterialKFactor,
-  simulateBendSequence,
-  exportNestedSheetDxf,
-  exportNestedSheetSvg,
-  type XY2D,
-  type CornerReliefStyle,
-  type CornerReliefSpec,
-  type CornerReliefGeometry,
-  type NestPart2D,
-  type NestSheetSpec,
-  type NestedPartPlacement,
-  type NestedSheetSummary,
-  type NestResult2D,
-  type SheetMaterialGrade,
-  type BendProcessKind,
-  type MaterialKFactorResult,
-  type EnclosureFlangeSide,
-  type BendSequenceFlange,
-  type PressBrakeToolingSpec,
-  type BendSequenceStepResult,
-  type BendSequenceSimulationResult,
-} from './frame-sheet/sheet-nesting-relief.js';
 export {
   evaluateTpmsField,
   generateTpmsLatticeMesh,

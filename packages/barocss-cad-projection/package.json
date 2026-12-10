@@ -89,6 +89,7 @@
   },
   "devDependencies": {
     "@barocss/cad-frames": "workspace:*",
+    "@barocss/cad-sheet": "workspace:*",
     "typescript": "5.9.2",
     "@types/node": "26.6.4"
   },

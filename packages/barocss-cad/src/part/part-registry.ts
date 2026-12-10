@@ -7,6 +7,7 @@ import type { Brep } from '../brep/brep-core.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
 import type { BeadJointRef } from './part-frame-types.js';
+import type { FlatPattern, FlatPatternOptions } from './part-sheet-types.js';
 import type { CadPartError } from './part-runtime.js';
 import type { CadPartDim, CadPartErrorCode, CadPartFeature, CadPartPoint2, CadPartPoint3 } from './part-types.js';
 import type { Part, PartHelpers, Result, Tools } from './part-model.js';
@@ -130,8 +131,14 @@ export interface FrameEndpointBeadHooks {
   readonly planEndpointBeads: (features: readonly CadPartFeature[], byMember: ReadonlyMap<number, Part>, frame: string, parameters: Readonly<Record<string, number>>) => Map<string, Result | CadPartError>;
 }
 
+export interface SheetFlatPatternProvider {
+  readonly flatPattern: (brep: Brep, options: FlatPatternOptions) => FlatPattern;
+  readonly isFlatPatternError: (cause: unknown) => cause is Error & { readonly code: string };
+}
+
 const kernelRegistry = new Map<string, KernelPartOperationHandler>();
 let frameEndpointBeadHooks: FrameEndpointBeadHooks | undefined;
+let sheetFlatPatternProvider: SheetFlatPatternProvider | undefined;
 
 /** Register an official domain package's internal part-operation dispatcher for a list of feature kinds. */
 export function registerKernelPartOperation(
@@ -156,4 +163,14 @@ export function registerFrameEndpointBeadHooks(hooks: FrameEndpointBeadHooks): v
 /** Retrieve registered frame endpoint weld-bead planning hooks (undefined when `@barocss/cad-frames` is not registered). */
 export function getFrameEndpointBeadHooks(): FrameEndpointBeadHooks | undefined {
   return frameEndpointBeadHooks;
+}
+
+/** Register sheet-metal flat-pattern unfolding hooks from `@barocss/cad-sheet`. */
+export function registerSheetFlatPatternProvider(provider: SheetFlatPatternProvider): void {
+  sheetFlatPatternProvider = provider;
+}
+
+/** Retrieve registered sheet-metal flat-pattern provider (undefined when `@barocss/cad-sheet` is not registered). */
+export function getSheetFlatPatternProvider(): SheetFlatPatternProvider | undefined {
+  return sheetFlatPatternProvider;
 }

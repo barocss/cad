@@ -27,8 +27,10 @@ import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, MeshSectio
 import { getBlob } from './blobs';
 import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluateCadPartAsync, fitCurvesToMeshSection, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
 import { registerCadFramesOperations } from '@barocss/cad-frames';
+import { registerCadSheetOperations } from '@barocss/cad-sheet';
 
 registerCadFramesOperations();
+registerCadSheetOperations();
 import { readFontSource } from './font/source';
 import { explodeSketchTextItemsToLoops } from './font/explode';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';

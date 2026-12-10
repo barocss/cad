@@ -1,0 +1,88 @@
+{
+  "name": "@barocss/cad-sheet",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Sheet-metal modeling, bend tables, flat-pattern unfolding, DXF/SVG export, 2D nesting, press-brake bend sequencing, and CNC joinery built on @barocss/cad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-sheet"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-sheet#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./flat": {
+      "types": "./src/sheet-flat.ts",
+      "import": "./src/sheet-flat.ts"
+    },
+    "./bend-table": {
+      "types": "./src/sheet-metal.ts",
+      "import": "./src/sheet-metal.ts"
+    },
+    "./nesting": {
+      "types": "./src/sheet-nesting-relief.ts",
+      "import": "./src/sheet-nesting-relief.ts"
+    },
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./flat": {
+        "types": "./dist/sheet-flat.d.ts",
+        "import": "./dist/sheet-flat.js"
+      },
+      "./bend-table": {
+        "types": "./dist/sheet-metal.d.ts",
+        "import": "./dist/sheet-metal.js"
+      },
+      "./nesting": {
+        "types": "./dist/sheet-nesting-relief.d.ts",
+        "import": "./dist/sheet-nesting-relief.js"
+      },
+      "./registry": {
+        "types": "./dist/registry.d.ts",
+        "import": "./dist/registry.js"
+      }
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-sheet.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

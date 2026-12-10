@@ -2,7 +2,7 @@
 // is R12's bend table: one row per bend of every sheet body with a flat pattern — its name, which way it folds in the
 // flat, angle, inner radius, K, and BA and BD by the kernel's own formulas (bendAllowance, bendDeduction) on its T —
 // and the bend-table rows its K came from. The kernel lane's FR4b cut list is one more entry ('cut-list').
-import { bendAllowance, bendDeduction, includedBendAngle } from '@barocss/cad';
+import { bendAllowance, bendDeduction, includedBendAngle } from '@barocss/cad-sheet';
 import type { StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { DrawingTable } from './types';
