@@ -108,6 +108,8 @@ function edited(before: Relief, values: Values, doc: StudioDoc): Relief {
   }
   return checked(node, doc);
 }
+const TEXT_RELIEF_CHANGED = { ok: false as const, reason: 'The text relief changed. Select it again.' };
+
 class TextReliefEdit implements Command {
   readonly id = 'edit'; readonly label = 'Edit Text relief'; readonly icon = 'text_fields'; readonly group = 'modify';
   readonly hint = 'Change the text relief on its original face';
@@ -118,7 +120,7 @@ class TextReliefEdit implements Command {
     return node;
   }
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string } {
-    try { this.node(ctx); return OK; } catch { return { ok: false, reason: 'The text relief changed. Select it again.' }; }
+    try { this.node(ctx); return OK; } catch { return TEXT_RELIEF_CHANGED; }
   }
   fields(ctx: Ctx): Field[] {
     const source = fields(ctx), node = this.node(ctx), out: Field[] = [];

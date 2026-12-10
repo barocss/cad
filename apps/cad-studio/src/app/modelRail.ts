@@ -89,12 +89,14 @@ export interface ContextualActionChip {
   readonly label: string;
 }
 
+const EMPTY_CHIPS: ContextualActionChip[] = [];
+
 /**
  * Floating Contextual Action Chips for the center viewport (#934):
  * Expands `contextualModelCommand` for face, edge, 2-body, and 1-body selections.
  */
 export function contextualActionChips(ctx: Ctx, current: boolean): ContextualActionChip[] {
-  if (!current || ctx.direct?.length) return [];
+  if (!current || ctx.direct?.length) return EMPTY_CHIPS;
   const { faces, edges, bodies, vertices, sketches } = ctx.selection;
 
   const chips: ContextualActionChip[] = [];

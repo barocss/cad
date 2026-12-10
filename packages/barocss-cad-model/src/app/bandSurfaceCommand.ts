@@ -124,6 +124,8 @@ function pickInto(ctx: Ctx, v: Values, which: 'a' | 'b', hit: { face: FaceSel | 
   return { ...v, [which]: edges.length ? text({ parent, edges }) : '' };
 }
 
+const BAND_OK = { ok: true as const };
+const BAND_CHANGED = { ok: false as const, reason: 'The band surface changed. Select it again.' };
 const BAND_FLIP_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }];
 const BAND_REPICK_OPTIONS = [{ value: 'keep', label: 'Keep' }, { value: 'a', label: 'Side A (click)' }, { value: 'b', label: 'Side B (click)' }];
 const BAND_CHAIN_OPTIONS = [{ value: 'tangent', label: 'Tangent chain' }, { value: 'single', label: 'Single edge' }];
@@ -151,7 +153,7 @@ function checked(node: Band, nodes: readonly ModelNode[], doc: StudioDoc): Band 
 export const bandSurfaceCommand: Command = {
   id: 'band-surface', label: 'Band surface', icon: 'cad-loft', group: 'create', hint: HINT,
   keywords: 'band ruled surface between edges loft sheet associative',
-  available: ctx => { const s = selectedSide(ctx); return typeof s === 'string' ? { ok: false, reason: s } : { ok: true }; },
+  available: ctx => { const s = selectedSide(ctx); return typeof s === 'string' ? { ok: false, reason: s } : BAND_OK; },
   fields: () => BAND_CREATE_FIELDS,
   defaults: ctx => { const s = selectedSide(ctx); return { a: typeof s === 'string' ? '' : text(s), b: '', flip: 'no', chain: 'tangent' }; },
   steps,
@@ -172,7 +174,7 @@ export class BandSurfaceEdit implements Command {
     return node;
   }
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string } {
-    try { this.node(ctx); return { ok: true }; } catch { return { ok: false, reason: 'The band surface changed. Select it again.' }; }
+    try { this.node(ctx); return BAND_OK; } catch { return BAND_CHANGED; }
   }
   fields(): Field[] { return BAND_EDIT_FIELDS; }
   defaults(ctx: Ctx): Values {
