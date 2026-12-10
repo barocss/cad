@@ -92,6 +92,9 @@ const PowerVacuumLabPanel = lazy(() =>
 const ThermalUltrasonicLabPanel = lazy(() =>
   import('./ThermalUltrasonicLabPanel').then(m => ({ default: m.ThermalUltrasonicLabPanel })),
 );
+const FluidHvacLabPanel = lazy(() =>
+  import('./FluidHvacLabPanel').then(m => ({ default: m.FluidHvacLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -207,6 +210,7 @@ export type VerificationLabId =
   | 'precision-drives'
   | 'power-vacuum'
   | 'thermal-ultrasonic'
+  | 'fluid-hvac'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -269,6 +273,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'precision-drives', label: 'Precision Drives', category: 'simulation' },
   { id: 'power-vacuum', label: 'Power & Vacuum', category: 'simulation' },
   { id: 'thermal-ultrasonic', label: 'Thermal & Ultrasonic', category: 'simulation' },
+  { id: 'fluid-hvac', label: 'Fluid & HVAC', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -466,6 +471,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'thermal-ultrasonic' && (
                 <ThermalUltrasonicLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'fluid-hvac' && (
+                <FluidHvacLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
