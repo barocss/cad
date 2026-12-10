@@ -41,6 +41,11 @@ export function snapHandleValue(
   return Math.round(clamped * 1e6) / 1e6 || 0;
 }
 
+const ALL_GIZMO_AXES: (0 | 1 | 2)[] = [0, 1, 2];
+const EMPTY_HANDLES: FeatureHandle[] = [];
+const EMPTY_FIELDS: readonly never[] = [];
+const EMPTY_VALUES: Values = {};
+
 export function useCommandGizmos({ model, command, context, drag, splitSource, historyFillet, contactStop, retireScalarDraft }: CommandGizmoOptions) {
   const { doc, evaluated, bodies, selection, marker, editNode } = model;
   const { active, readActive, ctx, setActive, handleDrag, previewFor } = command;
@@ -64,13 +69,13 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     if (active.cmd.id === 'move') {
       const v: Vec3 = [Number(values.x), Number(values.y), Number(values.z)];
       const point = moveVertexPair(active.ctx)?.[0].at ?? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
-      return { origin: [point[0] + v[0], point[1] + v[1], point[2] + v[2]], move: [0, 1, 2],
+      return { origin: [point[0] + v[0], point[1] + v[1], point[2] + v[2]], move: ALL_GIZMO_AXES,
         onMove: (delta, done) => {
           const from = begin();
           const startOffset: Vec3 = [Number(from.x), Number(from.y), Number(from.z)];
           const raw: Vec3 = [startOffset[0] + delta[0], startOffset[1] + delta[1], startOffset[2] + delta[2]];
           // Lined up with the other bodies' sides and middles when it comes close (2 % of its size, at least 1 mm).
-          const size = Math.max(...[0, 1, 2].map(k => max[k] - min[k]));
+          const size = Math.max(...ALL_GIZMO_AXES.map(k => max[k] - min[k]));
           const otherBodies = bodies.filter((_, i) => i !== cmdBody);
           const others = otherBodies.map(b => b.mesh.bounds);
           const aligned = alignMove({ min, max }, others, raw, delta.map(v => v !== 0), Math.max(1, size * 0.02)).move;
@@ -93,7 +98,7 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     }
     // Rotate: about the pivot, in 15° steps (Shift: 1°).
     const pivot: Vec3 = [Number(values.px), Number(values.py), Number(values.pz)];
-    return { origin: pivot, turn: [0, 1, 2],
+    return { origin: pivot, turn: ALL_GIZMO_AXES,
       onTurn: (axis, degrees, done) => {
         const from = begin(), name = 'xyz'[axis], angle = from.axis === name ? Number(from.angle) + degrees : degrees;
         show({ axis: name, angle }, previewMatrix({ kind: 'turn', axis, degrees: angle, centre: pivot }), done);
@@ -109,23 +114,23 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
     return index === null || (marker !== null && index >= marker) ? null : editCommand(index, evaluated.nodes, doc);
   }, [active, sketch, rendering, drawing, measure, assemblyDraft, instanceCount, idleEditDisabled, selection, editNode, bodies, evaluated.nodes, doc, marker]);
   const idleCtx = splitSource?.evidence ? { ...ctx, splitSourceBounds: splitSource.evidence } : ctx;
-  const handleCmd = active?.cmd ?? idleEdit, handleValues = active ? active.values : idleEdit?.defaults?.(idleCtx) ?? {}, handleCtx = active?.ctx ?? idleCtx;
+  const handleCmd = active?.cmd ?? idleEdit, handleValues = active ? active.values : idleEdit?.defaults?.(idleCtx) ?? EMPTY_VALUES, handleCtx = active?.ctx ?? idleCtx;
   const evidence = handleCtx.splitSourceBounds;
   const canUseHandle = () => evidence ? evidence.isCurrent() && !!splitSource?.canStart(evidence)
     : active ? active.ownsSource?.() !== false : true;
   // (None while a new shape is still being placed: the click that places it must not grab one.)
   const handles: FeatureHandle[] = handleCmd?.handles && canUseHandle() && !sketch && !active?.placing ? handleCmd.handles(handleCtx, handleValues).flatMap(h => {
-    const fields = handleCmd.fields?.(handleCtx, handleValues) ?? [], field = fields.find(f => f.key === h.key), value = Number(handleValues[h.key]);
-    if (!field || !Number.isFinite(value)) return [];
+    const fields = handleCmd.fields?.(handleCtx, handleValues) ?? EMPTY_FIELDS, field = fields.find(f => f.key === h.key), value = Number(handleValues[h.key]);
+    if (!field || !Number.isFinite(value)) return EMPTY_HANDLES;
     // (Lengths follow the grid step: half of it for half-step arrows; angles and counts keep their own.)
     const step = h.arc || h.unit !== undefined ? h.step ?? 1 : Math.max(0.001, (h.step ?? 1) * (snapStep || 0.01));
     const snap = (start: number, mm: number) => snapHandleValue(start, mm, step, h.scale ?? 1, h.min ?? -Infinity, h.max ?? Infinity);
     const pair = h.pair, value2 = pair ? Number(handleValues[pair.key]) : NaN;
     const label = commandFieldLabel(handleCmd.id, active?.fillet, field.key, field.label);
     const savedOffset = handleCmd.id === OFFSET_FACE_EDIT;
-    if (savedOffset && (!active?.historyOffsetDistance || !readActive)) return [];
+    if (savedOffset && (!active?.historyOffsetDistance || !readActive)) return EMPTY_HANDLES;
     const history = readActive ? ownedHistoryFilletHandle(historyFillet?.receipt, handleCmd, handleCtx, h, active) : undefined;
-    if (active?.historyFilletRadius && !history) return [];
+    if (active?.historyFilletRadius && !history) return EMPTY_HANDLES;
     const newFilletRadius = active && handleCmd.id === 'fillet' && h.key === 'radius' && !h.arc && !pair;
     const worldAngle = !!h.arc?.worldPlane && !!active && !!readActive;
     const waitForHistoryProof = !active && historyFillet?.eligible && !history && handleCmd.id==='edit' && h.key==='r' && !h.arc && !h.pair;
@@ -137,7 +142,7 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       return true;
     };
     const canWrite = () => canUseHandle() && (!(history || savedOffset || worldAngle) || (!!readActive && canPatch(readActive())));
-    if (pair && !Number.isFinite(value2)) return [];
+    if (pair && !Number.isFinite(value2)) return EMPTY_HANDLES;
     const frame = history?.frame ?? h;
     const captureScalarDraft = (history || newFilletRadius || worldAngle) && readActive ? () => {
       if (!canWrite()) return;

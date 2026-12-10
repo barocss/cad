@@ -27,28 +27,35 @@ interface Options {
   notice(error: FriendlyError): void;
 }
 
+const EMPTY_ALIGN_TARGETS: never[] = [];
+const NOTICE_AXIS_NOT_STARTED: FriendlyError = {
+  title: 'Axis replacement not started',
+  hint: 'Show the master at the latest History and wait for the model.',
+  detail: '',
+};
+
 export function useHistoryReferenceActions({ model, owner, worker, command, notice }: Options) {
   const { doc, commandDoc, editNode, marker, fresh, busy, bodies, ctx } = model;
   const { scope, openIntent, markerNow, shownVariant, ownsEvaluatedSource, canChangeDocument, hasDraft } = owner;
   const { engine, revision } = worker;
   const readAlignHistoryTargets = useCallback(async () => {
-    if (editNode === null || marker !== null || shownVariant.current || !ownsEvaluatedSource()) return [];
+    if (editNode === null || marker !== null || shownVariant.current || !ownsEvaluatedSource()) return EMPTY_ALIGN_TARGETS;
     const node = doc.nodes[editNode];
-    if (node?.kind !== 'align' || node.suppressed) return [];
+    if (node?.kind !== 'align' || node.suppressed) return EMPTY_ALIGN_TARGETS;
     const prefix = prefixDoc(doc, editNode);
     const result = await engine.part(prefix, revision.current++, 'refs');
-    if (!ownsEvaluatedSource() || scope.current.editNode !== editNode) return [];
+    if (!ownsEvaluatedSource() || scope.current.editNode !== editNode) return EMPTY_ALIGN_TARGETS;
     if (!result.ok) throw new Error(result.error.hint);
     const source = { doc: prefix, bodies: result.bodies };
     return result.bodies.flatMap((body, index) => {
-      if (!body.ref || body.ref.node === node.parent.node) return [];
+      if (!body.ref || body.ref.node === node.parent.node) return EMPTY_ALIGN_TARGETS;
       const hidden = !!lookOf(doc, body).hidden;
       const targetFace = 'plane' in node.target ? null : node.target;
-      if (hidden && (!targetFace || targetFace.body.node !== body.ref.node || targetFace.body.side !== body.ref.side)) return [];
+      if (hidden && (!targetFace || targetFace.body.node !== body.ref.node || targetFace.body.side !== body.ref.side)) return EMPTY_ALIGN_TARGETS;
       const name = bodyName(doc, body);
       return body.mesh.faces.flatMap(face => {
         const binding = alignFaceBinding(source, { body: index, face: face.index });
-        if (!binding || (hidden && binding.face !== targetFace?.face)) return [];
+        if (!binding || (hidden && binding.face !== targetFace?.face)) return EMPTY_ALIGN_TARGETS;
         return [{ target: { ...binding, body: refOf(body) }, bodyName: name, ...(hidden ? { hidden: true as const } : {}) }];
       });
     });
@@ -61,7 +68,7 @@ export function useHistoryReferenceActions({ model, owner, worker, command, noti
   const startRevolveAxisReplacement = async () => {
     if (editNode === null || !replaceRevolveAxis || !ownsEvaluatedSource() || markerNow.current !== null || shownVariant.current
       || !fresh || busy || !canChangeDocument()) {
-      notice({ title: 'Axis replacement not started', hint: 'Show the master at the latest History and wait for the model.', detail: '' });
+      notice(NOTICE_AXIS_NOT_STARTED);
       return;
     }
     const request = ++axisReplacementRequest.current, sourceScope = scope.current, open = openIntent.current;

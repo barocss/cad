@@ -137,9 +137,12 @@ function makeBoxDrawing(
   };
 }
 
+const EMPTY_OVERLAY_DRAWINGS: OverlayDrawing[] = [];
+const EMPTY_OVERLAY_LABELS: PcbFitOverlayLabel[] = [];
+
 /** Build display-only WebGPU/WebGL2 `OverlayDrawing[]` for Stage 2 PCB-enclosure fit inspection. */
 export function buildPcbEnclosureFitOverlayDrawings(report: PcbEnclosureFitReport | null): OverlayDrawing[] {
-  if (!report) return [];
+  if (!report) return EMPTY_OVERLAY_DRAWINGS;
   const out: OverlayDrawing[] = [];
   const standoffZ = report.datumCheck.standoffTopZMM ?? 4.0;
   const boardTopZ = report.datumCheck.boardWorldBoundsMM?.max[2] ?? (standoffZ + 1.6);
@@ -253,7 +256,7 @@ export function buildPcbEnclosureFitOverlayDrawings(report: PcbEnclosureFitRepor
 
 /** Build concise 3D overlay labels for Stage 2 PCB-enclosure fit inspection. */
 export function buildPcbEnclosureFitOverlayLabels(report: PcbEnclosureFitReport | null): PcbFitOverlayLabel[] {
-  if (!report) return [];
+  if (!report) return EMPTY_OVERLAY_LABELS;
   const labels: PcbFitOverlayLabel[] = [];
   const boardTopZ = report.datumCheck.boardWorldBoundsMM?.max[2] ?? ((report.datumCheck.standoffTopZMM ?? 4.0) + 1.6);
 
@@ -325,7 +328,7 @@ function resolveDiffBoardTopWorldZ(diff: PcbRevisionDiffReport): number {
  * (moved holes, moved connectors, and changed component heights in world space).
  */
 export function buildPcbRevisionDiffOverlayDrawings(diff: PcbRevisionDiffReport | null): OverlayDrawing[] {
-  if (!diff || diff.blocked) return [];
+  if (!diff || diff.blocked) return EMPTY_OVERLAY_DRAWINGS;
   const out: OverlayDrawing[] = [];
   const topZ = resolveDiffBoardTopWorldZ(diff);
 
@@ -409,7 +412,7 @@ export function buildPcbRevisionDiffOverlayDrawings(diff: PcbRevisionDiffReport 
 
 /** Build concise 3D diff labels for moved holes, moved connectors, and changed component heights. */
 export function buildPcbRevisionDiffOverlayLabels(diff: PcbRevisionDiffReport | null): PcbFitOverlayLabel[] {
-  if (!diff || diff.blocked) return [];
+  if (!diff || diff.blocked) return EMPTY_OVERLAY_LABELS;
   const labels: PcbFitOverlayLabel[] = [];
   const topZ = resolveDiffBoardTopWorldZ(diff);
 

@@ -148,10 +148,20 @@ export interface DomainStarterAction {
   readonly label: string;
 }
 
+const MOUNT_ROWS_REQUIRED = {
+  ok: false as const,
+  reason: 'Load your mount rows first (Library panel, MOUNTS): none is built in.',
+};
+const STARTER_SHEET_PROFILE: DomainStarterAction = { commandId: 'sheet-profile', label: 'Create Sheet profile' };
+const STARTER_SUBD_BOX: DomainStarterAction = { commandId: 'subd-box', label: 'Create SubD box' };
+const STARTER_HOLLOW: DomainStarterAction = { commandId: 'hollow', label: 'Hollow part first' };
+const STARTER_FRAME: DomainStarterAction = { commandId: 'frame', label: 'Create Frame first' };
+const STARTER_SHAFT: DomainStarterAction = { commandId: 'shaft', label: 'Create Shaft first' };
+
 /** Studio-level command availability, adding library gating for Mount so the ribbon and 1-click starter catalog match Bearing/Drives/Fastener. */
 export function studioCommandAvailability(cmd: Command, ctx: Ctx): { ok: true } | { ok: false; reason: string } {
   if (cmd.id === 'mount' && !(ctx.doc.mounts?.rows?.length)) {
-    return { ok: false, reason: 'Load your mount rows first (Library panel, MOUNTS): none is built in.' };
+    return MOUNT_ROWS_REQUIRED;
   }
   return cmd.available(ctx);
 }
@@ -164,16 +174,16 @@ export function starterCommandForPrereq(commandId: string, rawReason: string, do
       || commandId === 'sheet-bead' || commandId === 'sheet-louver' || commandId === 'sheet-dimple' || commandId === 'sheet-perforate')
     && /\bsheet\b/.test(lower)
   ) {
-    return { commandId: 'sheet-profile', label: 'Create Sheet profile' };
+    return STARTER_SHEET_PROFILE;
   }
   if (commandId === 'subd-edit' && /\bsubd\b/.test(lower)) {
-    return { commandId: 'subd-box', label: 'Create SubD box' };
+    return STARTER_SUBD_BOX;
   }
   if (commandId === 'lattice' && /\bhollow\b/.test(lower)) {
-    return { commandId: 'hollow', label: 'Hollow part first' };
+    return STARTER_HOLLOW;
   }
   if ((commandId === 'gusset' || commandId === 'end-cap' || commandId === 'weld-bead') && /\bframe\b/.test(lower)) {
-    return { commandId: 'frame', label: 'Create Frame first' };
+    return STARTER_FRAME;
   }
   if (
     (commandId === 'key' || commandId === 'retaining-ring' || commandId === 'pin')
@@ -181,7 +191,7 @@ export function starterCommandForPrereq(commandId: string, rawReason: string, do
     && !/\bhas no\b/.test(lower)
     && !(doc?.nodes.some(n => n.kind === 'shaft' && !n.suppressed))
   ) {
-    return { commandId: 'shaft', label: 'Create Shaft first' };
+    return STARTER_SHAFT;
   }
   return null;
 }
