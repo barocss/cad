@@ -1576,3 +1576,21 @@ export type { SideTags } from './document/side-names.js';
 
 export { queryFaces, queryEdges, queryVertices, evaluateTopologyQuery, FaceQuery, EdgeQuery, VertexQuery } from './brep/topology-query.js';
 export type { AxisName, SignedAxisName, AxisSpec, FaceSurfaceFilter, EdgeCurveKind, EdgeConvexity, QueriedFace, QueriedEdge, QueriedVertex, TopologyQuerySpec } from './brep/topology-query.js';
+
+export {
+  analyzeGcsDofNullspace,
+  type GcsPointFreedom2,
+  type GcsCircleFreedom2,
+  type GcsNullspaceMode2,
+  type GcsDofNullspaceReport2,
+} from './sketch/gcs-2d.js';
+export {
+  auditBrepContract,
+  assertBrepContract,
+  type BrepContractAuditOptions,
+  type BrepEulerAudit,
+  type SilentToleranceGrowthEntry,
+  type ToleranceLedgerAudit,
+  type GeometryGapAudit,
+  type BrepContractAuditReport,
+} from './brep/topology-contract-audit.js';

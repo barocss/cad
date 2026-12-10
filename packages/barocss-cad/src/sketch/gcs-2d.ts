@@ -897,3 +897,246 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     underConstrainedPointIds,
   };
 }
+
+// ---- SolveSpace-style Exact Jacobian Nullspace Free-DOF Analysis (#2192 Item 2) --------------------------------------
+
+export interface GcsPointFreedom2 {
+  readonly pointId: string;
+  readonly status: 'fixed' | 'fully-constrained' | 'under-constrained';
+  /** Exact instantaneous point freedom: 0 (locked), 1 (slides along 1D curve/line), or 2 (free in 2D plane). */
+  readonly freeDof: 0 | 1 | 2;
+  /** Orthonormal unit direction vector(s) [dx, dy] spanning the point's instantaneous free motion subspace. */
+  readonly freeDirections: readonly (readonly [number, number])[];
+}
+
+export interface GcsCircleFreedom2 {
+  readonly circleId: string;
+  readonly radiusConstrained: boolean;
+}
+
+export interface GcsNullspaceMode2 {
+  readonly modeIndex: number;
+  readonly pointMotions: Readonly<Record<string, readonly [number, number]>>;
+  readonly circleRadiusDeltas: Readonly<Record<string, number>>;
+  readonly arcRadiusDeltas: Readonly<Record<string, number>>;
+}
+
+export interface GcsDofNullspaceReport2 {
+  readonly solved: GcsSolveResult2;
+  readonly totalVars: number;
+  readonly equationCount: number;
+  readonly rank: number;
+  readonly dof: number;
+  readonly pointStates: readonly GcsPointFreedom2[];
+  readonly circleStates: readonly GcsCircleFreedom2[];
+  readonly arcStates: readonly GcsCircleFreedom2[];
+  /** Exact list of under-constrained point IDs derived from true Jacobian nullspace (no QR-pivot false negatives). */
+  readonly trueUnderConstrainedPointIds: readonly string[];
+  /** Exact list of fully-constrained (non-fixed) point IDs. */
+  readonly fullyConstrainedPointIds: readonly string[];
+  /** Orthonormal nullspace basis modes (each satisfies J * v = 0). */
+  readonly nullspaceModes: readonly GcsNullspaceMode2[];
+}
+
+/**
+ * Compute an exact orthonormal basis for the nullspace of an m x n matrix J (J * v = 0)
+ * via Gauss-Jordan Reduced Row Echelon Form with partial pivoting + Modified Gram-Schmidt.
+ */
+function computeMatrixNullspace(rows: readonly (readonly number[])[], cols: number, relTol = 1e-8): {
+  readonly rank: number;
+  readonly basis: readonly (readonly number[])[];
+} {
+  if (cols === 0) return { rank: 0, basis: [] };
+  const m = rows.length;
+  if (m === 0) {
+    // All columns are free -> standard Euclidean basis
+    const eye = Array.from({ length: cols }, (_, i) => {
+      const v = new Array<number>(cols).fill(0);
+      v[i] = 1;
+      return v;
+    });
+    return { rank: 0, basis: eye };
+  }
+
+  const A = rows.map(r => r.slice());
+  let maxEntry = 0;
+  for (let i = 0; i < m; i++) for (let j = 0; j < cols; j++) maxEntry = Math.max(maxEntry, Math.abs(A[i][j]));
+  const eps = Math.max(1e-12, maxEntry * relTol);
+
+  const pivotCols: number[] = [];
+  let r = 0;
+  for (let c = 0; c < cols && r < m; c++) {
+    let piv = r;
+    let best = Math.abs(A[r][c]);
+    for (let i = r + 1; i < m; i++) {
+      const v = Math.abs(A[i][c]);
+      if (v > best) { best = v; piv = i; }
+    }
+    if (best <= eps) continue;
+    if (piv !== r) { const tmp = A[r]; A[r] = A[piv]; A[piv] = tmp; }
+    const diag = A[r][c];
+    for (let j = c; j < cols; j++) A[r][j] /= diag;
+    for (let i = 0; i < m; i++) {
+      if (i === r) continue;
+      const f = A[i][c];
+      if (Math.abs(f) <= 1e-18) continue;
+      for (let j = c; j < cols; j++) A[i][j] -= f * A[r][j];
+    }
+    pivotCols.push(c);
+    r++;
+  }
+
+  const pivotSet = new Set(pivotCols);
+  const freeCols: number[] = [];
+  for (let c = 0; c < cols; c++) if (!pivotSet.has(c)) freeCols.push(c);
+
+  // Build exact nullspace vectors (one per free column) and orthonormalize via Modified Gram-Schmidt
+  const raw: number[][] = freeCols.map(fc => {
+    const v = new Array<number>(cols).fill(0);
+    v[fc] = 1;
+    for (let pr = 0; pr < pivotCols.length; pr++) {
+      v[pivotCols[pr]] = -A[pr][fc];
+    }
+    return v;
+  });
+
+  const ortho: number[][] = [];
+  for (const vec of raw) {
+    const v = vec.slice();
+    for (const q of ortho) {
+      let d = 0;
+      for (let i = 0; i < cols; i++) d += v[i] * q[i];
+      for (let i = 0; i < cols; i++) v[i] -= d * q[i];
+    }
+    let norm = 0;
+    for (let i = 0; i < cols; i++) norm += v[i] * v[i];
+    norm = Math.sqrt(norm);
+    if (norm > 1e-10) {
+      for (let i = 0; i < cols; i++) v[i] /= norm;
+      ortho.push(v);
+    }
+  }
+
+  return { rank: pivotCols.length, basis: ortho };
+}
+
+/**
+ * SolveSpace-style exact Jacobian Nullspace DoF decomposition for a 2D sketch (#2192 Item 2).
+ * Computes exact per-point 0/1/2 DOF classification, exact 1D/2D free-motion tangent directions,
+ * circle/arc radius freedom, and orthonormal nullspace deformation modes without QR-pivot false negatives.
+ */
+export function analyzeGcsDofNullspace(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsDofNullspaceReport2 {
+  const solved = solveGcs2D(sketch, options);
+  const solvedSketch: GcsSketch2 = {
+    ...sketch,
+    points: solved.points,
+    circles: solved.circles,
+    arcs: solved.arcs,
+  };
+  const { layout, x0: x } = buildLayout(solvedSketch);
+  const rows = evalConstraints(solvedSketch.constraints, layout, x);
+  const J: number[][] = rows.map(row => {
+    const jRow = new Array<number>(layout.varCount).fill(0);
+    for (const [idx, val] of row.terms) jRow[idx] += val;
+    return jRow;
+  });
+
+  const { rank, basis } = computeMatrixNullspace(J, layout.varCount);
+  const dof = basis.length;
+  const FREE_TOL = 1e-6;
+
+  const pointStates: GcsPointFreedom2[] = [];
+  const trueUnderConstrainedPointIds: string[] = [];
+  const fullyConstrainedPointIds: string[] = [];
+
+  for (const pt of solvedSketch.points) {
+    if (pt.fixed) {
+      pointStates.push({ pointId: pt.id, status: 'fixed', freeDof: 0, freeDirections: [] });
+      continue;
+    }
+    const ix = layout.ptX.get(pt.id);
+    if (ix === undefined) {
+      pointStates.push({ pointId: pt.id, status: 'fixed', freeDof: 0, freeDirections: [] });
+      continue;
+    }
+    // Extract 2D displacement vectors [dx, dy] across all nullspace basis modes and find 2D subspace rank
+    const vecs: [number, number][] = [];
+    for (const v of basis) {
+      const dx = v[ix], dy = v[ix + 1];
+      if (Math.hypot(dx, dy) > FREE_TOL) vecs.push([dx, dy]);
+    }
+    if (vecs.length === 0) {
+      pointStates.push({ pointId: pt.id, status: 'fully-constrained', freeDof: 0, freeDirections: [] });
+      fullyConstrainedPointIds.push(pt.id);
+      continue;
+    }
+    // Orthonormalize 2D span of vecs
+    const dirs: [number, number][] = [];
+    for (const [vx, vy] of vecs) {
+      let ux = vx, uy = vy;
+      for (const [qx, qy] of dirs) {
+        const d = ux * qx + uy * qy;
+        ux -= d * qx;
+        uy -= d * qy;
+      }
+      const l = Math.hypot(ux, uy);
+      if (l > FREE_TOL) {
+        dirs.push([ux / l, uy / l]);
+        if (dirs.length === 2) break;
+      }
+    }
+    const freeDof = (dirs.length >= 2 ? 2 : dirs.length === 1 ? 1 : 0) as 0 | 1 | 2;
+    if (freeDof === 0) {
+      pointStates.push({ pointId: pt.id, status: 'fully-constrained', freeDof: 0, freeDirections: [] });
+      fullyConstrainedPointIds.push(pt.id);
+    } else {
+      pointStates.push({ pointId: pt.id, status: 'under-constrained', freeDof, freeDirections: dirs });
+      trueUnderConstrainedPointIds.push(pt.id);
+    }
+  }
+
+  const circleStates: GcsCircleFreedom2[] = (solvedSketch.circles ?? []).map(c => {
+    const ir = layout.circR.get(c.id);
+    if (ir === undefined) return { circleId: c.id, radiusConstrained: true };
+    const free = basis.some(v => Math.abs(v[ir]) > FREE_TOL);
+    return { circleId: c.id, radiusConstrained: !free };
+  });
+
+  const arcStates: GcsCircleFreedom2[] = (solvedSketch.arcs ?? []).map(a => {
+    const ir = layout.arcR.get(a.id);
+    if (ir === undefined) return { circleId: a.id, radiusConstrained: true };
+    const free = basis.some(v => Math.abs(v[ir]) > FREE_TOL);
+    return { circleId: a.id, radiusConstrained: !free };
+  });
+
+  const nullspaceModes: GcsNullspaceMode2[] = basis.map((v, modeIndex) => {
+    const pointMotions: Record<string, readonly [number, number]> = {};
+    for (const [pid, ix] of layout.ptX) {
+      const dx = v[ix], dy = v[ix + 1];
+      if (Math.hypot(dx, dy) > FREE_TOL) pointMotions[pid] = [dx, dy];
+    }
+    const circleRadiusDeltas: Record<string, number> = {};
+    for (const [cid, ir] of layout.circR) {
+      if (Math.abs(v[ir]) > FREE_TOL) circleRadiusDeltas[cid] = v[ir];
+    }
+    const arcRadiusDeltas: Record<string, number> = {};
+    for (const [aid, ir] of layout.arcR) {
+      if (Math.abs(v[ir]) > FREE_TOL) arcRadiusDeltas[aid] = v[ir];
+    }
+    return { modeIndex, pointMotions, circleRadiusDeltas, arcRadiusDeltas };
+  });
+
+  return {
+    solved,
+    totalVars: layout.varCount,
+    equationCount: rows.length,
+    rank,
+    dof,
+    pointStates,
+    circleStates,
+    arcStates,
+    trueUnderConstrainedPointIds,
+    fullyConstrainedPointIds,
+    nullspaceModes,
+  };
+}
