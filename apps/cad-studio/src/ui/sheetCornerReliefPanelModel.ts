@@ -38,7 +38,7 @@ export const CONTOUR_PROFILE_PRESETS: readonly {
   },
   {
     id: 'hat-section',
-    label: 'Hat Section (4 Bends)',
+    label: 'Hat (4 Bends)',
     path: [
       [0, 0],
       [18, 0],

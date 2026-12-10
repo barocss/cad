@@ -6,7 +6,7 @@ import {
   type MeshMaterialDiagnostic,
 } from '@barocss/gpu';
 
-export type GpuMatFrustumMode = 'material-dsl' | 'frustum-cull';
+export type GpuMatFrustumMode = 'material-dsl' | 'frustum-cull' | 'curve-uv01';
 export type MaterialDslPresetId = 'cobalt-anodized' | 'brushed-alloy' | 'error-demo';
 
 export const MATERIAL_DSL_PRESETS: readonly {
