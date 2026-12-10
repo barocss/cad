@@ -597,3 +597,17 @@ export {
   type EngineeringStageStats,
   type EngineeringTopologyPick,
 } from './api/engineering-sdk.js';
+export {
+  packBvh,
+  ACCESS_DIRECTIONS,
+  accessSampleSet,
+  cpuAccessMasks,
+  gpuAccessMasks,
+  accessByTriangle,
+  clearanceCentroids,
+  cpuClearance,
+  gpuClearance,
+  type PackedBvh,
+  type AccessSamples,
+  type ClearanceResult,
+} from './compute/index.js';

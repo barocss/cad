@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
+import { LiveGpuDfmSection } from './LiveGpuDfmSection';
 
 export interface GpuEngineShowcaseLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type GpuShowcaseTab = 'gpu-driven' | 'class-a-dfm' | 'multiphysics' | 'digital-twin' | 'xr-bim';
+type GpuShowcaseTab = 'live-doc-dfm' | 'gpu-driven' | 'class-a-dfm' | 'multiphysics' | 'digital-twin' | 'xr-bim';
 type MultiphysicsKind = 'fdtd' | 'lbm' | 'optics' | 'nvh';
 
 interface GpuDrivenSnapshot {
@@ -529,6 +530,7 @@ async function runXrBimShowcase(): Promise<XrBimSnapshot> {
 }
 
 const TABS: readonly { readonly id: GpuShowcaseTab; readonly label: string }[] = [
+  { id: 'live-doc-dfm', label: 'Live Doc DFM' },
   { id: 'gpu-driven', label: '10k GPU-Driven' },
   { id: 'class-a-dfm', label: 'Class-A & DFM' },
   { id: 'multiphysics', label: 'Multiphysics' },
@@ -536,8 +538,8 @@ const TABS: readonly { readonly id: GpuShowcaseTab; readonly label: string }[] =
   { id: 'xr-bim', label: 'WebXR & BIM' },
 ];
 
-export function GpuEngineShowcaseLabPanel(_props: GpuEngineShowcaseLabPanelProps) {
-  const [tab, setTab] = useState<GpuShowcaseTab>('gpu-driven');
+export function GpuEngineShowcaseLabPanel({ doc }: GpuEngineShowcaseLabPanelProps) {
+  const [tab, setTab] = useState<GpuShowcaseTab>('live-doc-dfm');
   const [physicsKind, setPhysicsKind] = useState<MultiphysicsKind>('fdtd');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -605,6 +607,8 @@ export function GpuEngineShowcaseLabPanel(_props: GpuEngineShowcaseLabPanelProps
 
       {busy && <div className="muted small">Running live WebGPU engine module…</div>}
       {error && <div role="alert" className="diag">{error}</div>}
+
+      {tab === 'live-doc-dfm' && <LiveGpuDfmSection doc={doc} />}
 
       {tab === 'gpu-driven' && gpuDriven && (
         <div data-gpu-showcase-view="gpu-driven">
