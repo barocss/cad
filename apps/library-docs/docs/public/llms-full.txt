@@ -15267,7 +15267,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[INVALID_DOCUMENT]` | `core/error-codes.ts (declared)` | — |
 | `[INVALID_FORMAT]` | `core/error-codes.ts (declared)` | — |
 | `[INVALID_HEADER]` | `core/error-codes.ts (declared)` | — |
-| `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `features`, `part` | … must be a finite [x, y, z] point. |
+| `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `features` | … must be a finite [x, y, z] point. |
 | `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[ISO]` | `core/error-codes.ts (declared)` | — |
 | `[JOINERY_IN_PIECES]` | `core/error-codes.ts (declared)` | — |
@@ -15284,7 +15284,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[LOFT]` | `core/error-codes.ts (declared)` | — |
 | `[MASS]` | `core/error-codes.ts (declared)` | — |
 | `[MATERIAL]` | `core/error-codes.ts (declared)` | — |
-| `[MATE_INCOMPATIBLE]` | `core/error-codes.ts (declared)`, `part` | … is straight: a worm's wheel is helical, at the worm's lead angle |
+| `[MATE_INCOMPATIBLE]` | `core/error-codes.ts (declared)` | — |
 | `[MATRIX]` | `core/error-codes.ts (declared)` | — |
 | `[MEMBERS_CLASH]` | `core/error-codes.ts (declared)` | — |
 | `[MEMBER_DUPLICATE]` | `core/error-codes.ts (declared)` | — |
@@ -15440,9 +15440,9 @@ when it is raised. A code raised in several places has more messages than the on
 | `[TANGENT_PLANE_SURFACE]` | `core/error-codes.ts (declared)`, `features` | Tangent plane requires a cylindrical, conical, or spherical face; '…' is …. |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |
 | `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
-| `[THREAD_FLANK_ANGLE]` | `core/error-codes.ts (declared)`, `machine`, `part` | flankAngleDeg …° makes root diameter non-positive for diameter … and pitch … |
-| `[THREAD_START_OFFSET]` | `core/error-codes.ts (declared)`, `machine`, `part` | startOffset must be a non-negative finite number |
-| `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `machine`, `part` | invalid ISO metric tolerance class "…" |
+| `[THREAD_FLANK_ANGLE]` | `core/error-codes.ts (declared)`, `features`, `part` | flankAngleDeg …° makes root diameter non-positive for diameter … and pitch … |
+| `[THREAD_START_OFFSET]` | `core/error-codes.ts (declared)`, `features`, `part` | startOffset must be a non-negative finite number |
+| `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `features`, `part` | invalid ISO metric tolerance class "…" |
 | `[THREE_POINT_PLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Three-point plane requires three distinct points. |
 | `[THREE_POINT_PLANE_COLLINEAR]` | `core/error-codes.ts (declared)`, `features` | Three points are collinear and do not define a unique plane. |
 | `[TOLERANCE]` | `core/error-codes.ts (declared)` | — |
