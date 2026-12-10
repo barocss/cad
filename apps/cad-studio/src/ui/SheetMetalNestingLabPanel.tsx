@@ -25,6 +25,7 @@ import {
   runSheetDeepDrawCalculation,
   runSheetSpringbackCalculation,
 } from './sheetFormingPanelModel';
+import { LiveSheetNestSection } from './LiveSheetNestSection';
 import { PressBrakeSeqSection } from './PressBrakeSeqSection';
 
 export interface SheetMetalNestingLabPanelProps {
@@ -33,9 +34,11 @@ export interface SheetMetalNestingLabPanelProps {
 }
 
 type SheetLabTab = 'nesting' | 'springback' | 'deep-draw' | 'press-brake';
+type NestSubMode = 'enclosure' | 'live-nest';
 
 export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPanelProps) {
   const [tab, setTab] = useState<SheetLabTab>('nesting');
+  const [nestSubMode, setNestSubMode] = useState<NestSubMode>('enclosure');
   const [preset, setPreset] = useState<SheetEnclosurePreset>(SHEET_ENCLOSURE_PRESETS[0]);
   const [report, setReport] = useState<SheetMetalNestingStressReport | null>(null);
 
@@ -136,6 +139,30 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
 
       {tab === 'nesting' ? (
         <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={nestSubMode === 'enclosure' ? 'secondary' : 'outline'}
+              onClick={() => setNestSubMode('enclosure')}
+              data-cad-tab="sheet-nest-enclosure"
+            >
+              Enclosure Kit
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={nestSubMode === 'live-nest' ? 'secondary' : 'outline'}
+              onClick={() => setNestSubMode('live-nest')}
+              data-cad-tab="sheet-nest-live"
+            >
+              Live 2D Nest
+            </Button>
+          </div>
+          {nestSubMode === 'live-nest' ? (
+            <LiveSheetNestSection />
+          ) : (
+        <div className="flex flex-col gap-2">
           <div className="block-title">SHEET METAL RELIEF &amp; 2D NESTING</div>
           <div className="kv">
             <span>Alloy &amp; K-Factor</span>
@@ -200,6 +227,8 @@ export function SheetMetalNestingLabPanel({ onCommit }: SheetMetalNestingLabPane
                 {report.qualified ? 'QUALIFIED' : 'FAILED'} · {report.summary}
               </span>
             </div>
+          )}
+        </div>
           )}
         </div>
       ) : tab === 'springback' ? (
