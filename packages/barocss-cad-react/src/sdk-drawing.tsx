@@ -305,7 +305,7 @@ function faceHitKey(hit: CadDrawingFaceHit | null): string | null {
  * Embeds a precision 2D HLR engineering drawing SVG rendered by `@barocss/cad-projection`,
  * with optional interactive click and hover event delegation over semantic SVG entities.
  */
-export const CadDrawing = React.memo(function CadDrawing({
+export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = React.memo(function CadDrawing({
   snapshot,
   brep,
   breps,

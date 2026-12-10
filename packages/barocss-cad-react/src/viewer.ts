@@ -16,10 +16,10 @@ export class ExistingViewerHost implements ExistingViewerSink {
       this.controls.push(viewer.attachKeyboardControls());
     } catch (error) { this.dispose(); throw error; }
   }
-  static async create(canvas: HTMLCanvasElement) {
+  static async create(canvas: HTMLCanvasElement): Promise<ExistingViewerHost> {
     return new ExistingViewerHost(await createViewer(canvas, { mmToSceneUnit: 0.01, background: [0.94, 0.95, 0.97] }));
   }
-  async show(bodies: readonly BodyResult[], owner: Owner, stillCurrent: () => boolean) {
+  async show(bodies: readonly BodyResult[], owner: Owner, stillCurrent: () => boolean): Promise<void> {
     if (this.disposed || !stillCurrent()) return;
     // This is the sole new Viewer boundary. No GPU-core imports or camera/render loop here.
     this.viewer.loadDisplayMeshes({ version: 0, sourceFrame: 'right-handed-z-up', sourceUnit: 'mm',
@@ -58,7 +58,7 @@ export class ExistingViewerHost implements ExistingViewerSink {
           vertices: body.positions.length / 3, triangles: body.indices.length / 3 })) } : null,
       mountedOwner: this.mountedOwner, frameOwner: this.frameOwner, pixels: this.pixels ? { ...this.pixels } : null };
   }
-  dispose() {
+  dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     const failures: unknown[]=[];

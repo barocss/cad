@@ -45,7 +45,7 @@ function formatParamDisplay(entry: CadParameterEntry): string {
 /**
  * Accessible, zero-CSS-dependency parametric slider panel bound to `useCadParameters`.
  */
-export const CadParameterPanel = React.memo(function CadParameterPanel({
+export const CadParameterPanel: React.NamedExoticComponent<CadParameterPanelProps> = React.memo(function CadParameterPanel({
   parameters,
   title = 'Parameters',
   disabled = false,
@@ -466,7 +466,7 @@ function CadEmbedInner({
  * sources, automatic WebGPU → 2D HLR fallback, interactive view switching, live parameter
  * sliders, and built-in `<CadErrorBoundary>` isolation.
  */
-export const CadEmbed = React.memo(function CadEmbed(props: CadEmbedProps): React.ReactElement {
+export const CadEmbed: React.NamedExoticComponent<CadEmbedProps> = React.memo(function CadEmbed(props: CadEmbedProps): React.ReactElement {
   return (
     <CadErrorBoundary>
       <CadEmbedInner {...props} />

@@ -258,7 +258,7 @@ function toError(cause: unknown): Error {
  * container resize tracking, display-mesh updates, auto-fit, declarative picking,
  * graceful 2D HLR fallback when WebGPU is unavailable, and cleanup on unmount.
  */
-export const CadViewport = React.memo(function CadViewport({
+export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.memo(function CadViewport({
   snapshot,
   meshes,
   tessellationOptions,
