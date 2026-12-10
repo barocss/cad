@@ -61,6 +61,10 @@
     "./mechanical": {
       "types": "./src/mechanical.ts",
       "import": "./src/mechanical.ts"
+    },
+    "./structural": {
+      "types": "./src/structural.ts",
+      "import": "./src/structural.ts"
     }
   },
   "publishConfig": {
@@ -111,6 +115,10 @@
       "./mechanical": {
         "types": "./dist/mechanical.d.ts",
         "import": "./dist/mechanical.js"
+      },
+      "./structural": {
+        "types": "./dist/structural.d.ts",
+        "import": "./dist/structural.js"
       }
     }
   },

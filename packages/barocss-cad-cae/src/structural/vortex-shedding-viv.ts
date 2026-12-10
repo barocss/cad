@@ -1,0 +1,117 @@
+// #2398 Wave 24 Item 1: Vortex-Induced Vibration (VIV) & Strouhal Vortex-Shedding Analyzer (ASME PTC 19.3 / Blevins)
+
+export type VivLockInStatus = 'safe' | 'inline-lockin-risk' | 'crossflow-lockin-risk';
+
+export interface VortexSheddingVivInput {
+  /** Cylinder outer diameter D in meters. */
+  readonly diameterM: number;
+  /** Exposed span length L in flow in meters. */
+  readonly exposedLengthM: number;
+  /** Fundamental structural natural frequency f_n in Hz. */
+  readonly naturalFrequencyHz: number;
+  /** Structural mass per unit length m_s in kg/m (dry mass excluding fluid added mass). */
+  readonly structuralMassPerLengthKgM: number;
+  /** Structural damping ratio zeta (default 0.005 steel structure; ~0.002 machined thermowell). */
+  readonly dampingRatio?: number;
+  /** Free-stream fluid velocity U in m/s. */
+  readonly flowVelocityMs: number;
+  /** Fluid density rho in kg/m^3 (default 1.225 kg/m^3 air, 998.2 water). */
+  readonly fluidDensityKgM3: number;
+  /** Fluid dynamic viscosity mu in Pa*s (default 1.81e-5 Pa*s air). */
+  readonly dynamicViscosityPaS?: number;
+  /** Strouhal number St (default 0.20 subcritical circular cylinder). */
+  readonly strouhalNumber?: number;
+  /** Steady drag coefficient C_D (default 1.2 subcritical circular cylinder). */
+  readonly dragCoeff?: number;
+  /** Added-mass coefficient C_a for displaced fluid (default 1.0 circular cylinder). */
+  readonly addedMassCoeff?: number;
+}
+
+export interface VortexSheddingVivResult {
+  readonly reynoldsNumber: number;
+  readonly sheddingFrequencyHz: number;
+  readonly frequencyRatioFsOverFn: number;
+  readonly reducedVelocityUr: number;
+  readonly effectiveMassPerLengthKgM: number;
+  readonly scrutonNumber: number;
+  readonly steadyDragForcePerLengthNM: number;
+  readonly totalSteadyDragForceN: number;
+  readonly resonantCrossFlowAmplitudeOverD: number;
+  readonly resonantCrossFlowAmplitudeMm: number;
+  readonly lockInStatus: VivLockInStatus;
+  readonly asmeFrequencySafe: boolean;
+}
+
+/**
+ * Evaluates vortex-induced vibration (VIV) of a circular cylinder (thermowell, mast, riser, pipe)
+ * in cross-flow per Blevins & ASME PTC 19.3 TW: Strouhal shedding frequency, reduced velocity,
+ * Scruton mass-damping stability parameter, Griffin resonant amplitude, and lock-in safety.
+ */
+export function analyzeVortexSheddingViv(
+  input: VortexSheddingVivInput,
+): VortexSheddingVivResult {
+  const D = input.diameterM;
+  const L = input.exposedLengthM;
+  const fn = input.naturalFrequencyHz;
+  const U = input.flowVelocityMs;
+  const rho = input.fluidDensityKgM3;
+
+  if (D <= 0 || L <= 0 || fn <= 0 || U <= 0 || rho <= 0 || input.structuralMassPerLengthKgM <= 0) {
+    throw new Error('Diameter, length, naturalFrequencyHz, flowVelocityMs, fluidDensityKgM3, and mass must be positive.');
+  }
+
+  const zeta = input.dampingRatio ?? 0.005;
+  const mu = input.dynamicViscosityPaS ?? 1.81e-5;
+  const st = input.strouhalNumber ?? 0.2;
+  const cd = input.dragCoeff ?? 1.2;
+  const ca = input.addedMassCoeff ?? 1.0;
+
+  if (zeta <= 0 || mu <= 0 || st <= 0) {
+    throw new Error('dampingRatio, dynamicViscosityPaS, and strouhalNumber must be positive.');
+  }
+
+  const reynoldsNumber = (rho * U * D) / mu;
+  const sheddingFrequencyHz = (st * U) / D;
+  const frequencyRatioFsOverFn = sheddingFrequencyHz / fn;
+  const reducedVelocityUr = U / (fn * D);
+
+  const addedMassPerLength = ca * rho * (Math.PI * D * D) / 4;
+  const effectiveMassPerLengthKgM = input.structuralMassPerLengthKgM + addedMassPerLength;
+
+  // Scruton number Sc = 4*pi*m_eff*zeta / (rho * D^2)
+  const scrutonNumber = (4 * Math.PI * effectiveMassPerLengthKgM * zeta) / (rho * D * D);
+
+  const steadyDragForcePerLengthNM = 0.5 * rho * U * U * D * cd;
+  const totalSteadyDragForceN = steadyDragForcePerLengthNM * L;
+
+  // Blevins / Griffin cross-flow lock-in peak amplitude ratio A_y / D
+  const sg = 2 * Math.PI * st * st * scrutonNumber;
+  const resonantCrossFlowAmplitudeOverD = 1.29 / Math.pow(1 + 0.43 * sg, 3.35);
+  const resonantCrossFlowAmplitudeMm = resonantCrossFlowAmplitudeOverD * D * 1000;
+
+  let lockInStatus: VivLockInStatus = 'safe';
+  if (frequencyRatioFsOverFn >= 0.8 && frequencyRatioFsOverFn <= 1.25) {
+    lockInStatus = 'crossflow-lockin-risk';
+  } else if (frequencyRatioFsOverFn >= 0.4 && frequencyRatioFsOverFn < 0.8 && scrutonNumber < 2.5) {
+    lockInStatus = 'inline-lockin-risk';
+  }
+
+  // ASME PTC 19.3 TW conservative criterion: f_s / f_n < 0.8 (and < 0.4 if low Scruton damping)
+  const asmeFrequencySafe =
+    frequencyRatioFsOverFn < 0.8 && (frequencyRatioFsOverFn < 0.4 || scrutonNumber >= 2.5);
+
+  return {
+    reynoldsNumber,
+    sheddingFrequencyHz,
+    frequencyRatioFsOverFn,
+    reducedVelocityUr,
+    effectiveMassPerLengthKgM,
+    scrutonNumber,
+    steadyDragForcePerLengthNM,
+    totalSteadyDragForceN,
+    resonantCrossFlowAmplitudeOverD,
+    resonantCrossFlowAmplitudeMm,
+    lockInStatus,
+    asmeFrequencySafe,
+  };
+}

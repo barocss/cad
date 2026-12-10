@@ -1,0 +1,387 @@
+// Wave 17 Item 2 (#2356): Thin-Walled Closed Single-Cell & Multi-Cell Bredt-Batho Torsion
+// and Open-Section Shear Center / St. Venant Torsion Analyzer.
+//
+// Benchmarks CATIA / ANSYS / Megson "Aircraft Structures for Engineering Students" Ch. 18 & Ch. 20.
+
+export type ThinWallPoint2D = readonly [number, number];
+
+export interface SingleCellBredtSpec {
+  /** Ordered 2D midline vertices of the closed thin-walled polygon (mm, >= 3 vertices). */
+  readonly vertices: readonly ThinWallPoint2D[];
+  /** Per-edge wall thicknesses in mm (length === vertices.length), or supply uniformThicknessMM. */
+  readonly wallThicknessesMM?: readonly number[];
+  readonly uniformThicknessMM?: number;
+  /** Applied torsional moment T in N*mm. */
+  readonly torqueNmm: number;
+  /** Shear modulus G in MPa. */
+  readonly shearModulusMPa: number;
+  /** Optional member length L in mm to compute total angle of twist. */
+  readonly lengthMM?: number;
+  /** Optional material shear yield strength S_sy in MPa. */
+  readonly shearYieldMPa?: number;
+}
+
+export interface SingleCellWallResult {
+  readonly wallIndex: number;
+  readonly lengthMM: number;
+  readonly thicknessMM: number;
+  readonly shearStressMPa: number;
+}
+
+export interface SingleCellBredtResult {
+  /** Enclosed midline area A_m in mm^2. */
+  readonly enclosedAreaMM2: number;
+  readonly perimeterMM: number;
+  /** Bredt-Batho contour integral oint (ds / t) (dimensionless). */
+  readonly contourIntegralDsOverT: number;
+  /** Constant closed-cell shear flow q = T / (2 * A_m) in N/mm. */
+  readonly shearFlowNPerMM: number;
+  /** Bredt-Batho torsional constant J = 4 * A_m^2 / oint(ds/t) in mm^4. */
+  readonly torsionalConstantJMM4: number;
+  /** Rate of twist theta' = T / (G * J) in rad/mm. */
+  readonly twistRateRadPerMM: number;
+  /** Total twist angle over lengthMM in degrees (if lengthMM supplied). */
+  readonly totalTwistDeg?: number;
+  readonly maxShearStressMPa: number;
+  readonly shearSafetyFactor: number;
+  readonly walls: readonly SingleCellWallResult[];
+}
+
+/**
+ * Evaluates a closed single-cell thin-walled section (box beam, wing D-spar, tube)
+ * using exact Bredt-Batho shear flow, torsional constant J, and twist rate equations.
+ */
+export function analyzeSingleCellBredtTorsion(
+  spec: SingleCellBredtSpec,
+): SingleCellBredtResult {
+  const n = spec.vertices.length;
+  if (n < 3) throw new Error('SingleCellBredtSpec requires at least 3 polygon vertices.');
+  if (!(spec.shearModulusMPa > 0)) throw new Error('shearModulusMPa must be positive.');
+
+  let area2 = 0;
+  let perimeterMM = 0;
+  let contourIntegral = 0;
+  const lengths: number[] = [];
+  const thicknesses: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const p0 = spec.vertices[i];
+    const p1 = spec.vertices[(i + 1) % n];
+    area2 += p0[0] * p1[1] - p1[0] * p0[1];
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    if (!(len > 1e-12)) throw new Error(`Zero-length wall segment at index ${i}.`);
+    const t = spec.wallThicknessesMM ? spec.wallThicknessesMM[i] : spec.uniformThicknessMM;
+    if (!(t !== undefined && t > 0)) {
+      throw new Error('Every wall segment requires a strictly positive thickness.');
+    }
+    lengths.push(len);
+    thicknesses.push(t);
+    perimeterMM += len;
+    contourIntegral += len / t;
+  }
+
+  const enclosedAreaMM2 = 0.5 * Math.abs(area2);
+  if (!(enclosedAreaMM2 > 1e-9)) {
+    throw new Error('Closed cell midline polygon must enclose positive area.');
+  }
+
+  const q = spec.torqueNmm / (2 * enclosedAreaMM2);
+  const J = (4 * enclosedAreaMM2 * enclosedAreaMM2) / contourIntegral;
+  const twistRate = spec.torqueNmm / (spec.shearModulusMPa * J);
+
+  let maxShearStressMPa = 0;
+  const walls: SingleCellWallResult[] = [];
+  for (let i = 0; i < n; i++) {
+    const tau = Math.abs(q) / thicknesses[i];
+    if (tau > maxShearStressMPa) maxShearStressMPa = tau;
+    walls.push({
+      wallIndex: i,
+      lengthMM: lengths[i],
+      thicknessMM: thicknesses[i],
+      shearStressMPa: tau,
+    });
+  }
+
+  const totalTwistDeg = spec.lengthMM !== undefined
+    ? (twistRate * spec.lengthMM * 180) / Math.PI
+    : undefined;
+  const shearSafetyFactor = spec.shearYieldMPa && maxShearStressMPa > 1e-12
+    ? spec.shearYieldMPa / maxShearStressMPa
+    : Infinity;
+
+  return {
+    enclosedAreaMM2,
+    perimeterMM,
+    contourIntegralDsOverT: contourIntegral,
+    shearFlowNPerMM: q,
+    torsionalConstantJMM4: J,
+    twistRateRadPerMM: twistRate,
+    totalTwistDeg,
+    maxShearStressMPa,
+    shearSafetyFactor,
+    walls,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Cell Closed Thin-Walled Wingbox / Extrusion Bredt-Batho Solver
+// ---------------------------------------------------------------------------
+
+export interface MultiCellDefinition {
+  readonly id: string;
+  readonly enclosedAreaMM2: number;
+}
+
+export interface MultiCellWallDefinition {
+  readonly id: string;
+  readonly lengthMM: number;
+  readonly thicknessMM: number;
+  /** Primary cell index (0..N-1) bounded by this wall. */
+  readonly leftCellIndex: number;
+  /** Optional adjacent cell index (0..N-1) if this wall is an internal shared web/spar. */
+  readonly rightCellIndex?: number;
+}
+
+export interface MultiCellBredtSpec {
+  readonly cells: readonly MultiCellDefinition[];
+  readonly walls: readonly MultiCellWallDefinition[];
+  readonly torqueNmm: number;
+  readonly shearModulusMPa: number;
+  readonly lengthMM?: number;
+  readonly shearYieldMPa?: number;
+}
+
+export interface MultiCellWallStressResult {
+  readonly id: string;
+  readonly netShearFlowNPerMM: number;
+  readonly shearStressMPa: number;
+  readonly isSharedWeb: boolean;
+}
+
+export interface MultiCellBredtResult {
+  /** Solved circulatory shear flow q_k (N/mm) in each cell k. */
+  readonly cellShearFlowsNPerMM: readonly { readonly id: string; readonly shearFlowNPerMM: number }[];
+  /** Effective multi-cell torsional constant J_eff = T / (G * theta') in mm^4. */
+  readonly effectiveTorsionalConstantJMM4: number;
+  readonly twistRateRadPerMM: number;
+  readonly totalTwistDeg?: number;
+  readonly wallResults: readonly MultiCellWallStressResult[];
+  readonly maxShearStressMPa: number;
+  readonly governingWallId: string;
+  readonly shearSafetyFactor: number;
+}
+
+function solveLinearSystem(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let maxAbs = Math.abs(M[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(M[r][col]) > maxAbs) {
+        maxAbs = Math.abs(M[r][col]);
+        pivotRow = r;
+      }
+    }
+    if (maxAbs < 1e-18) {
+      throw new Error('Singular multi-cell Bredt-Batho compatibility matrix: check cell/wall connectivity.');
+    }
+    if (pivotRow !== col) {
+      const tmp = M[col];
+      M[col] = M[pivotRow];
+      M[pivotRow] = tmp;
+    }
+    const piv = M[col][col];
+    for (let r = col + 1; r < n; r++) {
+      const f = M[r][col] / piv;
+      for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = M[i][n];
+    for (let j = i + 1; j < n; j++) sum -= M[i][j] * x[j];
+    x[i] = sum / M[i][i];
+  }
+  return x;
+}
+
+/**
+ * Solves exact N-cell closed thin-walled torsion (aircraft wingbox, multi-chamber aluminum
+ * extrusion) via the (N+1)x(N+1) Bredt-Batho twist-compatibility and torque-equilibrium system.
+ */
+export function analyzeMultiCellBredtTorsion(
+  spec: MultiCellBredtSpec,
+): MultiCellBredtResult {
+  const N = spec.cells.length;
+  if (N < 1 || spec.walls.length < 1) {
+    throw new Error('MultiCellBredtSpec requires at least 1 cell and 1 wall.');
+  }
+  if (!(spec.shearModulusMPa > 0)) {
+    throw new Error('shearModulusMPa must be positive.');
+  }
+  for (const c of spec.cells) {
+    if (!(c.enclosedAreaMM2 > 0)) throw new Error(`Cell ${c.id} requires positive enclosedAreaMM2.`);
+  }
+
+  // Unknowns: [q_0, ..., q_{N-1}, G*theta']
+  const dim = N + 1;
+  const A: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
+  const rhs: number[] = new Array<number>(dim).fill(0);
+
+  for (const w of spec.walls) {
+    if (!(w.lengthMM > 0) || !(w.thicknessMM > 0)) {
+      throw new Error(`Wall ${w.id} requires positive lengthMM and thicknessMM.`);
+    }
+    const sOverT = w.lengthMM / w.thicknessMM;
+    const i = w.leftCellIndex;
+    if (i < 0 || i >= N) throw new Error(`Wall ${w.id} has out-of-range leftCellIndex.`);
+    A[i][i] += sOverT / (2 * spec.cells[i].enclosedAreaMM2);
+
+    if (w.rightCellIndex !== undefined) {
+      const j = w.rightCellIndex;
+      if (j < 0 || j >= N || j === i) {
+        throw new Error(`Wall ${w.id} has invalid rightCellIndex.`);
+      }
+      A[i][j] -= sOverT / (2 * spec.cells[i].enclosedAreaMM2);
+      A[j][j] += sOverT / (2 * spec.cells[j].enclosedAreaMM2);
+      A[j][i] -= sOverT / (2 * spec.cells[j].enclosedAreaMM2);
+    }
+  }
+
+  for (let k = 0; k < N; k++) {
+    A[k][N] = -1.0; // - (G * theta') = 0
+    A[N][k] = 2 * spec.cells[k].enclosedAreaMM2; // 2 * sum(A_k * q_k) = T
+  }
+  rhs[N] = spec.torqueNmm;
+
+  const sol = solveLinearSystem(A, rhs);
+  const gThetaPrime = sol[N];
+  const twistRateRadPerMM = gThetaPrime / spec.shearModulusMPa;
+  const effectiveJ = Math.abs(gThetaPrime) > 1e-18 ? spec.torqueNmm / gThetaPrime : 0;
+
+  const cellShearFlowsNPerMM = spec.cells.map((c, idx) => ({
+    id: c.id,
+    shearFlowNPerMM: sol[idx],
+  }));
+
+  let maxShearStressMPa = 0;
+  let governingWallId = spec.walls[0].id;
+  const wallResults: MultiCellWallStressResult[] = spec.walls.map((w) => {
+    const qLeft = sol[w.leftCellIndex];
+    const qRight = w.rightCellIndex !== undefined ? sol[w.rightCellIndex] : 0;
+    const netQ = qLeft - qRight;
+    const tau = Math.abs(netQ) / w.thicknessMM;
+    if (tau > maxShearStressMPa) {
+      maxShearStressMPa = tau;
+      governingWallId = w.id;
+    }
+    return {
+      id: w.id,
+      netShearFlowNPerMM: netQ,
+      shearStressMPa: tau,
+      isSharedWeb: w.rightCellIndex !== undefined,
+    };
+  });
+
+  const totalTwistDeg = spec.lengthMM !== undefined
+    ? (twistRateRadPerMM * spec.lengthMM * 180) / Math.PI
+    : undefined;
+  const shearSafetyFactor = spec.shearYieldMPa && maxShearStressMPa > 1e-12
+    ? spec.shearYieldMPa / maxShearStressMPa
+    : Infinity;
+
+  return {
+    cellShearFlowsNPerMM,
+    effectiveTorsionalConstantJMM4: effectiveJ,
+    twistRateRadPerMM,
+    totalTwistDeg,
+    wallResults,
+    maxShearStressMPa,
+    governingWallId,
+    shearSafetyFactor,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Open Thin-Walled Section Shear Center & St. Venant Torsion
+// ---------------------------------------------------------------------------
+
+export type OpenThinSectionSpec =
+  | {
+      readonly kind: 'c-channel';
+      /** Midline web height h in mm. */
+      readonly webHeightMM: number;
+      /** Midline flange width b in mm. */
+      readonly flangeWidthMM: number;
+      readonly webThicknessMM: number;
+      readonly flangeThicknessMM: number;
+      readonly torqueNmm?: number;
+      readonly shearModulusMPa?: number;
+    }
+  | {
+      readonly kind: 'slit-circle';
+      /** Mean tube radius R in mm. */
+      readonly meanRadiusMM: number;
+      readonly wallThicknessMM: number;
+      readonly torqueNmm?: number;
+      readonly shearModulusMPa?: number;
+    };
+
+export interface OpenThinSectionResult {
+  readonly kind: 'c-channel' | 'slit-circle';
+  /** Shear center offset e in mm (behind web centerline for C-channel; from circle center opposite slit for slit tube). */
+  readonly shearCenterOffsetMM: number;
+  /** St. Venant open-section torsional constant J = (1/3) * sum(s_i * t_i^3) in mm^4. */
+  readonly openTorsionalConstantJMM4: number;
+  /** Equivalent closed-tube J (for slit-circle comparison) and closed/open stiffness ratio. */
+  readonly closedReferenceJMM4?: number;
+  readonly closedToOpenStiffnessRatio?: number;
+  readonly maxShearStressMPa?: number;
+  readonly twistRateRadPerMM?: number;
+}
+
+/**
+ * Computes the exact shear center location and St. Venant open-section torsional constant
+ * for thin-walled C-channel and slit circular tube cross-sections.
+ */
+export function analyzeOpenSectionShearCenter(
+  spec: OpenThinSectionSpec,
+): OpenThinSectionResult {
+  const T = spec.torqueNmm;
+  const G = spec.shearModulusMPa;
+
+  if (spec.kind === 'c-channel') {
+    const { webHeightMM: h, flangeWidthMM: b, webThicknessMM: tw, flangeThicknessMM: tf } = spec;
+    if (!(h > 0) || !(b > 0) || !(tw > 0) || !(tf > 0)) {
+      throw new Error('C-channel requires strictly positive web/flange dimensions and thicknesses.');
+    }
+    const e = (3 * b * b * tf) / (6 * b * tf + h * tw);
+    const jOpen = (h * Math.pow(tw, 3) + 2 * b * Math.pow(tf, 3)) / 3;
+    const tMax = Math.max(tw, tf);
+    return {
+      kind: 'c-channel',
+      shearCenterOffsetMM: e,
+      openTorsionalConstantJMM4: jOpen,
+      maxShearStressMPa: T !== undefined ? (Math.abs(T) * tMax) / jOpen : undefined,
+      twistRateRadPerMM: T !== undefined && G && G > 0 ? T / (G * jOpen) : undefined,
+    };
+  }
+
+  const { meanRadiusMM: R, wallThicknessMM: t } = spec;
+  if (!(R > 0) || !(t > 0 && t < R)) {
+    throw new Error('Slit circle requires positive meanRadiusMM and 0 < wallThicknessMM < meanRadiusMM.');
+  }
+  const e = 2 * R;
+  const jOpen = (2 * Math.PI * R * Math.pow(t, 3)) / 3;
+  const jClosed = 2 * Math.PI * Math.pow(R, 3) * t;
+  return {
+    kind: 'slit-circle',
+    shearCenterOffsetMM: e,
+    openTorsionalConstantJMM4: jOpen,
+    closedReferenceJMM4: jClosed,
+    closedToOpenStiffnessRatio: jClosed / jOpen, // exact 3 * (R / t)^2
+    maxShearStressMPa: T !== undefined ? (Math.abs(T) * t) / jOpen : undefined,
+    twistRateRadPerMM: T !== undefined && G && G > 0 ? T / (G * jOpen) : undefined,
+  };
+}
