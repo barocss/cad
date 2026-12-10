@@ -2,7 +2,7 @@
 // (FRc, O117) as one row a size: `<table>:<size>`, its section by the size's dimensions and its source (its own, the
 // table's) or the estimate flag. The table is checked whole by the kernel's `sectionTableProblem` first, so a table the
 // kernel would refuse never half-loads.
-import { lookupSection, sectionTableProblem, type SectionTable } from '@barocss/cad';
+import { lookupSection, sectionTableProblem, type SectionTable } from '@barocss/cad-frames';
 import type { FrameSectionRow } from '../doc/types';
 
 /** A file's contents that look like a section table (`kind` one of FR's and `rows` of sizes), as opposed to library rows. */

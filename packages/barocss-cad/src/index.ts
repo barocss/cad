@@ -470,7 +470,7 @@ export { worm, wormDimensions, wormWheelSpec, checkWormPair, wormPlacement, worm
 export { throatedWormWheel, throatedWheelGeom, checkThroatedWormPair, throatedWormPlacement, checkPlacedThroatedPair, throatedWheelWorm, type ThroatedWheelSpec, type ThroatedWheelReport, type ThroatedPairCheck, type PlacedThroatedWheel } from './machine/gear-worm-wheel.js';
 export { glandCheck, glandCut, oringInGland, oringRowProblem, O2_RANGES, glandError, isGlandError, type GlandCode, type ORingRow, type GlandRanges, type GlandSpec, type GlandReport, type GlandPlace } from './machine/oring.js';
 export { connectorRowProblem, connectorSectionArea, connectorFrame, connectorKeepOut, connectorOpening, connectorBody, connectorError, isConnectorError, type ConnectorCode, type ConnectorRow, type ConnectorSection, type ConnectorReport, type ConnectorSpec } from './machine/connector.js';
-export { sectionTableProblem, lookupSection, type SectionTable, type SectionTableRow, type SectionTableKind } from './features/section-table.js';
+export type { SectionTable, SectionTableRow, SectionTableKind } from './part/part-frame-types.js';
 export { sprocket, sprocketProfile, sprocketPitchDiameter, sprocketLimits, timingPitchDiameter, pulley, openBeltLength, chainLinks, beltBand, couplingEnvelope, driveRowProblem, driveError, isDriveError, type DriveCode, type DriveRow, type ChainRow, type TimingBeltRow, type VBeltRow, type FlatBeltRow, type CouplingRow, type BeltRow, type SprocketSpec, type SprocketReport, type PulleySpec, type PulleyReport, type BeltSpec, type BeltReport, type CouplingReport } from './machine/drive.js';
 export { camLaw, camLawPeaks, camMotion, camProfile, discCam, CAM_LAWS, camError, isCamError, type CamLaw, type CamCode, type CamWarningCode, type CamSegment, type CamSpec, type CamReport, type CamSegmentReport } from './machine/cam.js';
 export { seatedBearing, bearingEnvelope, bearingRowProblem, bearingError, isBearingError, type BearingCode, type BearingRow, type BearingReport, type BearingFitClasses, type BearingRingFit } from './machine/bearing.js';
@@ -679,12 +679,8 @@ export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatFormFeature, Fla
 export type { DogboneStyle } from './frame-sheet/joinery-dogbone.js';
 export { bendTableProblem, lookupBend, rowKFactor } from './frame-sheet/sheet-metal.js';
 export type { BendTable, BendTableRow, BendTableSource, BendTableUse } from './frame-sheet/sheet-metal.js';
-export { frameSection, anchorPoint, loopBox, frameSectionError, isFrameSectionError, FRAME_ANCHORS } from './frame-sheet/frame-section.js';
-export type { FrameSection, FrameSectionSpec, FrameAnchor, FrameMemberReport, FrameEndReport, FrameNotchReport } from './frame-sheet/frame-section.js';
-export { cutPiece, cutList, cutListCsv, CutListError } from './frame-sheet/frame-cutlist.js';
-export type { CutPiece, CutRow, CutList, CutEnd } from './frame-sheet/frame-cutlist.js';
-export { loopArea, loopPerimeter } from './frame-sheet/frame-weldment.js';
-export type { GussetReport, EndCapReport, WeldmentSeam, BeadReport, BeadJointRef, BeadSharedComponent, BeadSharedSeam } from './frame-sheet/frame-weldment.js';
+// Structural frame & weldment runtime modules moved to `@barocss/cad-frames` (#2821 Phase 2); pure type contracts remain exported here.
+export type { FrameSection, FrameSectionSpec, FrameAnchor, FrameMemberReport, FrameEndReport, FrameNotchReport, GussetReport, EndCapReport, WeldmentSeam, BeadReport, BeadJointRef, BeadSharedComponent, BeadSharedSeam } from './part/part-frame-types.js';
 // R7.3a: the one refusal shape; every error class of the kernel is a BarocssError (api-conventions.md §6).
 export { BarocssError, isKernelDiagnostic, kernelDiagnosticOf, type KernelDiagnostic, type KernelDiagnosticUnit, type KernelErrorDetails, type Problem, type RefusalWhere } from './core/barocss-error.js';
 // O19: a stored name's signature, for a fillet's, chamfer's, shell's or draft's `expect` (D277).

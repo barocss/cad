@@ -16,7 +16,10 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
+import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
+
+registerCadFramesOperations();
 import { pairNativeBounds } from './bounds';
 
 export interface EvalOperationOptions {

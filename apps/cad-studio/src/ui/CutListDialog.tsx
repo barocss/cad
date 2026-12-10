@@ -2,7 +2,7 @@
 // point, each end's cut, mass — the totals, and its CSV. The densities are the materials library's estimates. FRb
 // (O116): with the shop's stock lengths loaded, the pieces nested into them — the bars, the waste, the kerf and its CSV.
 // O16: its table and actions on shadcn's Table and Button; the dialog's box is the studio's (G12f's shell).
-import { cutListCsv, type CutEnd } from '@barocss/cad';
+import { cutListCsv, type CutEnd } from '@barocss/cad-frames';
 import { partCutList, type PartCutList } from '@barocss/cad-model/app/cutList';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';

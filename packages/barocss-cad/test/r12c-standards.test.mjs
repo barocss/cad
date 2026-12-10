@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sectionTableProblem, lookupSection, connectorRowProblem, connectorSectionArea, connectorFrame, checkBrep, brepMassProperties, evaluateCadPart, outputOf } from '../dist/index.js';
+import { connectorRowProblem, connectorSectionArea, connectorFrame, checkBrep, brepMassProperties, evaluateCadPart, outputOf } from '../dist/index.js';
 
 // R12c.7 (D162): section tables and connector envelopes. The section rows are test rows flagged estimates; the
 // connector row is D139's U1 (Wikipedia, "USB hardware": the USB-C receptacle opening 8.34 × 2.56, 6.2 deep; the plug
@@ -13,37 +13,9 @@ import { sectionTableProblem, lookupSection, connectorRowProblem, connectorSecti
 const near = (got, want, abs, what) => assert.ok(Math.abs(got - want) <= abs, `${what}: ${got} vs ${want} (±${abs})`);
 const vol = b => brepMassProperties(b, 1, { quadratureSegments: 16 }).volume;
 const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
-const RHS = { id: 'rhs-a', kind: 'rect-tube', estimate: true, rows: [{ size: '40x40x3', width: 40, height: 40, wall: 3, outerRadius: 6, innerRadius: 3 }, { size: '60x40x4', width: 60, height: 40, wall: 4, outerRadius: 8, innerRadius: 4, source: 'a test row with its own source' }] };
 const U1 = { id: 'usb-c', name: 'USB-C receptacle opening', opening: { shape: 'stadium', width: 8.34, height: 2.56, depth: 6.2 }, body: { shape: 'stadium', width: 8.25, height: 2.4, length: 6.51 }, keepOut: { margin: 1, depth: 15 }, source: 'U1 (D139): Wikipedia, "USB hardware", the connector dimensions table' };
 const PANEL = [{ id: 'ps', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] }, { id: 'p', kind: 'extrude', sketch: 'ps', height: 10 }];
 const stadium = (w, h) => (w - h) * h + Math.PI * h * h / 4;
-
-test('R12c.7 section tables: checked whole — a source or an estimate per size (its own or the table\'s), every dimension, no unknown field, a size that builds; a lookup, and a miss naming the sizes', () => {
-  assert.equal(sectionTableProblem(RHS), null);
-  const bad = (t, re) => assert.match(String(sectionTableProblem(t)), re);
-  bad({ ...RHS, estimate: undefined }, /size 40x40x3: cite its source or say estimate: true — never neither/);
-  bad({ ...RHS, kind: 'future-section' }, /kind must be rect-tube/);
-  bad({ ...RHS, rows: [{ ...RHS.rows[0] }, { ...RHS.rows[0] }] }, /size 40x40x3 is listed twice/);
-  bad({ ...RHS, rows: [{ size: 'x', width: 40, height: 40, wall: 3 }] }, /size x: outerRadius is missing/);
-  bad({ ...RHS, rows: [{ ...RHS.rows[0], colour: 'red' }] }, /unknown field colour/);
-  bad({ ...RHS, rows: [{ ...RHS.rows[0], wall: 25 }] }, /size 40x40x3: /);
-  bad({ ...RHS, rows: [] }, /at least one size/);
-  const a = lookupSection(RHS, '40x40x3'), b = lookupSection(RHS, '60x40x4');
-  assert.deepEqual([a.estimate, b.estimate, b.source], [true, false, 'a test row with its own source']);
-  assert.match(lookupSection(RHS, '50x50x5').miss, /has no size 50x50x5 \(sizes: 40x40x3, 60x40x4\)/);
-});
-
-test('R12c.7 a frame member on a table\'s size: its volume A·L by the rounded tube\'s closed form; the label names the table, the size and the estimate; [SECTION_TABLE] and [SECTION_TABLE_MISS]', () => {
-  const A = (w, h, t, ro, ri) => w * h - (4 - Math.PI) * ro * ro - ((w - 2 * t) * (h - 2 * t) - (4 - Math.PI) * ri * ri);
-  const m = size => outputOf(evaluateCadPart(D([{ id: 'm', kind: 'frame-member', section: { kind: 'table', table: RHS, size }, start: [0, 0, 0], end: [0, 0, 300] }])), 'm');
-  const one = m('40x40x3'), two = m('60x40x4');
-  assert.equal(checkBrep(one.brep).valid, true);
-  near(vol(one.brep), A(40, 40, 3, 6, 3) * 300, 1e-6 * 133200, 'A·L 40x40x3'); near(vol(two.brep), A(60, 40, 4, 8, 4) * 300, 1e-6 * 300000, 'A·L 60x40x4');
-  assert.match(one.member.section, /^rhs-a 40x40x3, an estimate: rect-tube 40 × 40 × 3/);
-  assert.match(two.member.section, /^rhs-a 60x40x4 \(a test row with its own source\): rect-tube 60 × 40 × 4/);
-  assert.throws(() => m('50x50x5'), e => (e.details?.category ?? e.code) === 'PARAMETER' && /\[SECTION_TABLE_MISS\] section: the section table rhs-a has no size 50x50x5/.test(e.message));
-  assert.throws(() => outputOf(evaluateCadPart(D([{ id: 'm', kind: 'frame-member', section: { kind: 'table', table: { ...RHS, estimate: undefined }, size: '40x40x3' }, start: [0, 0, 0], end: [0, 0, 300] }])), 'm'), e => (e.details?.category ?? e.code) === 'PARAMETER' && /\[SECTION_TABLE\] section table rhs-a size 40x40x3: cite its source/.test(e.message));
-});
 
 test('R12c.7 connector rows checked: a source or an estimate, shapes, a body no larger than its opening, a keep-out', () => {
   assert.equal(connectorRowProblem(U1), null);
@@ -87,38 +59,4 @@ test('R12c.7 refusals: a square-cornered body in a stadium opening overlaps the 
   const cyl = [{ id: 'cs', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 }, { id: 'c', kind: 'extrude', sketch: 'cs', height: 20 }];
   assert.throws(() => outputOf(evaluateCadPart(D([...cyl, { id: 'o', kind: 'connector-opening', target: 'c', face: 'c.side0', row: U1, center: [10, 0, 10] }])), 'o'), e => /\[CONNECTOR_PLACEMENT\] c\.side0 is not flat/.test(e.message));
   assert.throws(() => outputOf(evaluateCadPart(D([...PANEL, { id: 'o', kind: 'connector-opening', target: 'p', face: 'p.top', row: { ...U1, source: undefined }, center: [20, 10, 10] }])), 'o'), e => (e.details?.category ?? e.code) === 'INPUT' && /\[INVALID_INPUT\]/.test(e.message));
-});
-
-const TSLOT_ROW = { size: 'T20-test', cellSize: 20, cells: 1, openSlots: 4, opening: 6.2, lip: 1.8, undercut: 11, depth: 6.1, bore: 4.2 };
-const TSLOT_TABLE = { id: 'tslot-test', kind: 'tslot', source: 'test geometry only; no standards claim', rows: [TSLOT_ROW] };
-
-test('R7 T-slot row cellSize preserves the string name, numeric section size, provenance and physical volume', () => {
-  for (const cells of [1, 2]) {
-    const row = { ...TSLOT_ROW, cells }, table = { ...TSLOT_TABLE, rows: [row] };
-    assert.equal(sectionTableProblem(table), null);
-    const found = lookupSection(table, 'T20-test');
-    assert.equal(found.spec.size, 20); assert.equal(found.source, TSLOT_TABLE.source); assert.equal(found.estimate, false);
-    assert.equal(table.rows[0].size, 'T20-test'); assert.equal(table.rows[0].cellSize, 20);
-    const feature = { id: 'm', kind: 'frame-member', section: { kind: 'table', table, size: 'T20-test' }, start: [0, 0, 0], end: [0, 0, 250] };
-    const built = outputOf(evaluateCadPart(D([feature])), 'm');
-    const slots = cells === 1 ? 4 : 6;
-    // Independent square envelope less rectangular/45-degree slot areas and circular bores.
-    const area = cells * 20 * 20 - slots * (6.2 * 6.1 + (11 - 6.2) ** 2 / 4) - cells * Math.PI * 4.2 ** 2 / 4;
-    near(vol(built.brep), area * 250, 1e-9 * area * 250, 'T-slot area times length');
-    assert.equal(checkBrep(built.brep).valid, true);
-    const estimate = lookupSection({ ...table, source: undefined, estimate: true }, 'T20-test');
-    assert.equal(estimate.estimate, true); assert.equal(estimate.source, undefined);
-    assert.deepEqual(estimate.spec, found.spec);
-    const saved = JSON.parse(JSON.stringify(D([feature])));
-    assert.equal(saved.features[0].section.table.rows[0].cellSize, 20);
-    assert.equal(Object.hasOwn(saved.features[0].section.table.rows[0], 'sizeMM'), false);
-  }
-});
-
-test('R7 T-slot old sizeMM is refused with cellSize guidance, without an alias', () => {
-  const { cellSize, ...rest } = TSLOT_ROW, legacy = { ...TSLOT_TABLE, rows: [{ ...rest, sizeMM: cellSize }] };
-  assert.match(String(sectionTableProblem(legacy)), /unknown field sizeMM.*cellSize/);
-  const feature = { id: 'm', kind: 'frame-member', section: { kind: 'table', table: legacy, size: 'T20-test' }, start: [0, 0, 0], end: [0, 0, 250] };
-  assert.throws(() => evaluateCadPart(D([feature])), e => (e.details?.category ?? e.code) === 'FORMAT' && /sizeMM is not a field.*it is cellSize/.test(e.message));
-  assert.match(String(sectionTableProblem({ ...TSLOT_TABLE, rows: [rest] })), /cellSize is missing/);
 });
