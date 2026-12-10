@@ -469,3 +469,5 @@ export {
   type FemVisualQuantitativeContract,
   type FemCantileverValidationReport,
 } from './analysis/fem-cantilever-validation.js';
+
+export * from './multiphysics.js';

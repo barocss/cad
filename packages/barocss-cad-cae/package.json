@@ -53,6 +53,10 @@
     "./robotics": {
       "types": "./src/analysis/robotics-urdf-ik.ts",
       "import": "./src/analysis/robotics-urdf-ik.ts"
+    },
+    "./multiphysics": {
+      "types": "./src/multiphysics.ts",
+      "import": "./src/multiphysics.ts"
     }
   },
   "publishConfig": {
@@ -95,6 +99,10 @@
       "./robotics": {
         "types": "./dist/analysis/robotics-urdf-ik.d.ts",
         "import": "./dist/analysis/robotics-urdf-ik.js"
+      },
+      "./multiphysics": {
+        "types": "./dist/multiphysics.d.ts",
+        "import": "./dist/multiphysics.js"
       }
     }
   },
