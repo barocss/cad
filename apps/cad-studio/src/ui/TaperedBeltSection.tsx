@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import type { BeltDriveKind, TaperedBearingArrangement } from '@barocss/cad-cae/mechanical';
+import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { InspectorSection, MetricCard, MetricGrid } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
+import { BeltChain3dSection } from './BeltChain3dSection';
 import {
   BELT_KIND_OPTIONS,
   BELT_POWER_PRESETS,
@@ -17,7 +20,14 @@ import {
   type TaperedPresetId,
 } from './taperedBeltPanelModel';
 
-export function TaperedBeltSection() {
+export interface TaperedBeltSectionProps {
+  readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
+}
+
+type TaperedBeltMode = 'cae' | 'drive-3d';
+
+export function TaperedBeltSection({ onCommit }: TaperedBeltSectionProps) {
+  const [subMode, setSubMode] = useState<TaperedBeltMode>('cae');
   // Paired Tapered Roller Bearing state
   const initTap = TAPERED_BEARING_PRESETS[0];
   const [tapPresetId, setTapPresetId] = useState<TaperedPresetId>(initTap.id);
@@ -93,7 +103,31 @@ export function TaperedBeltSection() {
 
   return (
     <div className="flex flex-col gap-2.5" data-tapered-belt-section="true">
-      <InspectorSection
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'cae' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('cae')}
+          data-cad-tab="tapered-belt-cae"
+        >
+          Taper &amp; Belt CAE
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'drive-3d' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('drive-3d')}
+          data-cad-tab="tapered-belt-3d"
+        >
+          3D Belt / Chain
+        </Button>
+      </div>
+      {subMode === 'drive-3d' ? (
+        <BeltChain3dSection onCommit={onCommit} />
+      ) : (
+        <>
+          <InspectorSection
         title="Paired Tapered Roller Bearings (ISO 281)"
         meta={
           tapRes && (
@@ -302,6 +336,8 @@ export function TaperedBeltSection() {
           </MetricGrid>
         )}
       </InspectorSection>
+        </>
+      )}
     </div>
   );
 }
