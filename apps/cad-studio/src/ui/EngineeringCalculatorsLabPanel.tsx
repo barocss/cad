@@ -49,6 +49,7 @@ import {
   type FlywheelPresetId,
   type JournalBearingPresetId,
 } from './journalFlywheelPanelModel';
+import { TaperedBeltSection } from './TaperedBeltSection';
 
 export interface EngineeringCalculatorsLabPanelProps {
   readonly doc: StudioDoc;
@@ -56,7 +57,7 @@ export interface EngineeringCalculatorsLabPanelProps {
 }
 
 type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear' | 'iso-bearing';
-type BearingSubMode = 'rolling' | 'journal' | 'flywheel';
+type BearingSubMode = 'rolling' | 'journal' | 'flywheel' | 'tapered-belt';
 
 export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLabPanelProps) {
   const [tab, setTab] = useState<CalcTab>('bolted-joint');
@@ -823,6 +824,15 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
             >
               Flywheel
             </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={bearingSubMode === 'tapered-belt' ? 'secondary' : 'outline'}
+              onClick={() => setBearingSubMode('tapered-belt')}
+              className="flex-1"
+            >
+              Taper/Belt
+            </Button>
           </div>
 
           {bearingSubMode === 'rolling' ? (
@@ -1117,7 +1127,7 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
                 )}
               </InspectorSection>
             </div>
-          ) : (
+          ) : bearingSubMode === 'flywheel' ? (
             <div className="flex flex-col gap-2.5" data-flywheel-disk-panel="true">
               <InspectorSection
                 title="Rotating Flywheel / Turbine Disk"
@@ -1228,6 +1238,8 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
                 )}
               </InspectorSection>
             </div>
+          ) : (
+            <TaperedBeltSection />
           )}
         </div>
       )}
