@@ -4,7 +4,15 @@ import { geometryOf } from '../engine/directModel';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const SWEEP_HISTORY_FIELDS: readonly Field[] = [{
+  key: 'representation', label: 'Representation', kind: 'choice', options: [
+    { value: 'faceted', label: 'Faceted (approximate)' }, { value: 'exact-straight', label: 'Exact straight path' },
+  ],
+}];
+const SWEEP_HISTORY_STEPS = [{ label: 'Saved inputs', text: 'Same disk and copied path. Exact requires one straight segment; Faceted is approximate. Face and edge identities may change.', done: true }] as const;
 
 const profileFields = new Set(['id', 'kind', 'profile', 'center', 'radius']);
 const sweepFields = new Set(['id', 'kind', 'sketch', 'name', 'path', 'mode']);
@@ -44,12 +52,10 @@ export function sweepHistoryEdit(doc: StudioDoc, index: number): Command | null 
   };
   return {
     id: 'edit', label: 'Edit Sweep', icon: 'cad-sweep', group: 'modify',
-    available: ctx => current(ctx.doc) ? { ok: true } : { ok: false, reason: 'Open the current Sweep in History again.' },
+    available: ctx => current(ctx.doc) ? OK : { ok: false, reason: 'Open the current Sweep in History again.' },
     defaults: () => ({ representation: sweep.mode ?? 'faceted' }),
-    fields: () => [{ key: 'representation', label: 'Representation', kind: 'choice', options: [
-      { value: 'faceted', label: 'Faceted (approximate)' }, { value: 'exact-straight', label: 'Exact straight path' },
-    ] }],
-    steps: () => [{ label: 'Saved inputs', text: 'Same disk and copied path. Exact requires one straight segment; Faceted is approximate. Face and edge identities may change.', done: true }],
+    fields: () => SWEEP_HISTORY_FIELDS,
+    steps: () => SWEEP_HISTORY_STEPS,
     build: (ctx, values) => {
       if (!current(ctx.doc)) throw refusal('BAD_REFERENCE', 'Open the current Sweep in History again.');
       if (values.representation !== 'faceted' && values.representation !== 'exact-straight')

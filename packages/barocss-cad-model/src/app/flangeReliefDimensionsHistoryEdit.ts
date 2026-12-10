@@ -6,7 +6,14 @@ import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const FLANGE_RELIEF_DIM_FIELDS: readonly Field[] = [
+  { key: 'kind', label: 'Relief', kind: 'choice', options: [{ value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }] },
+  { key: 'rw', label: 'Relief width', kind: 'mm', min: 0 },
+  { key: 'rd', label: 'Relief depth', kind: 'mm', min: 0 },
+];
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 function fail():never {throw refusal('BAD_REFERENCE','Open the current numeric partial Flange relief in History again.');}
 /** Existing partial relief dimensions or a separate kind-only change; native evidence runs in build, never render. */
@@ -77,9 +84,9 @@ export function flangeReliefDimensionsHistoryEdit(doc:StudioDoc,index:number):Co
   const original=solid(doc,n.id!);verifyFlat(original);return original;
  };
  return {id:'edit',label:'Edit flange relief',icon:'cad-sheet-flange',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Flange in History again.'},
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Flange in History again.'},
   defaults:()=>({rw,rd,kind}),
-  fields:()=>[{key:'kind',label:'Relief',kind:'choice',options:[{value:'rectangular',label:'Rectangular'},{value:'obround',label:'Obround'}]},{key:'rw',label:'Relief width',kind:'mm',min:0},{key:'rd',label:'Relief depth',kind:'mm',min:0}],
+  fields:()=>FLANGE_RELIEF_DIM_FIELDS,
   steps:()=>[{label:'Saved relief',text:`Saved ${relief.kind}. Keep offsets ${offsets[0]} / ${offsets[1]} mm and ${n.edges[0]}. Change relief kind separately from width and depth.`,done:true},
    {label:'Explicit dimensions',text:'For a kind change, keep the saved dimensions. Apply dimension changes separately. There are no automatic thickness defaults or manufacturing recommendations.',done:false}],
   build:(ctx,v)=>{

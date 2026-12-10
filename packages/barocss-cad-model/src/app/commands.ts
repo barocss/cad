@@ -145,7 +145,7 @@ export interface Command {
   /** A face, edge, or vertex clicked in the viewport while it runs (e.g., revolve axis, align face, snap target): new values, or why it cannot be used. */
   onPick?(ctx: Ctx, values: Values, hit: { face: FaceSel | null; edge: EdgeSel | null; vertex?: VertexSel | null; additive?: boolean; instance?: string; instanceFace?: FaceSel | null }): Values | { error: string } | null;
   /** What it works on, shown at the top of its HUD: each pick done or still to make. */
-  steps?(ctx: Ctx, values: Values): { label: string; text: string; done: boolean }[];
+  steps?(ctx: Ctx, values: Values): readonly { label: string; text: string; done: boolean }[];
   /**
    * A new shape placed with the pointer before it is sized: the values that stand it at `point` (on the
    * ground or an upward face). Starting it puts it under the pointer; a click (or a drop from the rail) sets it.

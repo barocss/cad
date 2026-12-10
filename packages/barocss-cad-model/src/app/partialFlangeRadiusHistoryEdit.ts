@@ -6,7 +6,10 @@ import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const PARTIAL_FLANGE_RADIUS_FIELDS: readonly Field[] = [{ key: 'r', label: 'Bend radius', kind: 'mm', min: 0 }];
 import { flangeRadiusEdit } from './flangeRadiusEdit';
 function fail():never {throw refusal('BAD_REFERENCE','Open the current own-radius partial Flange in History again.');}
 /** Existing partial own numeric radius only; native evidence runs in build, never render. */
@@ -83,9 +86,9 @@ export function partialFlangeRadiusHistoryEdit(doc:StudioDoc,index:number):Comma
   const original=solid(doc,n.id!);verifyFlat(original,radius);return original;
  };
  return {id:'edit',label:'Edit partial flange radius',icon:'cad-sheet-flange',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Flange in History again.'},
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Flange in History again.'},
   defaults:()=>({r:radius}),
-  fields:()=>[{key:'r',label:'Bend radius',kind:'mm',min:0}],
+  fields:()=>PARTIAL_FLANGE_RADIUS_FIELDS,
   steps:()=>[{label:'Saved partial flange',text:`Keep ${relief.kind}, offsets ${offsets[0]} / ${offsets[1]} mm and ${n.edges[0]}. Only the own bend radius changes.`,done:true},
    {label:'Own radius',text:'Enter a positive own radius. The sheet radius and explicit relief dimensions remain unchanged; no manufacturing recommendation is inferred.',done:false}],
   build:(ctx,v)=>{

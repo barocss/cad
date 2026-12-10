@@ -57,13 +57,17 @@ export function pivotAngle(value: unknown): number {
   return value;
 }
 
+const OK = { ok: true as const };
+const PIVOT_FACE_FIELDS = [angleField] as const;
+const PIVOT_FACE_DEFAULTS = { deg: 5 };
+
 export const pivotFaceCommand: Command = {
   id: PIVOT_FACE, label: 'Pivot face', icon: 'cad-draft', group: 'modify',
   hint: 'Tilt a planar stock face about its selected edge.',
   keywords: 'pivot face hinge tilt fixed edge draft rotate',
-  available: ctx => pivotSelection(ctx) ? { ok: true } : { ok: false, reason: selectionReason },
-  fields: () => [angleField],
-  defaults: () => ({ deg: 5 }),
+  available: ctx => pivotSelection(ctx) ? OK : { ok: false, reason: selectionReason },
+  fields: () => PIVOT_FACE_FIELDS,
+  defaults: () => PIVOT_FACE_DEFAULTS,
   handles: ctx => {
     const pick = pivotSelection(ctx);
     if (!pick) return [];

@@ -3,7 +3,7 @@
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
-import type { Command, Ctx, Field, HandleSpec } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { refusal } from '../engine/refusal';
 import type { Vec3 as V3 } from '../doc/refTypes';
 
@@ -53,17 +53,31 @@ function gussetPick(ctx: Ctx): { node: FrameNode; index: number; members: [numbe
   if (!j) return 'Those two members do not meet: pick two that share a corner, or one ending on the other.';
   return { node: a.node, index: a.index, members: [a.member, b.member], ...j };
 }
+const GUSSET_BASE_FIELDS: readonly Field[] = [
+  { key: 'l1', label: 'Leg along the first member', kind: 'mm', min: 0.1 }, { key: 'l2', label: 'Leg along the second member', kind: 'mm', min: 0.1 },
+  { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 }, { key: 'clip', label: 'Corner clip (0: none)', kind: 'mm', min: 0 }, { key: 'offset', label: 'Off the members\' plane', kind: 'mm' },
+];
+const GUSSET_TEE_FIELDS: readonly Field[] = [
+  ...GUSSET_BASE_FIELDS,
+  { key: 'along', label: 'Along the member running through', kind: 'choice', options: [{ value: '1', label: 'Its own direction' }, { value: '-1', label: 'The other way' }] },
+];
+const GUSSET_DEFAULTS: Values = { l1: 100, l2: 100, t: 5, clip: 10, offset: 0, along: '1' };
+const END_CAP_FIELDS: readonly Field[] = [
+  { key: 'end', label: 'End', kind: 'choice', options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }] },
+  { key: 'fit', label: 'Fit', kind: 'choice', options: [{ value: 'over', label: 'Over the end' }, { value: 'inset', label: 'In the bore (a plug)' }] },
+  { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 },
+];
+const END_CAP_DEFAULTS: Values = { end: 'end', fit: 'over', t: 4 };
+
 const gussetCommand: Command = {
   id: 'gusset', label: 'Gusset', icon: 'cad-gusset', group: 'modify', keywords: 'gusset',
   hint: 'A triangular plate in the corner of the two picked frame members, on their flat inner faces from where those meet: its legs along each, the corner clipped for the weld, its thickness; centred on the members or moved off. Its seams go to the weld list',
   available: ctx => { const p = gussetPick(ctx); return typeof p === 'string' ? no(p) : ok; },
   fields: ctx => {
     const p = gussetPick(ctx), tee = typeof p !== 'string' && p.pass !== undefined;
-    const f: Field[] = [{ key: 'l1', label: 'Leg along the first member', kind: 'mm', min: 0.1 }, { key: 'l2', label: 'Leg along the second member', kind: 'mm', min: 0.1 },
-      { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 }, { key: 'clip', label: 'Corner clip (0: none)', kind: 'mm', min: 0 }, { key: 'offset', label: 'Off the members\' plane', kind: 'mm' }];
-    return tee ? [...f, { key: 'along', label: 'Along the member running through', kind: 'choice', options: [{ value: '1', label: 'Its own direction' }, { value: '-1', label: 'The other way' }] }] : f;
+    return tee ? GUSSET_TEE_FIELDS : GUSSET_BASE_FIELDS;
   },
-  defaults: () => ({ l1: 100, l2: 100, t: 5, clip: 10, offset: 0, along: '1' }),
+  defaults: () => GUSSET_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = gussetPick(ctx);
     if (typeof p === 'string') return [];
@@ -126,10 +140,8 @@ const endCapCommand: Command = {
   id: 'end-cap', label: 'End cap', icon: 'cad-end-cap', group: 'modify', keywords: 'cap plug',
   hint: 'A plate over the picked frame member\'s square end (its outline) or a plug in its bore, of the thickness given. Its seam goes to the weld list; a mitred, butted or coped end takes none',
   available: ctx => { const p = capPick(ctx); return typeof p === 'string' ? no(p) : ok; },
-  fields: () => [{ key: 'end', label: 'End', kind: 'choice', options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }] },
-    { key: 'fit', label: 'Fit', kind: 'choice', options: [{ value: 'over', label: 'Over the end' }, { value: 'inset', label: 'In the bore (a plug)' }] },
-    { key: 't', label: 'Thickness', kind: 'mm', min: 0.1 }],
-  defaults: () => ({ end: 'end', fit: 'over', t: 4 }),
+  fields: () => END_CAP_FIELDS,
+  defaults: () => END_CAP_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = capPick(ctx);
     if (typeof p === 'string') return [];

@@ -3,7 +3,11 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const BOOLEAN_HISTORY_FIELDS: readonly Field[] = [{ kind: 'choice', key: 'operation', label: 'Operation', options: [{ value: 'union', label: 'Union' }, { value: 'intersect', label: 'Intersect' }] }];
+const BOOLEAN_HISTORY_STEPS = [{ label: 'Saved operands', text: 'Original source features stay in History. Union keeps both bodies together; Intersect keeps their overlap. Face and edge identities may change.', done: true }] as const;
 import { isFiniteNum as finite } from '../util/guards';
 const only = (v: object, keys: readonly string[]) => Object.keys(v).every(k => keys.includes(k));
 const pair = (v: unknown): v is [number,number] => Array.isArray(v) && v.length === 2 && v.every(finite);
@@ -34,10 +38,10 @@ export function booleanHistoryEdit(doc: StudioDoc, index: number): Command | nul
   if(!Number.isFinite(volume)||volume<=0)throw refusal('BAD_REFERENCE','Boolean operation must produce one valid nonempty solid.');
  };
  return {id:'edit',label:'Edit Boolean operation',icon:'cad-union',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Boolean operation in History again.'},
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Boolean operation in History again.'},
   defaults:()=>({operation:n.kind}),
-  fields:()=>[{kind:'choice',key:'operation',label:'Operation',options:[{value:'union',label:'Union'},{value:'intersect',label:'Intersect'}]}],
-  steps:()=>[{label:'Saved operands',text:'Original source features stay in History. Union keeps both bodies together; Intersect keeps their overlap. Face and edge identities may change.',done:true}],
+  fields:()=>BOOLEAN_HISTORY_FIELDS,
+  steps:()=>BOOLEAN_HISTORY_STEPS,
   build:(ctx,values)=>{
    if(!current(ctx.doc))throw refusal('BAD_REFERENCE','Open the current Boolean operation in History again.');
    if(values.operation!=='union'&&values.operation!=='intersect')throw refusal('VALUE','Choose Union or Intersect.');

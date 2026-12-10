@@ -1,5 +1,9 @@
 import type { RawNurbsSurface } from '@barocss/cad/api';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field, Values } from './commands';
+
+const OK = { ok: true as const };
+const SEW_FIELDS: readonly Field[] = [{ key: 'tol', label: SEW_TOLERANCE_LABEL, kind: 'mm', min: 0, max: 1 }];
+const SEW_DEFAULTS: Values = { tol: 0 };
 import { withNode } from '../doc/graph';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { SEW_TOLERANCE_LABEL, sewNode, sewSnapshot, type SewSnapshot } from '../engine/sew';
@@ -99,7 +103,7 @@ export const sewCommand: Command = {
   id: 'sew', label: 'Sew', icon: 'cad-shell', group: 'create', keywords: 'surfaces join solid snapshot',
   hint: 'Stitch two or more touching open surfaces into a single joined body or solid',
   available(ctx) {
-    try { resolveSewSnapshot(ctx); return { ok: true }; }
+    try { resolveSewSnapshot(ctx); return OK; }
     catch (error) {
       if (!ctx.direct?.length && !ctx.sewSnapshot) {
         return { ok: false, reason: 'Select 2 to 64 open surface bodies (Shift-click to add) to sew into a closed solid.' };
@@ -107,8 +111,8 @@ export const sewCommand: Command = {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }
   },
-  fields: () => [{ key: 'tol', label: SEW_TOLERANCE_LABEL, kind: 'mm', min: 0, max: 1 }],
-  defaults: () => ({ tol: 0 }),
+  fields: () => SEW_FIELDS,
+  defaults: () => SEW_DEFAULTS,
   steps: ctx => [{ label: 'Copied sources', text: resolveSewSnapshot(ctx).names.join(', '), done: true }],
   build(ctx, values) {
     const fromSheets = sheetSewSnapshot(ctx);

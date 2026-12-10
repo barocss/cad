@@ -6,7 +6,13 @@ import { bodyKeyFor } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import type { Keepout } from '../engine/schema/references';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const CONNECTOR_EDIT_FIELDS: readonly Field[] = [
+  ...(['x', 'y', 'z'] as const).map(key => ({ key, label: `Center ${key.toUpperCase()}`, kind: 'mm' as const })),
+  { key: 'rot', label: 'Rotation', kind: 'deg' },
+];
 
 const reject = (text: string): never => { throw refusal('BAD_REFERENCE', `Connector: ${text}`); };
 /** Placement only, on the exact saved face; no row or face reassignment. */
@@ -52,12 +58,9 @@ export function connectorHistoryEdit(doc: StudioDoc, index: number): Command | n
   };
   return {
     id: 'edit', label: 'Edit connector placement', icon: 'cad-connector', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current connector in History again.' },
+    available: ctx => ctx.doc === doc ? OK : { ok: false, reason: 'Open the current connector in History again.' },
     defaults: () => ({ x: opening.center[0], y: opening.center[1], z: opening.center[2], rot: opening.rotation ?? 0 }),
-    fields: () => [
-      ...(['x', 'y', 'z'] as const).map(key => ({ key, label: `Center ${key.toUpperCase()}`, kind: 'mm' as const })),
-      { key: 'rot', label: 'Rotation', kind: 'deg' },
-    ],
+    fields: () => CONNECTOR_EDIT_FIELDS,
     steps: () => [{ label: 'Saved face', text: `${opening.face}; row ${opening.row}. The opening and its exact saved keep-out move together.`, done: true }],
     build: (ctx, values) => {
       if (ctx.doc !== doc) return reject('open the current connector in History again.');

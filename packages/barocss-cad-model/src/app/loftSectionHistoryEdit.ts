@@ -3,7 +3,16 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field, Values } from './commands';
+
+const OK = { ok: true as const };
+const LOFT_SECTION_DEFAULTS: Values = { middle: 'keep' };
+const LOFT_SECTION_FIELDS: readonly Field[] = [{
+  key: 'middle', label: 'Middle section', kind: 'choice', options: [
+    { value: 'keep', label: 'Keep all 3 sections' }, { value: 'remove', label: 'Remove middle section (2 sections)' },
+  ],
+}];
+const LOFT_SECTION_STEPS = [{ label: 'Saved sections', text: 'Removal connects the two end sections directly. Original and copied sketches stay in History. Undo restores the middle section; face and edge identities may change.', done: true }] as const;
 
 const only = (value: object, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const point = (value: readonly unknown[]) => value.length === 2 && value.every(v => typeof v === 'number' && Number.isFinite(v));
@@ -49,12 +58,10 @@ export function loftSectionHistoryEdit(doc: StudioDoc, index: number): Command |
   };
   return {
     id: 'edit', label: 'Edit Loft sections', icon: 'cad-loft', group: 'modify',
-    available: ctx => current(ctx.doc) ? { ok: true } : { ok: false, reason: 'Open the current Loft in History again.' },
-    defaults: () => ({ middle: 'keep' }),
-    fields: () => [{ key: 'middle', label: 'Middle section', kind: 'choice', options: [
-      { value: 'keep', label: 'Keep all 3 sections' }, { value: 'remove', label: 'Remove middle section (2 sections)' },
-    ] }],
-    steps: () => [{ label: 'Saved sections', text: 'Removal connects the two end sections directly. Original and copied sketches stay in History. Undo restores the middle section; face and edge identities may change.', done: true }],
+    available: ctx => current(ctx.doc) ? OK : { ok: false, reason: 'Open the current Loft in History again.' },
+    defaults: () => LOFT_SECTION_DEFAULTS,
+    fields: () => LOFT_SECTION_FIELDS,
+    steps: () => LOFT_SECTION_STEPS,
     build: (ctx, values) => {
       if (!current(ctx.doc)) throw refusal('BAD_REFERENCE', 'Open the current Loft in History again.');
       if (values.middle !== 'keep' && values.middle !== 'remove') throw refusal('VALUE', 'Choose whether to keep or remove the middle section.');

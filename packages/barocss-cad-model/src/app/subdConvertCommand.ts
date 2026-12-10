@@ -3,7 +3,14 @@ import { withNode } from '../doc/graph';
 import type { ModelNode } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { refusal } from '../engine/refusal';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, Field, Values } from './commands';
+
+const OK = { ok: true as const };
+const CONVERT_TO_SUBD_FIELDS: readonly Field[] = [
+  { key: 'spansPerFace', label: 'Spans per face', kind: 'count', min: 1, max: 4 },
+  { key: 'creaseAngleDeg', label: 'Crease angle', kind: 'deg', min: 0, max: 180, step: 5 },
+];
+const CONVERT_TO_SUBD_DEFAULTS: Values = { spansPerFace: 2, creaseAngleDeg: 30 };
 
 function pickedSingleBodyIndex(ctx: Ctx): number | null {
   const bodies = new Set<number>(ctx.selection.bodies);
@@ -29,13 +36,10 @@ export const convertToSubdCommand: Command = {
     const body = ctx.bodies[idx];
     if (!body) return { ok: false, reason: 'Selected body is not evaluated.' };
     if (body.family === 'faceted') return { ok: false, reason: 'Convert mesh to B-Rep first before converting to SubD.' };
-    return { ok: true };
+    return OK;
   },
-  fields: () => [
-    { key: 'spansPerFace', label: 'Spans per face', kind: 'count', min: 1, max: 4 },
-    { key: 'creaseAngleDeg', label: 'Crease angle', kind: 'deg', min: 0, max: 180, step: 5 },
-  ],
-  defaults: () => ({ spansPerFace: 2, creaseAngleDeg: 30 }),
+  fields: () => CONVERT_TO_SUBD_FIELDS,
+  defaults: () => CONVERT_TO_SUBD_DEFAULTS,
   build(ctx, values: Values) {
     const idx = pickedSingleBodyIndex(ctx);
     if (idx === null) throw refusal('BAD_REFERENCE', 'Select one B-Rep body to convert to SubD.');

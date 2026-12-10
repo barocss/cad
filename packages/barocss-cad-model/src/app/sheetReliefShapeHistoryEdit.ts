@@ -2,7 +2,10 @@ import { flatPatternOf, massPropertiesOf } from '@barocss/cad';
 import type { StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const SHEET_RELIEF_SHAPE_FIELDS: readonly Field[] = [{ kind: 'choice', key: 'shape', label: 'Shape', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }] }];
 import { prepareSheetReliefHistory } from './sheetReliefHistoryProof';
 /** Explicit saved-shape edit; native proof is evaluated only in command build. */
 export function sheetReliefShapeHistoryEdit(doc:StudioDoc,index:number):Command|null{
@@ -19,8 +22,8 @@ export function sheetReliefShapeHistoryEdit(doc:StudioDoc,index:number):Command|
    ||!Number.isFinite(flat.loops[0].area)||Math.abs(Math.abs(flat.loops[0].area)-expectedArea)>1e-8*Math.max(1,expectedArea))fail();
  };
  return {id:'edit',label:'Edit relief shape',icon:'cad-sheet-corner',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Corner relief in History again.'},
-  defaults:()=>({shape:n.shape}),fields:()=>[{kind:'choice',key:'shape',label:'Shape',options:[{value:'square',label:'Square'},{value:'round',label:'Round'}]}],
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Corner relief in History again.'},
+  defaults:()=>({shape:n.shape}),fields:()=>SHEET_RELIEF_SHAPE_FIELDS,
   steps:()=>[{label:'Saved corner',text:`Keep ${n.edges[0]} and Size ${n.size} mm. Size is the square side or round radius. Only Shape changes; resulting face and edge identities may change.`,done:true},{label:'Sheet rules',text:`Thickness ${base.thickness} mm · Bend radius ${base.bendRadius} mm · K ${base.kFactor}. A flat pattern is available only when the evaluated result passes the sheet checks.`,done:false}],
   build:(ctx,values)=>{
    if(!current(ctx.doc))fail();

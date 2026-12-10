@@ -1,21 +1,24 @@
 import { useMemo, useRef } from 'react';
-import type { Command, Values, VertexSel } from '@barocss/cad-model/app/commands';
+import type { Command, Field, Values, VertexSel } from '@barocss/cad-model/app/commands';
 import { editCommand, updateBoxFootprint } from '@barocss/cad-model/app/editCommand';
 import { isOriginalBoxCorner, originalBox, type OriginalBox } from '@barocss/cad-model/app/originalBoxCorners';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { refusal } from '@barocss/cad-model/engine/refusal';
 
-const width = { axis: 0, key: 'w', name: 'width', title: 'Match Box Width', label: 'Width X' } as const;
-const depth = { axis: 1, key: 'd', name: 'depth', title: 'Match Box Depth', label: 'Depth Y' } as const;
+const OK = { ok: true as const };
+const width = { axis: 0, key: 'w', name: 'width', title: 'Match Box Width', label: 'Width X', fields: [{ key: 'w', label: 'Width X', kind: 'mm', min: 1 }] as readonly Field[] } as const;
+const depth = { axis: 1, key: 'd', name: 'depth', title: 'Match Box Depth', label: 'Depth Y', fields: [{ key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }] as readonly Field[] } as const;
+const HEIGHT_FIELDS: readonly Field[] = [{ key: 'h', label: 'Height Z', kind: 'mm', min: 1 }];
 type FootprintDimension = typeof width | typeof depth;
 
-function footprintCommand({ sketch }: OriginalBox, { axis, key, name, title, label }: FootprintDimension, dimension: number): Command {
+function footprintCommand({ sketch }: OriginalBox, { axis, key, name, title, fields }: FootprintDimension, dimension: number): Command {
+  const initialDefaults: Values = { [key]: dimension };
   return {
     id: `match-box-${name}`, label: title, icon: 'cad-box', group: 'modify',
-    available: () => ({ ok: true }),
-    fields: () => [{ key, label, kind: 'mm', min: 1 }],
-    defaults: () => ({ [key]: dimension }),
+    available: () => OK,
+    fields: () => fields,
+    defaults: () => initialDefaults,
     build: ({ doc }, values) => {
       const min = sketch.min[axis], nextDimension = Number(values[key]);
       if (doc.nodes[0] !== sketch || typeof min !== 'number' || !Number.isFinite(nextDimension) || nextDimension < 1)
@@ -38,11 +41,12 @@ function matchHeight(doc: StudioDoc, { sketch, extrusion }: OriginalBox, sourceZ
     || sourceZ !== bottom + extrusion.height || targetZ < bottom + 1 || targetZ === sourceZ) return;
   const height = Math.max(1, targetZ - bottom), build = editCommand(1, doc.nodes)?.build, made = extrusion.made;
   if (!Number.isFinite(height) || bottom + height !== targetZ || !build || !made) return;
+  const initialDefaults: Values = { h: height };
   return {
     id: 'match-box-height', label: 'Match Box Height', icon: 'cad-box', group: 'modify',
-    available: () => ({ ok: true }),
-    fields: () => [{ key: 'h', label: 'Height Z', kind: 'mm', min: 1 }],
-    defaults: () => ({ h: height }),
+    available: () => OK,
+    fields: () => HEIGHT_FIELDS,
+    defaults: () => initialDefaults,
     build: (ctx, values) => {
       const next = Number(values.h);
       if (ctx.doc.nodes[0] !== sketch || ctx.doc.nodes[1] !== extrusion || !Number.isFinite(next) || next < 1)

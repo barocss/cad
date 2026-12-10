@@ -3,10 +3,12 @@
 // its limit sizes (engine/fits.ts).
 import { isHoleClass } from '@barocss/cad';
 import { classOf, fitClasses, keyFitRole, setFaceClass, setFitPair } from '../engine/fits';
-import type { Command, Ctx } from './commands';
+import type { Command, Ctx, Field, Values } from './commands';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
+const FIT_PAIR_FIELDS: readonly Field[] = [{ key: 'op', label: 'Pair', kind: 'choice', options: [{ value: 'declare', label: 'Declare it' }, { value: 'remove', label: 'Remove it' }] }];
+const FIT_PAIR_DEFAULTS: Values = { op: 'declare' };
 /** The picked faces' names, and whether each is curved (a cylinder's candidate). */
 const picked = (ctx: Ctx) => ctx.selection.faces.map(f => ctx.bodies[f.body]?.mesh.faces[f.face]).filter(f => f !== undefined);
 
@@ -35,8 +37,8 @@ const fitPair: Command = {
     if (c.some(x => !x)) return no('Give both faces a fit class first (Fit class).');
     return isHoleClass(c[0]!) !== isHoleClass(c[1]!) ? ok : no('One face must carry a hole\'s class (H7), the other a shaft\'s (g6).');
   },
-  fields: () => [{ key: 'op', label: 'Pair', kind: 'choice', options: [{ value: 'declare', label: 'Declare it' }, { value: 'remove', label: 'Remove it' }] }],
-  defaults: () => ({ op: 'declare' }),
+  fields: () => FIT_PAIR_FIELDS,
+  defaults: () => FIT_PAIR_DEFAULTS,
   build: (ctx, v) => {
     const f = picked(ctx), [hole, shaft] = isHoleClass(classOf(ctx.doc, f[0].name)!) ? [f[0].name, f[1].name] : [f[1].name, f[0].name];
     return setFitPair(ctx.doc, hole, shaft, v.op === 'remove');

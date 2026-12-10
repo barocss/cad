@@ -4,7 +4,10 @@ import { geometryOf, modelOf } from '../engine/directModel';
 import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Values } from './commands';
+
+const OK = { ok: true as const };
+const SWEEP_PATH_DEFAULTS: Values = { path: '' };
 import { racetrackPathPattern } from './profileCommands';
 import { isFiniteNum as finite } from '../util/guards';
 
@@ -75,8 +78,8 @@ export function sweepPathHistoryEdit(doc: StudioDoc, index: number, scope: 'all'
   const current = (candidate: StudioDoc) => candidate === doc && canonical(candidate) === revision;
   return {
     id: 'edit', label: 'Edit Sweep path', icon: 'cad-sweep', group: 'modify',
-    available: ctx => current(ctx.doc) ? { ok: true } : { ok: false, reason: 'Open the current Sweep in History again.' },
-    defaults: () => ({ path: '' }),
+    available: ctx => current(ctx.doc) ? OK : { ok: false, reason: 'Open the current Sweep in History again.' },
+    defaults: () => SWEEP_PATH_DEFAULTS,
     fields: () => [{ kind: 'choice', key: 'path', label: 'Path', options: [{ value: '', label: 'Current copied path' }, ...options] }],
     steps: () => [{ label: 'Copied path', text: racetrack
       ? 'Choose a closed racetrack. This Sweep stores a copy of the selected curve. Face and edge identities may change.'

@@ -6,7 +6,16 @@ import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field, Values } from './commands';
+
+const OK = { ok: true as const };
+const FLANGE_WIDTH_DEFAULTS: Values = { o0: 0, o1: 0, relief: '', rw: '', rd: '' };
+const FLANGE_WIDTH_FIELDS: readonly Field[] = [
+  { key: 'o0', label: 'Offset at start', kind: 'mm', min: 0 }, { key: 'o1', label: 'Offset at end', kind: 'mm', min: 0 },
+  { key: 'relief', label: 'Relief', kind: 'choice', options: [{ value: '', label: 'Choose relief' }, { value: 'none', label: 'None' }, { value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }], when: v => Number(v.o0) > 0 || Number(v.o1) > 0 },
+  { key: 'rw', label: 'Relief width', kind: 'mm', min: 0, when: v => (Number(v.o0) > 0 || Number(v.o1) > 0) && (v.relief === 'rectangular' || v.relief === 'obround') },
+  { key: 'rd', label: 'Relief depth', kind: 'mm', min: 0, when: v => (Number(v.o0) > 0 || Number(v.o1) > 0) && (v.relief === 'rectangular' || v.relief === 'obround') },
+];
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 function fail():never {throw refusal('BAD_REFERENCE','Open a valid full-width inherited-radius Flange on a plain sheet in History again.');}
 /** Full-to-partial only. Rendering is metadata-only; native evidence is checked in build. */
@@ -66,13 +75,9 @@ export function flangeWidthHistoryEdit(doc:StudioDoc,index:number):Command|null{
   const original=solid(doc,n.id!);verifyFlat(original);return original;
  };
  return {id:'edit',label:'Edit flange width',icon:'cad-sheet-flange',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Flange in History again.'},
-  defaults:()=>({o0:0,o1:0,relief:'',rw:'',rd:''}),
-  fields:()=>[
-   {key:'o0',label:'Offset at start',kind:'mm',min:0},{key:'o1',label:'Offset at end',kind:'mm',min:0},
-   {key:'relief',label:'Relief',kind:'choice',options:[{value:'',label:'Choose relief'},{value:'none',label:'None'},{value:'rectangular',label:'Rectangular'},{value:'obround',label:'Obround'}],when:v=>Number(v.o0)>0||Number(v.o1)>0},
-   {key:'rw',label:'Relief width',kind:'mm',min:0,when:v=>(Number(v.o0)>0||Number(v.o1)>0)&&(v.relief==='rectangular'||v.relief==='obround')},
-   {key:'rd',label:'Relief depth',kind:'mm',min:0,when:v=>(Number(v.o0)>0||Number(v.o1)>0)&&(v.relief==='rectangular'||v.relief==='obround')}],
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Flange in History again.'},
+  defaults:()=>FLANGE_WIDTH_DEFAULTS,
+  fields:()=>FLANGE_WIDTH_FIELDS,
   steps:()=>[{label:'Saved edge',text:`Keep ${n.edges[0]}, Length ${n.length} mm, the sheet radius and existing bend settings. Offsets are from the saved edge start and end.`,done:true},
    {label:'Explicit relief',text:'Partial width requires an explicit relief choice. Cut width and depth have no automatic defaults. None makes no end relief cut; this is not a manufacturing recommendation.',done:false}],
   build:(ctx,v)=>{
