@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeWlfShiftFactor,
+  analyzePolymerViscoelasticWlf,
+  type PolymerViscoelasticWlfInput,
+  type PolymerViscoelasticWlfResult,
+} from './analysis/materials-polymer-viscoelastic-wlf.js';
