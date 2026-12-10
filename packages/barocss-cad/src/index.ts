@@ -2120,3 +2120,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  ELECTROPLATING_METAL_SPECS,
+  analyzeElectroplatingBath,
+  type ElectroplatingMetalPreset,
+  type WagnerDistributionRegime,
+  type ElectroplatingMetalSpec,
+  type ElectroplatingBathInput,
+  type ElectroplatingBathResult,
+} from './analysis/electrochemical-galvanizing-faraday.js';
