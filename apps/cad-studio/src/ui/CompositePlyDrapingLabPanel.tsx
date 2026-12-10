@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { SandwichCoreMaterialId, SandwichLoadingKind } from '@barocss/cad-cae/structural';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import {
   COMPOSITE_DRAPING_PRESETS,
@@ -25,13 +26,22 @@ import {
   type CompositeLaminaMaterialId,
   type CompositeLayupPresetId,
 } from './compositeCltPanelModel';
+import {
+  COPV_PRESETS,
+  SANDWICH_CORE_OPTIONS,
+  SANDWICH_FAILURE_LABELS,
+  SANDWICH_LOADING_OPTIONS,
+  SANDWICH_PRESETS,
+  runCopvWindingCalc,
+  runSandwichPanelCalc,
+} from './compositeSandwichCopvModel';
 
 export interface CompositePlyDrapingLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type CompositeLabTab = 'draping' | 'clt';
+type CompositeLabTab = 'draping' | 'clt' | 'sandwich-copv';
 
 const PRESET_LIST: readonly CompositeDrapingPreset[] = [
   'fairing-dart-relieved',
@@ -53,6 +63,57 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
   const [nxyNPerMM, setNxyNPerMM] = useState<number>(35);
   const [mxNMMPerMM, setMxNMMPerMM] = useState<number>(25);
 
+  // Composite Sandwich Panel & COPV Filament Winding inputs
+  const initSw = SANDWICH_PRESETS[0];
+  const [swPresetId, setSwPresetId] = useState<string>(initSw.id);
+  const [swCore, setSwCore] = useState<SandwichCoreMaterialId>(initSw.core);
+  const [swLoading, setSwLoading] = useState<SandwichLoadingKind>(initSw.loading);
+  const [swSpanMM, setSwSpanMM] = useState<number>(initSw.spanMM);
+  const [swWidthMM, setSwWidthMM] = useState<number>(initSw.widthMM);
+  const [swFaceMM, setSwFaceMM] = useState<number>(initSw.faceThicknessMM);
+  const [swCoreMM, setSwCoreMM] = useState<number>(initSw.coreThicknessMM);
+  const [swEfMPa, setSwEfMPa] = useState<number>(initSw.faceElasticModulusMPa);
+  const [swSfMPa, setSwSfMPa] = useState<number>(initSw.faceStrengthMPa);
+  const [swLoadN, setSwLoadN] = useState<number>(initSw.totalLoadN);
+
+  const initCopv = COPV_PRESETS[0];
+  const [copvPresetId, setCopvPresetId] = useState<string>(initCopv.id);
+  const [copvRmm, setCopvRmm] = useState<number>(initCopv.innerRadiusMm);
+  const [copvLmm, setCopvLmm] = useState<number>(initCopv.cylinderLengthMm);
+  const [copvBossMm, setCopvBossMm] = useState<number>(initCopv.polarBossRadiusMm);
+  const [copvPopMpa, setCopvPopMpa] = useState<number>(initCopv.operatingPressureMpa);
+  const [copvSf, setCopvSf] = useState<number>(initCopv.burstSafetyFactor);
+  const [copvSigmaU, setCopvSigmaU] = useState<number>(initCopv.compositeFiberStrengthMpa);
+  const [copvLinerKg, setCopvLinerKg] = useState<number>(initCopv.linerAndBossMassKg);
+
+  const applySwPreset = (id: string) => {
+    setSwPresetId(id);
+    const p = SANDWICH_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setSwCore(p.core);
+    setSwLoading(p.loading);
+    setSwSpanMM(p.spanMM);
+    setSwWidthMM(p.widthMM);
+    setSwFaceMM(p.faceThicknessMM);
+    setSwCoreMM(p.coreThicknessMM);
+    setSwEfMPa(p.faceElasticModulusMPa);
+    setSwSfMPa(p.faceStrengthMPa);
+    setSwLoadN(p.totalLoadN);
+  };
+
+  const applyCopvPreset = (id: string) => {
+    setCopvPresetId(id);
+    const p = COPV_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setCopvRmm(p.innerRadiusMm);
+    setCopvLmm(p.cylinderLengthMm);
+    setCopvBossMm(p.polarBossRadiusMm);
+    setCopvPopMpa(p.operatingPressureMpa);
+    setCopvSf(p.burstSafetyFactor);
+    setCopvSigmaU(p.compositeFiberStrengthMpa);
+    setCopvLinerKg(p.linerAndBossMassKg);
+  };
+
   const cltResult = useMemo(() => {
     try {
       return runCompositeCltCalculation({
@@ -68,6 +129,40 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
       return null;
     }
   }, [materialId, layupId, plyThicknessMM, nxNPerMM, nyNPerMM, nxyNPerMM, mxNMMPerMM]);
+
+  const swRes = useMemo(() => {
+    try {
+      return runSandwichPanelCalc({
+        core: swCore,
+        loading: swLoading,
+        spanMM: swSpanMM,
+        widthMM: swWidthMM,
+        faceThicknessMM: swFaceMM,
+        coreThicknessMM: swCoreMM,
+        faceElasticModulusMPa: swEfMPa,
+        faceStrengthMPa: swSfMPa,
+        totalLoadN: swLoadN,
+      });
+    } catch {
+      return null;
+    }
+  }, [swCore, swLoading, swSpanMM, swWidthMM, swFaceMM, swCoreMM, swEfMPa, swSfMPa, swLoadN]);
+
+  const copvRes = useMemo(() => {
+    try {
+      return runCopvWindingCalc({
+        innerRadiusMm: copvRmm,
+        cylinderLengthMm: copvLmm,
+        polarBossRadiusMm: copvBossMm,
+        operatingPressureMpa: copvPopMpa,
+        burstSafetyFactor: copvSf,
+        compositeFiberStrengthMpa: copvSigmaU,
+        linerAndBossMassKg: copvLinerKg,
+      });
+    } catch {
+      return null;
+    }
+  }, [copvRmm, copvLmm, copvBossMm, copvPopMpa, copvSf, copvSigmaU, copvLinerKg]);
 
   const runSuite = (nextPreset: CompositeDrapingPreset) => {
     const out = runCompositePlyDrapingSuite(nextPreset);
@@ -88,14 +183,21 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
           onClick={() => setTab('draping')}
           cadTabId="composite-draping"
         >
-          Kinematic Draping
+          Draping
         </DockTab>
         <DockTab
           active={tab === 'clt'}
           onClick={() => setTab('clt')}
           cadTabId="composite-clt"
         >
-          CLT &amp; Tsai-Wu
+          CLT
+        </DockTab>
+        <DockTab
+          active={tab === 'sandwich-copv'}
+          onClick={() => setTab('sandwich-copv')}
+          cadTabId="composite-sandwich-copv"
+        >
+          Sandwich
         </DockTab>
       </DockTabs>
 
@@ -169,7 +271,7 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
             </>
           )}
         </div>
-      ) : (
+      ) : tab === 'clt' ? (
         <div className="flex flex-col gap-2.5" data-composite-clt-panel="true">
           <InspectorSection title="Orthotropic Lamina &amp; Stacking Schedule">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -327,6 +429,237 @@ export function CompositePlyDrapingLabPanel({ onCommit }: CompositePlyDrapingLab
               </InspectorSection>
             </>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-composite-sandwich-copv-panel="true">
+          <InspectorSection
+            title="Honeycomb / Foam Sandwich Panel"
+            meta={
+              swRes ? (
+                <Badge
+                  variant={swRes.governingSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  SF {swRes.governingSafetyFactor.toFixed(2)}× · {SANDWICH_FAILURE_LABELS[swRes.governingFailureMode]}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Panel Preset
+                <NativeSelect
+                  aria-label="Sandwich Panel Preset"
+                  value={swPresetId}
+                  onChange={(e) => applySwPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {SANDWICH_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Core Material
+                <NativeSelect
+                  aria-label="Sandwich Core Material"
+                  value={swCore}
+                  onChange={(e) => setSwCore(e.target.value as SandwichCoreMaterialId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {SANDWICH_CORE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Loading Mode
+                <NativeSelect
+                  aria-label="Sandwich Loading Mode"
+                  value={swLoading}
+                  onChange={(e) => setSwLoading(e.target.value as SandwichLoadingKind)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {SANDWICH_LOADING_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Span L (mm)
+                  <Input
+                    type="number"
+                    min="80"
+                    step="50"
+                    value={swSpanMM}
+                    onChange={(e) => setSwSpanMM(Math.max(80, Number(e.target.value) || 400))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Core c (mm)
+                  <Input
+                    type="number"
+                    min="2"
+                    step="2"
+                    value={swCoreMM}
+                    onChange={(e) => setSwCoreMM(Math.max(2, Number(e.target.value) || 12))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Skin tf (mm)
+                  <Input
+                    type="number"
+                    min="0.2"
+                    step="0.2"
+                    value={swFaceMM}
+                    onChange={(e) => setSwFaceMM(Math.max(0.2, Number(e.target.value) || 1))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Load P (N)
+                  <Input
+                    type="number"
+                    min="20"
+                    step="200"
+                    value={swLoadN}
+                    onChange={(e) => setSwLoadN(Math.max(20, Number(e.target.value) || 1000))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Width b (mm)
+                  <Input
+                    type="number"
+                    min="20"
+                    step="20"
+                    value={swWidthMM}
+                    onChange={(e) => setSwWidthMM(Math.max(20, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {swRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Deflection (Shear %)"
+                  value={`${swRes.totalDeflectionMM.toFixed(2)} mm (${swRes.shearDeflectionPercent.toFixed(0)}%)`}
+                  wide
+                />
+                <MetricCard
+                  label="Stiffness Gain"
+                  value={`${swRes.stiffnessGainVsMonolithicFaces.toFixed(0)}×`}
+                />
+                <MetricCard
+                  label="Areal Weight"
+                  value={`${swRes.arealWeightKgPerM2.toFixed(2)} kg/m²`}
+                />
+                <MetricCard
+                  label="Skin σ / Core τ"
+                  value={`${swRes.faceSheetStressMPa.toFixed(1)} / ${swRes.coreShearStressMPa.toFixed(2)} MPa`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="COPV Filament Winding (Netting)"
+            meta={
+              copvRes ? (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  PV/W {copvRes.compositePerformanceFactorKm.toFixed(1)} km
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                COPV Vessel Preset
+                <NativeSelect
+                  aria-label="COPV Vessel Preset"
+                  value={copvPresetId}
+                  onChange={(e) => applyCopvPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {COPV_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Radius R (mm)
+                  <Input
+                    type="number"
+                    min="30"
+                    step="15"
+                    value={copvRmm}
+                    onChange={(e) => setCopvRmm(Math.max(30, Number(e.target.value) || 150))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Length (mm)
+                  <Input
+                    type="number"
+                    min="100"
+                    step="50"
+                    value={copvLmm}
+                    onChange={(e) => setCopvLmm(Math.max(100, Number(e.target.value) || 800))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  P_op (MPa)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={copvPopMpa}
+                    onChange={(e) => setCopvPopMpa(Math.max(5, Number(e.target.value) || 35))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {copvRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Wall (Helical + Hoop)"
+                  value={`${copvRes.totalWallThicknessMm.toFixed(1)} mm (${copvRes.helicalLayerThicknessMm.toFixed(1)}+${copvRes.hoopLayerThicknessMm.toFixed(1)})`}
+                  wide
+                />
+                <MetricCard
+                  label="Geodesic Angle α"
+                  value={`${copvRes.geodesicDomeAngleDeg.toFixed(1)}°`}
+                />
+                <MetricCard
+                  label="Burst Pressure"
+                  value={`${copvRes.designBurstPressureMpa.toFixed(0)} MPa`}
+                />
+                <MetricCard
+                  label="Volume / Total Mass"
+                  value={`${copvRes.internalVolumeLiters.toFixed(1)} L · ${copvRes.totalVesselMassKg.toFixed(1)} kg`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
