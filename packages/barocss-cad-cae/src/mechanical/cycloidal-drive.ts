@@ -77,9 +77,9 @@ export function analyzeCycloidalDrive(
       maxPressureAngleRad = Math.abs(psi);
     }
 
-    // Exact equidistant curtate epitrochoid point
-    const x = Rp * Math.cos(th) - rr * Math.cos(th + psi) - e * Math.cos(z2 * th);
-    const y = Rp * Math.sin(th) - rr * Math.sin(th + psi) - e * Math.sin(z2 * th);
+    // Exact equidistant curtate epitrochoid point (outward normal angle is th - psi for base Rp*cos(th) - e*cos(z2*th))
+    const x = Rp * Math.cos(th) - rr * Math.cos(th - psi) - e * Math.cos(z2 * th);
+    const y = Rp * Math.sin(th) - rr * Math.sin(th - psi) - e * Math.sin(z2 * th);
     profilePointsMm.push([x, y]);
 
     const r = Math.hypot(x, y);
