@@ -29,13 +29,14 @@ import {
   type JominyPresetId,
   type UltrasonicHornPresetId,
 } from './thermalUltrasonicPanelModel';
+import { WireDrawingWlfSection } from './WireDrawingWlfSection';
 
 export interface ThermalUltrasonicLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type ThermalUltrasonicTab = 'sonotrode' | 'induction' | 'jominy';
+type ThermalUltrasonicTab = 'sonotrode' | 'induction' | 'jominy' | 'wire-wlf';
 
 const REGIME_LABELS = {
   'inefficient-cancellation': 'CANCEL LOSS',
@@ -221,6 +222,13 @@ export function ThermalUltrasonicLabPanel({ onCommit }: ThermalUltrasonicLabPane
         </DockTab>
         <DockTab active={tab === 'jominy'} onClick={() => setTab('jominy')} cadTabId="tu-jominy">
           Jominy
+        </DockTab>
+        <DockTab
+          active={tab === 'wire-wlf'}
+          onClick={() => setTab('wire-wlf')}
+          cadTabId="tu-wire-wlf"
+        >
+          Wire/WLF
         </DockTab>
       </DockTabs>
 
@@ -624,7 +632,7 @@ export function ThermalUltrasonicLabPanel({ onCommit }: ThermalUltrasonicLabPane
             </MetricGrid>
           )}
         </div>
-      ) : (
+      ) : tab === 'jominy' ? (
         <div className="flex flex-col gap-2.5" data-jominy-hardenability-panel="true">
           <InspectorSection
             title="ASTM A255 Grossmann Hardenability"
@@ -791,6 +799,8 @@ export function ThermalUltrasonicLabPanel({ onCommit }: ThermalUltrasonicLabPane
             </MetricGrid>
           )}
         </div>
+      ) : (
+        <WireDrawingWlfSection />
       )}
     </div>
   );
