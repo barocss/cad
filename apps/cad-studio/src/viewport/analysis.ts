@@ -5,6 +5,7 @@
 import type {
   ShaderMaterial,
   SurfaceAnalysisAxis,
+  SurfaceAnalysisCurvatureMetric,
   SurfaceAnalysisOptions,
   SurfaceAnalysisPullAxis,
 } from '@barocss/gpu/viewer';
@@ -15,6 +16,7 @@ export interface SurfaceAnalysisSettings {
   readonly draftPullAxis: SurfaceAnalysisPullAxis;
   readonly draftAngle: number;
   readonly curvatureScale: number;
+  readonly curvatureMetric: SurfaceAnalysisCurvatureMetric;
 }
 
 export const DEFAULT_SURFACE_ANALYSIS_SETTINGS: SurfaceAnalysisSettings = {
@@ -23,7 +25,12 @@ export const DEFAULT_SURFACE_ANALYSIS_SETTINGS: SurfaceAnalysisSettings = {
   draftPullAxis: 'z',
   draftAngle: 2,
   curvatureScale: 1,
+  curvatureMetric: 'mean',
 };
+
+const MODE_ZEBRA_DEFAULT: SurfaceAnalysisOptions = { mode: 'zebra' };
+const MODE_DRAFT_DEFAULT: SurfaceAnalysisOptions = { mode: 'draft' };
+const MODE_CURVATURE_DEFAULT: SurfaceAnalysisOptions = { mode: 'curvature' };
 
 /**
  * Zebra reflection stripes, draft-angle inspection, curvature heatmap, or the printing overhang map (AM2).
@@ -35,7 +42,7 @@ export type Analysis =
   | 'curvature'
   | { readonly kind: 'zebra'; readonly axis?: SurfaceAnalysisAxis; readonly stripeCount?: number; readonly contrast?: number }
   | { readonly kind: 'draft'; readonly pullAxis?: SurfaceAnalysisPullAxis; readonly draftAngle?: number }
-  | { readonly kind: 'curvature'; readonly curvatureScale?: number }
+  | { readonly kind: 'curvature'; readonly curvatureScale?: number; readonly curvatureMetric?: SurfaceAnalysisCurvatureMetric }
   | { readonly kind: 'overhang'; readonly sinLimit: number; readonly bedZ: number };
 
 export function analysisKeyOf(mode: Analysis | null): string | null {
@@ -47,7 +54,7 @@ export function analysisKeyOf(mode: Analysis | null): string | null {
     case 'draft':
       return `draft:${mode.pullAxis ?? 'z'}:${mode.draftAngle ?? 2}`;
     case 'curvature':
-      return `curvature:${mode.curvatureScale ?? 1}`;
+      return `curvature:${mode.curvatureScale ?? 1}:${mode.curvatureMetric ?? 'mean'}`;
     case 'overhang':
       return `overhang:${mode.sinLimit}:${mode.bedZ}`;
   }
@@ -55,16 +62,16 @@ export function analysisKeyOf(mode: Analysis | null): string | null {
 
 export function surfaceAnalysisOptionsOf(mode: Analysis | null): SurfaceAnalysisOptions | null {
   if (!mode) return null;
-  if (mode === 'zebra') return { mode: 'zebra' };
-  if (mode === 'draft') return { mode: 'draft' };
-  if (mode === 'curvature') return { mode: 'curvature' };
+  if (mode === 'zebra') return MODE_ZEBRA_DEFAULT;
+  if (mode === 'draft') return MODE_DRAFT_DEFAULT;
+  if (mode === 'curvature') return MODE_CURVATURE_DEFAULT;
   switch (mode.kind) {
     case 'zebra':
       return { mode: 'zebra', axis: mode.axis, stripeCount: mode.stripeCount, contrast: mode.contrast };
     case 'draft':
       return { mode: 'draft', pullAxis: mode.pullAxis, draftAngle: mode.draftAngle };
     case 'curvature':
-      return { mode: 'curvature', curvatureScale: mode.curvatureScale };
+      return { mode: 'curvature', curvatureScale: mode.curvatureScale, curvatureMetric: mode.curvatureMetric };
     case 'overhang':
       return null;
   }

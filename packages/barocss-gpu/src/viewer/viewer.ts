@@ -26,13 +26,13 @@ import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADO
 import {
   FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
   backgroundOf, pixelRatioOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
-  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisOptions,
+  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisCurvatureMetric, type SurfaceAnalysisOptions,
   type DeviceLostInfo, type ViewerOptions, type PickHit, type LineHit,
   type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
   type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
 } from './viewer-types.js';
 export { FRAME_PASSES };
-export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisOptions, DeviceLostInfo, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, DeviceLostInfo, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
 import {
   clipBox, packLabelColor, labelInput, boxMissesRect,
   computeContactFrame, computeOcclusionFrame,
@@ -135,7 +135,8 @@ export class Viewer {
       next.contrast === this._surfaceAnalysis.contrast &&
       next.pullAxis === this._surfaceAnalysis.pullAxis &&
       next.draftAngle === this._surfaceAnalysis.draftAngle &&
-      next.curvatureScale === this._surfaceAnalysis.curvatureScale
+      next.curvatureScale === this._surfaceAnalysis.curvatureScale &&
+      next.curvatureMetric === this._surfaceAnalysis.curvatureMetric
     ) return;
     this._surfaceAnalysis = next;
     this.requestRender();

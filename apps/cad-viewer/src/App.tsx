@@ -142,7 +142,7 @@ const initialModel: ViewModel = {
   statusError: false, exportStatus: '', exportBusy: false, reviewBusy: false, viewPreset: null, pickFilter: 'all',
   appearanceTarget: '', appearancePreset: 'default', appearanceNote: 'Load a Surface to change its appearance.',
   lightingCapabilities: null, lightingError: '',
-  surfaceAnalysis: { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1 },
+  surfaceAnalysis: { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1, curvatureMetric: 'mean' },
   surfaceAnalysisError: '',
   measurement: { active: false, points: [], result: null, error: '' },
   measurementOverlay: { width: 0, height: 0, points: [] },

@@ -21,6 +21,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'z',
     draftAngle: 3,
     curvatureScale: 0.5,
+    curvatureMetric: 'mean',
   });
   assert.deepEqual(surfaceAnalysisOf({ mode: 'zebra', stripeCount: 500, axis: 'vertical', contrast: 2.5 }), {
     mode: 'zebra',
@@ -30,6 +31,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'z',
     draftAngle: 3,
     curvatureScale: 0.5,
+    curvatureMetric: 'mean',
   });
   assert.deepEqual(surfaceAnalysisOf({ mode: 'zebra', stripeCount: 0.5, axis: 'diagonal', contrast: -1 }), {
     mode: 'zebra',
@@ -39,6 +41,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'z',
     draftAngle: 3,
     curvatureScale: 0.5,
+    curvatureMetric: 'mean',
   });
   assert.deepEqual(surfaceAnalysisOf({ mode: 'draft', pullAxis: '-y', draftAngle: 90 }), {
     mode: 'draft',
@@ -48,6 +51,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: '-y',
     draftAngle: 45,
     curvatureScale: 0.5,
+    curvatureMetric: 'mean',
   });
   assert.deepEqual(surfaceAnalysisOf({ mode: 'draft', pullAxis: 'x', draftAngle: 0.01 }), {
     mode: 'draft',
@@ -57,6 +61,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'x',
     draftAngle: 0.1,
     curvatureScale: 0.5,
+    curvatureMetric: 'mean',
   });
   assert.deepEqual(surfaceAnalysisOf({ mode: 'curvature', curvatureScale: 500 }), {
     mode: 'curvature',
@@ -66,8 +71,9 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'z',
     draftAngle: 3,
     curvatureScale: 100,
+    curvatureMetric: 'mean',
   });
-  assert.deepEqual(surfaceAnalysisOf({ mode: 'curvature', curvatureScale: 0.0001 }), {
+  assert.deepEqual(surfaceAnalysisOf({ mode: 'curvature', curvatureScale: 0.0001, curvatureMetric: 'gaussian' }), {
     mode: 'curvature',
     stripeCount: 16,
     axis: 'horizontal',
@@ -75,6 +81,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
     pullAxis: 'z',
     draftAngle: 3,
     curvatureScale: 0.01,
+    curvatureMetric: 'gaussian',
   });
 
   assert.throws(() => surfaceAnalysisOf({ mode: 'curv' }), err => err instanceof ViewerError && err.code === 'MATERIAL_INVALID');
@@ -85,6 +92,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
   assert.throws(() => surfaceAnalysisOf({ mode: 'draft', pullAxis: 'w' }), err => err instanceof ViewerError && err.code === 'MATERIAL_INVALID');
   assert.throws(() => surfaceAnalysisOf({ mode: 'draft', draftAngle: 0 }), err => err instanceof ViewerError && err.code === 'MATERIAL_INVALID');
   assert.throws(() => surfaceAnalysisOf({ mode: 'curvature', curvatureScale: -1 }), err => err instanceof ViewerError && err.code === 'MATERIAL_INVALID');
+  assert.throws(() => surfaceAnalysisOf({ mode: 'curvature', curvatureMetric: 'bogus' }), err => err instanceof ViewerError && err.code === 'MATERIAL_INVALID');
 });
 
 test('packFrame preserves exact FRAME_BYTES and zero-overhead default layout across zebra, draft, and curvature modes', () => {
@@ -122,11 +130,13 @@ test('packFrame preserves exact FRAME_BYTES and zero-overhead default layout acr
     assert.equal(u32[SHADOW_ACTIVE_U32_OFFSET + 3], Math.round(Math.sin((5 * Math.PI) / 180) * 65535));
   }
 
-  const curvAnalysis = surfaceAnalysisOf({ mode: 'curvature', curvatureScale: 1.5 });
-  const curv = packFrame(vp, cam, [{ kind: 'directional', direction: [-0.4, 0.6, -1] }], {}, null, [1, 1, 1, 0], null, null, null, undefined, curvAnalysis);
-  const curvU32 = new Uint32Array(curv.buffer);
-  assert.equal(curvU32[SHADOW_ACTIVE_U32_OFFSET + 2], 3);
-  assert.equal(curvU32[SHADOW_ACTIVE_U32_OFFSET + 3], Math.round(1.5 * 256));
+  for (const [metric, expectedCode] of [['mean', 0], ['gaussian', 1], ['max', 2], ['min', 3]]) {
+    const curvAnalysis = surfaceAnalysisOf({ mode: 'curvature', curvatureScale: 1.5, curvatureMetric: metric });
+    const curv = packFrame(vp, cam, [{ kind: 'directional', direction: [-0.4, 0.6, -1] }], {}, null, [1, 1, 1, 0], null, null, null, undefined, curvAnalysis);
+    const curvU32 = new Uint32Array(curv.buffer);
+    assert.equal(curvU32[SHADOW_ACTIVE_U32_OFFSET + 2], 3 | (expectedCode << 8));
+    assert.equal(curvU32[SHADOW_ACTIVE_U32_OFFSET + 3], Math.round(1.5 * 256));
+  }
 });
 
 test('surfaceWGSL integrates zebraShade, draftShade, and curvatureShade in uniform control flow before discard', () => {
@@ -178,8 +188,13 @@ test('Viewer.surfaceAnalysis getter/setter validates and schedules renders only 
   viewer.surfaceAnalysis = { mode: 'curvature', curvatureScale: 0.8 };
   assert.equal(renders, 3);
   assert.equal(viewer.surfaceAnalysis.mode, 'curvature');
+  assert.equal(viewer.surfaceAnalysis.curvatureMetric, 'mean');
+
+  viewer.surfaceAnalysis = { mode: 'curvature', curvatureScale: 0.8, curvatureMetric: 'gaussian' };
+  assert.equal(renders, 4);
+  assert.equal(viewer.surfaceAnalysis.curvatureMetric, 'gaussian');
 
   viewer.surfaceAnalysis = null;
-  assert.equal(renders, 4);
+  assert.equal(renders, 5);
   assert.deepEqual(viewer.surfaceAnalysis, DEFAULT_SURFACE_ANALYSIS);
 });

@@ -506,7 +506,7 @@ export function useStudioSessionController() {
     : analysis === 'draft'
     ? { kind: 'draft', pullAxis: surfaceAnalysisSettings.draftPullAxis, draftAngle: surfaceAnalysisSettings.draftAngle }
     : analysis === 'curvature'
-    ? { kind: 'curvature', curvatureScale: surfaceAnalysisSettings.curvatureScale }
+    ? { kind: 'curvature', curvatureScale: surfaceAnalysisSettings.curvatureScale, curvatureMetric: surfaceAnalysisSettings.curvatureMetric }
     : null;
   useEffect(() => { setLibraryStore(browserStore()); loadUserLibraries(); }, []);
   const sectionState = useSectionState(viewBackend);
