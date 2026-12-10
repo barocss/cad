@@ -1,5 +1,5 @@
 import { projectBrepHiddenLines, type Brep, type BrepProjection, type HiddenLineOptions, type HiddenLineView } from '@barocss/cad';
-import { preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fill-visibility.js';
+import { FillVisibilityError, preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fill-visibility.js';
 import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';
 export type { FillSelectionReceipt, ProjectionFillSelection } from './fill-selection.js';
@@ -105,6 +105,41 @@ function resolveAdaptiveSegments(breps: readonly Brep[]): number {
   if (bodies > 16 || faces > 300) return 8;
   return 12;
 }
+const ADAPTIVE_FILL_FALLBACK_QUALITIES: readonly number[] = [8, 6, 4, 2];
+
+function projectVectorFillsWithFallback(
+  breps: readonly Brep[],
+  projection: BrepProjection,
+  faceColors: readonly ReadonlyMap<string, string>[],
+  initialQuality: number,
+  allowFallback: boolean,
+  viewId: string,
+  diagnostics: ProjectionDiagnostic[],
+): readonly ProjectedFill[] {
+  try {
+    return projectFillVisibility(breps, projection, faceColors, { segmentsPerQuarter: initialQuality }).fills;
+  } catch (cause) {
+    if (!allowFallback || !(cause instanceof FillVisibilityError) || cause.code !== 'BUDGET') throw cause;
+    let lastError: unknown = cause;
+    for (const quality of ADAPTIVE_FILL_FALLBACK_QUALITIES) {
+      if (quality >= initialQuality) continue;
+      try {
+        const fills = projectFillVisibility(breps, projection, faceColors, { segmentsPerQuarter: quality }).fills;
+        diagnostics.push({
+          code: 'FILL_QUALITY_ADAPTED',
+          view: viewId,
+          message: `Vector fill tessellation stepped down from segmentsPerQuarter=${initialQuality} to ${quality} to stay within the polygon visibility budget.`,
+        });
+        return fills;
+      } catch (retryCause) {
+        if (!(retryCause instanceof FillVisibilityError) || retryCause.code !== 'BUDGET') throw retryCause;
+        lastError = retryCause;
+      }
+    }
+    throw lastError;
+  }
+}
+
 function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: ProjectionOptions, preparedFills?: ResolvedFillSelections): ProjectionDocument {
   if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
   if (options.fillSegmentsPerQuarter !== undefined && (!Number.isInteger(options.fillSegmentsPerQuarter) || options.fillSegmentsPerQuarter < 1 || options.fillSegmentsPerQuarter > 128)) throw new Error('fillSegmentsPerQuarter must be an integer from 1 to 128.');
@@ -127,7 +162,19 @@ function projectSelected(breps: readonly Brep[], selected: readonly { id: string
     for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
     if (!resolvedFills) return { id, projection };
     if (rasterFills) return { id, projection, rasterFills };
-    return { id, projection, fills: projectFillVisibility(breps, projection, resolvedFills.faceColors, { segmentsPerQuarter: fillQuality }).fills };
+    return {
+      id,
+      projection,
+      fills: projectVectorFillsWithFallback(
+        breps,
+        projection,
+        resolvedFills.faceColors,
+        fillQuality,
+        options.fillSegmentsPerQuarter === undefined,
+        id,
+        diagnostics,
+      ),
+    };
   });
   const notes = ['Visibility is computed by the kernel from tessellated faces and sampled curve probes.', 'Non-circular curves and general silhouettes can use tessellation-derived geometry.', 'SVG preserves analytic kernel arcs; PNG uses sampled arc strokes.'];
   if (resolvedFills) {

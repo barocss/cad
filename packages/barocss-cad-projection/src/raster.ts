@@ -117,7 +117,7 @@ export function rasterSegment(
  */
 export function rasterDepthTriangle(
   ids: Int32Array,
-  depth: Float32Array,
+  depth: Float32Array | Float64Array,
   W: number,
   H: number,
   ax: number,
@@ -340,7 +340,7 @@ export function rasterFillMeshes(
   if (cw <= 0 || ch <= 0) return;
 
   const ids = new Int32Array(cw * ch).fill(-1);
-  const depth = new Float32Array(cw * ch).fill(-Infinity);
+  const depth = new Float64Array(cw * ch).fill(-Infinity);
   const colorToId = new Map<string, number>();
   const colors: [number, number, number][] = [];
   const getColorId = (hex: string): number => {
@@ -359,9 +359,10 @@ export function rasterFillMeshes(
   const localOx = ox - cx0;
   const localOy = oy - cy0;
 
-  for (const mesh of meshes) {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const projectedMeshes = meshes.map(mesh => {
     const pos = mesh.positions;
-    const idx = mesh.indices;
     const vCount = pos.length / 3;
     const proj = new Float64Array(vCount * 3);
     for (let v = 0; v < vCount; v++) {
@@ -369,8 +370,24 @@ export function rasterFillMeshes(
       const x = pos[i], y = pos[i + 1], z = pos[i + 2];
       proj[i] = localOx + scale * (x * rx + y * ry + z * rz);
       proj[i + 1] = localOy - scale * (x * ux + y * uy + z * uz);
-      proj[i + 2] = x * tx + y * ty + z * tz;
+      const pz = x * tx + y * ty + z * tz;
+      proj[i + 2] = pz;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
     }
+    return proj;
+  });
+
+  // Deterministic per-body tie-break prevents Z-fighting striping on flush/coplanar mated faces
+  // while staying orders of magnitude smaller than physical wall clearances.
+  const zSpan = Number.isFinite(minZ) && Number.isFinite(maxZ) ? maxZ - minZ : 0;
+  const bodyTieEps = Math.max(1e-5, zSpan * 1e-7);
+
+  for (let meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
+    const mesh = meshes[meshIndex];
+    const proj = projectedMeshes[meshIndex];
+    const idx = mesh.indices;
+    const zBias = -meshIndex * bodyTieEps;
     for (const face of mesh.faces) {
       const hex = mesh.faceColors.get(face.faceId);
       const id = hex !== undefined ? getColorId(hex) : 0;
@@ -379,9 +396,9 @@ export function rasterFillMeshes(
         const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
         rasterDepthTriangle(
           ids, depth, cw, ch,
-          proj[a], proj[a + 1], proj[a + 2],
-          proj[b], proj[b + 1], proj[b + 2],
-          proj[c], proj[c + 1], proj[c + 2],
+          proj[a], proj[a + 1], proj[a + 2] + zBias,
+          proj[b], proj[b + 1], proj[b + 2] + zBias,
+          proj[c], proj[c + 1], proj[c + 2] + zBias,
           id, true,
         );
       }
