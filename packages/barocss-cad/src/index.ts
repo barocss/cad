@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRailwayCantEn13803,
+  type RailwayCantLimits,
+  type RailwayCantInput,
+  type RailwayCantResult,
+} from './analysis/railway-cant-superelevation-en13803.js';
