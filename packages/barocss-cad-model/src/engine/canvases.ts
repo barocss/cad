@@ -24,6 +24,14 @@ const CANVAS_FIELDS = new Set([
   'flipX', 'flipY', 'opacity', 'hidden',
 ]);
 const PLANE_FIELDS = new Set(['origin', 'normal', 'xAxis']);
+const PLANE_VECTOR_KEYS = ['origin', 'normal', 'xAxis'] as const;
+const CANVAS_BOOL_FLAGS = ['flipX', 'flipY', 'hidden'] as const;
+const EMPTY_CANVASES: readonly DocCanvas[] = [];
+const SEED_X: readonly [number, number, number] = [1, 0, 0];
+const SEED_Y: readonly [number, number, number] = [0, 1, 0];
+const ERR_TARGET_DISTANCE = { error: 'Enter a positive finite target distance between 0.0001 mm and 1,000,000 mm.' };
+const ERR_DISTINCT_POINTS = { error: 'Pick two distinct points on the reference canvas before calibrating.' };
+const ERR_INVALID_SCALE = { error: 'Calibration produced an invalid scale factor.' };
 
 type V2 = [number, number];
 
@@ -56,7 +64,7 @@ export function canvasMimeFromFile(filename: string, declaredType?: string): Can
   return null;
 }
 
-export function allocateCanvasId(canvases: readonly DocCanvas[] = []): string {
+export function allocateCanvasId(canvases: readonly DocCanvas[] = EMPTY_CANVASES): string {
   const used = new Set(canvases.map(c => c.id));
   let index = canvases.length + 1;
   while (used.has(`canvas-${index}`)) index++;
@@ -69,7 +77,7 @@ export function canvasPlaneAxes(plane: DocPlane): { origin: V3; xAxis: V3; yAxis
   const rawX = sub3(plane.xAxis, [n[0] * dot3(plane.xAxis, n), n[1] * dot3(plane.xAxis, n), n[2] * dot3(plane.xAxis, n)]);
   let x = rawX;
   if (Math.hypot(x[0], x[1], x[2]) < 1e-9) {
-    const seed: V3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const seed = Math.abs(n[0]) < 0.9 ? SEED_X : SEED_Y;
     x = cross3(n, seed);
   }
   const xAxis = norm3(x);
@@ -205,7 +213,7 @@ export interface CreateDocCanvasInput {
 }
 
 /** Construct a validated `DocCanvas` entry with clean numeric values. */
-export function createDocCanvas(input: CreateDocCanvasInput, existing: readonly DocCanvas[] = []): DocCanvas {
+export function createDocCanvas(input: CreateDocCanvasInput, existing: readonly DocCanvas[] = EMPTY_CANVASES): DocCanvas {
   const widthPx = Math.max(1, Math.round(input.widthPx));
   const heightPx = Math.max(1, Math.round(input.heightPx));
   const maxDim = Math.max(widthPx, heightPx);
@@ -245,7 +253,7 @@ export function createDocCanvas(input: CreateDocCanvasInput, existing: readonly 
 
 /** Immutable append or replace-by-id of a `DocCanvas` in `doc.canvases`. */
 export function withCanvas(doc: StudioDoc, canvas: DocCanvas): StudioDoc {
-  const current = doc.canvases ?? [];
+  const current = doc.canvases ?? EMPTY_CANVASES;
   const exists = current.some(c => c.id === canvas.id);
   const canvases = exists ? current.map(c => (c.id === canvas.id ? canvas : c)) : [...current, canvas];
   return { ...doc, canvases };
@@ -484,16 +492,16 @@ export function calibrateCanvasScale(
   targetDistanceMm: number,
 ): CanvasCalibrationSuccess | { error: string } {
   if (!isFiniteNum(targetDistanceMm) || targetDistanceMm <= 1e-4 || targetDistanceMm > 1e6) {
-    return { error: 'Enter a positive finite target distance between 0.0001 mm and 1,000,000 mm.' };
+    return ERR_TARGET_DISTANCE;
   }
   const previousDistanceMm = Math.hypot(pointBPlane[0] - pointAPlane[0], pointBPlane[1] - pointAPlane[1]);
   if (!Number.isFinite(previousDistanceMm) || previousDistanceMm <= 1e-6) {
-    return { error: 'Pick two distinct points on the reference canvas before calibrating.' };
+    return ERR_DISTINCT_POINTS;
   }
   const scaleFactor = targetDistanceMm / previousDistanceMm;
   const nextScale = canvas.scale * scaleFactor;
   if (!Number.isFinite(nextScale) || nextScale <= 0) {
-    return { error: 'Calibration produced an invalid scale factor.' };
+    return ERR_INVALID_SCALE;
   }
   return {
     canvas: { ...canvas, scale: nextScale },
@@ -526,7 +534,7 @@ function checkDocPlane(value: unknown, where: string): Problem[] {
   if (!isRecord(value)) return bad('plane must be an object');
   const extra = Object.keys(value).find(key => !PLANE_FIELDS.has(key));
   if (extra !== undefined) return bad(`unknown plane field ${extra}`);
-  for (const key of ['origin', 'normal', 'xAxis'] as const) {
+  for (const key of PLANE_VECTOR_KEYS) {
     const vec = value[key];
     if (!Array.isArray(vec) || vec.length !== 3 || !isFiniteNum(vec[0]) || !isFiniteNum(vec[1]) || !isFiniteNum(vec[2])) {
       return bad(`plane.${key} must be [x, y, z] of three finite numbers`);
@@ -611,7 +619,7 @@ export function checkCanvases(value: unknown, where = 'canvases', nodes?: readon
     if (!isFiniteNum(item.opacity) || item.opacity < 0 || item.opacity > 1) {
       return itemBad('opacity must be a finite number in [0, 1]');
     }
-    for (const flag of ['flipX', 'flipY', 'hidden'] as const) {
+    for (const flag of CANVAS_BOOL_FLAGS) {
       if (item[flag] !== undefined && typeof item[flag] !== 'boolean') {
         return itemBad(`${flag} must be a boolean when specified`);
       }

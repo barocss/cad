@@ -19,6 +19,11 @@ type MeasureReply = { measurement: BrepEdgeContinuityResult } | { error: string 
 type CurveReply = { curve: EdgeCurvatureMeasurement } | { error: string };
 export type ContinuityReply = ListReply | MeasureReply | CurveReply;
 
+const ERR_NO_UNIQUE_BODY = { error: 'The selected body has no unique native geometry.' };
+const ERR_FACETED_CURVE = { error: 'Curve curvature needs a native edge on a non-faceted body.' };
+const ERR_CURVATURE_UNAVAILABLE = { error: 'The native edge curvature is unavailable.' };
+const ERR_NO_UNIQUE_CURVE = { error: 'The selected edge has no unique native curve on this body.' };
+
 export function readEdgeContinuity(doc: StudioDoc, bodyKey: string, request: Extract<ContinuityRequest, { kind: 'list' }>): ListReply;
 export function readEdgeContinuity(doc: StudioDoc, bodyKey: string, request: Extract<ContinuityRequest, { kind: 'measure' }>): MeasureReply;
 export function readEdgeContinuity(doc: StudioDoc, bodyKey: string, request: Extract<ContinuityRequest, { kind: 'curve' }>): CurveReply;
@@ -30,10 +35,10 @@ export function readEdgeContinuity(doc: StudioDoc, bodyKey: string, request: Con
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
-  if (bodies.length !== 1) return { error: 'The selected body has no unique native geometry.' };
+  if (bodies.length !== 1) return ERR_NO_UNIQUE_BODY;
   const { brep } = bodies[0];
   if (request.kind === 'curve' && brep.source.family === 'mesh')
-    return { error: 'Curve curvature needs a native edge on a non-faceted body.' };
+    return ERR_FACETED_CURVE;
   if (request.kind === 'measure') return { measurement: measureBrepEdgeContinuity(brep, request.edgeId, { curvature: request.curvature }) };
 
   const faces = new Map(brep.faces.map(face => [face.id, face]));
@@ -60,12 +65,12 @@ export function readEdgeContinuity(doc: StudioDoc, bodyKey: string, request: Con
       try {
         return { curve: { edgeId: edge.id, edgeName: edge.name ?? edge.id, ...measureCurveCurvature(edge.curve) } };
       } catch (error) {
-        return { error: error instanceof Error ? error.message : 'The native edge curvature is unavailable.' };
+        return error instanceof Error ? { error: error.message } : ERR_CURVATURE_UNAVAILABLE;
       }
     }
     if (matchesPick) selected = edge.id;
     edges.push({ id: edge.id, name: edge.name ?? edge.id, faces: [a.name ?? a.id, b.name ?? b.id] });
   }
 
-  return request.kind === 'curve' ? { error: 'The selected edge has no unique native curve on this body.' } : { edges, selected };
+  return request.kind === 'curve' ? ERR_NO_UNIQUE_CURVE : { edges, selected };
 }
