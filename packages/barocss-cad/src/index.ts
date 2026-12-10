@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeNukiyamaTanasawaDropletMicrons,
+  analyzeVenturiScrubberCalvert,
+  type VenturiScrubberInput,
+  type VenturiFractionalPoint,
+  type VenturiScrubberResult,
+} from './analysis/air-venturi-scrubber-calvert.js';
