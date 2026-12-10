@@ -218,22 +218,29 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   return chips;
 }
 
+const SKETCH_PRIORITY_IDS: readonly string[] = ['extrude', 'revolve', 'loft', 'sweep-curve'];
+const FACE_PRIORITY_IDS: readonly string[] = ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'offset-plane', 'draft', 'tangent-plane'];
+const EDGE_PRIORITY_IDS: readonly string[] = ['fillet', 'chamfer', 'plane-along-path'];
+const TWO_BODY_PRIORITY_IDS: readonly string[] = ['union', 'difference', 'intersect', 'align', 'interference'];
+const ONE_BODY_PRIORITY_IDS: readonly string[] = ['move', 'mirror', 'linear-pattern', 'circular-pattern', 'shell', 'rotate', 'scale'];
+const EMPTY_PRIORITY_IDS: readonly string[] = [];
+
 /** Priority ordering for right-click ContextMenu commands matching contextualActionChips frequency. */
 export function contextualCommandPriority(ctx: Ctx): readonly string[] {
   const { faces, edges, bodies, sketches } = ctx.selection;
-  if (sketches?.length) return ['extrude', 'revolve', 'loft', 'sweep-curve'];
+  if (sketches?.length) return SKETCH_PRIORITY_IDS;
   if (!edges.length && !bodies.length && faces.length === 1) {
-    return ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'offset-plane', 'draft', 'tangent-plane'];
+    return FACE_PRIORITY_IDS;
   }
   if (!faces.length && !bodies.length && edges.length > 0) {
-    return ['fillet', 'chamfer', 'plane-along-path'];
+    return EDGE_PRIORITY_IDS;
   }
   const pickedBodies = selectedBodies(ctx.selection);
   if (!faces.length && !edges.length && pickedBodies.length === 2) {
-    return ['union', 'difference', 'intersect', 'align', 'interference'];
+    return TWO_BODY_PRIORITY_IDS;
   }
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
-    return ['move', 'mirror', 'linear-pattern', 'circular-pattern', 'shell', 'rotate', 'scale'];
+    return ONE_BODY_PRIORITY_IDS;
   }
-  return [];
+  return EMPTY_PRIORITY_IDS;
 }

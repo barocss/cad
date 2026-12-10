@@ -1,12 +1,14 @@
 // B1: the Band tool's logic without JSX or the viewport — picking sources, making and editing a band (sketch/band.ts holds the geometry).
-import type { SketchBand } from '@barocss/cad-model/engine/doc';
-import { makeBand } from '@barocss/cad-model/sketch/band';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { SketchBand } from '@barocss/cad-model/doc';
+import { makeBand, type SketchState } from '@barocss/cad-model/sketch';
+
+const BAND_ERR_LINKED_SKETCH = { error: 'A band is not made in a linked sketch: draw it in a sketch of its own.' } as const;
+const BAND_ERR_TOO_FEW_PICKS = { error: 'Pick at least two closed shapes first.' } as const;
 
 /** Make band: the picked shapes become construction sources of one band (refused with the reason; the sketch stays). */
 export function bandMake(s: SketchState, offset: number, width?: number): { state: SketchState } | { error: string } {
-  if (s.association || s.associationDetached) return { error: 'A band is not made in a linked sketch: draw it in a sketch of its own.' };
-  if ((s.bandPicks?.length ?? 0) < 2) return { error: 'Pick at least two closed shapes first.' };
+  if (s.association || s.associationDetached) return BAND_ERR_LINKED_SKETCH;
+  if ((s.bandPicks?.length ?? 0) < 2) return BAND_ERR_TOO_FEW_PICKS;
   const r = makeBand(s, offset, width);
   return r;
 }
