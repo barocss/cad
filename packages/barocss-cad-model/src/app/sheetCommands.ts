@@ -301,6 +301,18 @@ const SHEET_LOUVER_FIELDS: readonly Field[] = [
   { key: 'u', label: 'Centre U', kind: 'mm' },
   { key: 'v', label: 'Centre V', kind: 'mm' },
 ];
+const SHEET_EXTRUDED_HOLE_FIELDS: readonly Field[] = [
+  { key: 'innerDiameter', label: 'Inner diameter', kind: 'mm', min: 1.2, max: 500, step: 0.5 },
+  { key: 'height', label: 'Collar height', kind: 'mm', min: 0.5, max: 40, step: 0.5 },
+  { key: 'wallThickness', label: 'Wall thickness', kind: 'mm', min: 0.3, max: 20, step: 0.1 },
+  { key: 'flare', label: 'Root flare', kind: 'mm', min: 0, max: 10, step: 0.1 },
+  { key: 'count', label: 'Collars', kind: 'count', min: 1, max: 12 },
+  { key: 'spacing', label: 'Spacing', kind: 'mm', min: 4, when: (v: Values) => Number(v.count ?? 1) > 1 },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15, when: (v: Values) => Number(v.count ?? 1) > 1 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: UP_DOWN_OUTWARD_OPTIONS },
+  { key: 'u', label: 'Centre U', kind: 'mm' },
+  { key: 'v', label: 'Centre V', kind: 'mm' },
+];
 const SHEET_BRIDGE_LANCE_FIELDS: readonly Field[] = [
   { key: 'length', label: 'Bridge length', kind: 'mm', min: 6 },
   { key: 'width', label: 'Strap width', kind: 'mm', min: 1.5 },
@@ -932,6 +944,83 @@ export const sheetLouverCommand: Command = {
 /**
  * Stamped Sheet-Metal Bridge Lance (#2760): punches a constant-thickness U-bridge cable-tie / clip loop on a planar sheet face.
  */
+/**
+ * Stamped Sheet-Metal Extruded Hole / Burring Collar (#2795): draws a flanged cylindrical collar
+ * (for M3-M10 tapped screw holes, shaft bushings, or wire pass-throughs) out of a planar sheet face.
+ */
+export const sheetExtrudedHoleCommand: Command = {
+  id: 'sheet-extruded-hole', label: 'Extruded hole', icon: 'cad-sheet-extruded-hole', group: 'modify', keywords: 'sheet metal extruded hole burring collar tapped boss flange sleeve bushing punch form',
+  hint: 'Punch and draw a flanged burring collar (or row of collars) out of a planar sheet-metal face for tapping or shaft support',
+  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  fields: () => SHEET_EXTRUDED_HOLE_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+    return {
+      innerDiameter: 5,
+      height: Math.max(2.5, Math.ceil((T * 2) * 2) / 2),
+      wallThickness: Math.max(0.4, Number((T * 0.75).toFixed(2))),
+      flare: Number((T * 0.45).toFixed(2)),
+      count: 1,
+      spacing: 18,
+      angle: 0,
+      direction: 'up',
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const innerDiameter = Number(v.innerDiameter), height = Number(v.height);
+    const u = Number(v.u), vv = Number(v.v);
+    if (![innerDiameter, height, u, vv].every(Number.isFinite)) return [];
+    const f = sheetFaceFrame(p.face);
+    const c = add(f.origin, add(scale(f.uAxis, u), scale(f.vAxis, vv)));
+    const sign = v.direction === 'down' ? -1 : 1;
+    const hDir: Vec3 = [f.normal[0] * sign, f.normal[1] * sign, f.normal[2] * sign];
+    return [
+      { key: 'u', at: c, dir: f.uAxis, pair: { key: 'v', dir: f.vAxis } },
+      { key: 'height', at: add(c, scale(hDir, height)), dir: hDir, min: 0.5, step: 0.5, flipOnZero: { key: 'direction', normal: 'up', flipped: 'down', minAbs: 0.5 } },
+      { key: 'innerDiameter', at: add(add(c, scale(hDir, height)), scale(f.uAxis, innerDiameter / 2)), dir: f.uAxis, scale: 2, min: 1.2, step: 0.5 },
+    ];
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const innerDiameter = Number(v.innerDiameter), height = Number(v.height);
+    const wallThickness = v.wallThickness === undefined ? undefined : Number(v.wallThickness);
+    const flare = v.flare === undefined ? undefined : Number(v.flare);
+    const count = Math.round(Number(v.count ?? 1));
+    const spacing = Number(v.spacing ?? innerDiameter + 12);
+    const angle = Number(v.angle ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(innerDiameter > 0 && height > 0)) {
+      throw refusal('SHEET_VALUE', 'Give positive extruded hole inner diameter and collar height.');
+    }
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const node: ModelNode = {
+      kind: 'sheet-extruded-hole',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      innerDiameter,
+      height,
+      ...(wallThickness !== undefined && Number.isFinite(wallThickness) ? { wallThickness } : {}),
+      ...(flare !== undefined && Number.isFinite(flare) ? { flare } : {}),
+      ...(count > 1 ? { count, spacing } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+      direction,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const sheetBridgeLanceCommand: Command = {
   id: 'sheet-bridge-lance', label: 'Bridge lance', icon: 'cad-sheet-bridge-lance', group: 'modify', keywords: 'sheet metal bridge lance cable tie clip strap loop harness anchor form stamp',
   hint: 'Punch a raised U-bridge cable-tie or clip loop (or array of bridges) out of a planar sheet-metal face',
@@ -1820,4 +1909,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

@@ -698,6 +698,21 @@ export const SheetLouverNodeSchema = NodeExtrasSchema.extend({
   direction: z.enum(['up', 'down']).optional(),
 });
 
+export const SheetExtrudedHoleNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-extruded-hole'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  innerDiameter: DimSchema,
+  height: DimSchema,
+  wallThickness: DimSchema.optional(),
+  flare: DimSchema.optional(),
+  count: NonNegativeIntSchema.optional(),
+  spacing: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  direction: z.enum(['up', 'down']).optional(),
+});
+
 export const SheetBridgeLanceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-bridge-lance'),
   parent: BodyRefSchema,
@@ -1282,6 +1297,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetBeadNodeSchema,
   SheetLouverNodeSchema,
   SheetBridgeLanceNodeSchema,
+  SheetExtrudedHoleNodeSchema,
   SheetKnockoutNodeSchema,
   SheetCardGuideNodeSchema,
   SheetDimpleNodeSchema,
