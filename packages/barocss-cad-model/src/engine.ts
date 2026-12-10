@@ -203,3 +203,21 @@ export {
   type QuasiMonteCarloSummary,
   type ParametricToleranceReport,
 } from './engine/toleranceVsa';
+
+export {
+  buildDerivedAffine,
+  computeDerivedMasterFingerprint,
+  derivePartFromMaster,
+  syncDerivedPart,
+  inspectDerivedLinks,
+  breakDerivedLink,
+  syncMasterWorkspace,
+  type DerivedBodySelection,
+  type DerivedParameterSelection,
+  type DerivePartOptions,
+  type DerivedSyncReport,
+  type DerivePartResult,
+  type DerivedLinkStatusKind,
+  type DerivedLinkStatus,
+  type WorkspaceSyncResult,
+} from './engine/derivedPart';
