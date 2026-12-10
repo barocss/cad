@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTheisWellFunction,
+  analyzeWellHydraulics,
+  type AquiferType,
+  type WellHydraulicsInput,
+  type WellHydraulicsResult,
+} from './analysis/well-hydraulics-theis-thiem.js';
