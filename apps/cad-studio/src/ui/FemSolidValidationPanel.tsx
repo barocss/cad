@@ -14,6 +14,7 @@ import type {
 } from '@barocss/cad-cae';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
+import { FemPatchTheorySection } from './FemPatchTheorySection';
 
 export interface FemSolidValidationPanelProps {
   doc: StudioDoc;
@@ -27,6 +28,7 @@ const FORMULATION_LABELS: Readonly<Record<FemCantileverElementFormulation, strin
 };
 
 export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPanelProps) {
+  const [subMode, setSubMode] = useState<'bench' | 'patch'>('bench');
   const [formulation, setFormulation] = useState<FemCantileverElementFormulation>('hex8-qm6');
   const [grid, setGrid] = useState<FemGridKey>('32x4x8');
   const [displayScale, setDisplayScale] = useState<FemDisplayScaleMode>('true-1x');
@@ -66,6 +68,30 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
 
   return (
     <div className="block" data-fem-validation-panel="true">
+      <div className="mb-2 grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'bench' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('bench')}
+          data-cad-tab="fem-sub-bench"
+        >
+          Benchmark
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={subMode === 'patch' ? 'secondary' : 'outline'}
+          onClick={() => setSubMode('patch')}
+          data-cad-tab="fem-sub-patch"
+        >
+          Patch &amp; Theory
+        </Button>
+      </div>
+      {subMode === 'patch' ? (
+        <FemPatchTheorySection />
+      ) : (
+      <>
       <div className="block-title">FINITE-ELEMENT SOLID VALIDATION</div>
       <div className="kv">
         <span>B-Rep vs FEA Vol</span>
@@ -163,6 +189,8 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
             {report.qualified ? 'QUALIFIED' : 'FAILED'} · {report.summary}
           </span>
         </div>
+      )}
+      </>
       )}
     </div>
   );

@@ -94,7 +94,7 @@ export const EMI_FIELD_OPTIONS: readonly SelectOption<EmiFieldMode>[] = [
 export const EMI_ENCLOSURE_PRESETS: readonly EmiEnclosurePreset[] = [
   {
     id: 'avionics-al-box',
-    label: 'Avionics Al Box (1 GHz · 12 mm Seam + Honeycomb)',
+    label: 'Avionics Al Box (1 GHz · 12 mm)',
     metal: 'aluminum',
     fieldMode: 'plane-wave',
     frequencyMHz: 1000,
@@ -107,7 +107,7 @@ export const EMI_ENCLOSURE_PRESETS: readonly EmiEnclosurePreset[] = [
   },
   {
     id: 'ev-inverter-steel',
-    label: 'EV Inverter Housing (100 MHz · 25 mm Gasket Seam)',
+    label: 'EV Inverter Steel (100 MHz)',
     metal: 'mild-steel',
     fieldMode: 'near-magnetic',
     frequencyMHz: 100,
@@ -120,7 +120,7 @@ export const EMI_ENCLOSURE_PRESETS: readonly EmiEnclosurePreset[] = [
   },
   {
     id: 'rf-shield-can',
-    label: 'PCB Copper Shield Can (5.8 GHz · 6 mm Slot)',
+    label: 'PCB Copper Can (5.8 GHz)',
     metal: 'copper',
     fieldMode: 'plane-wave',
     frequencyMHz: 5800,
