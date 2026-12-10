@@ -40,9 +40,25 @@ export interface RenderOptions {
   compactFills?: boolean;
   /** Emit semantic `data-item`, `data-face`, `data-edge-kind`, and `data-visible` attributes on SVG edges and fills. Default: false. */
   semanticMetadata?: boolean;
+  /** Draw thin gray separator borders between cells on multi-view sheets (SVG & PNG). Default: false. */
+  frameCells?: boolean;
+  /** Draw view title captions (e.g. FRONT, BACK, TOP, BOTTOM, RIGHT, LEFT) in each SVG cell. Default: false. */
+  viewLabels?: boolean;
   /** Optional magnified detail views placed alongside the parent view(s). SVG only. */
   details?: readonly DetailRenderSpec[];
 }
+
+const DEFAULT_VIEW_LABELS: Readonly<Record<string, string>> = {
+  front: 'FRONT',
+  back: 'BACK',
+  top: 'TOP',
+  bottom: 'BOTTOM',
+  right: 'RIGHT',
+  left: 'LEFT',
+  iso: 'ISOMETRIC',
+  dimetric: 'DIMETRIC',
+  trimetric: 'TRIMETRIC',
+};
 
 interface Cell {
   id: string;
@@ -169,6 +185,26 @@ function fillSemanticAttrs(doc: ProjectionDocument, color: string): string {
   return `${items.length ? ` data-item="${xml(items.join(','))}"` : ''}${faces.length ? ` data-face="${xml(faces.join(','))}"` : ''}`;
 }
 
+function renderFillInk(
+  doc: ProjectionDocument,
+  fills: readonly ProjectedFill[] | undefined,
+  scale: number,
+  compactFills: boolean,
+  semantic: boolean,
+): string {
+  return fills?.map(fill => {
+    const fillMeta = semantic ? fillSemanticAttrs(doc, fill.color) : '';
+    if (compactFills) {
+      const merged = compactFillPolygons(fill.polygons);
+      if (!merged.length) return '';
+      const decimals = compactDecimalsForScale(scale);
+      const cPair = (p: readonly number[]) => `${compactCoord(p[0], decimals)} ${compactCoord(p[1], decimals)}`;
+      return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${merged.map(polygon => `M${polygon.map(cPair).join('L')}Z`).join('')}"/>`;
+    }
+    return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`;
+  }).join('') ?? '';
+}
+
 /** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
 export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
   const base = layout(doc, options);
@@ -241,6 +277,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       const clipGeom = isRectDetailRegion(built.region)
         ? `<rect x="${cx - built.region.width / 2}" y="${cy - built.region.height / 2}" width="${built.region.width}" height="${built.region.height}"/>`
         : `<circle cx="${cx}" cy="${cy}" r="${built.region.radius}"/>`;
+      const detailFillInk = renderFillInk(doc, parentCell.fills, detailScale, options.compactFills === true, semantic);
       const guides = faceGuideStrokes(built.projection, detailScale, options.faceGuideStyle);
       let dPaths = '';
       for (const visible of [false, true]) {
@@ -260,7 +297,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
         `<g data-detail="${xml(built.id)}" data-parent-view="${xml(built.parentId)}" data-detail-scale="${factor}">` +
         `<g transform="translate(${dox} ${doy}) scale(${detailScale} ${-detailScale})">` +
         `<defs><clipPath id="${clipId}">${clipGeom}</clipPath></defs>` +
-        `<g clip-path="url(#${clipId})">${dPaths}</g></g>` +
+        `<g clip-path="url(#${clipId})">${detailFillInk}${dPaths}</g></g>` +
         borderGeom +
         `<text x="${centerX}" y="${labelY}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#1e2026">${xml(caption)}</text>` +
         `</g>`,
@@ -275,17 +312,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       throw new Error('SVG export requires vector fills (use fillMode: "vector").');
     }
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
-    const fillInk = cell.fills?.map(fill => {
-      const fillMeta = semantic ? fillSemanticAttrs(doc, fill.color) : '';
-      if (options.compactFills) {
-        const merged = compactFillPolygons(fill.polygons);
-        if (!merged.length) return '';
-        const decimals = compactDecimalsForScale(cell.scale);
-        const cPair = (p: readonly number[]) => `${compactCoord(p[0], decimals)} ${compactCoord(p[1], decimals)}`;
-        return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${merged.map(polygon => `M${polygon.map(cPair).join('L')}Z`).join('')}"/>`;
-      }
-      return `<path${fillMeta} fill="${xml(fill.color)}" fill-rule="nonzero" stroke="none" d="${fill.polygons.map(polygon => `M ${polygon.map(pair).join(' L ')} Z`).join(' ')}"/>`;
-    }).join('') ?? '';
+    const fillInk = renderFillInk(doc, cell.fills, cell.scale, options.compactFills === true, semantic);
     let paths = '';
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
@@ -293,7 +320,14 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
     const callouts = calloutsByView.get(cell.id)?.join('') ?? '';
-    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}`;
+    const frameSvg = options.frameCells && base.cells.length > 1
+      ? `<rect class="cell-frame" x="${cell.x + 0.5}" y="${cell.y + 0.5}" width="${cell.w - 1}" height="${cell.h - 1}" fill="none" stroke="#c8c8cd" stroke-width="1"/>`
+      : '';
+    const labelText = DEFAULT_VIEW_LABELS[cell.id] ?? cell.id.toUpperCase();
+    const labelSvg = options.viewLabels
+      ? `<text class="view-label" data-view-label="${xml(cell.id)}" x="${cell.x + 12}" y="${cell.y + 20}" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">${xml(labelText)}</text>`
+      : '';
+    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}${frameSvg}${labelSvg}`;
   }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}</svg>`;
 }
@@ -315,6 +349,10 @@ export async function renderPng(doc: ProjectionDocument, options: RenderOptions 
           phase = rasterSegment(rgba, width, height, x0, y0, x1, y1, lineWidth, color[0], color[1], color[2], visible ? 0 : 4, phase);
         }
       }
+    }
+    if (options.frameCells && cells.length > 1) {
+      rasterSegment(rgba, width, height, cell.x + 0.5, cell.y + cell.h - 0.5, cell.x + cell.w - 0.5, cell.y + cell.h - 0.5, 1, 200, 200, 205, 0, 0);
+      rasterSegment(rgba, width, height, cell.x + cell.w - 0.5, cell.y + 0.5, cell.x + cell.w - 0.5, cell.y + cell.h - 0.5, 1, 200, 200, 205, 0, 0);
     }
   }
   return encodePng(rgba, width, height);

@@ -30,6 +30,10 @@ const GROUPS = {
     'spring-contour-hlr.test.ts',
     'adjacent-fillet-miter-hlr.test.ts',
     'six-views.test.ts',
+    'detail-dimetric-trimetric.test.ts',
+    'explode-text.test.ts',
+    'projection-modular-and-perf.test.ts',
+    'complex-industrial-assembly.test.ts',
   ],
   fills: [
     'fills.test.ts',
