@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Iso21940BalanceGrade, ShockPulseShape } from '@barocss/cad-cae/structural';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -31,6 +32,7 @@ import {
   type ShockPresetId,
 } from './randomVibSrsPanelModel';
 import { MbdNvhSection } from './MbdNvhSection';
+import { RotorBalanceIsolatorSection } from './RotorBalanceIsolatorSection';
 
 export interface RotorVibrationLabPanelProps {
   readonly doc: StudioDoc;
@@ -41,6 +43,7 @@ type RotorVibTab = 'iso-rotor' | 'vibration-isolation' | 'psd-srs' | 'mbd-nvh';
 
 export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
   const [tab, setTab] = useState<RotorVibTab>('iso-rotor');
+  const [rotorSubMode, setRotorSubMode] = useState<'iso-21940' | 'two-plane'>('iso-21940');
 
   // ISO 21940-11 Rotor Balancing state
   const initRotor = ROTOR_BALANCE_PRESETS[0];
@@ -229,6 +232,29 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
 
       {tab === 'iso-rotor' ? (
         <div className="flex flex-col gap-2.5" data-iso-rotor-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={rotorSubMode === 'iso-21940' ? 'secondary' : 'outline'}
+              onClick={() => setRotorSubMode('iso-21940')}
+              data-cad-tab="rotor-sub-iso"
+            >
+              ISO 21940
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={rotorSubMode === 'two-plane' ? 'secondary' : 'outline'}
+              onClick={() => setRotorSubMode('two-plane')}
+              data-cad-tab="rotor-sub-two-plane"
+            >
+              2-Plane &amp; Size
+            </Button>
+          </div>
+          {rotorSubMode === 'two-plane' ? (
+            <RotorBalanceIsolatorSection />
+          ) : (
           <InspectorSection
             title="ISO 21940-11 Permissible Unbalance"
             meta={
@@ -349,6 +375,7 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
               </MetricGrid>
             )}
           </InspectorSection>
+          )}
         </div>
       ) : tab === 'vibration-isolation' ? (
         <div className="flex flex-col gap-2.5" data-vibration-isolation-panel="true">
