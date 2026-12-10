@@ -991,6 +991,20 @@ export const LivingHingeNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const SnapGrooveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('snap-groove'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['pocket', 'window', 'loop']).optional(),
+  width: DimSchema,
+  height: DimSchema,
+  depth: DimSchema.optional(),
+  wallThickness: DimSchema.optional(),
+  leadIn: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('frame-base-plate'),
   parent: BodyRefSchema,
@@ -1085,6 +1099,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   WebNodeSchema,
   PlasticRestNodeSchema,
   LivingHingeNodeSchema,
+  SnapGrooveNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

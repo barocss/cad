@@ -137,7 +137,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
     { label: 'Joinery', ids: ['tab-and-slot', 'finger-joint', 'dogbone'] },
   ],
   plastic: [
-    { label: 'Enclosure', ids: ['rib', 'web', 'lip-groove', 'snap-fit', 'mounting-boss', 'plastic-rest'] },
+    { label: 'Enclosure', ids: ['rib', 'web', 'lip-groove', 'snap-fit', 'snap-groove', 'mounting-boss', 'plastic-rest'] },
     { label: 'Openings', ids: ['vent', 'living-hinge', 'connector', 'oring-gland'] },
     { label: 'Detail', ids: ['text-relief', 'cylindrical-wrap', 'profile-relief', 'explode-text'] },
   ],
@@ -242,6 +242,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'finger-joint': 'Finger Joint',
   'lip-groove': 'Lip & Groove',
   'snap-fit': 'Snap-fit',
+  'snap-groove': 'Snap Groove',
   'mounting-boss': 'Boss',
   'plastic-rest': 'Rest',
   'living-hinge': 'Living Hinge',

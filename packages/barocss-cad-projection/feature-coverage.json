@@ -133,6 +133,7 @@
     "sheet-bridge-lance": "test/sheet-bridge-lance.test.ts",
     "living-hinge": "test/living-hinge.test.ts",
     "frame-base-plate": "test/frame-base-plate.test.ts",
-    "sheet-knockout": "test/sheet-knockout.test.ts"
+    "sheet-knockout": "test/sheet-knockout.test.ts",
+    "snap-groove": "test/snap-groove.test.ts"
   }
 }

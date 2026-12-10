@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -653,6 +653,26 @@ const LIVING_HINGE_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Centre V', kind: 'mm' },
 ];
 
+const SNAP_GROOVE_NO_FACE = no('Select one planar face to place the snap groove on.');
+
+const SNAP_GROOVE_STYLE_OPTIONS = [
+  { value: 'pocket', label: 'Recessed pocket' },
+  { value: 'window', label: 'Through window' },
+  { value: 'loop', label: 'Raised catch loop' },
+] as const;
+
+const SNAP_GROOVE_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: SNAP_GROOVE_STYLE_OPTIONS },
+  { key: 'width', label: 'Width', kind: 'mm', min: 0.8, step: 0.5 },
+  { key: 'height', label: 'Length', kind: 'mm', min: 0.8, step: 0.5 },
+  { key: 'depth', label: 'Depth / clearance', kind: 'mm', min: 0.2, step: 0.5, when: v => v.style !== 'window' },
+  { key: 'wallThickness', label: 'Loop thickness', kind: 'mm', min: 0.4, step: 0.2, when: v => v.style === 'loop' },
+  { key: 'leadIn', label: 'Entry lead-in', kind: 'mm', min: 0, step: 0.5, when: v => v.style !== 'loop' },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -884,10 +904,118 @@ export const livingHingeCommand: Command = {
   },
 };
 
+export const snapGrooveCommand: Command = {
+  id: 'snap-groove',
+  label: 'Snap Groove',
+  icon: 'cad-snap-groove',
+  group: 'create',
+  keywords: 'plastic snap groove catch pocket window loop latch receiver enclosure cantilever hook',
+  hint: 'Cut a mating snap-fit catch pocket or through-window, or add a raised bridge catch loop on a planar wall',
+  available: ctx => selectedPlanarFace(ctx) ? ok : SNAP_GROOVE_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      style: 'pocket',
+      width: 10,
+      height: 6,
+      depth: 2.5,
+      wallThickness: 2,
+      leadIn: 1.5,
+      angle: 0,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => SNAP_GROOVE_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y), wid = Number(v.width), hgt = Number(v.height), d = Number(v.depth ?? 2.5);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, wid, hgt, d, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const handles: ReturnType<NonNullable<Command['handles']>> = [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'width',
+        at: [base[0] + rotU[0] * (wid / 2), base[1] + rotU[1] * (wid / 2), base[2] + rotU[2] * (wid / 2)] as Vec3,
+        dir: rotU,
+        min: 0.8,
+        scale: 2,
+      },
+      {
+        key: 'height',
+        at: [base[0] + rotV[0] * (hgt / 2), base[1] + rotV[1] * (hgt / 2), base[2] + rotV[2] * (hgt / 2)] as Vec3,
+        dir: rotV,
+        min: 0.8,
+        scale: 2,
+      },
+    ];
+    if (v.style !== 'window') {
+      const sign = v.style === 'loop' ? 1 : -1;
+      const depthDir: Vec3 = [nAxis[0] * sign, nAxis[1] * sign, nAxis[2] * sign];
+      handles.push({
+        key: 'depth',
+        at: [base[0] + depthDir[0] * d, base[1] + depthDir[1] * d, base[2] + depthDir[2] * d] as Vec3,
+        dir: depthDir,
+        min: 0.2,
+      });
+    }
+    return handles;
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to place the snap groove on.');
+    const style = v.style === 'window' || v.style === 'loop' ? v.style : 'pocket';
+    const width = Number(v.width);
+    const height = Number(v.height);
+    const depth = Number(v.depth ?? 2.5);
+    const wallThickness = Number(v.wallThickness ?? 2);
+    const leadIn = Number(v.leadIn ?? 1.5);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: SnapGrooveNode = {
+      kind: 'snap-groove',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      style,
+      width,
+      height,
+      ...(style !== 'window' ? { depth } : {}),
+      ...(style === 'loop' ? { wallThickness } : { leadIn }),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
   snapFitCommand,
+  snapGrooveCommand,
   ventCommand,
   webCommand,
   plasticRestCommand,

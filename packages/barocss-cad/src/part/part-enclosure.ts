@@ -9,6 +9,7 @@ import {
   buildMountingBossTools,
   buildPlasticRestTools,
   buildSnapFitTool,
+  buildSnapGrooveTools,
   buildVentBoundaryRing,
   buildVentCutoutTools,
   resolveEnclosureFaceFrame,
@@ -18,6 +19,7 @@ import {
   type LivingHingePattern,
   type PlasticRestMode,
   type PlasticRestShape,
+  type SnapGrooveStyle,
   type VentPattern,
   type WebPattern,
 } from '../features/enclosure-features.js';
@@ -517,6 +519,50 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           result = acc;
         }
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'living-hinge', fail), patternSteps }] };
+      };
+    }
+
+    case 'snap-groove': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('REFERENCE', 'snap-groove target must be one nonempty solid');
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'snap-groove requires a planar face name');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const style = (f.style ?? 'pocket') as SnapGrooveStyle;
+      if (style !== 'pocket' && style !== 'window' && style !== 'loop') {
+        fail('PARAMETER', `snap-groove style must be pocket, window, or loop (got ${String(style)})`);
+      }
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const depth = f.depth === undefined ? 2.5 : dim(f.depth as CadPartDim, 'depth', true);
+      const wallThickness = f.wallThickness === undefined ? 2 : dim(f.wallThickness as CadPartDim, 'wallThickness', style === 'loop');
+      const leadIn = f.leadIn === undefined ? 1.5 : dim(f.leadIn as CadPartDim, 'leadIn');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'snap-groove angle must be a finite number');
+
+      const source = target[0];
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'snap-groove target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const built = buildSnapGrooveTools(
+          brep,
+          frame,
+          { center, style, width, height, depth, wallThickness, leadIn, angleDeg },
+          at,
+          fail,
+        );
+        const toolSolid: Solid = { kind: 'brep', brep: built.tool };
+        const result = boolean(source.solid, toolSolid, built.operation, at);
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-groove', fail),
+            patternSteps: [{ op: built.operation, solid: toolSolid }],
+          }],
+        };
       };
     }
 
