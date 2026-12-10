@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeRankineCoefficients,
+  analyzeSheetPileBulkheadWall,
+  type SheetPileSupportMode,
+  type SheetPileWallInput,
+  type SheetPileWallResult,
+} from './analysis/sheet-pile-bulkhead-wall.js';
