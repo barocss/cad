@@ -145,6 +145,7 @@ const SHEET_HALF_SHEAR_DIRECTION_OPTIONS = [
   { value: 'up', label: 'Outward (+face normal)' },
   { value: 'down', label: 'Opposite side (−face normal)' },
 ] as const;
+const SHEET_LANCE_TAB_DIRECTION_OPTIONS = SHEET_HALF_SHEAR_DIRECTION_OPTIONS;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -1721,6 +1722,23 @@ export function editFieldsMechanical(
       }
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as HS).center[0]), (n, u) => ({ ...(n as HS), center: [u, (n as HS).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as HS).center[1]), (n, v) => ({ ...(n as HS), center: [(n as HS).center[0], v] }));
+      return out;
+    }
+    case 'sheet-lance-tab': {
+      type LT = Extract<ModelNode, { kind: 'sheet-lance-tab' }>;
+      number('length', 'Tab length', 'mm', (n, ctx) => ctx.num((n as LT).length), (n, v) => ({ ...(n as LT), length: Math.max(4, v) }));
+      number('width', 'Tab width', 'mm', (n, ctx) => ctx.num((n as LT).width), (n, v) => ({ ...(n as LT), width: Math.max(2.5, v) }));
+      number('bendAngle', 'Bend angle', '°', n => (n as LT).bendAngle ?? 90, (n, v) => ({ ...(n as LT), bendAngle: Math.min(90, Math.max(20, v)) }));
+      number('holeDiameter', 'Hole Ø (0: solid)', 'mm', (n, ctx) => ctx.num((n as LT).holeDiameter ?? 0), (n, v) => ({ ...(n as LT), holeDiameter: Math.max(0, v) }));
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: SHEET_LANCE_TAB_DIRECTION_OPTIONS,
+        get: n => self<LT>(n).direction === 'down' ? 'down' : 'up',
+        set: (n, v) => replace(n, i, { ...self<LT>(n), direction: v === 'down' ? 'down' : 'up' }),
+      });
+      number('angle', 'Rotation', '°', n => (n as LT).angle ?? 0, (n, v) => ({ ...(n as LT), angle: v }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as LT).center[0]), (n, u) => ({ ...(n as LT), center: [u, (n as LT).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as LT).center[1]), (n, v) => ({ ...(n as LT), center: [(n as LT).center[0], v] }));
       return out;
     }
     case 'sheet-dimple': {

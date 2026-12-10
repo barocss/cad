@@ -26,6 +26,7 @@ export const CAD_SHEET_OPERATION_KINDS = [
   'sheet-knockout',
   'sheet-card-guide',
   'sheet-half-shear',
+  'sheet-lance-tab',
   'sheet-dimple',
   'sheet-perforate',
   'sheet-flat-cut',

@@ -1141,6 +1141,17 @@ const SHEET_HALF_SHEAR_FIELDS: readonly Field[] = [
   { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
 ];
 
+const SHEET_LANCE_TAB_FIELDS: readonly Field[] = [
+  { key: 'length', label: 'Tab length', kind: 'mm', min: 4, max: 120, step: 1 },
+  { key: 'width', label: 'Tab width', kind: 'mm', min: 2.5, max: 80, step: 1 },
+  { key: 'bendAngle', label: 'Bend angle', kind: 'deg', min: 20, max: 90, step: 5 },
+  { key: 'holeDiameter', label: 'Hole Ø (0: solid)', kind: 'mm', min: 0, max: 40, step: 0.5 },
+  { key: 'direction', label: 'Direction', kind: 'choice', options: SHEET_HALF_SHEAR_DIRECTION_OPTIONS },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'u', label: 'Centre U', kind: 'mm', step: 1 },
+  { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
+];
+
 const SHEET_KNOCKOUT_FIELDS: readonly Field[] = [
   { key: 'diameter', label: 'Diameter', kind: 'mm', min: 6, step: 1 },
   { key: 'outerDiameter', label: 'Outer Ø (0: single)', kind: 'mm', min: 0, step: 1 },
@@ -1429,6 +1440,111 @@ export const sheetHalfShearCommand: Command = {
       recess,
       direction,
       ...(shape === 'obround' && angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+/**
+ * Sheet-Metal Lance Tab (#2940): 3-sided sheared U-cut opening with a single-hinged bent retaining / grounding tab.
+ */
+export const sheetLanceTabCommand: Command = {
+  id: 'sheet-lance-tab', label: 'Lance Tab', icon: 'cad-sheet-lance-tab', group: 'modify',
+  keywords: 'sheet metal lance tab punch shear bent tab retaining clip wire tie ground lug ear cutout',
+  hint: 'Punch a 3-sided lanced U-cut and bend a single-hinged retaining, wire-clip, or grounding tab on a sheet-metal face',
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_KNOCKOUT_NO_FACE,
+  fields: () => SHEET_LANCE_TAB_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const uv = p ? projectWorldToFaceUV(ctx.pick ?? p.face.centroid, p.face.normal).map(v => Math.round(v * 2) / 2) : [0, 0];
+    return {
+      length: 14,
+      width: 10,
+      bendAngle: 90,
+      holeDiameter: 4,
+      direction: 'up',
+      angle: 0,
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const length = Number(v.length), width = Number(v.width);
+    const bendAngle = Number(v.bendAngle ?? 90);
+    const holeDiameter = Number(v.holeDiameter ?? 0);
+    const u = Number(v.u), vv = Number(v.v), ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![length, width, bendAngle, holeDiameter, u, vv, ang].every(Number.isFinite)) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(p.face.normal);
+    const planeDist = dot(p.face.centroid, nAxis);
+    const c: Vec3 = [
+      u * uAxis[0] + vv * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + vv * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + vv * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cs + vAxis[0] * sn,
+      uAxis[1] * cs + vAxis[1] * sn,
+      uAxis[2] * cs + vAxis[2] * sn,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sn + vAxis[0] * cs,
+      -uAxis[1] * sn + vAxis[1] * cs,
+      -uAxis[2] * sn + vAxis[2] * cs,
+    ];
+    const t = p.body.sheet?.thickness ?? 1.5;
+    const up = v.direction !== 'down';
+    const theta = (Math.min(90, Math.max(20, bendAngle)) * Math.PI) / 180;
+    const signZ = up ? 1 : -1;
+    const baseZ = up ? 0 : -t;
+    const hingeAt = add(add(c, scale(rotU, -length / 2)), scale(nAxis, baseZ));
+    const bladeDir: Vec3 = [
+      rotU[0] * Math.cos(theta) + nAxis[0] * signZ * Math.sin(theta),
+      rotU[1] * Math.cos(theta) + nAxis[1] * signZ * Math.sin(theta),
+      rotU[2] * Math.cos(theta) + nAxis[2] * signZ * Math.sin(theta),
+    ];
+    const tipAt = add(hingeAt, scale(bladeDir, length));
+    const midAt = add(hingeAt, scale(bladeDir, length * 0.55));
+    const out: HandleSpec[] = [
+      { key: 'u', at: c, dir: uAxis, pair: { key: 'v', dir: vAxis } },
+      { key: 'length', at: tipAt, dir: bladeDir, min: 4, max: 120, step: 1 },
+      { key: 'width', at: add(midAt, scale(rotV, width / 2)), dir: rotV, scale: 2, min: 2.5, max: 80, step: 1 },
+    ];
+    if (holeDiameter > 0) {
+      out.push({ key: 'holeDiameter', at: add(midAt, scale(rotV, -holeDiameter / 2)), dir: [-rotV[0], -rotV[1], -rotV[2]], scale: 2, min: 0, max: Math.max(2, Math.min(length, width) - 2), step: 0.5 });
+    }
+    return out;
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const length = Number(v.length);
+    const width = Number(v.width);
+    const bendAngle = Number(v.bendAngle ?? 90);
+    const holeDiameter = Number(v.holeDiameter ?? 0);
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const angle = Number(v.angle ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(length >= 4 && width >= 2.5 && bendAngle >= 20 && bendAngle <= 90)) {
+      throw refusal('SHEET_VALUE', 'Give valid lance tab length (≥ 4 mm), width (≥ 2.5 mm), and bend angle (20°–90°).');
+    }
+    const node: ModelNode = {
+      kind: 'sheet-lance-tab',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      length,
+      width,
+      bendAngle,
+      ...(holeDiameter > 0 ? { holeDiameter } : {}),
+      direction,
+      ...(angle !== 0 ? { angle } : {}),
     };
     return withNode(ctx.doc, node);
   },
@@ -2045,4 +2161,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetHalfShearCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetExtrudedHoleCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetHalfShearCommand, sheetLanceTabCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
