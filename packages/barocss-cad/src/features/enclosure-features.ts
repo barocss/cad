@@ -2123,3 +2123,139 @@ export function buildKeyholeSlotTools(
 
   return { cutters: [primaryPlaced, undercutPlaced] };
 }
+
+export type CaptiveNutEntry = 'top' | 'side';
+
+export interface CaptiveNutSlotParams {
+  readonly center: readonly [number, number];
+  readonly entry: CaptiveNutEntry;
+  readonly acrossFlats: number;
+  readonly nutDepth: number;
+  readonly boltDiameter: number;
+  readonly seatDepth: number;
+  readonly slotLength: number;
+  readonly depth: number | null;
+  readonly angleDeg: number;
+}
+
+export interface CaptiveNutSlotBuildResult {
+  readonly cutters: readonly Brep[];
+}
+
+/**
+ * Build exact analytical B-rep cutter solid(s) for a captive hex-nut trap on a planar enclosure wall (#2843).
+ * - `top` (Drop-in hex pocket): hexagonal anti-rotation nut counterbore from the picked face to `nutDepth`,
+ *   plus optional coaxial circular bolt clearance bore continuing through the wall (or to explicit `depth`).
+ * - `side` (Side-entry slide trap): recessed internal 5-sided hex-backstop slide channel seated at `seatDepth`
+ *   below the picked face (`nutDepth` tall, opening laterally along `+U` to `slotLength`) plus coaxial bolt clearance bore.
+ */
+export function buildCaptiveNutSlotTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: CaptiveNutSlotParams,
+  at: string,
+  fail: EnclosureFail,
+): CaptiveNutSlotBuildResult {
+  const { center, entry, acrossFlats, nutDepth, boltDiameter, seatDepth, slotLength, depth, angleDeg } = params;
+
+  if (!(acrossFlats >= 4)) fail('PARAMETER', 'captive-nut-slot acrossFlats must be at least 4 mm');
+  if (!(nutDepth >= 1.5)) fail('PARAMETER', 'captive-nut-slot nutDepth must be at least 1.5 mm');
+  if (!(boltDiameter >= 0)) fail('PARAMETER', 'captive-nut-slot boltDiameter must be non-negative');
+  if (boltDiameter > 0 && !(boltDiameter < acrossFlats - 0.5)) {
+    fail('PARAMETER', `captive-nut-slot boltDiameter (${boltDiameter} mm) must be at least 0.5 mm smaller than acrossFlats (${acrossFlats} mm)`);
+  }
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'captive-nut-slot angle must be a finite number');
+  if (depth !== null && !(depth >= 0.4)) fail('PARAMETER', 'captive-nut-slot depth must be at least 0.4 mm when specified');
+
+  const halfAF = acrossFlats / 2;
+  const rHex = acrossFlats / Math.sqrt(3);
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const tipU = center[0] + (entry === 'side' ? slotLength : rHex) * Math.cos((angleDeg * Math.PI) / 180);
+  const tipV = center[1] + (entry === 'side' ? slotLength : rHex) * Math.sin((angleDeg * Math.PI) / 180);
+  const tip3D = frameToWorld(frame, tipU, tipV, 0);
+  const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D, tip3D]);
+
+  const over = 0.4;
+  let boltCutDepth: number;
+  if (depth !== null) {
+    boltCutDepth = depth;
+  } else {
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'captive-nut-slot could not determine local wall thickness; specify an explicit cut depth');
+    }
+    boltCutDepth = wallT + over;
+  }
+
+  const effectiveWall = depth !== null ? depth : wallT;
+  if (entry === 'side') {
+    if (!(seatDepth >= 0.6)) fail('PARAMETER', 'captive-nut-slot seatDepth must be at least 0.6 mm in side-entry mode');
+    if (!(slotLength >= rHex + 1.0)) {
+      fail('PARAMETER', `captive-nut-slot slotLength (${slotLength} mm) must extend at least ${(rHex + 1.0).toFixed(2)} mm past the nut center`);
+    }
+    if (Number.isFinite(effectiveWall) && !(seatDepth + nutDepth < effectiveWall - 0.3)) {
+      fail('PARAMETER', `captive-nut-slot seatDepth + nutDepth (${(seatDepth + nutDepth).toFixed(2)} mm) must stay at least 0.3 mm inside wall thickness (${effectiveWall.toFixed(2)} mm)`);
+    }
+  }
+
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+  const cutters: Brep[] = [];
+
+  if (entry === 'top') {
+    // Regular CCW hexagon with flats parallel to ±V so rotation 0° aligns flat-to-flat horizontally.
+    const hexProfile: ProfileSegmentInput[] = [];
+    for (let k = 0; k < 6; k++) {
+      const a = (k * Math.PI) / 3;
+      hexProfile.push({ kind: 'line', start: [rHex * Math.cos(a), rHex * Math.sin(a)] });
+    }
+    const hexPrism = prismaticFromProfile({
+      outer: hexProfile,
+      from: -nutDepth,
+      height: nutDepth + over,
+      tag: `${at}.nut_pocket`,
+    });
+    const hexPlaced = transformBrep(brepFromPrismatic(hexPrism, { id: `${at}_nut_pocket_raw` }), placement);
+    const hexCheck = checkBrep(hexPlaced, { strict: true });
+    if (!hexCheck.valid) fail('GEOMETRY', `captive-nut-slot hex pocket cutter is invalid: ${hexCheck.issues[0]}`);
+    cutters.push(hexPlaced);
+  } else {
+    // 5-vertex convex CCW side-entry slide channel with 120° V-backstop centered at (0, 0).
+    const slideProfile: ProfileSegmentInput[] = [
+      { kind: 'line', start: [-rHex, 0] },
+      { kind: 'line', start: [-rHex / 2, -halfAF] },
+      { kind: 'line', start: [slotLength + over, -halfAF] },
+      { kind: 'line', start: [slotLength + over, halfAF] },
+      { kind: 'line', start: [-rHex / 2, halfAF] },
+    ];
+    const slidePrism = prismaticFromProfile({
+      outer: slideProfile,
+      from: -(seatDepth + nutDepth),
+      height: nutDepth,
+      tag: `${at}.nut_slide`,
+    });
+    const slidePlaced = transformBrep(brepFromPrismatic(slidePrism, { id: `${at}_nut_slide_raw` }), placement);
+    const slideCheck = checkBrep(slidePlaced, { strict: true });
+    if (!slideCheck.valid) fail('GEOMETRY', `captive-nut-slot side slide cutter is invalid: ${slideCheck.issues[0]}`);
+    cutters.push(slidePlaced);
+  }
+
+  if (boltDiameter > 0) {
+    const rBolt = boltDiameter / 2;
+    const boreProfile: ProfileSegmentInput[] = [
+      { kind: 'arc', start: [rBolt, 0], center: [0, 0], direction: 'ccw' },
+      { kind: 'arc', start: [-rBolt, 0], center: [0, 0], direction: 'ccw' },
+    ];
+    const borePrism = prismaticFromProfile({
+      outer: boreProfile,
+      from: -boltCutDepth,
+      height: boltCutDepth + over,
+      tag: `${at}.nut_bore`,
+    });
+    const borePlaced = transformBrep(brepFromPrismatic(borePrism, { id: `${at}_nut_bore_raw` }), placement);
+    const boreCheck = checkBrep(borePlaced, { strict: true });
+    if (!boreCheck.valid) fail('GEOMETRY', `captive-nut-slot bolt bore cutter is invalid: ${boreCheck.issues[0]}`);
+    cutters.push(borePlaced);
+  }
+
+  return { cutters };
+}

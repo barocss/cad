@@ -140,7 +140,7 @@ export const DOMAIN_RIBBON_GROUPS: Record<Exclude<DesignRibbonDomainId, 'solid' 
   ],
   plastic: [
     { label: 'Enclosure', ids: ['rib', 'web', 'lip-groove', 'snap-fit', 'snap-groove', 'mounting-boss', 'crush-rib', 'plastic-rest'] },
-    { label: 'Openings', ids: ['vent', 'living-hinge', 'keyhole-slot', 'connector', 'oring-gland'] },
+    { label: 'Openings', ids: ['vent', 'living-hinge', 'keyhole-slot', 'captive-nut-slot', 'connector', 'oring-gland'] },
     { label: 'Detail', ids: ['text-relief', 'cylindrical-wrap', 'profile-relief', 'explode-text'] },
   ],
   mesh: [
@@ -251,6 +251,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   'snap-fit': 'Snap-fit',
   'snap-groove': 'Snap Groove',
   'keyhole-slot': 'Keyhole',
+  'captive-nut-slot': 'Nut Trap',
   'mounting-boss': 'Boss',
   'crush-rib': 'Crush Rib',
   'plastic-rest': 'Rest',

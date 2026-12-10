@@ -119,6 +119,10 @@ const KEYHOLE_SLOT_STYLE_OPTIONS = [
   { value: 'through', label: 'Through keyhole' },
   { value: 'stepped', label: 'Stepped locking undercut' },
 ] as const;
+const CAPTIVE_NUT_ENTRY_OPTIONS = [
+  { value: 'top', label: 'Drop-in hex pocket' },
+  { value: 'side', label: 'Side-entry slide trap' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1570,6 +1574,43 @@ export function editFieldsCore(
       number('angle', 'Direction', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       number('centerU', 'Entry U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
       number('centerV', 'Entry V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'captive-nut-slot':
+      out.push({
+        kind: 'choice', key: 'entry', label: 'Entry',
+        options: CAPTIVE_NUT_ENTRY_OPTIONS,
+        get: n => self<typeof node>(n).entry ?? 'top',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const entry = v === 'side' ? 'side' : 'top';
+          return replace(n, i, {
+            ...cur,
+            entry,
+            ...(entry === 'side'
+              ? {
+                  ...(cur.seatDepth === undefined ? { seatDepth: 2.0 } : {}),
+                  ...(cur.slotLength === undefined ? { slotLength: 18 } : {}),
+                }
+              : {}),
+          });
+        },
+      });
+      number('acrossFlats', 'Nut across flats', 'mm', (n, ctx) => ctx.num((n as typeof node).acrossFlats), (n, acrossFlats) => ({ ...(n as typeof node), acrossFlats }));
+      number('nutDepth', 'Nut depth', 'mm', (n, ctx) => ctx.num((n as typeof node).nutDepth), (n, nutDepth) => ({ ...(n as typeof node), nutDepth }));
+      number('boltDiameter', 'Bolt bore Ø (0: none)', 'mm', (n, ctx) => ctx.num((n as typeof node).boltDiameter ?? 0), (n, boltDiameter) => ({ ...(n as typeof node), boltDiameter }));
+      if (node.entry === 'side') {
+        number('seatDepth', 'Retaining roof', 'mm', (n, ctx) => ctx.num((n as typeof node).seatDepth ?? 2.0), (n, seatDepth) => ({ ...(n as typeof node), seatDepth }));
+        number('slotLength', 'Slide length', 'mm', (n, ctx) => ctx.num((n as typeof node).slotLength ?? 18), (n, slotLength) => ({ ...(n as typeof node), slotLength }));
+      }
+      number('depth', 'Bore depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
+      number('angle', 'Direction', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
       break;
     case 'cell-grid':
       out.push({

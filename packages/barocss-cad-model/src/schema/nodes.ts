@@ -1048,6 +1048,21 @@ export const KeyholeSlotNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const CaptiveNutSlotNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('captive-nut-slot'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  entry: z.enum(['top', 'side']).optional(),
+  acrossFlats: DimSchema,
+  nutDepth: DimSchema,
+  boltDiameter: DimSchema.optional(),
+  seatDepth: DimSchema.optional(),
+  slotLength: DimSchema.optional(),
+  depth: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('frame-base-plate'),
   parent: BodyRefSchema,
@@ -1289,6 +1304,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   LivingHingeNodeSchema,
   SnapGrooveNodeSchema,
   KeyholeSlotNodeSchema,
+  CaptiveNutSlotNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
