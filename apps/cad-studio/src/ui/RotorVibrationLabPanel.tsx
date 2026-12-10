@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { Iso21940BalanceGrade } from '@barocss/cad-cae/structural';
+import type { Iso21940BalanceGrade, ShockPulseShape } from '@barocss/cad-cae/structural';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -19,13 +19,24 @@ import {
   runIso21940RotorBalance,
   runVibrationIsolationCalc,
 } from './rotorVibrationPanelModel';
+import {
+  PSD_PROFILE_PRESETS,
+  SHOCK_PRESETS,
+  SHOCK_PULSE_SHAPE_OPTIONS,
+  evaluateRandomVibPanel,
+  evaluateShockSrsPanel,
+  getPsdPreset,
+  getShockPreset,
+  type PsdProfilePresetId,
+  type ShockPresetId,
+} from './randomVibSrsPanelModel';
 
 export interface RotorVibrationLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type RotorVibTab = 'iso-rotor' | 'vibration-isolation';
+type RotorVibTab = 'iso-rotor' | 'vibration-isolation' | 'psd-srs';
 
 export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
   const [tab, setTab] = useState<RotorVibTab>('iso-rotor');
@@ -46,6 +57,41 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
   const [stiffnessNPerMM, setStiffnessNPerMM] = useState<number>(initVib.totalStiffnessNPerMM);
   const [dampingRatio, setDampingRatio] = useState<number>(initVib.dampingRatio);
   const [disturbanceHz, setDisturbanceHz] = useState<number>(initVib.disturbanceFrequencyHz);
+
+  // Random Vibration Miles PSD & Shock Response Spectrum state (#3089)
+  const initPsd = PSD_PROFILE_PRESETS[0];
+  const [psdPresetId, setPsdPresetId] = useState<PsdProfilePresetId>(initPsd.id);
+  const [psdFnHz, setPsdFnHz] = useState<number>(initPsd.naturalFrequencyHz);
+  const [psdQ, setPsdQ] = useState<number>(initPsd.qualityFactorQ);
+  const [psdDurationS, setPsdDurationS] = useState<number>(initPsd.durationS);
+  const [psdStressPerG, setPsdStressPerG] = useState<number>(initPsd.stressPerGMpa);
+
+  const initShock = SHOCK_PRESETS[0];
+  const [shockPresetId, setShockPresetId] = useState<ShockPresetId>(initShock.id);
+  const [shockShape, setShockShape] = useState<ShockPulseShape>(initShock.input.pulse.shape);
+  const [shockPeakG, setShockPeakG] = useState<number>(initShock.input.pulse.peakAccelG);
+  const [shockDurMs, setShockDurMs] = useState<number>(initShock.input.pulse.durationMs);
+  const [shockMaxG, setShockMaxG] = useState<number>(initShock.input.maxTransmittedAccelG);
+  const [shockSwayMM, setShockSwayMM] = useState<number>(initShock.input.availableSwaySpaceMM);
+
+  const applyPsdPreset = (id: PsdProfilePresetId) => {
+    const p = getPsdPreset(id);
+    setPsdPresetId(p.id);
+    setPsdFnHz(p.naturalFrequencyHz);
+    setPsdQ(p.qualityFactorQ);
+    setPsdDurationS(p.durationS);
+    setPsdStressPerG(p.stressPerGMpa);
+  };
+
+  const applyShockPreset = (id: ShockPresetId) => {
+    const p = getShockPreset(id);
+    setShockPresetId(p.id);
+    setShockShape(p.input.pulse.shape);
+    setShockPeakG(p.input.pulse.peakAccelG);
+    setShockDurMs(p.input.pulse.durationMs);
+    setShockMaxG(p.input.maxTransmittedAccelG);
+    setShockSwayMM(p.input.availableSwaySpaceMM);
+  };
 
   const applyRotorPreset = (id: string) => {
     setRotorPresetId(id);
@@ -105,6 +151,48 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }, [dampingRatio, vibRes]);
 
+  const psdRes = useMemo(() => {
+    try {
+      const p = getPsdPreset(psdPresetId);
+      return evaluateRandomVibPanel({
+        naturalFrequencyHz: Math.max(5, psdFnHz),
+        qualityFactorQ: Math.max(1, psdQ),
+        psdProfile: p.profile,
+        durationS: Math.max(10, psdDurationS),
+        stressPerGMpa: Math.max(0.1, psdStressPerG),
+        snReferenceStressMpa: p.snReferenceStressMpa,
+      });
+    } catch {
+      return null;
+    }
+  }, [psdPresetId, psdFnHz, psdQ, psdDurationS, psdStressPerG]);
+
+  const shockEval = useMemo(() => {
+    try {
+      const base = getShockPreset(shockPresetId).input;
+      return evaluateShockSrsPanel({
+        ...base,
+        pulse: {
+          shape: shockShape,
+          peakAccelG: Math.max(1, shockPeakG),
+          durationMs: Math.max(0.2, shockDurMs),
+        },
+        maxTransmittedAccelG: Math.max(1, shockMaxG),
+        availableSwaySpaceMM: Math.max(1, shockSwayMM),
+      });
+    } catch {
+      return null;
+    }
+  }, [shockPresetId, shockShape, shockPeakG, shockDurMs, shockMaxG, shockSwayMM]);
+
+  const srsSvgUri = useMemo(
+    () =>
+      shockEval
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(shockEval.srsSvg)}`
+        : null,
+    [shockEval],
+  );
+
   return (
     <div className="flex flex-col gap-2.5" data-cad-panel="rotor-vibration">
       <DockTabs>
@@ -113,14 +201,21 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
           onClick={() => setTab('iso-rotor')}
           cadTabId="rotor-iso-21940"
         >
-          ISO 21940 Rotor
+          Rotor
         </DockTab>
         <DockTab
           active={tab === 'vibration-isolation'}
           onClick={() => setTab('vibration-isolation')}
           cadTabId="rotor-vibration-isolation"
         >
-          Vibration Mounts
+          Mounts
+        </DockTab>
+        <DockTab
+          active={tab === 'psd-srs'}
+          onClick={() => setTab('psd-srs')}
+          cadTabId="rotor-psd-srs"
+        >
+          PSD/SRS
         </DockTab>
       </DockTabs>
 
@@ -247,7 +342,7 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'vibration-isolation' ? (
         <div className="flex flex-col gap-2.5" data-vibration-isolation-panel="true">
           <InspectorSection
             title="1-DOF Vibration Isolation &amp; Mounts"
@@ -356,6 +451,241 @@ export function RotorVibrationLabPanel(_props: RotorVibrationLabPanelProps) {
                     />
                   </div>
                 )}
+              </>
+            )}
+          </InspectorSection>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-psd-srs-panel="true">
+          <InspectorSection
+            title="Random Vibration (Miles &amp; Steinberg)"
+            meta={
+              psdRes && (
+                <Badge
+                  variant={psdRes.fatigueSafe ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {psdRes.fatigueSafe
+                    ? `D ${(psdRes.steinbergCumulativeDamage ?? 0).toFixed(3)}`
+                    : `FATIGUE D=${(psdRes.steinbergCumulativeDamage ?? 0).toFixed(2)}`}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                PSD Test Standard
+                <NativeSelect
+                  aria-label="PSD Test Standard"
+                  value={psdPresetId}
+                  onChange={(e) => applyPsdPreset(e.target.value as PsdProfilePresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {PSD_PROFILE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Struct fn (Hz)
+                  <Input
+                    type="number"
+                    min="5"
+                    step="10"
+                    value={psdFnHz}
+                    onChange={(e) => setPsdFnHz(Math.max(5, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Quality Q
+                  <Input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={psdQ}
+                    onChange={(e) => setPsdQ(Math.max(1, Number(e.target.value) || 10))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Duration (s)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="60"
+                    value={psdDurationS}
+                    onChange={(e) => setPsdDurationS(Math.max(10, Number(e.target.value) || 180))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  1G Stress (MPa)
+                  <Input
+                    type="number"
+                    min="0.1"
+                    step="0.2"
+                    value={psdStressPerG}
+                    onChange={(e) => setPsdStressPerG(Math.max(0.1, Number(e.target.value) || 1))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {psdRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Resp. Grms / 3σ"
+                  value={`${psdRes.responseGrms.toFixed(1)} / ${psdRes.response3SigmaG.toFixed(1)} g`}
+                  wide
+                />
+                <MetricCard
+                  label="Input Grms"
+                  value={`${(psdRes.overallInputGrms ?? 0).toFixed(2)} g`}
+                />
+                <MetricCard
+                  label="3σ Peak Disp"
+                  value={`${psdRes.peak3SigmaDisplacementMm.toFixed(3)} mm`}
+                />
+                <MetricCard
+                  label="3σ Peak Stress"
+                  value={`${(psdRes.peak3SigmaStressMpa ?? 0).toFixed(1)} MPa`}
+                />
+                <MetricCard
+                  label="Steinberg D"
+                  value={(psdRes.steinbergCumulativeDamage ?? 0).toFixed(4)}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Shock Response Spectrum (ISO 18431)"
+            meta={
+              shockEval && (
+                <Badge
+                  variant={shockEval.isolator.feasible ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {shockEval.isolator.feasible
+                    ? `Iso ${shockEval.isolator.isolationEfficiencyPct.toFixed(0)}%`
+                    : 'SWAY/G FAIL'}
+                </Badge>
+              )
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Shock Pulse Preset
+                <NativeSelect
+                  aria-label="Shock Pulse Preset"
+                  value={shockPresetId}
+                  onChange={(e) => applyShockPreset(e.target.value as ShockPresetId)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {SHOCK_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Pulse Shape
+                <NativeSelect
+                  aria-label="Shock Pulse Shape"
+                  value={shockShape}
+                  onChange={(e) => setShockShape(e.target.value as ShockPulseShape)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {SHOCK_PULSE_SHAPE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Peak A₀ (g)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="10"
+                    value={shockPeakG}
+                    onChange={(e) => setShockPeakG(Math.max(1, Number(e.target.value) || 50))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Pulse τ (ms)
+                  <Input
+                    type="number"
+                    min="0.2"
+                    step="1"
+                    value={shockDurMs}
+                    onChange={(e) => setShockDurMs(Math.max(0.2, Number(e.target.value) || 11))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Limit G_max (g)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="2"
+                    value={shockMaxG}
+                    onChange={(e) => setShockMaxG(Math.max(1, Number(e.target.value) || 15))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Sway Limit (mm)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="5"
+                    value={shockSwayMM}
+                    onChange={(e) => setShockSwayMM(Math.max(1, Number(e.target.value) || 30))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {shockEval && (
+              <>
+                {srsSvgUri && (
+                  <div className="overflow-hidden rounded-md border border-border/60 bg-[#14171c]">
+                    <img
+                      src={srsSvgUri}
+                      alt="Shock Response Spectrum (SRS) log-frequency curve"
+                      className="block w-full"
+                    />
+                  </div>
+                )}
+                <MetricGrid>
+                  <MetricCard
+                    label="Mount fn"
+                    value={`${shockEval.isolator.selectedNaturalFreqHz.toFixed(1)} Hz`}
+                  />
+                  <MetricCard
+                    label="Transmitted G"
+                    value={`${shockEval.isolator.transmittedPeakAccelG.toFixed(1)} g`}
+                  />
+                  <MetricCard
+                    label="Req. Sway"
+                    value={`${shockEval.isolator.requiredSwaySpaceMM.toFixed(1)} mm`}
+                  />
+                  <MetricCard
+                    label="Pulse Δv"
+                    value={`${shockEval.isolator.pulseVelocityChangeMPerS.toFixed(2)} m/s`}
+                  />
+                </MetricGrid>
               </>
             )}
           </InspectorSection>
