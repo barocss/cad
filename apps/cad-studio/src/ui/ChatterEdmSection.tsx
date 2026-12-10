@@ -216,12 +216,12 @@ export function ChatterEdmSection() {
                   value={`${res.edm.estimatedBurnTimeMin.toFixed(1)} min`}
                 />
                 <MetricCard
-                  label="EDM MRR / Ra"
-                  value={`${res.edm.volumetricMrrMM3PerMin.toFixed(1)} · ${res.edm.estimatedRaUm.toFixed(1)} µm`}
+                  label="EDM MRR"
+                  value={`${res.edm.volumetricMrrMM3PerMin.toFixed(0)} mm³/m`}
                 />
                 <MetricCard
-                  label="Overcut / Wear"
-                  value={`${(res.edm.sparkGapOvercutMM * 1000).toFixed(0)} µm · ${res.edm.electrodeWearVolumeMM3.toFixed(0)} mm³`}
+                  label="Gap / Ra"
+                  value={`${(res.edm.sparkGapOvercutMM * 1000).toFixed(0)} / ${res.edm.estimatedRaUm.toFixed(1)} µm`}
                 />
               </MetricGrid>
 

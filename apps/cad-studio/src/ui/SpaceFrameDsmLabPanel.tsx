@@ -39,6 +39,7 @@ import {
   runEccentricColumnSecantCalc,
 } from './spaceFrameBucklingAiscModel';
 import { FrameSection3dSection } from './FrameSection3dSection';
+import { FrameCatalogBracketSection } from './FrameCatalogBracketSection';
 
 export interface SpaceFrameDsmLabPanelProps {
   readonly doc: StudioDoc;
@@ -49,6 +50,7 @@ type FrameLabTab = 'space-frame' | 'aws-weld' | 'buckling-aisc' | 'section-3d';
 
 export function SpaceFrameDsmLabPanel({ onCommit }: SpaceFrameDsmLabPanelProps) {
   const [tab, setTab] = useState<FrameLabTab>('space-frame');
+  const [secSubMode, setSecSubMode] = useState<'member-3d' | 'catalog-bracket'>('member-3d');
   const initialPreset = SPACE_FRAME_PRESET_OPTIONS[0];
   const [presetId, setPresetId] = useState<SpaceFramePresetId>(initialPreset.id);
   const [profileKind, setProfileKind] = useState<SpaceFrameProfileKind>(initialPreset.defaultProfile);
@@ -781,7 +783,33 @@ export function SpaceFrameDsmLabPanel({ onCommit }: SpaceFrameDsmLabPanelProps) 
           )}
         </div>
       ) : tab === 'section-3d' ? (
-        <FrameSection3dSection onCommit={onCommit} />
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={secSubMode === 'member-3d' ? 'secondary' : 'outline'}
+              onClick={() => setSecSubMode('member-3d')}
+              data-cad-tab="frame-sub-member"
+            >
+              Member 3D
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={secSubMode === 'catalog-bracket' ? 'secondary' : 'outline'}
+              onClick={() => setSecSubMode('catalog-bracket')}
+              data-cad-tab="frame-sub-catalog-bracket"
+            >
+              Catalog &amp; Brkt
+            </Button>
+          </div>
+          {secSubMode === 'catalog-bracket' ? (
+            <FrameCatalogBracketSection />
+          ) : (
+            <FrameSection3dSection onCommit={onCommit} />
+          )}
+        </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-buckling-aisc-panel="true">
           <InspectorSection

@@ -154,7 +154,7 @@ export function BushingAnnularSnapSection() {
               <MetricGrid>
                 <MetricCard
                   label="Moduli E / G"
-                  value={`${res.moduli.youngsModulusMpa.toFixed(1)} / ${res.moduli.shearModulusMpa.toFixed(2)} MPa`}
+                  value={`${res.moduli.youngsModulusMpa.toFixed(1)} / ${res.moduli.shearModulusMpa.toFixed(1)}`}
                 />
                 <MetricCard
                   label="Radial k_r"
