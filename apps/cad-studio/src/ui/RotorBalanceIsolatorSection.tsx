@@ -201,8 +201,8 @@ export function RotorBalanceIsolatorSection() {
                   value={`${res.isolator.requiredPerMountStiffnessNPerMM.toFixed(0)} N/mm`}
                 />
                 <MetricCard
-                  label="Req. fn / Sag"
-                  value={`${res.isolator.requiredNaturalFrequencyHz.toFixed(1)} Hz · ${res.isolator.expectedStaticDeflectionMM.toFixed(1)} mm`}
+                  label="Req. fn"
+                  value={`${res.isolator.requiredNaturalFrequencyHz.toFixed(1)} Hz`}
                 />
                 <MetricCard
                   label="Matrix |det α|"

@@ -160,7 +160,7 @@ export function BoltGroupSplineSection() {
                 />
                 <MetricCard
                   label="Bolt Shear SF"
-                  value={`${res.boltGroup.minShearYieldSafetyFactor.toFixed(2)}× (${res.boltGroup.maxShearStressMPa.toFixed(0)} MPa)`}
+                  value={`${res.boltGroup.minShearYieldSafetyFactor.toFixed(2)}×`}
                 />
                 <MetricCard
                   label="Spline Pitch Ø"
