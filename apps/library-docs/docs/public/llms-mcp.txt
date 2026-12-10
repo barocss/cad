@@ -1443,7 +1443,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
 | `[BAD_FINISH]` | `chat/part` | "…" is not a finish kind; use none or one of: …. |
 | `[BAD_GROUP]` | `chat/part` | "group" must be a string or null to ungroup. |
-| `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
+| `[BAD_KEEPOUT]` | `chat` | clearance is a distance of 0 mm or more. |
 | `[BAD_NAME]` | `chat/part` | "name" must be a string or null to clear. |
 | `[BAD_OPACITY]` | `chat/part` | "opacity" must be a number between 0.1 and 1. |
 | `[BAD_PBR]` | `chat/part` | "…" must be a number between 0 and 1. |
@@ -1554,7 +1554,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[FRAME_SECTION_UNKNOWN]` | `chat`, `engine`, `frames` | no row "…" in the section library (rows: …) |
 | `[FRAME_SKELETON_IN_USE]` | `chat`, `frames` | feature … (a …) is followed by …: give those frames their own points, or delete them, first. |
 | `[FRAME_SKELETON_PICK]` | `app` | Pick straight edges (of a layout box or sketch) for the skeleton, or choose a preset. |
-| `[FRAME_STOCK_ROW]` | `chat` | row …: an id and a source (where the length comes from: your shop, a page) are needed. |
+| `[FRAME_STOCK_ROW]` | `chat` | two rows with one id. |
 | `[FRAME_VALUE]` | `app` | … must be a finite number. |
 | `[FULL_ROUND_PICK]` | `app` | … |
 | `[GEAR_PICK]` | `app` | Select one spur gear or internal gear to mesh with. |
@@ -1695,7 +1695,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[STALE_RESULT]` | `team` | … cites …: its freshness cannot be read without evaluating the part |
 | `[STATED_KEPT]` | `chat/part` | … was … ("…"): an assumption does not … it. |
 | `[STOCK_ALLOWANCE]` | `chat/part` | allowance is mm a face, 0 to 100. |
-| `[STOCK_ROW]` | `chat` | row …: an id and a source (where the size comes from: your shop, a page) are needed. |
+| `[STOCK_ROW]` | `chat` | two rows with one id. |
 | `[SWEEP_PATH]` | `app` | … |
 | `[TANGENT_PLANE_SURFACE]` | `app` | Select a cylindrical, conical, or spherical face. |
 | `[TEXT_RELIEF_PICK]` | `app` | … |

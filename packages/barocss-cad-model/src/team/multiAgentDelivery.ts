@@ -205,6 +205,35 @@ export interface IntegrateMultiAgentPairRefusal {
 
 const evalPart: Evaluate = async doc => evaluatePart(doc, 1);
 
+const ERR_TASK_STOPPED_BEFORE_APPROVAL: IntegrateMultiAgentPairRefusal = {
+  ok: false,
+  code: 'TASK_STOPPED',
+  message: 'Multi-agent integration stopped before approval.',
+};
+const ERR_TASK_STALE_BASELINE: IntegrateMultiAgentPairRefusal = {
+  ok: false,
+  code: 'TASK_STALE_BASELINE',
+  message: 'Base assembly or spec revision moved before integration.',
+};
+const ERR_TASK_CANDIDATE_INVALID: IntegrateMultiAgentPairRefusal = {
+  ok: false,
+  code: 'TASK_CANDIDATE_INVALID',
+  message: 'Pair candidates must share spec revision and own distinct occurrences.',
+};
+const ERR_TASK_STOPPED_DURING_REPLAY: IntegrateMultiAgentPairRefusal = {
+  ok: false,
+  code: 'TASK_STOPPED',
+  message: 'Multi-agent integration stopped during candidate replay.',
+};
+const ERR_TASK_STOPPED_BEFORE_CHECKPOINT: IntegrateMultiAgentPairRefusal = {
+  ok: false,
+  code: 'TASK_STOPPED',
+  message: 'Multi-agent integration stopped right before checkpoint publication.',
+};
+const ASSEMBLY_PROJECT_VIEWS_OPTS = { views: ['front', 'top', 'right'] as const };
+const EMPTY_STEP_OCCURRENCES: StepAssemblyOccurrence[] = [];
+const EMPTY_STEP_BREPS: Brep[] = [];
+
 /**
  * Integrate two independently verified isolated worker candidates under ONE Studio user approval
  * into ONE idempotent checkpoint, enforcing pre-approval `PARTS_MEET` conflict checks and Stop control.
@@ -226,13 +255,13 @@ export async function integrateMultiAgentPair(params: {
   }
 
   if (signal?.aborted) {
-    return { ok: false, code: 'TASK_STOPPED', message: 'Multi-agent integration stopped before approval.' };
+    return ERR_TASK_STOPPED_BEFORE_APPROVAL;
   }
   if (digestOf(baseDoc) !== plan.baselineDigest || context.activePlan.specRevision !== plan.specRevision) {
-    return { ok: false, code: 'TASK_STALE_BASELINE', message: 'Base assembly or spec revision moved before integration.' };
+    return ERR_TASK_STALE_BASELINE;
   }
   if (c1.specRevision !== plan.specRevision || c2.specRevision !== plan.specRevision || c1.scope.occurrence === c2.scope.occurrence) {
-    return { ok: false, code: 'TASK_CANDIDATE_INVALID', message: 'Pair candidates must share spec revision and own distinct occurrences.' };
+    return ERR_TASK_CANDIDATE_INVALID;
   }
 
   // Reconstruct combined candidate assembly on an isolated copy BEFORE user acceptance to detect `PARTS_MEET`.
@@ -257,7 +286,7 @@ export async function integrateMultiAgentPair(params: {
   }
 
   if (signal?.aborted) {
-    return { ok: false, code: 'TASK_STOPPED', message: 'Multi-agent integration stopped during candidate replay.' };
+    return ERR_TASK_STOPPED_DURING_REPLAY;
   }
 
   // Merge the two disjoint occurrence updates into one combined candidate assembly.
@@ -283,7 +312,7 @@ export async function integrateMultiAgentPair(params: {
   }
 
   if (signal?.aborted) {
-    return { ok: false, code: 'TASK_STOPPED', message: 'Multi-agent integration stopped right before checkpoint publication.' };
+    return ERR_TASK_STOPPED_BEFORE_CHECKPOINT;
   }
 
   // Record ONE Studio approval acceptance in History and publish ONE committed checkpoint.
@@ -354,7 +383,7 @@ export function exportAndVerifyAssemblyExchange(doc: StudioDoc): AssemblyDrawing
       name: inst.name,
       revision: 'rev-1',
       breps: [out.brep],
-      occurrences: [],
+      occurrences: EMPTY_STEP_OCCURRENCES,
     });
     occurrences.push({
       id: inst.id,
@@ -370,7 +399,7 @@ export function exportAndVerifyAssemblyExchange(doc: StudioDoc): AssemblyDrawing
 
   // 1. Real 1:1 Assembly SVG export (`projectViews` + `buildSheets` + `sheetSvg`).
   const drawingSettings = readDrawing(doc.drawing ?? { ...defaultDrawing(), scope: { kind: 'assembly' }, scale: 1, title: 'Riser and gauge block' });
-  const projected = projectViews(breps, prefixes, { views: ['front', 'top', 'right'] });
+  const projected = projectViews(breps, prefixes, ASSEMBLY_PROJECT_VIEWS_OPTS);
   if (!projected.ok) throw new Error(`Assembly drawing projection failed: ${projected.error}`);
   const sheets = buildSheets(projected.views, drawingSettings, {
     title: drawingSettings.title || 'Riser and gauge block',
@@ -399,7 +428,7 @@ export function exportAndVerifyAssemblyExchange(doc: StudioDoc): AssemblyDrawing
           id: 'asm-root',
           name: 'Riser and gauge block assembly',
           revision: 'rev-1',
-          breps: [],
+          breps: EMPTY_STEP_BREPS,
           occurrences,
         },
         ...definitions,
