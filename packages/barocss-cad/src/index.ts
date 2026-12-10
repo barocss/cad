@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateQuadraticSinkPolar,
+  analyzeGliderMacCready,
+  type GliderMacCreadyInput,
+  type GliderMacCreadyResult,
+} from './analysis/aerospace-glider-maccready-polar.js';
