@@ -65,6 +65,10 @@
     "./structural": {
       "types": "./src/structural.ts",
       "import": "./src/structural.ts"
+    },
+    "./manufacturing": {
+      "types": "./src/manufacturing.ts",
+      "import": "./src/manufacturing.ts"
     }
   },
   "publishConfig": {
@@ -119,6 +123,10 @@
       "./structural": {
         "types": "./dist/structural.d.ts",
         "import": "./dist/structural.js"
+      },
+      "./manufacturing": {
+        "types": "./dist/manufacturing.d.ts",
+        "import": "./dist/manufacturing.js"
       }
     }
   },
