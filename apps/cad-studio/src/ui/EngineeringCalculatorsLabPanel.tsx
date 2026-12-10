@@ -4,6 +4,7 @@ import type {
   Iso281BearingType,
   IsoBoltPropertyClass,
   IsoMetricThreadSize,
+  IsoVgOilGrade,
 } from '@barocss/cad-cae/mechanical';
 import type { HeatSinkMaterialId } from '@barocss/cad-cae/multiphysics';
 import type { StudioDoc } from '@barocss/cad-model/doc';
@@ -37,6 +38,17 @@ import {
   runHeatSinkOptimization,
   runIso281BearingCalculation,
 } from './engineeringCalcPanelModel';
+import {
+  FLYWHEEL_PRESETS,
+  ISO_VG_OIL_OPTIONS,
+  JOURNAL_BEARING_PRESETS,
+  evaluateFlywheelPanel,
+  evaluateJournalBearingPanel,
+  getFlywheelPreset,
+  getJournalBearingPreset,
+  type FlywheelPresetId,
+  type JournalBearingPresetId,
+} from './journalFlywheelPanelModel';
 
 export interface EngineeringCalculatorsLabPanelProps {
   readonly doc: StudioDoc;
@@ -44,6 +56,7 @@ export interface EngineeringCalculatorsLabPanelProps {
 }
 
 type CalcTab = 'bolted-joint' | 'heatsink' | 'agma-gear' | 'iso-bearing';
+type BearingSubMode = 'rolling' | 'journal' | 'flywheel';
 
 export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLabPanelProps) {
   const [tab, setTab] = useState<CalcTab>('bolted-joint');
@@ -91,6 +104,41 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
   const [bearingRpm, setBearingRpm] = useState<number>(initialBearing.defaultRpm);
   const [bearingReliability, setBearingReliability] = useState<number>(0.9);
   const [bearingAiso, setBearingAiso] = useState<number>(1.2);
+  const [bearingSubMode, setBearingSubMode] = useState<BearingSubMode>('rolling');
+
+  // Hydrodynamic Journal Bearing state (#3107)
+  const initJournal = JOURNAL_BEARING_PRESETS[0];
+  const [journalPresetId, setJournalPresetId] = useState<JournalBearingPresetId>(initJournal.id);
+  const [journalOil, setJournalOil] = useState<IsoVgOilGrade>(initJournal.spec.oil as IsoVgOilGrade);
+  const [journalLoadN, setJournalLoadN] = useState<number>(initJournal.spec.radialLoadN);
+  const [journalRpm, setJournalRpm] = useState<number>(initJournal.spec.shaftSpeedRPM);
+  const [journalTempC, setJournalTempC] = useState<number>(initJournal.spec.meanFilmTempC ?? 60);
+
+  // Rotating Annular Flywheel Disk state (#3107)
+  const initFw = FLYWHEEL_PRESETS[0];
+  const [fwPresetId, setFwPresetId] = useState<FlywheelPresetId>(initFw.id);
+  const [fwRiMM, setFwRiMM] = useState<number>(initFw.spec.innerRadiusMM);
+  const [fwRoMM, setFwRoMM] = useState<number>(initFw.spec.outerRadiusMM);
+  const [fwThickMM, setFwThickMM] = useState<number>(initFw.spec.thicknessMM);
+  const [fwRpm, setFwRpm] = useState<number>(initFw.spec.speedRPM);
+
+  const applyJournalPreset = (id: JournalBearingPresetId) => {
+    const p = getJournalBearingPreset(id);
+    setJournalPresetId(p.id);
+    setJournalOil(p.spec.oil as IsoVgOilGrade);
+    setJournalLoadN(p.spec.radialLoadN);
+    setJournalRpm(p.spec.shaftSpeedRPM);
+    setJournalTempC(p.spec.meanFilmTempC ?? 60);
+  };
+
+  const applyFwPreset = (id: FlywheelPresetId) => {
+    const p = getFlywheelPreset(id);
+    setFwPresetId(p.id);
+    setFwRiMM(p.spec.innerRadiusMM);
+    setFwRoMM(p.spec.outerRadiusMM);
+    setFwThickMM(p.spec.thicknessMM);
+    setFwRpm(p.spec.speedRPM);
+  };
 
   const applyBearingPreset = (id: string) => {
     setBearingPresetId(id);
@@ -103,6 +151,44 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
     setBearingFaN(preset.defaultFaN);
     setBearingRpm(preset.defaultRpm);
   };
+
+  const journalResult = useMemo(() => {
+    try {
+      const base = getJournalBearingPreset(journalPresetId).spec;
+      return evaluateJournalBearingPanel({
+        ...base,
+        oil: journalOil,
+        radialLoadN: Math.max(50, journalLoadN),
+        shaftSpeedRPM: Math.max(100, journalRpm),
+        meanFilmTempC: Math.min(180, Math.max(15, journalTempC)),
+      });
+    } catch {
+      return null;
+    }
+  }, [journalPresetId, journalOil, journalLoadN, journalRpm, journalTempC]);
+
+  const fwEval = useMemo(() => {
+    try {
+      const base = getFlywheelPreset(fwPresetId).spec;
+      return evaluateFlywheelPanel({
+        ...base,
+        innerRadiusMM: Math.max(0, Math.min(fwRoMM - 5, fwRiMM)),
+        outerRadiusMM: Math.max(20, fwRoMM),
+        thicknessMM: Math.max(2, fwThickMM),
+        speedRPM: Math.max(100, fwRpm),
+      });
+    } catch {
+      return null;
+    }
+  }, [fwPresetId, fwRiMM, fwRoMM, fwThickMM, fwRpm]);
+
+  const fwSvgUri = useMemo(
+    () =>
+      fwEval
+        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fwEval.stressProfileSvg)}`
+        : '',
+    [fwEval],
+  );
 
   const boltResult = useMemo(() => {
     try {
@@ -709,6 +795,38 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
         </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-cad-bearing-calc="true">
+          <div className="flex gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={bearingSubMode === 'rolling' ? 'secondary' : 'outline'}
+              onClick={() => setBearingSubMode('rolling')}
+              className="flex-1"
+            >
+              ISO 281
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={bearingSubMode === 'journal' ? 'secondary' : 'outline'}
+              onClick={() => setBearingSubMode('journal')}
+              className="flex-1"
+            >
+              Journal
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={bearingSubMode === 'flywheel' ? 'secondary' : 'outline'}
+              onClick={() => setBearingSubMode('flywheel')}
+              className="flex-1"
+            >
+              Flywheel
+            </Button>
+          </div>
+
+          {bearingSubMode === 'rolling' ? (
+            <>
           <InspectorSection title="ISO 281 Rolling-Element Bearing">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
               <span>Catalog Preset</span>
@@ -877,6 +995,239 @@ export function EngineeringCalculatorsLabPanel(_props: EngineeringCalculatorsLab
                 />
               </MetricGrid>
             </InspectorSection>
+          )}
+            </>
+          ) : bearingSubMode === 'journal' ? (
+            <div className="flex flex-col gap-2.5" data-journal-bearing-panel="true">
+              <InspectorSection
+                title="Hydrodynamic Journal Bearing"
+                meta={
+                  journalResult && (
+                    <Badge
+                      variant={
+                        journalResult.lubricationRegime === 'full-hydrodynamic'
+                          ? 'secondary'
+                          : 'destructive'
+                      }
+                      className="font-mono text-[10px]"
+                    >
+                      Λ {journalResult.tallianFilmParameterLambda.toFixed(1)} ·{' '}
+                      {journalResult.lubricationRegime === 'full-hydrodynamic'
+                        ? 'HYDRO'
+                        : journalResult.lubricationRegime === 'mixed-lubrication'
+                          ? 'MIXED'
+                          : 'BOUNDARY'}
+                    </Badge>
+                  )
+                }
+              >
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                  <span>Bearing Preset</span>
+                  <NativeSelect
+                    aria-label="Journal Bearing Preset"
+                    value={journalPresetId}
+                    onChange={e => applyJournalPreset(e.target.value as JournalBearingPresetId)}
+                    className="h-7 text-[11px]"
+                  >
+                    {JOURNAL_BEARING_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                  <span>Lubricant ISO VG Grade</span>
+                  <NativeSelect
+                    aria-label="Lubricant ISO VG Grade"
+                    value={journalOil}
+                    onChange={e => setJournalOil(e.target.value as IsoVgOilGrade)}
+                    className="h-7 text-[11px]"
+                  >
+                    {ISO_VG_OIL_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>Load W (N)</span>
+                    <Input
+                      type="number"
+                      min="50"
+                      step="500"
+                      value={journalLoadN}
+                      onChange={e => setJournalLoadN(Math.max(50, Number(e.target.value) || 2000))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>RPM</span>
+                    <Input
+                      type="number"
+                      min="100"
+                      step="300"
+                      value={journalRpm}
+                      onChange={e => setJournalRpm(Math.max(100, Number(e.target.value) || 1800))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>Film °C</span>
+                    <Input
+                      type="number"
+                      min="20"
+                      max="150"
+                      step="5"
+                      value={journalTempC}
+                      onChange={e => setJournalTempC(Math.max(20, Number(e.target.value) || 60))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                {journalResult && (
+                  <MetricGrid>
+                    <MetricCard
+                      label="Min Film h₀"
+                      value={`${journalResult.minFilmThicknessUM.toFixed(1)} µm`}
+                    />
+                    <MetricCard
+                      label="Sommerfeld S"
+                      value={journalResult.sommerfeldNumber.toFixed(3)}
+                    />
+                    <MetricCard
+                      label="Friction Loss / ΔT"
+                      value={`${journalResult.frictionPowerLossW.toFixed(0)} W · +${journalResult.oilTemperatureRiseC.toFixed(1)} °C`}
+                      wide
+                    />
+                    <MetricCard
+                      label="Peak Film p_max"
+                      value={`${journalResult.peakFilmPressureMPa.toFixed(1)} MPa`}
+                    />
+                    <MetricCard
+                      label="Oil Flow Q"
+                      value={`${journalResult.totalOilFlowLpm.toFixed(2)} L/m`}
+                    />
+                  </MetricGrid>
+                )}
+              </InspectorSection>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5" data-flywheel-disk-panel="true">
+              <InspectorSection
+                title="Rotating Flywheel / Turbine Disk"
+                meta={
+                  fwEval && (
+                    <Badge
+                      variant={fwEval.result.yieldSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                      className="font-mono text-[10px]"
+                    >
+                      SF {fwEval.result.yieldSafetyFactor.toFixed(2)}× · {fwEval.result.rimTipSpeedMPerSec.toFixed(0)} m/s
+                    </Badge>
+                  )
+                }
+              >
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                  <span>Rotor Disk Preset</span>
+                  <NativeSelect
+                    aria-label="Flywheel Disk Preset"
+                    value={fwPresetId}
+                    onChange={e => applyFwPreset(e.target.value as FlywheelPresetId)}
+                    className="h-7 text-[11px]"
+                  >
+                    {FLYWHEEL_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Bore r_i (mm)</span>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="5"
+                      value={fwRiMM}
+                      onChange={e => setFwRiMM(Math.max(0, Number(e.target.value) || 0))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Outer r_o (mm)</span>
+                    <Input
+                      type="number"
+                      min="20"
+                      step="10"
+                      value={fwRoMM}
+                      onChange={e => setFwRoMM(Math.max(20, Number(e.target.value) || 150))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Thick t (mm)</span>
+                    <Input
+                      type="number"
+                      min="2"
+                      step="5"
+                      value={fwThickMM}
+                      onChange={e => setFwThickMM(Math.max(2, Number(e.target.value) || 30))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                    <span>Speed (RPM)</span>
+                    <Input
+                      type="number"
+                      min="100"
+                      step="1000"
+                      value={fwRpm}
+                      onChange={e => setFwRpm(Math.max(100, Number(e.target.value) || 10_000))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                {fwEval && (
+                  <>
+                    <div className="overflow-hidden rounded-md border border-[var(--line-soft)] bg-[#14171c]">
+                      <img
+                        src={fwSvgUri}
+                        alt="Rotating annular disk Lamé-Kirsch hoop and radial stress profile"
+                        className="block w-full"
+                      />
+                    </div>
+                    <MetricGrid>
+                      <MetricCard
+                        label="Peak Hoop / VM"
+                        value={`${fwEval.result.maxHoopStressMPa.toFixed(0)} / ${fwEval.result.maxVonMisesStressMPa.toFixed(0)} MPa`}
+                        wide
+                      />
+                      <MetricCard
+                        label="Yield Speed"
+                        value={`${Math.round(fwEval.result.elasticYieldSpeedRPM).toLocaleString()} RPM`}
+                      />
+                      <MetricCard
+                        label="Stored Energy"
+                        value={`${fwEval.result.kineticEnergyKJ.toFixed(1)} kJ`}
+                      />
+                      <MetricCard
+                        label="Bore / Rim Growth"
+                        value={`${(fwEval.result.innerBoreGrowthMM * 1000).toFixed(1)} / ${(fwEval.result.outerRimGrowthMM * 1000).toFixed(1)} µm`}
+                        wide
+                      />
+                    </MetricGrid>
+                  </>
+                )}
+              </InspectorSection>
+            </div>
           )}
         </div>
       )}
