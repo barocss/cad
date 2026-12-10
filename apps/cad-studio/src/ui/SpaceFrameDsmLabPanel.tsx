@@ -38,15 +38,16 @@ import {
   runAiscBasePlateCalc,
   runEccentricColumnSecantCalc,
 } from './spaceFrameBucklingAiscModel';
+import { FrameSection3dSection } from './FrameSection3dSection';
 
 export interface SpaceFrameDsmLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type FrameLabTab = 'space-frame' | 'aws-weld' | 'buckling-aisc';
+type FrameLabTab = 'space-frame' | 'aws-weld' | 'buckling-aisc' | 'section-3d';
 
-export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
+export function SpaceFrameDsmLabPanel({ onCommit }: SpaceFrameDsmLabPanelProps) {
   const [tab, setTab] = useState<FrameLabTab>('space-frame');
   const initialPreset = SPACE_FRAME_PRESET_OPTIONS[0];
   const [presetId, setPresetId] = useState<SpaceFramePresetId>(initialPreset.id);
@@ -268,7 +269,14 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
           onClick={() => setTab('buckling-aisc')}
           cadTabId="frame-buckling-aisc"
         >
-          Column/AISC
+          Column
+        </DockTab>
+        <DockTab
+          active={tab === 'section-3d'}
+          onClick={() => setTab('section-3d')}
+          cadTabId="frame-section-3d"
+        >
+          3D Sec
         </DockTab>
       </DockTabs>
 
@@ -772,6 +780,8 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
             </>
           )}
         </div>
+      ) : tab === 'section-3d' ? (
+        <FrameSection3dSection onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-2.5" data-buckling-aisc-panel="true">
           <InspectorSection
