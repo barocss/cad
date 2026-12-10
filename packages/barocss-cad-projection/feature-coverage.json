@@ -160,6 +160,7 @@
     "clevis-fork": "test/clevis-fork.test.ts",
     "turnbuckle": "test/turnbuckle.test.ts",
     "jaw-coupling": "test/jaw-coupling.test.ts",
-    "pillow-block": "test/pillow-block.test.ts"
+    "pillow-block": "test/pillow-block.test.ts",
+    "frame-corner-bracket": "test/frame-corner-bracket.test.ts"
   }
 }

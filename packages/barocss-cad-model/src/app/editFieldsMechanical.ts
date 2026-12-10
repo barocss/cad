@@ -50,6 +50,15 @@ const TURNBUCKLE_STYLE_OPTIONS = [
   { value: 'open-body', label: 'Open-body frame' },
   { value: 'hex-body', label: 'Hex-body sleeve' },
 ] as const;
+const CORNER_BRACKET_GUSSET_OPTIONS = [
+  { value: 'twin-side', label: 'Twin side ribs' },
+  { value: 'center', label: 'Center rib' },
+  { value: 'none', label: 'No gusset (L-plate)' },
+] as const;
+const CORNER_BRACKET_HOLES_OPTIONS = [
+  { value: '1', label: '1 per leg' },
+  { value: '2', label: '2 per leg' },
+] as const;
 const SPUR_GEAR_ROOT_OPTIONS = [
   { value: 'spur-gear@1', label: 'Cut by the rack' },
   { value: 'spur-gear@0', label: 'Schematic' },
@@ -831,6 +840,42 @@ export function editFieldsMechanical(
       }
       number('greaseBossHeight', 'Grease boss height (0: none)', 'mm', (n, ctx) => ctx.num((n as PB).greaseBossHeight ?? 5), (n, greaseBossHeight) => ({ ...(n as PB), greaseBossHeight: Math.max(0, greaseBossHeight) }));
       number('rotation', 'Rotation', '°', n => (n as PB).rotation ?? 0, (n, rotation) => ({ ...(n as PB), rotation }));
+      return out;
+    }
+    case 'frame-corner-bracket': {
+      type CB = Extract<ModelNode, { kind: 'frame-corner-bracket' }>;
+      out.push({
+        kind: 'choice', key: 'gussetStyle', label: 'Gusset style',
+        options: CORNER_BRACKET_GUSSET_OPTIONS,
+        get: n => self<CB>(n).gussetStyle ?? 'twin-side',
+        set: (n, v) => {
+          const cur = self<CB>(n);
+          const gussetStyle = v === 'center' ? 'center' : v === 'none' ? 'none' : 'twin-side';
+          return replace(n, i, {
+            ...cur,
+            gussetStyle,
+            ...(gussetStyle !== 'none' ? { gussetThickness: cur.gussetThickness ?? 5 } : {}),
+          });
+        },
+      });
+      number('legLength', 'Bottom leg length', 'mm', (n, ctx) => ctx.num((n as CB).legLength), (n, legLength) => ({ ...(n as CB), legLength }));
+      number('legHeight', 'Vertical leg height', 'mm', (n, ctx) => ctx.num((n as CB).legHeight), (n, legHeight) => ({ ...(n as CB), legHeight }));
+      number('width', 'Bracket width', 'mm', (n, ctx) => ctx.num((n as CB).width), (n, width) => ({ ...(n as CB), width }));
+      number('wallThickness', 'Wall thickness', 'mm', (n, ctx) => ctx.num((n as CB).wallThickness), (n, wallThickness) => ({ ...(n as CB), wallThickness }));
+      if ((node.gussetStyle ?? 'twin-side') !== 'none') {
+        number('gussetThickness', 'Gusset rib thickness', 'mm', (n, ctx) => ctx.num((n as CB).gussetThickness ?? 5), (n, gussetThickness) => ({ ...(n as CB), gussetThickness }));
+      }
+      number('boltDiameter', 'Bolt hole Ø (0: none)', 'mm', (n, ctx) => ctx.num((n as CB).boltDiameter ?? 8.5), (n, boltDiameter) => ({ ...(n as CB), boltDiameter: Math.max(0, boltDiameter) }));
+      if ((node.boltDiameter !== undefined ? dimNumber(node.boltDiameter, parameters) : 8.5) > 0) {
+        number('slotLength', 'Slot travel (0: round)', 'mm', (n, ctx) => ctx.num((n as CB).slotLength ?? 6), (n, slotLength) => ({ ...(n as CB), slotLength: Math.max(0, slotLength) }));
+        out.push({
+          kind: 'choice', key: 'holesPerLeg', label: 'Holes per leg',
+          options: CORNER_BRACKET_HOLES_OPTIONS,
+          get: n => String(self<CB>(n).holesPerLeg ?? 1),
+          set: (n, v) => replace(n, i, { ...self<CB>(n), holesPerLeg: v === '2' ? 2 : 1 }),
+        });
+      }
+      number('rotation', 'Rotation', '°', n => (n as CB).rotation ?? 0, (n, rotation) => ({ ...(n as CB), rotation }));
       return out;
     }
 

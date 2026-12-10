@@ -1390,6 +1390,22 @@ export const PillowBlockNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const FrameCornerBracketNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('frame-corner-bracket'),
+  gussetStyle: z.enum(['twin-side', 'center', 'none']).optional(),
+  legLength: DimSchema,
+  legHeight: DimSchema,
+  width: DimSchema,
+  wallThickness: DimSchema,
+  gussetThickness: DimSchema.optional(),
+  boltDiameter: DimSchema.optional(),
+  slotLength: DimSchema.optional(),
+  holesPerLeg: z.union([z.literal(1), z.literal(2)]).optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1494,6 +1510,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TurnbuckleNodeSchema,
   JawCouplingNodeSchema,
   PillowBlockNodeSchema,
+  FrameCornerBracketNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

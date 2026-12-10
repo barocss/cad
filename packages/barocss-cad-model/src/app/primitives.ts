@@ -565,6 +565,41 @@ const PILLOW_BLOCK_DEFAULTS_BASE: Readonly<Record<string, number>> = {
   rotation: 0,
 };
 
+const CORNER_BRACKET_GUSSET_OPTIONS = [
+  { value: 'twin-side', label: 'Twin side ribs' },
+  { value: 'center', label: 'Center rib' },
+  { value: 'none', label: 'No gusset (L-plate)' },
+] as const;
+const CORNER_BRACKET_HOLES_OPTIONS = [
+  { value: '1', label: '1 per leg' },
+  { value: '2', label: '2 per leg' },
+] as const;
+const CORNER_BRACKET_FIELDS: readonly Field[] = [
+  { key: 'gussetStyle', label: 'Gusset style', kind: 'choice', options: CORNER_BRACKET_GUSSET_OPTIONS },
+  { key: 'legLength', label: 'Bottom leg length', kind: 'mm', min: 18 },
+  { key: 'legHeight', label: 'Vertical leg height', kind: 'mm', min: 18 },
+  { key: 'width', label: 'Bracket width', kind: 'mm', min: 12 },
+  { key: 'wallThickness', label: 'Wall thickness', kind: 'mm', min: 2.5 },
+  { key: 'gussetThickness', label: 'Gusset rib thickness', kind: 'mm', min: 2, when: v => v.gussetStyle !== 'none' },
+  { key: 'boltDiameter', label: 'Bolt hole Ø (0: none)', kind: 'mm', min: 0 },
+  { key: 'slotLength', label: 'Slot travel (0: round)', kind: 'mm', min: 0, when: v => Number(v.boltDiameter ?? 8.5) > 0 },
+  { key: 'holesPerLeg', label: 'Holes per leg', kind: 'choice', options: CORNER_BRACKET_HOLES_OPTIONS, when: v => Number(v.boltDiameter ?? 8.5) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const CORNER_BRACKET_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
+  gussetStyle: 'twin-side',
+  legLength: 40,
+  legHeight: 40,
+  width: 36,
+  wallThickness: 6,
+  gussetThickness: 5,
+  boltDiameter: 8.5,
+  slotLength: 6,
+  holesPerLeg: '1',
+  rotation: 0,
+};
+
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
 const TORUS_FIELDS: readonly Field[] = [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, ...at];
@@ -1639,6 +1674,61 @@ export const primitives: Command[] = [
         boltHoleDiameter: boltD,
         boltSlotLength: slotL,
         greaseBossHeight: bossH,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'frame-corner-bracket',
+    label: 'Corner Bracket',
+    icon: 'cad-frame-corner-bracket',
+    hint: 'A 90° gusseted structural frame corner L-bracket with twin flush side ribs or center web and slotted mounting bores on both legs',
+    group: 'create',
+    keywords: 'corner bracket l-bracket gusset frame extrusion 4040 8020 rexroth angle bracket connector structural',
+    available: () => ok,
+    fields: () => CORNER_BRACKET_FIELDS,
+    defaults: ctx => ({
+      ...CORNER_BRACKET_DEFAULTS_BASE,
+      ...beside(ctx, 26),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [legL, legH, w, wallT, rotDeg, x, y, zz] = n(
+        v,
+        'legLength', 'legHeight', 'width', 'wallThickness', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      return [
+        puck([x, y, zz]),
+        arrow('legLength', [x + rx[0] * legL, y + rx[1] * legL, zz + wallT / 2], rx, { scale: 1, min: 18 }),
+        arrow('legHeight', [x + rx[0] * (wallT / 2), y + rx[1] * (wallT / 2), zz + legH], Z, { scale: 1, min: 18 }),
+        arrow('width', [x + rx[0] * (legL * 0.5) + ry[0] * (w / 2), y + rx[1] * (legL * 0.5) + ry[1] * (w / 2), zz + wallT / 2], ry, { scale: 2, min: 12 }),
+        arrow('wallThickness', [x + rx[0] * (legL - 3), y + rx[1] * (legL - 3), zz + wallT], Z, { scale: 1, min: 2.5 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const gussetStyle = v.gussetStyle === 'center' ? 'center' as const : v.gussetStyle === 'none' ? 'none' as const : 'twin-side' as const;
+      const holesPerLeg: 1 | 2 = Number(v.holesPerLeg) === 2 ? 2 : 1;
+      const [legL, legH, w, wallT, gusT, boltD, slotL, rot, x, y, zz] = n(
+        v,
+        'legLength', 'legHeight', 'width', 'wallThickness', 'gussetThickness',
+        'boltDiameter', 'slotLength', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'frame-corner-bracket',
+        gussetStyle,
+        legLength: legL,
+        legHeight: legH,
+        width: w,
+        wallThickness: wallT,
+        ...(gussetStyle !== 'none' ? { gussetThickness: gusT } : {}),
+        boltDiameter: boltD,
+        slotLength: slotL,
+        holesPerLeg,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

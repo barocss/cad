@@ -7,6 +7,7 @@ import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from './frame-bas
 import { buildFrameLugSolids, type FrameLugStyle } from './frame-lug.js';
 import { buildFrameClampSolid, type FrameClampStyle } from './frame-clamp.js';
 import { buildFrameSplicePlate, type FrameSpliceBoltRows } from './frame-splice.js';
+import { buildFrameCornerBracket, type FrameCornerBracketGussetStyle } from './frame-corner-bracket.js';
 import { resolveEnclosureFaceFrame } from '@barocss/cad/internal/part-kernel';
 import { BrepError, checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
 import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
@@ -297,6 +298,48 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail('GEOMETRY', `frame-splice union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: plateSolid }] }] };
+      };
+    }
+
+    case 'frame-corner-bracket': {
+      const gussetStyle = (f.gussetStyle ?? 'twin-side') as FrameCornerBracketGussetStyle;
+      const legLength = dim(f.legLength as CadPartDim, 'legLength', true);
+      const legHeight = dim(f.legHeight as CadPartDim, 'legHeight', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const wallThickness = dim(f.wallThickness as CadPartDim, 'wallThickness', true);
+      const gussetThickness = f.gussetThickness === undefined ? 5 : dim(f.gussetThickness as CadPartDim, 'gussetThickness');
+      const boltDiameter = f.boltDiameter === undefined ? 8.5 : dim(f.boltDiameter as CadPartDim, 'boltDiameter');
+      const slotLength = f.slotLength === undefined ? 6 : dim(f.slotLength as CadPartDim, 'slotLength');
+      const holesPerLegRaw = f.holesPerLeg === undefined ? 1 : Number(f.holesPerLeg);
+      if (holesPerLegRaw !== 1 && holesPerLegRaw !== 2) {
+        fail('PARAMETER', `frame-corner-bracket holesPerLeg must be 1 or 2 (got ${String(holesPerLegRaw)})`);
+      }
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as [CadPartDim, CadPartDim], 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'frame-corner-bracket rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildFrameCornerBracket(
+          {
+            gussetStyle,
+            legLength,
+            legHeight,
+            width,
+            wallThickness,
+            gussetThickness,
+            boltDiameter,
+            slotLength,
+            holesPerLeg: holesPerLegRaw === 2 ? 2 : 1,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
       };
     }
 
