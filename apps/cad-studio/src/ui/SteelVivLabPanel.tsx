@@ -5,6 +5,7 @@ import type {
 } from '@barocss/cad-cae/structural';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -34,6 +35,7 @@ import {
   type PryingPresetId,
   type VivPresetId,
 } from './steelVivPanelModel';
+import { AiscLtbBlockShearSection } from './AiscLtbBlockShearSection';
 
 export interface SteelVivLabPanelProps {
   readonly doc: StudioDoc;
@@ -56,6 +58,7 @@ const VIV_STATUS_LABELS = {
 
 export function SteelVivLabPanel(_props: SteelVivLabPanelProps) {
   const [tab, setTab] = useState<SteelVivTab>('aisc-conn');
+  const [aiscSubMode, setAiscSubMode] = useState<'bearing' | 'ltb-block'>('bearing');
 
   // AISC 360 Connection state
   const initConn = AISC_CONN_PRESETS[0];
@@ -221,6 +224,30 @@ export function SteelVivLabPanel(_props: SteelVivLabPanelProps) {
 
       {tab === 'aisc-conn' ? (
         <div className="flex flex-col gap-2.5" data-aisc-conn-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={aiscSubMode === 'bearing' ? 'secondary' : 'outline'}
+              onClick={() => setAiscSubMode('bearing')}
+              data-cad-tab="sv-sub-bearing"
+            >
+              Bearing/Weld
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={aiscSubMode === 'ltb-block' ? 'secondary' : 'outline'}
+              onClick={() => setAiscSubMode('ltb-block')}
+              data-cad-tab="sv-sub-ltb-block"
+            >
+              LTB &amp; Block
+            </Button>
+          </div>
+          {aiscSubMode === 'ltb-block' ? (
+            <AiscLtbBlockShearSection />
+          ) : (
+          <>
           <InspectorSection
             title="AISC 360-22 Bearing &amp; Fillet Weld"
             meta={
@@ -332,6 +359,8 @@ export function SteelVivLabPanel(_props: SteelVivLabPanelProps) {
                 value={`${connRes.weld.effectiveThroatMm.toFixed(2)} mm`}
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       ) : tab === 'prying' ? (
