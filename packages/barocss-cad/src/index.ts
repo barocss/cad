@@ -2124,3 +2124,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBusbarShortCircuitIec60865,
+  type BusbarMaterial,
+  type BusbarSectionType,
+  type BusbarSupportType,
+  type BusbarShortCircuitIecInput,
+  type BusbarShortCircuitIecResult,
+} from './analysis/electrical-busbar-short-circuit-iec60865.js';
