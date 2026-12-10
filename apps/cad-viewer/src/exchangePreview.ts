@@ -1,5 +1,5 @@
 import { checkBrep, importStep, isStepAssembly, readStl, tessellateBrep } from '@barocss/cad';
-import { stepLengthUnit } from '@barocss/cad-model/engine/stepUnits';
+import { stepLengthUnit } from '@barocss/cad-model/engine';
 import type { ViewerDisplayMeshInputV0 } from '@barocss/viewer';
 
 const fileLimit = 256 * 1024;
