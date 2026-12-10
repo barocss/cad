@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeSeepagePipingKhosla,
+  type SeepagePipingKhoslaInput,
+  type SeepagePipingKhoslaResult,
+} from './analysis/geotechnical-seepage-piping-khosla.js';
