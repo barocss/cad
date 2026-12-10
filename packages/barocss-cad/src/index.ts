@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeActivatedSludgeProcess,
+  type ActivatedSludgeInput,
+  type ActivatedSludgeResult,
+} from './analysis/wastewater-activated-sludge-asm.js';
