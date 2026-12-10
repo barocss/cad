@@ -1005,6 +1005,20 @@ export const SnapGrooveNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const KeyholeSlotNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('keyhole-slot'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['through', 'stepped']).optional(),
+  headDiameter: DimSchema,
+  neckWidth: DimSchema,
+  slotLength: DimSchema,
+  depth: DimSchema.optional(),
+  ledgeThickness: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('frame-base-plate'),
   parent: BodyRefSchema,
@@ -1134,6 +1148,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   PlasticRestNodeSchema,
   LivingHingeNodeSchema,
   SnapGrooveNodeSchema,
+  KeyholeSlotNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,

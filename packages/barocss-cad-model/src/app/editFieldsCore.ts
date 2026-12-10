@@ -115,6 +115,10 @@ const SNAP_GROOVE_STYLE_OPTIONS = [
   { value: 'window', label: 'Through window' },
   { value: 'loop', label: 'Raised catch loop' },
 ] as const;
+const KEYHOLE_SLOT_STYLE_OPTIONS = [
+  { value: 'through', label: 'Through keyhole' },
+  { value: 'stepped', label: 'Stepped locking undercut' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1393,6 +1397,33 @@ export function editFieldsCore(
       number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'keyhole-slot':
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: KEYHOLE_SLOT_STYLE_OPTIONS,
+        get: n => self<typeof node>(n).style ?? 'through',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const style = v === 'stepped' ? 'stepped' : 'through';
+          return replace(n, i, { ...cur, style, ...(style === 'stepped' && cur.ledgeThickness === undefined ? { ledgeThickness: 2 } : {}) });
+        },
+      });
+      number('headDiameter', 'Entry head Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).headDiameter), (n, headDiameter) => ({ ...(n as typeof node), headDiameter }));
+      number('neckWidth', 'Neck width', 'mm', (n, ctx) => ctx.num((n as typeof node).neckWidth), (n, neckWidth) => ({ ...(n as typeof node), neckWidth }));
+      number('slotLength', 'Slot length', 'mm', (n, ctx) => ctx.num((n as typeof node).slotLength), (n, slotLength) => ({ ...(n as typeof node), slotLength }));
+      if (node.style === 'stepped') {
+        number('ledgeThickness', 'Locking ledge', 'mm', (n, ctx) => ctx.num((n as typeof node).ledgeThickness ?? 2), (n, ledgeThickness) => ({ ...(n as typeof node), ledgeThickness }));
+      }
+      number('depth', 'Depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
+      number('angle', 'Direction', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Entry U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Entry V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
       break;
     case 'cell-grid':
       out.push({

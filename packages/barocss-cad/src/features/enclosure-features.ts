@@ -1994,3 +1994,132 @@ export function buildSnapGrooveTools(
   if (!check.valid) fail('GEOMETRY', `snap-groove cutter geometry is invalid: ${check.issues[0]}`);
   return { operation: 'difference', tool: placed };
 }
+
+// ----------------------------------------------------------------------------------------------------
+// 9. Keyhole Slot (Wall-Mount Screw-Head Entry Bore + Narrow Locking Slot + Stepped Undercut, #2814)
+// ----------------------------------------------------------------------------------------------------
+
+export type KeyholeSlotStyle = 'through' | 'stepped';
+
+export interface KeyholeSlotParams {
+  readonly center: XY;
+  readonly style: KeyholeSlotStyle;
+  readonly headDiameter: number;
+  readonly neckWidth: number;
+  readonly slotLength: number;
+  readonly depth: number | null;
+  readonly ledgeThickness: number;
+  readonly angleDeg: number;
+}
+
+export interface KeyholeSlotBuildResult {
+  readonly cutters: readonly Brep[];
+}
+
+/**
+ * Build exact analytical B-rep cutter solid(s) for a wall-mount keyhole slot (#2814).
+ * - Entry circle centered at local `(0, 0)` of diameter `headDiameter`.
+ * - Narrow locking slot of width `neckWidth` extending along `+U` (rotated by `angleDeg`) to `(slotLength, 0)` with a semicircular end cap.
+ * - `through`: single keyhole prism cutting through the local wall (or to explicit blind `depth`).
+ * - `stepped`: adds a recessed full-`headDiameter` stadium (obround) screw-head clearance channel behind `ledgeThickness` down to `cutDepth` so a pan/flange screw head slides behind the retaining wall lip.
+ */
+export function buildKeyholeSlotTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: KeyholeSlotParams,
+  at: string,
+  fail: EnclosureFail,
+): KeyholeSlotBuildResult {
+  const { center, style, headDiameter, neckWidth, slotLength, depth, ledgeThickness, angleDeg } = params;
+
+  if (!(headDiameter >= 2)) fail('PARAMETER', 'keyhole-slot headDiameter must be at least 2 mm');
+  if (!(neckWidth >= 1)) fail('PARAMETER', 'keyhole-slot neckWidth must be at least 1 mm');
+  if (!(neckWidth < headDiameter - 0.5)) {
+    fail('PARAMETER', `keyhole-slot neckWidth (${neckWidth} mm) must be at least 0.5 mm smaller than headDiameter (${headDiameter} mm)`);
+  }
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'keyhole-slot angle must be a finite number');
+  if (depth !== null && !(depth >= 0.4)) fail('PARAMETER', 'keyhole-slot depth must be at least 0.4 mm when specified');
+
+  const rHead = headDiameter / 2;
+  const rNeck = neckWidth / 2;
+  const xInt = Math.sqrt(rHead * rHead - rNeck * rNeck);
+  const minSlotLength = xInt + 0.25;
+  if (!(slotLength >= minSlotLength)) {
+    fail('PARAMETER', `keyhole-slot slotLength (${slotLength} mm) must be at least ${minSlotLength.toFixed(2)} mm so the narrow neck extends past the entry bore`);
+  }
+
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const tipU = center[0] + slotLength * Math.cos((angleDeg * Math.PI) / 180);
+  const tipV = center[1] + slotLength * Math.sin((angleDeg * Math.PI) / 180);
+  const tip3D = frameToWorld(frame, tipU, tipV, 0);
+  const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D, tip3D]);
+
+  const over = 0.4;
+  let cutDepth: number;
+  if (depth !== null) {
+    cutDepth = depth;
+  } else {
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'keyhole-slot could not determine local wall thickness; specify an explicit cut depth');
+    }
+    cutDepth = wallT + over;
+  }
+
+  if (style === 'stepped') {
+    if (!(ledgeThickness >= 0.4)) {
+      fail('PARAMETER', 'keyhole-slot ledgeThickness must be at least 0.4 mm in stepped style');
+    }
+    const effectiveWall = depth !== null ? depth : wallT;
+    if (!(ledgeThickness < effectiveWall - 0.3)) {
+      fail('PARAMETER', `keyhole-slot ledgeThickness (${ledgeThickness} mm) must be at least 0.3 mm thinner than the cut/wall depth (${effectiveWall.toFixed(2)} mm)`);
+    }
+  }
+
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+
+  // Exact CCW analytical keyhole loop: bottom intersection -> neck bottom -> semicircular tip -> neck top -> split circular head arcs.
+  const keyholeProfile: ProfileSegmentInput[] = [
+    { kind: 'line', start: [xInt, -rNeck] },
+    { kind: 'arc', start: [slotLength, -rNeck], center: [slotLength, 0], direction: 'ccw' },
+    { kind: 'line', start: [slotLength, rNeck] },
+    { kind: 'arc', start: [xInt, rNeck], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-rHead, 0], center: [0, 0], direction: 'ccw' },
+  ];
+
+  const primaryPrism = prismaticFromProfile({
+    outer: keyholeProfile,
+    from: -cutDepth,
+    height: cutDepth + over,
+    tag: `${at}.keyhole`,
+  });
+  const primaryRaw = brepFromPrismatic(primaryPrism, { id: `${at}_keyhole_raw` });
+  const primaryPlaced = transformBrep(primaryRaw, placement);
+  const primaryCheck = checkBrep(primaryPlaced, { strict: true });
+  if (!primaryCheck.valid) fail('GEOMETRY', `keyhole-slot cutter geometry is invalid: ${primaryCheck.issues[0]}`);
+
+  if (style === 'through') {
+    return { cutters: [primaryPlaced] };
+  }
+
+  // Stepped style: recessed full-headDiameter stadium channel behind the retaining ledge.
+  const undercutProfile: ProfileSegmentInput[] = [
+    { kind: 'line', start: [0, -rHead] },
+    { kind: 'arc', start: [slotLength, -rHead], center: [slotLength, 0], direction: 'ccw' },
+    { kind: 'line', start: [slotLength, rHead] },
+    { kind: 'arc', start: [0, rHead], center: [0, 0], direction: 'ccw' },
+  ];
+  const undercutHeight = cutDepth - ledgeThickness;
+  const undercutPrism = prismaticFromProfile({
+    outer: undercutProfile,
+    from: -cutDepth,
+    height: undercutHeight,
+    tag: `${at}.keyhole_undercut`,
+  });
+  const undercutRaw = brepFromPrismatic(undercutPrism, { id: `${at}_keyhole_undercut_raw` });
+  const undercutPlaced = transformBrep(undercutRaw, placement);
+  const undercutCheck = checkBrep(undercutPlaced, { strict: true });
+  if (!undercutCheck.valid) fail('GEOMETRY', `keyhole-slot undercut cutter geometry is invalid: ${undercutCheck.issues[0]}`);
+
+  return { cutters: [primaryPlaced, undercutPlaced] };
+}

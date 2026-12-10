@@ -27,6 +27,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'mounting-boss',
   'snap-fit',
   'snap-groove',
+  'keyhole-slot',
   'lip-groove',
   'vent',
   'web',

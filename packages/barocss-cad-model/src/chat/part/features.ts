@@ -188,6 +188,10 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     selection: 'faces: [one planar face on a solid enclosure wall]',
     values: { style: 'pocket (default blind catch) | window (through-wall opening) | loop (raised U-bridge catch)', width: 'clear catch opening width in mm', height: 'catch length along hook insertion in mm', depth: 'pocket depth or bridge clear passage height in mm', wallThickness: 'bridge loop arch wall thickness in mm (loop style)', leadIn: 'entry ramp lead-in length in mm (pocket/window styles)', angle: 'catch rotation in degrees', x: 'center U on face in mm', y: 'center V on face in mm' },
   },
+  'keyhole-slot': {
+    selection: 'faces: [one planar face on a solid enclosure, wall, or bracket]',
+    values: { style: 'through (default keyhole cut) | stepped (keyhole cut + recessed full-headDiameter screw-head undercut behind locking ledge)', headDiameter: 'circular screw-head entry bore diameter in mm', neckWidth: 'narrow locking slot width in mm (smaller than headDiameter)', slotLength: 'center-to-center distance from entry bore to rounded slot tip in mm', ledgeThickness: 'retaining wall lip thickness in mm (stepped style)', depth: 'cut depth in mm (0 = auto through-wall)', angle: 'slot direction angle on face in degrees', x: 'entry bore center U on face in mm', y: 'entry bore center V on face in mm' },
+  },
   'frame-base-plate': {
     selection: 'faces: [one planar end face on a frame member, frame leg, or structural column]',
     values: { width: 'plate width in mm', length: 'plate length in mm', thickness: 'plate thickness along outward face normal in mm', cornerRadius: 'plate corner radius in mm', boltPattern: '4-bolt (default) | 2-bolt | none', boltHoleDiameter: 'anchor bolt clearance hole diameter in mm', boltMargin: 'distance from outer edge to bolt hole center in mm', angle: 'plate rotation in degrees', result: 'separate (default weldment plate) | join (union with member)', x: 'center U on face in mm', y: 'center V on face in mm' },

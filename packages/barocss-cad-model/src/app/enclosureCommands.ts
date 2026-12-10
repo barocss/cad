@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -673,6 +673,25 @@ const SNAP_GROOVE_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Centre V', kind: 'mm' },
 ];
 
+const KEYHOLE_SLOT_NO_FACE = no('Select one planar face to cut the keyhole slot into.');
+
+const KEYHOLE_SLOT_STYLE_OPTIONS = [
+  { value: 'through', label: 'Through keyhole' },
+  { value: 'stepped', label: 'Stepped locking undercut' },
+] as const;
+
+const KEYHOLE_SLOT_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: KEYHOLE_SLOT_STYLE_OPTIONS },
+  { key: 'headDiameter', label: 'Entry head Ø', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'neckWidth', label: 'Neck width', kind: 'mm', min: 1, step: 0.5 },
+  { key: 'slotLength', label: 'Slot length', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'ledgeThickness', label: 'Locking ledge', kind: 'mm', min: 0.4, step: 0.5, when: v => v.style === 'stepped' },
+  { key: 'depth', label: 'Depth (0 = through)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Direction', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Entry U', kind: 'mm' },
+  { key: 'y', label: 'Entry V', kind: 'mm' },
+];
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -1011,11 +1030,122 @@ export const snapGrooveCommand: Command = {
   },
 };
 
+export const keyholeSlotCommand: Command = {
+  id: 'keyhole-slot',
+  label: 'Keyhole Slot',
+  icon: 'cad-keyhole-slot',
+  group: 'create',
+  keywords: 'keyhole slot wall mount hang screw pan head enclosure bracket undercut t-slot pear',
+  hint: 'Cut a wall-mount screw-head keyhole slot (entry bore + narrow locking slot + optional stepped head clearance undercut) on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : KEYHOLE_SLOT_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      style: 'through',
+      headDiameter: 10,
+      neckWidth: 5,
+      slotLength: 14,
+      ledgeThickness: 2,
+      depth: 0,
+      angle: 0,
+      x: picked ? rHalf(picked.uv[0] - 5) : 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => KEYHOLE_SLOT_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y);
+    const headD = Number(v.headDiameter), neckW = Number(v.neckWidth), slotL = Number(v.slotLength);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, headD, neckW, slotL, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const negRotU: Vec3 = [-rotU[0], -rotU[1], -rotU[2]];
+    const neckAnchor = Math.max(headD * 0.55, slotL * 0.7);
+    return [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'slotLength',
+        at: [base[0] + rotU[0] * slotL, base[1] + rotU[1] * slotL, base[2] + rotU[2] * slotL] as Vec3,
+        dir: rotU,
+        min: 2,
+      },
+      {
+        key: 'headDiameter',
+        at: [base[0] + negRotU[0] * (headD / 2), base[1] + negRotU[1] * (headD / 2), base[2] + negRotU[2] * (headD / 2)] as Vec3,
+        dir: negRotU,
+        min: 2,
+        scale: 2,
+      },
+      {
+        key: 'neckWidth',
+        at: [
+          base[0] + rotU[0] * neckAnchor + rotV[0] * (neckW / 2),
+          base[1] + rotU[1] * neckAnchor + rotV[1] * (neckW / 2),
+          base[2] + rotU[2] * neckAnchor + rotV[2] * (neckW / 2),
+        ] as Vec3,
+        dir: rotV,
+        min: 1,
+        scale: 2,
+      },
+    ];
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the keyhole slot into.');
+    const style = v.style === 'stepped' ? 'stepped' : 'through';
+    const headDiameter = Number(v.headDiameter);
+    const neckWidth = Number(v.neckWidth);
+    const slotLength = Number(v.slotLength);
+    const ledgeThickness = Number(v.ledgeThickness ?? 2);
+    const depth = Number(v.depth ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: KeyholeSlotNode = {
+      kind: 'keyhole-slot',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      style,
+      headDiameter,
+      neckWidth,
+      slotLength,
+      ...(depth > 0 ? { depth } : {}),
+      ...(style === 'stepped' ? { ledgeThickness } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
   snapFitCommand,
   snapGrooveCommand,
+  keyholeSlotCommand,
   ventCommand,
   webCommand,
   plasticRestCommand,

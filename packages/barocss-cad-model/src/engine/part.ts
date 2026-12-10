@@ -523,6 +523,18 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'keyhole-slot': return {
+      ...at, kind: 'keyhole-slot', target: ref(node.parent), face: node.face,
+      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+      ...(node.style !== undefined ? { style: node.style } : {}),
+      headDiameter: structuredClone(node.headDiameter),
+      neckWidth: structuredClone(node.neckWidth),
+      slotLength: structuredClone(node.slotLength),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.ledgeThickness !== undefined ? { ledgeThickness: structuredClone(node.ledgeThickness) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

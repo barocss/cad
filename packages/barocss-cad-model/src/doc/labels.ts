@@ -269,6 +269,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const style = node.style ?? 'pocket';
       return `Snap groove (${style}) ${n(node.width)} × ${n(node.height)} mm`;
     }
+    case 'keyhole-slot': {
+      const style = node.style === 'stepped' ? 'stepped' : 'through';
+      return `Keyhole (${style}) Ø${n(node.headDiameter)} / ${n(node.neckWidth)} × ${n(node.slotLength)} mm`;
+    }
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
     case 'web': return `Web (${node.pattern}) ${n(node.ribThickness)} × ${n(node.height)} mm`;
     case 'plastic-rest': {
