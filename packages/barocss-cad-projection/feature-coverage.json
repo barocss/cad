@@ -161,6 +161,9 @@
     "turnbuckle": "test/turnbuckle.test.ts",
     "jaw-coupling": "test/jaw-coupling.test.ts",
     "pillow-block": "test/pillow-block.test.ts",
-    "frame-corner-bracket": "test/frame-corner-bracket.test.ts"
+    "frame-corner-bracket": "test/frame-corner-bracket.test.ts",
+    "defeature": "test/defeature-dome-split-line.test.ts",
+    "dome": "test/defeature-dome-split-line.test.ts",
+    "split-line": "test/defeature-dome-split-line.test.ts"
   }
 }
