@@ -23,6 +23,13 @@ const LINEAR_GRID2_COUNT = { min: 1, max: 20 };
 const hasLinearSpan = (values: Values) => values.result !== 'separate' && values.result !== 'join-plate';
 const usesLinearSpan = (values: Values) => hasLinearSpan(values) && values.distanceMode === 'span';
 const LINEAR_AXES = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }];
+const LINEAR_AXES_XY = LINEAR_AXES.slice(0, 2);
+const LINEAR_DISTANCE_MODE_OPTIONS = [{ value: 'spacing', label: 'Spacing' }, { value: 'span', label: 'Total span' }];
+const LINEAR_AXIS2_OPTIONS_BY_AXIS: Readonly<Record<string, { value: string; label: string }[]>> = {
+  x: LINEAR_AXES.filter(o => o.value !== 'x'),
+  y: LINEAR_AXES.filter(o => o.value !== 'y'),
+  z: LINEAR_AXES.filter(o => o.value !== 'z'),
+};
 const defaultAxis2 = (axis: string): Axis => (axis === 'x' ? 'y' : 'x');
 const supportsLinearGrid2 = (values: Values) => values.result !== 'join-plate' && !usesLinearSpan(values);
 const hasLinearGrid2 = (values: Values) => supportsLinearGrid2(values) && Number(values.count2 ?? 1) > 1;
@@ -36,13 +43,13 @@ export const bodyPatternCommands: Command[] = [
   {
     id: 'linear-pattern', label: 'Linear pattern', icon: 'cad-pattern-linear', hint: 'Copies of a body in a row or 2D grid', shortcut: 'P', group: 'pattern', keywords: 'array repeat copy grid rectangular',
     available,
-    fields: (ctx, v) => [{ key: 'axis', label: 'Direction', kind: 'choice', options: v?.result === 'join-plate' ? LINEAR_AXES.slice(0, 2) : LINEAR_AXES },
-      { key: 'distanceMode', label: 'Distance mode', kind: 'choice', options: [{ value: 'spacing', label: 'Spacing' }, { value: 'span', label: 'Total span' }], when: hasLinearSpan },
+    fields: (ctx, v) => [{ key: 'axis', label: 'Direction', kind: 'choice', options: v?.result === 'join-plate' ? LINEAR_AXES_XY : LINEAR_AXES },
+      { key: 'distanceMode', label: 'Distance mode', kind: 'choice', options: LINEAR_DISTANCE_MODE_OPTIONS, when: hasLinearSpan },
       { key: 'spacing', label: 'Spacing', kind: 'mm', min: v && !hasLinearSpan(v) ? undefined : 1, when: values => !usesLinearSpan(values) },
       { key: 'span', label: 'Total span', kind: 'mm', when: usesLinearSpan },
       { key: 'count', label: 'Count', kind: 'count', ...LINEAR_PATTERN_COUNT },
       { key: 'count2', label: 'Count 2 (1: single row)', kind: 'count', ...LINEAR_GRID2_COUNT, when: supportsLinearGrid2 },
-      { key: 'axis2', label: 'Direction 2', kind: 'choice', options: LINEAR_AXES.filter(option => option.value !== String(v?.axis ?? 'x')), when: hasLinearGrid2 },
+      { key: 'axis2', label: 'Direction 2', kind: 'choice', options: LINEAR_AXIS2_OPTIONS_BY_AXIS[String(v?.axis ?? 'x')] ?? LINEAR_AXIS2_OPTIONS_BY_AXIS.x, when: hasLinearGrid2 },
       { key: 'spacing2', label: 'Spacing 2', kind: 'mm', min: v && !hasLinearSpan(v) ? undefined : 1, when: hasLinearGrid2 },
       selectedBossPlate(ctx) ? JOIN_BOSS_PATTERN : RESULT],
     defaults: ctx => {

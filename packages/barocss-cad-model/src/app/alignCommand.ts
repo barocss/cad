@@ -26,7 +26,7 @@ import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit } from '../engine/vec3';
 import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps, type Mat3 } from '../util/rotation';
 import { refOf, selectedBodies } from './bodyRef';
-import type { Command, Ctx, EdgeSel, FaceSel, Field, Values, VertexSel } from './commands';
+import type { Command, Ctx, EdgeSel, Field, Values, VertexSel } from './commands';
 import { roundFaceAxis } from './measure';
 import type { Vec3 as V3 } from '../doc/refTypes';
 import { r6 } from '../util/round';
@@ -561,14 +561,34 @@ export function awaitingAlignTarget(values: Values): boolean {
   return values.target === 'face' && !targetDatum(values);
 }
 
+const ALIGN_AXIS_OPTIONS = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }];
+const ALIGN_REF_OPTIONS = [{ value: 'anchor', label: 'First selected (anchor)' }, { value: 'bounds', label: 'Selection bounds' }];
+const MULTI_ALIGN_FIELDS_BY_AXIS: Readonly<Record<Axis, Field[]>> = {
+  x: [
+    { key: 'axis', label: 'Axis', kind: 'choice', options: ALIGN_AXIS_OPTIONS },
+    { key: 'mode', label: 'Align to', kind: 'choice', options: [{ value: 'min', label: ALIGN_EDGE_LABELS.x.min }, { value: 'center', label: 'Center' }, { value: 'max', label: ALIGN_EDGE_LABELS.x.max }] },
+    { key: 'reference', label: 'Reference', kind: 'choice', options: ALIGN_REF_OPTIONS },
+  ],
+  y: [
+    { key: 'axis', label: 'Axis', kind: 'choice', options: ALIGN_AXIS_OPTIONS },
+    { key: 'mode', label: 'Align to', kind: 'choice', options: [{ value: 'min', label: ALIGN_EDGE_LABELS.y.min }, { value: 'center', label: 'Center' }, { value: 'max', label: ALIGN_EDGE_LABELS.y.max }] },
+    { key: 'reference', label: 'Reference', kind: 'choice', options: ALIGN_REF_OPTIONS },
+  ],
+  z: [
+    { key: 'axis', label: 'Axis', kind: 'choice', options: ALIGN_AXIS_OPTIONS },
+    { key: 'mode', label: 'Align to', kind: 'choice', options: [{ value: 'min', label: ALIGN_EDGE_LABELS.z.min }, { value: 'center', label: 'Center' }, { value: 'max', label: ALIGN_EDGE_LABELS.z.max }] },
+    { key: 'reference', label: 'Reference', kind: 'choice', options: ALIGN_REF_OPTIONS },
+  ],
+};
+const ALIGN_TARGET_FLOOR_ONLY = [{ value: 'floor', label: 'The floor (Z 0)' }];
+const ALIGN_TARGET_FACE_FLOOR = [{ value: 'face', label: 'A face' }, { value: 'floor', label: 'The floor (Z 0)' }];
+const ALIGN_TARGET_ALL = [{ value: 'face', label: 'A face' }, { value: 'plane', label: 'Construction plane' }, { value: 'floor', label: 'The floor (Z 0)' }];
+const ALIGN_ORIENT_AXIAL_OPTIONS = [{ value: 'coplanar', label: 'Same axis' }, { value: 'flush', label: 'Opposing axis' }];
+const ALIGN_ORIENT_PLANAR_OPTIONS = [{ value: 'flush', label: 'Flush (opposing)' }, { value: 'coplanar', label: 'Coplanar (same side)' }];
+
 function multiAlignFields(values?: Values): Field[] {
   const axis: Axis = values?.axis === 'y' || values?.axis === 'z' ? values.axis : 'x';
-  const labels = ALIGN_EDGE_LABELS[axis];
-  return [
-    { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
-    { key: 'mode', label: 'Align to', kind: 'choice', options: [{ value: 'min', label: labels.min }, { value: 'center', label: 'Center' }, { value: 'max', label: labels.max }] },
-    { key: 'reference', label: 'Reference', kind: 'choice', options: [{ value: 'anchor', label: 'First selected (anchor)' }, { value: 'bounds', label: 'Selection bounds' }] },
-  ];
+  return MULTI_ALIGN_FIELDS_BY_AXIS[axis];
 }
 
 function targetValuesFromDatum(datum: FaceDatum): Values {
@@ -605,11 +625,9 @@ export const alignCommand: Command = {
     return [
       {
         key: 'target', label: 'Onto', kind: 'choice',
-        options: [
-          ...(s ? [{ value: 'face', label: 'A face' }] : []),
-          ...(s && s.kind === 'plane' && planes.length ? [{ value: 'plane', label: 'Construction plane' }] : []),
-          { value: 'floor', label: 'The floor (Z 0)' },
-        ],
+        options: s
+          ? (s.kind === 'plane' && planes.length ? ALIGN_TARGET_ALL : ALIGN_TARGET_FACE_FLOOR)
+          : ALIGN_TARGET_FLOOR_ONLY,
       },
       {
         key: 'planeIndex', label: 'Plane', kind: 'choice',
@@ -620,9 +638,7 @@ export const alignCommand: Command = {
         key: 'orientation',
         label: 'Orientation',
         kind: 'choice',
-        options: axialTarget
-          ? [{ value: 'coplanar', label: 'Same axis' }, { value: 'flush', label: 'Opposing axis' }]
-          : [{ value: 'flush', label: 'Flush (opposing)' }, { value: 'coplanar', label: 'Coplanar (same side)' }],
+        options: axialTarget ? ALIGN_ORIENT_AXIAL_OPTIONS : ALIGN_ORIENT_PLANAR_OPTIONS,
         when: v => v.target === 'face',
       },
       {
