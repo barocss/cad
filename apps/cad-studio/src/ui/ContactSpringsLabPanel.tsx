@@ -26,15 +26,16 @@ import {
   type HertzPresetId,
   type TorsionPresetId,
 } from './contactSpringsPanelModel';
+import { HelicalSpring3dSection } from './HelicalSpring3dSection';
 
 export interface ContactSpringsLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type ContactSpringsTab = 'hertz' | 'belleville' | 'torsion';
+type ContactSpringsTab = 'hertz' | 'belleville' | 'torsion' | 'helical';
 
-export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
+export function ContactSpringsLabPanel({ onCommit }: ContactSpringsLabPanelProps) {
   const [tab, setTab] = useState<ContactSpringsTab>('hertz');
 
   // Hertz contact state
@@ -170,10 +171,13 @@ export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
           onClick={() => setTab('belleville')}
           cadTabId="cs-belleville"
         >
-          Belleville
+          Disc
         </DockTab>
         <DockTab active={tab === 'torsion'} onClick={() => setTab('torsion')} cadTabId="cs-torsion">
           Torsion
+        </DockTab>
+        <DockTab active={tab === 'helical'} onClick={() => setTab('helical')} cadTabId="cs-helical">
+          Helical
         </DockTab>
       </DockTabs>
 
@@ -463,7 +467,7 @@ export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'torsion' ? (
         <div className="flex flex-col gap-2.5" data-torsion-spring-panel="true">
           <InspectorSection
             title="Helical Torsion Spring (Shigley Ch. 10)"
@@ -580,6 +584,8 @@ export function ContactSpringsLabPanel(_props: ContactSpringsLabPanelProps) {
             )}
           </InspectorSection>
         </div>
+      ) : (
+        <HelicalSpring3dSection onCommit={onCommit} />
       )}
     </div>
   );

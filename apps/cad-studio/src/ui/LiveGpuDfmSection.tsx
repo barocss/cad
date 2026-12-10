@@ -177,12 +177,12 @@ export function LiveGpuDfmSection({ doc }: LiveGpuDfmSectionProps) {
                 wide
               />
               <MetricCard
-                label="Wall Min / P5"
-                value={`${result.dfm.wallSummary.minMM.toFixed(2)} / ${result.dfm.wallSummary.p5MM.toFixed(2)} mm`}
+                label="Wall Min / P5 (mm)"
+                value={`${result.dfm.wallSummary.minMM.toFixed(2)} / ${result.dfm.wallSummary.p5MM.toFixed(2)}`}
               />
               <MetricCard
-                label="Wall Mean / Max"
-                value={`${result.dfm.wallSummary.meanMM.toFixed(2)} / ${result.dfm.wallSummary.maxMM.toFixed(2)} mm`}
+                label="Wall Mean / Max (mm)"
+                value={`${result.dfm.wallSummary.meanMM.toFixed(2)} / ${result.dfm.wallSummary.maxMM.toFixed(2)}`}
               />
               <MetricCard
                 label="Thin / Thick Tris"
