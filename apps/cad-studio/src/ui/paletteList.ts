@@ -6,6 +6,8 @@ import { studioCommandAvailability } from '../app/starterCatalogs';
 import { paletteOrder } from './paletteRank';
 
 const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
+const PALETTE_OK = { ok: true as const };
+const PALETTE_NO_SKETCH_TEXT = { ok: false as const, reason: 'Add sketch text first.' };
 
 export function paletteList(
   q: string,
@@ -16,13 +18,13 @@ export function paletteList(
   const av = new Map(commands.map(c => {
     const base = studioCommandAvailability(c, ctx);
     if (c.id === 'explode-text' && autoFinishSketch) {
-      return [c, autoFinishSketch.hasText ? { ok: true as const } : { ok: false as const, reason: 'Add sketch text first.' }] as const;
+      return [c, autoFinishSketch.hasText ? PALETTE_OK : PALETTE_NO_SKETCH_TEXT] as const;
     }
     if (base.ok || !autoFinishSketch || c.action === 'sketch' || c.id === 'sketch' || c.id === 'sketch3d') {
       return [c, base] as const;
     }
     if (AUTO_FINISH_SKETCH_LAUNCH.has(c.id)) {
-      return [c, { ok: true as const }] as const;
+      return [c, PALETTE_OK] as const;
     }
     return [c, base] as const;
   }));

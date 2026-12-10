@@ -1030,6 +1030,7 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
 }
 
 export const REMOVE_HISTORY_ID = 'remove-history' as const;
+const REMOVE_HISTORY_NO_BODY = no('Select one body to remove its history.');
 
 export const removeHistoryCommand: Command = {
   id: REMOVE_HISTORY_ID,
@@ -1040,7 +1041,7 @@ export const removeHistoryCommand: Command = {
   keywords: 'remove history freeze collapse flatten base feature brep direct edit',
   available: ctx => {
     const body = oneBody(ctx);
-    if (!body) return no('Select one body to remove its history.');
+    if (!body) return REMOVE_HISTORY_NO_BODY;
     const targetRef = refOf(body);
     const analysis = analyzeRemoveHistory(ctx.doc, targetRef, body.family);
     return analysis.ok ? ok : no(analysis.reason);

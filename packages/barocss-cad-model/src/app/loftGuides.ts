@@ -8,18 +8,26 @@ export type LoftGuideCopy =
   | { ok: true; name: string; guide: Guide }
   | { ok: false; name?: string; reason: string };
 
+const DIRECT_OBJECT_KEYS: ReadonlySet<string> = new Set(['id', 'name', 'source', 'geometry', 'hidden', 'trims']);
+const DIRECT_MODEL_KEYS: ReadonlySet<string> = new Set(['name', 'version', 'lengthUnit', 'objects']);
+const DIRECT_CURVE_KEYS: ReadonlySet<string> = new Set(['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
+const NO_DIRECT_CURVES: LoftGuideCopy = { ok: false, reason: 'This document has no direct curves.' };
+const DIRECT_UNSUPPORTED_META: LoftGuideCopy = { ok: false, reason: 'The direct geometry has unsupported metadata or a transform. Use baked world-mm curves.' };
+const CURVE_ID_AMBIGUOUS: LoftGuideCopy = { ok: false, reason: 'The curve id is ambiguous in this document.' };
+const CURVE_MISSING: LoftGuideCopy = { ok: false, reason: 'The selected direct curve is no longer in this document.' };
+
 /** Copy a polynomial B-spline; retain the existing single-span Bezier encoding. */
 export function copyLoftGuide(doc: Pick<StudioDoc, 'direct'>, objectId: string): LoftGuideCopy {
   let name: string | undefined;
   const no = (reason: string): LoftGuideCopy => ({ ok: false, ...(name === undefined ? {} : { name }), reason });
   try {
     const d = doc.direct;
-    if (!d) return no('This document has no direct curves.');
-    if (Object.keys(d).some(key => key !== 'sources' && key !== 'objects')) return no('The direct geometry has unsupported metadata or a transform. Use baked world-mm curves.');
+    if (!d) return NO_DIRECT_CURVES;
+    if (Object.keys(d).some(key => key !== 'sources' && key !== 'objects')) return DIRECT_UNSUPPORTED_META;
     const matches = d.objects.filter(object => object.id === objectId);
-    if (matches.length !== 1) return no(matches.length ? 'The curve id is ambiguous in this document.' : 'The selected direct curve is no longer in this document.');
+    if (matches.length !== 1) return matches.length ? CURVE_ID_AMBIGUOUS : CURVE_MISSING;
     const object = matches[0]; name = object.name;
-    if (Object.keys(object).some(key => !['id', 'name', 'source', 'geometry', 'hidden', 'trims'].includes(key))) return no('The curve object has unsupported metadata or a transform. Use a curve with its transform baked into its source.');
+    if (Object.keys(object).some(key => !DIRECT_OBJECT_KEYS.has(key))) return no('The curve object has unsupported metadata or a transform. Use a curve with its transform baked into its source.');
     if (object.trims !== undefined) return no('A trimmed direct object is not a supported loft guide.');
     const source = d.sources[object.source];
     if (typeof source !== 'string' || !source.trim()) return no('The selected curve source is missing.');
@@ -27,10 +35,10 @@ export function copyLoftGuide(doc: Pick<StudioDoc, 'direct'>, objectId: string):
     if (!direct) return no('The curve tools are still loading. Try again in a moment.');
     const model = direct.modelOf(source);
     if (model.lengthUnit !== 'mm') return no('Only world-mm curve sources are supported.');
-    if (Object.keys(model).some(key => !['name', 'version', 'lengthUnit', 'objects'].includes(key))) return no('The curve source has unsupported metadata or a transform. Use baked world-mm curves.');
+    if (Object.keys(model).some(key => !DIRECT_MODEL_KEYS.has(key))) return no('The curve source has unsupported metadata or a transform. Use baked world-mm curves.');
     const curve = direct.geometryOf(d, object);
     if (curve.kind !== 'curve') return no('Choose a direct curve, not a surface.');
-    if (Object.keys(curve).some(key => !['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'].includes(key))) return no('The curve has unsupported metadata or a transform. Its world-mm controls cannot be inferred.');
+    if (Object.keys(curve).some(key => !DIRECT_CURVE_KEYS.has(key))) return no('The curve has unsupported metadata or a transform. Its world-mm controls cannot be inferred.');
     const degree = curve.degree, points = curve.controlPoints, knots = curve.knots, weights = curve.weights;
     if (!Number.isInteger(degree) || degree < 1 || degree > 5) return no('A loft guide needs a degree from 1 to 5.');
     if (!Array.isArray(points) || points.length < degree + 1 || points.length > 64 || !Array.from(points).every(finitePoint)) return no(`The guide needs ${degree + 1} to 64 finite world-mm control points.`);

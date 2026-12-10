@@ -121,6 +121,14 @@ const SHEET_FLANGE_DEFAULTS: Values = { length: 20, angle: 90, direction: 'up', 
 const SHEET_BEAD_DEFAULTS: Values = { width: 8, depth: 2.5, draftAngle: 15, filletRadius: 0.5, endCondition: 'rounded', direction: 'up' };
 const SHEET_PERFORATE_DEFAULTS: Values = { pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, pitchY: 0, margin: 2, bendMargin: 4, angle: 0 };
 const SHEET_HEM_DEFAULTS: Values = { hemType: 'open', direction: 'up', length: 8, gap: 2, radius: 2, angle: 220, o0: 0, o1: 0 };
+const SHEET_PLATE_NO_SKETCH = no('Finish a sketch first, or pick one sketch (in the viewport or the History).');
+const SHEET_CORNER_NO_EDGE = no('Pick the edge of a sheet plate\u2019s corner (between its two thickness faces).');
+const SHEET_PATH_FLANGE_NO_TARGET = no('Pick connected edges on a sheet body, or pick a finished sketch path.');
+const SHEET_BEAD_NO_FACE = no('Pick one planar skin face of a sheet-metal body (and optionally one sketch path).');
+const SHEET_SKIN_NO_FACE = no('Pick one planar skin face of a sheet-metal body.');
+const SHEET_PERFORATE_NO_FACE = no('Pick one planar skin face of a sheet-metal body (and optionally one closed sketch boundary).');
+const SHEET_CONVERT_NO_FACE = no('Pick one planar skin face of a solid plate to convert to sheet metal.');
+const SHEET_GUSSET_NO_BEND_FACE = no('Pick one cylindrical bend face (inner or outer) of a sheet-metal body.');
 function rulesOf(v: Values): { thickness: number; bendRadius: number; kFactor: number } {
   const thickness = Number(v.t), bendRadius = Number(v.r), kFactor = Number(v.k);
   if (!(thickness > 0) || !(bendRadius > 0)) throw refusal('SHEET_VALUE', 'Give the sheet a thickness and a bend radius above 0.');
@@ -131,7 +139,7 @@ function rulesOf(v: Values): { thickness: number; bendRadius: number; kFactor: n
 export const sheetPlateCommand: Command = {
   id: 'sheet-plate', label: 'Sheet plate', icon: 'cad-sheet-plate', group: 'create', keywords: 'sheet metal base flange plate blank tab',
   hint: 'A sheet-metal plate from a finished sketch, carrying the sheet’s rules (thickness, bend radius, K-factor; the prefilled values are estimates)',
-  available: ctx => oneProfile(ctx) ? ok : no('Finish a sketch first, or pick one sketch (in the viewport or the History).'),
+  available: ctx => oneProfile(ctx) ? ok : SHEET_PLATE_NO_SKETCH,
   fields: () => SHEET_PLATE_FIELDS,
   defaults: () => SHEET_PLATE_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
@@ -593,7 +601,7 @@ export const sheetFlangeCommand: Command = {
 export const sheetCornerReliefCommand: Command = {
   id: 'sheet-corner-relief', label: 'Corner relief', icon: 'cad-sheet-corner', group: 'modify', keywords: 'sheet metal corner relief notch cut',
   hint: 'Cut a square or round relief off a sheet plate\u2019s corner (pick its corner edge) so the flanges of its two edges clear each other',
-  available: ctx => sheetEdge(ctx) ? ok : no('Pick the edge of a sheet plate\u2019s corner (between its two thickness faces).'),
+  available: ctx => sheetEdge(ctx) ? ok : SHEET_CORNER_NO_EDGE,
   fields: () => SHEET_CORNER_RELIEF_FIELDS,
   defaults: ctx => { const p = sheetEdge(ctx), b = p?.body.sheet; return { shape: 'square', size: b ? +(b.bendRadius + b.thickness).toFixed(6) : 3 }; },
   steps: ctx => { const p = sheetEdge(ctx); return [{ label: 'Corner', text: p ? p.edge.names[0] : 'pick a corner edge of a sheet', done: !!p }]; },
@@ -678,7 +686,7 @@ function unitVec(v: Vec3): Vec3 {
 export const sheetPathFlangeCommand: Command = {
   id: 'sheet-path-flange', label: 'Path flange', icon: 'cad-sheet-path-flange', group: 'modify', keywords: 'sheet metal path flange sweep contour curved rim bead',
   hint: 'Sweep a sheet-metal flange along connected sheet edges (lines and tangent arcs) or a sketch path',
-  available: ctx => (pathFlangeEdges(ctx) || oneProfile(ctx)) ? ok : no('Pick connected edges on a sheet body, or pick a finished sketch path.'),
+  available: ctx => (pathFlangeEdges(ctx) || oneProfile(ctx)) ? ok : SHEET_PATH_FLANGE_NO_TARGET,
   fields: () => SHEET_PATH_FLANGE_FIELDS,
   defaults: ctx => ({
     height: 18,
@@ -776,7 +784,7 @@ export const sheetPathFlangeCommand: Command = {
 export const sheetBeadCommand: Command = {
   id: 'sheet-bead', label: 'Bead', icon: 'cad-sheet-bead', group: 'modify', keywords: 'sheet metal bead rib stiffener form lance louver emboss',
   hint: 'Form a stiffening bead along a sketch path (or centered across a picked sheet face)',
-  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one sketch path).'),
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_BEAD_NO_FACE,
   fields: () => SHEET_BEAD_FIELDS,
   defaults: () => SHEET_BEAD_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
@@ -855,7 +863,7 @@ function sheetFaceFrame(face: DisplayMesh['faces'][number]) {
 export const sheetLouverCommand: Command = {
   id: 'sheet-louver', label: 'Louver', icon: 'cad-sheet-louver', group: 'modify', keywords: 'sheet metal louver vent hood stamp form air cooling slot',
   hint: 'Stamp a directional ventilation louver (or stacked array of louvers) on a planar sheet-metal skin face',
-  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_SKIN_NO_FACE,
   fields: () => SHEET_LOUVER_FIELDS,
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
@@ -927,7 +935,7 @@ export const sheetLouverCommand: Command = {
 export const sheetBridgeLanceCommand: Command = {
   id: 'sheet-bridge-lance', label: 'Bridge lance', icon: 'cad-sheet-bridge-lance', group: 'modify', keywords: 'sheet metal bridge lance cable tie clip strap loop harness anchor form stamp',
   hint: 'Punch a raised U-bridge cable-tie or clip loop (or array of bridges) out of a planar sheet-metal face',
-  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_SKIN_NO_FACE,
   fields: () => SHEET_BRIDGE_LANCE_FIELDS,
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
@@ -1099,7 +1107,7 @@ export const sheetKnockoutCommand: Command = {
 export const sheetDimpleCommand: Command = {
   id: 'sheet-dimple', label: 'Dimple', icon: 'cad-sheet-dimple', group: 'modify', keywords: 'sheet metal dimple emboss standoff boss stamp form punch pilot hole',
   hint: 'Stamp a constant-thickness round, rectangular, or hex dimple / emboss (with optional central pilot hole) on a planar sheet-metal face',
-  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body.'),
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_SKIN_NO_FACE,
   fields: () => SHEET_DIMPLE_FIELDS,
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
@@ -1184,7 +1192,7 @@ export const sheetDimpleCommand: Command = {
 export const sheetPerforateCommand: Command = {
   id: 'sheet-perforate', label: 'Perforate', icon: 'cad-sheet-perforate', group: 'modify', keywords: 'sheet metal perforate pattern hole hex round square slot vent grille',
   hint: 'Perforate a planar sheet face with a hex, round, square, or slotted pattern strictly inside an optional closed sketch boundary',
-  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one closed sketch boundary).'),
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_PERFORATE_NO_FACE,
   fields: () => SHEET_PERFORATE_FIELDS,
   defaults: () => SHEET_PERFORATE_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
@@ -1519,7 +1527,7 @@ function sheetConvertPick(ctx: Parameters<Command['available']>[0]): { body: Bod
 export const sheetConvertCommand: Command = {
   id: 'sheet-convert', label: 'Convert to sheet', icon: 'cad-sheet-convert', group: 'create', keywords: 'sheet metal convert solid plate thickness bend radius k-factor rule',
   hint: 'Convert a planar-plate solid into Sheet Metal (auto-detecting plate thickness) so Flange, Bend, Louver, Dimple, and Flat Pattern work on it',
-  available: ctx => sheetConvertPick(ctx) ? ok : no('Pick one planar skin face of a solid plate to convert to sheet metal.'),
+  available: ctx => sheetConvertPick(ctx) ? ok : SHEET_CONVERT_NO_FACE,
   fields: () => SHEET_CONVERT_FIELDS,
   defaults: ctx => {
     const p = sheetConvertPick(ctx);
@@ -1570,7 +1578,7 @@ function sheetBendFacePick(ctx: Parameters<Command['available']>[0]) {
 export const sheetGussetCommand: Command = {
   id: 'sheet-gusset', label: 'Bend gusset', icon: 'cad-sheet-gusset', group: 'modify', keywords: 'sheet metal bend gusset rib stiffener reinforce stamp corner brace',
   hint: 'Stamp a triangular or flat-back stiffening gusset across a cylindrical sheet-metal bend',
-  available: ctx => sheetBendFacePick(ctx) ? ok : no('Pick one cylindrical bend face (inner or outer) of a sheet-metal body.'),
+  available: ctx => sheetBendFacePick(ctx) ? ok : SHEET_GUSSET_NO_BEND_FACE,
   fields: () => SHEET_GUSSET_FIELDS,
   defaults: () => SHEET_GUSSET_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
