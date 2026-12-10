@@ -2116,3 +2116,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeBoilerIndirectEfficiency,
+  type BoilerEfficiencyInput,
+  type BoilerEfficiencyResult,
+} from './analysis/industrial-boiler-efficiency.js';
