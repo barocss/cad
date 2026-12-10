@@ -8,6 +8,7 @@ import { countRenderedInstanceBodies, resolveBrowserBodyReadout } from '../../ui
 import type { StudioSessionController } from './useStudioSessionController';
 
 const ParametersPanel = lazy(() => import('../../ui/ParametersPanel').then(m => ({ default: m.ParametersPanel })));
+const DesignTablePanel = lazy(() => import('../../ui/DesignTablePanel').then(m => ({ default: m.DesignTablePanel })));
 const StudioBrowserPanels = lazy(() => import('../../ui/StudioBrowserPanels').then(m => ({ default: m.StudioBrowserPanels })));
 const VersionsPanel = lazy(() => import('../../storage/VersionsPanel').then(m => ({ default: m.VersionsPanel })));
 
@@ -183,6 +184,13 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             onChange={parameterActions.submit}
             onError={parameterActions.invalidInput}
             onClose={() => setLeftPanelTab('tree')}
+          />
+          <DesignTablePanel
+            doc={doc}
+            busy={busy}
+            resetScopeKey={docGeneration}
+            onApplyDoc={commit}
+            onNotice={setToast}
           />
           <StudioBrowserPanels section="specs" {...browserPanelsProps} />
         </Suspense>
