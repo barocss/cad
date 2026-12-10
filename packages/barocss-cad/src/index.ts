@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateBurrillCavitationLimits,
+  analyzeNavalPropellerCavitation,
+  type PropellerVesselClass,
+  type BurrillCavitationStatus,
+  type NavalPropellerCavitationInput,
+  type NavalPropellerCavitationResult,
+} from './analysis/naval-propeller-cavitation-burrill.js';
