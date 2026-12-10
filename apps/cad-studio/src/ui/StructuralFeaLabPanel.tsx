@@ -261,16 +261,16 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
             </div>
           )}
         </InspectorSection>
-      ) : (
+      ) : tab === 'fatigue-fracture' ? (
         <div className="flex flex-col gap-2.5" data-cad-panel="fatigue-fracture">
           <InspectorSection title="ASTM E1049 Rainflow &amp; Paris Law Inputs">
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="flex flex-col gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
                 <span>Alloy</span>
                 <NativeSelect
                   value={alloyId}
                   onChange={(e) => setAlloyId(e.target.value)}
-                  className="h-7 text-[11px]"
+                  className="h-7 w-full text-[11px]"
                 >
                   {FATIGUE_ALLOY_PRESETS.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -284,7 +284,7 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
                 <NativeSelect
                   value={spectrumId}
                   onChange={(e) => setSpectrumId(e.target.value)}
-                  className="h-7 text-[11px]"
+                  className="h-7 w-full text-[11px]"
                 >
                   {LOAD_SPECTRUM_PRESETS.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -293,15 +293,12 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
                   ))}
                 </NativeSelect>
               </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
                 <span>Mean Stress</span>
                 <NativeSelect
                   value={meanStressCorrection}
                   onChange={(e) => setMeanStressCorrection(e.target.value as MeanStressCorrectionKind)}
-                  className="h-7 text-[11px]"
+                  className="h-7 w-full text-[11px]"
                 >
                   {MEAN_STRESS_OPTIONS.map((m) => (
                     <option key={m.value} value={m.value}>
@@ -315,7 +312,7 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
                 <NativeSelect
                   value={crackGeometry}
                   onChange={(e) => setCrackGeometry(e.target.value as FractureCrackGeometryKind)}
-                  className="h-7 text-[11px]"
+                  className="h-7 w-full text-[11px]"
                 >
                   {CRACK_GEOMETRY_OPTIONS.map((c) => (
                     <option key={c.value} value={c.value}>
@@ -439,9 +436,7 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
             </>
           )}
         </div>
-      )}
-
-      {tab === 'stress-rosette' && (
+      ) : (
         <div className="flex flex-col gap-2.5" data-stress-rosette-panel="true">
           <InspectorSection
             title="3D Cauchy Stress Tensor"
@@ -699,10 +694,12 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
                 <MetricCard
                   label="Recovered σ1 / σ2"
                   value={`${rosetteReport.result.principalStress1MPa.toFixed(1)} / ${rosetteReport.result.principalStress2MPa.toFixed(1)} MPa`}
+                  wide
                 />
                 <MetricCard
                   label="Plane-Stress σvm"
                   value={`${rosetteReport.result.vonMisesStressMPa.toFixed(1)} MPa`}
+                  wide
                 />
               </MetricGrid>
             )}

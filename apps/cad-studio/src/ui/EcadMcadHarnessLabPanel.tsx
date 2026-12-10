@@ -135,7 +135,7 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
           onClick={() => setTab('pcb-trace')}
           cadTabId="ecad-pcb-trace"
         >
-          IPC-2221 Trace
+          IPC Trace
         </DockTab>
         <DockTab
           active={tab === 'busbar'}
