@@ -1594,3 +1594,21 @@ export {
   type GeometryGapAudit,
   type BrepContractAuditReport,
 } from './brep/topology-contract-audit.js';
+
+export {
+  defeatureBrep,
+  previewDefeature,
+  type DefeatureOptions,
+  type DefeaturedItem,
+  type DefeatureSkipReason,
+  type DefeatureSkippedItem,
+  type DefeatureReport,
+} from './features/defeature.js';
+export {
+  recognizeLiveRules,
+  expandFaceSelectionByLiveRules,
+  type LiveRuleKind,
+  type LiveRuleRelation,
+  type LiveRulesReport,
+  type LiveRuleFilter,
+} from './features/live-rules.js';

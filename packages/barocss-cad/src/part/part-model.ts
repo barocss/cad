@@ -93,6 +93,7 @@ import {
   blendSurfaceOperation, boundaryFillOperation, capSurfaceOperation, extendSurfaceOperation, networkSurfaceOperation, offsetSurfaceOperation, reverseSurfaceOperation, ruledSurfaceOperation,
   surfaceExtrudeOperation, surfaceLoftOperation, surfacePatchOperation, surfaceRevolveOperation, surfaceSweepOperation, trimSurfaceOperation, unstitchSurfaceOperation, untrimSurfaceOperation,
 } from './part-freeform-surface.js';
+import { defeatureBrep, type DefeatureOptions } from '../features/defeature.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
@@ -1819,6 +1820,23 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       }) }, target);
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
+    case 'defeature': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('SELECTION', 'defeature takes one solid body');
+      const opts: DefeatureOptions = {
+        id: at,
+        ...(f.removeHoles !== undefined ? { removeHoles: f.removeHoles as DefeatureOptions['removeHoles'] } : {}),
+        ...(f.removeFillets !== undefined ? { removeFillets: f.removeFillets as DefeatureOptions['removeFillets'] } : {}),
+        ...(f.removeChamfers !== undefined ? { removeChamfers: f.removeChamfers as DefeatureOptions['removeChamfers'] } : {}),
+        ...(f.removePockets !== undefined ? { removePockets: f.removePockets as DefeatureOptions['removePockets'] } : {}),
+        ...(f.removeBosses !== undefined ? { removeBosses: f.removeBosses as DefeatureOptions['removeBosses'] } : {}),
+        ...(Array.isArray(f.keepFaces) ? { keepFaces: f.keepFaces as string[] } : {}),
+      };
+      return () => {
+        const res = defeatureBrep(brepOf(target[0], `${at}_src`), opts);
+        return one({ kind: 'brep', brep: res.brep });
+      };
+    }
     case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
