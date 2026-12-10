@@ -189,3 +189,17 @@ export {
   type DesignTableEnvelopeViolation,
   type DesignTableEnvelopeAudit,
 } from './engine/designTables';
+
+export {
+  runParametricToleranceAnalysis,
+  type ToleranceDistributionKind,
+  type ToleranceInputSpec,
+  type VsaMetricKind,
+  type VsaResponseSpec,
+  type VsaSpecificationLimits,
+  type ParametricToleranceOptions,
+  type ToleranceContributor,
+  type ProcessCapabilitySummary,
+  type QuasiMonteCarloSummary,
+  type ParametricToleranceReport,
+} from './engine/toleranceVsa';
