@@ -39,10 +39,10 @@ export const FLATNESS_TOLERANCE_PRESETS: readonly {
   readonly value: number;
   readonly label: string;
 }[] = [
-  { value: 0.01, label: '0.01 mm (Precision Ground)' },
-  { value: 0.025, label: '0.025 mm (CNC Datum A)' },
-  { value: 0.05, label: '0.05 mm (Standard Milled)' },
-  { value: 0.1, label: '0.10 mm (General Housing)' },
+  { value: 0.01, label: '0.01 mm · Ground' },
+  { value: 0.025, label: '0.025 mm · CNC' },
+  { value: 0.05, label: '0.05 mm · Milled' },
+  { value: 0.1, label: '0.10 mm · Housing' },
 ];
 
 const DEFAULT_UCS_ORIGIN: readonly [number, number, number] = [0, 0, 0];

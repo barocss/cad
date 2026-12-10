@@ -157,9 +157,9 @@ export function ConnectorCutoutSection({ onCommit }: ConnectorCutoutSectionProps
 
         <div className="rounded-md border border-[var(--line-soft)] bg-[var(--panel-2)] p-2">
           <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--muted)]">
-            <span>Panel Face Cutout &amp; Keep-Out Zone</span>
-            <span className="font-mono text-[var(--ink)]">
-              KO {evalRes.keepOutWidthMM.toFixed(1)}×{evalRes.keepOutHeightMM.toFixed(1)} mm
+            <span>Panel Cutout &amp; KO</span>
+            <span className="font-mono text-foreground">
+              {evalRes.keepOutWidthMM.toFixed(1)}×{evalRes.keepOutHeightMM.toFixed(1)} mm
             </span>
           </div>
           <svg
