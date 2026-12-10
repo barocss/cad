@@ -20,6 +20,7 @@ type BoxEdge = { edge: DisplayEdge; axis: number; vertices: readonly [string, st
 
 const axes = [0, 1, 2] as const;
 const axisNames = ['x', 'y', 'z'] as const;
+const EMPTY_PLACED_BOX_SNAPS: PlacedBoxSnapPoint[] = [];
 const { coordinateAbs, linearTolerance } = CadNumericPolicy;
 const planeTolerance = 1e-3; // The ordinary Model snap plane tolerance.
 const coordinate = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= coordinateAbs;
@@ -160,17 +161,17 @@ function visibleEdges(mesh: DisplayMesh): Set<number> | null {
 
 /** End and midpoint inputs from a current accepted static box. Placed edge endpoints are already in world space. */
 export function placedBoxSnapPoints(instance: PartInstance, body: BodyResult, plane: SketchPlane): PlacedBoxSnapPoint[] {
-  if (!point(plane.origin) || !point(plane.normal) || !point(plane.xAxis)) return [];
+  if (!point(plane.origin) || !point(plane.normal) || !point(plane.xAxis)) return EMPTY_PLACED_BOX_SNAPS;
   const normal = cardinal(plane.normal), horizontal = cardinal(plane.xAxis);
-  if (normal === undefined || horizontal === undefined || normal === horizontal) return [];
+  if (normal === undefined || horizontal === undefined || normal === horizontal) return EMPTY_PLACED_BOX_SNAPS;
   const box = authoredBox(instance, body);
-  if (!box) return [];
+  if (!box) return EMPTY_PLACED_BOX_SNAPS;
   const offset = plane.origin[normal], near = (value: number) => Math.abs(value - offset) <= planeTolerance;
-  if (near(box.lo[normal]) === near(box.hi[normal])) return [];
+  if (near(box.lo[normal]) === near(box.hi[normal])) return EMPTY_PLACED_BOX_SNAPS;
 
   const { mesh } = body, stations = faceStations(mesh, box);
   const edges = stations && boxEdges(mesh, box, stations), visible = edges && visibleEdges(mesh);
-  if (!edges || !visible) return [];
+  if (!edges || !visible) return EMPTY_PLACED_BOX_SNAPS;
   const seen = new Set<string>(), result: PlacedBoxSnapPoint[] = [];
   for (const { edge, axis, vertices } of edges) {
     if (!visible.has(edge.index) || axis === normal || !near(edge.a[normal]) || !near(edge.b[normal])) continue;
