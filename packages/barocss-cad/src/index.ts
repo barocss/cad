@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeParabolicAntennaGainDbi,
+  analyzeSatelliteLinkBudget,
+  type SatelliteLinkBudgetInput,
+  type SatelliteLinkBudgetResult,
+} from './analysis/satellite-link-budget-friis.js';
