@@ -44,6 +44,7 @@ import {
   runRfTransmissionLineCalc,
 } from './ecadRfEmiPanelModel';
 import { FdtdAntennaSection } from './FdtdAntennaSection';
+import { KicadPcbSection } from './KicadPcbSection';
 
 export interface EcadMcadHarnessLabPanelProps {
   doc: StudioDoc;
@@ -51,9 +52,11 @@ export interface EcadMcadHarnessLabPanelProps {
 }
 
 type EcadLabTab = 'harness' | 'pcb-trace' | 'busbar' | 'rf-emi';
+type HarnessSubMode = 'loom' | 'kicad';
 
 export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelProps) {
   const [tab, setTab] = useState<EcadLabTab>('harness');
+  const [harnessSubMode, setHarnessSubMode] = useState<HarnessSubMode>('loom');
   const [scenario, setScenario] = useState<EcadScenarioSpec>(ECAD_MCAD_SCENARIOS[0]);
   const [report, setReport] = useState<EcadMcadHarnessStressReport | null>(null);
 
@@ -252,7 +255,31 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
 
       {tab === 'harness' ? (
         <div className="flex flex-col gap-2">
-          <div className="block-title">ECAD–MCAD &amp; WIRE HARNESS</div>
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={harnessSubMode === 'loom' ? 'secondary' : 'outline'}
+              onClick={() => setHarnessSubMode('loom')}
+              data-cad-tab="ecad-sub-loom"
+            >
+              Harness &amp; Loom
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={harnessSubMode === 'kicad' ? 'secondary' : 'outline'}
+              onClick={() => setHarnessSubMode('kicad')}
+              data-cad-tab="ecad-sub-kicad"
+            >
+              KiCad .kicad_pcb
+            </Button>
+          </div>
+          {harnessSubMode === 'kicad' ? (
+            <KicadPcbSection onCommit={onCommit} />
+          ) : (
+            <>
+              <div className="block-title">ECAD–MCAD &amp; WIRE HARNESS</div>
           <div className="kv">
             <span>Clearance</span>
             <span className="mono">
@@ -304,6 +331,8 @@ export function EcadMcadHarnessLabPanel({ onCommit }: EcadMcadHarnessLabPanelPro
                 {report.qualified ? 'QUALIFIED' : 'FAILED'} · {report.summary}
               </span>
             </div>
+          )}
+            </>
           )}
         </div>
       ) : tab === 'pcb-trace' ? (
