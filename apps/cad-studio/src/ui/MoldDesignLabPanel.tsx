@@ -537,7 +537,7 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
               </label>
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                  Sprue Head (mm)
+                  Sprue (mm)
                   <Input
                     type="number"
                     min="30"

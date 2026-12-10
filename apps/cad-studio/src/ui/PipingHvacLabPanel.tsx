@@ -216,14 +216,14 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
           onClick={() => setTab('cylinder')}
           cadTabId="piping-cylinder"
         >
-          Cylinder
+          Cyl
         </DockTab>
         <DockTab
           active={tab === 'pump-hvac'}
           onClick={() => setTab('pump-hvac')}
           cadTabId="piping-pump-hvac"
         >
-          Pump/HVAC
+          Pump
         </DockTab>
       </DockTabs>
 
