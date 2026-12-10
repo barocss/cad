@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeApi650CourseThicknessMm,
+  analyzeApi650StorageTank,
+  type Api650TankInput,
+  type Api650ShellCourseResult,
+  type Api650TankResult,
+} from './analysis/hydrostatic-tank-api650.js';
