@@ -9,6 +9,7 @@ import type { StudioSessionController } from './useStudioSessionController';
 
 const ParametersPanel = lazy(() => import('../../ui/ParametersPanel').then(m => ({ default: m.ParametersPanel })));
 const DesignTablePanel = lazy(() => import('../../ui/DesignTablePanel').then(m => ({ default: m.DesignTablePanel })));
+const DerivedPartPanel = lazy(() => import('../../ui/DerivedPartPanel').then(m => ({ default: m.DerivedPartPanel })));
 const StudioBrowserPanels = lazy(() => import('../../ui/StudioBrowserPanels').then(m => ({ default: m.StudioBrowserPanels })));
 const VersionsPanel = lazy(() => import('../../storage/VersionsPanel').then(m => ({ default: m.VersionsPanel })));
 
@@ -189,6 +190,12 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             doc={doc}
             busy={busy}
             resetScopeKey={docGeneration}
+            onApplyDoc={commit}
+            onNotice={setToast}
+          />
+          <DerivedPartPanel
+            doc={doc}
+            busy={busy}
             onApplyDoc={commit}
             onNotice={setToast}
           />
