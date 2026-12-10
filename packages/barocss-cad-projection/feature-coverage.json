@@ -134,6 +134,7 @@
     "living-hinge": "test/living-hinge.test.ts",
     "frame-base-plate": "test/frame-base-plate.test.ts",
     "sheet-knockout": "test/sheet-knockout.test.ts",
-    "snap-groove": "test/snap-groove.test.ts"
+    "snap-groove": "test/snap-groove.test.ts",
+    "frame-lug": "test/frame-lug.test.ts"
   }
 }

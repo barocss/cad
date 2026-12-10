@@ -33,6 +33,7 @@ const CLEAR_SELECTION_AFTER_APPLY = new Set<string>([
   'plastic-rest',
   'living-hinge',
   'frame-base-plate',
+  'frame-lug',
   'attached-rib',
   'rib',
   'thicken',

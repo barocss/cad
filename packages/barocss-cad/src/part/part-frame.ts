@@ -4,6 +4,7 @@
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type WeldmentSeam } from '../frame-sheet/frame-weldment.js';
 import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from '../frame-sheet/frame-base-plate.js';
+import { buildFrameLugSolids, type FrameLugStyle } from '../frame-sheet/frame-lug.js';
 import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
 import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -236,6 +237,77 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail('GEOMETRY', `frame-base-plate union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: plateSolid }] }] };
+      };
+    }
+
+    case 'frame-lug': {
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'frame-lug requires a planar face name');
+      const center = xy(f.center as [CadPartDim, CadPartDim], 'center');
+      const style = (f.style ?? 'single') as FrameLugStyle;
+      if (style !== 'single' && style !== 'clevis') {
+        fail('PARAMETER', `frame-lug style must be single or clevis (got ${String(style)})`);
+      }
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const height = dim(f.height as CadPartDim, 'height', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const holeDiameter = dim(f.holeDiameter as CadPartDim, 'holeDiameter', true);
+      const clevisGap = f.clevisGap === undefined ? 14 : dim(f.clevisGap as CadPartDim, 'clevisGap', style === 'clevis');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-lug angle must be a finite number');
+      const join = f.join === true;
+
+      let source: Part;
+      if (join) {
+        const picked = solids(f.target, 'target');
+        if (picked.length !== 1) fail('REFERENCE', 'frame-lug target must be one nonempty solid');
+        source = picked[0];
+      } else {
+        const looked = ref(f.target, 'target');
+        if (looked.result.kind !== 'solid') return fail('REFERENCE', `frame-lug target: ${looked.id} is a ${looked.result.kind}, not a solid`);
+        const parts = looked.part === null ? looked.result.parts : [looked.result.parts[looked.part]];
+        if (parts.length !== 1 || empty(parts[0].solid)) fail('REFERENCE', 'frame-lug target must resolve to one nonempty solid');
+        source = parts[0];
+      }
+
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'frame-lug target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const built = buildFrameLugSolids(
+          frame,
+          { center, style, width, height, thickness, holeDiameter, clevisGap, angleDeg, embed },
+          at,
+          fail,
+        );
+        let lugSolid: Solid;
+        if (built.basePad) {
+          let acc: Solid = { kind: 'brep', brep: built.basePad };
+          for (let i = 0; i < built.ears.length; i++) {
+            acc = boolean(acc, { kind: 'brep', brep: built.ears[i] }, 'union', `${at}_ear${i}`);
+          }
+          lugSolid = acc;
+        } else {
+          lugSolid = { kind: 'brep', brep: built.ears[0] };
+        }
+        if (!join) {
+          const lugBrep = brepOf({ solid: lugSolid }, at);
+          const check = checkBrep(lugBrep, { strict: true });
+          if (!check.valid || lugBrep.bodies.length !== 1) {
+            fail('GEOMETRY', `frame-lug did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+          }
+          return { kind: 'solid', parts: [{ solid: lugSolid }] };
+        }
+        const united = boolean(source.solid, lugSolid, 'union', `${at}_lug`);
+        const unitedBrep = brepOf({ solid: united }, at);
+        const check = checkBrep(unitedBrep, { strict: true });
+        if (!check.valid || unitedBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `frame-lug union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: lugSolid }] }] };
       };
     }
   }

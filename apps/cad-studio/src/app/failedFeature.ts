@@ -50,6 +50,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'plastic-rest',
   'living-hinge',
   'frame-base-plate',
+  'frame-lug',
   'mounting-boss',
   'lip-groove',
   'snap-fit',

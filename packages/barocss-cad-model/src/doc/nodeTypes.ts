@@ -267,6 +267,20 @@ export interface FrameBasePlateNode {
   angle?: number;
   join?: boolean;
 }
+export interface FrameLugNode {
+  kind: 'frame-lug';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  style?: 'single' | 'clevis';
+  width: Dim;
+  height: Dim;
+  thickness: Dim;
+  holeDiameter: Dim;
+  clevisGap?: Dim;
+  angle?: number;
+  join?: boolean;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -945,6 +959,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'gusset'; frame: number; point: number; members?: [number, number]; along?: 1 | -1; legs: [number, number]; thickness: number; clip?: number; offset?: number }
   | { kind: 'end-cap'; frame: number; member: number; end: 'start' | 'end'; fit: 'over' | 'inset'; thickness: number }
   | FrameBasePlateNode
+  | FrameLugNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }

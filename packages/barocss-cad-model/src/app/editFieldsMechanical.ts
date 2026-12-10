@@ -77,6 +77,10 @@ const FRAME_BASE_PLATE_BOLT_OPTIONS = [
   { value: '2-bolt', label: '2-bolt flange' },
   { value: 'none', label: 'Blank (no holes)' },
 ] as const;
+const FRAME_LUG_STYLE_OPTIONS = [
+  { value: 'single', label: 'Single lifting lug' },
+  { value: 'clevis', label: 'Twin clevis bracket' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -638,6 +642,34 @@ export function editFieldsMechanical(
       number('angle', 'Rotation', '°', n => (n as B).angle ?? 0, (n, angle) => ({ ...(n as B), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as B).center[0]), (n, u) => ({ ...(n as B), center: [u, (n as B).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as B).center[1]), (n, v) => ({ ...(n as B), center: [(n as B).center[0], v] }));
+      return out;
+    }
+    case 'frame-lug': {
+      type L = Extract<ModelNode, { kind: 'frame-lug' }>;
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: FRAME_LUG_STYLE_OPTIONS,
+        get: n => self<L>(n).style ?? 'single',
+        set: (n, v) => {
+          const cur = self<L>(n);
+          const style = v === 'clevis' ? 'clevis' : 'single';
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style === 'clevis' ? { clevisGap: cur.clevisGap ?? 14 } : {}),
+          });
+        },
+      });
+      number('width', 'Lug width', 'mm', (n, ctx) => ctx.num((n as L).width), (n, width) => ({ ...(n as L), width }));
+      number('height', 'Pin reach', 'mm', (n, ctx) => ctx.num((n as L).height), (n, height) => ({ ...(n as L), height }));
+      number('thickness', 'Ear thickness', 'mm', (n, ctx) => ctx.num((n as L).thickness), (n, thickness) => ({ ...(n as L), thickness }));
+      number('holeDiameter', 'Pin hole Ø', 'mm', (n, ctx) => ctx.num((n as L).holeDiameter), (n, holeDiameter) => ({ ...(n as L), holeDiameter }));
+      if ((node.style ?? 'single') === 'clevis') {
+        number('clevisGap', 'Clevis gap', 'mm', (n, ctx) => ctx.num((n as L).clevisGap ?? 14), (n, clevisGap) => ({ ...(n as L), clevisGap }));
+      }
+      number('angle', 'Rotation', '°', n => (n as L).angle ?? 0, (n, angle) => ({ ...(n as L), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as L).center[0]), (n, u) => ({ ...(n as L), center: [u, (n as L).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as L).center[1]), (n, v) => ({ ...(n as L), center: [(n as L).center[0], v] }));
       return out;
     }
     case 'weld-bead': {
