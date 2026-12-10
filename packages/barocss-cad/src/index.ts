@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeWgs84CurvatureRadii,
+  analyzeVincentyGeodesic,
+  type VincentyGeodesicInput,
+  type VincentyGeodesicResult,
+} from './analysis/geodesy-vincenty-ellipsoid-distance.js';
