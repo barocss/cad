@@ -2124,3 +2124,12 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateThetaBetaM,
+  computePrandtlMeyerAngleDeg,
+  solvePrandtlMeyerExpansion,
+  analyzeSupersonicObliqueShock,
+  type ObliqueShockInput,
+  type ObliqueShockResult,
+  type PrandtlMeyerExpansionResult,
+} from './analysis/aerospace-supersonic-oblique-shock.js';
