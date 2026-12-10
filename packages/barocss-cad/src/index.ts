@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeScsCurveNumberRunoffMm,
+  analyzeHydrologyScsCn,
+  type HydrologyScsCnInput,
+  type HydrologyScsCnResult,
+} from './analysis/hydrology-scs-cn-runoff.js';
