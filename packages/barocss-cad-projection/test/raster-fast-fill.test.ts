@@ -1,10 +1,11 @@
-import { registerCadPartsOperations } from '@barocss/cad-parts';
+import { compressionSpring, registerCadPartsOperations } from '@barocss/cad-parts';
 registerCadPartsOperations();
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';
-import { evaluateCadPart, type CadPartDocument } from '@barocss/cad';
-import { projectGeometryFourViews, rasterSegment, renderPng, renderSvg } from '../src/index.js';
+import { evaluateCadPart, transformBrep, type CadPartDocument } from '@barocss/cad';
+import { projectBreps, projectGeometry, projectGeometryFourViews, rasterSegment, renderPng, renderSvg } from '../src/index.js';
+import { FillVisibilityError } from '../src/fill-visibility.js';
 
 function naiveRasterSegment(
   img: Uint8ClampedArray, W: number, H: number,
@@ -119,4 +120,73 @@ test('optimized O(L) rasterSegment significantly outperforms naive full-AABB on 
 
   assert.deepEqual(imgA, imgB);
   assert.ok(fastMs * 5 < naiveMs, `expected >=5x diagonal speedup: fast=${fastMs.toFixed(2)}ms vs naive=${naiveMs.toFixed(2)}ms`);
+});
+
+test('fillMode: raster eliminates Z-fighting striping on flush coplanar mated faces while preserving real occlusion (#2956)', async () => {
+  // Two solids sharing an exact coplanar top face at Z = 10 over X=[10..30], Y=[10..30],
+  // plus a thin foreground cap 0.5 mm higher at Z = 10.5 over X=[16..24], Y=[16..24].
+  const docInput: CadPartDocument = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { id: 'plateA', kind: 'extrude', sketch: 's1', height: 10 },
+      { id: 's2', kind: 'sketch', profile: 'rectangle', min: [10, 10], max: [30, 30] },
+      { id: 'plateB', kind: 'extrude', sketch: 's2', height: 10 },
+      { id: 's3', kind: 'sketch', profile: 'rectangle', min: [16, 16], max: [24, 24] },
+      { id: 'cap', kind: 'extrude', sketch: 's3', height: 0.5, from: 10 },
+    ],
+  };
+  const evaluated = evaluateCadPart(docInput);
+  const items = evaluated.outputs.map(o => ({ id: o.id, kind: 'brep' as const, brep: o.brep }));
+  const doc = projectGeometry(items, {
+    camera: { position: [90, -110, 120], target: [20, 20, 5], up: [0, 0, 1] },
+    fills: [
+      { item: 'plateA', color: '#38bdf8' },
+      { item: 'plateB', color: '#1d4ed8' },
+      { item: 'cap', color: '#ef4444' },
+    ],
+    fillMode: 'raster',
+  });
+  const png = decodePngRgb(await renderPng(doc, { width: 400, height: 400, padding: 24 }));
+  let skyPixels = 0, royalPixels = 0, redPixels = 0;
+  for (let y = 0; y < 400; y++) {
+    const stride = 400 * 3 + 1;
+    for (let x = 0; x < 400; x++) {
+      const i = y * stride + 1 + x * 3;
+      const r = png.rows[i], g = png.rows[i + 1], b = png.rows[i + 2];
+      if (r === 0x38 && g === 0xbd && b === 0xf8) skyPixels++;
+      else if (r === 0x1d && g === 0x4e && b === 0xd8) royalPixels++;
+      else if (r === 0xef && g === 0x44 && b === 0x44) redPixels++;
+    }
+  }
+  assert.ok(skyPixels > 10000, `expected body 0 to cover flush top face cleanly: ${skyPixels}`);
+  assert.equal(royalPixels, 0, `coplanar body 1 must not Z-fight through flush body 0 (got ${royalPixels} pixels)`);
+  assert.ok(redPixels > 500, `genuine 0.5mm foreground cap must still occlude cleanly (got ${redPixels} pixels)`);
+});
+
+test('vector fill projection adapts quality on budget overflow when fillSegmentsPerQuarter is omitted (#2956)', () => {
+  const ID = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
+  const baseSpring = compressionSpring({ wireDiameter: 2.5, meanDiameter: 18, activeCoils: 8, freeLength: 48, endStyle: 'closed-ground' }).brep;
+  const breps = [
+    baseSpring,
+    transformBrep(baseSpring, { matrix: ID, offset: [6, 4, 0] }),
+    transformBrep(baseSpring, { matrix: ID, offset: [-6, -4, 0] }),
+    transformBrep(baseSpring, { matrix: ID, offset: [4, -6, 0] }),
+  ];
+  const fills = breps.map((_, bodyIndex) => ({ bodyIndex, color: bodyIndex % 2 === 0 ? '#f59e0b' : '#38bdf8' }));
+
+  // Omitted fillSegmentsPerQuarter inherits segmentsPerQuarter=24, overflows budget, and steps down with a diagnostic.
+  const adaptedDoc = projectBreps(breps, { view: 'iso', fills, segmentsPerQuarter: 24 });
+  assert.equal(adaptedDoc.views.length, 1);
+  assert.ok((adaptedDoc.views[0].fills?.length ?? 0) > 0, 'adapted vector projection should return fills');
+  assert.ok(
+    adaptedDoc.diagnostics.some(d => d.code === 'FILL_QUALITY_ADAPTED' && d.view === 'iso'),
+    `expected FILL_QUALITY_ADAPTED diagnostic, got: ${JSON.stringify(adaptedDoc.diagnostics.map(d => d.code))}`,
+  );
+
+  // Explicitly pinned fillSegmentsPerQuarter retains strict FillVisibilityError (BUDGET) behavior.
+  assert.throws(
+    () => projectBreps(breps, { view: 'iso', fills, segmentsPerQuarter: 12, fillSegmentsPerQuarter: 24 }),
+    (err: unknown) => err instanceof FillVisibilityError && err.code === 'BUDGET',
+  );
 });
