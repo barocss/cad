@@ -79,7 +79,16 @@ function loop(s: ConnectorSection): MachineLoopSegment[] {
   if (s.shape === 'stadium') { const a = w - h; return a > 0 ? [line(-a, -h), arc(a, -h, a, 0), line(a, h), arc(-a, h, -a, 0)] : [arc(w, 0, 0, 0), arc(-w, 0, 0, 0)]; }
   const r = s.cornerRadius ?? 0;
   if (!r) return [line(-w, -h), line(w, -h), line(w, h), line(-w, h)];
-  return [line(-w + r, -h), arc(w - r, -h, w - r, -h + r), line(w, h - r), arc(w - r, h, w - r, h - r), line(-w + r, h), arc(-w, h - r, -w + r, h - r), line(-w, -h + r), arc(-w + r, -h, -w + r, -h + r)];
+  return [
+    line(-w + r, -h),
+    arc(w - r, -h, w - r, -h + r),
+    line(w, -h + r),
+    arc(w, h - r, w - r, h - r),
+    line(w - r, h),
+    arc(-w + r, h, -w + r, h - r),
+    line(-w, h - r),
+    arc(-w, -h + r, -w + r, -h + r),
+  ];
 }
 /** A section extruded `height` along +Z from `z0`, its faces named under `id`. */
 function prism(id: string, s: ConnectorSection, z0: number, height: number, tag: string): Brep {
