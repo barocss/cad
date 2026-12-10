@@ -4,6 +4,10 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../machine/thread-solid.js';
+import {
+  buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
+  type FaceDomeDirection, type FaceDomeShape,
+} from '../features/face-dome.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -338,6 +342,77 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
         if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
         return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R) }] };
+      };
+    }
+    case 'face-dome': {
+      const target = solids(f.target, 'target'), name = f.face;
+      if (typeof name !== 'string' || !name) fail('INPUT', 'face must name a planar face');
+      if (target.length !== 1) fail('REFERENCE', 'dome takes one body at a time (name it as id/k)');
+      const height = f.height === undefined ? 6 : dim(f.height as CadPartDim, 'height', true);
+      const shape = (f.shape ?? 'elliptical') as FaceDomeShape;
+      if (shape !== 'elliptical' && shape !== 'spherical') {
+        fail('PARAMETER', 'dome shape must be elliptical or spherical');
+      }
+      const direction = (f.direction ?? 'convex') as FaceDomeDirection;
+      if (direction !== 'convex' && direction !== 'concave') {
+        fail('PARAMETER', 'dome direction must be convex or concave');
+      }
+      const inset = f.inset === undefined ? 0 : dim(f.inset as CadPartDim, 'inset');
+      if (!Number.isFinite(inset) || inset < 0) fail('PARAMETER', 'dome inset must be non-negative');
+      const continuous = f.continuous !== false;
+
+      return () => {
+        const source = target[0].solid;
+        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
+          fail('CAPABILITY', 'dome on faceted mesh faces is not supported yet');
+        }
+        const brep = brepOf(target[0], at);
+        const face = brep.faces.find(x => x.name === name || x.id === name);
+        if (!face) return fail('REFERENCE', `no face ${name} on the target`);
+        const g = faceGeometry(face);
+        if (g.kind !== 'plane') return fail('CAPABILITY', `[FACE_DOME_FACE] ${name} is not a planar face`);
+
+        const n = unit(g.n);
+        const e1 = Math.abs(n[2] - 1) <= 1e-12
+          ? [1, 0, 0] as Point
+          : unit(cross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n));
+        const e2 = unit(cross(n, e1));
+        const o: Point = [g.o[0], g.o[1], g.o[2]];
+        const m: BrepAffine['matrix'] = [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]];
+
+        let built: { brep: Brep; faceArea: number };
+        try {
+          const loop2D = extractPlanarFaceLoop2D(brep, face.id, o, e1, e2);
+          built = buildFaceDomeSolid({
+            id: at,
+            boundary2D: loop2D,
+            height,
+            shape,
+            direction,
+            continuous,
+            inset,
+          });
+        } catch (cause) {
+          if (cause instanceof FaceDomeError) return fail(cause.refusal, cause.message);
+          throw cause;
+        }
+
+        const domeSolid = affine({ kind: 'brep', brep: built.brep }, m, o);
+        const out = boolean(source, domeSolid, direction === 'convex' ? 'union' : 'difference', at);
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: out,
+            dome: {
+              shape,
+              direction,
+              height,
+              inset,
+              continuous,
+              faceArea: Number(built.faceArea.toFixed(3)),
+            },
+          }],
+        };
       };
     }
     case 'draft': {

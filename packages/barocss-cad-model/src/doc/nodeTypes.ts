@@ -1112,6 +1112,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
+  | { kind: 'face-dome'; parent: BodyRef; face: string; height: Dim; shape?: 'elliptical' | 'spherical'; direction?: 'convex' | 'concave'; inset?: Dim; continuous?: boolean }
   | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate' | 'normal-offset' | 'resize-cylinder'; distance?: Dim; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim; radius?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
   | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean } & (

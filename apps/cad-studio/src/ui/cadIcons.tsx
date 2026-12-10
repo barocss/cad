@@ -155,6 +155,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-face-fillet': <>{prism([[0, 0], [1, 0], [1, 0.3], ...arc([0.7, 0.7], 0.4, 270, 180).slice(1), [0.3, 1], [0, 1]], 0, 1, { accent: i => i >= 2 && i < 10 })}{ac(isoPath(arc([0.7, 0.7], 0.4, 270, 180).map(p => [p[0], 1, p[1]] as V3), false))}</>,
   // A rod with a helix wound round it.
   'cad-thread': <>{prism([[0.3, 0], [0.7, 0], [0.7, 1], [0.3, 1]], 0, 1)}{ac(isoPath(Array.from({ length: 49 }, (_, i) => { const t = i / 48 * 6 * Math.PI; return [0.5 + 0.24 * Math.cos(t), 0.5 + 0.24 * Math.sin(t), 0.08 + 0.84 * i / 48] as V3; }), false))}</>,
+  // A flat solid cap topped with a raised convex dome crown.
+  'cad-dome': <>{face('M3 16.5v3.2c0 1.4 4 2.5 9 2.5s9-1.1 9-2.5v-3.2c0 1.4-4 2.5-9 2.5s-9-1.1-9-2.5z', TONE.left)}{face('M3 16.5C3 9.2 7 4.2 12 4.2s9 5 9 12.3c0 1.4-4 2.5-9 2.5s-9-1.1-9-2.5z', 0, true)}{line('M3 16.5v3.2c0 1.4 4 2.5 9 2.5s9-1.1 9-2.5v-3.2')}{ac('M3 16.5C3 9.2 7 4.2 12 4.2s9 5 9 12.3')}{ac('M3 16.5c0 1.4 4 2.5 9 2.5s9-1.1 9-2.5')}{ghost('M12 4.2v14.8')}</>,
   // A wall whose top is one half cylinder, side to side.
   'cad-full-round': <>{prism([[0.2, 0], [0.8, 0], ...arc([0.5, 0.7], 0.3, 0, 180), [0.2, 0.7]], 0, 1, { accent: i => i >= 2 && i < 10 })}{ac(isoPath(arc([0.5, 0.7], 0.3, 0, 180).map(p => [p[0], 1, p[1]] as V3), false))}</>,
   // A block with its front top edge cut at 45°.

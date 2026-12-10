@@ -178,6 +178,18 @@ const POINT_CLOUD_COLORMAP_OPTIONS = [
   { value: 'coolwarm', label: 'Cool-Warm' },
   { value: 'grayscale', label: 'Grayscale' },
 ] as const;
+const FACE_DOME_SHAPE_OPTIONS = [
+  { value: 'elliptical', label: 'Elliptical' },
+  { value: 'spherical', label: 'Spherical' },
+] as const;
+const FACE_DOME_DIRECTION_OPTIONS = [
+  { value: 'convex', label: 'Convex (dome)' },
+  { value: 'concave', label: 'Concave (dish)' },
+] as const;
+const FACE_DOME_STYLE_OPTIONS = [
+  { value: 'continuous', label: 'Smooth' },
+  { value: 'faceted', label: 'Faceted' },
+] as const;
 
 function openNurbsRail(path: OpenSweepRail): boolean {
   if (path.degree < 3 || path.degree > 5) return false;
@@ -860,6 +872,57 @@ export function editFieldsCore(
           const next = { ...self<typeof node>(ns) };
           if (value === options[0].value) delete next[key];
           else if (key === 'hand') next.hand = 'left'; else next.end = '-';
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'face-dome':
+      number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({
+        ...(n as typeof node),
+        height: Math.max(0.2, height),
+      }));
+      out.push({
+        kind: 'choice',
+        key: 'shape',
+        label: 'Profile',
+        options: FACE_DOME_SHAPE_OPTIONS,
+        get: ns => self<typeof node>(ns).shape ?? 'elliptical',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'spherical') next.shape = 'spherical';
+          else delete next.shape;
+          return replace(ns, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'direction',
+        label: 'Direction',
+        options: FACE_DOME_DIRECTION_OPTIONS,
+        get: ns => self<typeof node>(ns).direction ?? 'convex',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'concave') next.direction = 'concave';
+          else delete next.direction;
+          return replace(ns, i, next);
+        },
+      });
+      number('inset', 'Rim inset', 'mm', (n, ctx) => ctx.num((n as typeof node).inset ?? 0), (n, inset) => {
+        const next = { ...(n as typeof node) };
+        if (inset <= 0) delete next.inset;
+        else next.inset = inset;
+        return next;
+      });
+      out.push({
+        kind: 'choice',
+        key: 'style',
+        label: 'Style',
+        options: FACE_DOME_STYLE_OPTIONS,
+        get: ns => (self<typeof node>(ns).continuous === false ? 'faceted' : 'continuous'),
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'faceted') next.continuous = false;
+          else delete next.continuous;
           return replace(ns, i, next);
         },
       });
