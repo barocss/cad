@@ -2,10 +2,11 @@
 // drawn to scale — outer/inner cut contours, optional dashed bend centerlines and notes — and exported
 // as DXF (2000 or R12) through the kernel's flat document and writer without mutating document state or Undo.
 import { useState, type ReactNode } from 'react';
+import { writeDxf, type DxfVersion } from '@barocss/cad';
 import {
-  bendAllowance, bendDeduction, flatPatternDxf, includedBendAngle, writeDxf,
-  type DxfVersion, type FlatPattern, type FlatPatternDxfOptions, type FlatPatternDxfProfile,
-} from '@barocss/cad';
+  bendAllowance, bendDeduction, flatPatternDxf, includedBendAngle,
+  type FlatPattern, type FlatPatternDxfOptions, type FlatPatternDxfProfile,
+} from '@barocss/cad-sheet';
 import { flatLoopPath, flatOpenPath } from './flatPatternPath';
 import { layoutFlatPatternLabels, type FlatPatternLabelInput } from './flatPatternLabels';
 import { downloadBytes } from './files';

@@ -76,7 +76,7 @@ import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import { isThinExtrudeError, type ThinChainSegmentInput } from '../features/thin-extrude.js';
 import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, isSolidMassError, type MassProperties } from '../brep/solid-mass.js';
 
-import { flatPattern as sheetFlatPattern, isFlatPatternError, type FlatPattern } from '../frame-sheet/sheet-flat.js';
+import type { FlatPattern } from './part-sheet-types.js';
 import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import type { Curve, Point, Surface } from '../types.js';
@@ -85,7 +85,7 @@ import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from 
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
-import { getFrameEndpointBeadHooks, getKernelPartOperation, getPartOperation, type EndpointBeadFeature, type PartOperationContext } from './part-registry.js';
+import { getFrameEndpointBeadHooks, getKernelPartOperation, getPartOperation, getSheetFlatPatternProvider, type EndpointBeadFeature, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
 import { shellOperation, brepBodies } from './part-shell.js';
 import { bandOperation } from './part-band.js';
@@ -95,8 +95,6 @@ import {
   blendSurfaceOperation, boundaryFillOperation, capSurfaceOperation, extendSurfaceOperation, networkSurfaceOperation, offsetSurfaceOperation, reverseSurfaceOperation, ruledSurfaceOperation,
   surfaceExtrudeOperation, surfaceLoftOperation, surfacePatchOperation, surfaceRevolveOperation, surfaceSweepOperation, trimSurfaceOperation, unstitchSurfaceOperation, untrimSurfaceOperation,
 } from './part-freeform-surface.js';
-import { sheetOperation } from './part-sheet.js';
-import { joineryOperation } from './part-joinery.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
@@ -1823,8 +1821,6 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       }) }, target);
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
-    case 'sheet-base': case 'sheet-contour': case 'sheet-convert': case 'sheet-gusset': case 'sheet-lofted-flange': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-bend': case 'sheet-path-flange': case 'sheet-bead': case 'sheet-louver': case 'sheet-bridge-lance': case 'sheet-extruded-hole': case 'sheet-knockout': case 'sheet-card-guide': case 'sheet-dimple': case 'sheet-perforate': return sheetOperation(f, t, HELPERS);
-    case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
     case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
@@ -2163,10 +2159,14 @@ export function exportStl(
 export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFace?: string; readonly kFactor?: number } = {}): FlatPattern {
   const st = stateOf(output), s = st.part.sheet, id = output.id;
   if (!s) throw new CadPartError('CAPABILITY', id, 'not made as sheet metal: give its thickness and K-factor to the kernel\'s flatPattern');
+  const provider = getSheetFlatPatternProvider();
+  if (!provider) {
+    throw new CadPartError('CAPABILITY', id, 'sheet-metal flat-pattern evaluation requires @barocss/cad-sheet (call registerCadSheetOperations())');
+  }
   const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}`;
   const hit = st.flats.get(key); if (hit) return hit;
   try {
-    const flat = sheetFlatPattern(output.brep, {
+    const flat = provider.flatPattern(output.brep, {
       thickness: s.thickness,
       ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }),
       fixedFace: options.fixedFace ?? s.fixedFace,
@@ -2177,7 +2177,7 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
     });
     st.flats.set(key, flat); return flat;
   } catch (cause) {
-    if (isFlatPatternError(cause)) throw new CadPartError(cause.code === 'CUT_ACROSS_BEND' ? 'CAPABILITY' : 'GEOMETRY', id, cause.message);
+    if (provider.isFlatPatternError(cause)) throw new CadPartError(cause.code === 'CUT_ACROSS_BEND' ? 'CAPABILITY' : 'GEOMETRY', id, cause.message);
     throw cause;
   }
 }

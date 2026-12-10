@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
-import { bendTableProblem, type BendTable } from '@barocss/cad';
+import { bendTableProblem, type BendTable } from '@barocss/cad-sheet';
 import { bodyName, rootOf } from '@barocss/cad-model/app/bodies';
 import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { refOf } from '@barocss/cad-model/app/commands';

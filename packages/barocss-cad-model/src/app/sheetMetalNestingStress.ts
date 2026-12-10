@@ -13,7 +13,7 @@ import {
   type NestResult2D,
   type SheetMaterialGrade,
   type XY2D,
-} from '@barocss/cad';
+} from '@barocss/cad-sheet';
 import type { StudioDoc } from '../doc/types';
 import { evaluateDoc } from '../engine/evaluate';
 

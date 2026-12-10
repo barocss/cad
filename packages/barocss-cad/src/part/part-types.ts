@@ -45,7 +45,7 @@ import type { BrepAffine } from '../brep/brep-transform.js';
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { LoftInput, LoftSectionFrame, LoftSectionInput } from '../features/loft.js';
 import type { MeshShellReport } from '../mesh/mesh-offset.js';
-import type { BendTable, SheetReport } from '../frame-sheet/sheet-metal.js';
+import type { BendTable, SheetReport } from './part-sheet-types.js';
 import type {
   ThinChainSegmentInput, ThinEndCap, ThinExtrudeBooleanOp, ThinExtrudeExtent, ThinWallSide,
 } from '../features/thin-extrude.js';

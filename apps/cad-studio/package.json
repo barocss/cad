@@ -30,6 +30,7 @@
     "@barocss/cad-frames": "workspace:*",
     "@barocss/cad-interop": "workspace:*",
     "@barocss/cad-model": "workspace:*",
+    "@barocss/cad-sheet": "workspace:*",
     "@barocss/cad-worker": "workspace:*",
     "@barocss/gpu": "workspace:*",
     "@barocss/studio-ui": "workspace:*",

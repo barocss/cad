@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { evaluateCadPart, tessellateBrep, exportStep, importStep, checkBrep, brepMassProperties, brepSurfaceArea, subdReport, flatPattern, checkFit, massPropertiesOf, checkOutput, surfaceAreaOf, flatPatternOf } from '../dist/index.js';
+import { evaluateCadPart, tessellateBrep, exportStep, importStep, checkBrep, brepMassProperties, brepSurfaceArea, subdReport, checkFit, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdges } from '../scripts/rb/stages.mjs';
 
 // Every conformance case (conformance/<step>/*.json) against this kernel: see conformance/README.md.
@@ -75,19 +75,6 @@ for (const file of cases) {
         assert.ok(r, `output ${k} has no bead report`);
         close(r.leg, w.leg, 'leg'); close(r.seam.length, w.seam, 'seam'); close(r.seam.flush, w.flush, 'flush'); close(r.volume, m.volume, 'volume');
         assert.deepEqual(r.meets, w.meets, `output ${k} bead meets`);
-      }
-      if (want.flat) {
-        // A sheet's flat pattern (R12.2, D117): by the output's own rules, or with T and K given (`options.thickness`).
-        const w = want.flat, opts = w.options ?? {}, make = () => opts.thickness !== undefined ? flatPattern(o.brep, opts) : flatPatternOf(o, opts);
-        if (w.error) assert.throws(make, e => e.code === w.error.code && e.message.includes(w.error.messageIncludes), `output ${k} flat refused`);
-        else {
-          const f = make();
-          assert.ok(Math.abs(f.area - w.area.value) <= w.area.relTol * w.area.value, `output ${k} flat area ${f.area} vs ${w.area.value}`);
-          if (w.box) f.box.max.forEach((x, i) => assert.ok(Math.abs(x - w.box.value[i]) <= w.box.absTol, `output ${k} flat box ${f.box.max} vs ${w.box.value}`));
-          if (w.loops !== undefined) assert.equal(f.loops.length, w.loops, `output ${k} flat loops`);
-          assert.deepEqual(f.bends.map(b => ({ name: b.name, direction: b.direction })).sort((a, b) => a.name < b.name ? -1 : 1), w.bends.map(b => ({ name: b.name, direction: b.direction })), `output ${k} flat bends`);
-          w.bends.forEach(b => assert.ok(Math.abs(f.bends.find(x => x.name === b.name).angle - b.angle) <= 1e-9, `output ${k} ${b.name} angle`));
-        }
       }
       if (want.tessellation?.watertight) { const mesh = tessellateBrep(o.brep, { segmentsPerQuarter: want.tessellation.segmentsPerQuarter }); assert.equal(openEdges(mesh.positions, mesh.indices), 0, `output ${k} tessellation watertight`); }
     });
