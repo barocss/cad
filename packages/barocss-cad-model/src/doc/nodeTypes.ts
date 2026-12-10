@@ -294,6 +294,21 @@ export interface FrameLugNode {
   angle?: number;
   join?: boolean;
 }
+export interface FrameClampNode {
+  kind: 'frame-clamp';
+  parent: BodyRef;
+  face: string;
+  center: [Dim, Dim];
+  style?: 'u-strap' | 'p-clip';
+  tubeDiameter: Dim;
+  bandWidth: Dim;
+  thickness: Dim;
+  earLength: Dim;
+  boltHoleDiameter?: Dim;
+  standoff?: Dim;
+  angle?: number;
+  join?: boolean;
+}
 
 export interface PipeFlangeNode {
   kind: 'pipe-flange';
@@ -1042,6 +1057,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'end-cap'; frame: number; member: number; end: 'start' | 'end'; fit: 'over' | 'inset'; thickness: number }
   | FrameBasePlateNode
   | FrameLugNode
+  | FrameClampNode
   | PipeFlangeNode
   | LobedKnobNode
   | RatchetWheelNode

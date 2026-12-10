@@ -337,6 +337,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const style = node.style === 'clevis' ? 'clevis' : 'lug';
       return `Mounting ${style} ${n(node.width)} × ${n(node.height)} · Ø${n(node.holeDiameter)}`;
     }
+    case 'frame-clamp': {
+      const style = node.style === 'p-clip' ? 'P-clip' : 'U-strap';
+      return `Tube clamp ${style} Ø${n(node.tubeDiameter)} × ${n(node.bandWidth)}`;
+    }
     case 'weld-bead': {
       const on = 'member' in node.on ? `member ${node.on.member + 1}'s ${node.on.end}`
         : 'gusset' in node.on ? `gusset n${node.on.gusset}` : `cap n${node.on.cap}`;

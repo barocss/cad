@@ -85,6 +85,10 @@ const FRAME_LUG_STYLE_OPTIONS = [
   { value: 'single', label: 'Single lifting lug' },
   { value: 'clevis', label: 'Twin clevis bracket' },
 ] as const;
+const FRAME_CLAMP_STYLE_OPTIONS = [
+  { value: 'u-strap', label: 'Two-bolt U-strap' },
+  { value: 'p-clip', label: 'Single-ear P-clip' },
+] as const;
 
 const PIPE_FLANGE_STYLE_OPTIONS = [
   { value: 'slip-on', label: 'Slip-on collar' },
@@ -832,6 +836,31 @@ export function editFieldsMechanical(
       number('angle', 'Rotation', '°', n => (n as L).angle ?? 0, (n, angle) => ({ ...(n as L), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as L).center[0]), (n, u) => ({ ...(n as L), center: [u, (n as L).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as L).center[1]), (n, v) => ({ ...(n as L), center: [(n as L).center[0], v] }));
+      return out;
+    }
+    case 'frame-clamp': {
+      type C = Extract<ModelNode, { kind: 'frame-clamp' }>;
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: FRAME_CLAMP_STYLE_OPTIONS,
+        get: n => self<C>(n).style ?? 'u-strap',
+        set: (n, v) => replace(n, i, { ...self<C>(n), style: v === 'p-clip' ? 'p-clip' : 'u-strap' }),
+      });
+      number('tubeDiameter', 'Tube OD', 'mm', (n, ctx) => ctx.num((n as C).tubeDiameter), (n, tubeDiameter) => ({ ...(n as C), tubeDiameter }));
+      number('bandWidth', 'Band width', 'mm', (n, ctx) => ctx.num((n as C).bandWidth), (n, bandWidth) => ({ ...(n as C), bandWidth }));
+      number('thickness', 'Strap thickness', 'mm', (n, ctx) => ctx.num((n as C).thickness), (n, thickness) => ({ ...(n as C), thickness }));
+      number('earLength', 'Ear length', 'mm', (n, ctx) => ctx.num((n as C).earLength), (n, earLength) => ({ ...(n as C), earLength }));
+      number('boltHoleDiameter', 'Bolt hole Ø (0: none)', 'mm', (n, ctx) => (n as C).boltHoleDiameter !== undefined ? ctx.num((n as C).boltHoleDiameter!) : 5.5, (n, boltHoleDiameter) => ({ ...(n as C), boltHoleDiameter }));
+      number('standoff', 'Standoff height', 'mm', (n, ctx) => (n as C).standoff !== undefined ? ctx.num((n as C).standoff!) : 0, (n, standoff) => {
+        const cur = n as C;
+        if (standoff > 0) return { ...cur, standoff };
+        const next: C = { ...cur };
+        delete next.standoff;
+        return next;
+      });
+      number('angle', 'Rotation', '°', n => (n as C).angle ?? 0, (n, angle) => ({ ...(n as C), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as C).center[0]), (n, u) => ({ ...(n as C), center: [u, (n as C).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as C).center[1]), (n, v) => ({ ...(n as C), center: [(n as C).center[0], v] }));
       return out;
     }
     case 'weld-bead': {

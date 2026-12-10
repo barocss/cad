@@ -69,6 +69,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'keyhole-slot': 'cad-keyhole-slot',
   'frame-base-plate': 'cad-frame-base-plate',
   'frame-lug': 'cad-frame-lug',
+  'frame-clamp': 'cad-frame-clamp',
   'pipe-flange': 'cad-pipe-flange',
   'lobed-knob': 'cad-lobed-knob',
   'ratchet-wheel': 'cad-ratchet-wheel',

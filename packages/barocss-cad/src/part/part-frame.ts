@@ -5,6 +5,7 @@ import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type WeldmentSeam } from '../frame-sheet/frame-weldment.js';
 import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from '../frame-sheet/frame-base-plate.js';
 import { buildFrameLugSolids, type FrameLugStyle } from '../frame-sheet/frame-lug.js';
+import { buildFrameClampSolid, type FrameClampStyle } from '../frame-sheet/frame-clamp.js';
 import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
 import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -308,6 +309,64 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail('GEOMETRY', `frame-lug union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
         return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: lugSolid }] }] };
+      };
+    }
+
+    case 'frame-clamp': {
+      const faceName = f.face;
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'frame-clamp requires a planar face name');
+      const center = xy(f.center as [CadPartDim, CadPartDim], 'center');
+      const style = (f.style ?? 'u-strap') as FrameClampStyle;
+      if (style !== 'u-strap' && style !== 'p-clip') {
+        fail('PARAMETER', `frame-clamp style must be u-strap or p-clip (got ${String(style)})`);
+      }
+      const tubeDiameter = dim(f.tubeDiameter as CadPartDim, 'tubeDiameter', true);
+      const bandWidth = dim(f.bandWidth as CadPartDim, 'bandWidth', true);
+      const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      const earLength = dim(f.earLength as CadPartDim, 'earLength', true);
+      const boltHoleDiameter = f.boltHoleDiameter === undefined ? 5.5 : dim(f.boltHoleDiameter as CadPartDim, 'boltHoleDiameter');
+      const standoff = f.standoff === undefined ? 0 : dim(f.standoff as CadPartDim, 'standoff');
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-clamp angle must be a finite number');
+      const join = f.join === true;
+
+      let source: Part;
+      if (join) {
+        const picked = solids(f.target, 'target');
+        if (picked.length !== 1) fail('REFERENCE', 'frame-clamp target must be one nonempty solid');
+        source = picked[0];
+      } else {
+        const looked = ref(f.target, 'target');
+        if (looked.result.kind !== 'solid') return fail('REFERENCE', `frame-clamp target: ${looked.id} is a ${looked.result.kind}, not a solid`);
+        const parts = looked.part === null ? looked.result.parts : [looked.result.parts[looked.part]];
+        if (parts.length !== 1 || empty(parts[0].solid)) fail('REFERENCE', 'frame-clamp target must resolve to one nonempty solid');
+        source = parts[0];
+      }
+
+      return () => {
+        const brep = brepOf({ solid: source.solid }, at);
+        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+          fail('REFERENCE', 'frame-clamp target must be one closed solid');
+        }
+        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const clampBrep = buildFrameClampSolid(
+          frame,
+          { center, style, tubeDiameter, bandWidth, thickness, earLength, boltHoleDiameter, standoff, angleDeg, embed },
+          at,
+          fail,
+        );
+        const clampSolid: Solid = { kind: 'brep', brep: clampBrep };
+        if (!join) {
+          return { kind: 'solid', parts: [{ solid: clampSolid }] };
+        }
+        const united = boolean(source.solid, clampSolid, 'union', `${at}_clamp`);
+        const unitedBrep = brepOf({ solid: united }, at);
+        const check = checkBrep(unitedBrep, { strict: true });
+        if (!check.valid || unitedBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `frame-clamp union did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: united, patternSteps: [{ op: 'union', solid: clampSolid }] }] };
       };
     }
   }
