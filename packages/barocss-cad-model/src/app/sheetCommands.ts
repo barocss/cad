@@ -996,6 +996,97 @@ export const sheetBridgeLanceCommand: Command = {
   },
 };
 
+const SHEET_KNOCKOUT_NO_FACE = no('Pick one planar skin face of a sheet-metal body.');
+
+const SHEET_KNOCKOUT_FIELDS: readonly Field[] = [
+  { key: 'diameter', label: 'Diameter', kind: 'mm', min: 6, step: 1 },
+  { key: 'outerDiameter', label: 'Outer Ø (0: single)', kind: 'mm', min: 0, step: 1 },
+  { key: 'kerfWidth', label: 'Kerf width', kind: 'mm', min: 0.3, step: 0.1 },
+  { key: 'tabCount', label: 'Micro-tabs', kind: 'count', min: 2, max: 4 },
+  { key: 'tabWidth', label: 'Tab width', kind: 'mm', min: 0.6, step: 0.2 },
+  { key: 'angle', label: 'Tab angle', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'depth', label: 'Depth (0: through)', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'u', label: 'Centre U', kind: 'mm' },
+  { key: 'v', label: 'Centre V', kind: 'mm' },
+];
+
+/**
+ * Sheet-Metal Conduit Knock-out (#2790): cuts circular arc kerf slots leaving 2–4 retaining micro-tabs
+ * and optional staggered dual-size concentric outer knockout ring.
+ */
+export const sheetKnockoutCommand: Command = {
+  id: 'sheet-knockout', label: 'Knock-out', icon: 'cad-sheet-knockout', group: 'modify',
+  keywords: 'sheet metal knockout conduit electrical enclosure punch micro tab concentric pg metric disc',
+  hint: 'Cut a circular conduit knock-out with retaining micro-tabs (and optional dual concentric outer ring) on a sheet-metal face',
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_KNOCKOUT_NO_FACE,
+  fields: () => SHEET_KNOCKOUT_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+    return {
+      diameter: 20,
+      outerDiameter: 0,
+      kerfWidth: 0.8,
+      tabCount: 2,
+      tabWidth: 2.5,
+      angle: 0,
+      depth: 0,
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const diameter = Number(v.diameter), outerDiameter = Number(v.outerDiameter ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (![diameter, outerDiameter, u, vv].every(Number.isFinite)) return [];
+    const f = sheetFaceFrame(p.face);
+    const c = add(f.origin, add(scale(f.uAxis, u), scale(f.vAxis, vv)));
+    const out: HandleSpec[] = [
+      { key: 'u', at: c, dir: f.uAxis, pair: { key: 'v', dir: f.vAxis } },
+      { key: 'diameter', at: add(c, scale(f.uAxis, diameter / 2)), dir: f.uAxis, scale: 2, min: 6, step: 1 },
+    ];
+    if (outerDiameter > 0) {
+      out.push({ key: 'outerDiameter', at: add(c, scale(f.vAxis, outerDiameter / 2)), dir: f.vAxis, scale: 2, min: 10, step: 1 });
+    }
+    return out;
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const diameter = Number(v.diameter);
+    const outerDiameter = Number(v.outerDiameter ?? 0);
+    const kerfWidth = Number(v.kerfWidth ?? 0.8);
+    const tabCount = Math.round(Number(v.tabCount ?? 2));
+    const tabWidth = Number(v.tabWidth ?? 2.5);
+    const angle = Number(v.angle ?? 0);
+    const depth = Number(v.depth ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(diameter > 0 && kerfWidth > 0 && tabWidth > 0)) {
+      throw refusal('SHEET_VALUE', 'Give positive knock-out diameter, kerf width, and tab width.');
+    }
+    const node: ModelNode = {
+      kind: 'sheet-knockout',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      diameter,
+      ...(outerDiameter > 0 ? { outerDiameter } : {}),
+      kerfWidth,
+      tabCount,
+      tabWidth,
+      ...(angle !== 0 ? { angle } : {}),
+      ...(depth > 0 ? { depth } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 /**
  * Stamped Sheet-Metal Dimple / Emboss / Standoff (#2594): presses a round, rectangular, or hex constant-thickness emboss with optional central pilot hole.
  */
@@ -1607,4 +1698,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetKnockoutCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

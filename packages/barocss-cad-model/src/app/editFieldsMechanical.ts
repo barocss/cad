@@ -908,6 +908,29 @@ export function editFieldsMechanical(
       });
       return out;
     }
+    case 'sheet-knockout': {
+      type KO = Extract<ModelNode, { kind: 'sheet-knockout' }>;
+      number('diameter', 'Diameter', 'mm', (n, ctx) => ctx.num((n as KO).diameter), (n, v) => ({ ...(n as KO), diameter: Math.max(6, v) }));
+      number('outerDiameter', 'Outer Ø (0: single)', 'mm', (n, ctx) => (n as KO).outerDiameter !== undefined ? ctx.num((n as KO).outerDiameter!) : 0, (n, v) => {
+        const next = { ...(n as KO) };
+        if (v > 0) next.outerDiameter = v;
+        else delete next.outerDiameter;
+        return next;
+      });
+      number('kerfWidth', 'Kerf width', 'mm', (n, ctx) => ctx.num((n as KO).kerfWidth ?? 0.8), (n, v) => ({ ...(n as KO), kerfWidth: Math.max(0.3, v) }));
+      number('tabCount', 'Micro-tabs', undefined, n => (n as KO).tabCount ?? 2, (n, v) => ({ ...(n as KO), tabCount: Math.max(2, Math.min(4, Math.round(v))) }), { min: 2, max: 4 });
+      number('tabWidth', 'Tab width', 'mm', (n, ctx) => ctx.num((n as KO).tabWidth ?? 2.5), (n, v) => ({ ...(n as KO), tabWidth: Math.max(0.6, v) }));
+      number('angle', 'Tab angle', '°', n => (n as KO).angle ?? 0, (n, v) => ({ ...(n as KO), angle: v }));
+      number('depth', 'Depth (0: through)', 'mm', (n, ctx) => (n as KO).depth !== undefined ? ctx.num((n as KO).depth!) : 0, (n, v) => {
+        const next = { ...(n as KO) };
+        if (v > 0) next.depth = v;
+        else delete next.depth;
+        return next;
+      });
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as KO).center[0]), (n, u) => ({ ...(n as KO), center: [u, (n as KO).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as KO).center[1]), (n, v) => ({ ...(n as KO), center: [(n as KO).center[0], v] }));
+      return out;
+    }
     case 'sheet-dimple': {
       type D = Extract<ModelNode, { kind: 'sheet-dimple' }>;
       out.push({

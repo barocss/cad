@@ -278,6 +278,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sheet-louver': <>{face('M3 6h18v12H3z', TONE.right)}{line('M3 6h18v12H3z')}{ac('M6 9.5h12l-1.5 2.5h-9zM6 14h12l-1.5 2.5h-9z')}</>,
   // Sheet bridge lance: a raised U-bridge cable-tie loop punched out of a sheet face with a through tunnel.
   'cad-sheet-bridge-lance': <>{face('M3 13.5l4-3h10l4 3-4 4.5H7z', TONE.right)}{line('M3 13.5l4-3h10l4 3-4 4.5H7z')}{face('M6.5 14l2.2-5.5h6.6l2.2 5.5H15l-1.2-3H10.2L9 14z', 0, true)}{ac('M6.5 14l2.2-5.5h6.6l2.2 5.5M9 14l1.2-3h3.6l1.2 3')}</>,
+  // Sheet knockout: flat plate with concentric broken conduit knockout arcs leaving micro-tabs.
+  'cad-sheet-knockout': <>{face('M3.5 5.5h17v13h-17z', TONE.top)}{line('M3.5 5.5h17v13h-17z')}{ac('M8.5 8.8a4.8 4.8 0 0 1 7 0M15.5 15.2a4.8 4.8 0 0 1-7 0')}{line('M10 10.2a2.6 2.6 0 0 0 0 3.6M14 10.2a2.6 2.6 0 0 1 0 3.6')}</>,
   // Stamped sheet-metal dimple / emboss frustum raised on a sheet plate.
   'cad-sheet-dimple': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.34, 0.34], [0.78, 0.34, 0.34], [0.78, 0.72, 0.34], [0.22, 0.72, 0.34]]), TONE.right)}{face(isoPath([[0.32, 0.42, 0.64], [0.68, 0.42, 0.64], [0.68, 0.64, 0.64], [0.32, 0.64, 0.64]]), 0, true)}{ac(isoPath([[0.22, 0.34, 0.34], [0.32, 0.42, 0.64], [0.68, 0.42, 0.64], [0.78, 0.34, 0.34], [0.78, 0.72, 0.34], [0.68, 0.64, 0.64], [0.32, 0.64, 0.64], [0.22, 0.72, 0.34]], true))}</>,
   // Sketch-bounded perforation pattern punched through a sheet metal face.
