@@ -340,6 +340,21 @@ const RATCHET_WHEEL_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const GENEVA_WHEEL_FIELDS: readonly Field[] = [
+  { key: 'slotCount', label: 'Slots (stations)', kind: 'count', min: 3, max: 12 },
+  { key: 'centerDistance', label: 'Center distance', kind: 'mm', min: 24 },
+  { key: 'pinDiameter', label: 'Drive pin Ø', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'slotClearance', label: 'Slot clearance', kind: 'mm', min: 0, step: 0.1 },
+  { key: 'thickness', label: 'Wheel thickness', kind: 'mm', min: 1.5 },
+  { key: 'lockingRadius', label: 'Locking R (0: auto)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'hubDiameter', label: 'Hub Ø', kind: 'mm', min: 6, when: v => Number(v.hubHeight) > 0 },
+  { key: 'hubHeight', label: 'Hub height (0: flat)', kind: 'mm', min: 0 },
+  { key: 'boreDiameter', label: 'Bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'keywayWidth', label: 'Keyway width', kind: 'mm', min: 0, step: 0.5, when: v => Number(v.boreDiameter) > 0 },
+  { key: 'keywayDepth', label: 'Keyway depth', kind: 'mm', min: 0, step: 0.2, when: v => Number(v.boreDiameter) > 0 && Number(v.keywayWidth) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -775,6 +790,77 @@ export const primitives: Command[] = [
         tipLand,
         rakeAngle: rake,
         hand,
+        ...(hubH > 0 ? { hubDiameter: hubDia, hubHeight: hubH } : { hubHeight: 0 }),
+        ...(bore > 0
+          ? {
+              boreDiameter: bore,
+              ...(kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
+            }
+          : { boreDiameter: 0 }),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'geneva-wheel',
+    label: 'Geneva Wheel',
+    icon: 'cad-geneva-wheel',
+    hint: 'A parametric external Geneva / Maltese-cross intermittent indexing wheel with exact radial drive slots, concave locking crescents, optional hub, and keyed shaft bore',
+    group: 'create',
+    keywords: 'geneva wheel maltese cross intermittent indexing rotary slot crescent dwell mechanism',
+    available: () => ok,
+    fields: () => GENEVA_WHEEL_FIELDS,
+    defaults: ctx => ({
+      slotCount: 6,
+      centerDistance: 60,
+      pinDiameter: 6,
+      slotClearance: 0.2,
+      thickness: 8,
+      lockingRadius: 0,
+      hubDiameter: 24,
+      hubHeight: 8,
+      boreDiameter: 10,
+      keywayWidth: 3,
+      keywayDepth: 1.4,
+      rotation: 0,
+      ...beside(ctx, 55),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [slots, cDist, pinD, clr, t, hubH, x, y, zz] = n(
+        v,
+        'slotCount', 'centerDistance', 'pinDiameter', 'slotClearance', 'thickness', 'hubHeight', 'x', 'y', 'z',
+      );
+      const nSlots = Math.max(3, Math.min(12, Math.round(slots || 6)));
+      const alpha = Math.PI / nSlots;
+      const rOut = Math.hypot(cDist * Math.cos(alpha), pinD / 2 + Math.max(0, clr));
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('centerDistance', [x + rOut, y, zz + t / 2], X, { scale: 1 / Math.max(0.4, Math.cos(alpha)), min: 24 }),
+        arrow('thickness', [x, y + Math.max(8, rOut * 0.65), zz + t], Z, { scale: 1, min: 1.5 }),
+      ];
+      if (hubH > 0) {
+        out.push(arrow('hubHeight', [x, y, zz + t + hubH], Z, { scale: 1, min: 0 }));
+      } else {
+        out.push(arrow('pinDiameter', [x + rOut * 0.75, y + pinD / 2, zz + t], Y, { scale: 2, min: 2 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const [slots, cDist, pinD, clr, t, lockR, hubDia, hubH, bore, kwW, kwD, rot, x, y, zz] = n(
+        v,
+        'slotCount', 'centerDistance', 'pinDiameter', 'slotClearance', 'thickness', 'lockingRadius',
+        'hubDiameter', 'hubHeight', 'boreDiameter', 'keywayWidth', 'keywayDepth', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'geneva-wheel',
+        slotCount: Math.round(slots),
+        centerDistance: cDist,
+        pinDiameter: pinD,
+        slotClearance: clr,
+        thickness: t,
+        ...(lockR > 0 ? { lockingRadius: lockR } : {}),
         ...(hubH > 0 ? { hubDiameter: hubDia, hubHeight: hubH } : { hubHeight: 0 }),
         ...(bore > 0
           ? {

@@ -365,6 +365,23 @@ export interface RatchetWheelNode {
   from?: Dim;
   rotation?: number;
 }
+export interface GenevaWheelNode {
+  kind: 'geneva-wheel';
+  slotCount: number;
+  centerDistance: Dim;
+  pinDiameter: Dim;
+  slotClearance?: Dim;
+  thickness: Dim;
+  lockingRadius?: Dim;
+  hubDiameter?: Dim;
+  hubHeight?: Dim;
+  boreDiameter?: Dim;
+  keywayWidth?: Dim;
+  keywayDepth?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1061,6 +1078,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | PipeFlangeNode
   | LobedKnobNode
   | RatchetWheelNode
+  | GenevaWheelNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
