@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ColdFormedSteelGrade, CraneServiceClass } from '@barocss/cad-cae/structural';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DockTab,
@@ -31,6 +32,7 @@ import {
   type PlateShearPresetId,
   type WebCripplingPresetId,
 } from './girdersCfsPanelModel';
+import { ThinWallTorsionSection } from './ThinWallTorsionSection';
 
 export interface GirdersCfsLabPanelProps {
   readonly doc: StudioDoc;
@@ -47,6 +49,7 @@ const WEB_LIMIT_LABELS = {
 
 export function GirdersCfsLabPanel(_props: GirdersCfsLabPanelProps) {
   const [tab, setTab] = useState<GirdersCfsTab>('crane');
+  const [cfsSubMode, setCfsSubMode] = useState<'cfs' | 'thinwall'>('cfs');
 
   // Crane Runway Girder state
   const initCrane = CRANE_GIRDER_PRESETS[0];
@@ -545,6 +548,30 @@ export function GirdersCfsLabPanel(_props: GirdersCfsLabPanelProps) {
         </div>
       ) : (
         <div className="flex flex-col gap-2.5" data-cfs-csection-panel="true">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={cfsSubMode === 'cfs' ? 'secondary' : 'outline'}
+              onClick={() => setCfsSubMode('cfs')}
+              data-cad-tab="gc-sub-cfs"
+            >
+              AISI CFS
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={cfsSubMode === 'thinwall' ? 'secondary' : 'outline'}
+              onClick={() => setCfsSubMode('thinwall')}
+              data-cad-tab="gc-sub-thinwall"
+            >
+              Thin-Wall J
+            </Button>
+          </div>
+          {cfsSubMode === 'thinwall' ? (
+            <ThinWallTorsionSection />
+          ) : (
+          <>
           <InspectorSection
             title="AISI S100 Cold-Formed C-Section"
             meta={
@@ -671,6 +698,8 @@ export function GirdersCfsLabPanel(_props: GirdersCfsLabPanelProps) {
                 value={`${(cfsRes.webEffective.reductionFactorRho * 100).toFixed(1)}%`}
               />
             </MetricGrid>
+          )}
+          </>
           )}
         </div>
       )}
