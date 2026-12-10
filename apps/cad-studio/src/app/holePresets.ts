@@ -16,8 +16,12 @@ type Result = { ok: true; presets: HolePreset[] } | { ok: false; message: string
 export const HOLE_PRESETS_KEY = 'barocss:cad:hole-presets:v1';
 const PRESET_LIMIT = 24;
 const STORAGE_LIMIT = 16_384;
-const unavailable = 'Hole preset storage is unavailable.';
-const malformed = 'Saved hole presets could not be read.';
+const unavailable = { ok: false, message: 'Hole preset storage is unavailable.' } as const;
+const malformed = { ok: false, message: 'Saved hole presets could not be read.' } as const;
+const presetsChanged = { ok: false, message: 'Hole presets changed. Review the current list and try again.' } as const;
+const presetLimitExceeded = { ok: false, message: `Save up to ${PRESET_LIMIT} hole presets.` } as const;
+const presetSaveInvalid = { ok: false, message: 'The hole preset could not be saved.' } as const;
+const presetSaveFailed = { ok: false, message: 'Hole preset changes could not be saved.' } as const;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const atLeast = (value: unknown, minimum: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= minimum;
@@ -61,29 +65,29 @@ function decode(data: unknown): HolePreset[] | null {
 }
 
 export function readHolePresets(store: Store): Result {
-  if (!store) return { ok: false, message: unavailable };
+  if (!store) return unavailable;
   let text: string | null;
   try { text = store.getItem(HOLE_PRESETS_KEY); }
-  catch { return { ok: false, message: unavailable }; }
+  catch { return unavailable; }
   if (text === null) return { ok: true, presets: [] };
   try {
     const presets = text.length <= STORAGE_LIMIT ? decode(JSON.parse(text)) : null;
-    return presets ? { ok: true, presets } : { ok: false, message: malformed };
-  } catch { return { ok: false, message: malformed }; }
+    return presets ? { ok: true, presets } : malformed;
+  } catch { return malformed; }
 }
 
 export function writeHolePresets(store: Store, before: readonly HolePreset[], next: HolePreset[]): Result {
-  if (!store) return { ok: false, message: unavailable };
+  if (!store) return unavailable;
   const current = readHolePresets(store);
   if (!current.ok) return current;
   if (JSON.stringify(current.presets) !== JSON.stringify(before)) {
-    return { ok: false, message: 'Hole presets changed. Review the current list and try again.' };
+    return presetsChanged;
   }
-  if (next.length > PRESET_LIMIT) return { ok: false, message: `Save up to ${PRESET_LIMIT} hole presets.` };
+  if (next.length > PRESET_LIMIT) return presetLimitExceeded;
   const data = { version: 1, presets: next };
   const validated = decode(data);
-  if (!validated) return { ok: false, message: 'The hole preset could not be saved.' };
+  if (!validated) return presetSaveInvalid;
   try { store.setItem(HOLE_PRESETS_KEY, JSON.stringify({ version: 1, presets: validated })); }
-  catch { return { ok: false, message: 'Hole preset changes could not be saved.' }; }
+  catch { return presetSaveFailed; }
   return { ok: true, presets: validated };
 }

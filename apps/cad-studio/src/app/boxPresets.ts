@@ -9,6 +9,10 @@ export const BOX_PRESETS_KEY = 'barocss:cad:box-presets:v1';
 const LIMIT = 24;
 const unavailable = { ok: false, message: 'Box preset storage is unavailable.' } as const;
 const malformed = { ok: false, message: 'Saved box presets could not be read.' } as const;
+const presetsChanged = { ok: false, message: 'Box presets changed. Choose again.' } as const;
+const presetLimitExceeded = { ok: false, message: 'Save up to 24 box presets.' } as const;
+const presetSaveInvalid = { ok: false, message: 'The box preset could not be saved.' } as const;
+const presetSaveFailed = { ok: false, message: 'Box preset changes could not be saved.' } as const;
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const length = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 1;
 
@@ -47,11 +51,11 @@ export function writeBoxPresets(store: Store, before: readonly BoxPreset[], next
   if (!store) return unavailable;
   const current = readBoxPresets(store);
   if (!current.ok) return current;
-  if (JSON.stringify(current.presets) !== JSON.stringify(before)) return { ok: false, message: 'Box presets changed. Choose again.' };
-  if (next.length > LIMIT) return { ok: false, message: 'Save up to 24 box presets.' };
+  if (JSON.stringify(current.presets) !== JSON.stringify(before)) return presetsChanged;
+  if (next.length > LIMIT) return presetLimitExceeded;
   const presets = decode({ version: 1, presets: next });
-  if (!presets) return { ok: false, message: 'The box preset could not be saved.' };
+  if (!presets) return presetSaveInvalid;
   try { store.setItem(BOX_PRESETS_KEY, JSON.stringify({ version: 1, presets })); }
-  catch { return { ok: false, message: 'Box preset changes could not be saved.' }; }
+  catch { return presetSaveFailed; }
   return { ok: true, presets };
 }

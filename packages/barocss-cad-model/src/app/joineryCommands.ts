@@ -3,9 +3,22 @@ import { withNode } from '../doc/graph';
 import { refOf, selectedBodies } from './bodyRef';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
-const TAB_AND_SLOT_HELP = 'Select one straight edge on plate A and one planar mating face on plate B';
-const FINGER_JOINT_HELP = 'Select two crossing plates';
-const DOGBONE_HELP = 'Select concave corner edges or pocket faces on one body';
+const OK = { ok: true as const };
+const NO_TAB_AND_SLOT_PICK = { ok: false as const, reason: 'Select one straight edge on plate A and one planar mating face on plate B' };
+const NO_TAB_AND_SLOT_SAME_BODY = { ok: false as const, reason: 'Pick the tab edge and mating slot face on two different plates' };
+const NO_TAB_AND_SLOT_INVALID_GEOM = { ok: false as const, reason: 'Pick a straight edge on plate A and a planar mating face on plate B' };
+const NO_FINGER_JOINT_PICK = { ok: false as const, reason: 'Select two crossing plates' };
+const NO_DOGBONE_PICK = { ok: false as const, reason: 'Select concave corner edges or pocket faces on one body' };
+const SPACING_MODE_OPTIONS = [{ value: 'count', label: 'Count' }, { value: 'pitch', label: 'Pitch' }] as const;
+const SLOT_TYPE_OPTIONS = [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'Blind' }] as const;
+const FINGER_SIZING_OPTIONS = [{ value: 'count', label: 'Finger count' }, { value: 'width', label: 'Finger width' }] as const;
+const START_WITH_OPTIONS = [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }] as const;
+const DOGBONE_STYLE_OPTIONS = [
+  { value: 'classic-dogbone', label: 'Classic dogbone' },
+  { value: 't-bone', label: 'T-bone' },
+  { value: 'minimal', label: 'Minimal' },
+] as const;
+const DOGBONE_FLUSH_OPTIONS = [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }] as const;
 
 function tabAndSlotEdgeFace(ctx: Ctx) {
   if (ctx.selection.edges.length !== 1 || ctx.selection.faces.length !== 1) return null;
@@ -38,7 +51,7 @@ const TAB_AND_SLOT_FIELDS: readonly Field[] = [
   { key: 'height', label: 'Tab height', kind: 'mm', min: 0.5, max: 500, step: 0.5 },
   {
     key: 'spacingMode', label: 'Spacing by', kind: 'choice',
-    options: [{ value: 'count', label: 'Count' }, { value: 'pitch', label: 'Pitch' }],
+    options: SPACING_MODE_OPTIONS,
   },
   { key: 'count', label: 'Tab count', kind: 'count', min: 1, max: 64, step: 1, when: v => (v.spacingMode ?? 'count') === 'count' },
   { key: 'pitch', label: 'Pitch', kind: 'mm', min: 1, max: 1000, step: 1, when: v => v.spacingMode === 'pitch' },
@@ -46,36 +59,32 @@ const TAB_AND_SLOT_FIELDS: readonly Field[] = [
   { key: 'clearance', label: 'Slot clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
   {
     key: 'slotType', label: 'Slot type', kind: 'choice',
-    options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'Blind' }],
+    options: SLOT_TYPE_OPTIONS,
   },
   { key: 'slotDepth', label: 'Slot depth', kind: 'mm', min: 0.5, max: 500, step: 0.5, when: v => v.slotType === 'blind' },
 ];
 const FINGER_JOINT_FIELDS: readonly Field[] = [
   {
     key: 'mode', label: 'Sizing', kind: 'choice',
-    options: [{ value: 'count', label: 'Finger count' }, { value: 'width', label: 'Finger width' }],
+    options: FINGER_SIZING_OPTIONS,
   },
   { key: 'fingerCount', label: 'Finger count', kind: 'count', min: 2, max: 128, step: 1, when: v => (v.mode ?? 'count') === 'count' },
   { key: 'fingerWidth', label: 'Finger width', kind: 'mm', min: 1, max: 500, step: 0.5, when: v => v.mode === 'width' },
   { key: 'clearance', label: 'Kerf clearance', kind: 'mm', min: 0, max: 10, step: 0.05 },
   {
     key: 'startWithTab', label: 'Plate A starts', kind: 'choice',
-    options: [{ value: 'tab', label: 'Tab' }, { value: 'slot', label: 'Slot' }],
+    options: START_WITH_OPTIONS,
   },
 ];
 const DOGBONE_FIELDS: readonly Field[] = [
   { key: 'bitDiameter', label: 'Bit diameter', kind: 'mm', min: 0.2, max: 200, step: 0.5 },
   {
     key: 'style', label: 'Style', kind: 'choice',
-    options: [
-      { value: 'classic-dogbone', label: 'Classic dogbone' },
-      { value: 't-bone', label: 'T-bone' },
-      { value: 'minimal', label: 'Minimal' },
-    ],
+    options: DOGBONE_STYLE_OPTIONS,
   },
   {
     key: 'flip', label: 'Flush wall', kind: 'choice',
-    options: [{ value: 'auto', label: 'Longer wall' }, { value: 'flip', label: 'Adjacent wall' }],
+    options: DOGBONE_FLUSH_OPTIONS,
     when: v => v.style === 't-bone',
   },
 ];
@@ -99,14 +108,14 @@ export const joineryCommands: Command[] = [
     hint: 'Add evenly spaced tabs on a plate edge and matching slots on a mating face',
     available(ctx) {
       if (ctx.selection.edges.length !== 1 || ctx.selection.faces.length !== 1) {
-        return { ok: false, reason: TAB_AND_SLOT_HELP };
+        return NO_TAB_AND_SLOT_PICK;
       }
       if (ctx.selection.edges[0].body === ctx.selection.faces[0].body) {
-        return { ok: false, reason: 'Pick the tab edge and mating slot face on two different plates' };
+        return NO_TAB_AND_SLOT_SAME_BODY;
       }
       const resolved = tabAndSlotEdgeFace(ctx);
-      if (!resolved) return { ok: false, reason: 'Pick a straight edge on plate A and a planar mating face on plate B' };
-      return { ok: true };
+      if (!resolved) return NO_TAB_AND_SLOT_INVALID_GEOM;
+      return OK;
     },
     fields: () => TAB_AND_SLOT_FIELDS,
     defaults(ctx): Values {
@@ -200,7 +209,7 @@ export const joineryCommands: Command[] = [
     hint: 'Cut interlocking alternating fingers where two planar plates cross',
     available(ctx) {
       const idxs = selectedBodies(ctx.selection);
-      return idxs.length === 2 && ctx.bodies[idxs[0]] && ctx.bodies[idxs[1]] ? { ok: true } : { ok: false, reason: FINGER_JOINT_HELP };
+      return idxs.length === 2 && ctx.bodies[idxs[0]] && ctx.bodies[idxs[1]] ? OK : NO_FINGER_JOINT_PICK;
     },
     fields: () => FINGER_JOINT_FIELDS,
     defaults: () => FINGER_JOINT_DEFAULTS,
@@ -265,7 +274,7 @@ export const joineryCommands: Command[] = [
     keywords: 'cnc router dogbone t-bone minimal corner relief pocket slot overcut',
     hint: 'Cut circular router bit corner reliefs at concave pocket or slot corners',
     available(ctx) {
-      return dogboneTargets(ctx) ? { ok: true } : { ok: false, reason: DOGBONE_HELP };
+      return dogboneTargets(ctx) ? OK : NO_DOGBONE_PICK;
     },
     fields: () => DOGBONE_FIELDS,
     defaults: () => DOGBONE_DEFAULTS,

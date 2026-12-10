@@ -21,6 +21,41 @@ export interface QuickFixExecutionResult {
   readonly proposalLabel?: string;
 }
 
+const NO_TARGET_MATCHED_FIX: QuickFixResolution = {
+  ok: false,
+  reason: 'No target-matched deterministic quick fix is available for this warning.',
+};
+const STALE_REVISION_FIX: QuickFixResolution = {
+  ok: false,
+  reason: 'This warning is from an earlier model revision; refresh checks before applying.',
+};
+const NO_MATCHING_FIX_REMAINS: QuickFixResolution = {
+  ok: false,
+  reason: 'No matching quick fix remains for this warning on the current body.',
+};
+const NO_DETERMINISTIC_FIX_REASON = 'No deterministic quick fix is available for this warning.';
+const NO_DETERMINISTIC_FIX_TOAST: StudioNotice = {
+  title: 'No deterministic quick fix',
+  hint: 'Try Fix with AI for this check.',
+  detail: '',
+};
+const NO_DETERMINISTIC_FIX_RESULT: QuickFixExecutionResult = {
+  ok: false,
+  committed: false,
+  reason: NO_DETERMINISTIC_FIX_REASON,
+};
+const BUSY_OR_LOCKED_REASON = 'Could not commit quick fix while the studio is busy or locked.';
+const BUSY_OR_LOCKED_TOAST: StudioNotice = {
+  title: 'Quick fix not applied',
+  hint: BUSY_OR_LOCKED_REASON,
+  detail: '',
+};
+const BUSY_OR_LOCKED_RESULT: QuickFixExecutionResult = {
+  ok: false,
+  committed: false,
+  reason: BUSY_OR_LOCKED_REASON,
+};
+
 function sameEntitySet(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   if (a.length === 0) return true;
@@ -40,10 +75,10 @@ export function resolveHealthQuickFixProposal(
 ): QuickFixResolution {
   const binding = item.quickFix;
   if (!binding) {
-    return { ok: false, reason: 'No target-matched deterministic quick fix is available for this warning.' };
+    return NO_TARGET_MATCHED_FIX;
   }
   if (binding.revision && currentRevision && binding.revision !== currentRevision) {
-    return { ok: false, reason: 'This warning is from an earlier model revision; refresh checks before applying.' };
+    return STALE_REVISION_FIX;
   }
 
   for (const pin of pins) {
@@ -60,7 +95,7 @@ export function resolveHealthQuickFixProposal(
     }
   }
 
-  return { ok: false, reason: 'No matching quick fix remains for this warning on the current body.' };
+  return NO_MATCHING_FIX_REMAINS;
 }
 
 export interface ExecuteHealthQuickFixParams {
@@ -88,9 +123,8 @@ export async function executeHealthQuickFix({
   setToast,
 }: ExecuteHealthQuickFixParams): Promise<QuickFixExecutionResult> {
   if (!item.quickFix) {
-    const reason = 'No deterministic quick fix is available for this warning.';
-    setToast({ title: 'No deterministic quick fix', hint: 'Try Fix with AI for this check.', detail: '' });
-    return { ok: false, committed: false, reason };
+    setToast(NO_DETERMINISTIC_FIX_TOAST);
+    return NO_DETERMINISTIC_FIX_RESULT;
   }
 
   const mfg = await import('./dfmRuntime');
@@ -100,7 +134,7 @@ export async function executeHealthQuickFix({
 
   const matched = resolveHealthQuickFixProposal(item, pins, currentRevision);
   if (!matched.ok || !matched.proposal) {
-    const reason = matched.reason ?? 'No deterministic quick fix is available for this warning.';
+    const reason = matched.reason ?? NO_DETERMINISTIC_FIX_REASON;
     setToast({ title: 'No deterministic quick fix', hint: reason, detail: '' });
     return { ok: false, committed: false, reason };
   }
@@ -114,9 +148,8 @@ export async function executeHealthQuickFix({
 
   const committed = commit(applied.doc, true);
   if (!committed) {
-    const reason = 'Could not commit quick fix while the studio is busy or locked.';
-    setToast({ title: 'Quick fix not applied', hint: reason, detail: '' });
-    return { ok: false, committed: false, reason };
+    setToast(BUSY_OR_LOCKED_TOAST);
+    return BUSY_OR_LOCKED_RESULT;
   }
 
   setToast({ title: 'Quick fix applied', hint: matched.proposal.label, detail: '' });
