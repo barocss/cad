@@ -67,6 +67,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'snap-groove': 'cad-snap-groove',
   'frame-base-plate': 'cad-frame-base-plate',
   'frame-lug': 'cad-frame-lug',
+  'pipe-flange': 'cad-pipe-flange',
   'surface-patch': 'cad-surface-patch',
   'surface-extrude': 'cad-surface-extrude',
   'surface-revolve': 'cad-surface-revolve',

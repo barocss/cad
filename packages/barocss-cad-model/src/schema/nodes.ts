@@ -1036,6 +1036,25 @@ export const FrameLugNodeSchema = NodeExtrasSchema.extend({
   join: z.boolean().optional(),
 });
 
+export const PipeFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('pipe-flange'),
+  style: z.enum(['slip-on', 'weld-neck', 'blind']).optional(),
+  outerDiameter: DimSchema,
+  flangeThickness: DimSchema,
+  boreDiameter: DimSchema.optional(),
+  boltCircleDiameter: DimSchema,
+  boltCount: z.number().int().min(3).max(16).optional(),
+  boltHoleDiameter: DimSchema,
+  raisedFaceDiameter: DimSchema.optional(),
+  raisedFaceHeight: DimSchema.optional(),
+  hubDiameter: DimSchema.optional(),
+  hubHeight: DimSchema.optional(),
+  neckDiameter: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1122,6 +1141,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   WeldBeadNodeSchema,
   FrameBasePlateNodeSchema,
   FrameLugNodeSchema,
+  PipeFlangeNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

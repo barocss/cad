@@ -13,6 +13,7 @@ import { type KeyFitClasses, type KeywayReport, type ShaftPartCode, isShaftPartE
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { type ShaftDiagnosticCode, isShaftError, type ShaftSpec, shaftSolid } from '../machine/shaft.js';
 import { type XY } from '../brep/curved-arrangement.js';
+import { buildPipeFlange, type PipeFlangeStyle } from '../machine/pipe-flange.js';
 import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from './part-model.js';
@@ -247,6 +248,54 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
         const cs = Math.cos(turn), sn = Math.sin(turn);
         const brep = turn || c[0] || c[1] || z0 ? transformBrep(made!.brep, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] }) : made!.brep;
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, cam: made!.report }] };
+      };
+    }
+    case 'pipe-flange': {
+      const style = (f.style ?? 'slip-on') as PipeFlangeStyle;
+      if (style !== 'slip-on' && style !== 'weld-neck' && style !== 'blind') {
+        fail('PARAMETER', `pipe-flange style must be slip-on, weld-neck, or blind (got ${String(style)})`);
+      }
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const flangeThickness = dim(f.flangeThickness as CadPartDim, 'flangeThickness', true);
+      const boreDiameter = f.boreDiameter === undefined ? 35 : dim(f.boreDiameter as CadPartDim, 'boreDiameter', style !== 'blind');
+      const boltCircleDiameter = dim(f.boltCircleDiameter as CadPartDim, 'boltCircleDiameter', true);
+      const boltCount = f.boltCount === undefined ? 6 : Number(f.boltCount);
+      if (!Number.isInteger(boltCount)) fail('PARAMETER', 'pipe-flange boltCount must be an integer');
+      const boltHoleDiameter = dim(f.boltHoleDiameter as CadPartDim, 'boltHoleDiameter', true);
+      const raisedFaceDiameter = f.raisedFaceDiameter === undefined ? 0 : dim(f.raisedFaceDiameter as CadPartDim, 'raisedFaceDiameter');
+      const raisedFaceHeight = f.raisedFaceHeight === undefined ? 0 : dim(f.raisedFaceHeight as CadPartDim, 'raisedFaceHeight');
+      const hubDiameter = f.hubDiameter === undefined ? boreDiameter + 18 : dim(f.hubDiameter as CadPartDim, 'hubDiameter', style !== 'blind');
+      const hubHeight = f.hubHeight === undefined ? 14 : dim(f.hubHeight as CadPartDim, 'hubHeight', style !== 'blind');
+      const neckDiameter = f.neckDiameter === undefined ? undefined : dim(f.neckDiameter as CadPartDim, 'neckDiameter', true);
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'pipe-flange rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildPipeFlange(
+          {
+            style,
+            outerDiameter,
+            flangeThickness,
+            boreDiameter,
+            boltCircleDiameter,
+            boltCount,
+            boltHoleDiameter,
+            raisedFaceDiameter,
+            raisedFaceHeight,
+            hubDiameter,
+            hubHeight,
+            ...(neckDiameter !== undefined ? { neckDiameter } : {}),
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
       };
     }
     case 'thread': {

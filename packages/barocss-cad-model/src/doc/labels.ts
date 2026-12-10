@@ -350,6 +350,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'belt': return `${node.row} on features ${node.wheels[0] + 1} and ${node.wheels[1] + 1}`;
     case 'coupling': return `Coupling ${node.row}`;
     case 'cam': { const top = Math.max(...node.segments.map(g => g.to ?? 0)), osc = node.motion === 'oscillating'; return `Cam for ${osc ? 'an oscillating' : 'a'} ${node.follower === 'flat' ? 'flat-faced' : 'roller'} follower, base R${fmt(node.base)}, ${osc ? `swing ${fmt(top)}°` : `lift ${fmt(top)}`}`; }
+    case 'pipe-flange': {
+      const style = node.style === 'weld-neck' ? 'Weld-neck' : node.style === 'blind' ? 'Blind' : 'Slip-on';
+      return `${style} flange Ø${n(node.outerDiameter)} · ${node.boltCount ?? 6}×Ø${n(node.boltHoleDiameter)}`;
+    }
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }

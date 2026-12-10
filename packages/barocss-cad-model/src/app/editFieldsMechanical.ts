@@ -81,6 +81,12 @@ const FRAME_LUG_STYLE_OPTIONS = [
   { value: 'single', label: 'Single lifting lug' },
   { value: 'clevis', label: 'Twin clevis bracket' },
 ] as const;
+
+const PIPE_FLANGE_STYLE_OPTIONS = [
+  { value: 'slip-on', label: 'Slip-on collar' },
+  { value: 'weld-neck', label: 'Weld-neck tapered' },
+  { value: 'blind', label: 'Blind cover' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -324,6 +330,53 @@ export function editFieldsMechanical(
       };
       if (node.kind === 'belt' && chainLinksEditable(nodes)) out.push({ kind: 'choice', key: 'links', label: 'Links (a chain)', options: CHAIN_LINKS_OPTIONS, get: n => self<typeof node>(n).rounding ?? 'whole', set: (n, v) => chainLinksEditable(n) ? replace(n, i, { ...self<typeof node>(n), rounding: v as 'whole' | 'even' }) : [...n] });
       if (node.kind !== 'belt') keyed('rot', 'Rotation', '°', 'rotation');
+      return out;
+    }
+    case 'pipe-flange': {
+      type F = Extract<ModelNode, { kind: 'pipe-flange' }>;
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: PIPE_FLANGE_STYLE_OPTIONS,
+        get: n => self<F>(n).style ?? 'slip-on',
+        set: (n, v) => {
+          const cur = self<F>(n);
+          const style = v === 'weld-neck' || v === 'blind' ? v : 'slip-on';
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style !== 'blind' ? { boreDiameter: cur.boreDiameter ?? 35, hubDiameter: cur.hubDiameter ?? 54, hubHeight: cur.hubHeight ?? 14 } : {}),
+            ...(style === 'weld-neck' ? { neckDiameter: cur.neckDiameter ?? 44 } : {}),
+          });
+        },
+      });
+      number('outerDiameter', 'Flange OD', 'mm', (n, ctx) => ctx.num((n as F).outerDiameter), (n, outerDiameter) => ({ ...(n as F), outerDiameter }));
+      number('flangeThickness', 'Flange thickness', 'mm', (n, ctx) => ctx.num((n as F).flangeThickness), (n, flangeThickness) => ({ ...(n as F), flangeThickness }));
+      if ((node.style ?? 'slip-on') !== 'blind') {
+        number('boreDiameter', 'Bore Ø', 'mm', (n, ctx) => ctx.num((n as F).boreDiameter ?? 35), (n, boreDiameter) => ({ ...(n as F), boreDiameter }));
+      }
+      number('boltCircleDiameter', 'Bolt circle (PCD)', 'mm', (n, ctx) => ctx.num((n as F).boltCircleDiameter), (n, boltCircleDiameter) => ({ ...(n as F), boltCircleDiameter }));
+      number('boltCount', 'Bolt count', undefined, n => (n as F).boltCount ?? 6, (n, boltCount) => ({ ...(n as F), boltCount: Math.round(boltCount) }), { min: 3, max: 16 });
+      number('boltHoleDiameter', 'Bolt hole Ø', 'mm', (n, ctx) => ctx.num((n as F).boltHoleDiameter), (n, boltHoleDiameter) => ({ ...(n as F), boltHoleDiameter }));
+      number('raisedFaceDiameter', 'Raised face Ø', 'mm', (n, ctx) => (n as F).raisedFaceDiameter !== undefined ? ctx.num((n as F).raisedFaceDiameter!) : 0, (n, raisedFaceDiameter) => {
+        const next = { ...(n as F) };
+        if (raisedFaceDiameter > 0) next.raisedFaceDiameter = raisedFaceDiameter;
+        else delete next.raisedFaceDiameter;
+        return next;
+      });
+      number('raisedFaceHeight', 'Raised face height', 'mm', (n, ctx) => (n as F).raisedFaceHeight !== undefined ? ctx.num((n as F).raisedFaceHeight!) : 0, (n, raisedFaceHeight) => {
+        const next = { ...(n as F) };
+        if (raisedFaceHeight > 0) next.raisedFaceHeight = raisedFaceHeight;
+        else delete next.raisedFaceHeight;
+        return next;
+      });
+      if ((node.style ?? 'slip-on') !== 'blind') {
+        number('hubDiameter', 'Hub base Ø', 'mm', (n, ctx) => ctx.num((n as F).hubDiameter ?? 54), (n, hubDiameter) => ({ ...(n as F), hubDiameter }));
+        number('hubHeight', 'Hub height', 'mm', (n, ctx) => ctx.num((n as F).hubHeight ?? 14), (n, hubHeight) => ({ ...(n as F), hubHeight }));
+      }
+      if (node.style === 'weld-neck') {
+        number('neckDiameter', 'Weld-neck top Ø', 'mm', (n, ctx) => ctx.num((n as F).neckDiameter ?? 44), (n, neckDiameter) => ({ ...(n as F), neckDiameter }));
+      }
+      number('rotation', 'Rotation', '°', n => (n as F).rotation ?? 0, (n, rotation) => ({ ...(n as F), rotation }));
       return out;
     }
     case 'cam': {

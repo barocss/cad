@@ -1100,6 +1100,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (node.kind === 'sprocket') return { ...at, kind: 'sprocket', row, teeth: node.teeth, tip: node.tip, width: node.width, ...(node.seat ? { seat: node.seat } : {}), ...(node.bore ? { bore: node.bore } : {}), ...place, generator: node.generator };
       return { ...at, kind: 'pulley', row, ...(node.teeth !== undefined ? { teeth: node.teeth } : {}), ...(node.diameter !== undefined ? { diameter: node.diameter } : {}), ...(node.grooves !== undefined ? { grooves: node.grooves } : {}), ...(node.width !== undefined ? { width: node.width } : {}), ...(node.crown ? { crown: node.crown } : {}), ...(node.bore ? { bore: node.bore } : {}), ...place, generator: node.generator };
     }
+    case 'pipe-flange': return {
+      ...at,
+      kind: 'pipe-flange',
+      ...(node.style !== undefined ? { style: node.style } : {}),
+      outerDiameter: structuredClone(node.outerDiameter),
+      flangeThickness: structuredClone(node.flangeThickness),
+      ...(node.boreDiameter !== undefined ? { boreDiameter: structuredClone(node.boreDiameter) } : {}),
+      boltCircleDiameter: structuredClone(node.boltCircleDiameter),
+      ...(node.boltCount !== undefined ? { boltCount: node.boltCount } : {}),
+      boltHoleDiameter: structuredClone(node.boltHoleDiameter),
+      ...(node.raisedFaceDiameter !== undefined ? { raisedFaceDiameter: structuredClone(node.raisedFaceDiameter) } : {}),
+      ...(node.raisedFaceHeight !== undefined ? { raisedFaceHeight: structuredClone(node.raisedFaceHeight) } : {}),
+      ...(node.hubDiameter !== undefined ? { hubDiameter: structuredClone(node.hubDiameter) } : {}),
+      ...(node.hubHeight !== undefined ? { hubHeight: structuredClone(node.hubHeight) } : {}),
+      ...(node.neckDiameter !== undefined ? { neckDiameter: structuredClone(node.neckDiameter) } : {}),
+      ...(node.center ? { center: [structuredClone(node.center[0]), structuredClone(node.center[1])] as [Dim, Dim] } : {}),
+      ...(node.from !== undefined ? { from: structuredClone(node.from) } : {}),
+      ...(node.rotation !== undefined ? { rotation: node.rotation } : {}),
+    };
     case 'cam': {
       // (R12c.6a, D160: a disc cam on its own axis.)
       return { ...at, kind: 'cam', follower: node.follower, ...(node.motion ? { motion: node.motion } : {}), base: node.base, ...(node.roller !== undefined ? { roller: node.roller } : {}), ...(node.offset ? { offset: node.offset } : {}),
@@ -1741,7 +1760,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
         || (node.planeRef !== undefined && gone.has(node.planeRef))
