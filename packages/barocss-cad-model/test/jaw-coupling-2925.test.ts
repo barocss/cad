@@ -40,6 +40,10 @@ test('Parts -> Mechanisms -> Jaw Coupling builds 3-jaw hub, 5 handles, .bcad rou
   const fields = editFields(doc.nodes, 0);
   const countField = fields.find(f => f.key === 'jawCount');
   assert.ok(countField && countField.kind === 'number', 'expected jawCount number field');
+  assert.deepEqual(countField.integerRange, { min: 2, max: 6 });
+  const fillRatioField = fields.find(f => f.key === 'jawFillRatio');
+  assert.ok(fillRatioField && fillRatioField.kind === 'number', 'expected jawFillRatio number field');
+  assert.equal(fillRatioField.integerRange, undefined, 'decimal jawFillRatio must not show whole-number integerRange');
 
   const editedNodes = countField.set(doc.nodes, 4);
   const editedDoc: StudioDoc = { ...doc, nodes: editedNodes };

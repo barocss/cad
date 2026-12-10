@@ -915,7 +915,7 @@ export function editFieldsMechanical(
       number('jawHeight', 'Jaw height', 'mm', (n, ctx) => ctx.num((n as JC).jawHeight), (n, jawHeight) => ({ ...(n as JC), jawHeight }));
       number('jawCount', 'Jaw count (2–6)', undefined, n => (n as JC).jawCount ?? 3, (n, jawCount) => ({ ...(n as JC), jawCount: Math.max(2, Math.min(6, Math.round(jawCount))) }), { min: 2, max: 6 });
       number('jawInnerDiameter', 'Spider pocket Ø', 'mm', (n, ctx) => (n as JC).jawInnerDiameter !== undefined ? ctx.num((n as JC).jawInnerDiameter!) : Math.round(ctx.num((n as JC).outerDiameter) * 0.55 * 10) / 10, (n, jawInnerDiameter) => ({ ...(n as JC), jawInnerDiameter }));
-      number('jawFillRatio', 'Jaw fill ratio', undefined, n => (n as JC).jawFillRatio ?? 0.44, (n, jawFillRatio) => ({ ...(n as JC), jawFillRatio }), { min: 0.25, max: 0.65 });
+      number('jawFillRatio', 'Jaw fill ratio', undefined, n => (n as JC).jawFillRatio ?? 0.44, (n, jawFillRatio) => ({ ...(n as JC), jawFillRatio }));
       number('boreDiameter', 'Shaft bore Ø (0: solid)', 'mm', (n, ctx) => (n as JC).boreDiameter !== undefined ? ctx.num((n as JC).boreDiameter!) : 12, (n, boreDiameter) => {
         const cur = n as JC;
         if (boreDiameter > 0) return { ...cur, boreDiameter };
