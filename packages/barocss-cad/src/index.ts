@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateRandlesImpedance,
+  analyzeElectrochemicalImpedanceRandles,
+  type RandlesCircuitParams,
+  type EisSweepInput,
+  type EisFrequencyPoint,
+  type EisRandlesResult,
+} from './analysis/electrochemical-impedance-randles.js';
