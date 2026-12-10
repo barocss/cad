@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCulvertOutletHeadLossM,
+  analyzeConcreteBoxCulvertHds5,
+  type CulvertControlRegime,
+  type BoxCulvertInput,
+  type BoxCulvertResult,
+} from './analysis/concrete-box-culvert-aashto.js';
