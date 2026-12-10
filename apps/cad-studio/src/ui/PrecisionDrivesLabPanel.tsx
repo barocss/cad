@@ -25,6 +25,7 @@ import {
 import { RackPinionSection } from './RackPinionSection';
 import { CamKinematicsSection } from './CamKinematicsSection';
 import { BoltGroupSplineSection } from './BoltGroupSplineSection';
+import { WormGearPairSection } from './WormGearPairSection';
 
 export interface PrecisionDrivesLabPanelProps {
   readonly doc: StudioDoc;
@@ -35,7 +36,7 @@ type DrivesTab = 'cycloidal' | 'harmonic' | 'rack-pinion' | 'cam';
 
 export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelProps) {
   const [tab, setTab] = useState<DrivesTab>('cycloidal');
-  const [cycSubMode, setCycSubMode] = useState<'cycloidal' | 'bolt-spline'>('cycloidal');
+  const [cycSubMode, setCycSubMode] = useState<'cycloidal' | 'bolt-spline' | 'worm-pair'>('cycloidal');
 
   // Cycloidal Pin-Wheel Reducer state
   const initCyc = CYCLOIDAL_PRESETS[0];
@@ -161,7 +162,7 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
 
       {tab === 'cycloidal' ? (
         <div className="flex flex-col gap-2.5" data-cycloidal-drive-panel="true">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -169,7 +170,7 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
               onClick={() => setCycSubMode('cycloidal')}
               data-cad-tab="drives-sub-cycloid"
             >
-              Cycloidal
+              Cycloid
             </Button>
             <Button
               type="button"
@@ -178,11 +179,22 @@ export function PrecisionDrivesLabPanel({ onCommit }: PrecisionDrivesLabPanelPro
               onClick={() => setCycSubMode('bolt-spline')}
               data-cad-tab="drives-sub-bolt-spline"
             >
-              Bolt &amp; Spline
+              Bolt/Spl
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={cycSubMode === 'worm-pair' ? 'secondary' : 'outline'}
+              onClick={() => setCycSubMode('worm-pair')}
+              data-cad-tab="drives-sub-worm-pair"
+            >
+              Worm
             </Button>
           </div>
           {cycSubMode === 'bolt-spline' ? (
             <BoltGroupSplineSection />
+          ) : cycSubMode === 'worm-pair' ? (
+            <WormGearPairSection />
           ) : (
           <InspectorSection
             title="Cycloidal Pin-Wheel Reducer"
