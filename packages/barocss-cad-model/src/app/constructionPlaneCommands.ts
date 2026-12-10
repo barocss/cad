@@ -51,7 +51,9 @@ const DATUM_PLANE_OPTIONS = [
   { value: 'datum:yz', label: 'YZ (right datum)' },
 ] as const;
 const bodyLabel = (doc: StudioDoc, body: BodyResult): string =>
-  body.ref ? featureLabel(doc.nodes[body.ref.node], body.ref.node, doc.nodes) : body.key;
+  body.ref && doc.nodes[body.ref.node]
+    ? featureLabel(doc.nodes[body.ref.node], body.ref.node, doc.nodes)
+    : body.key;
 const bodyRefOf = (body: BodyResult): BodyRef => body.ref!;
 
 const DATUM_PLANES: Record<'xy' | 'xz' | 'yz', DocPlane> = {

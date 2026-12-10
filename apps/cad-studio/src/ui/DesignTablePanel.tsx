@@ -331,7 +331,7 @@ export function DesignTablePanel({
                   placeholder="Optional"
                   value={maxMassText}
                   onChange={(e) => setMaxMassText(e.target.value)}
-                  className="h-6 w-24 px-2 font-mono text-[11px]"
+                  className="h-6 w-28 px-2 font-mono text-[11px]"
                   data-cad-field="design-table-max-mass"
                 />
               </label>
@@ -362,23 +362,23 @@ export function DesignTablePanel({
                     data-cad-design-row={row.name}
                     className="rounded-md border border-border/60 bg-background/60 p-1.5"
                   >
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setExpandedRow(isExpanded ? null : row.name)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left text-[11.5px] font-medium text-foreground"
+                        className="flex min-w-[84px] flex-1 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left text-[11.5px] font-medium text-foreground"
                         title="Expand configuration overrides"
                       >
                         <span className="text-[10px] text-muted-foreground">
                           {isExpanded ? '▾' : '▸'}
                         </span>
                         <span className="truncate">{row.name}</span>
-                        {isApplied && (
-                          <Badge variant="default" className="px-1 py-0 text-[9px]">
-                            Active
-                          </Badge>
-                        )}
                       </button>
+                      {isApplied && (
+                        <Badge variant="default" className="shrink-0 px-1 py-0 text-[9px]">
+                          Active
+                        </Badge>
+                      )}
 
                       {evaluated && (
                         <span

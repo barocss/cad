@@ -163,7 +163,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
           {scanCloudBody && !selBodies.length && <PointCloudInspector doc={doc} body={scanCloudBody} commit={commit} onFit={fitBounds} />}
         </>) : sel1?.kind === 'face' && sel1.face ? (<>
           <div className="card-title">SELECTION · {edges ? `${faces} FACE${faces === 1 ? '' : 'S'}, ${edges} EDGE${edges === 1 ? '' : 'S'}` : `${faces} FACE${faces === 1 ? '' : 'S'}`}</div>
-          <div id={faceScopeId} className="muted small" style={{ overflowWrap: 'anywhere' }} aria-label="Face property and colour target">Target: {bodyName(doc, sel1.body)} ({sel1.body.key}) · {sel1.face.nativePlaneName ?? sel1.face.name}{faces > 1 ? ' — first selected face only' : ''}</div>
+          <div id={faceScopeId} className="muted small" style={{ overflowWrap: 'anywhere' }} aria-label="Face property and colour target">Target: {bodyName(doc, sel1.body)} ({sel1.body.key}) · {(sel1.face.nativePlaneName ?? sel1.face.name).replace(/#(\d+)/g, ' · part $1')}{faces > 1 ? ' — first selected face only' : ''}</div>
           <div className="kv">Type <b>{faceGeometry?.label}</b></div>
           {faceGeometry?.normal && <div className="kv">Normal <b>{faceGeometry.normal.map(v => String(Math.round(v * 1000) / 1000)).join(', ')}</b></div>}
           {(() => {
