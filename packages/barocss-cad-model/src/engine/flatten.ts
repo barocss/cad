@@ -273,7 +273,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'profile-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) };
     case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
-    case 'face-thread': case 'face-dome': case 'crush-rib': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
+    case 'face-thread': case 'face-dome': case 'crush-rib': case 'face-knurl': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
     case 'split-face': return {
       ...node,
       parent: ref(node.parent),

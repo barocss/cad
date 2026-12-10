@@ -39,6 +39,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'face-thread',
   'face-dome',
   'crush-rib',
+  'face-knurl',
   'blind-drill-hole',
   'draft',
   'chamfer',

@@ -56,6 +56,7 @@ import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-c
 import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } from '../features/surface-emboss.js';
 import type { FaceDomeDirection, FaceDomeReport, FaceDomeShape } from '../features/face-dome.js';
 import type { CrushRibProfile, CrushRibReport } from '../features/crush-rib.js';
+import type { KnurlMode, KnurlPattern, KnurlReport } from '../features/face-knurl.js';
 import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
@@ -344,6 +345,20 @@ export type CadPartFeature = Base & (
     readonly length?: CadPartDim;
     readonly startOffset?: CadPartDim;
     readonly angle?: number;
+    readonly end?: '+' | '-';
+  }
+  /** DIN 82 machined cylindrical knurling (diamond, straight, or diagonal helical) on an external round face (#2802). */
+  | {
+    readonly kind: 'face-knurl';
+    readonly target: string;
+    readonly face: string;
+    readonly pattern?: KnurlPattern;
+    readonly mode?: KnurlMode;
+    readonly count?: number;
+    readonly depth?: CadPartDim;
+    readonly helixAngle?: number;
+    readonly length?: CadPartDim;
+    readonly startOffset?: CadPartDim;
     readonly end?: '+' | '-';
   }
   /**
@@ -1135,6 +1150,7 @@ export interface CadPartOutput {
   readonly thread?: CadPartThreadMetadata;
   readonly dome?: FaceDomeReport;
   readonly crushRib?: CrushRibReport;
+  readonly knurl?: KnurlReport;
   /** Non-fatal modeling diagnostics (e.g. a feature pattern whose copies miss the target solid). */
   readonly diagnostics?: readonly CadPartOutputDiagnostic[];
 }
@@ -1242,6 +1258,7 @@ export interface Part {
   readonly thread?: CadPartThreadMetadata;
   readonly dome?: FaceDomeReport;
   readonly crushRib?: CrushRibReport;
+  readonly knurl?: KnurlReport;
   /** Internal patternable steps extracted by feature builders (holes, blind drills, ribs, reliefs, enclosure features). */
   readonly patternSteps?: readonly PatternStep[];
   /** Internal coaxial drill axis used to bundle coaxial counterbores into hole pattern steps. */

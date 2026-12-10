@@ -5,6 +5,10 @@ import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../machine/thread-solid.js';
 import {
+  buildKnurlSleeveBrep, FaceKnurlError,
+  type KnurlMode, type KnurlPattern,
+} from '../features/face-knurl.js';
+import {
   buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
@@ -346,6 +350,151 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
         if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
         return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R) }] };
+      };
+    }
+    case 'face-knurl': {
+      const target = solids(f.target, 'target'), name = f.face;
+      if (typeof name !== 'string' || !name) fail('INPUT', 'face must name an external cylindrical face');
+      if (target.length !== 1) fail('REFERENCE', 'knurl one part at a time (name it as id/k)');
+      const pattern = (f.pattern ?? 'diamond') as KnurlPattern;
+      if (pattern !== 'diamond' && pattern !== 'straight' && pattern !== 'diagonal-right' && pattern !== 'diagonal-left') {
+        fail('PARAMETER', 'knurl pattern must be diamond, straight, diagonal-right, or diagonal-left');
+      }
+      const mode = (f.mode ?? 'raised') as KnurlMode;
+      if (mode !== 'raised' && mode !== 'cut') {
+        fail('PARAMETER', 'knurl mode must be raised or cut');
+      }
+      const count = f.count === undefined ? 24 : Number(f.count);
+      if (!Number.isInteger(count) || count < 8 || count > 64) {
+        fail('PARAMETER', 'knurl tooth count must be an integer between 8 and 64');
+      }
+      const depth = f.depth === undefined ? 0.6 : dim(f.depth as CadPartDim, 'depth', true);
+      const helixAngle = f.helixAngle === undefined ? 30 : Number(f.helixAngle);
+      if (!Number.isFinite(helixAngle) || helixAngle < 15 || helixAngle > 45) {
+        fail('PARAMETER', 'knurl helixAngle must be between 15 and 45 degrees');
+      }
+      const wantLen = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
+      const startOffset = f.startOffset === undefined ? 1.0 : dim(f.startOffset as CadPartDim, 'startOffset');
+      if (!Number.isFinite(startOffset) || startOffset < 0) {
+        fail('PARAMETER', 'knurl startOffset must be non-negative');
+      }
+      const end = (f.end ?? '+') as '+' | '-';
+      if (end !== '+' && end !== '-') fail('INPUT', "knurl end must be '+' or '-'");
+
+      return () => {
+        const source = target[0].solid;
+        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
+          fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet');
+        }
+        const brep = brepOf(target[0], at);
+        const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+        if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
+        const g = faceGeometry(group[0]);
+        if (g.kind !== 'cylinder') return fail('CAPABILITY', `[FACE_KNURL_FACE] ${name} is not a cylindrical face`);
+        if (g.out !== 1) return fail('CAPABILITY', `[FACE_KNURL_FACE] knurling requires an external cylindrical face, not an internal bore`);
+        for (const x of group.slice(1)) {
+          const h = faceGeometry(x);
+          if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
+            fail('CAPABILITY', `[FACE_KNURL_FACE] the faces named ${name} are not one cylinder`);
+          }
+        }
+
+        const loops = new Set(group.flatMap(x => x.loops));
+        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0);
+        const a = unit(g.a[k0] < 0 ? scale(g.a, -1) : g.a);
+        const R = g.r;
+        const points = new Map(brep.vertices.map(v => [v.id, v.point]));
+        const edges = new Map(brep.edges.map(e => [e.id, e]));
+        const own = brep.coedges.filter(c => loops.has(c.loop));
+        const tOf = (q: Point) => dot(sub(q, g.c), a);
+        const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
+        const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
+        const tol = 1e-7 * Math.max(1, R, L);
+        if (!(L > 1.2)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
+
+        // Leave a clean small axial inset when user leaves full-length default so sleeve caps don't sit coplanar with cylinder ends.
+        const effOffset = startOffset;
+        const maxAvail = L - effOffset;
+        if (!(maxAvail >= 1.0)) fail('PARAMETER', `startOffset (${effOffset} mm) leaves less than 1.0 mm on face length ${+L.toFixed(2)} mm`);
+        const span = wantLen !== null ? wantLen : Math.max(1.0, maxAvail - (effOffset > 0 ? Math.min(effOffset, maxAvail * 0.25) : 0.25));
+        if (effOffset + span > L + tol) {
+          fail('PARAMETER', `knurl startOffset (${effOffset} mm) + length (${span} mm) exceeds face length (${+L.toFixed(2)} mm)`);
+        }
+
+        let r0 = end === '+' ? t1 - effOffset - span : t0 + effOffset;
+        let r1 = end === '+' ? t1 - effOffset : t0 + effOffset + span;
+        // Keep a tiny non-coplanar margin from exact cylinder ends when touching t0/t1
+        const capEps = Math.min(0.05, (r1 - r0) * 0.02);
+        if (Math.abs(r0 - t0) < capEps) r0 = t0 + capEps;
+        if (Math.abs(t1 - r1) < capEps) r1 = t1 - capEps;
+        if (!(r1 - r0 >= 1.0)) fail('PARAMETER', 'knurled span must be at least 1.0 mm');
+
+        const e1 = Math.abs(a[2] - 1) <= 1e-15
+          ? [1, 0, 0] as Point
+          : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a));
+        const e2 = cross(a, e1);
+        const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
+        const o: Point = [g.c[0], g.c[1], g.c[2]];
+        const local = (s: Solid) => affine(s, m, o);
+        const ring = (outer: number, inner: number, lo: number, hi: number, tag: string) => local({
+          kind: 'upright',
+          solid: prismaticFromProfile({
+            outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }],
+            holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]],
+            height: hi - lo,
+            from: lo,
+            tag,
+          }),
+        });
+
+        const embed = Math.min(0.45, Math.max(0.18, depth * 0.45, R * 0.04));
+        const valleyR = mode === 'cut' ? R - depth : R;
+        const innerR = valleyR - embed;
+        if (!(innerR > 0.25)) {
+          fail('PARAMETER', `knurl depth (${depth} mm) is too deep for a Ø${+(2 * R).toFixed(2)} mm cylinder`);
+        }
+
+        let sleeveBrep: Brep;
+        try {
+          sleeveBrep = buildKnurlSleeveBrep({
+            id: at,
+            valleyRadius: valleyR,
+            innerRadius: innerR,
+            depth,
+            z0: r0,
+            z1: r1,
+            count,
+            pattern,
+            helixAngleDeg: helixAngle,
+          });
+        } catch (cause) {
+          if (cause instanceof FaceKnurlError) return fail(cause.refusal, cause.message);
+          throw cause;
+        }
+
+        const sleeveSolid = local({ kind: 'brep', brep: sleeveBrep });
+        const base = mode === 'cut'
+          ? boolean(source, ring(R + Math.max(0.5, depth), valleyR - 0.02, r0, r1, `${at}.recess`), 'difference', at)
+          : source;
+        const out = boolean(base, sleeveSolid, 'union', at);
+
+        return {
+          kind: 'solid',
+          parts: [{
+            solid: out,
+            knurl: {
+              pattern,
+              mode,
+              count,
+              depth,
+              helixAngle,
+              diameter: Number((2 * R).toFixed(4)),
+              length: Number((r1 - r0).toFixed(4)),
+              startOffset: effOffset,
+              end,
+            },
+          }],
+        };
       };
     }
     case 'face-dome': {

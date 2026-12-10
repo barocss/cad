@@ -171,6 +171,20 @@ const BLEND_SURFACE_CONTINUITY_OPTIONS = [
   { value: 'g0', label: 'G0 Position' },
 ] as const;
 const BLEND_SURFACE_TOGGLE_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
+const FACE_KNURL_PATTERN_OPTIONS = [
+  { value: 'diamond', label: 'Diamond (RGE)' },
+  { value: 'straight', label: 'Straight (RAA)' },
+  { value: 'diagonal-right', label: 'Diagonal R (RBL)' },
+  { value: 'diagonal-left', label: 'Diagonal L (RBR)' },
+] as const;
+const FACE_KNURL_MODE_OPTIONS = [
+  { value: 'raised', label: 'Raised (proud)' },
+  { value: 'cut', label: 'Cut (flush OD)' },
+] as const;
+const FACE_KNURL_END_OPTIONS = [
+  { value: '+', label: 'The + end' },
+  { value: '-', label: 'The − end' },
+] as const;
 const CRUSH_RIB_PROFILE_OPTIONS = [
   { value: 'pointed', label: 'Pointed (triangular)' },
   { value: 'flat', label: 'Flat (trapezoidal)' },
@@ -954,6 +968,39 @@ export function editFieldsCore(
       out.push({
         kind: 'choice', key: 'end', label: 'Entry end',
         options: CRUSH_RIB_END_OPTIONS,
+        get: ns => self<typeof node>(ns).end ?? '+',
+        set: (ns, v) => {
+          const next = { ...self<typeof node>(ns) };
+          if (v === '-') next.end = '-'; else delete next.end;
+          return replace(ns, i, next);
+        },
+      });
+      break;
+    case 'face-knurl':
+      out.push({
+        kind: 'choice', key: 'pattern', label: 'Pattern',
+        options: FACE_KNURL_PATTERN_OPTIONS,
+        get: ns => self<typeof node>(ns).pattern ?? 'diamond',
+        set: (ns, v) => replace(ns, i, { ...self<typeof node>(ns), pattern: (v === 'straight' || v === 'diagonal-right' || v === 'diagonal-left' ? v : 'diamond') }),
+      });
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Mode',
+        options: FACE_KNURL_MODE_OPTIONS,
+        get: ns => self<typeof node>(ns).mode ?? 'raised',
+        set: (ns, v) => replace(ns, i, { ...self<typeof node>(ns), mode: v === 'cut' ? 'cut' : 'raised' }),
+      });
+      number('count', 'Teeth', undefined, n => (n as typeof node).count ?? 24, (n, v) => ({ ...(n as typeof node), count: Math.max(8, Math.min(64, Math.round(v))) }), { min: 8, max: 64 });
+      number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth ?? 0.6), (n, depth) => ({ ...(n as typeof node), depth: Math.max(0.15, depth) }));
+      if ((node.pattern ?? 'diamond') !== 'straight') {
+        number('helixAngle', 'Helix angle', '°', n => (n as typeof node).helixAngle ?? 30, (n, v) => ({ ...(n as typeof node), helixAngle: Math.max(15, Math.min(45, v)) }), { min: 15, max: 45 });
+      }
+      number('len', 'Length (0: auto)', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? 0), (n, length) => {
+        const next = { ...(n as typeof node) }; if (length <= 0) delete next.length; else next.length = length; return next;
+      });
+      number('startOffset', 'Start offset', 'mm', (n, ctx) => ctx.num((n as typeof node).startOffset ?? 1), (n, startOffset) => ({ ...(n as typeof node), startOffset: Math.max(0, startOffset) }));
+      out.push({
+        kind: 'choice', key: 'end', label: 'From',
+        options: FACE_KNURL_END_OPTIONS,
         get: ns => self<typeof node>(ns).end ?? '+',
         set: (ns, v) => {
           const next = { ...self<typeof node>(ns) };

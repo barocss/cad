@@ -194,6 +194,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');
     case 'face-dome': return `${node.direction === 'concave' ? 'Dish' : 'Dome'} ${n(node.height)}${node.shape === 'spherical' ? ' · sph' : ''}`;
     case 'crush-rib': return `Crush rib ×${node.count ?? 3}${node.profile === 'flat' ? ' · flat' : ''}`;
+    case 'face-knurl': {
+      const pat = node.pattern === 'straight' ? 'straight' : node.pattern === 'diagonal-right' ? 'RBL' : node.pattern === 'diagonal-left' ? 'RBR' : 'diamond';
+      return `Knurl ${pat} · ${node.count ?? 24}T`;
+    }
     case 'split-face': return 'Split face';
     case 'thicken': {
       const labels = { sampled: 'Thicken', 'exact-planar': 'Exact planar Thicken', 'exact-cylinder': 'Exact cylinder Thicken' };
