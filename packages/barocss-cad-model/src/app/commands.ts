@@ -11,6 +11,7 @@ import { curveFeaturePatternProblem, eligibleCurvePatternPaths, type CurveFeatur
 import { profileCommands, type ExtrudeJoinEvidence } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
 import { defeatureCommand } from './defeatureCommand';
+import { splitLineCommand } from './splitLineCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
@@ -1112,6 +1113,7 @@ const allCommands: Command[] = [
   ...profileCommands,
   deleteFaceCommand,
   defeatureCommand,
+  splitLineCommand,
   replaceFaceCommand,
   pivotFaceCommand,
   ...sheetCommands,

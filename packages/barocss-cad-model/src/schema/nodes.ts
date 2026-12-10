@@ -556,6 +556,16 @@ export const DefeatureNodeSchema = NodeExtrasSchema.extend({
   removeBosses: z.union([z.boolean(), z.object({ maxDiameter: FiniteNumberSchema.optional() })]).optional(),
   keepFaces: z.array(z.string().min(1)).optional(),
 });
+export const SplitLineNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('split-line'),
+  parent: BodyRefSchema,
+  faces: z.array(z.string().min(1)).min(1),
+  mode: z.enum(['intersection', 'silhouette', 'projection']),
+  planeAxis: z.enum(['x', 'y', 'z']).optional(),
+  planeOffset: DimSchema.optional(),
+  pullAxis: z.enum(['x', 'y', 'z']).optional(),
+  sketch: z.number().int().nonnegative().optional(),
+});
 
 export const TransformFaceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('transform-face'),
@@ -1604,6 +1614,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
   DefeatureNodeSchema,
+  SplitLineNodeSchema,
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,

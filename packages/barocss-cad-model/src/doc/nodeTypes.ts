@@ -145,6 +145,16 @@ export interface DefeatureNode {
   removeBosses?: boolean | { maxDiameter?: number };
   keepFaces?: string[];
 }
+export interface SplitLineNode {
+  kind: 'split-line';
+  parent: BodyRef;
+  faces: string[];
+  mode: 'intersection' | 'silhouette' | 'projection';
+  planeAxis?: 'x' | 'y' | 'z';
+  planeOffset?: Dim;
+  pullAxis?: 'x' | 'y' | 'z';
+  sketch?: number;
+}
 export type TransformFaceNode = Extract<ModelNode, { kind: 'transform-face' }>;
 
 /** Injection-molded enclosure DFM feature nodes (#1195). */
@@ -1063,7 +1073,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode | SplitLineNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | CableGrommetNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {
