@@ -1,0 +1,153 @@
+// #2398 Wave 24 Item 2: Cycloidal Pin-Wheel Speed Reducer (Epitrochoid Profile & Multi-Roller Contact)
+
+export interface CycloidalDriveInput {
+  /** Number of cycloidal disc lobes z1 (equals reduction ratio i = z1; ring pin count z2 = z1 + 1). */
+  readonly lobeCount: number;
+  /** Ring pin-circle pitch radius R_p in mm. */
+  readonly pinCircleRadiusMm: number;
+  /** Eccentric crank offset e in mm. */
+  readonly eccentricityMm: number;
+  /** Fixed housing pin roller radius r_r in mm. */
+  readonly pinRollerRadiusMm: number;
+  /** Axial thickness b of a single cycloidal disc in mm. */
+  readonly discThicknessMm: number;
+  /** Output torque T_out transmitted by this disc in N*m. */
+  readonly outputTorqueNm: number;
+  /** Number of boundary profile sample points per revolution (default 360). */
+  readonly profileSampleCount?: number;
+  /** Steel Young's modulus E in MPa (default 207000 MPa). */
+  readonly elasticModulusMpa?: number;
+  /** Poisson's ratio nu (default 0.3). */
+  readonly poissonRatio?: number;
+}
+
+export interface CycloidalDriveResult {
+  readonly reductionRatio: number;
+  readonly ringPinCount: number;
+  /** Shortening / epitrochoid ratio K1 = e * z2 / Rp (must be < 1). */
+  readonly shorteningRatioK1: number;
+  readonly minConvexCurvatureRadiusMm: number;
+  readonly undercutFree: boolean;
+  readonly activePinCount: number;
+  readonly maxPinContactForceN: number;
+  readonly maxHertzContactStressMpa: number;
+  readonly maxPressureAngleDeg: number;
+  readonly discOuterRadiusMm: number;
+  readonly discRootRadiusMm: number;
+  readonly profilePointsMm: readonly (readonly [number, number])[];
+}
+
+/**
+ * Generates an exact equidistant curtate epitrochoid cycloidal disc profile and evaluates
+ * undercut/cusp safety, simultaneous multi-roller torque load sharing (Malhotra), and
+ * peak Hertzian line-contact stress.
+ */
+export function analyzeCycloidalDrive(
+  input: CycloidalDriveInput,
+): CycloidalDriveResult {
+  const z1 = Math.round(input.lobeCount);
+  const Rp = input.pinCircleRadiusMm;
+  const e = input.eccentricityMm;
+  const rr = input.pinRollerRadiusMm;
+  const b = input.discThicknessMm;
+
+  if (z1 < 3) throw new Error('lobeCount z1 must be >= 3.');
+  if (Rp <= 0 || e <= 0 || rr <= 0 || b <= 0 || input.outputTorqueNm < 0) {
+    throw new Error('Pin circle radius, eccentricity, roller radius, and thickness must be positive.');
+  }
+  const z2 = z1 + 1;
+  const K1 = (e * z2) / Rp;
+  const samples = Math.max(72, Math.round(input.profileSampleCount ?? 360));
+  const E = input.elasticModulusMpa ?? 207_000;
+  const nu = input.poissonRatio ?? 0.3;
+
+  const profilePointsMm: [number, number][] = [];
+  let minConvexRadius = Infinity;
+  let maxPressureAngleRad = 0;
+  let maxRadius = 0;
+  let minRadius = Infinity;
+
+  for (let i = 0; i < samples; i++) {
+    const th = (2 * Math.PI * i) / samples;
+    const phi = z1 * th;
+
+    // Contact pressure angle psi(theta)
+    const psi = Math.atan2(Math.sin(phi), 1 / K1 - Math.cos(phi));
+    if (Math.abs(psi) > maxPressureAngleRad) {
+      maxPressureAngleRad = Math.abs(psi);
+    }
+
+    // Exact equidistant curtate epitrochoid point
+    const x = Rp * Math.cos(th) - rr * Math.cos(th + psi) - e * Math.cos(z2 * th);
+    const y = Rp * Math.sin(th) - rr * Math.sin(th + psi) - e * Math.sin(z2 * th);
+    profilePointsMm.push([x, y]);
+
+    const r = Math.hypot(x, y);
+    if (r > maxRadius) maxRadius = r;
+    if (r < minRadius) minRadius = r;
+
+    // Exact base epitrochoid analytical curvature for undercut check:
+    // X(th) = Rp*cos(th) - e*cos(z2*th), Y(th) = Rp*sin(th) - e*sin(z2*th)
+    const xp = -Rp * Math.sin(th) + e * z2 * Math.sin(z2 * th);
+    const yp = Rp * Math.cos(th) - e * z2 * Math.cos(z2 * th);
+    const xpp = -Rp * Math.cos(th) + e * z2 * z2 * Math.cos(z2 * th);
+    const ypp = -Rp * Math.sin(th) + e * z2 * z2 * Math.sin(z2 * th);
+    const speedSq = xp * xp + yp * yp;
+    const cross = xp * ypp - yp * xpp;
+    // Outward convex curvature has cross > 0; inward offset by rr forms a cusp if R_base <= rr
+    if (cross > 1e-12) {
+      const rhoBase = Math.pow(speedSq, 1.5) / cross;
+      if (rhoBase < minConvexRadius) {
+        minConvexRadius = rhoBase;
+      }
+    }
+  }
+
+  const undercutFree = K1 < 1.0 && minConvexRadius > rr;
+
+  // Simultaneous multi-roller load sharing across active half of z2 pins (Malhotra model):
+  // Instantaneous torque arm of pin k at angle phi_k = 2*pi*k/z2 is l_k = Rp * sin(psi_k)
+  // Wait: exact lever arm from disc center to contact normal line is:
+  // l_k = e * z1 * sin(phi_k) / sqrt(1 + K1^2 - 2*K1*cos(phi_k))
+  const armsMm: number[] = [];
+  let sumArmSqMm2 = 0;
+  let maxArmMm = 0;
+  for (let k = 0; k < z2; k++) {
+    const phi = (2 * Math.PI * k) / z2;
+    const sinPhi = Math.sin(phi);
+    if (sinPhi > 1e-9) {
+      const denom = Math.sqrt(Math.max(1e-12, 1 + K1 * K1 - 2 * K1 * Math.cos(phi)));
+      const arm = (e * z1 * sinPhi) / denom;
+      armsMm.push(arm);
+      sumArmSqMm2 += arm * arm;
+      if (arm > maxArmMm) maxArmMm = arm;
+    }
+  }
+
+  const torqueNmm = input.outputTorqueNm * 1000;
+  const maxPinContactForceN = sumArmSqMm2 > 0 ? (torqueNmm * maxArmMm) / sumArmSqMm2 : 0;
+
+  // Hertzian line-contact stress at worst-case convex flank curvature (R_disc = max(rr*0.2, minConvexRadius - rr))
+  const eStar = E / (2 * (1 - nu * nu));
+  const rhoDisc = Math.max(rr * 0.25, minConvexRadius - rr);
+  const invReq = 1 / rr + 1 / rhoDisc;
+  const maxHertzContactStressMpa =
+    maxPinContactForceN > 0
+      ? Math.sqrt((maxPinContactForceN * eStar * invReq) / (Math.PI * b))
+      : 0;
+
+  return {
+    reductionRatio: z1,
+    ringPinCount: z2,
+    shorteningRatioK1: K1,
+    minConvexCurvatureRadiusMm: minConvexRadius,
+    undercutFree,
+    activePinCount: armsMm.length,
+    maxPinContactForceN,
+    maxHertzContactStressMpa,
+    maxPressureAngleDeg: (maxPressureAngleRad * 180) / Math.PI,
+    discOuterRadiusMm: maxRadius,
+    discRootRadiusMm: minRadius,
+    profilePointsMm,
+  };
+}

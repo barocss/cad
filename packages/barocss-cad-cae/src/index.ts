@@ -471,3 +471,5 @@ export {
 } from './analysis/fem-cantilever-validation.js';
 
 export * from './multiphysics.js';
+
+export * from './mechanical.js';

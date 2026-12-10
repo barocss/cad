@@ -1,0 +1,327 @@
+// Wave 10 Item 1 (#2304): Lamé Thick-Walled Cylinder, Interference Shrink-Fit Assembly
+// & ASME BPVC Section VIII Div. 1 Pressure Vessel Shell/Head Calculator.
+//
+// Benchmarks Autodesk Inventor Design Accelerator Press-Fit, Roark's Formulas & ASME BPVC Sec VIII.
+
+export interface PressFitMaterialSpec {
+  readonly name?: string;
+  /** Elastic modulus E in MPa. */
+  readonly elasticModulusMPa: number;
+  /** Poisson's ratio nu. */
+  readonly poissonsRatio: number;
+  /** Yield strength Sy in MPa. */
+  readonly yieldStrengthMPa: number;
+  /** Coefficient of linear thermal expansion alpha in 1/degC (e.g. 11.7e-6 steel, 23.6e-6 Al6061). */
+  readonly thermalExpansionPerC?: number;
+}
+
+export interface InterferenceShrinkFitSpec {
+  /** Nominal mating interface diameter d = 2*R in mm. */
+  readonly nominalDiameterMM: number;
+  /** Hub outer diameter Do = 2*ro in mm (> nominalDiameterMM). */
+  readonly hubOuterDiameterMM: number;
+  /** Shaft inner bore diameter di = 2*ri in mm (0 for solid shaft, default: 0). */
+  readonly shaftInnerDiameterMM?: number;
+  /** Axial engagement length L in mm. */
+  readonly engagementLengthMM: number;
+  /** Total diametral interference delta_d = d_shaft - d_hub in mm (> 0). */
+  readonly diametralInterferenceMM: number;
+  readonly shaftMaterial: PressFitMaterialSpec;
+  readonly hubMaterial: PressFitMaterialSpec;
+  /** Friction coefficient for holding torque & axial slip capacity (default: 0.15). */
+  readonly slipFrictionMu?: number;
+  /** Friction coefficient during hydraulic/arbor press assembly (default: 0.12). */
+  readonly pressFrictionMu?: number;
+  /** Extra diametral drop-in clearance for thermal shrink-fit heating calculation (default: 0.05 mm). */
+  readonly shrinkAssemblyClearanceMM?: number;
+  /** Ambient room temperature in degC (default: 20). */
+  readonly ambientTempC?: number;
+}
+
+export interface InterferenceShrinkFitResult {
+  /** Interface radial contact pressure p in MPa. */
+  readonly interfacePressureMPa: number;
+  /** Hub bore stresses (critical hub location). */
+  readonly hubBoreRadialStressMPa: number;
+  readonly hubBoreHoopStressMPa: number;
+  readonly hubOuterHoopStressMPa: number;
+  readonly hubMaxVonMisesMPa: number;
+  readonly hubYieldSafetyFactor: number;
+  /** Hub outer diameter radial growth delta_ro in mm. */
+  readonly hubOuterRadialExpansionMM: number;
+  /** Shaft stresses (inner bore for hollow shaft, uniform for solid shaft). */
+  readonly shaftInterfaceRadialStressMPa: number;
+  readonly shaftMaxCompressiveHoopMPa: number;
+  readonly shaftMaxVonMisesMPa: number;
+  readonly shaftYieldSafetyFactor: number;
+  /** Maximum transmissible friction slip torque T_slip in N*m. */
+  readonly slipTorqueCapacityNm: number;
+  /** Maximum axial holding force F_axial in N (using slipFrictionMu). */
+  readonly axialHoldingForceN: number;
+  /** Required axial hydraulic press-fit assembly force F_press in N (using pressFrictionMu). */
+  readonly assemblyPressForceN: number;
+  /** Minimum hub temperature rise deltaT (degC) and target oven temp (degC) for thermal shrink fit. */
+  readonly shrinkFitDeltaTC: number;
+  readonly shrinkFitTargetTempC: number;
+  readonly passesYieldChecks: boolean;
+}
+
+function vonMises3D(s1: number, s2: number, s3: number): number {
+  const d12 = s1 - s2;
+  const d23 = s2 - s3;
+  const d31 = s3 - s1;
+  return Math.sqrt(0.5 * (d12 * d12 + d23 * d23 + d31 * d31));
+}
+
+/**
+ * Computes exact Lamé interference shrink-fit pressure, hub & shaft triaxial/von Mises stresses,
+ * press-fit assembly force, slip torque capacity, and thermal shrink-fit heating temperature.
+ */
+export function analyzeInterferenceShrinkFit(
+  spec: InterferenceShrinkFitSpec,
+): InterferenceShrinkFitResult {
+  const R = spec.nominalDiameterMM * 0.5;
+  const ro = spec.hubOuterDiameterMM * 0.5;
+  const ri = Math.max(0, (spec.shaftInnerDiameterMM ?? 0) * 0.5);
+  const L = spec.engagementLengthMM;
+  const deltaR = spec.diametralInterferenceMM * 0.5;
+
+  if (!(R > 0) || !(ro > R) || !(ri < R) || !(L > 0) || !(deltaR > 0)) {
+    throw new Error('Invalid shrink-fit geometry: require 0 <= ri < R < ro, L > 0, and diametralInterferenceMM > 0.');
+  }
+
+  const Eo = spec.hubMaterial.elasticModulusMPa;
+  const nuo = spec.hubMaterial.poissonsRatio;
+  const Ei = spec.shaftMaterial.elasticModulusMPa;
+  const nui = spec.shaftMaterial.poissonsRatio;
+
+  const ro2 = ro * ro;
+  const R2 = R * R;
+  const ri2 = ri * ri;
+
+  // Exact Shigley Eq. 3-56 Lamé compliance factors
+  const hubFactor = ((ro2 + R2) / (ro2 - R2) + nuo) / Eo;
+  const shaftFactor = ((R2 + ri2) / (R2 - ri2) - nui) / Ei;
+  const p = deltaR / (R * (hubFactor + shaftFactor));
+
+  // Hub stresses (plane stress: sigma_z = 0)
+  const hubBoreRadial = -p;
+  const hubBoreHoop = p * ((ro2 + R2) / (ro2 - R2));
+  const hubOuterHoop = p * ((2 * R2) / (ro2 - R2));
+  const hubMaxVonMises = vonMises3D(hubBoreHoop, hubBoreRadial, 0);
+  const hubYieldSafetyFactor = spec.hubMaterial.yieldStrengthMPa / hubMaxVonMises;
+
+  // Hub outer radial expansion u_r(ro) = (ro / Eo) * sigma_theta(ro)
+  const hubOuterRadialExpansionMM = (ro / Eo) * hubOuterHoop;
+
+  // Shaft stresses (external pressure p at R)
+  const shaftInterfaceRadial = -p;
+  const shaftMaxCompressiveHoop = ri > 1e-9 ? (-2 * p * R2) / (R2 - ri2) : -p;
+  const shaftMaxVonMises =
+    ri > 1e-9
+      ? Math.abs(shaftMaxCompressiveHoop) // at bore: sigma_r = 0, sigma_z = 0
+      : p; // solid shaft: sigma_r = sigma_theta = -p, sigma_z = 0 -> vm = p
+  const shaftYieldSafetyFactor = spec.shaftMaterial.yieldStrengthMPa / shaftMaxVonMises;
+
+  // Friction capacity & assembly press force
+  const muSlip = spec.slipFrictionMu ?? 0.15;
+  const muPress = spec.pressFrictionMu ?? 0.12;
+  const contactAreaMM2 = 2 * Math.PI * R * L;
+  const normalForceN = p * contactAreaMM2;
+  const axialHoldingForceN = muSlip * normalForceN;
+  const assemblyPressForceN = muPress * normalForceN;
+  const slipTorqueCapacityNm = (axialHoldingForceN * R) / 1000;
+
+  // Thermal shrink-fit oven heating delta-T for hub
+  const alphaHub = spec.hubMaterial.thermalExpansionPerC ?? 11.7e-6;
+  const clearance = Math.max(0, spec.shrinkAssemblyClearanceMM ?? 0.05);
+  const ambient = spec.ambientTempC ?? 20;
+  const shrinkFitDeltaTC = (spec.diametralInterferenceMM + clearance) / (alphaHub * spec.nominalDiameterMM);
+  const shrinkFitTargetTempC = ambient + shrinkFitDeltaTC;
+
+  return {
+    interfacePressureMPa: p,
+    hubBoreRadialStressMPa: hubBoreRadial,
+    hubBoreHoopStressMPa: hubBoreHoop,
+    hubOuterHoopStressMPa: hubOuterHoop,
+    hubMaxVonMisesMPa: hubMaxVonMises,
+    hubYieldSafetyFactor,
+    hubOuterRadialExpansionMM,
+    shaftInterfaceRadialStressMPa: shaftInterfaceRadial,
+    shaftMaxCompressiveHoopMPa: shaftMaxCompressiveHoop,
+    shaftMaxVonMisesMPa: shaftMaxVonMises,
+    shaftYieldSafetyFactor,
+    slipTorqueCapacityNm,
+    axialHoldingForceN,
+    assemblyPressForceN,
+    shrinkFitDeltaTC,
+    shrinkFitTargetTempC,
+    passesYieldChecks: hubYieldSafetyFactor >= 1.0 && shaftYieldSafetyFactor >= 1.0,
+  };
+}
+
+export type PressureVesselGeometryKind =
+  | 'cylindrical-shell'
+  | 'spherical-shell'
+  | 'hemispherical-head'
+  | 'ellipsoidal-2to1-head'
+  | 'torispherical-fd-head';
+
+export interface PressureVesselSpec {
+  readonly geometry: PressureVesselGeometryKind;
+  /** Inside diameter Di in mm. */
+  readonly insideDiameterMM: number;
+  /** Actual nominal wall thickness t in mm. */
+  readonly wallThicknessMM: number;
+  /** Internal gauge design pressure Pi in MPa (default: 0). */
+  readonly internalPressureMPa: number;
+  /** External pressure Po in MPa (default: 0). */
+  readonly externalPressureMPa?: number;
+  /** ASME Section II allowable design stress S in MPa (or yieldStrengthMPa for yield SF). */
+  readonly allowableStressMPa: number;
+  /** Optional material yield strength Sy in MPa for Lamé von Mises yield check (defaults to 1.5 * S). */
+  readonly yieldStrengthMPa?: number;
+  /** Weld joint efficiency E in (0, 1] (default: 1.0 full RT; 0.85 spot RT; 0.70 no RT). */
+  readonly weldJointEfficiency?: number;
+  /** Corrosion allowance CA in mm (default: 0). */
+  readonly corrosionAllowanceMM?: number;
+  /** True for closed-end cylindrical vessel (adds longitudinal stress sigma_z, default: true). */
+  readonly closedEnds?: boolean;
+}
+
+export interface PressureVesselResult {
+  readonly geometry: PressureVesselGeometryKind;
+  /** Corroded effective wall thickness t_eff = t - CA (mm). */
+  readonly effectiveWallThicknessMM: number;
+  /** Radius-to-thickness ratio Ri / t_eff (> 10 = thin-walled regime, <= 10 = thick-walled Lamé regime). */
+  readonly radiusToThicknessRatio: number;
+  readonly isThinWalled: boolean;
+  /** Exact Lamé stresses at inner surface (for cylindrical/spherical shells) in MPa. */
+  readonly innerRadialStressMPa: number;
+  readonly innerHoopStressMPa: number;
+  readonly innerAxialStressMPa: number;
+  readonly innerVonMisesMPa: number;
+  /** Exact Lamé stresses at outer surface in MPa. */
+  readonly outerHoopStressMPa: number;
+  readonly outerVonMisesMPa: number;
+  /** ASME BPVC Section VIII Div. 1 minimum required thickness (including corrosion allowance) in mm. */
+  readonly asmeRequiredThicknessMM: number;
+  /** ASME BPVC Section VIII Div. 1 Maximum Allowable Working Pressure (MAWP) in MPa. */
+  readonly asmeMawpMPa: number;
+  /** ASME code pressure margin = MAWP / internalPressureMPa. */
+  readonly asmeMarginFactor: number;
+  /** Lamé von Mises yield safety factor = Sy / max(innerVonMises, outerVonMises). */
+  readonly lameYieldSafetyFactor: number;
+  readonly passesAsmeCode: boolean;
+}
+
+/**
+ * Evaluates exact Lamé thick-walled/thin-walled pressure vessel stresses AND ASME BPVC
+ * Section VIII Division 1 (UG-27 / UG-32) minimum required wall thickness and MAWP.
+ */
+export function analyzePressureVessel(spec: PressureVesselSpec): PressureVesselResult {
+  const Di = spec.insideDiameterMM;
+  const Ri = Di * 0.5;
+  const ca = Math.max(0, spec.corrosionAllowanceMM ?? 0);
+  const tEff = spec.wallThicknessMM - ca;
+  if (!(Di > 0) || !(tEff > 0)) {
+    throw new Error('Pressure vessel requires positive insideDiameterMM and wallThicknessMM > corrosionAllowanceMM.');
+  }
+
+  const Pi = Math.max(0, spec.internalPressureMPa);
+  const Po = Math.max(0, spec.externalPressureMPa ?? 0);
+  const S = spec.allowableStressMPa;
+  const Sy = spec.yieldStrengthMPa ?? S * 1.5;
+  const E = Math.min(1.0, Math.max(0.1, spec.weldJointEfficiency ?? 1.0));
+  if (!(S > 0)) throw new Error('allowableStressMPa must be positive.');
+
+  const ro = Ri + tEff;
+  const radiusToThicknessRatio = Ri / tEff;
+  const isThinWalled = radiusToThicknessRatio > 10;
+
+  // 1. ASME BPVC Section VIII Division 1 required thickness (UG-27 & UG-32) & MAWP
+  let tReqNet: number;
+  let mawp: number;
+
+  if (spec.geometry === 'cylindrical-shell') {
+    // UG-27(c)(1) circumferential stress (governs over longitudinal)
+    const denom = S * E - 0.6 * Pi;
+    tReqNet = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
+    mawp = (S * E * tEff) / (Ri + 0.6 * tEff);
+  } else if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
+    // UG-27(d) / UG-32(f)
+    const denom = 2 * S * E - 0.2 * Pi;
+    tReqNet = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
+    mawp = (2 * S * E * tEff) / (Ri + 0.2 * tEff);
+  } else if (spec.geometry === 'ellipsoidal-2to1-head') {
+    // UG-32(d) standard 2:1 ellipsoidal head
+    const denom = 2 * S * E - 0.2 * Pi;
+    tReqNet = denom > 1e-9 ? (Pi * Di) / denom : Infinity;
+    mawp = (2 * S * E * tEff) / (Di + 0.2 * tEff);
+  } else {
+    // UG-32(e) standard ASME F&D torispherical head (crown radius L = Di, knuckle r = 0.06*Di)
+    const denom = S * E - 0.1 * Pi;
+    tReqNet = denom > 1e-9 ? (0.885 * Pi * Di) / denom : Infinity;
+    mawp = (S * E * tEff) / (0.885 * Di + 0.1 * tEff);
+  }
+  const asmeRequiredThicknessMM = tReqNet + ca;
+  const asmeMarginFactor = Pi > 1e-12 ? mawp / Pi : Infinity;
+
+  // 2. Exact Lamé thick-walled stresses (cylindrical or spherical; ellipsoidal/torispherical use peak knuckle stress)
+  let innerRadial = -Pi;
+  let innerHoop: number;
+  let innerAxial: number;
+  let outerHoop: number;
+  let outerAxial: number;
+
+  if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
+    const ri3 = Ri * Ri * Ri;
+    const ro3 = ro * ro * ro;
+    const d3 = ro3 - ri3;
+    innerHoop = (Pi * (ro3 + 2 * ri3) - 3 * Po * ro3) / (2 * d3);
+    innerAxial = innerHoop;
+    outerHoop = (3 * Pi * ri3 - Po * (2 * ro3 + ri3)) / (2 * d3);
+    outerAxial = outerHoop;
+  } else if (spec.geometry === 'cylindrical-shell') {
+    const ri2 = Ri * Ri;
+    const ro2 = ro * ro;
+    const d2 = ro2 - ri2;
+    innerHoop = (Pi * (ro2 + ri2) - 2 * Po * ro2) / d2;
+    outerHoop = (2 * Pi * ri2 - Po * (ro2 + ri2)) / d2;
+    const axial = spec.closedEnds !== false ? (Pi * ri2 - Po * ro2) / d2 : 0;
+    innerAxial = axial;
+    outerAxial = axial;
+  } else {
+    // Ellipsoidal / torispherical head peak membrane stress factor (K=1.0 for 2:1 ellipsoidal, M=1.77 for F&D)
+    const shapeFactor = spec.geometry === 'ellipsoidal-2to1-head' ? 1.0 : 1.77;
+    const mem = (shapeFactor * (Pi - Po) * Ri) / tEff;
+    innerHoop = mem;
+    innerAxial = mem * 0.5;
+    outerHoop = mem;
+    outerAxial = mem * 0.5;
+    innerRadial = -Pi;
+  }
+
+  const innerVonMises = vonMises3D(innerHoop, innerAxial, innerRadial);
+  const outerVonMises = vonMises3D(outerHoop, outerAxial, -Po);
+  const maxVm = Math.max(innerVonMises, outerVonMises);
+  const lameYieldSafetyFactor = maxVm > 1e-12 ? Sy / maxVm : Infinity;
+
+  return {
+    geometry: spec.geometry,
+    effectiveWallThicknessMM: tEff,
+    radiusToThicknessRatio,
+    isThinWalled,
+    innerRadialStressMPa: innerRadial,
+    innerHoopStressMPa: innerHoop,
+    innerAxialStressMPa: innerAxial,
+    innerVonMisesMPa: innerVonMises,
+    outerHoopStressMPa: outerHoop,
+    outerVonMisesMPa: outerVonMises,
+    asmeRequiredThicknessMM,
+    asmeMawpMPa: mawp,
+    asmeMarginFactor,
+    lameYieldSafetyFactor,
+    passesAsmeCode: spec.wallThicknessMM >= asmeRequiredThicknessMM - 1e-9,
+  };
+}

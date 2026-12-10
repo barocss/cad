@@ -57,6 +57,10 @@
     "./multiphysics": {
       "types": "./src/multiphysics.ts",
       "import": "./src/multiphysics.ts"
+    },
+    "./mechanical": {
+      "types": "./src/mechanical.ts",
+      "import": "./src/mechanical.ts"
     }
   },
   "publishConfig": {
@@ -103,6 +107,10 @@
       "./multiphysics": {
         "types": "./dist/multiphysics.d.ts",
         "import": "./dist/multiphysics.js"
+      },
+      "./mechanical": {
+        "types": "./dist/mechanical.d.ts",
+        "import": "./dist/mechanical.js"
       }
     }
   },
