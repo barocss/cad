@@ -156,6 +156,10 @@ jobs:
   test-projection:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -166,7 +170,5 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Run lightweight projection tests in parallel
-        run: TEST_CONCURRENCY=4 pnpm --filter @barocss/cad-projection test -- --exclude-group=heavy
-      - name: Run heavy assembly projection tests sequentially
-        run: TEST_CONCURRENCY=1 pnpm --filter @barocss/cad-projection test -- --group=heavy
+      - name: Run cad-projection test shard ${{ matrix.shard }}/2
+        run: TEST_CONCURRENCY=2 pnpm --filter @barocss/cad-projection test -- --shard=${{ matrix.shard }}/2
