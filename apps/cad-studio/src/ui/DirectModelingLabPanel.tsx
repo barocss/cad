@@ -28,6 +28,7 @@ import {
   runFreezeHistory,
   runPromoteDirectNode,
 } from './directHistoryBridgePanelModel';
+import { FacetCsgClearanceSection } from './FacetCsgClearanceSection';
 import { RectangularReliefSection } from './RectangularReliefSection';
 
 export interface DirectModelingLabPanelProps {
@@ -35,7 +36,7 @@ export interface DirectModelingLabPanelProps {
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type DirectLabTab = 'hybrid-bridge' | 'relief' | 'auto-reblend';
+type DirectLabTab = 'hybrid-bridge' | 'relief' | 'auto-reblend' | 'facet-csg';
 
 export function DirectModelingLabPanel({ doc, onCommit }: DirectModelingLabPanelProps) {
   const [tab, setTab] = useState<DirectLabTab>('hybrid-bridge');
@@ -155,9 +156,18 @@ export function DirectModelingLabPanel({ doc, onCommit }: DirectModelingLabPanel
         >
           Reblend
         </DockTab>
+        <DockTab
+          active={tab === 'facet-csg'}
+          onClick={() => setTab('facet-csg')}
+          cadTabId="direct-facet-csg"
+        >
+          Mesh CSG
+        </DockTab>
       </DockTabs>
 
-      {tab === 'hybrid-bridge' ? (
+      {tab === 'facet-csg' ? (
+        <FacetCsgClearanceSection onCommit={onCommit} />
+      ) : tab === 'hybrid-bridge' ? (
         <div className="flex flex-col gap-2.5">
           <InspectorSection
             title="Live Model History"
