@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeCriticalShieldsParameter,
+  analyzeSedimentTransportShields,
+  type SedimentTransportRegime,
+  type SedimentTransportInput,
+  type SedimentTransportResult,
+} from './analysis/sediment-transport-shields.js';
