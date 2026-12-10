@@ -28,13 +28,14 @@ import {
   runFreezeHistory,
   runPromoteDirectNode,
 } from './directHistoryBridgePanelModel';
+import { RectangularReliefSection } from './RectangularReliefSection';
 
 export interface DirectModelingLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type DirectLabTab = 'hybrid-bridge' | 'auto-reblend';
+type DirectLabTab = 'hybrid-bridge' | 'relief' | 'auto-reblend';
 
 export function DirectModelingLabPanel({ doc, onCommit }: DirectModelingLabPanelProps) {
   const [tab, setTab] = useState<DirectLabTab>('hybrid-bridge');
@@ -138,14 +139,21 @@ export function DirectModelingLabPanel({ doc, onCommit }: DirectModelingLabPanel
           onClick={() => setTab('hybrid-bridge')}
           cadTabId="direct-hybrid-bridge"
         >
-          Hybrid History
+          Hybrid
+        </DockTab>
+        <DockTab
+          active={tab === 'relief'}
+          onClick={() => setTab('relief')}
+          cadTabId="direct-relief"
+        >
+          Relief
         </DockTab>
         <DockTab
           active={tab === 'auto-reblend'}
           onClick={() => setTab('auto-reblend')}
           cadTabId="direct-auto-reblend"
         >
-          Auto-Reblend Suite
+          Reblend
         </DockTab>
       </DockTabs>
 
@@ -302,6 +310,8 @@ export function DirectModelingLabPanel({ doc, onCommit }: DirectModelingLabPanel
             </div>
           )}
         </div>
+      ) : tab === 'relief' ? (
+        <RectangularReliefSection doc={doc} outputKey={outputKey} onCommit={onCommit} />
       ) : (
         <div className="flex flex-col gap-2">
           <InspectorSection title="Direct Modeling &amp; Auto-Reblend">
