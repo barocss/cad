@@ -1007,6 +1007,23 @@ export const sheetBridgeLanceCommand: Command = {
 
 const SHEET_KNOCKOUT_NO_FACE = no('Pick one planar skin face of a sheet-metal body.');
 
+const SHEET_CARD_GUIDE_STYLE_OPTIONS = [
+  { value: 'lanced', label: 'Lanced bridge rails' },
+  { value: 'embossed', label: 'Embossed sealed rails' },
+] as const;
+
+const SHEET_CARD_GUIDE_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: SHEET_CARD_GUIDE_STYLE_OPTIONS },
+  { key: 'length', label: 'Guide length', kind: 'mm', min: 10, max: 500, step: 2 },
+  { key: 'slotWidth', label: 'Card slot width', kind: 'mm', min: 0.8, max: 30, step: 0.2 },
+  { key: 'railHeight', label: 'Rail height', kind: 'mm', min: 1, max: 40, step: 0.5 },
+  { key: 'railWidth', label: 'Rail width', kind: 'mm', min: 1, max: 20, step: 0.5 },
+  { key: 'leadIn', label: 'Entry ramp', kind: 'mm', min: 0, max: 30, step: 0.5 },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'u', label: 'Centre U', kind: 'mm', step: 1 },
+  { key: 'v', label: 'Centre V', kind: 'mm', step: 1 },
+];
+
 const SHEET_KNOCKOUT_FIELDS: readonly Field[] = [
   { key: 'diameter', label: 'Diameter', kind: 'mm', min: 6, step: 1 },
   { key: 'outerDiameter', label: 'Outer Ø (0: single)', kind: 'mm', min: 0, step: 1 },
@@ -1096,6 +1113,97 @@ export const sheetKnockoutCommand: Command = {
       tabWidth,
       ...(angle !== 0 ? { angle } : {}),
       ...(depth > 0 ? { depth } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+/**
+ * Sheet-Metal Card Guide (#2824): twin parallel raised PCB / slide-panel guide rails (lanced or embossed).
+ */
+export const sheetCardGuideCommand: Command = {
+  id: 'sheet-card-guide', label: 'Card Guide', icon: 'cad-sheet-card-guide', group: 'modify',
+  keywords: 'sheet metal card guide pcb rail slide channel lanced embossed chassis forming tool',
+  hint: 'Form twin parallel raised PCB / slide-panel card guide rails (lanced bridge or sealed embossed) on a sheet-metal face',
+  available: ctx => sheetBeadPick(ctx) ? ok : SHEET_KNOCKOUT_NO_FACE,
+  fields: () => SHEET_CARD_GUIDE_FIELDS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const uv = p ? projectWorldToFaceUV(ctx.pick ?? p.face.centroid, p.face.normal).map(v => Math.round(v * 2) / 2) : [0, 0];
+    return {
+      style: 'lanced',
+      length: 36,
+      slotWidth: 2.2,
+      railHeight: 5,
+      railWidth: 3.5,
+      leadIn: 4,
+      angle: 0,
+      u: uv[0],
+      v: uv[1],
+    };
+  },
+  handles: (ctx, v): HandleSpec[] => {
+    const p = sheetBeadPick(ctx);
+    if (!p) return [];
+    const length = Number(v.length), slotWidth = Number(v.slotWidth), railHeight = Number(v.railHeight);
+    const u = Number(v.u), vv = Number(v.v), ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![length, slotWidth, railHeight, u, vv, ang].every(Number.isFinite)) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(p.face.normal);
+    const planeDist = dot(p.face.centroid, nAxis);
+    const c: Vec3 = [
+      u * uAxis[0] + vv * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + vv * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + vv * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cs + vAxis[0] * sn,
+      uAxis[1] * cs + vAxis[1] * sn,
+      uAxis[2] * cs + vAxis[2] * sn,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sn + vAxis[0] * cs,
+      -uAxis[1] * sn + vAxis[1] * cs,
+      -uAxis[2] * sn + vAxis[2] * cs,
+    ];
+    const railMidY = slotWidth / 2 + Number(v.railWidth ?? 3.5) / 2;
+    return [
+      { key: 'u', at: c, dir: uAxis, pair: { key: 'v', dir: vAxis } },
+      { key: 'length', at: add(c, scale(rotU, length / 2)), dir: rotU, scale: 2, min: 10, step: 2 },
+      { key: 'slotWidth', at: add(c, scale(rotV, slotWidth / 2)), dir: rotV, scale: 2, min: 0.8, step: 0.2 },
+      { key: 'railHeight', at: add(add(c, scale(rotV, railMidY)), scale(nAxis, railHeight)), dir: nAxis, min: 1, step: 0.5 },
+    ];
+  },
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? p.faceName : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const style = v.style === 'embossed' ? 'embossed' : 'lanced';
+    const length = Number(v.length);
+    const slotWidth = Number(v.slotWidth);
+    const railHeight = Number(v.railHeight);
+    const railWidth = Number(v.railWidth ?? 3.5);
+    const leadIn = Number(v.leadIn ?? 4);
+    const angle = Number(v.angle ?? 0);
+    const u = Number(v.u), vv = Number(v.v);
+    if (!(length > 0 && slotWidth > 0 && railHeight > 0 && railWidth > 0)) {
+      throw refusal('SHEET_VALUE', 'Give positive card guide length, slot width, rail height, and rail width.');
+    }
+    const node: ModelNode = {
+      kind: 'sheet-card-guide',
+      parent: refOf(p.body),
+      face: p.faceName,
+      center: [u, vv],
+      style,
+      length,
+      slotWidth,
+      railHeight,
+      railWidth,
+      leadIn,
+      ...(angle !== 0 ? { angle } : {}),
     };
     return withNode(ctx.doc, node);
   },
@@ -1712,4 +1820,4 @@ export const sheetLoftedFlangeCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetKnockoutCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetConvertCommand, sheetFlangeCommand, sheetBendCommand, sheetHemCommand, sheetJogCommand, sheetPathFlangeCommand, sheetGussetCommand, sheetLoftedFlangeCommand, sheetBeadCommand, sheetLouverCommand, sheetBridgeLanceCommand, sheetKnockoutCommand, sheetCardGuideCommand, sheetDimpleCommand, sheetPerforateCommand, sheetCornerReliefCommand];

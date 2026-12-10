@@ -866,6 +866,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
     };
+    case 'sheet-card-guide': return {
+      ...at,
+      kind: 'sheet-card-guide',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      ...(node.style !== undefined ? { style: node.style } : {}),
+      length: structuredClone(node.length),
+      slotWidth: structuredClone(node.slotWidth),
+      railHeight: structuredClone(node.railHeight),
+      ...(node.railWidth !== undefined ? { railWidth: structuredClone(node.railWidth) } : {}),
+      ...(node.leadIn !== undefined ? { leadIn: structuredClone(node.leadIn) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+    };
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',
