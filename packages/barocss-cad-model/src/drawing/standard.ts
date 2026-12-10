@@ -63,13 +63,18 @@ export function formatNumber(v: number, rule: StandardPreset['number'] = PLAIN.n
 const INCH_NUMBER: StandardPreset['number'] = { leadingZero: false, trailingZeros: 'keep' };
 export const INCH_DECIMALS = 3;
 const MM_PER_INCH = 25.4;
+const EMPTY_PRECISION: UnitPrecision = {};
+const FRAC_INVALID: FractionalInchResult = { ok: false, reason: 'invalid' };
+const FRAC_BELOW_GRID: FractionalInchResult = { ok: false, reason: 'below-grid' };
+const FRAC_ZERO: FractionalInchResult = { ok: true, text: '0' };
+const UNPRINTABLE_DEVIATION: Deviations = { upper: 'not printable', lower: 'not printable', printable: false, equal: false };
 
 /** The preset a drawing draws with: its standard's, with its units. With no units setting this is the standard's own preset, unchanged. */
 export function presetFor(s: UnitSettings): StandardPreset {
   const base = presetOf(s.standard);
   const fraction = inchFractionOk(s.inchFraction) ? s.inchFraction : undefined;
   if (s.units === undefined && !s.dual && !s.precision && fraction === undefined) return base;
-  return { ...base, units: s.units ?? 'mm', dual: s.dual === true, precision: s.precision ?? {}, ...(fraction !== undefined ? { inchFraction: fraction } : {}) };
+  return { ...base, units: s.units ?? 'mm', dual: s.dual === true, precision: s.precision ?? EMPTY_PRECISION, ...(fraction !== undefined ? { inchFraction: fraction } : {}) };
 }
 
 export type FractionalInchResult =
@@ -91,12 +96,12 @@ function gcdBigInt(a: bigint, b: bigint): bigint {
  */
 export function formatFractionalInch(mm: number, denominator: InchFractionDenominator): FractionalInchResult {
   if (typeof mm !== 'number' || !Number.isFinite(mm) || Math.abs(mm) > 1e15 || !inchFractionOk(denominator)) {
-    return { ok: false, reason: 'invalid' };
+    return FRAC_INVALID;
   }
-  if (mm === 0) return { ok: true, text: '0' };
-  if (Math.abs(mm) < MM_PER_INCH / (4 * denominator)) return { ok: false, reason: 'below-grid' };
+  if (mm === 0) return FRAC_ZERO;
+  if (Math.abs(mm) < MM_PER_INCH / (4 * denominator)) return FRAC_BELOW_GRID;
   const dv = decimalValue(mm);
-  if (dv.integer === 0n) return { ok: true, text: '0' };
+  if (dv.integer === 0n) return FRAC_ZERO;
   const neg = dv.integer < 0n;
   const absInt = neg ? -dv.integer : dv.integer;
   const D = BigInt(denominator);
@@ -105,7 +110,7 @@ export function formatFractionalInch(mm: number, denominator: InchFractionDenomi
   const q = num / den;
   const r = num % den;
   const ticks = 2n * r >= den ? q + 1n : q;
-  if (ticks === 0n) return { ok: false, reason: 'below-grid' };
+  if (ticks === 0n) return FRAC_BELOW_GRID;
   const whole = ticks / D;
   const rem = ticks % D;
   const sign = neg ? '-' : '';
@@ -202,7 +207,7 @@ export function deviationSet(list: readonly (readonly [number, number])[], p: St
   }
   return { digits, tight, nominal: nominalText, items: items.map(({ U, L, printable }, k) => printable
     ? { upper: deviationText(U, zones[k].upper === zones[k].lower ? 0 : zones[k].upperEntered, digits, lead, plain), lower: deviationText(L, zones[k].upper === zones[k].lower ? 0 : zones[k].lowerEntered, digits, lead, plain), printable: true, equal: U + L === 0n }
-    : { upper: 'not printable', lower: 'not printable', printable: false, equal: false }) };
+    : UNPRINTABLE_DEVIATION) };
 }
 export function deviationPair(upper: number, lower: number, p: StandardPreset, unit: DrawingUnits, nominal = 0): DeviationPair {
   const set = deviationSet([[upper, lower]], p, unit, nominal);

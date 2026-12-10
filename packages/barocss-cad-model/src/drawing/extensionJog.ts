@@ -31,6 +31,10 @@ export const MIN_EXTENSION_JOG_RUN = 6;
 const EXT_GAP = 1;
 const EXT_OVER = 2;
 const END_CLEAR = 1;
+const ERR_JOG_OFFSET_RANGE = { ok: false as const, reason: 'Extension jog offset is outside the supported range.' };
+const ERR_JOG_AT_RANGE = { ok: false as const, reason: 'Extension jog position is outside the supported range.' };
+const ERR_AXIS_DEGENERATE = { ok: false as const, reason: 'Dimension axis is degenerate.' };
+const ERR_JOG_TOO_SHORT = { ok: false as const, reason: 'Extension line is too short for a non-degenerate jog.' };
 
 export interface ExtensionJogGeometry {
   /** Five connected straight segments forming the jogged extension path from P0 to P5 (through Q). */
@@ -64,11 +68,11 @@ export function extensionJogGeometry(
   jog: LinearExtensionJog,
 ): ExtensionJogResult {
   if (!extensionJogOffsetOk(jog.offset)) {
-    return { ok: false, reason: 'Extension jog offset is outside the supported range.' };
+    return ERR_JOG_OFFSET_RANGE;
   }
   const at = jog.at ?? DEFAULT_EXTENSION_JOG_AT;
   if (!extensionJogAtOk(at)) {
-    return { ok: false, reason: 'Extension jog position is outside the supported range.' };
+    return ERR_JOG_AT_RANGE;
   }
   const out = sub2(Q, P);
   const len = Math.hypot(out[0], out[1]);
@@ -78,7 +82,7 @@ export function extensionJogGeometry(
   }
   const axisLen = Math.hypot(axis[0], axis[1]);
   if (!(axisLen > 1e-9)) {
-    return { ok: false, reason: 'Dimension axis is degenerate.' };
+    return ERR_AXIS_DEGENERATE;
   }
   const extDir: XY = [out[0] / len, out[1] / len];
   const lateralAxis: XY = [axis[0] / axisLen, axis[1] / axisLen];
@@ -90,7 +94,7 @@ export function extensionJogGeometry(
   const minStart = EXT_GAP + END_CLEAR;
   const maxStart = len - END_CLEAR - jogSpan;
   if (maxStart < minStart - 1e-9) {
-    return { ok: false, reason: 'Extension line is too short for a non-degenerate jog.' };
+    return ERR_JOG_TOO_SHORT;
   }
   const desiredCenter = EXT_GAP + usableRun * at;
   const start = Math.max(minStart, Math.min(maxStart, desiredCenter - jogSpan / 2));
