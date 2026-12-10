@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { FiveAxisRtcpDialect } from '@barocss/cad-cae';
 import type {
+  EdmWorkpieceMaterial,
   LaserCuttingMaterial,
   MachiningMaterialId,
+  NdtAcousticMaterial,
   TurningWorkpieceMaterialId,
 } from '@barocss/cad-cae/manufacturing';
 import type { BodyResult } from '@barocss/cad-model/engine';
@@ -32,12 +34,20 @@ import {
   runLaserOpticsCalc,
   runTurningOperationCalc,
 } from './manufactureTurningLaserModel';
+import {
+  EDM_MATERIAL_OPTIONS,
+  NDT_MATERIAL_OPTIONS,
+  ULTRASONIC_NDT_PRESETS,
+  WIRE_EDM_PRESETS,
+  runUltrasonicNdtCalc,
+  runWireEdmCalc,
+} from './manufactureEdmNdtModel';
 
 export interface ManufactureCamAdvancedPanelProps {
   bodies: readonly BodyResult[];
 }
 
-type CamAdvancedTab = 'cutting-physics' | 'lathe-laser' | 'fixture-5axis';
+type CamAdvancedTab = 'cutting-physics' | 'lathe-laser' | 'fixture-5axis' | 'edm-ndt';
 
 function downloadText(filename: string, text: string): void {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -70,6 +80,53 @@ export function ManufactureCamAdvancedPanel({ bodies }: ManufactureCamAdvancedPa
   const [laserThickMM, setLaserThickMM] = useState<number>(4.0);
   const [laserFocalMM, setLaserFocalMM] = useState<number>(125);
   const [laserBeamMM, setLaserBeamMM] = useState<number>(20);
+
+  // Wire EDM & Ultrasonic NDT inputs
+  const initEdm = WIRE_EDM_PRESETS[0];
+  const [edmPresetId, setEdmPresetId] = useState<string>(initEdm.id);
+  const [edmMaterial, setEdmMaterial] = useState<EdmWorkpieceMaterial>(initEdm.material);
+  const [edmThickMM, setEdmThickMM] = useState<number>(initEdm.workpieceThicknessMM);
+  const [edmWireMM, setEdmWireMM] = useState<number>(initEdm.wireDiameterMM);
+  const [edmCurrentA, setEdmCurrentA] = useState<number>(initEdm.peakCurrentA);
+  const [edmTonUs, setEdmTonUs] = useState<number>(initEdm.pulseOnUs);
+  const [edmToffUs, setEdmToffUs] = useState<number>(initEdm.pulseOffUs);
+  const [edmLenMM, setEdmLenMM] = useState<number>(initEdm.profileLengthMM);
+  const [edmTaperDeg, setEdmTaperDeg] = useState<number>(initEdm.taperAngleDeg);
+
+  const initNdt = ULTRASONIC_NDT_PRESETS[0];
+  const [ndtPresetId, setNdtPresetId] = useState<string>(initNdt.id);
+  const [ndtMaterial, setNdtMaterial] = useState<NdtAcousticMaterial>(initNdt.testMaterial);
+  const [ndtFreqMHz, setNdtFreqMHz] = useState<number>(initNdt.frequencyMHz);
+  const [ndtDiaMM, setNdtDiaMM] = useState<number>(initNdt.elementDiameterMM);
+  const [ndtWedgeDeg, setNdtWedgeDeg] = useState<number>(initNdt.wedgeIncidentAngleDeg);
+  const [ndtThickMM, setNdtThickMM] = useState<number>(initNdt.plateThicknessMM);
+  const [ndtFlawMM, setNdtFlawMM] = useState<number>(initNdt.flawSoundPathMM);
+
+  const applyEdmPreset = (id: string) => {
+    setEdmPresetId(id);
+    const p = WIRE_EDM_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setEdmMaterial(p.material);
+    setEdmThickMM(p.workpieceThicknessMM);
+    setEdmWireMM(p.wireDiameterMM);
+    setEdmCurrentA(p.peakCurrentA);
+    setEdmTonUs(p.pulseOnUs);
+    setEdmToffUs(p.pulseOffUs);
+    setEdmLenMM(p.profileLengthMM);
+    setEdmTaperDeg(p.taperAngleDeg);
+  };
+
+  const applyNdtPreset = (id: string) => {
+    setNdtPresetId(id);
+    const p = ULTRASONIC_NDT_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setNdtMaterial(p.testMaterial);
+    setNdtFreqMHz(p.frequencyMHz);
+    setNdtDiaMM(p.elementDiameterMM);
+    setNdtWedgeDeg(p.wedgeIncidentAngleDeg);
+    setNdtThickMM(p.plateThicknessMM);
+    setNdtFlawMM(p.flawSoundPathMM);
+  };
 
   const report = useMemo(
     () => evaluateStudioWorkholdingAndCam(bodies, dialect),
@@ -115,6 +172,38 @@ export function ManufactureCamAdvancedPanel({ bodies }: ManufactureCamAdvancedPa
     }
   }, [laserSourceId, laserMaterial, laserPowerW, laserThickMM, laserFocalMM, laserBeamMM]);
 
+  const edmResult = useMemo(() => {
+    try {
+      return runWireEdmCalc({
+        material: edmMaterial,
+        workpieceThicknessMM: edmThickMM,
+        wireDiameterMM: edmWireMM,
+        peakCurrentA: edmCurrentA,
+        pulseOnUs: edmTonUs,
+        pulseOffUs: edmToffUs,
+        profileLengthMM: edmLenMM,
+        taperAngleDeg: edmTaperDeg,
+      });
+    } catch {
+      return null;
+    }
+  }, [edmMaterial, edmThickMM, edmWireMM, edmCurrentA, edmTonUs, edmToffUs, edmLenMM, edmTaperDeg]);
+
+  const ndtResult = useMemo(() => {
+    try {
+      return runUltrasonicNdtCalc({
+        testMaterial: ndtMaterial,
+        frequencyMHz: ndtFreqMHz,
+        elementDiameterMM: ndtDiaMM,
+        wedgeIncidentAngleDeg: ndtWedgeDeg,
+        plateThicknessMM: ndtThickMM,
+        flawSoundPathMM: ndtFlawMM,
+      });
+    } catch {
+      return null;
+    }
+  }, [ndtMaterial, ndtFreqMHz, ndtDiaMM, ndtWedgeDeg, ndtThickMM, ndtFlawMM]);
+
   if (!report) return null;
 
   const updateCut = (patch: Partial<CuttingPhysicsInput>) => {
@@ -129,21 +218,28 @@ export function ManufactureCamAdvancedPanel({ bodies }: ManufactureCamAdvancedPa
           onClick={() => setTab('cutting-physics')}
           cadTabId="cam-cutting-physics"
         >
-          Milling
+          Mill
         </DockTab>
         <DockTab
           active={tab === 'lathe-laser'}
           onClick={() => setTab('lathe-laser')}
           cadTabId="cam-lathe-laser"
         >
-          Lathe &amp; Laser
+          Lathe
         </DockTab>
         <DockTab
           active={tab === 'fixture-5axis'}
           onClick={() => setTab('fixture-5axis')}
           cadTabId="cam-fixture-5axis"
         >
-          5-Axis · CMM
+          5-Axis
+        </DockTab>
+        <DockTab
+          active={tab === 'edm-ndt'}
+          onClick={() => setTab('edm-ndt')}
+          cadTabId="cam-edm-ndt"
+        >
+          EDM/NDT
         </DockTab>
       </DockTabs>
 
@@ -586,7 +682,7 @@ export function ManufactureCamAdvancedPanel({ bodies }: ManufactureCamAdvancedPa
             )}
           </InspectorSection>
         </div>
-      ) : (
+      ) : tab === 'fixture-5axis' ? (
         <InspectorSection title="Workholding · 5-Axis RTCP · CMM">
           <MetricGrid>
             <MetricCard
@@ -648,6 +744,268 @@ export function ManufactureCamAdvancedPanel({ bodies }: ManufactureCamAdvancedPa
             </Button>
           </div>
         </InspectorSection>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-mfg-edm-ndt="true">
+          <InspectorSection
+            title="Wire EDM 4-Axis Taper Planner"
+            meta={
+              edmResult ? (
+                <Badge
+                  variant={edmResult.wireBreakRisk ? 'destructive' : 'secondary'}
+                  className="font-mono text-[10px]"
+                >
+                  {edmResult.wireBreakRisk ? 'Wire Break Risk' : `Ra ${edmResult.estimatedRaUm.toFixed(2)} μm`}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                EDM Pass Preset
+                <NativeSelect
+                  aria-label="Wire EDM Preset"
+                  value={edmPresetId}
+                  onChange={(e) => applyEdmPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {WIRE_EDM_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Workpiece Material
+                <NativeSelect
+                  aria-label="Wire EDM Material"
+                  value={edmMaterial}
+                  onChange={(e) => setEdmMaterial(e.target.value as EdmWorkpieceMaterial)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {EDM_MATERIAL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Height (mm)
+                  <Input
+                    type="number"
+                    min="2"
+                    step="5"
+                    value={edmThickMM}
+                    onChange={(e) => setEdmThickMM(Math.max(2, Number(e.target.value) || 25))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wire Ø (mm)
+                  <Input
+                    type="number"
+                    min="0.05"
+                    step="0.05"
+                    value={edmWireMM}
+                    onChange={(e) => setEdmWireMM(Math.max(0.05, Number(e.target.value) || 0.25))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Taper (°)
+                  <Input
+                    type="number"
+                    min="0"
+                    max="45"
+                    step="1"
+                    value={edmTaperDeg}
+                    onChange={(e) => setEdmTaperDeg(Math.max(0, Math.min(45, Number(e.target.value) || 0)))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Ip (A)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="2"
+                    value={edmCurrentA}
+                    onChange={(e) => setEdmCurrentA(Math.max(1, Number(e.target.value) || 10))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Ton (μs)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={edmTonUs}
+                    onChange={(e) => setEdmTonUs(Math.max(1, Number(e.target.value) || 8))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Length (mm)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="20"
+                    value={edmLenMM}
+                    onChange={(e) => setEdmLenMM(Math.max(10, Number(e.target.value) || 120))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {edmResult && (
+              <MetricGrid>
+                <MetricCard
+                  label="Kerf / Offset"
+                  value={`${edmResult.kerfWidthMM.toFixed(3)} / ${edmResult.toolpathOffsetMM.toFixed(3)} mm`}
+                  wide
+                />
+                <MetricCard
+                  label="Areal Rate"
+                  value={`${edmResult.arealCuttingRateMM2PerMin.toFixed(0)} mm²/m`}
+                />
+                <MetricCard
+                  label="Cut Time"
+                  value={`${edmResult.estimatedCutTimeMin.toFixed(1)} min`}
+                />
+                <MetricCard
+                  label="UV Span"
+                  value={`${edmResult.totalUvSpanMM.toFixed(2)} mm`}
+                />
+                <MetricCard
+                  label="Wire SF"
+                  value={`${edmResult.wireSafetyFactor.toFixed(2)}×`}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="ASME Sec V Ultrasonic NDT"
+            meta={
+              ndtResult ? (
+                <Badge
+                  variant={ndtResult.pureShearZone || ndtResult.activeWaveMode === 'longitudinal' ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {ndtResult.activeWaveMode}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Probe Preset
+                <NativeSelect
+                  aria-label="Ultrasonic NDT Preset"
+                  value={ndtPresetId}
+                  onChange={(e) => applyNdtPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {ULTRASONIC_NDT_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Test Material
+                <NativeSelect
+                  aria-label="Ultrasonic NDT Material"
+                  value={ndtMaterial}
+                  onChange={(e) => setNdtMaterial(e.target.value as NdtAcousticMaterial)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {NDT_MATERIAL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Freq (MHz)
+                  <Input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={ndtFreqMHz}
+                    onChange={(e) => setNdtFreqMHz(Math.max(0.5, Number(e.target.value) || 4))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wedge (°)
+                  <Input
+                    type="number"
+                    min="0"
+                    max="80"
+                    step="2"
+                    value={ndtWedgeDeg}
+                    onChange={(e) => setNdtWedgeDeg(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Plate t (mm)
+                  <Input
+                    type="number"
+                    min="2"
+                    step="2"
+                    value={ndtThickMM}
+                    onChange={(e) => setNdtThickMM(Math.max(2, Number(e.target.value) || 20))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {ndtResult && (
+              <MetricGrid>
+                <MetricCard
+                  label="Refracted Beam"
+                  value={
+                    ndtResult.activeWaveMode === 'shear' && ndtResult.refractedShearAngleDeg !== null
+                      ? `${ndtResult.refractedShearAngleDeg.toFixed(1)}° Shear`
+                      : ndtResult.refractedLongitudinalAngleDeg !== null
+                        ? `${ndtResult.refractedLongitudinalAngleDeg.toFixed(1)}° Long.`
+                        : 'Surface Wave'
+                  }
+                />
+                <MetricCard
+                  label="Near-Field N"
+                  value={`${ndtResult.nearFieldLengthMM.toFixed(1)} mm`}
+                />
+                <MetricCard
+                  label="Half / Full Skip"
+                  value={
+                    ndtResult.halfSkipSurfaceMM !== null && ndtResult.fullSkipSurfaceMM !== null
+                      ? `${ndtResult.halfSkipSurfaceMM.toFixed(1)} / ${ndtResult.fullSkipSurfaceMM.toFixed(1)} mm`
+                      : '0° Straight'
+                  }
+                  wide
+                />
+                {ndtResult.flawLocation && (
+                  <MetricCard
+                    label={`Flaw (Leg ${ndtResult.flawLocation.legNumber})`}
+                    value={`Depth ${ndtResult.flawLocation.depthFromTopMM.toFixed(1)} mm · Surf ${ndtResult.flawLocation.surfaceDistanceMM.toFixed(1)} mm`}
+                    wide
+                  />
+                )}
+              </MetricGrid>
+            )}
+          </InspectorSection>
+        </div>
       )}
     </div>
   );
