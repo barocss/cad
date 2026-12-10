@@ -17,6 +17,7 @@ import { buildLobedKnob, type KnobPocketSide } from '../machine/lobed-knob.js';
 import { buildPipeFlange, type PipeFlangeStyle } from '../machine/pipe-flange.js';
 import { buildRatchetWheel, type RatchetHand } from '../machine/ratchet-wheel.js';
 import { buildGenevaWheel } from '../machine/geneva-wheel.js';
+import { buildHandwheel } from '../machine/handwheel.js';
 import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from './part-model.js';
@@ -430,6 +431,51 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             boreDiameter,
             keywayWidth,
             keywayDepth,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'handwheel': {
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const rimDiameter = f.rimDiameter === undefined ? 14 : dim(f.rimDiameter as CadPartDim, 'rimDiameter', true);
+      const spokeCount = f.spokeCount === undefined ? 3 : Number(f.spokeCount);
+      if (!Number.isInteger(spokeCount)) fail('PARAMETER', 'handwheel spokeCount must be an integer');
+      const spokeWidth = f.spokeWidth === undefined ? 10 : dim(f.spokeWidth as CadPartDim, 'spokeWidth', true);
+      const spokeThickness = f.spokeThickness === undefined ? 8 : dim(f.spokeThickness as CadPartDim, 'spokeThickness', true);
+      const hubDiameter = f.hubDiameter === undefined ? 28 : dim(f.hubDiameter as CadPartDim, 'hubDiameter', true);
+      const hubHeight = f.hubHeight === undefined ? 24 : dim(f.hubHeight as CadPartDim, 'hubHeight', true);
+      const boreDiameter = f.boreDiameter === undefined ? 12 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const keywayWidth = f.keywayWidth === undefined ? 0 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
+      const keywayDepth = f.keywayDepth === undefined ? 0 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');
+      const handleHeight = f.handleHeight === undefined ? 36 : dim(f.handleHeight as CadPartDim, 'handleHeight');
+      const handleDiameter = f.handleDiameter === undefined ? 14 : dim(f.handleDiameter as CadPartDim, 'handleDiameter', handleHeight > 0);
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'handwheel rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildHandwheel(
+          {
+            outerDiameter,
+            rimDiameter,
+            spokeCount,
+            spokeWidth,
+            spokeThickness,
+            hubDiameter,
+            hubHeight,
+            boreDiameter,
+            keywayWidth,
+            keywayDepth,
+            handleHeight,
+            handleDiameter,
           },
           at,
           fail,

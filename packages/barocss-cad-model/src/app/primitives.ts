@@ -355,6 +355,22 @@ const GENEVA_WHEEL_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const HANDWHEEL_FIELDS: readonly Field[] = [
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 40 },
+  { key: 'rimDiameter', label: 'Rim section Ø', kind: 'mm', min: 6 },
+  { key: 'spokeCount', label: 'Spokes', kind: 'count', min: 2, max: 6 },
+  { key: 'spokeWidth', label: 'Spoke width', kind: 'mm', min: 4 },
+  { key: 'spokeThickness', label: 'Spoke thickness', kind: 'mm', min: 3 },
+  { key: 'hubDiameter', label: 'Hub Ø', kind: 'mm', min: 12 },
+  { key: 'hubHeight', label: 'Hub height', kind: 'mm', min: 8 },
+  { key: 'boreDiameter', label: 'Bore Ø (0: solid)', kind: 'mm', min: 0 },
+  { key: 'keywayWidth', label: 'Keyway width', kind: 'mm', min: 0, step: 0.5, when: v => Number(v.boreDiameter ?? 0) > 0 },
+  { key: 'keywayDepth', label: 'Keyway depth', kind: 'mm', min: 0, step: 0.2, when: v => Number(v.boreDiameter ?? 0) > 0 && Number(v.keywayWidth ?? 0) > 0 },
+  { key: 'handleHeight', label: 'Handle height (0: none)', kind: 'mm', min: 0 },
+  { key: 'handleDiameter', label: 'Handle grip Ø', kind: 'mm', min: 6, when: v => Number(v.handleHeight ?? 0) > 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -868,6 +884,83 @@ export const primitives: Command[] = [
               ...(kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
             }
           : { boreDiameter: 0 }),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'handwheel',
+    label: 'Handwheel',
+    icon: 'cad-handwheel',
+    hint: 'A DIN 950 spoked machine handwheel with chamfered circular rim, 2–6 radial spokes, keyed hub, and optional revolving crank handle',
+    group: 'create',
+    keywords: 'handwheel din 950 spoked wheel crank handle valve leadscrew machine wheel grip',
+    available: () => ok,
+    fields: () => HANDWHEEL_FIELDS,
+    defaults: ctx => ({
+      outerDiameter: 100,
+      rimDiameter: 14,
+      spokeCount: 3,
+      spokeWidth: 10,
+      spokeThickness: 8,
+      hubDiameter: 28,
+      hubHeight: 24,
+      boreDiameter: 12,
+      keywayWidth: 4,
+      keywayDepth: 1.8,
+      handleHeight: 36,
+      handleDiameter: 14,
+      rotation: 0,
+      ...beside(ctx, 60),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [od, rimD, spokes, hubH, hH, rotDeg, x, y, zz] = n(
+        v,
+        'outerDiameter', 'rimDiameter', 'spokeCount', 'hubHeight', 'handleHeight', 'rotation', 'x', 'y', 'z',
+      );
+      const rOut = Math.max(20, od / 2);
+      const rRimC = Math.max(10, rOut - rimD / 2);
+      const zRimC = Math.max(rimD / 2, hubH - rimD / 2);
+      const zRimTop = zRimC + rimD / 2;
+      const nSpokes = Math.max(2, Math.min(6, Math.round(spokes || 3)));
+      const hAng = Math.PI / nSpokes + ((rotDeg || 0) * Math.PI) / 180;
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x + rOut, y, zz + zRimC], X, { scale: 2, min: 40 }),
+        arrow('hubHeight', [x, y, zz + hubH], Z, { scale: 1, min: 8 }),
+      ];
+      if (hH > 0) {
+        out.push(arrow('handleHeight', [x + rRimC * Math.cos(hAng), y + rRimC * Math.sin(hAng), zz + zRimTop + hH], Z, { scale: 1, min: 0 }));
+      } else {
+        out.push(arrow('rimDiameter', [x, y + rRimC, zz + zRimTop], Z, { scale: 2, min: 6 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const [od, rimD, spokes, sw, st, hDia, hH, bore, kwW, kwD, handleH, handleD, rot, x, y, zz] = n(
+        v,
+        'outerDiameter', 'rimDiameter', 'spokeCount', 'spokeWidth', 'spokeThickness',
+        'hubDiameter', 'hubHeight', 'boreDiameter', 'keywayWidth', 'keywayDepth',
+        'handleHeight', 'handleDiameter', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'handwheel',
+        outerDiameter: od,
+        rimDiameter: rimD,
+        spokeCount: Math.round(spokes),
+        spokeWidth: sw,
+        spokeThickness: st,
+        hubDiameter: hDia,
+        hubHeight: hH,
+        ...(bore > 0
+          ? {
+              boreDiameter: bore,
+              ...(kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
+            }
+          : { boreDiameter: 0 }),
+        ...(handleH > 0 ? { handleHeight: handleH, handleDiameter: handleD } : { handleHeight: 0 }),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),
