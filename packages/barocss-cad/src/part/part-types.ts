@@ -1025,6 +1025,8 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'dome'; readonly target: string; readonly face: string; readonly height: CadPartDim; readonly shape?: 'spherical' | 'elliptical'; readonly direction?: 'convex' | 'concave' }
   /** Split Line (#2173 Part 7): partitions one or more faces by sketch projection, plane intersection, or draft silhouette isocline without altering solid volume. */
   | { readonly kind: 'split-line'; readonly target: string; readonly faces: readonly string[]; readonly mode: 'projection' | 'intersection' | 'silhouette'; readonly sketch?: string; readonly direction?: CadPartPoint3; readonly plane?: { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly pull?: CadPartPoint3 }
+  /** Simultaneous Sheet Metal Flat-Pattern Cut -> Refold (#2173 Part 5): cuts a 2D circle, rectangle, slot, or polygon specified in normalized flat-pattern coordinates back onto the folded 3D sheet (single flange or across bends). */
+  | { readonly kind: 'sheet-flat-cut'; readonly target: string; readonly cut: { readonly kind: 'circle'; readonly center: CadPartPoint2; readonly radius: CadPartDim } | { readonly kind: 'rectangle'; readonly center: CadPartPoint2; readonly width: CadPartDim; readonly height: CadPartDim; readonly angleDeg?: number } | { readonly kind: 'slot'; readonly center: CadPartPoint2; readonly length: CadPartDim; readonly width: CadPartDim; readonly angleDeg?: number } | { readonly kind: 'polygon'; readonly points: readonly CadPartPoint2[] }; readonly fixedFace?: string }
 );
 /**
  * A sheet's K (R12.4, D120): one `kFactor` for every bend, or a `bendTable` (rows of T, R, angle → K, BA or BD, each
