@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeChlorAlkaliMembrane,
+  type ChlorAlkaliMembraneInput,
+  type ChlorAlkaliMembraneResult,
+} from './analysis/electrochemical-chlor-alkali-membrane.js';
