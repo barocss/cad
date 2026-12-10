@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeTerzaghiDegreeOfConsolidation,
+  analyzeGeotechnicalConsolidation,
+  type ConsolidationDrainageType,
+  type ClayConsolidationRegime,
+  type GeotechnicalConsolidationInput,
+  type GeotechnicalConsolidationResult,
+} from './analysis/geotechnical-consolidation-terzaghi.js';
