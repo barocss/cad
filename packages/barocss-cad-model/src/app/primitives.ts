@@ -298,6 +298,28 @@ const PIPE_FLANGE_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const LOBED_KNOB_POCKET_OPTIONS = [
+  { value: 'top', label: 'Top hex-nut pocket' },
+  { value: 'bottom', label: 'Bottom hex-nut pocket' },
+  { value: 'none', label: 'None (plain bore)' },
+] as const;
+const LOBED_KNOB_FIELDS: readonly Field[] = [
+  { key: 'outerDiameter', label: 'Outer Ø', kind: 'mm', min: 16 },
+  { key: 'gripHeight', label: 'Grip height', kind: 'mm', min: 4 },
+  { key: 'lobeCount', label: 'Lobes', kind: 'count', min: 3, max: 8 },
+  { key: 'scallopRadius', label: 'Scallop radius', kind: 'mm', min: 2, step: 0.5 },
+  { key: 'scallopDepth', label: 'Scallop depth', kind: 'mm', min: 0.5, step: 0.5 },
+  { key: 'hubDiameter', label: 'Hub Ø', kind: 'mm', min: 6, when: v => Number(v.hubHeight ?? 0) > 0 },
+  { key: 'hubHeight', label: 'Hub height (0 = flat)', kind: 'mm', min: 0 },
+  { key: 'boreDiameter', label: 'Shaft bore Ø (0 = solid)', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'boreDepth', label: 'Bore depth (0 = through)', kind: 'mm', min: 0, when: v => Number(v.boreDiameter ?? 0) > 0 },
+  { key: 'pocketSide', label: 'Hex pocket', kind: 'choice', options: LOBED_KNOB_POCKET_OPTIONS },
+  { key: 'hexAcrossFlats', label: 'Hex across flats', kind: 'mm', min: 3, step: 0.2, when: v => v.pocketSide !== 'none' },
+  { key: 'hexDepth', label: 'Hex pocket depth', kind: 'mm', min: 1, step: 0.5, when: v => v.pocketSide !== 'none' },
+  { key: 'topChamfer', label: 'Top chamfer', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -604,6 +626,72 @@ export const primitives: Command[] = [
         boltCount: Math.round(bolts),
         boltHoleDiameter: boltDia,
         ...(rfDia > 0 && rfH > 0 ? { raisedFaceDiameter: rfDia, raisedFaceHeight: rfH } : {}),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'lobed-knob',
+    label: 'Star Knob',
+    icon: 'cad-lobed-knob',
+    hint: 'A DIN 6336 ergonomic star / lobed clamping knob with scalloped finger cutouts, mounting hub, shaft bore, and optional hex-nut pocket',
+    group: 'create',
+    keywords: 'star knob lobed grip clamping handle handwheel din 6336 thumb knob hex nut pocket jig fixture',
+    available: () => ok,
+    fields: () => LOBED_KNOB_FIELDS,
+    defaults: ctx => ({
+      outerDiameter: 48,
+      gripHeight: 16,
+      lobeCount: 5,
+      scallopRadius: 8,
+      scallopDepth: 5.5,
+      hubDiameter: 22,
+      hubHeight: 10,
+      boreDiameter: 6.4,
+      boreDepth: 0,
+      pocketSide: 'top',
+      hexAcrossFlats: 10.2,
+      hexDepth: 5.5,
+      topChamfer: 1.5,
+      rotation: 0,
+      ...beside(ctx, 30),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [od, gh, hh, hd, x, y, zz] = n(v, 'outerDiameter', 'gripHeight', 'hubHeight', 'hubDiameter', 'x', 'y', 'z');
+      const hHub = Math.max(0, hh);
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('outerDiameter', [x + od / 2, y, zz + hHub + gh / 2], X, { scale: 2, min: 16 }),
+        arrow('gripHeight', [x, y + od * 0.3, zz + hHub + gh], Z, { scale: 1, min: 4 }),
+      ];
+      if (hHub > 0) {
+        out.push(arrow('hubDiameter', [x, y + hd / 2, zz + hHub / 2], Y, { scale: 2, min: 6 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const pocketSide = v.pocketSide === 'bottom' || v.pocketSide === 'none' ? v.pocketSide : 'top' as const;
+      const [od, gh, lobes, sRad, sDep, hDia, hH, bDia, bDep, hexAf, hexD, cham, rot, x, y, zz] = n(
+        v,
+        'outerDiameter', 'gripHeight', 'lobeCount', 'scallopRadius', 'scallopDepth',
+        'hubDiameter', 'hubHeight', 'boreDiameter', 'boreDepth', 'hexAcrossFlats', 'hexDepth',
+        'topChamfer', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'lobed-knob',
+        outerDiameter: od,
+        gripHeight: gh,
+        lobeCount: Math.round(lobes),
+        scallopRadius: sRad,
+        scallopDepth: sDep,
+        ...(hH > 0 ? { hubDiameter: hDia, hubHeight: hH } : { hubHeight: 0 }),
+        boreDiameter: bDia,
+        ...(bDia > 0 && bDep > 0 ? { boreDepth: bDep } : {}),
+        pocketSide,
+        ...(pocketSide !== 'none' ? { hexAcrossFlats: hexAf, hexDepth: hexD } : {}),
+        topChamfer: cham,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

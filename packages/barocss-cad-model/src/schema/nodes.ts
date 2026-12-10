@@ -1069,6 +1069,26 @@ export const PipeFlangeNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const LobedKnobNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('lobed-knob'),
+  outerDiameter: DimSchema,
+  gripHeight: DimSchema,
+  lobeCount: z.number().int().min(3).max(8).optional(),
+  scallopRadius: DimSchema.optional(),
+  scallopDepth: DimSchema.optional(),
+  hubDiameter: DimSchema.optional(),
+  hubHeight: DimSchema.optional(),
+  boreDiameter: DimSchema.optional(),
+  boreDepth: DimSchema.optional(),
+  pocketSide: z.enum(['top', 'bottom', 'none']).optional(),
+  hexAcrossFlats: DimSchema.optional(),
+  hexDepth: DimSchema.optional(),
+  topChamfer: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1157,6 +1177,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameBasePlateNodeSchema,
   FrameLugNodeSchema,
   PipeFlangeNodeSchema,
+  LobedKnobNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

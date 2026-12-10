@@ -13,6 +13,7 @@ import { type KeyFitClasses, type KeywayReport, type ShaftPartCode, isShaftPartE
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { type ShaftDiagnosticCode, isShaftError, type ShaftSpec, shaftSolid } from '../machine/shaft.js';
 import { type XY } from '../brep/curved-arrangement.js';
+import { buildLobedKnob, type KnobPocketSide } from '../machine/lobed-knob.js';
 import { buildPipeFlange, type PipeFlangeStyle } from '../machine/pipe-flange.js';
 import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -287,6 +288,56 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             hubDiameter,
             hubHeight,
             ...(neckDiameter !== undefined ? { neckDiameter } : {}),
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'lobed-knob': {
+      const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
+      const gripHeight = dim(f.gripHeight as CadPartDim, 'gripHeight', true);
+      const lobeCount = f.lobeCount === undefined ? 5 : Number(f.lobeCount);
+      if (!Number.isInteger(lobeCount)) fail('PARAMETER', 'lobed-knob lobeCount must be an integer');
+      const scallopRadius = f.scallopRadius === undefined ? outerDiameter * 0.17 : dim(f.scallopRadius as CadPartDim, 'scallopRadius', true);
+      const scallopDepth = f.scallopDepth === undefined ? outerDiameter * 0.12 : dim(f.scallopDepth as CadPartDim, 'scallopDepth', true);
+      const hubDiameter = f.hubDiameter === undefined ? outerDiameter * 0.45 : dim(f.hubDiameter as CadPartDim, 'hubDiameter');
+      const hubHeight = f.hubHeight === undefined ? 10 : dim(f.hubHeight as CadPartDim, 'hubHeight');
+      const boreDiameter = f.boreDiameter === undefined ? 6.4 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const boreDepth = f.boreDepth === undefined ? 0 : dim(f.boreDepth as CadPartDim, 'boreDepth');
+      const pocketSide = (f.pocketSide ?? 'top') as KnobPocketSide;
+      if (pocketSide !== 'top' && pocketSide !== 'bottom' && pocketSide !== 'none') {
+        fail('PARAMETER', `lobed-knob pocketSide must be top, bottom, or none (got ${String(pocketSide)})`);
+      }
+      const hexAcrossFlats = f.hexAcrossFlats === undefined ? 10.2 : dim(f.hexAcrossFlats as CadPartDim, 'hexAcrossFlats');
+      const hexDepth = f.hexDepth === undefined ? 5.5 : dim(f.hexDepth as CadPartDim, 'hexDepth');
+      const topChamfer = f.topChamfer === undefined ? 1.5 : dim(f.topChamfer as CadPartDim, 'topChamfer');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'lobed-knob rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildLobedKnob(
+          {
+            outerDiameter,
+            gripHeight,
+            lobeCount,
+            scallopRadius,
+            scallopDepth,
+            hubDiameter,
+            hubHeight,
+            boreDiameter,
+            boreDepth,
+            pocketSide,
+            hexAcrossFlats,
+            hexDepth,
+            topChamfer,
           },
           at,
           fail,

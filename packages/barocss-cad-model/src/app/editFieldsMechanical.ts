@@ -87,6 +87,11 @@ const PIPE_FLANGE_STYLE_OPTIONS = [
   { value: 'weld-neck', label: 'Weld-neck tapered' },
   { value: 'blind', label: 'Blind cover' },
 ] as const;
+const LOBED_KNOB_POCKET_OPTIONS = [
+  { value: 'top', label: 'Top hex-nut pocket' },
+  { value: 'bottom', label: 'Bottom hex-nut pocket' },
+  { value: 'none', label: 'None (plain bore)' },
+] as const;
 const FRAME_MULTI_OPTIONS = [
   { value: 'order', label: 'Ordered trim' },
   { value: 'none', label: 'None' },
@@ -377,6 +382,48 @@ export function editFieldsMechanical(
         number('neckDiameter', 'Weld-neck top Ø', 'mm', (n, ctx) => ctx.num((n as F).neckDiameter ?? 44), (n, neckDiameter) => ({ ...(n as F), neckDiameter }));
       }
       number('rotation', 'Rotation', '°', n => (n as F).rotation ?? 0, (n, rotation) => ({ ...(n as F), rotation }));
+      return out;
+    }
+    case 'lobed-knob': {
+      type K = Extract<ModelNode, { kind: 'lobed-knob' }>;
+      number('outerDiameter', 'Outer Ø', 'mm', (n, ctx) => ctx.num((n as K).outerDiameter), (n, outerDiameter) => ({ ...(n as K), outerDiameter }));
+      number('gripHeight', 'Grip height', 'mm', (n, ctx) => ctx.num((n as K).gripHeight), (n, gripHeight) => ({ ...(n as K), gripHeight }));
+      number('lobeCount', 'Lobes', undefined, n => (n as K).lobeCount ?? 5, (n, lobeCount) => ({ ...(n as K), lobeCount: Math.round(lobeCount) }), { min: 3, max: 8 });
+      number('scallopRadius', 'Scallop radius', 'mm', (n, ctx) => ctx.num((n as K).scallopRadius ?? 8), (n, scallopRadius) => ({ ...(n as K), scallopRadius }));
+      number('scallopDepth', 'Scallop depth', 'mm', (n, ctx) => ctx.num((n as K).scallopDepth ?? 5.5), (n, scallopDepth) => ({ ...(n as K), scallopDepth }));
+      number('hubHeight', 'Hub height (0 = flat)', 'mm', (n, ctx) => ctx.num((n as K).hubHeight ?? 10), (n, hubHeight) => ({ ...(n as K), hubHeight }));
+      if (Number(node.hubHeight ?? 10) > 0) {
+        number('hubDiameter', 'Hub Ø', 'mm', (n, ctx) => ctx.num((n as K).hubDiameter ?? 22), (n, hubDiameter) => ({ ...(n as K), hubDiameter }));
+      }
+      number('boreDiameter', 'Shaft bore Ø', 'mm', (n, ctx) => ctx.num((n as K).boreDiameter ?? 6.4), (n, boreDiameter) => ({ ...(n as K), boreDiameter }));
+      if (Number(node.boreDiameter ?? 6.4) > 0) {
+        number('boreDepth', 'Bore depth (0 = through)', 'mm', (n, ctx) => (n as K).boreDepth !== undefined ? ctx.num((n as K).boreDepth!) : 0, (n, boreDepth) => {
+          const next = { ...(n as K) };
+          if (boreDepth > 0) next.boreDepth = boreDepth;
+          else delete next.boreDepth;
+          return next;
+        });
+      }
+      out.push({
+        kind: 'choice', key: 'pocketSide', label: 'Hex pocket',
+        options: LOBED_KNOB_POCKET_OPTIONS,
+        get: n => self<K>(n).pocketSide ?? 'top',
+        set: (n, v) => {
+          const cur = self<K>(n);
+          const pocketSide = v === 'bottom' || v === 'none' ? v : 'top';
+          return replace(n, i, {
+            ...cur,
+            pocketSide,
+            ...(pocketSide !== 'none' ? { hexAcrossFlats: cur.hexAcrossFlats ?? 10.2, hexDepth: cur.hexDepth ?? 5.5 } : {}),
+          });
+        },
+      });
+      if ((node.pocketSide ?? 'top') !== 'none') {
+        number('hexAcrossFlats', 'Hex across flats', 'mm', (n, ctx) => ctx.num((n as K).hexAcrossFlats ?? 10.2), (n, hexAcrossFlats) => ({ ...(n as K), hexAcrossFlats }));
+        number('hexDepth', 'Hex pocket depth', 'mm', (n, ctx) => ctx.num((n as K).hexDepth ?? 5.5), (n, hexDepth) => ({ ...(n as K), hexDepth }));
+      }
+      number('topChamfer', 'Top chamfer', 'mm', (n, ctx) => ctx.num((n as K).topChamfer ?? 1.5), (n, topChamfer) => ({ ...(n as K), topChamfer }));
+      number('rotation', 'Rotation', '°', n => (n as K).rotation ?? 0, (n, rotation) => ({ ...(n as K), rotation }));
       return out;
     }
     case 'cam': {

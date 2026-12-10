@@ -189,7 +189,7 @@ export const PARTS_SPLITS: readonly RibbonSplitSpec[] = [
   },
 ];
 
-export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange'] as const;
+export const PARTS_HARDWARE_IDS = ['bearing', 'fastener', 'pin', 'mount', 'pipe-flange', 'lobed-knob'] as const;
 export const PARTS_MECHANISM_IDS = ['spring', 'cam'] as const;
 export const PARTS_DIRECT_IDS = [...PARTS_HARDWARE_IDS, ...PARTS_MECHANISM_IDS] as const;
 
@@ -261,6 +261,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   shaft: 'Shafts',
   pin: 'Pin',
   'pipe-flange': 'Flange',
+  'lobed-knob': 'Star Knob',
   'convert-mesh-to-cad': 'To B-Rep',
   'fit-mesh-section': 'Fit Section',
   decimate: 'Simplify',
