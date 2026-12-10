@@ -811,6 +811,19 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       direction?: 'up' | 'down';
     }
   | {
+      kind: 'sheet-knockout';
+      parent: BodyRef;
+      face: string;
+      center: [Dim, Dim];
+      diameter: Dim;
+      outerDiameter?: Dim;
+      kerfWidth?: Dim;
+      tabCount?: number;
+      tabWidth?: Dim;
+      angle?: number;
+      depth?: Dim;
+    }
+  | {
       kind: 'sheet-dimple';
       parent: BodyRef;
       face: string;

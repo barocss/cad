@@ -828,6 +828,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-knockout': return {
+      ...at,
+      kind: 'sheet-knockout',
+      target: ref(node.parent),
+      face: node.face,
+      center: structuredClone(node.center),
+      diameter: structuredClone(node.diameter),
+      ...(node.outerDiameter !== undefined ? { outerDiameter: structuredClone(node.outerDiameter) } : {}),
+      ...(node.kerfWidth !== undefined ? { kerfWidth: structuredClone(node.kerfWidth) } : {}),
+      ...(node.tabCount !== undefined ? { tabCount: node.tabCount } : {}),
+      ...(node.tabWidth !== undefined ? { tabWidth: structuredClone(node.tabWidth) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+    };
     case 'sheet-dimple': return {
       ...at,
       kind: 'sheet-dimple',

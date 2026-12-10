@@ -217,6 +217,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
     case 'sheet-louver': return `Louver ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
     case 'sheet-bridge-lance': return `Bridge lance ${n(node.length)}×${n(node.width)}×${n(node.height)}${(node.count ?? 1) > 1 ? ` × ${node.count}` : ''}`;
+    case 'sheet-knockout': return `Knock-out Ø${n(node.diameter)}${node.outerDiameter ? ` / Ø${n(node.outerDiameter)}` : ''}`;
     case 'sheet-dimple': {
       const shape = node.shape ?? 'round';
       const span = shape === 'rectangle' ? `${n(node.size)}×${n(node.length ?? node.size)}` : shape === 'hex' ? `Hex ${n(node.size)}` : `Ø${n(node.size)}`;

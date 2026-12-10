@@ -7,6 +7,10 @@ import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type Path
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
 import { buildSheetLouver } from '../frame-sheet/sheet-louver.js';
 import { buildSheetBridgeLance } from '../frame-sheet/sheet-bridge-lance.js';
+import { buildSheetKnockoutTools } from '../frame-sheet/sheet-knockout.js';
+import { resolveEnclosureFaceFrame } from '../features/enclosure-features.js';
+import { booleanPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
+import { checkBrep, type Brep } from '../brep/brep-core.js';
 import { buildSheetDimple, type SheetDimpleShape } from '../frame-sheet/sheet-dimple.js';
 import { buildSheetConvert } from '../frame-sheet/sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from '../frame-sheet/sheet-gusset.js';
@@ -19,8 +23,6 @@ import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
 import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { type Point } from '../types.js';
-import { prismaticFromProfile } from '../features/prismatic-solid.js';
-import { type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { type BrepAffine } from '../brep/brep-transform.js';
 import { type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
@@ -641,6 +643,55 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           fail,
         });
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-knockout': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet knock-out takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const center = xy(f.center as CadPartPoint2, 'center');
+      const diameter = dim(f.diameter as CadPartDim, 'diameter', true);
+      const outerDiameter = f.outerDiameter === undefined ? 0 : dim(f.outerDiameter as CadPartDim, 'outerDiameter', false);
+      const kerfWidth = f.kerfWidth === undefined ? 0.8 : dim(f.kerfWidth as CadPartDim, 'kerfWidth', true);
+      const tabCount = f.tabCount === undefined ? 2 : Number(f.tabCount);
+      if (!Number.isInteger(tabCount)) fail('PARAMETER', 'sheet-knockout tabCount must be an integer');
+      const tabWidth = f.tabWidth === undefined ? 2.5 : dim(f.tabWidth as CadPartDim, 'tabWidth', true);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-knockout angle must be a finite number');
+      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      return () => {
+        const brep = brepOf({ solid: p.solid }, at);
+        const frame = resolveEnclosureFaceFrame(brep, f.face as string, fail);
+        const tools = buildSheetKnockoutTools(
+          p.solid.kind === 'upright',
+          frame,
+          { center, diameter, outerDiameter, kerfWidth, tabCount, tabWidth, angleDeg, depth, sheetThickness: sheet.thickness },
+          at,
+          fail,
+        );
+        const beforeVol = exactVolume(p.solid);
+        let result: Solid;
+        if (tools.upright && p.solid.kind === 'upright') {
+          result = { kind: 'upright', solid: booleanPrismatic(p.solid.solid, tools.upright, 'difference') };
+        } else {
+          let acc: Solid = p.solid;
+          for (let i = 0; i < tools.general!.length; i++) {
+            acc = boolean(acc, { kind: 'brep', brep: tools.general![i] }, 'difference', `${at}_ko${i}`);
+          }
+          result = acc;
+        }
+        const afterVol = exactVolume(result);
+        if (!(afterVol < beforeVol - 1e-2)) {
+          fail('PARAMETER', 'sheet-knockout arc slots did not intersect the selected sheet skin face');
+        }
+        const outBrep = brepOf({ solid: result }, at);
+        const check = checkBrep(outBrep, { strict: true });
+        if (!check.valid || outBrep.bodies.length !== 1) {
+          fail('GEOMETRY', `sheet-knockout did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        return { kind: 'solid', parts: [{ solid: result, sheet }] };
       };
     }
     case 'sheet-dimple': {

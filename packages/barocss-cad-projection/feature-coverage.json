@@ -132,6 +132,7 @@
     "plastic-rest": "test/plastic-rest.test.ts",
     "sheet-bridge-lance": "test/sheet-bridge-lance.test.ts",
     "living-hinge": "test/living-hinge.test.ts",
-    "frame-base-plate": "test/frame-base-plate.test.ts"
+    "frame-base-plate": "test/frame-base-plate.test.ts",
+    "sheet-knockout": "test/sheet-knockout.test.ts"
   }
 }

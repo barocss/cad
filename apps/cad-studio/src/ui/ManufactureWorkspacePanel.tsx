@@ -279,7 +279,7 @@ export function ManufactureWorkspacePanel({
             </Button>
           </div>
           <QuickCommandButtons
-            ids={['sheet-plate', 'sheet-profile', 'sheet-convert', 'sheet-flange', 'sheet-bend', 'sheet-hem', 'sheet-jog', 'sheet-path-flange', 'sheet-lofted-flange', 'sheet-gusset', 'sheet-bead', 'sheet-louver', 'sheet-bridge-lance', 'sheet-dimple', 'sheet-perforate', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone']}
+            ids={['sheet-plate', 'sheet-profile', 'sheet-convert', 'sheet-flange', 'sheet-bend', 'sheet-hem', 'sheet-jog', 'sheet-path-flange', 'sheet-lofted-flange', 'sheet-gusset', 'sheet-bead', 'sheet-louver', 'sheet-bridge-lance', 'sheet-knockout', 'sheet-dimple', 'sheet-perforate', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone']}
             ctx={ctx}
             onStart={onStartCommand}
           />
