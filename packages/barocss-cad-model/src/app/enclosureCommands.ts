@@ -1,7 +1,7 @@
 // Interactive Studio commands for injection-molded enclosure DFM features (#1195):
 // Mounting Boss, Lip & Groove, Snap-Fit Hook, and Vent / Grill.
 import { withNode } from '../doc/graph';
-import type { CaptiveNutSlotNode, KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
+import type { CaptiveNutSlotNode, KeyholeSlotNode, LipGrooveNode, LivingHingeNode, MountingBossNode, PanelCutoutNode, PlasticRestNode, SnapFitNode, SnapGrooveNode, VentNode, WebNode } from '../doc/nodeTypes';
 import type { DisplayFace, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
 import { cross, dot } from '../engine/vec3';
@@ -712,6 +712,40 @@ const CAPTIVE_NUT_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Centre V', kind: 'mm' },
 ];
 
+const PANEL_CUTOUT_NO_FACE = no('Select one planar face to cut the panel cutout into.');
+
+const PANEL_CUTOUT_STYLE_OPTIONS = [
+  { value: 'double-d', label: 'Double-D flats' },
+  { value: 'd-flat', label: 'Single D-flat' },
+  { value: 'keyed', label: 'Keyed notch' },
+] as const;
+
+const PANEL_CUTOUT_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: PANEL_CUTOUT_STYLE_OPTIONS },
+  { key: 'diameter', label: 'Bore Ø', kind: 'mm', min: 4, step: 0.5 },
+  { key: 'flatSpan', label: 'Across flats / D-span', kind: 'mm', min: 2, step: 0.2, when: v => v.style !== 'keyed' },
+  { key: 'keyWidth', label: 'Keyway width', kind: 'mm', min: 1.2, step: 0.2, when: v => v.style === 'keyed' },
+  { key: 'keyDepth', label: 'Keyway depth', kind: 'mm', min: 0.8, step: 0.2, when: v => v.style === 'keyed' },
+  { key: 'mountHoleDiameter', label: 'Mount holes Ø (0: none)', kind: 'mm', min: 0, step: 0.2 },
+  { key: 'mountHoleSpacing', label: 'Mount hole spacing', kind: 'mm', min: 8, step: 0.5, when: v => Number(v.mountHoleDiameter ?? 0) > 0 },
+  { key: 'depth', label: 'Cut depth (0 = through)', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'angle', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  { key: 'x', label: 'Centre U', kind: 'mm' },
+  { key: 'y', label: 'Centre V', kind: 'mm' },
+];
+
+const PANEL_CUTOUT_DEFAULTS_BASE: Readonly<Record<string, string | number>> = {
+  style: 'double-d',
+  diameter: 16,
+  flatSpan: 13.5,
+  keyWidth: 3.2,
+  keyDepth: 1.8,
+  mountHoleDiameter: 3.2,
+  mountHoleSpacing: 26,
+  depth: 0,
+  angle: 0,
+};
+
 export const plasticRestCommand: Command = {
   id: 'plastic-rest',
   label: 'Rest',
@@ -1286,6 +1320,123 @@ export const captiveNutSlotCommand: Command = {
   },
 };
 
+export const panelCutoutCommand: Command = {
+  id: 'panel-cutout',
+  label: 'Panel Cutout',
+  icon: 'cad-panel-cutout',
+  group: 'create',
+  keywords: 'panel cutout double-d d-flat keyed bulkhead switch potentiometer connector bnc gland mounting ears enclosure',
+  hint: 'Cut an anti-rotation Double-D, D-flat, or keyed bulkhead panel cutout with optional twin flange mounting holes on a planar face',
+  available: ctx => selectedPlanarFace(ctx) ? ok : PANEL_CUTOUT_NO_FACE,
+  defaults: (ctx): Values => {
+    const picked = selectedPlanarFace(ctx);
+    return {
+      ...PANEL_CUTOUT_DEFAULTS_BASE,
+      x: picked?.uv[0] ?? 0,
+      y: picked?.uv[1] ?? 0,
+    };
+  },
+  fields: () => PANEL_CUTOUT_FIELDS,
+  steps: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
+  },
+  handles: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return [];
+    const { uAxis, vAxis, nAxis } = faceUVBasis(picked.face.normal);
+    const u = Number(v.x), w = Number(v.y);
+    const dia = Number(v.diameter), flat = Number(v.flatSpan ?? dia * 0.85);
+    const keyD = Number(v.keyDepth ?? 1.8);
+    const earDia = Number(v.mountHoleDiameter ?? 0), earSpan = Number(v.mountHoleSpacing ?? dia + 10);
+    const ang = (Number(v.angle ?? 0) * Math.PI) / 180;
+    if (![u, w, dia, flat, keyD, earDia, earSpan, ang].every(Number.isFinite)) return [];
+    const planeDist = dot(picked.face.centroid, nAxis);
+    const base: Vec3 = [
+      u * uAxis[0] + w * vAxis[0] + planeDist * nAxis[0],
+      u * uAxis[1] + w * vAxis[1] + planeDist * nAxis[1],
+      u * uAxis[2] + w * vAxis[2] + planeDist * nAxis[2],
+    ];
+    const cosA = Math.cos(ang), sinA = Math.sin(ang);
+    const rotU: Vec3 = [
+      uAxis[0] * cosA + vAxis[0] * sinA,
+      uAxis[1] * cosA + vAxis[1] * sinA,
+      uAxis[2] * cosA + vAxis[2] * sinA,
+    ];
+    const rotV: Vec3 = [
+      -uAxis[0] * sinA + vAxis[0] * cosA,
+      -uAxis[1] * sinA + vAxis[1] * cosA,
+      -uAxis[2] * sinA + vAxis[2] * cosA,
+    ];
+    const r = dia / 2;
+    const out = [
+      { key: 'x', at: base, dir: uAxis, pair: { key: 'y', dir: vAxis } },
+      {
+        key: 'diameter',
+        at: [base[0] + rotU[0] * r, base[1] + rotU[1] * r, base[2] + rotU[2] * r] as Vec3,
+        dir: rotU,
+        min: 4,
+        scale: 2,
+      },
+    ];
+    if (v.style === 'keyed') {
+      out.push({
+        key: 'keyDepth',
+        at: [base[0] + rotV[0] * (r + keyD), base[1] + rotV[1] * (r + keyD), base[2] + rotV[2] * (r + keyD)] as Vec3,
+        dir: rotV,
+        min: 0.8,
+        scale: 1,
+      });
+    } else {
+      const yFlat = v.style === 'd-flat' ? flat - r : flat / 2;
+      out.push({
+        key: 'flatSpan',
+        at: [base[0] + rotV[0] * yFlat, base[1] + rotV[1] * yFlat, base[2] + rotV[2] * yFlat] as Vec3,
+        dir: rotV,
+        min: 2,
+        scale: v.style === 'd-flat' ? 1 : 2,
+      });
+    }
+    if (earDia > 0) {
+      out.push({
+        key: 'mountHoleSpacing',
+        at: [base[0] - rotU[0] * (earSpan / 2), base[1] - rotU[1] * (earSpan / 2), base[2] - rotU[2] * (earSpan / 2)] as Vec3,
+        dir: [-rotU[0], -rotU[1], -rotU[2]] as Vec3,
+        min: 8,
+        scale: 2,
+      });
+    }
+    return out;
+  },
+  build: (ctx, v) => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the panel cutout into.');
+    const style = v.style === 'd-flat' ? 'd-flat' : v.style === 'keyed' ? 'keyed' : 'double-d';
+    const diameter = Number(v.diameter);
+    const flatSpan = Number(v.flatSpan ?? diameter * 0.85);
+    const keyWidth = Number(v.keyWidth ?? 3.2);
+    const keyDepth = Number(v.keyDepth ?? 1.8);
+    const mountHoleDiameter = Number(v.mountHoleDiameter ?? 0);
+    const mountHoleSpacing = Number(v.mountHoleSpacing ?? diameter + 10);
+    const depth = Number(v.depth ?? 0);
+    const angle = Number(v.angle ?? 0);
+    const x = Number(v.x), y = Number(v.y);
+    const node: PanelCutoutNode = {
+      kind: 'panel-cutout',
+      parent: refOf(picked.body),
+      face: picked.faceName,
+      center: [x, y],
+      style,
+      diameter,
+      ...(style !== 'keyed' ? { flatSpan } : { keyWidth, keyDepth }),
+      ...(mountHoleDiameter > 0 ? { mountHoleDiameter, mountHoleSpacing } : { mountHoleDiameter: 0 }),
+      ...(depth > 0 ? { depth } : {}),
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
 export const enclosureCommands: Command[] = [
   mountingBossCommand,
   lipGrooveCommand,
@@ -1293,6 +1444,7 @@ export const enclosureCommands: Command[] = [
   snapGrooveCommand,
   keyholeSlotCommand,
   captiveNutSlotCommand,
+  panelCutoutCommand,
   ventCommand,
   webCommand,
   plasticRestCommand,

@@ -2259,3 +2259,171 @@ export function buildCaptiveNutSlotTools(
 
   return { cutters };
 }
+
+export type PanelCutoutStyle = 'double-d' | 'd-flat' | 'keyed';
+
+export interface PanelCutoutParams {
+  readonly center: readonly [number, number];
+  readonly style: PanelCutoutStyle;
+  readonly diameter: number;
+  readonly flatSpan: number;
+  readonly keyWidth: number;
+  readonly keyDepth: number;
+  readonly mountHoleDiameter: number;
+  readonly mountHoleSpacing: number;
+  readonly depth: number | null;
+  readonly angleDeg: number;
+}
+
+export interface PanelCutoutBuildResult {
+  readonly cutters: readonly Brep[];
+}
+
+const MOUNT_EAR_SIGNS: readonly [number, number] = [-1, 1];
+
+/**
+ * Build exact analytical B-rep cutter solid(s) for an anti-rotation bulkhead panel cutout (#2915).
+ * - `double-d`: circular bore trimmed symmetrically by two parallel flats at `±flatSpan / 2`.
+ * - `d-flat`: circular bore with one anti-rotation flat at distance `flatSpan` from the opposite circular arc.
+ * - `keyed`: circular bore with a radial rectangular anti-rotation keyway notch (`keyWidth x keyDepth`) along `+V`.
+ * - Optional twin flange mounting holes along the local `U` axis at `±mountHoleSpacing / 2`.
+ */
+export function buildPanelCutoutTools(
+  brep: Brep,
+  frame: EnclosureFaceFrame,
+  params: PanelCutoutParams,
+  at: string,
+  fail: EnclosureFail,
+): PanelCutoutBuildResult {
+  const {
+    center,
+    style,
+    diameter,
+    flatSpan,
+    keyWidth,
+    keyDepth,
+    mountHoleDiameter,
+    mountHoleSpacing,
+    depth,
+    angleDeg,
+  } = params;
+
+  if (style !== 'double-d' && style !== 'd-flat' && style !== 'keyed') {
+    fail('PARAMETER', `panel-cutout style must be double-d, d-flat, or keyed (got ${String(style)})`);
+  }
+  if (!(diameter >= 4)) fail('PARAMETER', 'panel-cutout diameter must be at least 4 mm');
+  if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'panel-cutout angle must be a finite number');
+  if (depth !== null && !(depth >= 0.4)) fail('PARAMETER', 'panel-cutout depth must be at least 0.4 mm when specified');
+
+  const r = diameter / 2;
+  let mainProfile: ProfileSegmentInput[];
+
+  if (style === 'double-d') {
+    if (!(flatSpan >= Math.max(2, diameter * 0.45))) {
+      fail('PARAMETER', `panel-cutout flatSpan (${flatSpan} mm) is too narrow for diameter ${diameter} mm`);
+    }
+    if (!(flatSpan <= diameter - 0.4)) {
+      fail('PARAMETER', `panel-cutout flatSpan (${flatSpan} mm) must be at least 0.4 mm smaller than diameter (${diameter} mm)`);
+    }
+    const halfF = flatSpan / 2;
+    const xInt = Math.sqrt(r * r - halfF * halfF);
+    mainProfile = [
+      { kind: 'line', start: [-xInt, -halfF] },
+      { kind: 'arc', start: [xInt, -halfF], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [xInt, halfF] },
+      { kind: 'arc', start: [-xInt, halfF], center: [0, 0], direction: 'ccw' },
+    ];
+  } else if (style === 'd-flat') {
+    if (!(flatSpan > r + 0.3)) {
+      fail('PARAMETER', `panel-cutout flatSpan (${flatSpan} mm) must exceed radius + 0.3 mm (${(r + 0.3).toFixed(1)} mm) in d-flat style`);
+    }
+    if (!(flatSpan <= diameter - 0.3)) {
+      fail('PARAMETER', `panel-cutout flatSpan (${flatSpan} mm) must be at least 0.3 mm smaller than diameter (${diameter} mm)`);
+    }
+    const yFlat = flatSpan - r;
+    const xInt = Math.sqrt(r * r - yFlat * yFlat);
+    mainProfile = [
+      { kind: 'line', start: [xInt, yFlat] },
+      { kind: 'arc', start: [-xInt, yFlat], center: [0, 0], direction: 'ccw' },
+      { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' },
+    ];
+  } else {
+    if (!(keyWidth >= 1.2)) fail('PARAMETER', 'panel-cutout keyWidth must be at least 1.2 mm');
+    if (!(keyWidth <= diameter - 1.6)) {
+      fail('PARAMETER', `panel-cutout keyWidth (${keyWidth} mm) must be at least 1.6 mm smaller than diameter (${diameter} mm)`);
+    }
+    if (!(keyDepth >= 0.8)) fail('PARAMETER', 'panel-cutout keyDepth must be at least 0.8 mm');
+    const halfW = keyWidth / 2;
+    const yInt = Math.sqrt(r * r - halfW * halfW);
+    const yTop = r + keyDepth;
+    mainProfile = [
+      { kind: 'line', start: [halfW, yInt] },
+      { kind: 'line', start: [halfW, yTop] },
+      { kind: 'line', start: [-halfW, yTop] },
+      { kind: 'arc', start: [-halfW, yInt], center: [0, 0], direction: 'ccw' },
+      { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' },
+    ];
+  }
+
+  if (mountHoleDiameter < 0) fail('PARAMETER', 'panel-cutout mountHoleDiameter must be non-negative');
+  if (mountHoleDiameter > 0) {
+    if (mountHoleDiameter < 1.2) fail('PARAMETER', 'panel-cutout mountHoleDiameter must be at least 1.2 mm when enabled');
+    const minSpacing = diameter + mountHoleDiameter + 1.6;
+    if (!(mountHoleSpacing >= minSpacing)) {
+      fail('PARAMETER', `panel-cutout mountHoleSpacing (${mountHoleSpacing} mm) must be at least ${minSpacing.toFixed(1)} mm to clear the main bore`);
+    }
+  }
+
+  const center3D = frameToWorld(frame, center[0], center[1], 0);
+  const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
+  const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D]);
+
+  const over = 0.4;
+  let cutDepth: number;
+  if (depth !== null) {
+    cutDepth = depth;
+  } else {
+    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+      fail('GEOMETRY', 'panel-cutout could not determine local wall thickness; specify an explicit cut depth');
+    }
+    cutDepth = wallT + over;
+  }
+
+  const placement = frameAffine(frame, center[0], center[1], angleRad);
+  const cutters: Brep[] = [];
+
+  const mainPrism = prismaticFromProfile({
+    outer: mainProfile,
+    from: -cutDepth,
+    height: cutDepth + over,
+    tag: `${at}.cutout`,
+  });
+  const mainPlaced = transformBrep(brepFromPrismatic(mainPrism, { id: `${at}_cutout_raw` }), placement);
+  const mainCheck = checkBrep(mainPlaced, { strict: true });
+  if (!mainCheck.valid) fail('GEOMETRY', `panel-cutout main cutter geometry is invalid: ${mainCheck.issues[0]}`);
+  cutters.push(mainPlaced);
+
+  if (mountHoleDiameter > 0) {
+    const rEar = mountHoleDiameter / 2;
+    const halfSpan = mountHoleSpacing / 2;
+    for (let i = 0; i < MOUNT_EAR_SIGNS.length; i++) {
+      const cx = MOUNT_EAR_SIGNS[i] * halfSpan;
+      const earProfile: ProfileSegmentInput[] = [
+        { kind: 'arc', start: [cx + rEar, 0], center: [cx, 0], direction: 'ccw' },
+        { kind: 'arc', start: [cx - rEar, 0], center: [cx, 0], direction: 'ccw' },
+      ];
+      const earPrism = prismaticFromProfile({
+        outer: earProfile,
+        from: -cutDepth,
+        height: cutDepth + over,
+        tag: `${at}.mount_${i}`,
+      });
+      const earPlaced = transformBrep(brepFromPrismatic(earPrism, { id: `${at}_mount_${i}_raw` }), placement);
+      const earCheck = checkBrep(earPlaced, { strict: true });
+      if (!earCheck.valid) fail('GEOMETRY', `panel-cutout mounting ear cutter is invalid: ${earCheck.issues[0]}`);
+      cutters.push(earPlaced);
+    }
+  }
+
+  return { cutters };
+}

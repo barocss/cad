@@ -123,6 +123,11 @@ const CAPTIVE_NUT_ENTRY_OPTIONS = [
   { value: 'top', label: 'Drop-in hex pocket' },
   { value: 'side', label: 'Side-entry slide trap' },
 ] as const;
+const PANEL_CUTOUT_STYLE_OPTIONS = [
+  { value: 'double-d', label: 'Double-D flats' },
+  { value: 'd-flat', label: 'Single D-flat' },
+  { value: 'keyed', label: 'Keyed notch' },
+] as const;
 const CELL_GRID_MODE_OPTIONS = [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }] as const;
 const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'diamond', label: 'Diamond' },
@@ -1609,6 +1614,55 @@ export function editFieldsCore(
         return next;
       });
       number('angle', 'Direction', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
+      number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
+      break;
+    case 'panel-cutout':
+      out.push({
+        kind: 'choice', key: 'style', label: 'Style',
+        options: PANEL_CUTOUT_STYLE_OPTIONS,
+        get: n => self<typeof node>(n).style ?? 'double-d',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const style = v === 'd-flat' ? 'd-flat' : v === 'keyed' ? 'keyed' : 'double-d';
+          const dia = dimNumber(cur.diameter, parameters);
+          return replace(n, i, {
+            ...cur,
+            style,
+            ...(style !== 'keyed' && cur.flatSpan === undefined ? { flatSpan: Math.round(dia * 0.85 * 10) / 10 } : {}),
+            ...(style === 'keyed'
+              ? {
+                  ...(cur.keyWidth === undefined ? { keyWidth: 3.2 } : {}),
+                  ...(cur.keyDepth === undefined ? { keyDepth: 1.8 } : {}),
+                }
+              : {}),
+          });
+        },
+      });
+      number('diameter', 'Bore Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).diameter), (n, diameter) => ({ ...(n as typeof node), diameter }));
+      if ((node.style ?? 'double-d') !== 'keyed') {
+        number('flatSpan', node.style === 'd-flat' ? 'Flat to arc span' : 'Across flats', 'mm', (n, ctx) => ctx.num((n as typeof node).flatSpan ?? ctx.num((n as typeof node).diameter) * 0.85), (n, flatSpan) => ({ ...(n as typeof node), flatSpan }));
+      } else {
+        number('keyWidth', 'Keyway width', 'mm', (n, ctx) => ctx.num((n as typeof node).keyWidth ?? 3.2), (n, keyWidth) => ({ ...(n as typeof node), keyWidth }));
+        number('keyDepth', 'Keyway depth', 'mm', (n, ctx) => ctx.num((n as typeof node).keyDepth ?? 1.8), (n, keyDepth) => ({ ...(n as typeof node), keyDepth }));
+      }
+      number('mountHoleDiameter', 'Mount holes Ø (0: none)', 'mm', (n, ctx) => ctx.num((n as typeof node).mountHoleDiameter ?? 0), (n, mountHoleDiameter) => {
+        const cur = n as typeof node;
+        if (mountHoleDiameter > 0) return { ...cur, mountHoleDiameter, mountHoleSpacing: cur.mountHoleSpacing ?? Math.round((dimNumber(cur.diameter, parameters) + 10) * 10) / 10 };
+        const next = { ...cur, mountHoleDiameter: 0 };
+        delete next.mountHoleSpacing;
+        return next;
+      });
+      if ((node.mountHoleDiameter !== undefined ? dimNumber(node.mountHoleDiameter, parameters) : 0) > 0) {
+        number('mountHoleSpacing', 'Mount hole spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).mountHoleSpacing ?? ctx.num((n as typeof node).diameter) + 10), (n, mountHoleSpacing) => ({ ...(n as typeof node), mountHoleSpacing }));
+      }
+      number('depth', 'Cut depth (0 = through)', 'mm', (n, ctx) => (n as typeof node).depth !== undefined ? ctx.num((n as typeof node).depth!) : 0, (n, depth) => {
+        const next = { ...(n as typeof node) };
+        if (depth > 0) next.depth = depth;
+        else delete next.depth;
+        return next;
+      });
+      number('angle', 'Rotation', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       number('centerU', 'Centre U', 'mm', (n, ctx) => ctx.num((n as typeof node).center[0]), (n, u) => ({ ...(n as typeof node), center: [u, (n as typeof node).center[1]] }));
       number('centerV', 'Centre V', 'mm', (n, ctx) => ctx.num((n as typeof node).center[1]), (n, v) => ({ ...(n as typeof node), center: [(n as typeof node).center[0], v] }));
       break;

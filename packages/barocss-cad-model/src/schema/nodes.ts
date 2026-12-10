@@ -1078,6 +1078,22 @@ export const CaptiveNutSlotNodeSchema = NodeExtrasSchema.extend({
   angle: FiniteNumberSchema.optional(),
 });
 
+export const PanelCutoutNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('panel-cutout'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  center: Dim2Schema,
+  style: z.enum(['double-d', 'd-flat', 'keyed']).optional(),
+  diameter: DimSchema,
+  flatSpan: DimSchema.optional(),
+  keyWidth: DimSchema.optional(),
+  keyDepth: DimSchema.optional(),
+  mountHoleDiameter: DimSchema.optional(),
+  mountHoleSpacing: DimSchema.optional(),
+  depth: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+});
+
 export const FrameBasePlateNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('frame-base-plate'),
   parent: BodyRefSchema,
@@ -1404,6 +1420,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SnapGrooveNodeSchema,
   KeyholeSlotNodeSchema,
   CaptiveNutSlotNodeSchema,
+  PanelCutoutNodeSchema,
   CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
