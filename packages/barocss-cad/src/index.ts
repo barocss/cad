@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeOrbitViewAndEclipse,
+  analyzeSatelliteThermalBalance,
+  type SatelliteThermalInput,
+  type OrbitGeometryThermal,
+  type SatelliteThermalResult,
+} from './analysis/satellite-thermal-balance.js';
