@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeMaekawaInsertionLossDb,
+  analyzeAcousticBarrierMaekawa,
+  type AcousticBarrierInput,
+  type OctaveBandBarrierResult,
+  type AcousticBarrierResult,
+} from './analysis/acoustic-barrier-maekawa.js';
