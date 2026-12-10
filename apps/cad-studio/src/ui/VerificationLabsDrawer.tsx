@@ -101,6 +101,9 @@ const BrakesClutchesLabPanel = lazy(() =>
 const MagneticPiezoLabPanel = lazy(() =>
   import('./MagneticPiezoLabPanel').then(m => ({ default: m.MagneticPiezoLabPanel })),
 );
+const LinkagesHoistsLabPanel = lazy(() =>
+  import('./LinkagesHoistsLabPanel').then(m => ({ default: m.LinkagesHoistsLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -219,6 +222,7 @@ export type VerificationLabId =
   | 'fluid-hvac'
   | 'brakes-clutches'
   | 'magnetic-piezo'
+  | 'linkages-hoists'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -284,6 +288,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'fluid-hvac', label: 'Fluid & HVAC', category: 'simulation' },
   { id: 'brakes-clutches', label: 'Brakes & Clutches', category: 'simulation' },
   { id: 'magnetic-piezo', label: 'Magnetic & Piezo', category: 'simulation' },
+  { id: 'linkages-hoists', label: 'Linkages & Hoists', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -490,6 +495,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'magnetic-piezo' && (
                 <MagneticPiezoLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'linkages-hoists' && (
+                <LinkagesHoistsLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
