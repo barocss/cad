@@ -2116,3 +2116,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeHeadedStudStrength,
+  analyzeCompositeSteelBeamAisc,
+  type CompositePnaLocation,
+  type CompositeSteelBeamInput,
+  type CompositeSteelBeamResult,
+} from './analysis/steel-composite-beam-aisc.js';
