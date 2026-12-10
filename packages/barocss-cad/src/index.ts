@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateFbgReflectivity,
+  analyzeFiberBraggGrating,
+  type FiberBraggGratingInput,
+  type FiberBraggGratingResult,
+} from './analysis/optics-fiber-bragg-grating-fbg.js';
