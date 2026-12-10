@@ -11,7 +11,7 @@ import { emptyDoc, type PartInstance, type StudioDoc } from '../doc/types';
 import { withNode } from '../doc/graph';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
 import { bodyKeyFor } from '../doc/ids';
-import type { Command, Ctx, HandleSpec, PlacedHole, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, PlacedHole, Values } from './commands';
 import { nextInstanceId } from '../assembly/takenIds';
 import { coded, refusal } from '../engine/refusal';
 
@@ -36,13 +36,23 @@ function lengthsOfSize(kind: string, sizes: FastenerSizes, size: string): number
 
 /** How a hole of diameter `hd` takes a size: a clearance hole (its ISO 273 series), a tap drill, or neither. */
 export type HoleFit = { fit: 'clearance'; series: 'fine' | 'medium' | 'coarse' } | { fit: 'tapped' } | { fit: 'tight' } | { fit: 'loose' };
+const CLEARANCE_SERIES = ['fine', 'medium', 'coarse'] as const;
+const HOLE_FIT_TAPPED: HoleFit = { fit: 'tapped' };
+const HOLE_FIT_TIGHT: HoleFit = { fit: 'tight' };
+const HOLE_FIT_LOOSE: HoleFit = { fit: 'loose' };
+const HOLE_FIT_CLEARANCE: Readonly<Record<'fine' | 'medium' | 'coarse', HoleFit>> = {
+  fine: { fit: 'clearance', series: 'fine' },
+  medium: { fit: 'clearance', series: 'medium' },
+  coarse: { fit: 'clearance', series: 'coarse' },
+};
+
 export function holeFit(size: FastenerSize, hd: number): HoleFit {
-  if (hd >= size.tap - 0.15 && hd <= size.tap + 0.2) return { fit: 'tapped' };
+  if (hd >= size.tap - 0.15 && hd <= size.tap + 0.2) return HOLE_FIT_TAPPED;
   const [f, m, c] = size.clearance;
-  if (hd < f - 0.05) return { fit: 'tight' };
-  if (hd > c + 0.5) return { fit: 'loose' };
-  const series = (['fine', 'medium', 'coarse'] as const)[[f, m, c].reduce((b, x, i, a) => Math.abs(x - hd) < Math.abs(a[b] - hd) ? i : b, 0)];
-  return { fit: 'clearance', series };
+  if (hd < f - 0.05) return HOLE_FIT_TIGHT;
+  if (hd > c + 0.5) return HOLE_FIT_LOOSE;
+  const series = CLEARANCE_SERIES[[f, m, c].reduce((b, x, i, a) => Math.abs(x - hd) < Math.abs(a[b] - hd) ? i : b, 0)];
+  return HOLE_FIT_CLEARANCE[series];
 }
 /** The size a hole is for: the one whose clearance (ISO 273) or tap drill it is nearest (Ø5 is M6's tap drill, not a loose M4). */
 export function sizeForHole(hd: number, sizes: FastenerSizes): { size: string; fit: HoleFit } | null {
@@ -199,20 +209,46 @@ export function fastenerFit(v: Values, sizes: FastenerSizes): { label: string; t
 }
 
 const ok = { ok: true as const };
+const NO_FASTENER_SIZES = { ok: false as const, reason: NO_SIZES };
 const JOINTS = [{ value: 'free', label: 'On its own' }, { value: 'nut', label: 'Through, washer + nut' }, { value: 'tapped', label: 'Into a tapped hole' }];
+const FASTENER_KIND_FIELD: Field = {
+  key: 'kind',
+  label: 'Part',
+  kind: 'choice',
+  options: FASTENER_KINDS.map(k => ({ value: k.value, label: `${k.label} (${k.standard})` })),
+};
+const FASTENER_JOINT_FIELD: Field = { key: 'joint', label: 'Joint', kind: 'choice', options: JOINTS, when: x => threaded(String(x.kind)) };
+const FASTENER_MODEL_FIELD: Field = {
+  key: 'model',
+  label: 'Thread',
+  kind: 'choice',
+  options: [{ value: 'cosmetic', label: 'Cosmetic (drawn)' }, { value: 'modelled', label: 'Modelled (helix)' }],
+  when: x => x.kind === 'hex-bolt' || x.kind === 'hex-nut',
+};
+const FASTENER_GRIP_FIELD: Field = { key: 'grip', label: 'Grip', kind: 'mm', min: 0.5, when: x => threaded(String(x.kind)) && x.joint === 'nut' };
+const FASTENER_X_FIELD: Field = { key: 'x', label: 'Axis at X', kind: 'mm' };
+const FASTENER_Y_FIELD: Field = { key: 'y', label: 'Axis at Y', kind: 'mm' };
+const FASTENER_Z_FIELD: Field = { key: 'z', label: 'Seat at Z', kind: 'mm' };
+const FASTENER_INSERT_FIELD: Field = {
+  key: 'insert',
+  label: 'Insert',
+  kind: 'choice',
+  options: [{ value: 'part', label: 'Into this part' }, { value: 'instance', label: 'As a part of its own (assembly)' }],
+};
+const JOINT_LENGTH_TRIGGER_KEYS = new Set(['size', 'kind', 'joint', 'grip', 'holeD', 'holeDepth']);
 export const fastenerCommand: Command = {
   id: 'fastener', label: 'Fastener', icon: 'cad-fastener', group: 'create', keywords: 'bolt screw nut washer iso metric m3 m4 m5 m6 m8 m10 m12 standard part hardware joint tapped clearance',
   hint: 'A bolt, cap screw, nut or washer from your loaded fastener sizes — click a hole’s rim to fit one to it (size, nut or tapped, length); the thread is cosmetic',
-  available: ctx => Object.keys(fastenerSizesOf(ctx.doc)).length ? ok : { ok: false as const, reason: NO_SIZES },
+  available: ctx => Object.keys(fastenerSizesOf(ctx.doc)).length ? ok : NO_FASTENER_SIZES,
   fields: (ctx, v) => [
-    { key: 'kind', label: 'Part', kind: 'choice', options: FASTENER_KINDS.map(k => ({ value: k.value, label: `${k.label} (${k.standard})` })) },
+    FASTENER_KIND_FIELD,
     { key: 'size', label: 'Size', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch}` })), empty: NO_SIZES },
     { key: 'length', label: 'Length', kind: 'choice', options: lengthsOfSize(String(v?.kind), fastenerSizesOf(ctx.doc), String(v?.size)).map(l => ({ value: String(l), label: `${l} mm` })), when: x => threaded(String(x.kind)) },
-    { key: 'joint', label: 'Joint', kind: 'choice', options: JOINTS, when: x => threaded(String(x.kind)) },
-    { key: 'model', label: 'Thread', kind: 'choice', options: [{ value: 'cosmetic', label: 'Cosmetic (drawn)' }, { value: 'modelled', label: 'Modelled (helix)' }], when: x => x.kind === 'hex-bolt' || x.kind === 'hex-nut' },
-    { key: 'grip', label: 'Grip', kind: 'mm', min: 0.5, when: x => threaded(String(x.kind)) && x.joint === 'nut' },
-    { key: 'x', label: 'Axis at X', kind: 'mm' }, { key: 'y', label: 'Axis at Y', kind: 'mm' }, { key: 'z', label: 'Seat at Z', kind: 'mm' },
-    { key: 'insert', label: 'Insert', kind: 'choice', options: [{ value: 'part', label: 'Into this part' }, { value: 'instance', label: 'As a part of its own (assembly)' }] },
+    FASTENER_JOINT_FIELD,
+    FASTENER_MODEL_FIELD,
+    FASTENER_GRIP_FIELD,
+    FASTENER_X_FIELD, FASTENER_Y_FIELD, FASTENER_Z_FIELD,
+    FASTENER_INSERT_FIELD,
   ],
   defaults: (ctx: Ctx) => { const right = ctx.bodies.reduce((m, b) => Math.max(m, b.mesh.bounds.max[0]), -Infinity); const sizes = fastenerSizesOf(ctx.doc), first = Object.keys(sizes)[0]; return { kind: 'hex-bolt', size: sizes.M6 || !first ? 'M6' : first, length: '20', joint: 'free', grip: 10, holeD: 0, holeDepth: 0, through: '0', insert: 'part', model: 'cosmetic', x: Number.isFinite(right) ? Math.round(right + 14) : 0, y: 16, z: 0 }; },
   // A new size keeps the length when that size comes in it, else the nearest it does; a joint takes the
@@ -230,7 +266,7 @@ export const fastenerCommand: Command = {
       if (fit) v = { ...v, size: fit.size, joint: fit.fit.fit === 'tapped' ? 'tapped' : String(v.through) === '1' ? 'nut' : 'free', grip: Number(v.holeDepth) };
     }
     const size = sizes[String(v.size)]; if (!size) return v;
-    if (threaded(String(v.kind)) && v.joint !== 'free' && changed.some(k => ['size', 'kind', 'joint', 'grip', 'holeD', 'holeDepth'].includes(k))) {
+    if (threaded(String(v.kind)) && v.joint !== 'free' && changed.some(k => JOINT_LENGTH_TRIGGER_KEYS.has(k))) {
       const l = jointLength(v, sizes); if (l !== null) return { ...v, length: String(l) };
     }
     if (!changed.includes('size') && !changed.includes('kind') && !changed.includes('holeD')) return v;

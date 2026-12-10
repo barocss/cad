@@ -1,4 +1,4 @@
-import type { Command, Values } from './commands';
+import type { Command, HandleSpec, Values } from './commands';
 import { followDraftCornerFillet } from './draftCornerFinish';
 import {
   decodeDraftPullValue,
@@ -28,6 +28,10 @@ import { pivotFaceAngleHandle } from './pivotFaceHandle';
 export { followDraftCornerFillet } from './draftCornerFinish';
 
 export const DRAFT_EDIT = 'draft-history-edit';
+const OK = { ok: true as const };
+const REOPEN_PIVOT_FACE = { ok: false as const, reason: 'Open the current Pivot face in History again.' };
+const REOPEN_DRAFT = { ok: false as const, reason: 'Open the current Draft in History again.' };
+const EMPTY_HANDLES: HandleSpec[] = [];
 
 function editableDraft(doc: StudioDoc, index: number) {
   const node = doc.nodes[index];
@@ -63,7 +67,7 @@ export function editSavedPivotFaceCommand(doc: StudioDoc, index: number, stock: 
   if (!choices.some(choice => choice.edge === original && choice.pull === node.pull)) return null;
   return {
     ...pivotFaceCommand, id: DRAFT_EDIT, label: 'Edit Pivot face',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Pivot face in History again.' },
+    available: ctx => ctx.doc === doc ? OK : REOPEN_PIVOT_FACE,
     fields: ctx => [
       { key: 'hingeEdge', label: 'Fixed edge', kind: 'choice', options: choices.map(({ edge, label }) => ({
         value: edge, label,
@@ -72,9 +76,9 @@ export function editSavedPivotFaceCommand(doc: StudioDoc, index: number, stock: 
     ],
     defaults: () => ({ deg: node.angle, hingeEdge: original }),
     handles: (ctx, values) => {
-      if (ctx.doc !== doc || !choices.some(choice => choice.edge === values.hingeEdge)) return [];
+      if (ctx.doc !== doc || !choices.some(choice => choice.edge === values.hingeEdge)) return EMPTY_HANDLES;
       const handle = pivotFaceAngleHandle(stock, face, String(values.hingeEdge));
-      return handle ? [handle] : [];
+      return handle ? [handle] : EMPTY_HANDLES;
     },
     steps: () => [{ label: 'Face', text: face, done: true }],
     build: (ctx, values) => {
@@ -128,7 +132,7 @@ export function editSavedDraftCommand(doc: StudioDoc, index: number): Command | 
   });
   return {
     id: DRAFT_EDIT, label: 'Edit Draft', icon: 'cad-draft', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Draft in History again.' },
+    available: ctx => ctx.doc === doc ? OK : REOPEN_DRAFT,
     fields: () => draftInputs(customPull), defaults,
     derive: (_ctx, values, changed) => draftNeutralDefault(values, changed, automatic),
     steps: (_ctx, values) => [{ label: 'Faces', text: node.faces.join(', '), done: true }, draftNeutralStep(values, automatic)],

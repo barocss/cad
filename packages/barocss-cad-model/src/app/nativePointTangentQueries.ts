@@ -229,6 +229,15 @@ export function buildAcceptedNativeGeometryModel(
 
 // ---- Strict Own-Plain-Record Validator (Rejects Accessors, Symbols, Foreign/Non-Enum Keys, Strings) ----
 
+const CURVE_QUERY_KEYS = ['parameter'] as const;
+const SURFACE_UV_QUERY_KEYS = ['u', 'v'] as const;
+const SURFACE_BOUNDARY_QUERY_KEYS = ['boundary', 'parameter'] as const;
+const DEFAULT_PENDING_FIELDS: NativeQueryPendingFields = {
+  rawSource: '// pending unapplied user edit',
+  typedNumericInput: '12.5',
+  cameraYawDeg: 35,
+  gridVisible: true,
+};
 const ERR_INVALID_REQUEST_TYPE = { ok: false as const, code: 'INVALID_REQUEST_TYPE', message: 'Native query request must be a plain object.' };
 const ERR_NON_PLAIN_PROTOTYPE = { ok: false as const, code: 'NON_PLAIN_PROTOTYPE', message: 'Native query request must not use a custom prototype.' };
 const ERR_SYMBOL_KEY_FORBIDDEN = { ok: false as const, code: 'SYMBOL_KEY_FORBIDDEN', message: 'Symbol keys are forbidden on native query requests.' };
@@ -377,12 +386,7 @@ export class NativeGeometryQueryController {
     this.accepted = accepted;
     this._inspectedId = inspectedId;
     this._displayedId = displayedId;
-    this.pending = {
-      rawSource: '// pending unapplied user edit',
-      typedNumericInput: '12.5',
-      cameraYawDeg: 35,
-      gridVisible: true,
-    };
+    this.pending = { ...DEFAULT_PENDING_FIELDS };
   }
 
   get inspectedId(): NativeGeometryObjectId {
@@ -457,7 +461,7 @@ export class NativeGeometryQueryController {
     }
 
     if (target.kind === 'curve') {
-      const check = assertStrictPlainRecord(request, ['parameter']);
+      const check = assertStrictPlainRecord(request, CURVE_QUERY_KEYS);
       if (!check.ok) return fail(check.code, check.message);
       const parameter = check.record.parameter;
       if (!isStrictFiniteNumber(parameter)) {
@@ -500,7 +504,7 @@ export class NativeGeometryQueryController {
     const dom = surfaceDomain(target);
 
     if (!isBoundaryMode) {
-      const check = assertStrictPlainRecord(request, ['u', 'v']);
+      const check = assertStrictPlainRecord(request, SURFACE_UV_QUERY_KEYS);
       if (!check.ok) return fail(check.code, check.message);
       const u = check.record.u;
       const v = check.record.v;
@@ -540,7 +544,7 @@ export class NativeGeometryQueryController {
     }
 
     // Oriented surface boundary query: { boundary, parameter }
-    const check = assertStrictPlainRecord(request, ['boundary', 'parameter']);
+    const check = assertStrictPlainRecord(request, SURFACE_BOUNDARY_QUERY_KEYS);
     if (!check.ok) return fail(check.code, check.message);
     const boundary = check.record.boundary as SurfaceBoundary;
     const parameter = check.record.parameter;

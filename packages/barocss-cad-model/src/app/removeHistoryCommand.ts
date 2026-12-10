@@ -125,6 +125,39 @@ interface RequirementRebindContext {
   readonly mapIndex: (oldIndex: number) => number;
 }
 
+const PREDICATE_NUMERIC_KEYS = ['value', 'tol', 'min', 'max'] as const;
+
+const REMOVE_HISTORY_BODY_NOT_FOUND: RemoveHistoryAnalysis = {
+  ok: false,
+  code: 'BAD_REFERENCE',
+  title: 'Body not found',
+  reason: 'The selected body does not point to an active feature.',
+};
+const REMOVE_HISTORY_CONVERT_MESH: RemoveHistoryAnalysis = {
+  ok: false,
+  code: 'REMOVE_HISTORY_UNSUPPORTED',
+  title: 'Convert mesh to B-Rep first',
+  reason: 'Remove History requires an exact B-rep body. Convert faceted mesh bodies to B-Rep first.',
+};
+const REMOVE_HISTORY_BODY_CONSUMED: RemoveHistoryAnalysis = {
+  ok: false,
+  code: 'BAD_REFERENCE',
+  title: 'Body is consumed',
+  reason: 'Select a visible final body to remove its history.',
+};
+const REMOVE_HISTORY_ALREADY_BASE: RemoveHistoryAnalysis = {
+  ok: false,
+  code: 'REMOVE_HISTORY_ALREADY_BASE',
+  title: 'Already a base feature',
+  reason: 'This body is already a frozen base feature with no upstream history.',
+};
+const NO_ACTIVE_BODY_FOR_FEATURE = { ok: false as const, reason: 'This feature does not belong to an active solid body.' };
+const MULTIPLE_BODIES_FOR_FEATURE = {
+  ok: false as const,
+  reason: 'Multiple surviving bodies depend on this feature. Select one body directly to remove its history.',
+};
+const EVALUATE_BODY_FIRST = { ok: false as const, reason: 'Evaluate the body first before removing history.' };
+
 const STABILITY_CHECK_KEYS = new Set(['kind', 'minMarginMm', 'datumZ', 'includeInstances']);
 const PREDICATE_KEYS = new Set(['op', 'query', 'value', 'tol', 'min', 'max', 'unit']);
 const BETWEEN_KEYS = new Set(['between']);
@@ -552,7 +585,7 @@ function rebindRequirements(
     if (op !== '==' && op !== '<=' && op !== '>=' && op !== 'between') {
       return failReq(rawReq.id, `has invalid predicate operator "${String(op)}" and cannot safely rebind across Remove History.`);
     }
-    for (const k of ['value', 'tol', 'min', 'max'] as const) {
+    for (const k of PREDICATE_NUMERIC_KEYS) {
       const v = rawCheck[k];
       if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
         return failReq(rawReq.id, `has non-numeric "${k}" and cannot safely rebind across Remove History.`);
@@ -630,24 +663,14 @@ export function analyzeRemoveHistory(doc: StudioDoc, targetRef: BodyRef, targetF
   const nodes = doc.nodes;
   const targetNode = nodes[targetRef.node];
   if (!targetNode || targetNode.suppressed) {
-    return { ok: false, code: 'BAD_REFERENCE', title: 'Body not found', reason: 'The selected body does not point to an active feature.' };
+    return REMOVE_HISTORY_BODY_NOT_FOUND;
   }
   if (targetFamily === 'faceted' || targetNode.kind === 'mesh' || targetNode.kind === 'decimate') {
-    return {
-      ok: false,
-      code: 'REMOVE_HISTORY_UNSUPPORTED',
-      title: 'Convert mesh to B-Rep first',
-      reason: 'Remove History requires an exact B-rep body. Convert faceted mesh bodies to B-Rep first.',
-    };
+    return REMOVE_HISTORY_CONVERT_MESH;
   }
   const leaves = leafBodies(nodes);
   if (!leaves.some(l => l.node === targetRef.node && l.side === targetRef.side)) {
-    return {
-      ok: false,
-      code: 'BAD_REFERENCE',
-      title: 'Body is consumed',
-      reason: 'Select a visible final body to remove its history.',
-    };
+    return REMOVE_HISTORY_BODY_CONSUMED;
   }
   const siblingLeaves = leaves.filter(l => l.node === targetRef.node && l.side !== targetRef.side);
   if (siblingLeaves.length > 0) {
@@ -665,12 +688,7 @@ export function analyzeRemoveHistory(doc: StudioDoc, targetRef: BodyRef, targetF
 
   const upstream = upstreamClosure(nodes, targetRef.node);
   if (upstream.size === 1 && targetNode.kind === 'base-feature') {
-    return {
-      ok: false,
-      code: 'REMOVE_HISTORY_ALREADY_BASE',
-      title: 'Already a base feature',
-      reason: 'This body is already a frozen base feature with no upstream history.',
-    };
+    return REMOVE_HISTORY_ALREADY_BASE;
   }
 
   const keptShared = new Set<number>();
@@ -810,16 +828,11 @@ export function findBodyForFeatureNode(
 ): { ok: true; bodyIndex: number; body: BodyResult } | { ok: false; reason: string } {
   const leaves = leafBodies(doc.nodes);
   const matching = leaves.filter(leaf => upstreamClosure(doc.nodes, leaf.node).has(nodeIndex));
-  if (matching.length === 0) return { ok: false, reason: 'This feature does not belong to an active solid body.' };
-  if (matching.length > 1) {
-    return {
-      ok: false,
-      reason: 'Multiple surviving bodies depend on this feature. Select one body directly to remove its history.',
-    };
-  }
+  if (matching.length === 0) return NO_ACTIVE_BODY_FOR_FEATURE;
+  if (matching.length > 1) return MULTIPLE_BODIES_FOR_FEATURE;
   const target = matching[0];
   const bodyIndex = bodies.findIndex(b => b.ref?.node === target.node && b.ref?.side === target.side);
-  if (bodyIndex < 0) return { ok: false, reason: 'Evaluate the body first before removing history.' };
+  if (bodyIndex < 0) return EVALUATE_BODY_FIRST;
   return { ok: true, bodyIndex, body: bodies[bodyIndex] };
 }
 
