@@ -948,6 +948,25 @@ export function editFieldsMechanical(
       number('rotation', 'Rotation', '°', n => (n as JC).rotation ?? 0, (n, rotation) => ({ ...(n as JC), rotation }));
       return out;
     }
+    case 'wing-nut': {
+      type WN = Extract<ModelNode, { kind: 'wing-nut' }>;
+      number('boreDiameter', 'Bore Ø (0: solid)', 'mm', (n, ctx) => (n as WN).boreDiameter !== undefined ? ctx.num((n as WN).boreDiameter!) : 8, (n, boreDiameter) => ({ ...(n as WN), boreDiameter: Math.max(0, boreDiameter) }));
+      if ((node.boreDiameter !== undefined ? dimNumber(node.boreDiameter, parameters) : 8) > 0) {
+        number('boreDepth', 'Bore depth (0: thru)', 'mm', (n, ctx) => (n as WN).boreDepth !== undefined ? ctx.num((n as WN).boreDepth!) : 0, (n, boreDepth) => ({ ...(n as WN), boreDepth: Math.max(0, boreDepth) }));
+      }
+      number('hubDiameter', 'Hub Ø', 'mm', (n, ctx) => ctx.num((n as WN).hubDiameter), (n, hubDiameter) => ({ ...(n as WN), hubDiameter }));
+      number('hubHeight', 'Hub height', 'mm', (n, ctx) => ctx.num((n as WN).hubHeight), (n, hubHeight) => ({ ...(n as WN), hubHeight }));
+      number('flangeHeight', 'Washer flange height (0: none)', 'mm', (n, ctx) => (n as WN).flangeHeight !== undefined ? ctx.num((n as WN).flangeHeight!) : 2.5, (n, flangeHeight) => ({ ...(n as WN), flangeHeight: Math.max(0, flangeHeight) }));
+      if ((node.flangeHeight !== undefined ? dimNumber(node.flangeHeight, parameters) : 2.5) > 0) {
+        number('flangeDiameter', 'Washer flange Ø', 'mm', (n, ctx) => (n as WN).flangeDiameter !== undefined ? ctx.num((n as WN).flangeDiameter!) : 22, (n, flangeDiameter) => ({ ...(n as WN), flangeDiameter }));
+      }
+      number('wingSpan', 'Wing span', 'mm', (n, ctx) => ctx.num((n as WN).wingSpan), (n, wingSpan) => ({ ...(n as WN), wingSpan }));
+      number('wingHeight', 'Wing height', 'mm', (n, ctx) => ctx.num((n as WN).wingHeight), (n, wingHeight) => ({ ...(n as WN), wingHeight }));
+      number('wingThickness', 'Wing thickness', 'mm', (n, ctx) => ctx.num((n as WN).wingThickness), (n, wingThickness) => ({ ...(n as WN), wingThickness }));
+      number('wingTipRadius', 'Wing tip radius', 'mm', (n, ctx) => (n as WN).wingTipRadius !== undefined ? ctx.num((n as WN).wingTipRadius!) : 6.5, (n, wingTipRadius) => ({ ...(n as WN), wingTipRadius }));
+      number('rotation', 'Rotation', '°', n => (n as WN).rotation ?? 0, (n, rotation) => ({ ...(n as WN), rotation }));
+      return out;
+    }
     case 'cam': {
       const g = (n: ModelNode) => n as typeof node, top = (n: ModelNode) => Math.max(...g(n).segments.map(x => x.to ?? 0));
       number('rb', 'Base circle radius', 'mm', n => g(n).base, (n, v) => ({ ...g(n), base: v }));

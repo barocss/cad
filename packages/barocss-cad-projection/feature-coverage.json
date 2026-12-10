@@ -166,6 +166,7 @@
     "dome": "test/defeature-dome-split-line.test.ts",
     "split-line": "test/defeature-dome-split-line.test.ts",
     "sheet-lance-tab": "test/sheet-lance-tab.test.ts",
-    "sheet-flat-cut": "test/sheet-flat-cut.test.ts"
+    "sheet-flat-cut": "test/sheet-flat-cut.test.ts",
+    "wing-nut": "test/wing-nut.test.ts"
   }
 }

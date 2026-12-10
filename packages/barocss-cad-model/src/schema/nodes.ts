@@ -1419,6 +1419,23 @@ export const FrameCornerBracketNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const WingNutNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('wing-nut'),
+  boreDiameter: DimSchema.optional(),
+  boreDepth: DimSchema.optional(),
+  hubDiameter: DimSchema,
+  hubHeight: DimSchema,
+  flangeDiameter: DimSchema.optional(),
+  flangeHeight: DimSchema.optional(),
+  wingSpan: DimSchema,
+  wingHeight: DimSchema,
+  wingThickness: DimSchema,
+  wingTipRadius: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1524,6 +1541,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   JawCouplingNodeSchema,
   PillowBlockNodeSchema,
   FrameCornerBracketNodeSchema,
+  WingNutNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,

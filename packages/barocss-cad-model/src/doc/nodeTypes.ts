@@ -592,6 +592,22 @@ export interface FrameCornerBracketNode {
   from?: Dim;
   rotation?: number;
 }
+export interface WingNutNode {
+  kind: 'wing-nut';
+  boreDiameter?: Dim;
+  boreDepth?: Dim;
+  hubDiameter: Dim;
+  hubHeight: Dim;
+  flangeDiameter?: Dim;
+  flangeHeight?: Dim;
+  wingSpan: Dim;
+  wingHeight: Dim;
+  wingThickness: Dim;
+  wingTipRadius?: Dim;
+  center?: [Dim, Dim];
+  from?: Dim;
+  rotation?: number;
+}
 export interface CellGridNode {
   kind: 'cell-grid';
   parent: BodyRef;
@@ -1341,6 +1357,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | JawCouplingNode
   | PillowBlockNode
   | FrameCornerBracketNode
+  | WingNutNode
   | { kind: 'bearing'; row: string; shaft: number; step: number; against: 'start' | 'end'; housing?: number; housingRef?: BearingHousingRef; shaftClass?: string; housingClass?: string }
   | { kind: 'key'; shaft: number; keyseat: number; height: number; width?: number; length?: number; ends?: 'round' | 'square'; hub?: number }
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
