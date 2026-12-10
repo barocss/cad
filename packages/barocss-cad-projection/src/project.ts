@@ -3,7 +3,7 @@ import { preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fi
 import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';
 export type { FillSelectionReceipt, ProjectionFillSelection } from './fill-selection.js';
-import { allViewsFor, isExtendedViewId, VIEW_IDS, viewsFor, type ExtendedViewId, type Orientation, type ViewId } from './views.js';
+import { allViewsFor, isExtendedViewId, VIEW_IDS, viewsFor, type ExtendedViewId, type Orientation } from './views.js';
 export type FillMode = 'vector' | 'raster';
 export interface ProjectionCamera {
   /** Orthographic viewing direction is position - target. Distance does not set zoom. */
