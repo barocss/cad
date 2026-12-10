@@ -27,13 +27,14 @@ import {
   type PsychroPresetId,
   type SurgePresetId,
 } from './fluidHvacPanelModel';
+import { HvacFanMixSection } from './HvacFanMixSection';
 
 export interface FluidHvacLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type FluidHvacTab = 'orifice' | 'psychro' | 'surge';
+type FluidHvacTab = 'orifice' | 'psychro' | 'surge' | 'fan-mix';
 
 export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
   const [tab, setTab] = useState<FluidHvacTab>('orifice');
@@ -177,6 +178,9 @@ export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
         </DockTab>
         <DockTab active={tab === 'surge'} onClick={() => setTab('surge')} cadTabId="fh-surge">
           Surge
+        </DockTab>
+        <DockTab active={tab === 'fan-mix'} onClick={() => setTab('fan-mix')} cadTabId="fh-fan-mix">
+          Fan/Mix
         </DockTab>
       </DockTabs>
 
@@ -530,7 +534,7 @@ export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
             </MetricGrid>
           )}
         </div>
-      ) : (
+      ) : tab === 'surge' ? (
         <div className="flex flex-col gap-2.5" data-accumulator-surge-panel="true">
           <InspectorSection
             title="N₂ Accumulator &amp; Water-Hammer Surge"
@@ -662,6 +666,8 @@ export function FluidHvacLabPanel(_props: FluidHvacLabPanelProps) {
             </MetricGrid>
           )}
         </div>
+      ) : (
+        <HvacFanMixSection />
       )}
     </div>
   );
