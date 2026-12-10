@@ -18,7 +18,7 @@ import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from '../doc/nodeType
 import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
-  featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem, blendSurfaceNodeProblem,
+  featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem, blendSurfaceNodeProblem, networkSurfaceNodeProblem,
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, untrimSurfaceNodeProblem, boundaryFillNodeProblem,
   profileReliefNodeProblem, weldBeadNodeProblem,
@@ -142,6 +142,7 @@ const SPECS: Record<string, Spec> = {
   // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)
   'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
   'blend-surface': { 'version?': 'any', a: 'any', b: 'any', 'continuity?': 'enum:g0|g1|g2', 'bulge1?': 'num', 'bulge2?': 'num', 'flipA?': 'bool', 'flipB?': 'bool', 'reverse?': 'bool' },
+  'network-surface': { 'version?': 'any', 'uCurves?': 'any', 'vCurves?': 'any', 'uSides?': 'any', 'vSides?': 'any', 'intersectionTolerance?': 'num', 'width?': 'dim', 'depth?': 'dim', 'uCrown?': 'dim', 'vCrown?': 'dim', 'centerHeight?': 'dim', 'twist?': 'num', 'origin?': 'vec3', 'xAxis?': 'vec3', 'normal?': 'vec3', 'mode?': 'enum:smooth|ruled', 'uSamples?': 'num', 'vSamples?': 'num', 'flip?': 'bool' },
   'surface-patch': { version: 'any', 'sides?': 'any', 'curves?': 'any', 'continuity?': 'enum:C0|G1', 'bulge?': 'num' },
   'surface-extrude': { version: 'any', sketch: 'sketch', distance: 'dim', 'direction?': 'enum:one|symmetric|two', 'distance2?': 'dim', 'draftAngle?': 'num', 'flip?': 'bool' },
   'surface-revolve': { version: 'any', sketch: 'sketch', 'axis?': 'any', 'angle?': 'num', 'direction?': 'enum:one|symmetric|two', 'angle2?': 'num', 'flip?': 'bool' },
@@ -396,6 +397,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'cylindrical-wrap') return cylindricalWrapNodeProblem(node, parameters);
   if (kind === 'band-surface') return bandSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'blend-surface') return blendSurfaceNodeProblem(node, nodes, parameters);
+  if (kind === 'network-surface') return networkSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'surface-patch') return surfacePatchNodeProblem(node, nodes, parameters);
   if (kind === 'surface-extrude') return surfaceExtrudeNodeProblem(node, nodes, parameters);
   if (kind === 'surface-revolve') return surfaceRevolveNodeProblem(node, nodes, parameters);

@@ -537,6 +537,10 @@ export {
   type BlendContinuity, type BlendSideInput, type BlendSurfaceOptions, type BlendSurfaceReport, type BlendSurfaceResult,
 } from './features/blend-surface.js';
 export {
+  networkSurfaceSheet, buildParametricGordonCurves, NetworkSurfaceError,
+  type NetworkSurfaceMode, type NetworkSurfaceOptions, type NetworkSurfaceReport, type NetworkSurfaceResult,
+} from './features/network-surface.js';
+export {
   buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
   type FaceDomeShape, type FaceDomeDirection, type FaceDomeOptions, type FaceDomeReport,
 } from './features/face-dome.js';

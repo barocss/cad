@@ -287,6 +287,28 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.reverse ? { reverse: true } : {}),
       ...expectOf(node, [...node.a.edges, ...node.b.edges]),
     };
+    case 'network-surface': return {
+      ...at,
+      kind: 'network-surface',
+      ...(node.uCurves ? { uCurves: structuredClone(node.uCurves) } : {}),
+      ...(node.vCurves ? { vCurves: structuredClone(node.vCurves) } : {}),
+      ...(node.uSides ? { uSides: node.uSides.map(s => ({ target: ref(s.parent), edges: [...s.edges] })) } : {}),
+      ...(node.vSides ? { vSides: node.vSides.map(s => ({ target: ref(s.parent), edges: [...s.edges] })) } : {}),
+      ...(node.intersectionTolerance !== undefined ? { intersectionTolerance: node.intersectionTolerance } : {}),
+      ...(node.width !== undefined ? { width: node.width } : {}),
+      ...(node.depth !== undefined ? { depth: node.depth } : {}),
+      ...(node.uCrown !== undefined ? { uCrown: node.uCrown } : {}),
+      ...(node.vCrown !== undefined ? { vCrown: node.vCrown } : {}),
+      ...(node.centerHeight !== undefined ? { centerHeight: node.centerHeight } : {}),
+      ...(node.twist !== undefined ? { twist: node.twist } : {}),
+      ...(node.origin ? { origin: [...node.origin] as [number, number, number] } : {}),
+      ...(node.xAxis ? { xAxis: [...node.xAxis] as [number, number, number] } : {}),
+      ...(node.normal ? { normal: [...node.normal] as [number, number, number] } : {}),
+      ...(node.mode ? { mode: node.mode } : {}),
+      ...(node.uSamples !== undefined ? { uSamples: node.uSamples } : {}),
+      ...(node.vSamples !== undefined ? { vSamples: node.vSamples } : {}),
+      ...(node.flip ? { flip: true } : {}),
+    };
     case 'surface-patch': return {
       ...at,
       kind: 'surface-patch',
@@ -1929,7 +1951,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
         || (node.planeRef !== undefined && gone.has(node.planeRef))
@@ -1968,6 +1990,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if (node.kind === 'library' && node.addTo) { if (gone.has(node.addTo.node)) { gone.add(i); return; } if (node.suppressed) { pass(i, node.addTo); return; } features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
       // (A band whose either body is gone or suppressed is gone, as a Boolean's.)
       if ((node.kind === 'band-surface' || node.kind === 'blend-surface') && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
+      if (node.kind === 'network-surface' && (node.suppressed || [...(node.uSides ?? []), ...(node.vSides ?? [])].some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'surface-extrude' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }
       if (node.kind === 'surface-revolve' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }

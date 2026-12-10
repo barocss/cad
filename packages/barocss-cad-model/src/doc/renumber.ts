@@ -107,6 +107,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     (n as { b: unknown }).b = { ...n.b, parent: ref(n.b.parent) };
   }
   if (n.kind === 'surface-patch' && n.sides) n.sides = n.sides.map(s => ({ ...s, parent: ref(s.parent) }));
+  if (n.kind === 'network-surface') {
+    if (n.uSides) n.uSides = n.uSides.map(s => ({ ...s, parent: ref(s.parent) }));
+    if (n.vSides) n.vSides = n.vSides.map(s => ({ ...s, parent: ref(s.parent) }));
+  }
   if (n.kind === 'trim-surface') {
     n.parent = ref(n.parent);
     if (n.tool.kind === 'body') n.tool = { ...n.tool, target: ref(n.tool.target) };

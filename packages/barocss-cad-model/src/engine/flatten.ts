@@ -159,6 +159,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
     case 'blend-surface': return { ...node, a: { parent: ref(node.a.parent), edges: node.a.edges.map(name) }, b: { parent: ref(node.b.parent), edges: node.b.edges.map(name) } };
     case 'surface-patch': return { ...node, ...(node.sides ? { sides: node.sides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name), ...(s.face ? { face: name(s.face) } : {}) })) } : {}) };
+    case 'network-surface': return {
+      ...node,
+      ...(node.uSides ? { uSides: node.uSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
+      ...(node.vSides ? { vSides: node.vSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
+    };
     case 'surface-extrude': case 'surface-revolve': return { ...node, sketch: node.sketch + k };
     case 'surface-loft': return { ...node, sections: node.sections.map(s => s + k) };
     case 'surface-sweep': return { ...node, profile: node.profile + k, path: node.path + k };

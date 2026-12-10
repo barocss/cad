@@ -56,6 +56,10 @@ import {
   blendSurfaceSheet, BlendSurfaceError,
   type BlendContinuity, type BlendSideInput, type BlendSurfaceReport,
 } from '../features/blend-surface.js';
+import {
+  networkSurfaceSheet, NetworkSurfaceError,
+  type NetworkSurfaceMode, type NetworkSurfaceReport,
+} from '../features/network-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -78,6 +82,8 @@ export type {
   ExtendSurfaceReport,
   ExtrudeSurfaceSheetReport,
   LoftSurfaceSheetReport,
+  NetworkSurfaceMode,
+  NetworkSurfaceReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
   ReverseSurfaceSheetReport,
@@ -889,6 +895,136 @@ export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknow
       };
     } catch (cause) {
       if (cause instanceof UntrimSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const NETWORK_SURFACE_KEYS = new Set([
+  'id', 'kind', 'uCurves', 'vCurves', 'uSides', 'vSides', 'intersectionTolerance',
+  'width', 'depth', 'uCrown', 'vCrown', 'centerHeight', 'twist',
+  'origin', 'xAxis', 'normal', 'mode', 'uSamples', 'vSamples', 'flip', 'suppressed',
+]);
+const NETWORK_SIDE_KEYS = new Set(['target', 'edges']);
+
+function resolveSideCurves(
+  rawSides: unknown,
+  role: string,
+  t: Tools,
+): Curve[] {
+  const { fail, ref, at } = t;
+  if (!Array.isArray(rawSides) || !rawSides.length) {
+    return fail('INPUT', `${role} must be a non-empty array of { target, edges }`);
+  }
+  const curves: Curve[] = [];
+  for (const item of rawSides) {
+    if (!isRecord(item) || typeof item.target !== 'string' || !Array.isArray(item.edges)) {
+      return fail('INPUT', `${role} entries must be { target, edges }`);
+    }
+    for (const sk of Object.keys(item)) {
+      if (!NETWORK_SIDE_KEYS.has(sk)) fail('INPUT', `${role} has no field ${sk}`);
+    }
+    const edgeNames = item.edges as unknown[];
+    if (!edgeNames.length || !edgeNames.every(n => typeof n === 'string' && n.length > 0)) {
+      return fail('INPUT', `${role}.edges must list non-empty edge names`);
+    }
+    const { id, part, result } = ref(item.target, role);
+    if (result.kind !== 'solid') return fail('REFERENCE', `${role}: ${id} is a sketch, not a body`);
+    const parts = result.parts;
+    const picked = part === null ? parts : [parts[part]];
+    if (picked.length !== 1) return fail('REFERENCE', `${role}: expected a single body (name as id/k)`);
+    const brep = brepOf(picked[0], at);
+    for (const en of edgeNames as string[]) {
+      const edge = brep.edges.find(e => e.name === en || e.id === en);
+      if (!edge) return fail('REFERENCE', `${role}: edge ${en} not found on ${item.target}`);
+      curves.push(edge.curve);
+    }
+  }
+  return curves;
+}
+
+export function networkSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, dim, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!NETWORK_SURFACE_KEYS.has(key)) fail('INPUT', `network-surface has no field ${key}`);
+  }
+  const mode = (f.mode ?? 'smooth') as NetworkSurfaceMode;
+  if (mode !== 'smooth' && mode !== 'ruled') {
+    fail('PARAMETER', 'network-surface mode must be "smooth" or "ruled"');
+  }
+  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
+    fail('INPUT', 'network-surface flip must be a boolean');
+  }
+  const intersectionTolerance = f.intersectionTolerance === undefined ? undefined : Number(f.intersectionTolerance);
+  if (intersectionTolerance !== undefined && (!Number.isFinite(intersectionTolerance) || intersectionTolerance < 0)) {
+    fail('PARAMETER', 'network-surface intersectionTolerance must be a non-negative finite number');
+  }
+  const uSamples = f.uSamples === undefined ? undefined : Number(f.uSamples);
+  if (uSamples !== undefined && (!Number.isFinite(uSamples) || uSamples < 5 || uSamples > 25)) {
+    fail('PARAMETER', 'network-surface uSamples must be between 5 and 25');
+  }
+  const vSamples = f.vSamples === undefined ? undefined : Number(f.vSamples);
+  if (vSamples !== undefined && (!Number.isFinite(vSamples) || vSamples < 5 || vSamples > 25)) {
+    fail('PARAMETER', 'network-surface vSamples must be between 5 and 25');
+  }
+
+  let uCurves: Curve[] | undefined;
+  let vCurves: Curve[] | undefined;
+  if (f.uSides !== undefined || f.vSides !== undefined) {
+    uCurves = resolveSideCurves(f.uSides, 'network-surface uSides', t);
+    vCurves = resolveSideCurves(f.vSides, 'network-surface vSides', t);
+  } else if (f.uCurves !== undefined || f.vCurves !== undefined) {
+    if (!Array.isArray(f.uCurves) || f.uCurves.length < 2) {
+      fail('INPUT', 'network-surface uCurves must contain at least 2 curves');
+    }
+    if (!Array.isArray(f.vCurves) || f.vCurves.length < 2) {
+      fail('INPUT', 'network-surface vCurves must contain at least 2 curves');
+    }
+    uCurves = f.uCurves as Curve[];
+    vCurves = f.vCurves as Curve[];
+  }
+
+  const width = f.width === undefined ? undefined : dim(f.width as CadPartDim, 'network-surface width');
+  const depth = f.depth === undefined ? undefined : dim(f.depth as CadPartDim, 'network-surface depth');
+  const uCrown = f.uCrown === undefined ? undefined : dim(f.uCrown as CadPartDim, 'network-surface uCrown');
+  const vCrown = f.vCrown === undefined ? undefined : dim(f.vCrown as CadPartDim, 'network-surface vCrown');
+  const centerHeight = f.centerHeight === undefined ? undefined : dim(f.centerHeight as CadPartDim, 'network-surface centerHeight');
+  const twist = f.twist === undefined ? undefined : Number(f.twist);
+  if (twist !== undefined && (!Number.isFinite(twist) || Math.abs(twist) > 45)) {
+    fail('PARAMETER', 'network-surface twist must be between -45 and 45 degrees');
+  }
+
+  const origin = f.origin === undefined ? undefined : (isPoint3(f.origin) ? f.origin : fail('INPUT', 'network-surface origin must be [x, y, z]'));
+  const xAxis = f.xAxis === undefined ? undefined : (isPoint3(f.xAxis) ? f.xAxis : fail('INPUT', 'network-surface xAxis must be [x, y, z]'));
+  const normal = f.normal === undefined ? undefined : (isPoint3(f.normal) ? f.normal : fail('INPUT', 'network-surface normal must be [x, y, z]'));
+
+  return () => {
+    try {
+      const out = networkSurfaceSheet({
+        id: at,
+        ...(uCurves ? { uCurves } : {}),
+        ...(vCurves ? { vCurves } : {}),
+        ...(intersectionTolerance !== undefined ? { intersectionTolerance } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(depth !== undefined ? { depth } : {}),
+        ...(uCrown !== undefined ? { uCrown } : {}),
+        ...(vCrown !== undefined ? { vCrown } : {}),
+        ...(centerHeight !== undefined ? { centerHeight } : {}),
+        ...(twist !== undefined ? { twist } : {}),
+        ...(origin ? { origin } : {}),
+        ...(xAxis ? { xAxis } : {}),
+        ...(normal ? { normal } : {}),
+        mode,
+        ...(uSamples !== undefined ? { uSamples } : {}),
+        ...(vSamples !== undefined ? { vSamples } : {}),
+        ...(f.flip === true ? { flip: true } : {}),
+      });
+      return {
+        kind: 'solid',
+        parts: [{ solid: { kind: 'brep', brep: out.brep }, networkSurface: out.report }],
+      };
+    } catch (cause) {
+      if (cause instanceof NetworkSurfaceError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };
