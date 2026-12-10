@@ -371,6 +371,23 @@ const HANDWHEEL_FIELDS: readonly Field[] = [
   { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
   ...at,
 ];
+const EYE_BOLT_STYLE_OPTIONS = [
+  { value: 'bolt', label: 'DIN 580 Eye Bolt (stud)' },
+  { value: 'nut', label: 'DIN 582 Eye Nut (bored)' },
+] as const;
+const EYE_BOLT_FIELDS: readonly Field[] = [
+  { key: 'style', label: 'Style', kind: 'choice', options: EYE_BOLT_STYLE_OPTIONS },
+  { key: 'eyeInnerDiameter', label: 'Eye inner Ø', kind: 'mm', min: 8 },
+  { key: 'ringDiameter', label: 'Ring thickness', kind: 'mm', min: 4, step: 0.5 },
+  { key: 'shoulderDiameter', label: 'Shoulder Ø', kind: 'mm', min: 10 },
+  { key: 'shoulderHeight', label: 'Shoulder height', kind: 'mm', min: 4 },
+  { key: 'shankDiameter', label: 'Shank Ø', kind: 'mm', min: 3, when: v => v.style !== 'nut' },
+  { key: 'shankLength', label: 'Shank length', kind: 'mm', min: 4, when: v => v.style !== 'nut' },
+  { key: 'boreDiameter', label: 'Base bore Ø', kind: 'mm', min: 3, when: v => v.style === 'nut' },
+  { key: 'boreDepth', label: 'Bore depth', kind: 'mm', min: 3, when: v => v.style === 'nut' },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
 
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
@@ -961,6 +978,72 @@ export const primitives: Command[] = [
             }
           : { boreDiameter: 0 }),
         ...(handleH > 0 ? { handleHeight: handleH, handleDiameter: handleD } : { handleHeight: 0 }),
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'eye-bolt',
+    label: 'Eye Bolt',
+    icon: 'cad-eye-bolt',
+    hint: 'A DIN 580 forged shoulder lifting eye bolt with stud shank or DIN 582 lifting eye nut with tapped base bore',
+    group: 'create',
+    keywords: 'eye bolt eye nut lifting ring din 580 din 582 hoist shackle shoulder anchor hardware',
+    available: () => ok,
+    fields: () => EYE_BOLT_FIELDS,
+    defaults: ctx => ({
+      style: 'bolt',
+      eyeInnerDiameter: 28,
+      ringDiameter: 10,
+      shoulderDiameter: 28,
+      shoulderHeight: 12,
+      shankDiameter: 12,
+      shankLength: 22,
+      boreDiameter: 10,
+      boreDepth: 10,
+      rotation: 0,
+      ...beside(ctx, 28),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [eyeD, ringD, shD, shH, shankL, rotDeg, x, y, zz] = n(
+        v,
+        'eyeInnerDiameter', 'ringDiameter', 'shoulderDiameter', 'shoulderHeight', 'shankLength', 'rotation', 'x', 'y', 'z',
+      );
+      const rRing = Math.max(2, ringD / 2);
+      const rMajor = Math.max(4, eyeD / 2) + rRing;
+      const embed = Math.min(shH * 0.45, rRing * 0.65);
+      const zCenter = shH - embed + rMajor;
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const rx: V3 = [Math.cos(rad), Math.sin(rad), 0];
+      const out: HandleSpec[] = [
+        puck([x, y, zz]),
+        arrow('eyeInnerDiameter', [x + rx[0] * (eyeD / 2), y + rx[1] * (eyeD / 2), zz + zCenter], rx, { scale: 2, min: 8 }),
+        arrow('ringDiameter', [x, y, zz + zCenter + rMajor + rRing], Z, { scale: 2, min: 4 }),
+      ];
+      if (v.style === 'nut') {
+        out.push(arrow('shoulderDiameter', [x + rx[0] * (shD / 2), y + rx[1] * (shD / 2), zz + shH / 2], rx, { scale: 2, min: 10 }));
+      } else {
+        out.push(arrow('shankLength', [x, y, zz - shankL], [0, 0, -1], { scale: 1, min: 4 }));
+      }
+      return out;
+    },
+    build: (ctx, v) => {
+      const style = v.style === 'nut' ? 'nut' as const : 'bolt' as const;
+      const [eyeD, ringD, shD, shH, shankD, shankL, boreD, boreDep, rot, x, y, zz] = n(
+        v,
+        'eyeInnerDiameter', 'ringDiameter', 'shoulderDiameter', 'shoulderHeight',
+        'shankDiameter', 'shankLength', 'boreDiameter', 'boreDepth', 'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'eye-bolt',
+        style,
+        eyeInnerDiameter: eyeD,
+        ringDiameter: ringD,
+        shoulderDiameter: shD,
+        shoulderHeight: shH,
+        ...(style === 'bolt' ? { shankDiameter: shankD, shankLength: shankL } : { boreDiameter: boreD, boreDepth: boreDep }),
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

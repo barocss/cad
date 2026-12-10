@@ -77,6 +77,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'frame-splice': 'cad-frame-splice',
   'pipe-flange': 'cad-pipe-flange',
   'lobed-knob': 'cad-lobed-knob',
+  'eye-bolt': 'cad-eye-bolt',
   'ratchet-wheel': 'cad-ratchet-wheel',
   'geneva-wheel': 'cad-geneva-wheel',
   handwheel: 'cad-handwheel',
