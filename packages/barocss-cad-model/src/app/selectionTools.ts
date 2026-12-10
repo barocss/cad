@@ -9,7 +9,11 @@ import { selectedBodies } from './bodyRef';
 import type { Command, Ctx, EdgeSel, FaceSel, Selection } from './commands';
 import { edgeChain } from './edgeChain';
 
-const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
+const ok = { ok: true as const };
+const NO_EDGE_FOR_LOOP = { ok: false as const, reason: 'Pick an edge to select its edge loop.' };
+const NO_BOUNDARY_TARGET = { ok: false as const, reason: 'Pick one or more faces, or select an open sheet body to select its boundary edges.' };
+const NO_SHARP_EDGE_TARGET = { ok: false as const, reason: 'Pick a face or body (or show a body) to select its sharp edges.' };
+const NO_VISIBLE_TO_INVERT = { ok: false as const, reason: 'There are no visible bodies or parts to invert.' };
 const EMPTY_SEL: Selection = { faces: [], edges: [], bodies: [] };
 
 interface EndpointRef {
@@ -622,7 +626,7 @@ export const selectEdgeLoopCommand: Command = {
   action: 'select',
   available: ctx => ctx.selection.edges.some(e => !!ctx.bodies[e.body]?.mesh.edges[e.edge])
     ? ok
-    : no('Pick an edge to select its edge loop.'),
+    : NO_EDGE_FOR_LOOP,
 };
 
 export const selectBoundaryEdgesCommand: Command = {
@@ -636,7 +640,7 @@ export const selectBoundaryEdgesCommand: Command = {
   action: 'select',
   available: ctx => selectBoundaryEdges(ctx)
     ? ok
-    : no('Pick one or more faces, or select an open sheet body to select its boundary edges.'),
+    : NO_BOUNDARY_TARGET,
 };
 
 export const selectSharpEdgesCommand: Command = {
@@ -655,7 +659,7 @@ export const selectSharpEdgesCommand: Command = {
     || ctx.selection.edges.length > 0
   )
     ? ok
-    : no('Pick a face or body (or show a body) to select its sharp edges.'),
+    : NO_SHARP_EDGE_TARGET,
 };
 
 export const invertSelectionCommand: Command = {
@@ -669,5 +673,5 @@ export const invertSelectionCommand: Command = {
   action: 'select',
   available: ctx => (visibleBodyIndices(ctx).length > 0 || visibleInstanceIds(ctx).length > 0)
     ? ok
-    : no('There are no visible bodies or parts to invert.'),
+    : NO_VISIBLE_TO_INVERT,
 };

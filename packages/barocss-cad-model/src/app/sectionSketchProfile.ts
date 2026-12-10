@@ -18,6 +18,12 @@ type Boundary = { plane: SketchPlane; outer: LoopSegment[]; holes: LoopSegment[]
 type NativeBoundary = { status: 'known'; boundary: Boundary } | { status: 'unsupported' | 'unreadable' };
 export type SectionCapEvidence = { faceId: string; name: string } & NativeBoundary;
 
+const BOUNDARY_UNSUPPORTED: NativeBoundary = { status: 'unsupported' };
+const BOUNDARY_UNREADABLE: NativeBoundary = { status: 'unreadable' };
+const COPY_UNREADABLE: CopyResult = { ok: false, reason: 'unreadable' };
+const COPY_UNSUPPORTED: CopyResult = { ok: false, reason: 'unsupported' };
+const COPY_NO_INNER: CopyResult = { ok: false, reason: 'no-inner' };
+
 const fullTurn = 2 * Math.PI;
 const positiveAngle = (angle: number) => {
   const remainder = angle % fullTurn;
@@ -49,53 +55,53 @@ function nativeBoundary(face: Brep['faces'][number], { loops, uses, edges, verti
   loops: ReadonlyMap<string, Brep['loops'][number]>; uses: ReadonlyMap<string, Brep['coedges'][number]>;
   edges: ReadonlyMap<string, Brep['edges'][number]>; vertices: ReadonlyMap<string, Vec3>;
 }): NativeBoundary {
-  if (face.surface.kind !== 'surface' || face.loops.length > 3) return { status: 'unsupported' };
+  if (face.surface.kind !== 'surface' || face.loops.length > 3) return BOUNDARY_UNSUPPORTED;
   const geometry = faceGeometry(face);
-  if (geometry.kind !== 'plane') return { status: 'unsupported' };
+  if (geometry.kind !== 'plane') return BOUNDARY_UNSUPPORTED;
   const plane = planeOfFace(geometry.n, geometry.o);
-  if (!plane || !finitePoint(plane.origin) || !face.loops.length) return { status: 'unreadable' };
+  if (!plane || !finitePoint(plane.origin) || !face.loops.length) return BOUNDARY_UNREADABLE;
   const span = Math.max(...face.surface.controlPoints.flat().map(p => len(sub(p, geometry.o))));
   const tolerance = Math.max(CadNumericPolicy.linearTolerance, span * CadNumericPolicy.relativeLinearTolerance);
   const inPlane = (point: Vec3) => finitePoint(point) && Math.abs(dot(sub(point, plane.origin), plane.normal)) <= tolerance;
   const outers: LoopSegment[][] = [], holes: LoopSegment[][] = [];
   for (const id of face.loops) {
     const loop = loops.get(id);
-    if (!loop || loop.face !== face.id || !loop.coedges.length) return { status: 'unreadable' };
+    if (!loop || loop.face !== face.id || !loop.coedges.length) return BOUNDARY_UNREADABLE;
     const segments: LoopSegment[] = [];
     let first: string | undefined, end: string | undefined;
     for (const useId of loop.coedges) {
       const use = uses.get(useId), edge = use && edges.get(use.edge);
-      if (!use || use.loop !== loop.id || !edge) return { status: 'unreadable' };
+      if (!use || use.loop !== loop.id || !edge) return BOUNDARY_UNREADABLE;
       const forward = use.sense === 'forward';
       const [a, b] = forward ? edge.vertices : [...edge.vertices].reverse();
-      if (end !== undefined && a !== end) return { status: 'unreadable' };
+      if (end !== undefined && a !== end) return BOUNDARY_UNREADABLE;
       first ??= a;
       end = b;
       const start = vertices.get(a), finish = vertices.get(b);
       const { curve } = edge;
-      if (!start || !finish || !inPlane(start) || !inPlane(finish)) return { status: 'unreadable' };
+      if (!start || !finish || !inPlane(start) || !inPlane(finish)) return BOUNDARY_UNREADABLE;
       const start2 = toLocal(plane, start);
       const line = curve.degree === 1 && curve.controlPoints.length === 2 && curve.weights.length === 2
         && curve.weights[0] > 0 && curve.weights[0] === curve.weights[1];
       const circle = line ? undefined : nativeCircleOf(curve);
-      if (!line && !circle) return { status: 'unsupported' };
+      if (!line && !circle) return BOUNDARY_UNSUPPORTED;
       const startPole = curve.controlPoints[forward ? 0 : curve.controlPoints.length - 1];
       const finishPole = curve.controlPoints[forward ? curve.controlPoints.length - 1 : 0];
-      if (len(sub(startPole, start)) > tolerance || len(sub(finishPole, finish)) > tolerance) return { status: 'unreadable' };
+      if (len(sub(startPole, start)) > tolerance || len(sub(finishPole, finish)) > tolerance) return BOUNDARY_UNREADABLE;
       if (!circle) {
-        if (a === b) return { status: 'unreadable' };
+        if (a === b) return BOUNDARY_UNREADABLE;
         segments.push({ kind: 'line', start: start2 });
         continue;
       }
       const alignment = dot(circle.normal, plane.normal);
-      if (!inPlane(circle.centre) || Math.abs(alignment) < 1 - 1e-9) return { status: 'unreadable' };
+      if (!inPlane(circle.centre) || Math.abs(alignment) < 1 - 1e-9) return BOUNDARY_UNREADABLE;
       const direction = alignment * (forward ? 1 : -1) > 0 ? 'ccw' : 'cw';
       segments.push({ kind: 'arc', start: start2, center: toLocal(plane, circle.centre), direction });
     }
-    if (end !== first || !usableLoop(segments)) return { status: 'unreadable' };
+    if (end !== first || !usableLoop(segments)) return BOUNDARY_UNREADABLE;
     (loop.kind === 'outer' ? outers : holes).push(segments);
   }
-  if (outers.length !== 1) return { status: 'unreadable' };
+  if (outers.length !== 1) return BOUNDARY_UNREADABLE;
   return { status: 'known', boundary: { plane, outer: outers[0], holes, tolerance } };
 }
 
@@ -129,17 +135,17 @@ type CopyResult = { ok: true; profile: SectionProfile } | { ok: false; reason: F
 
 /** Filter only after the complete displayed copy agrees with the original native section trims. */
 export function sectionSketchProfile(body: BodyResult, face: DisplayFace, mode: SectionOutlineMode): CopyResult {
-  if (body.mesh.faces[face.index] !== face) return { ok: false, reason: 'unreadable' };
+  if (body.mesh.faces[face.index] !== face) return COPY_UNREADABLE;
   const read = body.sectionCaps?.find(cap => cap.faceId === face.id);
   const merged = !read && !face.nativePlaneName && body.sectionCaps?.some(cap => cap.status === 'unsupported'
     && face.name.split('+').some(name => name === cap.name || name === cap.name.replace(/#\d+$/, '')));
   if (read?.status === 'unsupported' || merged) {
-    if (mode !== 'all') return { ok: false, reason: 'unsupported' };
+    if (mode !== 'all') return COPY_UNSUPPORTED;
     const profile = faceProfile(body.mesh, face.index);
-    return profile ? { ok: true, profile } : { ok: false, reason: 'unreadable' };
+    return profile ? { ok: true, profile } : COPY_UNREADABLE;
   }
   if (read?.status !== 'known' || read.name !== face.nativePlaneName || face.facet || face.name.includes('+'))
-    return { ok: false, reason: 'unreadable' };
+    return COPY_UNREADABLE;
   const { boundary } = read;
   const plane = planeOfDisplayFace(face);
   const rings = completeFaceBoundary(body.mesh, face.index);
@@ -151,7 +157,7 @@ export function sectionSketchProfile(body: BodyResult, face: DisplayFace, mode: 
     || dot(plane.normal, boundary.plane.normal) < 1 - 1e-9
     || len(sub(plane.origin, boundary.plane.origin)) > boundary.tolerance
     || rings.some(ring => ring.some(point => Math.abs(dot(sub(point, boundary.plane.origin), boundary.plane.normal)) > comparison)))
-    return { ok: false, reason: 'unreadable' };
+    return COPY_UNREADABLE;
   const fitted = rings.map(ring => {
     const points = ring.map(point => toLocal(plane, point));
     const area = signedArea(points);
@@ -162,11 +168,11 @@ export function sectionSketchProfile(body: BodyResult, face: DisplayFace, mode: 
   if (!(outer.area > 0) || holes.some(hole => !(hole.area < 0))
     || fitted.some(ring => !usableLoop(ring.segments))
     || !agreesWithNative(outer.points, outer.segments, boundary.outer, comparison))
-    return { ok: false, reason: 'unreadable' };
+    return COPY_UNREADABLE;
   const remaining = [...boundary.holes];
   for (const hole of holes) {
     const index = remaining.findIndex(native => agreesWithNative(hole.points, hole.segments, native, comparison));
-    if (index < 0) return { ok: false, reason: 'unreadable' };
+    if (index < 0) return COPY_UNREADABLE;
     remaining.splice(index, 1);
   }
 
@@ -174,7 +180,7 @@ export function sectionSketchProfile(body: BodyResult, face: DisplayFace, mode: 
   if (mode === 'inner') {
     const [first, ...other] = holes;
     return first ? { ok: true, profile: { ...profile, segments: first.segments, ...(other.length ? { regions: other.map(ring => ring.segments) } : {}) } }
-      : { ok: false, reason: 'no-inner' };
+      : COPY_NO_INNER;
   }
   return { ok: true, profile: { ...profile, segments: outer.segments,
     ...(mode === 'all' && holes.length ? { holes: holes.map(ring => ring.segments) } : {}) } };
