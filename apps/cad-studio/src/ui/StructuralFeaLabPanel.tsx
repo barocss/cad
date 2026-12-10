@@ -59,6 +59,7 @@ import {
   type FlatPlatePresetId,
 } from './platesCurvedBeamsPanelModel';
 import { LiveHexFeaSection } from './LiveHexFeaSection';
+import { Tet4WgslFeaSection } from './Tet4WgslFeaSection';
 
 export interface StructuralFeaLabPanelProps {
   doc: StudioDoc;
@@ -66,7 +67,7 @@ export interface StructuralFeaLabPanelProps {
 }
 
 type StructuralLabTab = 'fea' | 'fatigue-fracture' | 'stress-rosette' | 'plates-beams';
-type FeaSubMode = 'scenarios' | 'live-hex';
+type FeaSubMode = 'scenarios' | 'live-hex' | 'tet4-wgsl';
 
 export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelProps) {
   const [tab, setTab] = useState<StructuralLabTab>('fea');
@@ -319,7 +320,7 @@ export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelPr
 
       {tab === 'fea' ? (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <Button
               type="button"
               size="xs"
@@ -336,11 +337,22 @@ export function StructuralFeaLabPanel({ doc, onCommit }: StructuralFeaLabPanelPr
               onClick={() => setFeaSubMode('live-hex')}
               data-cad-tab="fea-sub-live-hex"
             >
-              Live Hex FEA
+              Live Hex
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={feaSubMode === 'tet4-wgsl' ? 'secondary' : 'outline'}
+              onClick={() => setFeaSubMode('tet4-wgsl')}
+              data-cad-tab="fea-sub-tet4-wgsl"
+            >
+              Tet4/WGSL
             </Button>
           </div>
           {feaSubMode === 'live-hex' ? (
             <LiveHexFeaSection doc={doc} />
+          ) : feaSubMode === 'tet4-wgsl' ? (
+            <Tet4WgslFeaSection />
           ) : (
         <InspectorSection title="Matrix-Free Structural FEA">
           <MetricGrid>
