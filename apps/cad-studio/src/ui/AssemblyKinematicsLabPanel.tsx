@@ -41,6 +41,7 @@ import {
   runBallScrewCalc,
   runPlanetaryGearCalc,
 } from './ballScrewPlanetaryModel';
+import { SteppedShaft3dSection } from './SteppedShaft3dSection';
 
 export interface AssemblyKinematicsLabPanelProps {
   doc: StudioDoc;
@@ -48,11 +49,13 @@ export interface AssemblyKinematicsLabPanelProps {
 }
 
 type KinematicsLabTab = 'slider-crank' | 'stepped-shaft' | 'ballscrew-planetary';
+type ShaftSubMode = 'whirling-cae' | 'shaft-3d';
 
 const ANGLE_PRESETS = [0, 45, 90, 135, 180] as const;
 
 export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPanelProps) {
   const [tab, setTab] = useState<KinematicsLabTab>('slider-crank');
+  const [shaftSubMode, setShaftSubMode] = useState<ShaftSubMode>('whirling-cae');
   const [crankAngleDeg, setCrankAngleDeg] = useState<number>(90);
   const [intruding, setIntruding] = useState<boolean>(true);
   const [report, setReport] = useState<AssemblyKinematicsStressReport | null>(null);
@@ -295,7 +298,31 @@ export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPa
         </div>
       ) : tab === 'stepped-shaft' ? (
         <div className="flex flex-col gap-2.5" data-stepped-shaft-panel="true">
-          <InspectorSection title="Stepped Shaft &amp; Rotor Whirling">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={shaftSubMode === 'whirling-cae' ? 'secondary' : 'outline'}
+              onClick={() => setShaftSubMode('whirling-cae')}
+              data-cad-tab="shaft-sub-whirling"
+            >
+              Whirling CAE
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={shaftSubMode === 'shaft-3d' ? 'secondary' : 'outline'}
+              onClick={() => setShaftSubMode('shaft-3d')}
+              data-cad-tab="shaft-sub-3d"
+            >
+              3D Shaft (shaft@0)
+            </Button>
+          </div>
+          {shaftSubMode === 'shaft-3d' ? (
+            <SteppedShaft3dSection onCommit={onCommit} />
+          ) : (
+            <>
+              <InspectorSection title="Stepped Shaft &amp; Rotor Whirling">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
               <span>Shaft Architecture Preset</span>
               <NativeSelect
@@ -505,6 +532,8 @@ export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPa
                   />
                 </MetricGrid>
               </InspectorSection>
+            </>
+          )}
             </>
           )}
         </div>
