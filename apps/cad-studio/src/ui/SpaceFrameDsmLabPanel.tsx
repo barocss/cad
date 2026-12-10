@@ -31,13 +31,20 @@ import {
   type SpaceFramePresetId,
   type SpaceFrameProfileKind,
 } from './spaceFrameDsmPanelModel';
+import {
+  BASE_PLATE_PRESETS,
+  COLUMN_BUCKLING_PRESETS,
+  END_CONDITION_K_OPTIONS,
+  runAiscBasePlateCalc,
+  runEccentricColumnSecantCalc,
+} from './spaceFrameBucklingAiscModel';
 
 export interface SpaceFrameDsmLabPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
-type FrameLabTab = 'space-frame' | 'aws-weld';
+type FrameLabTab = 'space-frame' | 'aws-weld' | 'buckling-aisc';
 
 export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
   const [tab, setTab] = useState<FrameLabTab>('space-frame');
@@ -63,6 +70,59 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
   const [weldLoadN, setWeldLoadN] = useState<number>(28_000);
   const [weldEccXMM, setWeldEccXMM] = useState<number>(180);
   const [weldArmZMM, setWeldArmZMM] = useState<number>(40);
+
+  // Eccentric Column Secant Buckling & AISC 360-22 Column Base-Plate inputs
+  const initCol = COLUMN_BUCKLING_PRESETS[0];
+  const [colPresetId, setColPresetId] = useState<string>(initCol.id);
+  const [colOuterMM, setColOuterMM] = useState<number>(initCol.boxOuterMM);
+  const [colWallMM, setColWallMM] = useState<number>(initCol.boxWallMM);
+  const [colLenMM, setColLenMM] = useState<number>(initCol.lengthMM);
+  const [colK, setColK] = useState<number>(initCol.endConditionK);
+  const [colEccMM, setColEccMM] = useState<number>(initCol.eccentricityMM);
+  const [colLoadKn, setColLoadKn] = useState<number>(initCol.axialLoadKn);
+  const [colE, setColE] = useState<number>(initCol.elasticModulusMPa);
+  const [colSy, setColSy] = useState<number>(initCol.yieldStrengthMPa);
+
+  const initBp = BASE_PLATE_PRESETS[0];
+  const [bpPresetId, setBpPresetId] = useState<string>(initBp.id);
+  const [bpLoadKn, setBpLoadKn] = useState<number>(initBp.factoredAxialLoadKn);
+  const [bpNMm, setBpNMm] = useState<number>(initBp.plateLengthNMm);
+  const [bpBMm, setBpBMm] = useState<number>(initBp.plateWidthBMm);
+  const [bpThickMm, setBpThickMm] = useState<number>(initBp.providedPlateThicknessMm);
+  const [bpColD, setBpColD] = useState<number>(initBp.columnDepthMm);
+  const [bpColBf, setBpColBf] = useState<number>(initBp.columnFlangeWidthMm);
+  const [bpFy, setBpFy] = useState<number>(initBp.plateFyMpa);
+  const [bpFc, setBpFc] = useState<number>(initBp.concreteFcMpa);
+  const [bpPedFactor, setBpPedFactor] = useState<number>(initBp.pedestalAreaFactor);
+
+  const applyColPreset = (id: string) => {
+    setColPresetId(id);
+    const p = COLUMN_BUCKLING_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setColOuterMM(p.boxOuterMM);
+    setColWallMM(p.boxWallMM);
+    setColLenMM(p.lengthMM);
+    setColK(p.endConditionK);
+    setColEccMM(p.eccentricityMM);
+    setColLoadKn(p.axialLoadKn);
+    setColE(p.elasticModulusMPa);
+    setColSy(p.yieldStrengthMPa);
+  };
+
+  const applyBpPreset = (id: string) => {
+    setBpPresetId(id);
+    const p = BASE_PLATE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setBpLoadKn(p.factoredAxialLoadKn);
+    setBpNMm(p.plateLengthNMm);
+    setBpBMm(p.plateWidthBMm);
+    setBpThickMm(p.providedPlateThicknessMm);
+    setBpColD(p.columnDepthMm);
+    setBpColBf(p.columnFlangeWidthMm);
+    setBpFy(p.plateFyMpa);
+    setBpFc(p.concreteFcMpa);
+    setBpPedFactor(p.pedestalAreaFactor);
+  };
 
   const applyPreset = (nextId: SpaceFramePresetId) => {
     const p = getSpaceFramePreset(nextId);
@@ -151,6 +211,41 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
     return buildWeldHotspotSvgModel(weldResult, weldEccXMM);
   }, [weldResult, weldEccXMM]);
 
+  const colRes = useMemo(() => {
+    try {
+      return runEccentricColumnSecantCalc({
+        boxOuterMM: colOuterMM,
+        boxWallMM: colWallMM,
+        lengthMM: colLenMM,
+        endConditionK: colK,
+        eccentricityMM: colEccMM,
+        axialLoadKn: colLoadKn,
+        elasticModulusMPa: colE,
+        yieldStrengthMPa: colSy,
+      });
+    } catch {
+      return null;
+    }
+  }, [colOuterMM, colWallMM, colLenMM, colK, colEccMM, colLoadKn, colE, colSy]);
+
+  const bpRes = useMemo(() => {
+    try {
+      return runAiscBasePlateCalc({
+        factoredAxialLoadKn: bpLoadKn,
+        plateLengthNMm: bpNMm,
+        plateWidthBMm: bpBMm,
+        providedPlateThicknessMm: bpThickMm,
+        columnDepthMm: bpColD,
+        columnFlangeWidthMm: bpColBf,
+        plateFyMpa: bpFy,
+        concreteFcMpa: bpFc,
+        pedestalAreaFactor: bpPedFactor,
+      });
+    } catch {
+      return null;
+    }
+  }, [bpLoadKn, bpNMm, bpBMm, bpThickMm, bpColD, bpColBf, bpFy, bpFc, bpPedFactor]);
+
   return (
     <div className="flex flex-col gap-3" data-space-frame-dsm-lab="true">
       <DockTabs>
@@ -159,14 +254,21 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
           onClick={() => setTab('space-frame')}
           cadTabId="frame-dsm"
         >
-          3D Space Frame
+          Frame
         </DockTab>
         <DockTab
           active={tab === 'aws-weld'}
           onClick={() => setTab('aws-weld')}
           cadTabId="frame-aws-weld"
         >
-          AWS D1.1 Weld
+          Weld
+        </DockTab>
+        <DockTab
+          active={tab === 'buckling-aisc'}
+          onClick={() => setTab('buckling-aisc')}
+          cadTabId="frame-buckling-aisc"
+        >
+          Column/AISC
         </DockTab>
       </DockTabs>
 
@@ -478,7 +580,7 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
         </>
       )}
         </>
-      ) : (
+      ) : tab === 'aws-weld' ? (
         <div className="flex flex-col gap-2.5" data-aws-weld-group-panel="true">
           <InspectorSection title="AWS D1.1 Fillet Weld Group">
             <div className="grid grid-cols-1 gap-1.5">
@@ -669,6 +771,220 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
               </InspectorSection>
             </>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-buckling-aisc-panel="true">
+          <InspectorSection
+            title="Eccentric Column Secant Buckling"
+            meta={
+              colRes ? (
+                <Badge
+                  variant={!colRes.isElasticallyBuckled && colRes.loadSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {colRes.isElasticallyBuckled ? 'BUCKLED' : `Load SF ${colRes.loadSafetyFactor.toFixed(2)}×`}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Column Preset
+                <NativeSelect
+                  aria-label="Column Buckling Preset"
+                  value={colPresetId}
+                  onChange={(e) => applyColPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {COLUMN_BUCKLING_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                End Restraint Factor K
+                <NativeSelect
+                  aria-label="Column End Restraint K"
+                  value={colK.toFixed(1)}
+                  onChange={(e) => setColK(Number(e.target.value) || 1.0)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {END_CONDITION_K_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  HSS b (mm)
+                  <Input
+                    type="number"
+                    min="20"
+                    step="10"
+                    value={colOuterMM}
+                    onChange={(e) => setColOuterMM(Math.max(20, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Wall t (mm)
+                  <Input
+                    type="number"
+                    min="2"
+                    step="1"
+                    value={colWallMM}
+                    onChange={(e) => setColWallMM(Math.max(2, Number(e.target.value) || 6))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Len L (mm)
+                  <Input
+                    type="number"
+                    min="300"
+                    step="200"
+                    value={colLenMM}
+                    onChange={(e) => setColLenMM(Math.max(300, Number(e.target.value) || 2500))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Load (kN)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="20"
+                    value={colLoadKn}
+                    onChange={(e) => setColLoadKn(Math.max(10, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Ecc e (mm)
+                  <Input
+                    type="number"
+                    min="0"
+                    step="2"
+                    value={colEccMM}
+                    onChange={(e) => setColEccMM(Math.max(0, Number(e.target.value) || 0))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {colRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Euler P_cr / Allow P"
+                  value={`${(colRes.eulerBucklingLoadN / 1000).toFixed(0)} / ${(colRes.maxAllowableEccentricLoadN / 1000).toFixed(0)} kN`}
+                  wide
+                />
+                <MetricCard
+                  label="P-Delta B1"
+                  value={Number.isFinite(colRes.momentMagnificationB1) ? `${colRes.momentMagnificationB1.toFixed(2)}×` : '∞'}
+                />
+                <MetricCard
+                  label="Mid Bowing δ"
+                  value={Number.isFinite(colRes.maxLateralDeflectionMM) ? `${colRes.maxLateralDeflectionMM.toFixed(2)} mm` : '∞'}
+                />
+                <MetricCard
+                  label="Peak σ / Slenderness"
+                  value={`${Number.isFinite(colRes.maxCompressiveStressMPa) ? colRes.maxCompressiveStressMPa.toFixed(1) : '∞'} MPa · KL/r ${colRes.slendernessRatio.toFixed(0)}`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="AISC 360-22 Column Base Plate"
+            meta={
+              bpRes ? (
+                <Badge
+                  variant={bpRes.overallPass ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {bpRes.overallPass ? 'LRFD PASS' : 'CHECK PLATE'}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Base-Plate Preset
+                <NativeSelect
+                  aria-label="AISC Base Plate Preset"
+                  value={bpPresetId}
+                  onChange={(e) => applyBpPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {BASE_PLATE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Pu (kN)
+                  <Input
+                    type="number"
+                    min="50"
+                    step="100"
+                    value={bpLoadKn}
+                    onChange={(e) => setBpLoadKn(Math.max(50, Number(e.target.value) || 1000))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Plate t (mm)
+                  <Input
+                    type="number"
+                    min="6"
+                    step="2"
+                    value={bpThickMm}
+                    onChange={(e) => setBpThickMm(Math.max(6, Number(e.target.value) || 25))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  f&apos;c (MPa)
+                  <Input
+                    type="number"
+                    min="15"
+                    step="3"
+                    value={bpFc}
+                    onChange={(e) => setBpFc(Math.max(15, Number(e.target.value) || 28))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {bpRes && (
+              <MetricGrid>
+                <MetricCard
+                  label="Concrete φPp"
+                  value={`${bpRes.concreteBearingDesignCapacityKn.toFixed(0)} kN`}
+                />
+                <MetricCard
+                  label="Req. / Prov. t"
+                  value={`${bpRes.requiredThicknessMm.toFixed(1)} / ${bpThickMm} mm`}
+                />
+                <MetricCard
+                  label="Cantilever l / √(A2/A1)"
+                  value={`${bpRes.governingCantileverMm.toFixed(1)} mm · ${bpRes.confinementFactor.toFixed(2)}×`}
+                  wide
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
