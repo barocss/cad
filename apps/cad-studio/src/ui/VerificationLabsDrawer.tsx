@@ -77,6 +77,9 @@ const RotorVibrationLabPanel = lazy(() =>
 const AeroAcousticsLabPanel = lazy(() =>
   import('./AeroAcousticsLabPanel').then(m => ({ default: m.AeroAcousticsLabPanel })),
 );
+const ContactSpringsLabPanel = lazy(() =>
+  import('./ContactSpringsLabPanel').then(m => ({ default: m.ContactSpringsLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -187,6 +190,7 @@ export type VerificationLabId =
   | 'battery-hx-thermal'
   | 'rotor-vibration'
   | 'aero-acoustics'
+  | 'contact-springs'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -244,6 +248,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'battery-hx-thermal', label: 'Battery & HX Thermal', category: 'simulation' },
   { id: 'rotor-vibration', label: 'Rotor & Vibration', category: 'simulation' },
   { id: 'aero-acoustics', label: 'Aero & Acoustics', category: 'simulation' },
+  { id: 'contact-springs', label: 'Contact & Springs', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -426,6 +431,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'aero-acoustics' && (
                 <AeroAcousticsLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'contact-springs' && (
+                <ContactSpringsLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
