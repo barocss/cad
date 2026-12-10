@@ -155,7 +155,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     const face = faces[0];
     const body = ctx.bodies[face.body];
     const mf = body?.mesh.faces[face.face];
-    if (!body || !mf) return [];
+    if (!body || !mf) return EMPTY_CHIPS;
     pushIfAvailable(sketch, 'Sketch on Face');
     pushIfAvailable(extrude, 'Extrude');
     pushIfAvailable(hole, 'Hole');
@@ -175,8 +175,8 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   // Edge(s) selected -> Fillet, Chamfer, Measure (+ Plane along path on single edge)
   if (!faces.length && !bodies.length && edges.length > 0) {
     const body = ctx.bodies[edges[0].body];
-    if (!body || body.family === 'faceted' || body.band || body.role === 'infill') return [];
-    if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return [];
+    if (!body || body.family === 'faceted' || body.band || body.role === 'infill') return EMPTY_CHIPS;
+    if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return EMPTY_CHIPS;
     pushIfAvailable(fillet, 'Fillet');
     pushIfAvailable(chamfer, 'Chamfer');
     pushIfAvailable(measure, 'Measure');
@@ -186,7 +186,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
 
   // Two bodies selected -> Union, Subtract, Intersect, Align, Clash
   if (!faces.length && !edges.length && pickedBodies.length === 2) {
-    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
+    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return EMPTY_CHIPS;
     pushIfAvailable(union, 'Union');
     pushIfAvailable(difference, 'Subtract');
     pushIfAvailable(intersect, 'Intersect');
@@ -197,7 +197,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
 
   // Three or more bodies selected -> Align, Distribute
   if (!faces.length && !edges.length && pickedBodies.length >= 3) {
-    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
+    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return EMPTY_CHIPS;
     pushIfAvailable(align, 'Align');
     pushIfAvailable(distribute, 'Distribute');
     return chips;
@@ -206,7 +206,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   // Single body selected -> Convert to B-Rep / Fit Section (if faceted mesh), plus Move, Mirror, Pattern
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
     const pickedBody = ctx.bodies[pickedBodies[0]];
-    if (!pickedBody) return [];
+    if (!pickedBody) return EMPTY_CHIPS;
     if (pickedBody.family === 'faceted') {
       pushIfAvailable(convertMeshToCad, 'Convert to B-Rep');
       pushIfAvailable(fitMeshSection, 'Fit Section');
