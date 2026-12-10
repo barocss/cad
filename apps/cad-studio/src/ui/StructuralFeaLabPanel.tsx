@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import type { FractureCrackGeometryKind, MeanStressCorrectionKind } from '@barocss/cad-cae/structural';
+import type {
+  FractureCrackGeometryKind,
+  MeanStressCorrectionKind,
+  StrainRosetteKind,
+} from '@barocss/cad-cae/structural';
 import {
   STRUCTURAL_FEA_SCENARIOS,
   buildStructuralFeaStudioDoc,
@@ -29,13 +33,23 @@ import {
   formatCycleCount,
   runFatigueAndFractureAnalysis,
 } from './structuralFatiguePanelModel';
+import {
+  ROSETTE_PRESETS,
+  ROSETTE_TYPE_OPTIONS,
+  STRESS_MATERIAL_PRESETS,
+  STRESS_TENSOR_PRESETS,
+  buildMohrCircle3DSvg,
+  formatStressSafetyFactor,
+  runStrainRosetteDecode,
+  runStressTensorAnalysis,
+} from './stressRosettePanelModel';
 
 export interface StructuralFeaLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type StructuralLabTab = 'fea' | 'fatigue-fracture';
+type StructuralLabTab = 'fea' | 'fatigue-fracture' | 'stress-rosette';
 
 export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) {
   const [tab, setTab] = useState<StructuralLabTab>('fea');
@@ -51,6 +65,49 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
   const [initialCrackMM, setInitialCrackMM] = useState<number>(1.0);
   const [plateWidthMM, setPlateWidthMM] = useState<number>(40);
   const [cyclicMaxStressMPa, setCyclicMaxStressMPa] = useState<number>(120);
+
+  // 3D Stress Tensor & Strain-Gauge Rosette inputs
+  const initStress = STRESS_TENSOR_PRESETS[0];
+  const [stressPresetId, setStressPresetId] = useState<string>(initStress.id);
+  const [stressMaterialId, setStressMaterialId] = useState<string>(initStress.materialId);
+  const [sx, setSx] = useState<number>(initStress.tensor.sx);
+  const [sy, setSy] = useState<number>(initStress.tensor.sy);
+  const [sz, setSz] = useState<number>(initStress.tensor.sz);
+  const [txy, setTxy] = useState<number>(initStress.tensor.txy);
+  const [tyz, setTyz] = useState<number>(initStress.tensor.tyz);
+  const [tzx, setTzx] = useState<number>(initStress.tensor.tzx);
+
+  const initRosette = ROSETTE_PRESETS[0];
+  const [rosettePresetId, setRosettePresetId] = useState<string>(initRosette.id);
+  const [rosetteType, setRosetteType] = useState<StrainRosetteKind>(initRosette.rosetteType);
+  const [rosetteMaterialId, setRosetteMaterialId] = useState<string>(initRosette.materialId);
+  const [epsA, setEpsA] = useState<number>(initRosette.epsA_uE);
+  const [epsB, setEpsB] = useState<number>(initRosette.epsB_uE);
+  const [epsC, setEpsC] = useState<number>(initRosette.epsC_uE);
+
+  const applyStressPreset = (id: string) => {
+    setStressPresetId(id);
+    const p = STRESS_TENSOR_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setStressMaterialId(p.materialId);
+    setSx(p.tensor.sx);
+    setSy(p.tensor.sy);
+    setSz(p.tensor.sz);
+    setTxy(p.tensor.txy);
+    setTyz(p.tensor.tyz);
+    setTzx(p.tensor.tzx);
+  };
+
+  const applyRosettePreset = (id: string) => {
+    setRosettePresetId(id);
+    const p = ROSETTE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setRosetteType(p.rosetteType);
+    setRosetteMaterialId(p.materialId);
+    setEpsA(p.epsA_uE);
+    setEpsB(p.epsB_uE);
+    setEpsC(p.epsC_uE);
+  };
 
   const live = useMemo(() => evaluateStructuralFeaLive(scenario), [scenario]);
   const svgDataUri = useMemo(
@@ -89,6 +146,33 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildParisCrackGrowthSvg(ffReport.fracture))}`;
   }, [ffReport]);
 
+  const stressReport = useMemo(() => {
+    try {
+      return runStressTensorAnalysis({ sx, sy, sz, txy, tyz, tzx }, stressMaterialId);
+    } catch {
+      return null;
+    }
+  }, [sx, sy, sz, txy, tyz, tzx, stressMaterialId]);
+
+  const mohrSvgUri = useMemo(() => {
+    if (!stressReport) return null;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildMohrCircle3DSvg(stressReport.result))}`;
+  }, [stressReport]);
+
+  const rosetteReport = useMemo(() => {
+    try {
+      return runStrainRosetteDecode({
+        rosetteType,
+        materialId: rosetteMaterialId,
+        epsA_uE: epsA,
+        epsB_uE: epsB,
+        epsC_uE: epsC,
+      });
+    } catch {
+      return null;
+    }
+  }, [rosetteType, rosetteMaterialId, epsA, epsB, epsC]);
+
   const loadScenario = (next: StructuralFeaScenarioSpec) => {
     setScenario(next);
     onCommit(buildStructuralFeaStudioDoc(next), true);
@@ -107,14 +191,21 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
           onClick={() => setTab('fea')}
           cadTabId="structural-fea"
         >
-          Matrix-Free FEA
+          FEA
         </DockTab>
         <DockTab
           active={tab === 'fatigue-fracture'}
           onClick={() => setTab('fatigue-fracture')}
           cadTabId="structural-fatigue-fracture"
         >
-          Fatigue &amp; Fracture
+          Fatigue
+        </DockTab>
+        <DockTab
+          active={tab === 'stress-rosette'}
+          onClick={() => setTab('stress-rosette')}
+          cadTabId="structural-stress-rosette"
+        >
+          Stress &amp; Rosette
         </DockTab>
       </DockTabs>
 
@@ -347,6 +438,275 @@ export function StructuralFeaLabPanel({ onCommit }: StructuralFeaLabPanelProps) 
               </InspectorSection>
             </>
           )}
+        </div>
+      )}
+
+      {tab === 'stress-rosette' && (
+        <div className="flex flex-col gap-2.5" data-stress-rosette-panel="true">
+          <InspectorSection
+            title="3D Cauchy Stress Tensor"
+            meta={
+              stressReport ? (
+                <Badge
+                  variant={stressReport.governingSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {stressReport.governingLabel} {formatStressSafetyFactor(stressReport.governingSafetyFactor)}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Load Case Preset
+                <NativeSelect
+                  aria-label="3D Stress Load Case Preset"
+                  value={stressPresetId}
+                  onChange={(e) => applyStressPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {STRESS_TENSOR_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Material Failure Envelope
+                <NativeSelect
+                  aria-label="3D Stress Material Envelope"
+                  value={stressMaterialId}
+                  onChange={(e) => setStressMaterialId(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {STRESS_MATERIAL_PRESETS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  σx (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Normal stress sigma x MPa"
+                    value={sx}
+                    onChange={(e) => setSx(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  σy (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Normal stress sigma y MPa"
+                    value={sy}
+                    onChange={(e) => setSy(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  σz (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Normal stress sigma z MPa"
+                    value={sz}
+                    onChange={(e) => setSz(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  τxy (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Shear stress tau xy MPa"
+                    value={txy}
+                    onChange={(e) => setTxy(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  τyz (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Shear stress tau yz MPa"
+                    value={tyz}
+                    onChange={(e) => setTyz(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  τzx (MPa)
+                  <Input
+                    type="number"
+                    aria-label="Shear stress tau zx MPa"
+                    value={tzx}
+                    onChange={(e) => setTzx(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {stressReport && (
+              <>
+                <MetricGrid>
+                  <MetricCard
+                    label="Principals σ1 / σ2 / σ3"
+                    value={`${stressReport.result.principalStresses[0].toFixed(1)} / ${stressReport.result.principalStresses[1].toFixed(1)} / ${stressReport.result.principalStresses[2].toFixed(1)} MPa`}
+                    wide
+                  />
+                  <MetricCard
+                    label="von Mises σvm"
+                    value={`${stressReport.result.vonMisesStressMPa.toFixed(1)} MPa`}
+                  />
+                  <MetricCard
+                    label="Max Shear τmax"
+                    value={`${stressReport.result.maxShearStressMPa.toFixed(1)} MPa`}
+                  />
+                  <MetricCard
+                    label="Triaxiality / Lode"
+                    value={`${stressReport.result.triaxiality.toFixed(2)} · ${stressReport.result.lodeAngleDeg.toFixed(1)}°`}
+                  />
+                  <MetricCard
+                    label={stressReport.material.kind === 'ductile' ? 'VM / Tresca SF' : 'Mod. Mohr / BCM SF'}
+                    value={
+                      stressReport.material.kind === 'ductile'
+                        ? `${formatStressSafetyFactor(stressReport.result.vonMisesSafetyFactor)} / ${formatStressSafetyFactor(stressReport.result.trescaSafetyFactor)}`
+                        : `${formatStressSafetyFactor(stressReport.result.modifiedMohrSafetyFactor)} / ${formatStressSafetyFactor(stressReport.result.brittleMohrCoulombSafetyFactor)}`
+                    }
+                  />
+                </MetricGrid>
+                {mohrSvgUri && (
+                  <div className="overflow-hidden rounded-md border border-border/60 bg-[var(--studio-field)]">
+                    <img
+                      src={mohrSvgUri}
+                      alt="3D Mohr circles plot for principal stresses"
+                      className="block w-full"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Strain-Gauge Rosette Decoder"
+            meta={
+              rosetteReport?.yieldSafetyFactor ? (
+                <Badge
+                  variant={rosetteReport.yieldSafetyFactor >= 1.5 ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  SF {formatStressSafetyFactor(rosetteReport.yieldSafetyFactor)}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Gauge Preset
+                <NativeSelect
+                  aria-label="Strain Rosette Preset"
+                  value={rosettePresetId}
+                  onChange={(e) => applyRosettePreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {ROSETTE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Rosette Geometry
+                <NativeSelect
+                  aria-label="Strain Rosette Geometry"
+                  value={rosetteType}
+                  onChange={(e) => setRosetteType(e.target.value as StrainRosetteKind)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {ROSETTE_TYPE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Substrate Material
+                <NativeSelect
+                  aria-label="Strain Rosette Material"
+                  value={rosetteMaterialId}
+                  onChange={(e) => setRosetteMaterialId(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {STRESS_MATERIAL_PRESETS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  εA (με)
+                  <Input
+                    type="number"
+                    aria-label="Gauge A microstrain"
+                    value={epsA}
+                    onChange={(e) => setEpsA(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  εB (με)
+                  <Input
+                    type="number"
+                    aria-label="Gauge B microstrain"
+                    value={epsB}
+                    onChange={(e) => setEpsB(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  εC (με)
+                  <Input
+                    type="number"
+                    aria-label="Gauge C microstrain"
+                    value={epsC}
+                    onChange={(e) => setEpsC(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {rosetteReport && (
+              <MetricGrid>
+                <MetricCard
+                  label="Principal ε1 / ε2"
+                  value={`${(rosetteReport.result.principalStrain1 * 1e6).toFixed(0)} / ${(rosetteReport.result.principalStrain2 * 1e6).toFixed(0)} με`}
+                />
+                <MetricCard
+                  label="Principal Angle θp"
+                  value={`${rosetteReport.result.principalAngleDeg.toFixed(1)}°`}
+                />
+                <MetricCard
+                  label="Recovered σ1 / σ2"
+                  value={`${rosetteReport.result.principalStress1MPa.toFixed(1)} / ${rosetteReport.result.principalStress2MPa.toFixed(1)} MPa`}
+                />
+                <MetricCard
+                  label="Plane-Stress σvm"
+                  value={`${rosetteReport.result.vonMisesStressMPa.toFixed(1)} MPa`}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
