@@ -2120,3 +2120,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  evaluateAiryTransmission,
+  analyzeFabryPerotEtalon,
+  type FabryPerotEtalonInput,
+  type FabryPerotEtalonResult,
+} from './analysis/optical-fabry-perot-etalon.js';
