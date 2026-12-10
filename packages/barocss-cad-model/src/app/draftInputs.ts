@@ -107,23 +107,43 @@ export function originalCylinderDraftSelection(ctx: Ctx, pull: DraftPull): { fac
 
 export type DraftSidesMode = 'one' | 'symmetric' | 'two';
 
-export const draftInputs = (customPull?: DraftPullVector): Field[] => [
-  { key: 'sides', label: 'Sides', kind: 'choice', options: [
-    { value: 'one', label: 'One side' },
-    { value: 'symmetric', label: 'Symmetric (parting plane)' },
-    { value: 'two', label: 'Two sides (parting plane)' },
-  ] },
+const DRAFT_SIDES_OPTIONS = [
+  { value: 'one', label: 'One side' },
+  { value: 'symmetric', label: 'Symmetric (parting plane)' },
+  { value: 'two', label: 'Two sides (parting plane)' },
+];
+const DRAFT_NEUTRAL_MODE_OPTIONS = [
+  { value: 'auto', label: 'Body end' },
+  { value: 'fixed', label: 'Fixed coordinate' },
+];
+const DRAFT_STANDARD_PULL_OPTIONS = pulls.map(pull => ({ value: pull, label: draftLabel(pull) }));
+const DRAFT_BASE_PREFIX_FIELDS: readonly Field[] = [
+  { key: 'sides', label: 'Sides', kind: 'choice', options: DRAFT_SIDES_OPTIONS },
   { key: 'deg', label: 'Angle', kind: 'deg', min: -45, max: 45, step: 1 },
   { key: 'deg2', label: 'Angle 2 (−pull side)', kind: 'deg', min: -45, max: 45, step: 1, when: values => values.sides === 'two' },
-  { key: 'pull', label: 'Pull', kind: 'choice', options: [
-    ...(customPull ? [{ value: encodeDraftPullVector(customPull), label: `Axis ${formatDraftPullVector(customPull)}` }] : []),
-    ...pulls.map(pull => ({ value: pull, label: draftLabel(pull) })),
-  ] },
-  { key: 'neutralMode', label: 'Neutral plane', kind: 'choice', options: [
-    { value: 'auto', label: 'Body end' }, { value: 'fixed', label: 'Fixed coordinate' },
-  ], when: values => (values.sides ?? 'one') === 'one' },
+];
+const DRAFT_BASE_SUFFIX_FIELDS: readonly Field[] = [
+  { key: 'neutralMode', label: 'Neutral plane', kind: 'choice', options: DRAFT_NEUTRAL_MODE_OPTIONS, when: values => (values.sides ?? 'one') === 'one' },
   { key: 'neutral', label: 'Neutral / parting coordinate', kind: 'mm', min: -10000, max: 10000, when: values => values.neutralMode === 'fixed' || values.sides === 'symmetric' || values.sides === 'two' },
 ];
+const DEFAULT_DRAFT_FIELDS: Field[] = [
+  ...DRAFT_BASE_PREFIX_FIELDS,
+  { key: 'pull', label: 'Pull', kind: 'choice', options: DRAFT_STANDARD_PULL_OPTIONS },
+  ...DRAFT_BASE_SUFFIX_FIELDS,
+];
+
+export const draftInputs = (customPull?: DraftPullVector): Field[] => (
+  customPull
+    ? [
+        ...DRAFT_BASE_PREFIX_FIELDS,
+        { key: 'pull', label: 'Pull', kind: 'choice', options: [
+          { value: encodeDraftPullVector(customPull), label: `Axis ${formatDraftPullVector(customPull)}` },
+          ...DRAFT_STANDARD_PULL_OPTIONS,
+        ] },
+        ...DRAFT_BASE_SUFFIX_FIELDS,
+      ]
+    : DEFAULT_DRAFT_FIELDS
+);
 
 export function draftAngle2(values: Values): number | undefined {
   const sides = values.sides ?? 'one';

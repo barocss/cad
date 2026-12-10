@@ -754,6 +754,126 @@ const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count:
 const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
 const HOLLOW_DEFAULTS: Values = { t: 2, h: 0.5, drain: 4 };
 const LATTICE_DEFAULTS: Values = { kind: 'gyroid', cell: 8, thickness: 0.6, h: 0.5 };
+const FACE_THREAD_FALLBACK_DEFAULTS: Values = { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '' };
+
+const HOLE_TYPE_BASE_OPTIONS = [
+  { value: 'through', label: 'Through' },
+  { value: 'blind', label: 'To a depth' },
+  { value: 'counterbore', label: 'Counterbored' },
+  { value: 'countersink', label: 'Countersunk' },
+  { value: 'tapped', label: 'Tapped' },
+];
+const HOLE_TYPE_WITH_DRILL_OPTIONS = [
+  { value: 'through', label: 'Through' },
+  { value: 'blind', label: 'To a depth' },
+  { value: 'blind-drill', label: 'Blind with drill point' },
+  { value: 'counterbore', label: 'Counterbored' },
+  { value: 'countersink', label: 'Countersunk' },
+  { value: 'tapped', label: 'Tapped' },
+];
+const HOLE_TEND_OPTIONS = [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }];
+const HOLE_PAT_OPTIONS = [{ value: 'one', label: 'One hole' }, { value: 'row', label: 'In a row' }, { value: 'circle', label: 'On a circle' }];
+
+const THREAD_HAND_OPTIONS = [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }];
+const THREAD_END_OPTIONS = [{ value: '+', label: 'The + end' }, { value: '-', label: 'The − end' }];
+const FACE_THREAD_COMMON_FIELDS: readonly Field[] = [
+  { key: 'hand', label: 'Hand', kind: 'choice', options: THREAD_HAND_OPTIONS },
+  { key: 'len', label: 'Length (0: whole face)', kind: 'mm', min: 0 },
+  { key: 'end', label: 'From', kind: 'choice', options: THREAD_END_OPTIONS },
+  { key: 'startOffset', label: 'Lead-in offset', kind: 'mm', min: 0, step: 0.5 },
+  { key: 'flankAngle', label: 'Flank angle (60° ISO, 90° print)', kind: 'deg', min: 30, max: 120, step: 5 },
+  { key: 'toleranceClass', label: 'ISO class (e.g. 6g, 6H)', kind: 'text', maxLength: 16, optional: true },
+];
+const FACE_THREAD_EXTERNAL_FIELDS: Field[] = [
+  { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.2, step: 0.05 },
+  ...FACE_THREAD_COMMON_FIELDS,
+  { key: 'relief', label: 'Relief groove', kind: 'mm', min: 0 },
+];
+const FACE_THREAD_INTERNAL_FIELDS: Field[] = [
+  { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.2, step: 0.05 },
+  { key: 'd', label: 'Nominal Ø', kind: 'mm', min: 1 },
+  { key: 'clear', label: 'Clearance on a bolt', kind: 'mm', min: 0, step: 0.01 },
+  ...FACE_THREAD_COMMON_FIELDS,
+];
+
+const CHAMFER_PROFILE_OPTIONS = [
+  { value: 'equal', label: 'Equal (45°)' },
+  { value: 'two-distance', label: 'Two distances' },
+  { value: 'distance-angle', label: 'Distance & angle' },
+];
+const CHAMFER_FLIP_OPTIONS = [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }];
+const CHAMFER_STD_FIELDS: Field[] = [
+  { key: 'profile', label: 'Type', kind: 'choice', options: CHAMFER_PROFILE_OPTIONS },
+  { key: 'distance', label: 'Distance', kind: 'mm', min: 0 },
+  { key: 'distance2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.profile === 'two-distance' },
+  { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
+  { key: 'flip', label: 'Direction', kind: 'choice', options: CHAMFER_FLIP_OPTIONS, when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
+];
+const CHAMFER_TWO_DIST_FIELDS: Field[] = [
+  CHAMFER_STD_FIELDS[0],
+  { key: 'distance', label: 'Distance 1', kind: 'mm', min: 0 },
+  ...CHAMFER_STD_FIELDS.slice(2),
+];
+
+const FILLET_STATION_MODE_OPTIONS = [
+  { value: 'ends', label: 'Ends' },
+  { value: 'interior', label: 'Ends and interior' },
+  { value: 'two-interior', label: 'Ends and two interior points' },
+];
+const FILLET_SHAPE_OPTIONS = [
+  { value: 'circular', label: 'Circular' },
+  { value: 'conic', label: 'Conic' },
+  { value: 'g2', label: 'Curvature (G2)' },
+];
+const FILLET_ROLLOVER_OPTIONS = [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }];
+const FILLET_KEEP_TOP_OPTIONS = [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }];
+const FILLET_TAIL_FIELDS: readonly Field[] = [
+  { key: 'shape', label: 'Section', kind: 'choice', options: FILLET_SHAPE_OPTIONS },
+  { key: 'rho', label: 'Rho', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'conic' },
+  { key: 'tension', label: 'Tension', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'g2' },
+  { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: FILLET_ROLLOVER_OPTIONS },
+  { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: FILLET_KEEP_TOP_OPTIONS },
+];
+const FILLET_SIMPLE_FIELDS: Field[] = [
+  { key: 'radius', label: 'Radius', kind: 'mm', min: 0.1 },
+  { key: 'endRadius', label: 'End radius (0: same)', kind: 'mm', min: 0 },
+  ...FILLET_TAIL_FIELDS,
+];
+
+const MIRROR_PLANE_OPTIONS = [
+  { value: 'yz', label: 'YZ (across X)' },
+  { value: 'xz', label: 'XZ (across Y)' },
+  { value: 'xy', label: 'XY (across Z)' },
+];
+const MIRROR_SOLID_FIELDS: Field[] = [
+  { key: 'plane', label: 'Plane', kind: 'choice', options: MIRROR_PLANE_OPTIONS },
+  { key: 'at', label: 'Plane at', kind: 'mm' },
+  { key: 'result', label: 'Result', kind: 'choice', options: [
+    { value: 'combined', label: 'Original and reflection' },
+    { value: 'separate', label: 'Separate bodies' },
+    { value: 'reflected', label: 'Reflected body only' },
+  ] },
+];
+const MIRROR_SHEET_FIELDS: Field[] = [
+  MIRROR_SOLID_FIELDS[0],
+  MIRROR_SOLID_FIELDS[1],
+  { key: 'result', label: 'Result', kind: 'choice', options: [
+    { value: 'combined', label: 'Original and reflection' },
+    { value: 'reflected', label: 'Reflected body only' },
+  ] },
+];
+const SPLIT_BED_CONNECTOR_OPTIONS = [
+  { value: 'dowel', label: 'Dowel (a separate pin)' },
+  { value: 'plug', label: 'Plug (a pin on one piece)' },
+];
+const SPLIT_BED_TAIL_FIELDS: readonly Field[] = [
+  { key: 'connector', label: 'Connector', kind: 'choice', options: SPLIT_BED_CONNECTOR_OPTIONS },
+  { key: 'd', label: 'Pin Ø', kind: 'mm' },
+  { key: 'length', label: 'Pin length', kind: 'mm' },
+  { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
+  { key: 'fit', label: 'Fit (radial)', kind: 'mm' },
+  { key: 'wall', label: 'Wall round a bore', kind: 'mm' },
+];
 
 const allCommands: Command[] = [
   {
@@ -853,17 +973,16 @@ const allCommands: Command[] = [
     },
     fields: ctx => {
       const f = ctx.selection.faces[0], { axis, side } = holeAxis(ctx.bodies[f.body].mesh.faces[f.face].normal)!, [a, b] = HOLE_PLANE[axis];
-      const drill = axis === 'z' && side === 'max' ? [{ value: 'blind-drill', label: 'Blind with drill point' }] : [];
-      return [{ key: 'type', label: 'Type', kind: 'choice', options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }, ...drill, { value: 'counterbore', label: 'Counterbored' }, { value: 'countersink', label: 'Countersunk' }, { value: 'tapped', label: 'Tapped' }] },
+      return [{ key: 'type', label: 'Type', kind: 'choice', options: axis === 'z' && side === 'max' ? HOLE_TYPE_WITH_DRILL_OPTIONS : HOLE_TYPE_BASE_OPTIONS },
         { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
         { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
-        { key: 'tend', label: 'Ends', kind: 'choice', options: [{ value: 'through', label: 'Through' }, { value: 'blind', label: 'To a depth' }], when: v => v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink' },
+        { key: 'tend', label: 'Ends', kind: 'choice', options: HOLE_TEND_OPTIONS, when: v => v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink' },
         { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind') },
         { key: 'drillDepth', label: 'Cylindrical depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind-drill' },
         { key: 'pointAngle', label: 'Drill point angle', kind: 'deg', min: 60, max: 170, step: 1, when: v => v.type === 'blind-drill' },
         { key: 'csd', label: 'Countersink Ø', kind: 'mm', min: 1, when: v => v.type === 'countersink' },
         { key: 'csa', label: 'Countersink angle', kind: 'deg', min: 30, max: 150, step: 1, when: v => v.type === 'countersink' },
-        { key: 'pat', label: 'Copies', kind: 'choice', options: [{ value: 'one', label: 'One hole' }, { value: 'row', label: 'In a row' }, { value: 'circle', label: 'On a circle' }], when: v => v.type !== 'blind-drill' },
+        { key: 'pat', label: 'Copies', kind: 'choice', options: HOLE_PAT_OPTIONS, when: v => v.type !== 'blind-drill' },
         { key: 'pn', label: 'Count', kind: 'count', min: 2, max: 64, when: v => v.type !== 'blind-drill' && v.pat !== 'one' && v.pat !== undefined },
         { key: 'pa', label: 'Step ' + a.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' }, { key: 'pb', label: 'Step ' + b.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' },
         { key: 'qa', label: 'Circle centre ' + a.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'circle' }, { key: 'qb', label: 'Circle centre ' + b.toUpperCase(), kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'circle' },
@@ -1036,16 +1155,12 @@ const allCommands: Command[] = [
   {
     id: 'face-thread', label: 'Thread', icon: 'cad-thread', hint: 'Cut a modelled ISO metric thread (right or left hand) on a picked round face: a shaft at its diameter, a hole (its tap drill) at the nominal size, 0.04 mm clear of a bolt like a modelled nut; a relief groove where a shaft\'s thread stops at a shoulder', group: 'modify', keywords: 'thread screw tap tapped helix modelled real external internal',
     available: ctx => { const t = threadFaceOf(ctx); return typeof t === 'string' ? no(t) : ok; },
-    fields: ctx => { const t = threadFaceOf(ctx), external = typeof t !== 'string' && t.external;
-      return [{ key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.2, step: 0.05 }, ...(external ? [] : [{ key: 'd', label: 'Nominal Ø', kind: 'mm' as const, min: 1 }, { key: 'clear', label: 'Clearance on a bolt', kind: 'mm' as const, min: 0, step: 0.01 }]),
-        { key: 'hand', label: 'Hand', kind: 'choice', options: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }] },
-        { key: 'len', label: 'Length (0: whole face)', kind: 'mm', min: 0 }, { key: 'end', label: 'From', kind: 'choice', options: [{ value: '+', label: 'The + end' }, { value: '-', label: 'The − end' }] },
-        { key: 'startOffset', label: 'Lead-in offset', kind: 'mm', min: 0, step: 0.5 },
-        { key: 'flankAngle', label: 'Flank angle (60° ISO, 90° print)', kind: 'deg', min: 30, max: 120, step: 5 },
-        { key: 'toleranceClass', label: 'ISO class (e.g. 6g, 6H)', kind: 'text', maxLength: 16, optional: true },
-        ...(external ? [{ key: 'relief', label: 'Relief groove', kind: 'mm' as const, min: 0 }] : [])]; },
+    fields: ctx => {
+      const t = threadFaceOf(ctx);
+      return typeof t !== 'string' && t.external ? FACE_THREAD_EXTERNAL_FIELDS : FACE_THREAD_INTERNAL_FIELDS;
+    },
     defaults: ctx => {
-      const t = threadFaceOf(ctx); if (typeof t === 'string') return { pitch: 1, d: 6, len: 0, end: '+', relief: 1, clear: THREAD_CLEARANCE, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '' };
+      const t = threadFaceOf(ctx); if (typeof t === 'string') return FACE_THREAD_FALLBACK_DEFAULTS;
       // The person's size row when one fits; else a 1 mm pitch, and a hole's nominal its drill plus a pitch (d − P ≈ the tap drill).
       const s = threadSizeOf(ctx, t), pitch = s?.pitch ?? 1;
       return { pitch, d: t.external ? 2 * t.radius : s?.d ?? +(2 * t.radius + pitch).toFixed(3), len: 0, end: '+', relief: pitch, hand: 'right', flankAngle: 60, startOffset: 0, toleranceClass: '', ...(t.external ? {} : { clear: THREAD_CLEARANCE }) };
@@ -1104,17 +1219,7 @@ const allCommands: Command[] = [
       if (sel.body.topology?.kind === 'sheet') return no('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
-    fields: (_ctx, values) => [
-      { key: 'profile', label: 'Type', kind: 'choice', options: [
-        { value: 'equal', label: 'Equal (45°)' },
-        { value: 'two-distance', label: 'Two distances' },
-        { value: 'distance-angle', label: 'Distance & angle' },
-      ] },
-      { key: 'distance', label: values?.profile === 'two-distance' ? 'Distance 1' : 'Distance', kind: 'mm', min: 0 },
-      { key: 'distance2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.profile === 'two-distance' },
-      { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
-      { key: 'flip', label: 'Direction', kind: 'choice', options: [{ value: 'no', label: 'Default' }, { value: 'yes', label: 'Flipped' }], when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
-    ],
+    fields: (_ctx, values) => (values?.profile === 'two-distance' ? CHAMFER_TWO_DIST_FIELDS : CHAMFER_STD_FIELDS),
     defaults: () => CHAMFER_DEFAULTS,
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
@@ -1151,28 +1256,23 @@ const allCommands: Command[] = [
       const edge = picked && ctx.bodies[picked.body]?.mesh.edges[picked.edge];
       const supportsStation = ctx.selection.edges.length === 1 && (edge?.nativeLine || edge?.nativeFinishLine);
       const hasInterior = (v: Values) => v.stationMode === 'interior' || v.stationMode === 'two-interior';
+      if (!supportsStation && !(values && hasInterior(values))) return FILLET_SIMPLE_FIELDS;
       const two = values?.stationMode === 'two-interior';
       return [
-        { key: 'radius', label: 'Radius', kind: 'mm', min: 0.1 },
-        { key: 'endRadius', label: 'End radius (0: same)', kind: 'mm', min: 0 },
-        ...(supportsStation || values && hasInterior(values) ? [
-          { key: 'stationMode', label: 'Radius controls', kind: 'choice' as const,
-            options: [{ value: 'ends', label: 'Ends' }, { value: 'interior', label: 'Ends and interior' }, { value: 'two-interior', label: 'Ends and two interior points' }],
-            when: (v: Values) => !!supportsStation || hasInterior(v) },
-          { key: 'stationAt', label: two ? 'Interior 1 position (%)' : 'Interior position (%)', kind: 'number' as const, min: 0, max: 100,
-            when: hasInterior },
-          { key: 'stationRadius', label: two ? 'Interior 1 radius' : 'Interior radius', kind: 'mm' as const, min: 0.1,
-            when: hasInterior },
-          { key: 'station2At', label: 'Interior 2 position (%)', kind: 'number' as const, min: 0, max: 100,
-            when: (v: Values) => v.stationMode === 'two-interior' },
-          { key: 'station2Radius', label: 'Interior 2 radius', kind: 'mm' as const, min: 0.1,
-            when: (v: Values) => v.stationMode === 'two-interior' },
-        ] : []),
-        { key: 'shape', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'conic', label: 'Conic' }, { value: 'g2', label: 'Curvature (G2)' }] },
-        { key: 'rho', label: 'Rho', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'conic' },
-        { key: 'tension', label: 'Tension', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'g2' },
-        { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }] },
-        { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] },
+        FILLET_SIMPLE_FIELDS[0],
+        FILLET_SIMPLE_FIELDS[1],
+        { key: 'stationMode', label: 'Radius controls', kind: 'choice' as const,
+          options: FILLET_STATION_MODE_OPTIONS,
+          when: (v: Values) => !!supportsStation || hasInterior(v) },
+        { key: 'stationAt', label: two ? 'Interior 1 position (%)' : 'Interior position (%)', kind: 'number' as const, min: 0, max: 100,
+          when: hasInterior },
+        { key: 'stationRadius', label: two ? 'Interior 1 radius' : 'Interior radius', kind: 'mm' as const, min: 0.1,
+          when: hasInterior },
+        { key: 'station2At', label: 'Interior 2 position (%)', kind: 'number' as const, min: 0, max: 100,
+          when: (v: Values) => v.stationMode === 'two-interior' },
+        { key: 'station2Radius', label: 'Interior 2 radius', kind: 'mm' as const, min: 0.1,
+          when: (v: Values) => v.stationMode === 'two-interior' },
+        ...FILLET_TAIL_FIELDS,
       ];
     },
     defaults: () => FILLET_DEFAULTS,
@@ -1328,20 +1428,7 @@ const allCommands: Command[] = [
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
     available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to mirror.'),
-    fields: ctx => {
-      const sheet = !!oneBody(ctx)?.sheet;
-      return [
-        { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
-        { key: 'at', label: 'Plane at', kind: 'mm' },
-        { key: 'result', label: 'Result', kind: 'choice' as const, options: sheet
-          ? [{ value: 'combined', label: 'Original and reflection' }, { value: 'reflected', label: 'Reflected body only' }]
-          : [
-              { value: 'combined', label: 'Original and reflection' },
-              { value: 'separate', label: 'Separate bodies' },
-              { value: 'reflected', label: 'Reflected body only' },
-            ] },
-      ];
-    },
+    fields: ctx => (oneBody(ctx)?.sheet ? MIRROR_SHEET_FIELDS : MIRROR_SOLID_FIELDS),
     // Across its own +X face by default: the copy lands beside it, touching.
     defaults: ctx => {
       const b = oneBody(ctx);
@@ -1648,9 +1735,7 @@ const allCommands: Command[] = [
       const printers = allPrinterProfiles(ctx.printers);
       return [
         { key: 'printer', label: 'Printer', kind: 'choice', options: printers.map(p => ({ value: p.id, label: `${p.label} (${p.buildVolume.join('×')})` })) },
-        { key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
-        { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
-        { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' },
+        ...SPLIT_BED_TAIL_FIELDS,
       ];
     },
     defaults: ctx => {

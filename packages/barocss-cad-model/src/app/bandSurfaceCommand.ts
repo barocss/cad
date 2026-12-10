@@ -124,13 +124,18 @@ function pickInto(ctx: Ctx, v: Values, which: 'a' | 'b', hit: { face: FaceSel | 
   return { ...v, [which]: edges.length ? text({ parent, edges }) : '' };
 }
 
-function fieldsOf(edit: boolean): Field[] {
-  return [
-    { key: 'flip', label: 'Flip', kind: 'choice', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
-    ...(edit ? [{ key: 'repick', label: 'Re-pick', kind: 'choice' as const, options: [{ value: 'keep', label: 'Keep' }, { value: 'a', label: 'Side A (click)' }, { value: 'b', label: 'Side B (click)' }] }] : []),
-    { key: 'chain', label: 'Chain', kind: 'choice', options: [{ value: 'tangent', label: 'Tangent chain' }, { value: 'single', label: 'Single edge' }] },
-  ];
-}
+const BAND_FLIP_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }];
+const BAND_REPICK_OPTIONS = [{ value: 'keep', label: 'Keep' }, { value: 'a', label: 'Side A (click)' }, { value: 'b', label: 'Side B (click)' }];
+const BAND_CHAIN_OPTIONS = [{ value: 'tangent', label: 'Tangent chain' }, { value: 'single', label: 'Single edge' }];
+const BAND_CREATE_FIELDS: Field[] = [
+  { key: 'flip', label: 'Flip', kind: 'choice', options: BAND_FLIP_OPTIONS },
+  { key: 'chain', label: 'Chain', kind: 'choice', options: BAND_CHAIN_OPTIONS },
+];
+const BAND_EDIT_FIELDS: Field[] = [
+  { key: 'flip', label: 'Flip', kind: 'choice', options: BAND_FLIP_OPTIONS },
+  { key: 'repick', label: 'Re-pick', kind: 'choice', options: BAND_REPICK_OPTIONS },
+  { key: 'chain', label: 'Chain', kind: 'choice', options: BAND_CHAIN_OPTIONS },
+];
 
 function nodeOf(a: BandSide | null, b: BandSide | null, flip: boolean): Band {
   if (!a?.edges.length || !b?.edges.length) throw refusal('VALUE', 'Band surface: pick side A and side B.');
@@ -147,7 +152,7 @@ export const bandSurfaceCommand: Command = {
   id: 'band-surface', label: 'Band surface', icon: 'cad-loft', group: 'create', hint: HINT,
   keywords: 'band ruled surface between edges loft sheet associative',
   available: ctx => { const s = selectedSide(ctx); return typeof s === 'string' ? { ok: false, reason: s } : { ok: true }; },
-  fields: () => fieldsOf(false),
+  fields: () => BAND_CREATE_FIELDS,
   defaults: ctx => { const s = selectedSide(ctx); return { a: typeof s === 'string' ? '' : text(s), b: '', flip: 'no', chain: 'tangent' }; },
   steps,
   onPick: (ctx, v, hit) => pickInto(ctx, v, 'b', hit, sideOf(v.a)),
@@ -169,7 +174,7 @@ export class BandSurfaceEdit implements Command {
   available(ctx: Ctx): { ok: true } | { ok: false; reason: string } {
     try { this.node(ctx); return { ok: true }; } catch { return { ok: false, reason: 'The band surface changed. Select it again.' }; }
   }
-  fields(): Field[] { return fieldsOf(true); }
+  fields(): Field[] { return BAND_EDIT_FIELDS; }
   defaults(ctx: Ctx): Values {
     const n = this.node(ctx);
     return { a: text(n.a), b: text(n.b), flip: n.flip ? 'yes' : 'no', repick: 'keep', chain: 'tangent' };
