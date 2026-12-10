@@ -36,6 +36,8 @@ import {
   runCentrifugalPumpCalc,
   runHvacDuctCalc,
 } from './pipingPumpHvacModel';
+import { PipingGasPrvSection } from './PipingGasPrvSection';
+import type { ValveSubMode } from './pipingGasPrvPanelModel';
 
 export interface PipingHvacLabPanelProps {
   doc: StudioDoc;
@@ -46,6 +48,7 @@ type PipingLabTab = 'spool-skid' | 'valve-cv' | 'cylinder' | 'pump-hvac';
 
 export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
   const [tab, setTab] = useState<PipingLabTab>('spool-skid');
+  const [valveSubMode, setValveSubMode] = useState<ValveSubMode>('liquid-cv');
   const [preset, setPreset] = useState<PipingSkidPreset>(PIPING_SKID_PRESETS[0]);
   const [audit, setAudit] = useState<PipingSkidStressReport | null>(null);
 
@@ -194,6 +197,16 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
     onCommit(buildPipingSkidStudioDoc(preset), true);
   };
 
+  const downloadIsoSvg = () => {
+    const blob = new Blob([live.isoSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${preset.id}-iso-spool.svg`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="flex flex-col gap-2.5" data-cad-panel="piping-hvac-fluid">
       <DockTabs>
@@ -254,6 +267,9 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
             <Button type="button" size="xs" variant="default" onClick={runSuite}>
               Run ISO Suite
             </Button>
+            <Button type="button" size="xs" variant="outline" onClick={downloadIsoSvg}>
+              Export ISO (.svg)
+            </Button>
           </div>
 
           <div className="overflow-hidden rounded-md border border-border/60 bg-[var(--studio-field)]">
@@ -274,7 +290,31 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
         </InspectorSection>
       ) : tab === 'valve-cv' ? (
         <div className="flex flex-col gap-2.5">
-          <InspectorSection title="ANSI/ISA-75.01 Control Valve Sizing">
+          <div className="grid grid-cols-2 gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={valveSubMode === 'liquid-cv' ? 'secondary' : 'outline'}
+              onClick={() => setValveSubMode('liquid-cv')}
+              data-cad-tab="valve-sub-liquid"
+            >
+              Liquid Cv
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={valveSubMode === 'gas-prv' ? 'secondary' : 'outline'}
+              onClick={() => setValveSubMode('gas-prv')}
+              data-cad-tab="valve-sub-gas-prv"
+            >
+              Gas / PRV
+            </Button>
+          </div>
+          {valveSubMode === 'gas-prv' ? (
+            <PipingGasPrvSection />
+          ) : (
+            <>
+              <InspectorSection title="ANSI/ISA-75.01 Control Valve Sizing">
             <div className="grid grid-cols-2 gap-1.5">
               <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
                 <span>Process Fluid</span>
@@ -363,6 +403,8 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
                 <MetricCard label="Vol. Flow" value={`${valveRes.flowRateM3PerH.toFixed(2)} m³/h`} />
               </MetricGrid>
             </InspectorSection>
+          )}
+            </>
           )}
         </div>
       ) : tab === 'cylinder' ? (
