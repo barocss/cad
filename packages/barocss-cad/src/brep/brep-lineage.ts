@@ -1062,12 +1062,36 @@ export function resolveEntityAcrossLineage(
   if (!anyTracked) {
     // Also try tracing entityId directly in afterLineage (e.g. when entityId was created before afterLineage's first op).
     const direct = traceEntityLineage(afterLineage, entityId, kind);
-    if (direct.status === 'untracked') return withCandidates({ status: 'untracked', targets: [], roots });
-    if (direct.status === 'deleted') return withCandidates({ status: 'deleted', targets: [], roots });
-    return withCandidates(
-      { status: direct.targets.length === 1 ? 'unique' : 'split', targets: direct.targets, roots },
-      direct.status === 'merged',
-    );
+    if (direct.status !== 'untracked') {
+      if (direct.status === 'deleted') return withCandidates({ status: 'deleted', targets: [], roots });
+      return withCandidates(
+        { status: direct.targets.length === 1 ? 'unique' : 'split', targets: direct.targets, roots },
+        direct.status === 'merged',
+      );
+    }
+    // Check merge alias resolution for absorbed face ids or composite `<faceA>|<faceB>` edge ids whose
+    // bounding face(s) were absorbed by a coplanar/coaxial face merge.
+    const liveKeys = recoveryContext
+      ? new Set(
+        (kind === 'edge' ? fingerprintBrep(recoveryContext.afterBrep).edges : fingerprintBrep(recoveryContext.afterBrep).faces)
+          .map(item => item.key),
+      )
+      : undefined;
+    const aliased = resolveMergedEntityAlias(afterLineage, entityId, kind ?? 'face', liveKeys);
+    if (aliased) {
+      const aliasedTrace = traceEntityLineage(afterLineage, aliased, kind);
+      if (aliasedTrace.status !== 'untracked') {
+        if (aliasedTrace.status === 'deleted') return withCandidates({ status: 'deleted', targets: [], roots });
+        return withCandidates(
+          { status: aliasedTrace.targets.length === 1 ? 'unique' : 'split', targets: aliasedTrace.targets, roots },
+          true,
+        );
+      }
+      if (!liveKeys || liveKeys.has(aliased)) {
+        return withCandidates({ status: 'unique', targets: [aliased], roots }, true);
+      }
+    }
+    return withCandidates({ status: 'untracked', targets: [], roots });
   }
   const targets = [...surviving];
   if (targets.length === 0) return withCandidates({ status: anyDeleted ? 'deleted' : 'untracked', targets: [], roots });
@@ -1512,7 +1536,31 @@ export function resolveEntityV3(
   };
 
   if (existingTargets.length > 1) {
+    const neighborhoodWin = disambiguateSplitByNeighborhood(
+      beforeBrep,
+      afterBrep,
+      entityId,
+      existingTargets,
+      kind,
+      sig && sig.kind !== 'vertex' ? sig.adjacentFaces : undefined,
+    );
     const candidates = scorePool(existingTargets);
+    if (neighborhoodWin) {
+      const winnerCand = candidates.find(c => c.entityId === neighborhoodWin.match);
+      const confidence = Math.max(minConfidence, winnerCand?.score ?? 0, 0.5 + 0.5 * neighborhoodWin.overlap);
+      const ordered = winnerCand
+        ? [winnerCand, ...candidates.filter(c => c.entityId !== neighborhoodWin.match)]
+        : candidates;
+      return {
+        status: 'disambiguated',
+        target: neighborhoodWin.match,
+        targets: [neighborhoodWin.match],
+        confidence: Math.min(1, confidence),
+        method: 'lineage+geometry',
+        roots: lineageRes.roots,
+        candidates: ordered,
+      };
+    }
     const best = candidates[0], second = candidates[1];
     if (best && best.score >= minConfidence && (!second || best.score - second.score >= margin)) {
       return {
@@ -1702,5 +1750,351 @@ export function compactLineageTable(table: BrepLineageTable): BrepLineageTable {
     compacted.push(e);
   }
   return compacted.length === table.entries.length ? table : { version: 1, entries: compacted };
+}
+
+// ---- Merge Alias Table & Split Face Neighborhood Qualification (#2173 Part 1) ----
+
+export interface BrepMergeAliasTable {
+  /** Maps each absorbed face id -> its transitive canonical surviving face id. */
+  readonly faceAliases: ReadonlyMap<string, string>;
+  /** Maps each canonical surviving face id -> sorted unique list of all member face ids (absorbed + canonical). */
+  readonly canonicalGroups: ReadonlyMap<string, readonly string[]>;
+}
+
+const EMPTY_MERGE_ALIAS_TABLE: BrepMergeAliasTable = {
+  faceAliases: new Map(),
+  canonicalGroups: new Map(),
+};
+
+const mergeAliasCache = new WeakMap<BrepLineageTable, BrepMergeAliasTable>();
+
+/**
+ * Builds a transitive face merge alias table from `'merged'` face entries in `lineage`.
+ * If `fC` merged into `fB` and `fB` later merged into `fA`, both `fC` and `fB` resolve to `fA`.
+ */
+export function buildMergeAliasTable(lineage: BrepLineageTable | undefined): BrepMergeAliasTable {
+  if (!lineage?.entries.length) return EMPTY_MERGE_ALIAS_TABLE;
+  const cached = mergeAliasCache.get(lineage);
+  if (cached) return cached;
+
+  const direct = new Map<string, string>();
+  const touchedCanonicals = new Set<string>();
+  for (let i = 0; i < lineage.entries.length; i++) {
+    const e = lineage.entries[i];
+    if (e.relation !== 'merged') continue;
+    if (e.entityKind !== undefined && e.entityKind !== 'face') continue;
+    if (e.targetEntityIds.length !== 1 || e.sourceEntityIds.length < 2) continue;
+    const target = e.targetEntityIds[0];
+    touchedCanonicals.add(target);
+    for (let s = 0; s < e.sourceEntityIds.length; s++) {
+      const src = e.sourceEntityIds[s];
+      if (src && src !== target) direct.set(src, target);
+    }
+  }
+
+  if (direct.size === 0) {
+    mergeAliasCache.set(lineage, EMPTY_MERGE_ALIAS_TABLE);
+    return EMPTY_MERGE_ALIAS_TABLE;
+  }
+
+  const resolveChain = (id: string): string => {
+    let cur = id;
+    const visited = new Set<string>([cur]);
+    while (direct.has(cur)) {
+      const next = direct.get(cur)!;
+      if (visited.has(next)) break;
+      visited.add(next);
+      cur = next;
+    }
+    return cur;
+  };
+
+  const faceAliases = new Map<string, string>();
+  const groupSets = new Map<string, Set<string>>();
+  for (const src of direct.keys()) {
+    const canonical = resolveChain(src);
+    if (canonical === src) continue;
+    faceAliases.set(src, canonical);
+    let members = groupSets.get(canonical);
+    if (!members) {
+      members = new Set<string>([canonical]);
+      groupSets.set(canonical, members);
+    }
+    members.add(src);
+  }
+  for (const target of touchedCanonicals) {
+    const canonical = resolveChain(target);
+    let members = groupSets.get(canonical);
+    if (!members) {
+      members = new Set<string>([canonical]);
+      groupSets.set(canonical, members);
+    }
+    members.add(target);
+  }
+
+  const canonicalGroups = new Map<string, readonly string[]>();
+  for (const [canonical, members] of groupSets) {
+    canonicalGroups.set(canonical, [...members].sort());
+  }
+
+  const table: BrepMergeAliasTable = { faceAliases, canonicalGroups };
+  mergeAliasCache.set(lineage, table);
+  return table;
+}
+
+/**
+ * Resolves `faceId` through `aliases` to its canonical surviving face id.
+ * Returns `faceId` unchanged if neither `faceId` nor its piece base was absorbed.
+ */
+export function resolveFaceAlias(aliases: BrepMergeAliasTable, faceId: string): string {
+  const direct = aliases.faceAliases.get(faceId);
+  if (direct !== undefined) return direct;
+  const base = stripPieceSuffix(faceId);
+  if (base !== faceId) {
+    const baseDirect = aliases.faceAliases.get(base);
+    if (baseDirect !== undefined) return baseDirect;
+  }
+  return faceId;
+}
+
+function splitCompositeEdgeKey(edgeId: string): { readonly faceA: string; readonly faceB: string; readonly suffix: string } | null {
+  const suffixMatch = /(#\d+)$/.exec(edgeId);
+  const suffix = suffixMatch ? suffixMatch[1] : '';
+  const body = suffix ? edgeId.slice(0, -suffix.length) : edgeId;
+  const sep = body.indexOf('|');
+  if (sep <= 0 || sep >= body.length - 1) return null;
+  if (body.indexOf('|', sep + 1) !== -1) return null;
+  return {
+    faceA: body.slice(0, sep),
+    faceB: body.slice(sep + 1),
+    suffix,
+  };
+}
+
+/**
+ * Resolves a composite `<faceA>|<faceB>(#k)` edge name when one or both adjacent faces were absorbed
+ * by a face merge. When `liveEdgeKeys` is supplied, prefers an exact live match in canonical or original order.
+ */
+export function resolveEdgeAlias(
+  aliases: BrepMergeAliasTable,
+  edgeId: string,
+  liveEdgeKeys?: ReadonlySet<string>,
+): string {
+  if (aliases.faceAliases.size === 0) return edgeId;
+  const parts = splitCompositeEdgeKey(edgeId);
+  if (!parts) return edgeId;
+  const canonA = resolveFaceAlias(aliases, parts.faceA);
+  const canonB = resolveFaceAlias(aliases, parts.faceB);
+  if (canonA === parts.faceA && canonB === parts.faceB) return edgeId;
+  if (canonA === canonB) return edgeId;
+
+  const [lo, hi] = canonA <= canonB ? [canonA, canonB] : [canonB, canonA];
+  const baseCanonical = `${lo}|${hi}`;
+  const withSuffix = `${baseCanonical}${parts.suffix}`;
+
+  if (liveEdgeKeys) {
+    const ordered: string[] = [];
+    if (parts.suffix) {
+      ordered.push(withSuffix, `${hi}|${lo}${parts.suffix}`);
+    }
+    ordered.push(baseCanonical, `${hi}|${lo}`);
+    for (let i = 0; i < ordered.length; i++) {
+      if (liveEdgeKeys.has(ordered[i])) return ordered[i];
+    }
+    const prefixLo = `${baseCanonical}#`;
+    const prefixHi = `${hi}|${lo}#`;
+    let singleMatch: string | null = null;
+    for (const live of liveEdgeKeys) {
+      if (live.startsWith(prefixLo) || live.startsWith(prefixHi)) {
+        if (singleMatch !== null) return withSuffix;
+        singleMatch = live;
+      }
+    }
+    if (singleMatch !== null) return singleMatch;
+  }
+
+  return withSuffix;
+}
+
+/**
+ * Resolves a face or composite edge id through a `BrepLineageTable`'s merge alias table.
+ * Returns the canonical target id when an alias rewrite applies (and exists in `liveKeys` if supplied),
+ * or `null` when no merge alias applies.
+ */
+export function resolveMergedEntityAlias(
+  lineage: BrepLineageTable | undefined,
+  entityId: string,
+  kind: BrepLineageEntityKind,
+  liveKeys?: ReadonlySet<string>,
+): string | null {
+  const aliases = buildMergeAliasTable(lineage);
+  if (aliases.faceAliases.size === 0) return null;
+  const resolved = kind === 'edge'
+    ? resolveEdgeAlias(aliases, entityId, liveKeys)
+    : resolveFaceAlias(aliases, entityId);
+  if (resolved === entityId) return null;
+  if (liveKeys && !liveKeys.has(resolved)) return null;
+  return resolved;
+}
+
+export interface SplitFaceNeighborhood {
+  readonly entityId: string;
+  readonly baseId: string;
+  /** Canonical sorted unique adjacent face ids bounding this face piece. */
+  readonly adjacentFaces: readonly string[];
+  /** Deterministic neighborhood-qualified face id (`<base>#[<adj1>,<adj2>,...]`). */
+  readonly qualifiedId: string;
+}
+
+export interface SplitNeighborhoodDisambiguation {
+  readonly match: string;
+  readonly overlap: number;
+  readonly margin: number;
+  readonly matchedNeighbors: readonly string[];
+}
+
+/**
+ * Formats a deterministic neighborhood-qualified split face identifier (`<base>#[<adj1>,<adj2>,...]`)
+ * so split pieces carry their bounding adjacent-face context independent of numeric `#1/#2` ordering.
+ */
+export function formatSplitQualifiedFaceId(faceId: string, adjacentFaces: readonly string[]): string {
+  const base = stripPieceSuffix(faceId);
+  const unique = [...new Set(adjacentFaces.filter(a => a && a !== faceId && stripPieceSuffix(a) !== base))].sort();
+  return unique.length > 0 ? `${base}#[${unique.join(',')}]` : faceId;
+}
+
+/**
+ * Computes canonical adjacent-face neighborhoods and deterministic qualified IDs for every face in `brep`.
+ */
+export function qualifySplitFaceNeighborhoods(brep: Brep): ReadonlyMap<string, SplitFaceNeighborhood> {
+  const fp = fingerprintBrep(brep);
+  const aliases = buildMergeAliasTable(brep.lineage);
+  const adjMap = new Map<string, Set<string>>();
+  for (let i = 0; i < fp.faces.length; i++) {
+    adjMap.set(fp.faces[i].key, new Set<string>());
+  }
+  for (let i = 0; i < fp.edges.length; i++) {
+    const ef = fp.edges[i].faces;
+    if (ef.length < 2) continue;
+    for (let a = 0; a < ef.length; a++) {
+      const fA = ef[a];
+      const setA = adjMap.get(fA);
+      if (!setA) continue;
+      for (let b = 0; b < ef.length; b++) {
+        if (a === b) continue;
+        const canonB = resolveFaceAlias(aliases, ef[b]);
+        if (canonB !== fA && stripPieceSuffix(canonB) !== stripPieceSuffix(fA)) {
+          setA.add(canonB);
+        }
+      }
+    }
+  }
+  const out = new Map<string, SplitFaceNeighborhood>();
+  for (let i = 0; i < fp.faces.length; i++) {
+    const f = fp.faces[i];
+    const adjacentFaces = [...(adjMap.get(f.key) ?? [])].sort();
+    out.set(f.key, {
+      entityId: f.key,
+      baseId: f.base,
+      adjacentFaces,
+      qualifiedId: formatSplitQualifiedFaceId(f.key, adjacentFaces),
+    });
+  }
+  return out;
+}
+
+/**
+ * Disambiguates split descendant `candidates` of `entityId` by comparing each candidate's discriminating
+ * adjacent-face neighborhood against `entityId`'s mapped neighborhood from `beforeBrep`.
+ * Returns `null` when neighborhoods tie or fail to separate cleanly by `minMargin` (default 0.15).
+ */
+export function disambiguateSplitByNeighborhood(
+  beforeBrep: Brep,
+  afterBrep: Brep,
+  entityId: string,
+  candidates: readonly string[],
+  kind: 'face' | 'edge' = 'face',
+  expectedAdjacentFaces?: readonly string[],
+  minMargin = 0.15,
+): SplitNeighborhoodDisambiguation | null {
+  if (candidates.length === 0) return null;
+  const srcAdj = expectedAdjacentFaces
+    ?? (() => {
+      const sig = captureEntitySignature(beforeBrep, entityId, kind);
+      return sig && sig.kind !== 'vertex' ? sig.adjacentFaces : undefined;
+    })();
+  if (!srcAdj?.length) return null;
+
+  const afterAliases = buildMergeAliasTable(afterBrep.lineage);
+  const excludedBases = new Set<string>([stripPieceSuffix(entityId)]);
+  for (const r of ancestorsOfEntity(beforeBrep.lineage, entityId, kind)) {
+    excludedBases.add(stripPieceSuffix(r));
+  }
+  for (let i = 0; i < candidates.length; i++) {
+    excludedBases.add(stripPieceSuffix(candidates[i]));
+  }
+
+  const expected = new Set<string>();
+  const addExpected = (faceId: string) => {
+    const canon = resolveFaceAlias(afterAliases, faceId);
+    const base = stripPieceSuffix(canon);
+    if (!canon || excludedBases.has(base)) return;
+    expected.add(canon);
+    expected.add(base);
+  };
+
+  for (let i = 0; i < srcAdj.length; i++) {
+    const adj = srcAdj[i];
+    const mapped = resolveEntityAcrossLineage(beforeBrep.lineage, afterBrep.lineage, adj, 'face');
+    if (mapped.targets.length > 0) {
+      for (let t = 0; t < mapped.targets.length; t++) addExpected(mapped.targets[t]);
+    } else {
+      addExpected(adj);
+    }
+  }
+  if (expected.size === 0) return null;
+
+  const afterNeighborhoods = kind === 'face' ? qualifySplitFaceNeighborhoods(afterBrep) : null;
+  const scored: { readonly id: string; readonly overlap: number; readonly matched: string[] }[] = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candId = candidates[i];
+    let rawAdj: readonly string[];
+    if (kind === 'face') {
+      rawAdj = afterNeighborhoods?.get(candId)?.adjacentFaces ?? [];
+    } else {
+      const cSig = captureEntitySignature(afterBrep, candId, 'edge');
+      rawAdj = cSig && cSig.kind === 'edge' ? cSig.adjacentFaces : [];
+    }
+    const candBaseSet = new Set<string>();
+    const matched: string[] = [];
+    for (let j = 0; j < rawAdj.length; j++) {
+      const canon = resolveFaceAlias(afterAliases, rawAdj[j]);
+      const base = stripPieceSuffix(canon);
+      if (!canon || excludedBases.has(base)) continue;
+      if (candBaseSet.has(base)) continue;
+      candBaseSet.add(base);
+      if (expected.has(canon) || expected.has(base)) matched.push(canon);
+    }
+    // Count expected unique bases for symmetrical Jaccard overlap.
+    const expectedBases = new Set<string>();
+    for (const e of expected) expectedBases.add(stripPieceSuffix(e));
+    const union = expectedBases.size + candBaseSet.size - matched.length;
+    const overlap = union > 0 ? matched.length / union : 0;
+    scored.push({ id: candId, overlap, matched: matched.sort() });
+  }
+
+  scored.sort((a, b) => b.overlap - a.overlap || b.matched.length - a.matched.length || a.id.localeCompare(b.id));
+  const best = scored[0];
+  const second = scored[1];
+  if (!best || best.overlap <= 0) return null;
+  const margin = second ? best.overlap - second.overlap : best.overlap;
+  if (second && margin < minMargin) return null;
+  return {
+    match: best.id,
+    overlap: best.overlap,
+    margin,
+    matchedNeighbors: best.matched,
+  };
 }
 

@@ -208,9 +208,9 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         return { resolved: name };
       }
       const sig = old.get(name);
-      // 1st priority: kernel B-Rep topology lineage (TNP v2).
+      // 1st priority: kernel B-Rep topology lineage (TNP v2 + merge aliases + split neighborhood qualification).
       const lineageHit = sig
-        ? resolveRematchViaLineage(before.lineage, after.lineage, name, sig, now, what.edge, untaggedSketchRenumbered, matchSignature)
+        ? resolveRematchViaLineage(before.lineage, after.lineage, name, sig, now, what.edge, untaggedSketchRenumbered, matchSignature, { beforeBody: before, afterBody: after })
         : null;
       if (lineageHit) {
         if (lineageHit.kind === 'deleted') {
