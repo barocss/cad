@@ -48,6 +48,10 @@ import {
   unstitchSurfaceSheet, UnstitchSurfaceError,
   type UnstitchSurfaceSheetReport,
 } from '../features/unstitch-surface.js';
+import {
+  untrimSurfaceSheet, UntrimSurfaceError,
+  type UntrimSurfaceMode, type UntrimSurfaceSheetReport,
+} from '../features/untrim-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -82,6 +86,8 @@ export type {
   TrimKeepSide,
   TrimSurfaceReport,
   UnstitchSurfaceSheetReport,
+  UntrimSurfaceMode,
+  UntrimSurfaceSheetReport,
 };
 
 function singleBrepFromRef(
@@ -747,6 +753,47 @@ export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unkn
       };
     } catch (cause) {
       if (cause instanceof UnstitchSurfaceError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const UNTRIM_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'mode', 'keepParent', 'suppressed']);
+
+export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at } = t;
+  for (const key of Object.keys(f)) {
+    if (!UNTRIM_SURFACE_KEYS.has(key)) fail('INPUT', `untrim-surface has no field ${key}`);
+  }
+  if (typeof f.target !== 'string' || !f.target.length) {
+    fail('INPUT', 'untrim-surface requires target: body id');
+  }
+  let faces: readonly string[] | undefined;
+  if (f.faces !== undefined) {
+    if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
+      fail('INPUT', 'untrim-surface faces must be an array of non-empty face names');
+    }
+    faces = f.faces as readonly string[];
+  }
+  if (f.mode !== undefined && f.mode !== 'internal' && f.mode !== 'all') {
+    fail('PARAMETER', 'untrim-surface mode must be "internal" or "all"');
+  }
+  if (f.keepParent !== undefined && typeof f.keepParent !== 'boolean') {
+    fail('PARAMETER', 'untrim-surface keepParent must be a boolean');
+  }
+  const mode = (f.mode as UntrimSurfaceMode | undefined) ?? 'internal';
+  const keepParent = f.keepParent === true;
+  const targetBrep = singleBrepFromRef(t, f.target as string, 'untrim-surface target', !keepParent);
+
+  return () => {
+    try {
+      const out = untrimSurfaceSheet({ id: at, brep: targetBrep, ...(faces?.length ? { faces } : {}), mode });
+      return {
+        kind: 'solid',
+        parts: [{ solid: { kind: 'brep', brep: out.brep }, untrimSurface: out.report }],
+      };
+    } catch (cause) {
+      if (cause instanceof UntrimSurfaceError) return fail(cause.refusal, cause.message);
       throw cause;
     }
   };

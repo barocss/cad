@@ -64,6 +64,7 @@ const APPENDED_PREVIEW_KINDS = new Set<ModelNode['kind']>([
   'cap-surface',
   'reverse-surface',
   'unstitch-surface',
+  'untrim-surface',
   'surface-extrude',
   'surface-revolve',
   'surface-loft',

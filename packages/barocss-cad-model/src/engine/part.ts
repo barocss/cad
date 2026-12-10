@@ -381,6 +381,14 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       target: ref(node.parent),
       ...(node.faces?.length ? { faces: node.faces } : {}),
     };
+    case 'untrim-surface': return {
+      ...at,
+      kind: 'untrim-surface',
+      target: ref(node.parent),
+      ...(node.faces?.length ? { faces: node.faces } : {}),
+      ...(node.mode ? { mode: node.mode } : {}),
+      ...(node.keepParent ? { keepParent: true } : {}),
+    };
     case 'boundary-fill': return {
       ...at,
       kind: 'boundary-fill',

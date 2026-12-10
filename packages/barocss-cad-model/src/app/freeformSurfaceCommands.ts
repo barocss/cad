@@ -3,7 +3,7 @@
 import { withNode } from '../doc/graph';
 import {
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
-  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, boundaryFillNodeProblem,
+  extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, untrimSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
 import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -1468,6 +1468,81 @@ export const unstitchSurfaceCommand: Command = {
       ...(pieces > 1 ? { pieces } : {}),
     };
     const problem = unstitchSurfaceNodeProblem(node, ctx.doc.nodes);
+    if (problem) throw refusal('VALUE', problem);
+    return withNode(ctx.doc, node);
+  },
+};
+
+const UNTRIM_SURFACE_OK = { ok: true as const };
+const UNTRIM_SURFACE_FIELDS: Command['fields'] extends ((...args: never[]) => infer R) | undefined ? R : never = [
+  {
+    key: 'mode',
+    label: 'Mode',
+    kind: 'choice',
+    options: [
+      { value: 'internal', label: 'Internal holes' },
+      { value: 'all', label: 'All edges (full surface)' },
+    ],
+  },
+];
+const UNTRIM_SURFACE_DEFAULTS: Values = { mode: 'internal' };
+
+function untrimTargetInfo(ctx: Ctx): { body: BodyResult; faceNames: string[]; isSolid: boolean } | null {
+  if (ctx.selection.faces.length > 0) {
+    const firstBodyIdx = ctx.selection.faces[0].body;
+    const sameBody = ctx.selection.faces.every(f => f.body === firstBodyIdx);
+    const body = sameBody ? ctx.bodies[firstBodyIdx] : undefined;
+    if (body && body.mesh.faces.length >= 1) {
+      const names = [...new Set(
+        ctx.selection.faces
+          .map(p => body.mesh.faces[p.face]?.name)
+          .filter((n): n is string => Boolean(n && !n.includes('+'))),
+      )];
+      if (names.length > 0) return { body, faceNames: names, isSolid: !isSheetBody(body) };
+    }
+  }
+  const sheet = selectedBodyList(ctx).find(isSheetBody);
+  return sheet ? { body: sheet, faceNames: [], isSolid: false } : null;
+}
+
+export const untrimSurfaceCommand: Command = {
+  id: 'untrim-surface',
+  label: 'Untrim surface',
+  icon: 'cad-untrim-surface',
+  group: 'modify',
+  hint: 'Remove internal hole trim loops or restore the full underlying untrimmed surface boundary of a surface body or selected face.',
+  keywords: 'untrim restore hole heal patch boundary surface sheet trim undo',
+  available: ctx => {
+    const target = untrimTargetInfo(ctx);
+    return target
+      ? UNTRIM_SURFACE_OK
+      : { ok: false, reason: 'Select an open sheet surface body, or pick one or more faces to untrim.' };
+  },
+  steps: ctx => {
+    const target = untrimTargetInfo(ctx);
+    return [{
+      label: 'Target',
+      text: target
+        ? (target.faceNames.length ? `${target.body.key} (${target.faceNames.length} face${target.faceNames.length === 1 ? '' : 's'} picked)` : `${target.body.key} (${target.body.mesh.faces.length} face${target.body.mesh.faces.length === 1 ? '' : 's'})`)
+        : 'Pick an open surface body or face',
+      done: Boolean(target),
+    }];
+  },
+  fields: () => UNTRIM_SURFACE_FIELDS,
+  defaults: () => UNTRIM_SURFACE_DEFAULTS,
+  build(ctx, values: Values) {
+    const target = untrimTargetInfo(ctx);
+    if (!target) throw refusal('VALUE', 'Untrim surface: select an open sheet surface body or pick face(s) first.');
+    const mode = values.mode === 'all' ? 'all' as const : 'internal' as const;
+    const node: Extract<ModelNode, { kind: 'untrim-surface' }> = {
+      kind: 'untrim-surface',
+      version: 1,
+      parent: refOf(target.body),
+      ...(target.faceNames.length ? { faces: target.faceNames } : {}),
+      mode,
+      ...(target.isSolid ? { keepParent: true } : {}),
+    };
+    const problem = untrimSurfaceNodeProblem(node, ctx.doc.nodes);
     if (problem) throw refusal('VALUE', problem);
     return withNode(ctx.doc, node);
   },
