@@ -2120,3 +2120,11 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  solveAiryWaveDispersion,
+  analyzeOceanWaveAiryMorison,
+  type WaveDepthRegime,
+  type AiryWaveDispersionResult,
+  type OceanWaveMorisonInput,
+  type OceanWaveMorisonResult,
+} from './analysis/ocean-wave-airy-morison.js';
