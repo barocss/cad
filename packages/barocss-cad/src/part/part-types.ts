@@ -1021,6 +1021,10 @@ export type CadPartFeature = Base & (
   }
   /** Auto-Defeature (#2192 Item 3): batch removes small holes, fillets, chamfers, pockets, and bosses below thresholds while honoring `keepFaces`. */
   | { readonly kind: 'defeature'; readonly target: string; readonly removeHoles?: boolean | { readonly maxDiameter?: number; readonly includeThrough?: boolean; readonly includeBlind?: boolean }; readonly removeFillets?: boolean | { readonly maxRadius?: number }; readonly removeChamfers?: boolean | { readonly maxWidth?: number }; readonly removePockets?: boolean | { readonly maxDepth?: number }; readonly removeBosses?: boolean | { readonly maxDiameter?: number }; readonly keepFaces?: readonly string[] }
+  /** Spherical or elliptical Dome cap on a planar face (#2173 Part 7), convex outward or concave inward dish. */
+  | { readonly kind: 'dome'; readonly target: string; readonly face: string; readonly height: CadPartDim; readonly shape?: 'spherical' | 'elliptical'; readonly direction?: 'convex' | 'concave' }
+  /** Split Line (#2173 Part 7): partitions one or more faces by sketch projection, plane intersection, or draft silhouette isocline without altering solid volume. */
+  | { readonly kind: 'split-line'; readonly target: string; readonly faces: readonly string[]; readonly mode: 'projection' | 'intersection' | 'silhouette'; readonly sketch?: string; readonly direction?: CadPartPoint3; readonly plane?: { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly pull?: CadPartPoint3 }
 );
 /**
  * A sheet's K (R12.4, D120): one `kFactor` for every bend, or a `bendTable` (rows of T, R, angle → K, BA or BD, each

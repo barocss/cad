@@ -94,6 +94,7 @@ import {
   surfaceExtrudeOperation, surfaceLoftOperation, surfacePatchOperation, surfaceRevolveOperation, surfaceSweepOperation, trimSurfaceOperation, unstitchSurfaceOperation, untrimSurfaceOperation,
 } from './part-freeform-surface.js';
 import { defeatureBrep, type DefeatureOptions } from '../features/defeature.js';
+import { applySplitLine, buildDomeOnFace, type SplitLineFrame } from '../features/feature-expressiveness.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
@@ -1834,6 +1835,72 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       };
       return () => {
         const res = defeatureBrep(brepOf(target[0], `${at}_src`), opts);
+        return one({ kind: 'brep', brep: res.brep });
+      };
+    }
+    case 'dome': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('SELECTION', 'dome takes one solid body');
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'dome requires a target planar face name');
+      const h = dim(f.height as CadPartDim, 'height', true);
+      const shape = (f.shape ?? 'spherical') as 'spherical' | 'elliptical';
+      if (shape !== 'spherical' && shape !== 'elliptical') fail('INPUT', 'dome shape must be spherical or elliptical');
+      const direction = (f.direction ?? 'convex') as 'convex' | 'concave';
+      if (direction !== 'convex' && direction !== 'concave') fail('INPUT', 'dome direction must be convex or concave');
+      return () => {
+        const res = buildDomeOnFace({ id: at, brep: brepOf(target[0], `${at}_src`), face: f.face as string, height: h, shape, direction });
+        return one({ kind: 'brep', brep: res.brep });
+      };
+    }
+    case 'split-line': {
+      const target = solids(f.target, 'target');
+      if (target.length !== 1) fail('SELECTION', 'split-line takes one solid body');
+      if (!Array.isArray(f.faces) || !f.faces.length || !f.faces.every(x => typeof x === 'string')) {
+        fail('INPUT', 'split-line requires a non-empty faces list');
+      }
+      const mode = f.mode as 'projection' | 'intersection' | 'silhouette';
+      if (mode !== 'projection' && mode !== 'intersection' && mode !== 'silhouette') {
+        fail('INPUT', 'split-line mode must be projection, intersection, or silhouette');
+      }
+      if (mode === 'silhouette') {
+        const pull = xyz(f.pull as CadPartPoint3, 'pull');
+        return () => {
+          const res = applySplitLine(brepOf(target[0], `${at}_src`), { mode: 'silhouette', faces: f.faces as string[], pullDirection: pull }, at);
+          return one({ kind: 'brep', brep: res.brep });
+        };
+      }
+      if (mode === 'intersection') {
+        const pl = f.plane as { origin: CadPartPoint3; normal: CadPartPoint3 } | undefined;
+        if (!pl) return fail('INPUT', 'split-line intersection mode requires plane: { origin, normal }');
+        const origin = xyz(pl.origin, 'plane.origin');
+        const normal = xyz(pl.normal, 'plane.normal');
+        return () => {
+          const res = applySplitLine(brepOf(target[0], `${at}_src`), { mode: 'intersection', faces: f.faces as string[], plane: { origin, normal } }, at);
+          return one({ kind: 'brep', brep: res.brep });
+        };
+      }
+      if (typeof f.sketch !== 'string') fail('INPUT', 'split-line projection mode requires a sketch id');
+      const skRes = ref(f.sketch, 'sketch').result;
+      if (skRes.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
+      const sk = skRes as Extract<Result, { kind: 'sketch' }>;
+      const frame: SplitLineFrame | undefined = sk.frame
+        ? {
+          origin: sk.frame.o,
+          xAxis: [sk.frame.m[0], sk.frame.m[3], sk.frame.m[6]],
+          yAxis: [sk.frame.m[1], sk.frame.m[4], sk.frame.m[7]],
+          normal: [sk.frame.m[2], sk.frame.m[5], sk.frame.m[8]],
+        }
+        : undefined;
+      const direction = f.direction === undefined ? undefined : xyz(f.direction as CadPartPoint3, 'direction');
+      return () => {
+        const res = applySplitLine(brepOf(target[0], `${at}_src`), {
+          mode: 'projection',
+          faces: f.faces as string[],
+          segments: sk.outer,
+          closed: !sk.open,
+          ...(frame ? { frame } : {}),
+          ...(direction ? { direction } : {}),
+        }, at);
         return one({ kind: 'brep', brep: res.brep });
       };
     }

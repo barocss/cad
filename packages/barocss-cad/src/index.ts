@@ -1612,3 +1612,20 @@ export {
   type LiveRulesReport,
   type LiveRuleFilter,
 } from './features/live-rules.js';
+
+export {
+  buildDomeOnFace,
+  applySplitLine,
+  extrudeWithBounds,
+  type DomeShape,
+  type DomeDirection,
+  type DomeOnFaceInput,
+  type DomeOnFaceResult,
+  type SplitLineFrame,
+  type SplitLineSpec,
+  type SplitLineResult,
+  type ExtrudeStartCondition,
+  type ExtrudeEndCondition,
+  type ExtrudeBoundedInput,
+  type ExtrudeBoundedResult,
+} from './features/feature-expressiveness.js';
