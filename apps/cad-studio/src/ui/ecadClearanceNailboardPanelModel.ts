@@ -148,7 +148,7 @@ export const ECAD_NAILBOARD_DEFAULTS: EcadNailboardInput = {
   presetId: 'ev-inverter-loom',
   lidHeightMM: 11.5,
   minClearanceMM: 1.5,
-  thermalVias: 12,
+  thermalVias: 64,
   ambientTempC: 35,
 };
 

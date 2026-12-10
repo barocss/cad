@@ -196,8 +196,8 @@ export function MoldPullCoolingSection({ doc }: MoldPullCoolingSectionProps) {
                   value={`${cool.estimatedCoolingTimeSec.toFixed(1)} s`}
                 />
                 <MetricCard
-                  label="Reynolds / ΔP"
-                  value={`${(cool.reynoldsNumber / 1000).toFixed(1)}k · ${(cool.estimatedPressureDropBar * 100).toFixed(1)}kPa`}
+                  label="Coolant ΔP"
+                  value={`${(cool.estimatedPressureDropBar * 100).toFixed(1)} kPa`}
                 />
               </MetricGrid>
 
