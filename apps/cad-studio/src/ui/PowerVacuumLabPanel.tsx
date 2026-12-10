@@ -144,14 +144,14 @@ export function PowerVacuumLabPanel(_props: PowerVacuumLabPanelProps) {
     <div className="flex flex-col gap-2.5" data-power-vacuum-lab-panel="true">
       <DockTabs>
         <DockTab active={tab === 'mosfet'} onClick={() => setTab('mosfet')} cadTabId="pv-mosfet">
-          SiC MOSFET
+          SiC
         </DockTab>
         <DockTab
           active={tab === 'busbar-sc'}
           onClick={() => setTab('busbar-sc')}
           cadTabId="pv-busbar-sc"
         >
-          HV Busbar
+          Busbar
         </DockTab>
         <DockTab active={tab === 'vacuum'} onClick={() => setTab('vacuum')} cadTabId="pv-vacuum">
           Vacuum

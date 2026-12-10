@@ -162,11 +162,7 @@ export function Tolerance3dVectorSection() {
                 />
                 <MetricCard
                   label="Top Driver"
-                  value={
-                    res.result.contributors[0]
-                      ? `${res.result.contributors[0].id} (${res.result.contributors[0].percentContribution.toFixed(0)}%)`
-                      : '—'
-                  }
+                  value={res.result.contributors[0]?.id ?? '—'}
                 />
               </MetricGrid>
 
