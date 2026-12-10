@@ -14,6 +14,7 @@ import {
   NAILBOARD_PRESETS,
   type NailboardPresetId,
 } from './ecadClearanceNailboardPanelModel';
+import { HarnessRouteDiffSection } from './HarnessRouteDiffSection';
 
 function downloadSvg(filename: string, svg: string): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -29,6 +30,7 @@ function downloadSvg(filename: string, svg: string): void {
 }
 
 export function EcadClearanceNailboardSection() {
+  const [boardView, setBoardView] = useState<'nailboard' | 'route-diff'>('nailboard');
   const [presetId, setPresetId] = useState<NailboardPresetId>(
     ECAD_NAILBOARD_DEFAULTS.presetId,
   );
@@ -73,6 +75,29 @@ export function EcadClearanceNailboardSection() {
 
   return (
     <div className="flex flex-col gap-2.5" data-ecad-nailboard-section="true">
+      <div className="grid grid-cols-2 gap-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={boardView === 'nailboard' ? 'secondary' : 'outline'}
+          onClick={() => setBoardView('nailboard')}
+          data-cad-tab="ecad-board-nailboard"
+        >
+          Nailboard
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={boardView === 'route-diff' ? 'secondary' : 'outline'}
+          onClick={() => setBoardView('route-diff')}
+          data-cad-tab="ecad-board-route-diff"
+        >
+          Route &amp; Diff
+        </Button>
+      </div>
+      {boardView === 'route-diff' ? (
+        <HarnessRouteDiffSection />
+      ) : (
       <InspectorSection
         title="PCB Clearance, Via Path &amp; Nailboard"
         meta={
@@ -223,6 +248,7 @@ export function EcadClearanceNailboardSection() {
           )}
         </div>
       </InspectorSection>
+      )}
     </div>
   );
 }
