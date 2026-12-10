@@ -18,6 +18,10 @@ interface Frame {
   translationMagnitude: number;
 }
 const cache = new WeakMap<BodyResult, { frame: Frame; bores: readonly Bore[] } | null>();
+const EMPTY_BORES: readonly Bore[] = [];
+const UNIT_X: Readonly<Vec3> = [1, 0, 0];
+const UNIT_Y: Readonly<Vec3> = [0, 1, 0];
+const UNIT_Z: Readonly<Vec3> = [0, 0, 1];
 const identity = (v: Readonly<Vec3>): Vec3 => [v[0], v[1], v[2]];
 function frameOf(body: BodyResult): Frame | undefined {
   if (body.boundsBasis === 'native' && body.nativeBounds) {
@@ -30,7 +34,7 @@ function frameOf(body: BodyResult): Frame | undefined {
   const vector = ([x, y, z]: Readonly<Vec3>): Vec3 => [
     m[0] * x + m[3] * y + m[6] * z, m[1] * x + m[4] * y + m[7] * z, m[2] * x + m[5] * y + m[8] * z,
   ];
-  const columns = [vector([1, 0, 0]), vector([0, 1, 0]), vector([0, 0, 1])];
+  const columns = [vector(UNIT_X), vector(UNIT_Y), vector(UNIT_Z)];
   for (let i = 0; i < 3; i++) for (let j = 0; j <= i; j++) {
     const dot = columns[i].reduce((sum, a, k) => sum + a * columns[j][k], 0);
     if (Math.abs(dot - Number(i === j)) > 1e-12) return;
@@ -53,32 +57,32 @@ function radialDistance(a: readonly number[], b: readonly number[], axis: Axis):
 function readBores(body: BodyResult, frame: Frame): readonly Bore[] {
   if (body.topology?.kind !== 'solid'
     || body.topology.bodyCount !== 1 || body.topology.openShells !== 0 || body.topology.boundaryEdges !== 0
-    || body.innerShells !== 0) return [];
+    || body.innerShells !== 0) return EMPTY_BORES;
   const { faces, edges } = body.mesh;
   const { min, max } = frame.bounds;
   const epsilon = 1e-8 + 64 * Number.EPSILON * Math.max(...min.map(Math.abs), ...max.map(Math.abs), frame.translationMagnitude);
-  if (![...min, ...max].every(Number.isFinite) || axes.some(i => max[i] - min[i] <= epsilon)) return [];
+  if (![...min, ...max].every(Number.isFinite) || axes.some(i => max[i] - min[i] <= epsilon)) return EMPTY_BORES;
   const planes = new Map<number, { axis: Axis; end: number }>();
   for (const face of faces) {
     const shape = face.exact;
-    if (face.facet || !shape) return [];
+    if (face.facet || !shape) return EMPTY_BORES;
     if (shape.kind === 'plane') {
       const n = frame.vector(shape.n), o = frame.point(shape.o);
       const axis = axial(n);
-      if (axis === undefined) return [];
+      if (axis === undefined) return EMPTY_BORES;
       const end = n[axis] > 0 ? max[axis] : min[axis];
-      if (!Number.isFinite(o[axis]) || Math.abs(o[axis] - end) > epsilon) return [];
+      if (!Number.isFinite(o[axis]) || Math.abs(o[axis] - end) > epsilon) return EMPTY_BORES;
       planes.set(face.index, { axis, end });
     } else if (shape.out !== -1 || !Number.isFinite(face.nativeBoreDiameter) || !Number.isFinite(shape.r)
-      || !(shape.r > epsilon) || Math.abs(face.nativeBoreDiameter! - 2 * shape.r) > epsilon) return [];
+      || !(shape.r > epsilon) || Math.abs(face.nativeBoreDiameter! - 2 * shape.r) > epsilon) return EMPTY_BORES;
   }
-  if (!axes.every(axis => [min[axis], max[axis]].every(end => [...planes.values()].some(plane => plane.axis === axis && plane.end === end)))) return [];
+  if (!axes.every(axis => [min[axis], max[axis]].every(end => [...planes.values()].some(plane => plane.axis === axis && plane.end === end)))) return EMPTY_BORES;
   const bores: Bore[] = [];
   for (const face of faces) {
     const wall = face.exact!;
     if (wall.kind !== 'cylinder') continue;
     const centre = frame.point(wall.c), axis = axial(frame.vector(wall.a));
-    if (axis === undefined || !centre.every(Number.isFinite) || (bores.length && axis !== bores[0].axis)) return [];
+    if (axis === undefined || !centre.every(Number.isFinite) || (bores.length && axis !== bores[0].axis)) return EMPTY_BORES;
     // Require both extreme, opposing planes to own native rims of this exact bore.
     const start = new Set<number>(), end = new Set<number>();
     for (const edge of edges) {
@@ -92,7 +96,7 @@ function readBores(body: BodyResult, frame: Frame): readonly Bore[] {
       if (cap === undefined || plane?.axis !== axis || !(Math.abs(rimCentre[axis] - plane.end) <= epsilon)) continue;
       (plane.end === min[axis] ? start : end).add(cap);
     }
-    if (!start.size || !end.size) return [];
+    if (!start.size || !end.size) return EMPTY_BORES;
     bores.push({ axis, ends: [min[axis], max[axis]], centre, radius: wall.r,
       faces: new Set([face.index, ...start, ...end]), epsilon });
   }

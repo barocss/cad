@@ -18,39 +18,45 @@ export interface SketchProfileSummary {
   readyToExtrude: boolean;
 }
 
+const PROFILE_NONE = { closed: false, openEnds: 0 } as const;
+const PROFILE_CLOSED = { closed: true, openEnds: 0 } as const;
+const PROFILE_OPEN_TWO = { closed: false, openEnds: 2 } as const;
+const EMPTY_PARAMETERS: Readonly<Record<string, number>> = {};
+const EMPTY_SHAPES: readonly SketchShape[] = [];
+
 function classifyShapeProfile(
   shape: SketchShape,
   parameters: Readonly<Record<string, number>>,
 ): { closed: boolean; openEnds: number } {
   if ((shape as { construction?: boolean }).construction) {
-    return { closed: false, openEnds: 0 };
+    return PROFILE_NONE;
   }
   switch (shape.kind) {
     case 'rectangle': {
       const w = Math.abs(shape.b[0] - shape.a[0]);
       const h = Math.abs(shape.b[1] - shape.a[1]);
-      return { closed: w > 1e-6 && h > 1e-6, openEnds: 0 };
+      return w > 1e-6 && h > 1e-6 ? PROFILE_CLOSED : PROFILE_NONE;
     }
     case 'circle':
-      return { closed: shape.r > 0, openEnds: 0 };
+      return shape.r > 0 ? PROFILE_CLOSED : PROFILE_NONE;
     case 'slot':
-      return { closed: shape.r > 0, openEnds: shape.r > 0 ? 0 : 2 };
+      return shape.r > 0 ? PROFILE_CLOSED : PROFILE_OPEN_TWO;
     case 'polygon':
       if (shape.closed && !shape.pending && shape.points.length >= 3) {
-        return { closed: true, openEnds: 0 };
+        return PROFILE_CLOSED;
       }
-      return { closed: false, openEnds: shape.points.length >= 2 ? 2 : 0 };
+      return shape.points.length >= 2 ? PROFILE_OPEN_TWO : PROFILE_NONE;
     case 'bezier':
-      return { closed: false, openEnds: wellFormedBezier(shape) ? 2 : 0 };
+      return wellFormedBezier(shape) ? PROFILE_OPEN_TWO : PROFILE_NONE;
     case 'equation-curve': {
-      if (!wellFormedEquationCurve(shape)) return { closed: false, openEnds: 2 };
+      if (!wellFormedEquationCurve(shape)) return PROFILE_OPEN_TWO;
       const ev = evaluateEquationCurveShape(shape, parameters);
-      if (!ev.ok) return { closed: false, openEnds: 2 };
-      return ev.result.closedProfile ? { closed: true, openEnds: 0 } : { closed: false, openEnds: 2 };
+      if (!ev.ok) return PROFILE_OPEN_TWO;
+      return ev.result.closedProfile ? PROFILE_CLOSED : PROFILE_OPEN_TWO;
     }
     case 'text':
     default:
-      return { closed: false, openEnds: 0 };
+      return PROFILE_NONE;
   }
 }
 
@@ -61,10 +67,10 @@ function classifyShapeProfile(
 export function sketchProfileSummary(
   sketch: Pick<SketchState, 'shape' | 'done' | 'band'>,
   solved: SolveResult | null,
-  parameters: Readonly<Record<string, number>> = {},
+  parameters: Readonly<Record<string, number>> = EMPTY_PARAMETERS,
 ): SketchProfileSummary {
   const shapes: SketchShape[] = [
-    ...(sketch.done ?? []),
+    ...(sketch.done ?? EMPTY_SHAPES),
     ...(sketch.shape ? [sketch.shape] : []),
   ];
   let closedProfiles = 0;
