@@ -28,13 +28,21 @@ import {
   runHydraulicCylinderCalc,
   runLiquidValveSizing,
 } from './pipingFluidCalcModel';
+import {
+  DUCT_BRANCH_PRESETS,
+  DUCT_SHAPE_OPTIONS,
+  IMPELLER_CLASS_LABELS,
+  PUMP_SYSTEM_PRESETS,
+  runCentrifugalPumpCalc,
+  runHvacDuctCalc,
+} from './pipingPumpHvacModel';
 
 export interface PipingHvacLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type PipingLabTab = 'spool-skid' | 'valve-cv' | 'cylinder';
+type PipingLabTab = 'spool-skid' | 'valve-cv' | 'cylinder' | 'pump-hvac';
 
 export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
   const [tab, setTab] = useState<PipingLabTab>('spool-skid');
@@ -55,6 +63,55 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
   const [pressureBar, setPressureBar] = useState<number>(160);
   const [cylFlowLpm, setCylFlowLpm] = useState<number>(24);
   const [mountingStyle, setMountingStyle] = useState<CylinderMountingStyle>('pinned-pinned');
+
+  // Centrifugal Pump & ASHRAE HVAC Duct state
+  const initPump = PUMP_SYSTEM_PRESETS[0];
+  const [pumpPresetId, setPumpPresetId] = useState<string>(initPump.id);
+  const [pumpFlowLpm, setPumpFlowLpm] = useState<number>(initPump.flowRateLpm);
+  const [pumpRpm, setPumpRpm] = useState<number>(initPump.speedRpm);
+  const [suctionElevM, setSuctionElevM] = useState<number>(initPump.suctionElevationM);
+  const [dischargeElevM, setDischargeElevM] = useState<number>(initPump.dischargeElevationM);
+  const [suctionDiaMM, setSuctionDiaMM] = useState<number>(initPump.suctionPipeDiameterMM);
+  const [dischargeDiaMM, setDischargeDiaMM] = useState<number>(initPump.dischargePipeDiameterMM);
+  const [dischargeLenM, setDischargeLenM] = useState<number>(initPump.dischargePipeLengthM);
+  const [npshReqM, setNpshReqM] = useState<number>(initPump.npshRequiredM);
+
+  const initDuct = DUCT_BRANCH_PRESETS[0];
+  const [ductPresetId, setDuctPresetId] = useState<string>(initDuct.id);
+  const [ductShape, setDuctShape] = useState<'rectangular' | 'round'>(initDuct.shape);
+  const [ductWidthMM, setDuctWidthMM] = useState<number>(initDuct.widthMM);
+  const [ductHeightMM, setDuctHeightMM] = useState<number>(initDuct.heightMM);
+  const [ductDiaMM, setDuctDiaMM] = useState<number>(initDuct.diameterMM);
+  const [ductCfm, setDuctCfm] = useState<number>(initDuct.airflowCfm);
+  const [ductLenM, setDuctLenM] = useState<number>(initDuct.lengthM);
+  const [ductSumK, setDuctSumK] = useState<number>(initDuct.sumLocalLossK);
+
+  const applyPumpPreset = (id: string) => {
+    setPumpPresetId(id);
+    const p = PUMP_SYSTEM_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setPumpFlowLpm(p.flowRateLpm);
+    setPumpRpm(p.speedRpm);
+    setSuctionElevM(p.suctionElevationM);
+    setDischargeElevM(p.dischargeElevationM);
+    setSuctionDiaMM(p.suctionPipeDiameterMM);
+    setDischargeDiaMM(p.dischargePipeDiameterMM);
+    setDischargeLenM(p.dischargePipeLengthM);
+    setNpshReqM(p.npshRequiredM);
+  };
+
+  const applyDuctPreset = (id: string) => {
+    setDuctPresetId(id);
+    const d = DUCT_BRANCH_PRESETS.find((x) => x.id === id);
+    if (!d) return;
+    setDuctShape(d.shape);
+    setDuctWidthMM(d.widthMM);
+    setDuctHeightMM(d.heightMM);
+    setDuctDiaMM(d.diameterMM);
+    setDuctCfm(d.airflowCfm);
+    setDuctLenM(d.lengthM);
+    setDuctSumK(d.sumLocalLossK);
+  };
 
   const live = useMemo(() => evaluatePipingSkidLive(preset), [preset]);
   const svgUri = useMemo(
@@ -93,6 +150,39 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
     }
   }, [boreMM, rodMM, strokeMM, pressureBar, cylFlowLpm, mountingStyle]);
 
+  const pumpRes = useMemo(() => {
+    try {
+      return runCentrifugalPumpCalc({
+        flowRateLpm: pumpFlowLpm,
+        speedRpm: pumpRpm,
+        suctionElevationM: suctionElevM,
+        dischargeElevationM: dischargeElevM,
+        suctionPipeDiameterMM: suctionDiaMM,
+        dischargePipeDiameterMM: dischargeDiaMM,
+        dischargePipeLengthM: dischargeLenM,
+        npshRequiredM: npshReqM,
+      });
+    } catch {
+      return null;
+    }
+  }, [pumpFlowLpm, pumpRpm, suctionElevM, dischargeElevM, suctionDiaMM, dischargeDiaMM, dischargeLenM, npshReqM]);
+
+  const ductRes = useMemo(() => {
+    try {
+      return runHvacDuctCalc({
+        shape: ductShape,
+        widthMM: ductWidthMM,
+        heightMM: ductHeightMM,
+        diameterMM: ductDiaMM,
+        airflowCfm: ductCfm,
+        lengthM: ductLenM,
+        sumLocalLossK: ductSumK,
+      });
+    } catch {
+      return null;
+    }
+  }, [ductShape, ductWidthMM, ductHeightMM, ductDiaMM, ductCfm, ductLenM, ductSumK]);
+
   const selectPreset = (next: PipingSkidPreset) => {
     setPreset(next);
     onCommit(buildPipingSkidStudioDoc(next), true);
@@ -112,14 +202,14 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
           onClick={() => setTab('spool-skid')}
           cadTabId="piping-spool-skid"
         >
-          ISO Skid
+          Skid
         </DockTab>
         <DockTab
           active={tab === 'valve-cv'}
           onClick={() => setTab('valve-cv')}
           cadTabId="piping-valve-cv"
         >
-          Valve Cv
+          Valve
         </DockTab>
         <DockTab
           active={tab === 'cylinder'}
@@ -127,6 +217,13 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
           cadTabId="piping-cylinder"
         >
           Cylinder
+        </DockTab>
+        <DockTab
+          active={tab === 'pump-hvac'}
+          onClick={() => setTab('pump-hvac')}
+          cadTabId="piping-pump-hvac"
+        >
+          Pump/HVAC
         </DockTab>
       </DockTabs>
 
@@ -268,7 +365,7 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
             </InspectorSection>
           )}
         </div>
-      ) : (
+      ) : tab === 'cylinder' ? (
         <div className="flex flex-col gap-2.5">
           <InspectorSection title="Hydraulic Cylinder &amp; Rod Buckling">
             <div className="flex flex-wrap gap-1">
@@ -376,6 +473,246 @@ export function PipingHvacLabPanel({ onCommit }: PipingHvacLabPanelProps) {
               </MetricGrid>
             </InspectorSection>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-piping-pump-hvac="true">
+          <InspectorSection
+            title="Centrifugal Pump TDH &amp; NPSH"
+            meta={
+              pumpRes ? (
+                <Badge
+                  variant={pumpRes.cavitationSafe ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {pumpRes.cavitationSafe ? 'NPSH Safe' : 'Cavitation Risk'}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Pump System Preset
+                <NativeSelect
+                  aria-label="Pump System Preset"
+                  value={pumpPresetId}
+                  onChange={(e) => applyPumpPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {PUMP_SYSTEM_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Flow (L/min)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="20"
+                    value={pumpFlowLpm}
+                    onChange={(e) => setPumpFlowLpm(Math.max(10, Number(e.target.value) || 100))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Speed (RPM)
+                  <Input
+                    type="number"
+                    min="300"
+                    step="100"
+                    value={pumpRpm}
+                    onChange={(e) => setPumpRpm(Math.max(300, Number(e.target.value) || 1750))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Suction Elev (m)
+                  <Input
+                    type="number"
+                    step="0.5"
+                    value={suctionElevM}
+                    onChange={(e) => setSuctionElevM(Number(e.target.value) || 0)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Discharge Elev (m)
+                  <Input
+                    type="number"
+                    step="1"
+                    value={dischargeElevM}
+                    onChange={(e) => setDischargeElevM(Number(e.target.value) || 10)}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Suction ID (mm)
+                  <Input
+                    type="number"
+                    min="20"
+                    step="5"
+                    value={suctionDiaMM}
+                    onChange={(e) => setSuctionDiaMM(Math.max(20, Number(e.target.value) || 80))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  NPSHr (m)
+                  <Input
+                    type="number"
+                    min="0.2"
+                    step="0.5"
+                    value={npshReqM}
+                    onChange={(e) => setNpshReqM(Math.max(0.2, Number(e.target.value) || 3))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {pumpRes && (
+              <MetricGrid>
+                <MetricCard label="Total Head (TDH)" value={`${pumpRes.totalDynamicHeadM.toFixed(1)} m`} />
+                <MetricCard
+                  label="NPSHa / NPSHr"
+                  value={`${pumpRes.npshAvailableM.toFixed(1)} / ${pumpRes.npshRequiredM.toFixed(1)} m`}
+                />
+                <MetricCard
+                  label="Shaft / Motor Power"
+                  value={`${pumpRes.shaftPowerKw.toFixed(2)} / ${pumpRes.motorInputPowerKw.toFixed(2)} kW`}
+                  wide
+                />
+                <MetricCard label="Impeller Class" value={IMPELLER_CLASS_LABELS[pumpRes.impellerClass]} />
+                <MetricCard label="Spec. Speed Ns" value={`${pumpRes.usSpecificSpeed.toFixed(0)} US`} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="ASHRAE HVAC Duct Pressure Drop"
+            meta={
+              ductRes ? (
+                <Badge
+                  variant={ductRes.passesQuietVelocityLimit ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {ductRes.passesQuietVelocityLimit ? 'Quiet ≤10 m/s' : 'Loud >10 m/s'}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Duct Run Preset
+                <NativeSelect
+                  aria-label="HVAC Duct Preset"
+                  value={ductPresetId}
+                  onChange={(e) => applyDuctPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {DUCT_BRANCH_PRESETS.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Cross-Section Shape
+                <NativeSelect
+                  aria-label="HVAC Duct Shape"
+                  value={ductShape}
+                  onChange={(e) => setDuctShape(e.target.value as 'rectangular' | 'round')}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {DUCT_SHAPE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {ductShape === 'rectangular' ? (
+                  <>
+                    <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                      Width (mm)
+                      <Input
+                        type="number"
+                        min="50"
+                        step="25"
+                        value={ductWidthMM}
+                        onChange={(e) => setDuctWidthMM(Math.max(50, Number(e.target.value) || 400))}
+                        className="h-6 px-1.5 font-mono text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                      Height (mm)
+                      <Input
+                        type="number"
+                        min="50"
+                        step="25"
+                        value={ductHeightMM}
+                        onChange={(e) => setDuctHeightMM(Math.max(50, Number(e.target.value) || 250))}
+                        className="h-6 px-1.5 font-mono text-[11px]"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <label className="col-span-2 flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    Diameter (mm)
+                    <Input
+                      type="number"
+                      min="50"
+                      step="25"
+                      value={ductDiaMM}
+                      onChange={(e) => setDuctDiaMM(Math.max(50, Number(e.target.value) || 315))}
+                      className="h-6 px-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                )}
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Airflow (CFM)
+                  <Input
+                    type="number"
+                    min="50"
+                    step="100"
+                    value={ductCfm}
+                    onChange={(e) => setDuctCfm(Math.max(50, Number(e.target.value) || 1000))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Run Length (m)
+                  <Input
+                    type="number"
+                    min="1"
+                    step="2"
+                    value={ductLenM}
+                    onChange={(e) => setDuctLenM(Math.max(1, Number(e.target.value) || 15))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {ductRes && (
+              <MetricGrid>
+                <MetricCard label="Total ΔP" value={`${ductRes.totalPressureLossPa.toFixed(1)} Pa`} />
+                <MetricCard label="Air Velocity" value={`${ductRes.airVelocityMPerSec.toFixed(2)} m/s`} />
+                <MetricCard
+                  label="Huebscher De / f"
+                  value={`Ø${ductRes.huebscherEquivalentDiameterMM.toFixed(0)} mm · ${ductRes.darcyFrictionFactor.toFixed(4)}`}
+                  wide
+                />
+                <MetricCard label="Friction Rate" value={`${ductRes.frictionLossPaPerM.toFixed(2)} Pa/m`} />
+                <MetricCard label="Vel. Pressure" value={`${ductRes.velocityPressurePa.toFixed(1)} Pa`} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
