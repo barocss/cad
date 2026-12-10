@@ -1,4 +1,9 @@
 import { useMemo, useState } from 'react';
+import type {
+  CastingAlloyPreset,
+  GatingMode,
+  RiserConfiguration,
+} from '@barocss/cad-cae/manufacturing';
 import type { PolymerSnapMaterialId } from '@barocss/cad-cae/mechanical';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import {
@@ -25,13 +30,21 @@ import {
   formatRetentionForce,
   runSnapFitCalculation,
 } from './moldSnapFitPanelModel';
+import {
+  CASTING_ALLOY_OPTIONS,
+  CASTING_SCENARIO_PRESETS,
+  GATING_MODE_OPTIONS,
+  RISER_CONFIG_OPTIONS,
+  formatDurationSeconds,
+  runCastingSolidificationAndGating,
+} from './moldCastingRiserModel';
 
 export interface MoldDesignLabPanelProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
 }
 
-type MoldLabTab = 'mold-cooling' | 'snap-fit';
+type MoldLabTab = 'mold-cooling' | 'snap-fit' | 'casting-riser';
 
 export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
   const [tab, setTab] = useState<MoldLabTab>('mold-cooling');
@@ -48,6 +61,32 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
   const [leadInAngleDeg, setLeadInAngleDeg] = useState<number>(30);
   const [returnAngleDeg, setReturnAngleDeg] = useState<number>(60);
   const [rootFilletRadiusMM, setRootFilletRadiusMM] = useState<number>(1.0);
+
+  // Chvorinov Casting Solidification, Riser & Gating inputs
+  const initCast = CASTING_SCENARIO_PRESETS[0];
+  const [castPresetId, setCastPresetId] = useState<string>(initCast.id);
+  const [castAlloy, setCastAlloy] = useState<CastingAlloyPreset>(initCast.alloy);
+  const [riserConfig, setRiserConfig] = useState<RiserConfiguration>(initCast.riserConfiguration);
+  const [gatingMode, setGatingMode] = useState<GatingMode>(initCast.gatingMode);
+  const [castVolCm3, setCastVolCm3] = useState<number>(initCast.castingVolumeCm3);
+  const [castAreaCm2, setCastAreaCm2] = useState<number>(initCast.castingSurfaceAreaCm2);
+  const [sprueHeadMm, setSprueHeadMm] = useState<number>(initCast.sprueHeadHeightMm);
+  const [cavityHeightMm, setCavityHeightMm] = useState<number>(initCast.cavityHeightAboveGateMm);
+  const [ingateAreaMm2, setIngateAreaMm2] = useState<number>(initCast.ingateAreaMm2);
+
+  const applyCastingPreset = (id: string) => {
+    setCastPresetId(id);
+    const p = CASTING_SCENARIO_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setCastAlloy(p.alloy);
+    setRiserConfig(p.riserConfiguration);
+    setGatingMode(p.gatingMode);
+    setCastVolCm3(p.castingVolumeCm3);
+    setCastAreaCm2(p.castingSurfaceAreaCm2);
+    setSprueHeadMm(p.sprueHeadHeightMm);
+    setCavityHeightMm(p.cavityHeightAboveGateMm);
+    setIngateAreaMm2(p.ingateAreaMm2);
+  };
 
   const live = useMemo(() => evaluateMoldDesignLive(preset), [preset]);
   const svgUri = useMemo(
@@ -84,6 +123,23 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
     rootFilletRadiusMM,
   ]);
 
+  const castingReport = useMemo(() => {
+    try {
+      return runCastingSolidificationAndGating({
+        alloy: castAlloy,
+        riserConfiguration: riserConfig,
+        gatingMode,
+        castingVolumeCm3: castVolCm3,
+        castingSurfaceAreaCm2: castAreaCm2,
+        sprueHeadHeightMm: sprueHeadMm,
+        cavityHeightAboveGateMm: cavityHeightMm,
+        ingateAreaMm2,
+      });
+    } catch {
+      return null;
+    }
+  }, [castAlloy, riserConfig, gatingMode, castVolCm3, castAreaCm2, sprueHeadMm, cavityHeightMm, ingateAreaMm2]);
+
   const selectPreset = (next: MoldDesignPreset) => {
     setPreset(next);
     onCommit(buildMoldToolingStudioDoc(next), true);
@@ -103,14 +159,21 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
           onClick={() => setTab('mold-cooling')}
           cadTabId="mold-cooling"
         >
-          Mold &amp; Cooling
+          Mold Split
         </DockTab>
         <DockTab
           active={tab === 'snap-fit'}
           onClick={() => setTab('snap-fit')}
           cadTabId="mold-snap-fit"
         >
-          Snap-Fit Calc
+          Snap-Fit
+        </DockTab>
+        <DockTab
+          active={tab === 'casting-riser'}
+          onClick={() => setTab('casting-riser')}
+          cadTabId="mold-casting-riser"
+        >
+          Casting
         </DockTab>
       </DockTabs>
 
@@ -171,7 +234,7 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
             </div>
           )}
         </div>
-      ) : (
+      ) : tab === 'snap-fit' ? (
         <div className="flex flex-col gap-2.5" data-mold-snap-fit-panel="true">
           <InspectorSection title="BASF / Bonenberger Cantilever Snap-Fit">
             <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
@@ -328,6 +391,199 @@ export function MoldDesignLabPanel({ onCommit }: MoldDesignLabPanelProps) {
               </MetricGrid>
             </InspectorSection>
           )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-mold-casting-riser-panel="true">
+          <InspectorSection
+            title="Chvorinov Solidification &amp; Riser"
+            meta={
+              castingReport ? (
+                <Badge
+                  variant={castingReport.riser.feedVolumeSufficient ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  Yield {(castingReport.riser.castingYieldFraction * 100).toFixed(0)}%
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Foundry Preset
+                <NativeSelect
+                  aria-label="Casting Foundry Preset"
+                  value={castPresetId}
+                  onChange={(e) => applyCastingPreset(e.target.value)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {CASTING_SCENARIO_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Cast Alloy
+                <NativeSelect
+                  aria-label="Cast Alloy"
+                  value={castAlloy}
+                  onChange={(e) => setCastAlloy(e.target.value as CastingAlloyPreset)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {CASTING_ALLOY_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Riser Configuration
+                <NativeSelect
+                  aria-label="Riser Configuration"
+                  value={riserConfig}
+                  onChange={(e) => setRiserConfig(e.target.value as RiserConfiguration)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {RISER_CONFIG_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Volume Vc (cm³)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="50"
+                    value={castVolCm3}
+                    onChange={(e) => setCastVolCm3(Math.max(10, Number(e.target.value) || 200))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Surface Ac (cm²)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="50"
+                    value={castAreaCm2}
+                    onChange={(e) => setCastAreaCm2(Math.max(10, Number(e.target.value) || 200))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {castingReport && (
+              <MetricGrid>
+                <MetricCard
+                  label="Riser Ø × H"
+                  value={`Ø${(castingReport.riser.riserDiameterCm * 10).toFixed(0)} × ${(castingReport.riser.riserHeightCm * 10).toFixed(0)} mm`}
+                />
+                <MetricCard
+                  label="Governed By"
+                  value={castingReport.riser.governedBy === 'modulus' ? 'Modulus' : 'Feed Vol.'}
+                />
+                <MetricCard
+                  label="Freeze Time (Part / Riser)"
+                  value={`${formatDurationSeconds(castingReport.riser.castingSolidificationTimeS)} / ${formatDurationSeconds(castingReport.riser.riserSolidificationTimeS)}`}
+                  wide
+                />
+                <MetricCard
+                  label="Casting Modulus Mc"
+                  value={`${(castingReport.riser.castingModulusCm * 10).toFixed(1)} mm`}
+                />
+                <MetricCard
+                  label="Shrinkage / Feed"
+                  value={`${castingReport.riser.shrinkageVolumeCm3.toFixed(0)} / ${castingReport.riser.availableFeedVolumeCm3.toFixed(0)} cm³`}
+                />
+              </MetricGrid>
+            )}
+          </InspectorSection>
+
+          <InspectorSection
+            title="Campbell Gating &amp; Pour Fill"
+            meta={
+              castingReport ? (
+                <Badge
+                  variant={castingReport.gating.laminarFillSafe ? 'secondary' : 'destructive'}
+                  className="font-mono text-[10px]"
+                >
+                  {castingReport.gating.laminarFillSafe ? 'Laminar Safe' : 'Oxide Turbulence'}
+                </Badge>
+              ) : null
+            }
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                Gating Mode
+                <NativeSelect
+                  aria-label="Casting Gating Mode"
+                  value={gatingMode}
+                  onChange={(e) => setGatingMode(e.target.value as GatingMode)}
+                  className="h-6 w-full text-[11px]"
+                >
+                  {GATING_MODE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Sprue Head (mm)
+                  <Input
+                    type="number"
+                    min="30"
+                    step="10"
+                    value={sprueHeadMm}
+                    onChange={(e) => setSprueHeadMm(Math.max(30, Number(e.target.value) || 150))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Cavity H (mm)
+                  <Input
+                    type="number"
+                    min="10"
+                    step="10"
+                    value={cavityHeightMm}
+                    onChange={(e) => setCavityHeightMm(Math.max(10, Number(e.target.value) || 80))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                  Ingate (mm²)
+                  <Input
+                    type="number"
+                    min="20"
+                    step="20"
+                    value={ingateAreaMm2}
+                    onChange={(e) => setIngateAreaMm2(Math.max(20, Number(e.target.value) || 200))}
+                    className="h-6 px-1.5 font-mono text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {castingReport && (
+              <MetricGrid>
+                <MetricCard
+                  label="Ingate Vel. / Limit"
+                  value={`${castingReport.gating.initialIngateVelocityMs.toFixed(2)} / ${castingReport.gating.criticalIngateVelocityMs.toFixed(2)} m/s`}
+                  wide
+                />
+                <MetricCard label="Fill Time" value={`${castingReport.gating.fillTimeS.toFixed(1)} s`} />
+                <MetricCard label="Pour Rate" value={`${castingReport.gating.meanPouringRateKgS.toFixed(2)} kg/s`} />
+              </MetricGrid>
+            )}
+          </InspectorSection>
         </div>
       )}
     </div>
