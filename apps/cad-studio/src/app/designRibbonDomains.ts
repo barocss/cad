@@ -415,7 +415,7 @@ export const PARTS_MECHANISM_SPLITS: readonly RibbonSplitSpec[] = [
     primaryId: 'bellcrank',
     label: 'Linkages & Couplings',
     sectionTitle: 'Linkages & Couplings',
-    menuIds: ['bellcrank', 'turnbuckle', 'jaw-coupling'],
+    menuIds: ['bellcrank', 'turnbuckle', 'jaw-coupling', 'rod-end'],
   },
 ];
 
@@ -517,6 +517,7 @@ export const RIBBON_SHORT_LABELS: Readonly<Record<string, string>> = {
   turnbuckle: 'Turnbuckle',
   'jaw-coupling': 'Jaw Coupling',
   'wing-nut': 'Wing Nut',
+  'rod-end': 'Rod End',
   'convert-mesh-to-cad': 'To B-Rep',
   'fit-mesh-section': 'Fit Section',
   decimate: 'Simplify',

@@ -59,6 +59,10 @@ const CORNER_BRACKET_HOLES_OPTIONS = [
   { value: '1', label: '1 per leg' },
   { value: '2', label: '2 per leg' },
 ] as const;
+const ROD_END_STYLE_OPTIONS = [
+  { value: 'male', label: 'Male threaded stud' },
+  { value: 'female', label: 'Female tapped barrel' },
+] as const;
 const SPUR_GEAR_ROOT_OPTIONS = [
   { value: 'spur-gear@1', label: 'Cut by the rack' },
   { value: 'spur-gear@0', label: 'Schematic' },
@@ -877,6 +881,43 @@ export function editFieldsMechanical(
         });
       }
       number('rotation', 'Rotation', '°', n => (n as CB).rotation ?? 0, (n, rotation) => ({ ...(n as CB), rotation }));
+      return out;
+    }
+    case 'rod-end': {
+      type RE = Extract<ModelNode, { kind: 'rod-end' }>;
+      out.push({
+        kind: 'choice', key: 'shankStyle', label: 'Shank style',
+        options: ROD_END_STYLE_OPTIONS,
+        get: n => self<RE>(n).shankStyle ?? 'male',
+        set: (n, v) => {
+          const cur = self<RE>(n);
+          const shankStyle = v === 'female' ? 'female' : 'male';
+          return replace(n, i, {
+            ...cur,
+            shankStyle,
+            ...(shankStyle === 'female'
+              ? {
+                  shankDiameter: Math.max(dimNumber(cur.shankDiameter, parameters), 14),
+                  shankBoreDiameter: cur.shankBoreDiameter ?? 8,
+                  shankBoreDepth: cur.shankBoreDepth ?? 16,
+                  wrenchFlat: 0,
+                }
+              : { wrenchFlat: cur.wrenchFlat ?? 12 }),
+          });
+        },
+      });
+      number('boreDiameter', 'Eye bore Ø', 'mm', (n, ctx) => ctx.num((n as RE).boreDiameter), (n, boreDiameter) => ({ ...(n as RE), boreDiameter }));
+      number('ballWidth', 'Ball width', 'mm', (n, ctx) => ctx.num((n as RE).ballWidth), (n, ballWidth) => ({ ...(n as RE), ballWidth }));
+      number('headDiameter', 'Eye outer Ø', 'mm', (n, ctx) => ctx.num((n as RE).headDiameter), (n, headDiameter) => ({ ...(n as RE), headDiameter }));
+      number('headThickness', 'Eye thickness', 'mm', (n, ctx) => ctx.num((n as RE).headThickness), (n, headThickness) => ({ ...(n as RE), headThickness }));
+      number('centerToEnd', 'Center to end', 'mm', (n, ctx) => ctx.num((n as RE).centerToEnd), (n, centerToEnd) => ({ ...(n as RE), centerToEnd }));
+      number('shankDiameter', 'Shank Ø', 'mm', (n, ctx) => ctx.num((n as RE).shankDiameter), (n, shankDiameter) => ({ ...(n as RE), shankDiameter }));
+      if ((node.shankStyle ?? 'male') === 'female') {
+        number('shankBoreDiameter', 'Female bore Ø', 'mm', (n, ctx) => ctx.num((n as RE).shankBoreDiameter ?? 8), (n, shankBoreDiameter) => ({ ...(n as RE), shankBoreDiameter }));
+        number('shankBoreDepth', 'Female bore depth', 'mm', (n, ctx) => ctx.num((n as RE).shankBoreDepth ?? 16), (n, shankBoreDepth) => ({ ...(n as RE), shankBoreDepth }));
+      }
+      number('wrenchFlat', 'Hex wrench flat (0: none)', 'mm', (n, ctx) => ctx.num((n as RE).wrenchFlat ?? 0), (n, wrenchFlat) => ({ ...(n as RE), wrenchFlat: Math.max(0, wrenchFlat) }));
+      number('rotation', 'Rotation', '°', n => (n as RE).rotation ?? 0, (n, rotation) => ({ ...(n as RE), rotation }));
       return out;
     }
 

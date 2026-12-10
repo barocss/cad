@@ -420,6 +420,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'pillow-block': return `Pillow Block Ø${n(node.boreDiameter)} · H${n(node.centerHeight)}`;
     case 'frame-corner-bracket': return `Corner Bracket ${n(node.legLength)}×${n(node.legHeight)} · W${n(node.width)}`;
     case 'wing-nut': return `Wing Nut Ø${n(node.boreDiameter ?? 8)} · ${n(node.wingSpan)} mm`;
+    case 'rod-end': return `Rod End Ø${n(node.boreDiameter)} · ${node.shankStyle === 'female' ? 'Female' : 'Male'}`;
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
