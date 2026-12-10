@@ -2124,3 +2124,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeRotaryDrumVacuumFilter,
+  type RotaryDrumVacuumFilterInput,
+  type RotaryDrumVacuumFilterResult,
+} from './analysis/process-rotary-drum-vacuum-filter.js';
