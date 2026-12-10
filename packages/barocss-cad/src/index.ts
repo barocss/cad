@@ -2120,3 +2120,8 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  analyzeConcreteDeepBeamStm,
+  type ConcreteDeepBeamStmInput,
+  type ConcreteDeepBeamStmResult,
+} from './analysis/concrete-deep-beam-stm-aci318.js';
