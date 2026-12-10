@@ -6,7 +6,10 @@ import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const PARTIAL_FLANGE_RADIUS_SOURCE_FIELDS: readonly Field[] = [{ key: 'source', label: 'Radius source', kind: 'choice', options: [{ value: 'sheet', label: 'Sheet radius' }, { value: 'own', label: 'Own radius' }] }];
 import { flangeRadiusSourceEdit } from './flangeRadiusSourceEdit';
 function fail():never {throw refusal('BAD_REFERENCE','Open the current partial Flange radius source in History again.');}
 /** Partial inherited/own numeric radius source only; native evidence runs in build, never render. */
@@ -85,9 +88,9 @@ export function partialFlangeRadiusSourceHistoryEdit(doc:StudioDoc,index:number)
   const original=solid(doc,n.id!);verifyFlat(original,radius);return original;
  };
  return {id:'edit',label:'Edit partial flange radius source',icon:'cad-sheet-flange',group:'modify',
-  available:ctx=>current(ctx.doc)?{ok:true}:{ok:false,reason:'Open the current Flange in History again.'},
+  available:ctx=>current(ctx.doc)?OK:{ok:false,reason:'Open the current Flange in History again.'},
   defaults:()=>({source:sourceMode}),
-  fields:()=>[{key:'source',label:'Radius source',kind:'choice',options:[{value:'sheet',label:'Sheet radius'},{value:'own',label:'Own radius'}]}],
+  fields:()=>PARTIAL_FLANGE_RADIUS_SOURCE_FIELDS,
   steps:()=>[{label:'Saved partial flange',text:`Keep ${relief.kind}, offsets ${offsets[0]} / ${offsets[1]} mm and ${n.edges[0]}. Only the radius source changes.`,done:true},
    {label:'Radius source',text:'Own radius copies the current sheet radius. Sheet radius removes the override. Relief dimensions remain explicit and unchanged.',done:false}],
   build:(ctx,v)=>{

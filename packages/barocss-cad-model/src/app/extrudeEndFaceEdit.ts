@@ -1,7 +1,11 @@
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
 import type { FaceEndExtrudeNode, ModelNode, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
-import type { Command } from './commands';
+import type { Command, Field, Values } from './commands';
+
+const OK = { ok: true as const };
+const EMPTY_FIELDS: readonly Field[] = [];
+const EXTRUDE_END_FACE_DEFAULTS: Values = { depth: 'to-face' };
 import { EXTRUDE_END_FACE_EDIT, extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick';
 
 function editableExtrusion(doc: StudioDoc, index: number) {
@@ -35,9 +39,9 @@ export function editSavedExtrudeEndFaceCommand(doc: StudioDoc, index: number): C
   const previous = node.kind === 'face-end-extrude' ? node.target : undefined;
   return {
     id: EXTRUDE_END_FACE_EDIT, label: previous ? 'Change end face' : 'Set end face', icon: 'cad-extrude', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current extrusion feature again.' },
-    fields: () => [],
-    defaults: () => ({ depth: 'to-face' }),
+    available: ctx => ctx.doc === doc ? OK : { ok: false, reason: 'Open the current extrusion feature again.' },
+    fields: () => EMPTY_FIELDS,
+    defaults: () => EXTRUDE_END_FACE_DEFAULTS,
     steps: (ctx, values) => {
       const target = extrudeEndFaceTarget(ctx, values);
       return [

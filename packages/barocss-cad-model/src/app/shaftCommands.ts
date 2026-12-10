@@ -31,29 +31,45 @@ const orthoBasis = (a: readonly number[]): [Vec3, Vec3] => {
   return [u, w];
 };
 
+const onPositive = (key: string) => (v: Values) => Number(v[key]) > 0;
+const SHAFT_FIELDS: readonly Field[] = (() => {
+  const steps: Field[] = [];
+  for (let i = 1; i <= MAX; i++) {
+    const when = (v: Values) => count(v) >= i;
+    steps.push(
+      { key: `d${i}`, label: `Step ${i} Ø`, kind: 'mm', min: 0.5, when },
+      { key: `l${i}`, label: `Step ${i} length`, kind: 'mm', min: 0.5, when },
+    );
+  }
+  return [
+    { key: 'n', label: 'Steps', kind: 'count', min: 1, max: MAX }, ...steps,
+    { key: 'r', label: 'Shoulder fillets (0: none)', kind: 'mm', min: 0 }, { key: 'c', label: 'End chamfers (0: none)', kind: 'mm', min: 0 },
+    { key: 'ks', label: 'Keyseat on step (0: none)', kind: 'count', min: 0, max: MAX },
+    { key: 'kb', label: 'Keyseat width (estimate)', kind: 'mm', min: 0.1, when: onPositive('ks') }, { key: 'kt', label: 'Keyseat depth t1 (estimate)', kind: 'mm', min: 0.1, when: onPositive('ks') },
+    { key: 'kl', label: 'Keyseat length', kind: 'mm', min: 0.1, when: onPositive('ks') }, { key: 'ko', label: 'Keyseat from the step\'s start', kind: 'mm', min: 0, when: onPositive('ks') },
+    { key: 'ke', label: 'Keyseat ends', kind: 'choice', options: [{ value: 'end-mill', label: 'End-milled (rounded)' }, { value: 'square', label: 'Square' }, { value: 'disc', label: 'Disc cutter run-out' }], when: onPositive('ks') },
+    { key: 'kr', label: 'Disc cutter radius', kind: 'mm', min: 0.1, when: v => onPositive('ks')(v) && v.ke === 'disc' },
+    { key: 'gs', label: 'Ring groove on step (0: none)', kind: 'count', min: 0, max: MAX },
+    { key: 'gd', label: 'Groove Ø (estimate)', kind: 'mm', min: 0.1, when: onPositive('gs') }, { key: 'gw', label: 'Groove width (estimate)', kind: 'mm', min: 0.1, when: onPositive('gs') }, { key: 'ga', label: 'Groove from the step\'s start', kind: 'mm', min: 0, when: onPositive('gs') },
+    { key: 'hd', label: 'Cross hole Ø (0: none)', kind: 'mm', min: 0 },
+    { key: 'hz', label: 'Cross hole at Z', kind: 'mm', min: 0.1, when: onPositive('hd') },
+    { key: 'ha', label: 'Cross hole angle', kind: 'deg', min: -360, max: 360, when: onPositive('hd') },
+    { key: 'x', label: 'Axis X', kind: 'mm' }, { key: 'y', label: 'Axis Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
+  ];
+})();
+const KEYWAY_FIELDS: readonly Field[] = [
+  { key: 'b', label: 'Width (estimate)', kind: 'mm', min: 0.1 },
+  { key: 't2', label: 'Depth t2 (estimate)', kind: 'mm', min: 0.1 },
+  { key: 'angle', label: 'Angle about the bore', kind: 'deg' },
+];
+const KEYWAY_DEFAULTS: Values = { b: 6, t2: 2.8, angle: 0 };
+const PIN_DEFAULTS: Values = { hole: 1, d: 0, L: 0 };
+
 const shaftCommand: Command = {
   id: 'shaft', label: 'Shaft', icon: 'cad-shaft', group: 'create', keywords: 'shaft stepped axle turned',
   hint: 'A stepped shaft along Z, revolved exactly: steps of your diameters and lengths, shoulder fillets, end chamfers, a keyseat on one step and a ring groove on another (cut by exact Booleans). The prefilled key and ring sizes are estimates: your own rows give them. Not validated for manufacturing',
   available: () => ok,
-  fields: () => {
-    // (Five steps' fields, each shown while the count reaches it.)
-    const steps: Field[] = [];
-    for (let i = 1; i <= MAX; i++) { const when = (v: Values) => count(v) >= i; steps.push({ key: `d${i}`, label: `Step ${i} Ø`, kind: 'mm', min: 0.5, when }, { key: `l${i}`, label: `Step ${i} length`, kind: 'mm', min: 0.5, when }); }
-    const on = (key: string) => (v: Values) => Number(v[key]) > 0;
-    return [{ key: 'n', label: 'Steps', kind: 'count', min: 1, max: MAX }, ...steps,
-      { key: 'r', label: 'Shoulder fillets (0: none)', kind: 'mm', min: 0 }, { key: 'c', label: 'End chamfers (0: none)', kind: 'mm', min: 0 },
-      { key: 'ks', label: 'Keyseat on step (0: none)', kind: 'count', min: 0, max: MAX },
-      { key: 'kb', label: 'Keyseat width (estimate)', kind: 'mm', min: 0.1, when: on('ks') }, { key: 'kt', label: 'Keyseat depth t1 (estimate)', kind: 'mm', min: 0.1, when: on('ks') },
-      { key: 'kl', label: 'Keyseat length', kind: 'mm', min: 0.1, when: on('ks') }, { key: 'ko', label: 'Keyseat from the step\'s start', kind: 'mm', min: 0, when: on('ks') },
-      { key: 'ke', label: 'Keyseat ends', kind: 'choice', options: [{ value: 'end-mill', label: 'End-milled (rounded)' }, { value: 'square', label: 'Square' }, { value: 'disc', label: 'Disc cutter run-out' }], when: on('ks') },
-      { key: 'kr', label: 'Disc cutter radius', kind: 'mm', min: 0.1, when: v => on('ks')(v) && v.ke === 'disc' },
-      { key: 'gs', label: 'Ring groove on step (0: none)', kind: 'count', min: 0, max: MAX },
-      { key: 'gd', label: 'Groove Ø (estimate)', kind: 'mm', min: 0.1, when: on('gs') }, { key: 'gw', label: 'Groove width (estimate)', kind: 'mm', min: 0.1, when: on('gs') }, { key: 'ga', label: 'Groove from the step\'s start', kind: 'mm', min: 0, when: on('gs') },
-      { key: 'hd', label: 'Cross hole Ø (0: none)', kind: 'mm', min: 0 },
-      { key: 'hz', label: 'Cross hole at Z', kind: 'mm', min: 0.1, when: on('hd') },
-      { key: 'ha', label: 'Cross hole angle', kind: 'deg', min: -360, max: 360, when: on('hd') },
-      { key: 'x', label: 'Axis X', kind: 'mm' }, { key: 'y', label: 'Axis Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' }];
-  },
+  fields: () => SHAFT_FIELDS,
   // (An output shaft: a keyed Ø20 seat for a hub, a Ø25 bearing journal shouldered both ways, a Ø20 end with a ring groove.)
   defaults: ctx => ({ n: 3, d1: 20, l1: 30, d2: 25, l2: 40, d3: 20, l3: 25, d4: 20, l4: 20, d5: 20, l5: 20, r: 0.5, c: 0.5, ks: 1, kb: 6, kt: 3.5, kl: 18, ko: 6, ke: 'end-mill', kr: 8, gs: 3, gd: 19, gw: 1.3, ga: 18, hd: 0, hz: 50, ha: 0, ...beside(ctx, 25) }),
   place: (v, [x, y, z]) => ({ ...v, x, y, z }),
@@ -135,8 +151,8 @@ const keywayCommand: Command = {
   id: 'keyway', label: 'Keyway', icon: 'cad-key', group: 'modify', keywords: 'keyway hub broach',
   hint: 'A keyway cut into the selected bore of a hub, through its length: its width and depth t2 from the bore\'s surface are yours (the prefills are estimates); a key in the shaft\'s seat is checked against it',
   available: ctx => pickedBore(ctx) ? ok : no('Select one bore (a cylindrical hole\'s face) of the hub.'),
-  fields: () => [{ key: 'b', label: 'Width (estimate)', kind: 'mm', min: 0.1 }, { key: 't2', label: 'Depth t2 (estimate)', kind: 'mm', min: 0.1 }, { key: 'angle', label: 'Angle about the bore', kind: 'deg' }],
-  defaults: () => ({ b: 6, t2: 2.8, angle: 0 }),
+  fields: () => KEYWAY_FIELDS,
+  defaults: () => KEYWAY_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = pickedBore(ctx);
     if (!p) return [];
@@ -196,7 +212,7 @@ const pinCommand: Command = {
   hint: 'A pin in a cross hole of the selected shaft — the hole\'s diameter and the step\'s diameter as its length unless given; flat ends are not trimmed to the shaft surface; its fit on the hole by fit classes (Fit class, Fit pair) from your tables',
   available: ctx => { const s = pickedShaft(ctx); return !s ? no('Select a shaft (from the Shaft command).') : s.node.holes?.length ? ok : no('The shaft has no cross hole: give it one (edit the shaft).'); },
   fields: ctx => [{ key: 'hole', label: 'Cross hole', kind: 'count', min: 1, max: Math.max(1, pickedShaft(ctx)?.node.holes?.length ?? 1) }, { key: 'd', label: 'Ø (0: the hole\'s)', kind: 'mm', min: 0 }, { key: 'L', label: 'Length (0: shaft step diameter)', kind: 'mm', min: 0 }],
-  defaults: () => ({ hole: 1, d: 0, L: 0 }),
+  defaults: () => PIN_DEFAULTS,
   build: (ctx, v) => { const d = n(v, 'd'), L = n(v, 'L'); return withNode(ctx.doc, { kind: 'pin', shaft: pickedShaft(ctx)!.index, hole: Math.round(n(v, 'hole')), ...(d > 0 ? { diameter: d } : {}), ...(L > 0 ? { length: L } : {}) }); },
 };
 

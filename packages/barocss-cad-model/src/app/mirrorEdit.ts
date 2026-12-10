@@ -6,7 +6,14 @@ import { refusal } from '../engine/refusal';
 import { replaceRange } from '../chat/features';
 import { canonical } from '../util/revision';
 import { appendMirrorRecipe, mirrorRecipeValues } from './mirrorRecipe';
-import type { Command } from './commands';
+import type { Command, Field } from './commands';
+
+const OK = { ok: true as const };
+const MIRROR_EDIT_FIELDS: readonly Field[] = [
+  { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
+  { key: 'at', label: 'Plane at', kind: 'mm' },
+];
+const MIRROR_EDIT_STEPS = [{ label: 'Fixed plane', text: 'The saved numeric plane is not linked to a picked face. Both translations and the mirror change together.', done: true }] as const;
 
 /** Only a newly authored, untouched terminal group, never inferred from legacy transforms. */
 export function mirrorHistoryEdit(doc: StudioDoc, index: number): Command | null {
@@ -41,13 +48,10 @@ export function mirrorHistoryEdit(doc: StudioDoc, index: number): Command | null
   };
   return {
     id: 'edit', label: 'Edit Mirror', icon: 'cad-mirror', group: 'modify',
-    available: ctx => ctx.doc === doc ? { ok: true } : { ok: false, reason: 'Open the current Mirror in History again.' },
+    available: ctx => ctx.doc === doc ? OK : { ok: false, reason: 'Open the current Mirror in History again.' },
     defaults: () => ({ ...recipe }),
-    fields: () => [
-      { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
-      { key: 'at', label: 'Plane at', kind: 'mm' },
-    ],
-    steps: () => [{ label: 'Fixed plane', text: 'The saved numeric plane is not linked to a picked face. Both translations and the mirror change together.', done: true }],
+    fields: () => MIRROR_EDIT_FIELDS,
+    steps: () => MIRROR_EDIT_STEPS,
     build: (ctx, values) => {
       if (ctx.doc !== doc) throw refusal('BAD_REFERENCE', 'Open the current Mirror in History again.');
       mirrorRecipeValues(values); prove();

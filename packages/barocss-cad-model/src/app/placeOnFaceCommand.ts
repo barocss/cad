@@ -19,7 +19,7 @@ import { placementOf } from '../engine/placement';
 import { refusal } from '../engine/refusal';
 import { dot, scale, sub, type Vec3 } from '../engine/vec3';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, Values } from './commands';
+import type { Command, Ctx, Field, Values } from './commands';
 
 export const PLACE_ON_FACE = 'place-on-face';
 
@@ -209,6 +209,30 @@ function resolveTargetMesh(ctx: Ctx, values: Values): { mesh: BodyResult['mesh']
   return body ? { mesh: body.mesh, faceIndex } : null;
 }
 
+const PLACE_ON_FACE_FIELDS: readonly Field[] = [
+  { key: 'gap', label: 'Gap / Embed', kind: 'mm', min: -CadPartLimits.length, max: CadPartLimits.length, step: 1 },
+  { key: 'spinDeg', label: 'Spin', kind: 'deg', min: 0, max: 360, step: 15 },
+  {
+    key: 'flip',
+    label: 'Normal',
+    kind: 'choice',
+    options: [
+      { value: 'no', label: 'Outward' },
+      { value: 'yes', label: 'Flipped' },
+    ],
+  },
+  {
+    key: 'clampToFace',
+    label: 'Clamp to face',
+    kind: 'choice',
+    options: [
+      { value: 'no', label: 'Off' },
+      { value: 'yes', label: 'Inside face' },
+    ],
+  },
+];
+const PLACE_ON_FACE_DEFAULTS: Values = { gap: 0, spinDeg: 0, flip: 'no', clampToFace: 'no' };
+
 export const placeOnFaceCommand: Command = {
   id: PLACE_ON_FACE,
   label: 'Place on face',
@@ -220,29 +244,8 @@ export const placeOnFaceCommand: Command = {
   available: ctx => placeOnFaceSourceFrame(ctx)
     ? ok
     : no('Select one body, one reference face on a body, or one assembly instance to place on a face.'),
-  fields: () => [
-    { key: 'gap', label: 'Gap / Embed', kind: 'mm', min: -CadPartLimits.length, max: CadPartLimits.length, step: 1 },
-    { key: 'spinDeg', label: 'Spin', kind: 'deg', min: 0, max: 360, step: 15 },
-    {
-      key: 'flip',
-      label: 'Normal',
-      kind: 'choice',
-      options: [
-        { value: 'no', label: 'Outward' },
-        { value: 'yes', label: 'Flipped' },
-      ],
-    },
-    {
-      key: 'clampToFace',
-      label: 'Clamp to face',
-      kind: 'choice',
-      options: [
-        { value: 'no', label: 'Off' },
-        { value: 'yes', label: 'Inside face' },
-      ],
-    },
-  ],
-  defaults: () => ({ gap: 0, spinDeg: 0, flip: 'no', clampToFace: 'no' }),
+  fields: () => PLACE_ON_FACE_FIELDS,
+  defaults: () => PLACE_ON_FACE_DEFAULTS,
   steps: (ctx, values) => {
     const source = placeOnFaceSourceFrame(ctx);
     const hasTarget = hasPlaceOnFaceTarget(values);
