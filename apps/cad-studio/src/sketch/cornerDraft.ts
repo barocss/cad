@@ -1,15 +1,38 @@
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { canChamferWithTwoSetbacks, chamferCorner, roundCorner } from '@barocss/cad-model/sketch/corner';
-import { editChamferSetbacks, editTwoDistanceChamfer, savedChamferSetback, savedTwoDistanceChamfer } from '@barocss/cad-model/sketch/chamferEdit';
-import { prepareStraightCornerBatch } from '@barocss/cad-model/sketch/cornerBatch';
-import { nextIdOf, withIds } from '@barocss/cad-model/sketch/entityIds';
-import { editFilletRadii, savedFilletRadius } from '@barocss/cad-model/sketch/filletEdit';
-import { profileOf } from '@barocss/cad-model/sketch/loops';
-import { rebindDims } from '@barocss/cad-model/sketch/reopen';
-import { isSettled, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
-import { settleShape } from '@barocss/cad-model/sketch/settle';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import {
+  canChamferWithTwoSetbacks,
+  chamferCorner,
+  editChamferSetbacks,
+  editFilletRadii,
+  editTwoDistanceChamfer,
+  isSettled,
+  nextIdOf,
+  prepareStraightCornerBatch,
+  profileOf,
+  rebindDims,
+  roundCorner,
+  savedChamferSetback,
+  savedFilletRadius,
+  savedTwoDistanceChamfer,
+  settleShape,
+  withIds,
+  type Polygon,
+  type SketchPick,
+  type SketchState,
+} from '@barocss/cad-model/sketch';
 import { sketchFinishInputs } from '../app/sketchControls';
+
+const ERR_SELECT_TWO_DIST_CHAMFER: SketchCornerResult = { error: 'Select one saved two-distance Chamfer.' };
+const ERR_NO_SIDE_IDS_OTHER: SketchCornerResult = { error: 'This sketch has no available side IDs for its other shapes.' };
+const ERR_TWO_PERP_CORNERS: SketchCornerResult = { error: 'Select two perpendicular corners on one independent outline.' };
+const ERR_SEVERAL_CORNERS: SketchCornerResult = { error: 'Edit several corners on one independent outline.' };
+const ERR_NO_SIDE_IDS_BATCH: SketchCornerResult = { error: 'This sketch has no available side IDs for the corner edits and its other shapes.' };
+const ERR_BATCH_DROPS_BINDING: SketchCornerResult = { error: 'The corner edits would remove a sketch parameter binding.' };
+const ERR_ONE_PERP_CORNER: SketchCornerResult = { error: 'Select one perpendicular corner on an independent outline.' };
+const ERR_ROUND_ARC_OUTLINE: SketchCornerResult = { error: 'Round a line and arc on one independent outline.' };
+const ERR_POSITIVE_RADIUS: SketchCornerResult = { error: 'Enter a positive radius.' };
+const ERR_CHAMFER_OUTLINE: SketchCornerResult = { error: 'Chamfer one independent material outline.' };
+const ERR_CHAMFER_DROPS_BINDING: SketchCornerResult = { error: 'Chamfer would remove a sketch parameter binding.' };
 
 export type SketchCornerOperation = 'fillet' | 'chamfer';
 type SketchCornerResize = 'resize-fillet' | 'resize-chamfer';
@@ -52,14 +75,14 @@ export function prepareSavedSketchCorners(owner: SketchState, source: Polygon, d
   const value = input.trim() === '' ? NaN : Number(input);
   const editSizes = fillet ? editFilletRadii : editChamferSetbacks;
   if (outgoing !== undefined && (fillet || resize.edges.length !== 1 || resize.outgoing === undefined))
-    return { error: 'Select one saved two-distance Chamfer.' };
+    return ERR_SELECT_TWO_DIST_CHAMFER;
   const edited = outgoing === undefined ? editSizes(source, resize.edges, value)
     : editTwoDistanceChamfer(source, resize.edges[0], value, outgoing.trim() === '' ? NaN : Number(outgoing));
   if ('error' in edited) return edited;
   const { shape } = edited;
   if (shape === source) return { shape, display: shape };
   const { joined, hasUnsafeId } = cornerFinishInputs(owner, shape);
-  if (hasUnsafeId) return { error: 'This sketch has no available side IDs for its other shapes.' };
+  if (hasUnsafeId) return ERR_NO_SIDE_IDS_OTHER;
   const profile = profileOf(joined);
   if ('error' in profile) return profile;
   const stored = owner.editNode === undefined ? undefined : doc.nodes[owner.editNode];
@@ -99,22 +122,22 @@ export function prepareSketchCorners(owner: SketchState, source: Polygon, doc: S
   operation: SketchCornerOperation, corners: readonly number[], input: string, outgoing?: string): SketchCornerResult {
   if (corners.length === 1) return prepareSketchCorner(owner, source, doc, operation, corners[0], input, outgoing);
   if (outgoing !== undefined && (operation !== 'chamfer' || !allowsTwoSetbackChamfer(owner, source, doc, corners)))
-    return { error: 'Select two perpendicular corners on one independent outline.' };
+    return ERR_TWO_PERP_CORNERS;
   const stored = owner.editNode === undefined ? undefined : doc.nodes[owner.editNode];
   if (owner.association || owner.base || owner.band || source.circles?.length || source.construction
     || (stored?.kind === 'sketch' && (stored.on || stored.profile === 'band'))
     || owner.done?.some(item => !item.construction && item.kind !== 'bezier' && item.kind !== 'equation-curve'))
-    return { error: 'Edit several corners on one independent outline.' };
+    return ERR_SEVERAL_CORNERS;
   const value = input.trim() === '' ? NaN : Number(input);
   const second = outgoing === undefined ? undefined : outgoing.trim() === '' ? NaN : Number(outgoing);
   const result = prepareStraightCornerBatch(source, operation, corners, value, nextIdOf([source, ...(owner.done ?? [])]), second);
   if ('error' in result) return result;
   const { joined, hasUnsafeId } = cornerFinishInputs(owner, result.display);
-  if (hasUnsafeId) return { error: 'This sketch has no available side IDs for the corner edits and its other shapes.' };
+  if (hasUnsafeId) return ERR_NO_SIDE_IDS_BATCH;
   const profile = profileOf(joined);
   if ('error' in profile) return profile;
   if (stored?.kind === 'sketch' && rebindDims(stored, profile.node, doc.parameters).dropped.length)
-    return { error: 'The corner edits would remove a sketch parameter binding.' };
+    return ERR_BATCH_DROPS_BINDING;
   return result;
 }
 
@@ -126,7 +149,7 @@ export function allowsTwoSetbackChamfer(owner: SketchState, source: Polygon, doc
 export function prepareSketchCorner(owner: SketchState, source: Polygon, doc: StudioDoc,
   operation: SketchCornerOperation, corner: number, input: string, outgoing?: string): SketchCornerResult {
   if (outgoing !== undefined && (operation !== 'chamfer' || !allowsTwoSetbackChamfer(owner, source, doc, [corner])))
-    return { error: 'Select one perpendicular corner on an independent outline.' };
+    return ERR_ONE_PERP_CORNER;
   const stored = owner.editNode === undefined ? undefined : doc.nodes[owner.editNode];
   const value = input.trim() === '' ? NaN : Number(input);
   let shape: Polygon | string;
@@ -135,15 +158,15 @@ export function prepareSketchCorner(owner: SketchState, source: Polygon, doc: St
     const meetsArc = source.bulges?.[previous] || source.bulges?.[corner];
     if (meetsArc && (owner.association || owner.base || (stored?.kind === 'sketch' && stored.on)
       || owner.done?.some(item => !item.construction)))
-      return { error: 'Round a line and arc on one independent outline.' };
-    if (!Number.isFinite(value) || value <= 0) return { error: 'Enter a positive radius.' };
+      return ERR_ROUND_ARC_OUTLINE;
+    if (!Number.isFinite(value) || value <= 0) return ERR_POSITIVE_RADIUS;
     const result = roundCorner(source, corner, value);
     if ('error' in result) return result;
     shape = meetsArc && result.shape.ids ? tagCornerSegment(owner, result.shape, corner, 'round') : result.shape;
   } else {
     if (owner.association || owner.base || owner.band || (stored?.kind === 'sketch' && (stored.on || stored.profile === 'band')) ||
       owner.done?.some(item => !item.construction && item.kind !== 'bezier' && item.kind !== 'equation-curve') || source.construction)
-      return { error: 'Chamfer one independent material outline.' };
+      return ERR_CHAMFER_OUTLINE;
     const next = outgoing === undefined ? undefined : outgoing.trim() === '' ? NaN : Number(outgoing);
     const result = chamferCorner(source, corner, value, next);
     if ('error' in result) return result;
@@ -152,7 +175,7 @@ export function prepareSketchCorner(owner: SketchState, source: Polygon, doc: St
     const profile = profileOf(sketchFinishInputs({ ...owner, shape }).joined);
     if ('error' in profile) return profile;
     if (stored?.kind === 'sketch' && rebindDims(stored, profile.node, doc.parameters).dropped.length)
-      return { error: 'Chamfer would remove a sketch parameter binding.' };
+      return ERR_CHAMFER_DROPS_BINDING;
   }
   if (typeof shape === 'string') return { error: shape };
   const settled = settleShape(shape, source);

@@ -89,3 +89,5 @@ export type { NamedBodySelection } from './doc/types';
 export { resolveFitMeshSectionSketch } from './engine/part';
 export { BOUGHT_BY_DEFAULT } from './engine/elements';
 export { BRIEF_FIELDS, type Brief, type BriefKey } from './engine/schema/brief';
+export type { FriendlyError } from './engine/errors';
+export { finiteBinary64Integer } from './engine/binary64';

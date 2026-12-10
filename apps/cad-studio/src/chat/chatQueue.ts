@@ -38,12 +38,14 @@ export function removeQueuedTurn(queue: readonly QueuedChatTurn[], id: string): 
   return queue.filter(item => item.id !== id);
 }
 
+const EMPTY_POPPED_TURN: { next: QueuedChatTurn | null; rest: QueuedChatTurn[] } = { next: null, rest: [] };
+
 /** Pops the next queued turn (FIFO) without mutating the input array. */
 export function popNextQueuedTurn(queue: readonly QueuedChatTurn[]): {
   next: QueuedChatTurn | null;
   rest: QueuedChatTurn[];
 } {
-  if (!queue.length) return { next: null, rest: [] };
+  if (!queue.length) return EMPTY_POPPED_TURN;
   const [next, ...rest] = queue;
   return { next, rest };
 }
