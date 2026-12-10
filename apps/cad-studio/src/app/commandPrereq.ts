@@ -38,72 +38,49 @@ export function cleanPrereqReason(raw: string): string {
   return stripped[0].toUpperCase() + stripped.slice(1);
 }
 
+interface PrereqRule {
+  readonly pattern: RegExp;
+  readonly meta: Omit<CommandPrereq, 'reason'>;
+}
+
+const PREREQ_RULES: readonly PrereqRule[] = [
+  { pattern: /\blibrary panel\b|\bload (?:a |your )?.*(?:table|rows|sizes)\b/, meta: { kind: 'library', badge: 'Lib', pill: 'Requires: Library table', action: 'library' } },
+  { pattern: /\bflat face or a finished sketch\b|\bsketch or .*face\b|\bface or .*sketch\b/, meta: { kind: 'sketch-or-face', badge: 'Sk/F', pill: 'Requires: Sketch or Face', action: 'sketch' } },
+  { pattern: /\bclosed loop\b|\b2 or more edges\b/, meta: { kind: 'loop', badge: 'Loop', pill: 'Requires: Edge loop / Face', action: 'pick' } },
+  { pattern: /\bthree or more\b/, meta: { kind: 'multi', badge: '3+', pill: 'Requires: 3+ Bodies', action: 'pick' } },
+  { pattern: /\bplaced parts?\b/, meta: { kind: 'body', badge: 'Part', pill: 'Requires: Placed part', action: 'pick' } },
+  { pattern: /\btwo or more\b|\btwo crossing\b|\btwo sprockets\b|\btwo members\b|\btwo cylindrical\b|\bboth distinct\b/, meta: { kind: 'multi', badge: '2+', pill: 'Requires: 2+ Targets', action: 'pick' } },
+  { pattern: /\btwo bodies\b|\b2\+ bodies\b|\banother body\b|\bmultiple bodies\b|\btwo solids\b/, meta: { kind: 'bodies', badge: '2+B', pill: 'Requires: 2+ Bodies', action: 'pick' } },
+  { pattern: /\bframe member\b|\bgusset\b/, meta: { kind: 'frame', badge: 'Frame', pill: 'Requires: Frame member', action: 'pick' } },
+  { pattern: /\bplanar face\b.*\bwall\b|\bouter wall\b.*\bthrough-bore\b/, meta: { kind: 'face', badge: 'Face', pill: 'Requires: Face', action: 'pick' } },
+  { pattern: /\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/, meta: { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', action: 'pick' } },
+  { pattern: /\bplanar skin face\b/, meta: { kind: 'face', badge: 'Face', pill: 'Requires: Sheet face', action: 'pick' } },
+  { pattern: /\bconnected edges\b.*\bsketch\b/, meta: { kind: 'edge', badge: 'Ed/Sk', pill: 'Requires: Edge or Sketch', action: 'pick' } },
+  { pattern: /\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/, meta: { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', action: 'sketch' } },
+  { pattern: /\b1 or more edges\b|\bedge chain\b/, meta: { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', action: 'pick' } },
+  { pattern: /\bopen surfaces?\b.*\bcannot\b|\buse trim for open surfaces\b/, meta: { kind: 'body', badge: 'Solid', pill: 'Requires: Solid body', action: 'pick' } },
+  { pattern: /\bsurfaces?\b|\bopen sheets?\b|\bsheet bod(?:y|ies)\b|\bsheet boundar(?:y|ies)\b/, meta: { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', action: 'pick' } },
+  { pattern: /\bedges?\b|\bcorners?\b/, meta: { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', action: 'pick' } },
+  { pattern: /\bflat faces?\b|\bplanar faces?\b/, meta: { kind: 'flat-face', badge: 'Flat', pill: 'Requires: Flat face', action: 'pick' } },
+  { pattern: /\bfaces?\b|\bwalls?\b|\bcaps?\b|\bplanar\b|\bflat\b/, meta: { kind: 'face', badge: 'Face', pill: 'Requires: Face', action: 'pick' } },
+  { pattern: /\bbod(?:y|ies)\b|\bsolids?\b|\bmesh(?:es)?\b|\bparts?\b|\btext feature\b|\bhistory\b/, meta: { kind: 'body', badge: 'Body', pill: 'Requires: Body', action: 'pick' } },
+];
+
+const FALLBACK_PREREQ_META: Omit<CommandPrereq, 'reason'> = {
+  kind: 'selection',
+  badge: 'Sel',
+  pill: 'Requires: Selection',
+  action: 'pick',
+};
+
 /** Classify any command's unavailable reason into structured prerequisite metadata. */
 export function classifyCommandPrereq(rawReason: string): CommandPrereq {
   const reason = cleanPrereqReason(rawReason);
   const lower = reason.toLowerCase();
-
-  if (/\blibrary panel\b|\bload (?:a |your )?.*(?:table|rows|sizes)\b/.test(lower)) {
-    return { kind: 'library', badge: 'Lib', pill: 'Requires: Library table', reason, action: 'library' };
+  for (const rule of PREREQ_RULES) {
+    if (rule.pattern.test(lower)) return { ...rule.meta, reason };
   }
-  if (/\bflat face or a finished sketch\b|\bsketch or .*face\b|\bface or .*sketch\b/.test(lower)) {
-    return { kind: 'sketch-or-face', badge: 'Sk/F', pill: 'Requires: Sketch or Face', reason, action: 'sketch' };
-  }
-  if (/\bclosed loop\b|\b2 or more edges\b/.test(lower)) {
-    return { kind: 'loop', badge: 'Loop', pill: 'Requires: Edge loop / Face', reason, action: 'pick' };
-  }
-  if (/\bthree or more\b/.test(lower)) {
-    return { kind: 'multi', badge: '3+', pill: 'Requires: 3+ Bodies', reason, action: 'pick' };
-  }
-  if (/\bplaced parts?\b/.test(lower)) {
-    return { kind: 'body', badge: 'Part', pill: 'Requires: Placed part', reason, action: 'pick' };
-  }
-  if (/\btwo or more\b|\btwo crossing\b|\btwo sprockets\b|\btwo members\b|\btwo cylindrical\b|\bboth distinct\b/.test(lower)) {
-    return { kind: 'multi', badge: '2+', pill: 'Requires: 2+ Targets', reason, action: 'pick' };
-  }
-  if (/\btwo bodies\b|\b2\+ bodies\b|\banother body\b|\bmultiple bodies\b|\btwo solids\b/.test(lower)) {
-    return { kind: 'bodies', badge: '2+B', pill: 'Requires: 2+ Bodies', reason, action: 'pick' };
-  }
-  if (/\bframe member\b|\bgusset\b/.test(lower)) {
-    return { kind: 'frame', badge: 'Frame', pill: 'Requires: Frame member', reason, action: 'pick' };
-  }
-  if (/\bplanar face\b.*\bwall\b|\bouter wall\b.*\bthrough-bore\b/.test(lower)) {
-    return { kind: 'face', badge: 'Face', pill: 'Requires: Face', reason, action: 'pick' };
-  }
-  if (/\bshaft\b|\bkeyseat\b|\bgroove\b|\bbore\b/.test(lower)) {
-    return { kind: 'shaft', badge: 'Shaft', pill: 'Requires: Shaft / Bore', reason, action: 'pick' };
-  }
-  if (/\bplanar skin face\b/.test(lower)) {
-    return { kind: 'face', badge: 'Face', pill: 'Requires: Sheet face', reason, action: 'pick' };
-  }
-  if (/\bconnected edges\b.*\bsketch\b/.test(lower)) {
-    return { kind: 'edge', badge: 'Ed/Sk', pill: 'Requires: Edge or Sketch', reason, action: 'pick' };
-  }
-  if (/\bsketch(?:es)?\b|\bstandalone .*profile\b|\bclosed line-and-arc\b/.test(lower)) {
-    return { kind: 'sketch', badge: 'Sk', pill: 'Requires: Sketch', reason, action: 'sketch' };
-  }
-  if (/\b1 or more edges\b|\bedge chain\b/.test(lower)) {
-    return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
-  }
-  if (/\bopen surfaces?\b.*\bcannot\b|\buse trim for open surfaces\b/.test(lower)) {
-    return { kind: 'body', badge: 'Solid', pill: 'Requires: Solid body', reason, action: 'pick' };
-  }
-  if (/\bsurfaces?\b|\bopen sheets?\b|\bsheet bod(?:y|ies)\b|\bsheet boundar(?:y|ies)\b/.test(lower)) {
-    return { kind: 'surface', badge: 'Surf', pill: 'Requires: Surface', reason, action: 'pick' };
-  }
-  if (/\bedges?\b|\bcorners?\b/.test(lower)) {
-    return { kind: 'edge', badge: 'Edge', pill: 'Requires: Edge', reason, action: 'pick' };
-  }
-  if (/\bflat faces?\b|\bplanar faces?\b/.test(lower)) {
-    return { kind: 'flat-face', badge: 'Flat', pill: 'Requires: Flat face', reason, action: 'pick' };
-  }
-  if (/\bfaces?\b|\bwalls?\b|\bcaps?\b|\bplanar\b|\bflat\b/.test(lower)) {
-    return { kind: 'face', badge: 'Face', pill: 'Requires: Face', reason, action: 'pick' };
-  }
-  if (/\bbod(?:y|ies)\b|\bsolids?\b|\bmesh(?:es)?\b|\bparts?\b|\btext feature\b|\bhistory\b/.test(lower)) {
-    return { kind: 'body', badge: 'Body', pill: 'Requires: Body', reason, action: 'pick' };
-  }
-  return { kind: 'selection', badge: 'Sel', pill: 'Requires: Selection', reason, action: 'pick' };
+  return { ...FALLBACK_PREREQ_META, reason };
 }
 
 /** Extract a concise single-sentence description from a command's `hint` for rich tooltips. */
