@@ -535,6 +535,36 @@ const JAW_COUPLING_DEFAULTS_BASE: Readonly<Record<string, number>> = {
   rotation: 0,
 };
 
+const PILLOW_BLOCK_FIELDS: readonly Field[] = [
+  { key: 'boreDiameter', label: 'Bearing bore Ø', kind: 'mm', min: 6 },
+  { key: 'housingOuterDiameter', label: 'Housing outer Ø', kind: 'mm', min: 14 },
+  { key: 'centerHeight', label: 'Shaft center height', kind: 'mm', min: 12 },
+  { key: 'housingWidth', label: 'Housing width', kind: 'mm', min: 8 },
+  { key: 'baseLength', label: 'Base length', kind: 'mm', min: 30 },
+  { key: 'baseWidth', label: 'Base width', kind: 'mm', min: 8 },
+  { key: 'baseThickness', label: 'Base thickness', kind: 'mm', min: 4 },
+  { key: 'boltHoleDiameter', label: 'Bolt hole Ø (0: none)', kind: 'mm', min: 0 },
+  { key: 'boltSpacing', label: 'Bolt spacing', kind: 'mm', min: 20, when: v => Number(v.boltHoleDiameter ?? 10) > 0 },
+  { key: 'boltSlotLength', label: 'Bolt slot travel (0: round)', kind: 'mm', min: 0, when: v => Number(v.boltHoleDiameter ?? 10) > 0 },
+  { key: 'greaseBossHeight', label: 'Grease boss height (0: none)', kind: 'mm', min: 0 },
+  { key: 'rotation', label: 'Rotation', kind: 'deg', min: -180, max: 180, step: 15 },
+  ...at,
+];
+const PILLOW_BLOCK_DEFAULTS_BASE: Readonly<Record<string, number>> = {
+  boreDiameter: 20,
+  housingOuterDiameter: 48,
+  centerHeight: 33,
+  housingWidth: 30,
+  baseLength: 116,
+  baseWidth: 38,
+  baseThickness: 14,
+  boltSpacing: 90,
+  boltHoleDiameter: 10,
+  boltSlotLength: 6,
+  greaseBossHeight: 5,
+  rotation: 0,
+};
+
 const SPHERE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Radius', kind: 'mm', min: 0.5 }, ...at];
 const CONE_FIELDS: readonly Field[] = [{ key: 'r', label: 'Base radius', kind: 'mm', min: 0.5 }, { key: 'rt', label: 'Top radius', kind: 'mm', min: 0 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
 const TORUS_FIELDS: readonly Field[] = [{ key: 'R', label: 'Ring radius', kind: 'mm', min: 1 }, { key: 'r', label: 'Tube radius', kind: 'mm', min: 0.5 }, ...at];
@@ -1550,6 +1580,65 @@ export const primitives: Command[] = [
         boreDiameter: boreD,
         ...(boreD > 0 && kwW > 0 && kwD > 0 ? { keywayWidth: kwW, keywayDepth: kwD } : {}),
         setScrewDiameter: ssD,
+        ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
+        ...(zz !== 0 ? { from: zz } : {}),
+        ...(rot !== 0 ? { rotation: rot } : {}),
+      });
+    },
+  },
+  {
+    id: 'pillow-block',
+    label: 'Pillow Block',
+    icon: 'cad-pillow-block',
+    hint: 'A bolted pedestal pillow-block bearing housing with rounded mounting foot, slotted bolt holes, coaxial arch bearing bore, and top lubrication boss',
+    group: 'create',
+    keywords: 'pillow block bearing housing pedestal ucp plummer block shaft mount flange foot grease boss',
+    available: () => ok,
+    fields: () => PILLOW_BLOCK_FIELDS,
+    defaults: ctx => ({
+      ...PILLOW_BLOCK_DEFAULTS_BASE,
+      ...beside(ctx, 64),
+    }),
+    handles: (_, v): HandleSpec[] => {
+      const [boreD, houseD, centerH, houseW, baseL, baseT, bossH, rotDeg, x, y, zz] = n(
+        v,
+        'boreDiameter', 'housingOuterDiameter', 'centerHeight', 'housingWidth',
+        'baseLength', 'baseThickness', 'greaseBossHeight', 'rotation', 'x', 'y', 'z',
+      );
+      const rad = ((rotDeg || 0) * Math.PI) / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const rx: V3 = [cs, sn, 0];
+      const ry: V3 = [-sn, cs, 0];
+      const crownZ = zz + centerH + houseD / 2 + Math.max(0, bossH);
+      return [
+        puck([x, y, zz]),
+        arrow('baseLength', [x + rx[0] * (baseL / 2), y + rx[1] * (baseL / 2), zz + baseT / 2], rx, { scale: 2, min: 30 }),
+        arrow('centerHeight', [x, y, crownZ], Z, { scale: 1, min: 12 }),
+        arrow('housingWidth', [x + ry[0] * (houseW / 2), y + ry[1] * (houseW / 2), zz + centerH], ry, { scale: 2, min: 8 }),
+        arrow('boreDiameter', [x + rx[0] * (boreD / 2) + ry[0] * (houseW / 2), y + rx[1] * (boreD / 2) + ry[1] * (houseW / 2), zz + centerH], rx, { scale: 2, min: 6 }),
+      ];
+    },
+    build: (ctx, v) => {
+      const [boreD, houseD, centerH, houseW, baseL, baseW, baseT, boltS, boltD, slotL, bossH, rot, x, y, zz] = n(
+        v,
+        'boreDiameter', 'housingOuterDiameter', 'centerHeight', 'housingWidth',
+        'baseLength', 'baseWidth', 'baseThickness',
+        'boltSpacing', 'boltHoleDiameter', 'boltSlotLength', 'greaseBossHeight',
+        'rotation', 'x', 'y', 'z',
+      );
+      return withNode(ctx.doc, {
+        kind: 'pillow-block',
+        boreDiameter: boreD,
+        housingOuterDiameter: houseD,
+        centerHeight: centerH,
+        housingWidth: houseW,
+        baseLength: baseL,
+        baseWidth: baseW,
+        baseThickness: baseT,
+        boltSpacing: boltS,
+        boltHoleDiameter: boltD,
+        boltSlotLength: slotL,
+        greaseBossHeight: bossH,
         ...(x !== 0 || y !== 0 ? { center: [x, y] as [number, number] } : {}),
         ...(zz !== 0 ? { from: zz } : {}),
         ...(rot !== 0 ? { rotation: rot } : {}),

@@ -24,6 +24,7 @@ import { buildTSlotNut, type TSlotNutStyle } from './t-slot-nut.js';
 import { buildClevisFork } from './clevis-fork.js';
 import { buildTurnbuckle, type TurnbuckleStyle } from './turnbuckle.js';
 import { buildJawCoupling } from './jaw-coupling.js';
+import { buildPillowBlock } from './pillow-block.js';
 import { transformBrep } from '@barocss/cad/internal/part-kernel';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
 
@@ -728,6 +729,48 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
             keywayWidth,
             keywayDepth,
             setScrewDiameter,
+          },
+          at,
+          fail,
+        );
+        const cs = Math.cos(turn), sn = Math.sin(turn);
+        const brep = turn || c[0] || c[1] || z0
+          ? transformBrep(raw, { matrix: [cs, -sn, 0, sn, cs, 0, 0, 0, 1], offset: [c[0], c[1], z0] })
+          : raw;
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep } }] };
+      };
+    }
+    case 'pillow-block': {
+      const boreDiameter = dim(f.boreDiameter as CadPartDim, 'boreDiameter', true);
+      const housingOuterDiameter = dim(f.housingOuterDiameter as CadPartDim, 'housingOuterDiameter', true);
+      const centerHeight = dim(f.centerHeight as CadPartDim, 'centerHeight', true);
+      const housingWidth = dim(f.housingWidth as CadPartDim, 'housingWidth', true);
+      const baseLength = dim(f.baseLength as CadPartDim, 'baseLength', true);
+      const baseWidth = dim(f.baseWidth as CadPartDim, 'baseWidth', true);
+      const baseThickness = dim(f.baseThickness as CadPartDim, 'baseThickness', true);
+      const boltSpacing = f.boltSpacing === undefined ? 90 : dim(f.boltSpacing as CadPartDim, 'boltSpacing', true);
+      const boltHoleDiameter = f.boltHoleDiameter === undefined ? 10 : dim(f.boltHoleDiameter as CadPartDim, 'boltHoleDiameter');
+      const boltSlotLength = f.boltSlotLength === undefined ? 6 : dim(f.boltSlotLength as CadPartDim, 'boltSlotLength');
+      const greaseBossHeight = f.greaseBossHeight === undefined ? 5 : dim(f.greaseBossHeight as CadPartDim, 'greaseBossHeight');
+      const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
+      const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+      const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);
+      if (!Number.isFinite(rotDeg)) fail('PARAMETER', 'pillow-block rotation must be a finite number');
+      const turn = (rotDeg * Math.PI) / 180;
+      return () => {
+        const raw = buildPillowBlock(
+          {
+            boreDiameter,
+            housingOuterDiameter,
+            centerHeight,
+            housingWidth,
+            baseLength,
+            baseWidth,
+            baseThickness,
+            boltSpacing,
+            boltHoleDiameter,
+            boltSlotLength,
+            greaseBossHeight,
           },
           at,
           fail,

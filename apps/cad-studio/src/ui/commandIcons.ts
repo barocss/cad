@@ -82,6 +82,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'eye-bolt': 'cad-eye-bolt',
   'shaft-collar': 'cad-shaft-collar',
   'clevis-fork': 'cad-clevis-fork',
+  'pillow-block': 'cad-pillow-block',
   'ratchet-wheel': 'cad-ratchet-wheel',
   'geneva-wheel': 'cad-geneva-wheel',
   handwheel: 'cad-handwheel',

@@ -1372,6 +1372,24 @@ export const JawCouplingNodeSchema = NodeExtrasSchema.extend({
   rotation: FiniteNumberSchema.optional(),
 });
 
+export const PillowBlockNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('pillow-block'),
+  boreDiameter: DimSchema,
+  housingOuterDiameter: DimSchema,
+  centerHeight: DimSchema,
+  housingWidth: DimSchema,
+  baseLength: DimSchema,
+  baseWidth: DimSchema,
+  baseThickness: DimSchema,
+  boltSpacing: DimSchema.optional(),
+  boltHoleDiameter: DimSchema.optional(),
+  boltSlotLength: DimSchema.optional(),
+  greaseBossHeight: DimSchema.optional(),
+  center: Dim2Schema.optional(),
+  from: DimSchema.optional(),
+  rotation: FiniteNumberSchema.optional(),
+});
+
 export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('base-feature'),
   name: z.string(),
@@ -1475,6 +1493,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ClevisForkNodeSchema,
   TurnbuckleNodeSchema,
   JawCouplingNodeSchema,
+  PillowBlockNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
