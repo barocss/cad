@@ -2124,3 +2124,9 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeSmrEquilibriumConstants,
+  analyzeSteamMethaneReforming,
+  type SteamMethaneReformingInput,
+  type SteamMethaneReformingResult,
+} from './analysis/chemical-steam-methane-reforming.js';
