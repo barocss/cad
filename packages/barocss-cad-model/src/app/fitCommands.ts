@@ -7,7 +7,17 @@ import type { Command, Ctx, Field, Values } from './commands';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
-const FIT_PAIR_FIELDS: readonly Field[] = [{ key: 'op', label: 'Pair', kind: 'choice', options: [{ value: 'declare', label: 'Declare it' }, { value: 'remove', label: 'Remove it' }] }];
+const FIT_CLASS_NO_TABLE = no('Load a fit table first (Library panel, FITS): none is built in.');
+const FIT_CLASS_BAD_FACE = no('Pick one cylindrical face (a bore or a shaft), or a side of a key, its keyseat or its keyway (the key\'s width).');
+const FIT_PAIR_NEED_TWO = no('Pick two cylindrical faces with fit classes: a bore and a shaft.');
+const FIT_PAIR_NEED_CYLINDERS = no('A pair is two cylindrical faces: a key\'s width fit needs none (the key pairs its classes with its seat\'s and keyway\'s).');
+const FIT_PAIR_NEED_CLASSES = no('Give both faces a fit class first (Fit class).');
+const FIT_PAIR_NEED_OPPOSITE = no('One face must carry a hole\'s class (H7), the other a shaft\'s (g6).');
+const FIT_PAIR_OPTIONS = [
+  { value: 'declare', label: 'Declare it' },
+  { value: 'remove', label: 'Remove it' },
+] as const;
+const FIT_PAIR_FIELDS: readonly Field[] = [{ key: 'op', label: 'Pair', kind: 'choice', options: FIT_PAIR_OPTIONS }];
 const FIT_PAIR_DEFAULTS: Values = { op: 'declare' };
 /** The picked faces' names, and whether each is curved (a cylinder's candidate). */
 const picked = (ctx: Ctx) => ctx.selection.faces.map(f => ctx.bodies[f.body]?.mesh.faces[f.face]).filter(f => f !== undefined);
@@ -16,10 +26,10 @@ const fitClass: Command = {
   id: 'fit-class', label: 'Fit class', icon: 'cad-fit', group: 'inspect', keywords: 'fit tolerance iso 286 limits',
   hint: 'A tolerance class on a cylindrical face, or on a key\'s, keyseat\'s or keyway\'s side for the key\'s width (a hole\'s capital letter, a shaft\'s small one), from your fit tables: its limits in the body\'s notes. None is built in',
   available: ctx => {
-    if (!fitClasses(ctx.doc).length) return no('Load a fit table first (Library panel, FITS): none is built in.');
+    if (!fitClasses(ctx.doc).length) return FIT_CLASS_NO_TABLE;
     const f = picked(ctx);
     // (O138: or a key's width — a planar side of a key, its keyseat or its hub's keyway.)
-    return f.length === 1 && (f[0].kind === 'curved' && f[0].exact?.kind === 'cylinder' || f[0].kind === 'plane' && keyFitRole(ctx.doc, f[0].name)) ? ok : no('Pick one cylindrical face (a bore or a shaft), or a side of a key, its keyseat or its keyway (the key\'s width).');
+    return f.length === 1 && (f[0].kind === 'curved' && f[0].exact?.kind === 'cylinder' || f[0].kind === 'plane' && keyFitRole(ctx.doc, f[0].name)) ? ok : FIT_CLASS_BAD_FACE;
   },
   fields: ctx => [{ key: 'class', label: 'Class', kind: 'choice', options: [...fitClasses(ctx.doc).map(c => ({ value: c, label: `${c} (${isHoleClass(c) ? 'hole' : 'shaft'})` })), { value: 'none', label: 'None (clear it)' }] }],
   defaults: ctx => { const f = picked(ctx)[0], all = fitClasses(ctx.doc); return { class: (f && classOf(ctx.doc, f.name)) ?? all[0] ?? 'none' }; },
@@ -31,11 +41,11 @@ const fitPair: Command = {
   hint: 'Declare a hole and a shaft (two faces with fit classes) a fit: their clearance from your tables, and the pair at its limit sizes checked by an exact Boolean — a clearance fit the geometry contradicts is refused',
   available: ctx => {
     const f = picked(ctx);
-    if (f.length !== 2) return no('Pick two cylindrical faces with fit classes: a bore and a shaft.');
-    if (f.some(x => x.exact?.kind !== 'cylinder')) return no('A pair is two cylindrical faces: a key\'s width fit needs none (the key pairs its classes with its seat\'s and keyway\'s).');
+    if (f.length !== 2) return FIT_PAIR_NEED_TWO;
+    if (f.some(x => x.exact?.kind !== 'cylinder')) return FIT_PAIR_NEED_CYLINDERS;
     const c = f.map(x => classOf(ctx.doc, x.name));
-    if (c.some(x => !x)) return no('Give both faces a fit class first (Fit class).');
-    return isHoleClass(c[0]!) !== isHoleClass(c[1]!) ? ok : no('One face must carry a hole\'s class (H7), the other a shaft\'s (g6).');
+    if (c.some(x => !x)) return FIT_PAIR_NEED_CLASSES;
+    return isHoleClass(c[0]!) !== isHoleClass(c[1]!) ? ok : FIT_PAIR_NEED_OPPOSITE;
   },
   fields: () => FIT_PAIR_FIELDS,
   defaults: () => FIT_PAIR_DEFAULTS,

@@ -41,6 +41,7 @@ import { offsetShapes } from '../sketch/offset';
 import { loopOf, shapeNode } from '../sketch/loops';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
+const NEED_PROFILE_NO = no('Finish a sketch first, or pick one sketch (in the viewport or the History).');
 
 /** The sketch a single-profile command works on, or why there is none. */
 export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null {
@@ -57,7 +58,7 @@ export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null
   }
   catch { return null; }
 }
-const needProfile = (ctx: Ctx) => oneProfile(ctx) ? ok : no('Finish a sketch first, or pick one sketch (in the viewport or the History).');
+const needProfile = (ctx: Ctx) => oneProfile(ctx) ? ok : NEED_PROFILE_NO;
 const faceSketches = new WeakMap<object, Map<number, SketchNode | null>>();
 /** One face picked on its own (no sketch picked): its outline as a profile drawn on its body, or null for a curved face. */
 function faceSketch(ctx: Ctx): SketchNode | null | undefined {
@@ -181,6 +182,23 @@ const THIN_EXTRUDE_OP_FIELD: Field = {
 };
 const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
 const TEXT_SKETCH_REASON = 'This sketch contains unexploded text: run Explode text first to turn it into profile curves.';
+const NO_TEXT_SKETCH = no(TEXT_SKETCH_REASON);
+const EXTRUDE_MULTI_REGION_NO = no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
+const EXTRUDE_OPEN_SKETCH_NO = no('This sketch is open: use Thin extrude for constant-thickness walls from open curves.');
+const EXTRUDE_MULTI_SKETCH_NO = no('Select one finished sketch to extrude.');
+const EXTRUDE_CURVED_FACE_NO = no('Pick a flat face: a curved one has no plane to pull along.');
+const EXTRUDE_NO_PROFILE_NO = no('Pick a flat face or a finished sketch (in the viewport or the History).');
+const OFFSET_FACE_UNSUPPORTED_NO = no('Pick a supported planar face, cylinder wall or through-bore wall.');
+const OFFSET_FACE_BORE_WALL_NO = no('Pick the original outer wall of the radial through-bore semicylinder.');
+const OFFSET_FACE_SEMICYLINDER_NO = no('Pick an original axial cap or cylindrical wall of an Exact semicylinder.');
+const OFFSET_FACE_PAIR_NO = no('Pick the other original wall, or pair an original wall with the upper cap.');
+const REVOLVE_OPEN_SKETCH_NO = no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
+const PIPE_OPEN_SKETCH_NO = no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
+const LOFT_NEED_TWO_NO = no('Pick two or more solid flat faces or finished sketches (Shift-click).');
+const SWEEP_SUPPRESSED_PROFILE_NO = no('Choose a current finished sketch as the profile.');
+const THIN_EXTRUDE_HOLES_NO = no('Thin extrude operates on open chains or closed outer loops without holes.');
+const THIN_EXTRUDE_MULTI_SKETCH_NO = no('Select one open or closed sketch for Thin extrude.');
+const THIN_EXTRUDE_NO_PROFILE_NO = no('Finish an open or closed sketch (or pick a direct curve) first.');
 /** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
 function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   const tool = { node: doc.nodes.length - 1, side: 'solid' as const };
@@ -325,16 +343,16 @@ export const extrudeCommand: Command = {
   id: 'extrude', label: 'Extrude', icon: 'cad-extrude', shortcut: 'E', group: 'create', keywords: 'pull push pad boss cut pocket press symmetric midplane',
   hint: 'Pull a flat face or a finished sketch along its normal (one side, symmetric, or two-sided): drag the arrow or type the distance',
   available: ctx => {
-    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
+    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return EXTRUDE_MULTI_REGION_NO;
     const p = extrudeProfile(ctx);
     if (p) {
-      if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
-      if (isOpenSketch(p.node)) return no('This sketch is open: use Thin extrude for constant-thickness walls from open curves.');
+      if (p.node.profile === 'text') return NO_TEXT_SKETCH;
+      if (isOpenSketch(p.node)) return EXTRUDE_OPEN_SKETCH_NO;
       return ok;
     }
-    if ((ctx.selection.sketches?.length ?? 0) > 1) return no('Select one finished sketch to extrude.');
-    if (faceSketch(ctx) === null) return no('Pick a flat face: a curved one has no plane to pull along.');
-    return no('Pick a flat face or a finished sketch (in the viewport or the History).');
+    if ((ctx.selection.sketches?.length ?? 0) > 1) return EXTRUDE_MULTI_SKETCH_NO;
+    if (faceSketch(ctx) === null) return EXTRUDE_CURVED_FACE_NO;
+    return EXTRUDE_NO_PROFILE_NO;
   },
   fields: (ctx, values) => {
     const p = extrudeProfile(ctx), base = !!(p && baseOf(ctx, p.node));
@@ -566,37 +584,36 @@ export const offsetFaceCommand: Command = {
   hint: 'Move a supported planar face, cylinder wall or through-bore wall. Drag or enter a signed distance.',
   available: ctx => {
     const selection = ctx.selection;
-    const unsupportedFace = 'Pick a supported planar face, cylinder wall or through-bore wall.';
-    if (selection.faces.length !== 1 || selection.edges.length || selection.bodies.length || selection.sketches?.length || selection.vertices?.length || ctx.direct?.length) return no(unsupportedFace);
+    if (selection.faces.length !== 1 || selection.edges.length || selection.bodies.length || selection.sketches?.length || selection.vertices?.length || ctx.direct?.length) return OFFSET_FACE_UNSUPPORTED_NO;
     const picked = selection.faces[0], body = ctx.bodies[picked.body], face = body?.mesh.faces[picked.face];
-    if (!Number.isInteger(picked.body) || !Number.isInteger(picked.face) || !body || !face || face.facet || !face.name) return no(unsupportedFace);
+    if (!Number.isInteger(picked.body) || !Number.isInteger(picked.face) || !body || !face || face.facet || !face.name) return OFFSET_FACE_UNSUPPORTED_NO;
     const ref = body.ref, source = ref && ctx.doc.nodes[ref.node];
     const bore = ref?.side === 'solid' && exactSemicylinderRadialBoreSource(ctx.doc.nodes, ref.node, ctx.doc.parameters);
     let exactWall = !!bore && face.name === bore.wallFace && face.exact?.kind === 'cylinder';
-    if (bore && !exactWall) return no('Pick the original outer wall of the radial through-bore semicylinder.');
+    if (bore && !exactWall) return OFFSET_FACE_BORE_WALL_NO;
     if (source?.kind === 'thicken' && source.mode === 'exact-cylinder') {
       const caps = ref?.side === 'solid' && exactSemicylinderCapSource(ctx.doc.nodes, ref.node, ctx.doc.parameters);
       const exact = face.exact;
       exactWall = !!caps && exact?.kind === 'cylinder' && caps.skins.includes(face.name);
       const axial = caps && exact?.kind === 'plane' && caps.faces.includes(face.name);
-      if (!exactWall && !axial) return no('Pick an original axial cap or cylindrical wall of an Exact semicylinder.');
+      if (!exactWall && !axial) return OFFSET_FACE_SEMICYLINDER_NO;
     }
     if (ref && isExactCylinderFaceEditChain(ctx.doc.nodes, ref.node)) {
       const second = exactSemicylinderSecondOffset(ctx.doc.nodes, ref.node, ctx.doc.parameters, face.name);
       const replaced = exactSemicylinderWallAfterReplacement(ctx.doc.nodes, ref.node, ctx.doc.parameters, face.name);
       const expected = replaced ? 'cylinder' : second?.nextKind;
       if (ref.side !== 'solid' || !expected || face.exact?.kind !== expected)
-        return no('Pick the other original wall, or pair an original wall with the upper cap.');
+        return OFFSET_FACE_PAIR_NO;
       exactWall = expected === 'cylinder';
     }
     const baseFeatureBacked = ref?.side === 'solid' && isBaseFeatureOffsetChain(ctx.doc.nodes, ref.node);
     const cylinder = face.exact?.kind === 'cylinder' && body.ref?.side === 'solid'
       && (exactWall || isCylinderReplacementSource(ctx.doc.nodes, body.ref.node) || isBoredPlateHole(ctx.doc.nodes, body.ref.node)
         || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node) || baseFeatureBacked);
-    if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return no(unsupportedFace);
+    if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return OFFSET_FACE_UNSUPPORTED_NO;
     let matches = 0;
     for (const candidate of ctx.bodies) if (candidate.key === body.key) matches++;
-    return matches === 1 ? ok : no(unsupportedFace);
+    return matches === 1 ? ok : OFFSET_FACE_UNSUPPORTED_NO;
   },
   fields: ctx => offsetFields(offsetPlaneAvailable(ctx)),
   defaults: ctx => {
@@ -682,8 +699,8 @@ export const revolveCommand: Command = {
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
-    if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
-    if (isOpenSketch(p.node)) return no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
+    if (p.node.profile === 'text') return NO_TEXT_SKETCH;
+    if (isOpenSketch(p.node)) return REVOLVE_OPEN_SKETCH_NO;
     return ok;
   },
   fields: (ctx, v?: Values) => {
@@ -864,8 +881,8 @@ export const pipeCommand: Command = {
   available: ctx => {
     const p = oneProfile(ctx);
     if (!p) return needProfile(ctx);
-    if (p.node.profile === 'text') return no(TEXT_SKETCH_REASON);
-    if (isOpenSketch(p.node)) return no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
+    if (p.node.profile === 'text') return NO_TEXT_SKETCH;
+    if (isOpenSketch(p.node)) return PIPE_OPEN_SKETCH_NO;
     return ok;
   },
   fields: ctx => { const p = oneProfile(ctx); return p && baseOf(ctx, p.node) ? PIPE_BASE_FIELDS : PIPE_CORE_FIELDS; },
@@ -992,7 +1009,7 @@ export const loftCommand: Command = {
       return 'error' in s ? no(s.error) : ok;
     }
     const picked = ctx.selection.sketches ?? [];
-    if (picked.length < 2) return no('Pick two or more solid flat faces or finished sketches (Shift-click).');
+    if (picked.length < 2) return LOFT_NEED_TWO_NO;
     const s = attempt(() => loftSections(loftSourceNodes(ctx), picked, ctx.doc.parameters));
     return 'error' in s ? no(s.error) : ok;
   },
@@ -1282,7 +1299,7 @@ export const sweepCurveCommand: Command = {
   available: ctx => {
     const profile = oneProfile(ctx);
     if (!profile) return needProfile(ctx);
-    if (ctx.doc.nodes[profile.index].suppressed) return no('Choose a current finished sketch as the profile.');
+    if (ctx.doc.nodes[profile.index].suppressed) return SWEEP_SUPPRESSED_PROFILE_NO;
     const path = pickedPath(ctx);
     return typeof path === 'string' ? no(path) : ok;
   },
@@ -1397,12 +1414,12 @@ export const thinExtrudeCommand: Command = {
     const p = extrudeProfile(ctx);
     const direct = thinDirectCurves(ctx);
     if (p) {
-      if (p.node.holes?.length) return no('Thin extrude operates on open chains or closed outer loops without holes.');
+      if (p.node.holes?.length) return THIN_EXTRUDE_HOLES_NO;
       return ok;
     }
     if (direct?.length) return ok;
-    if ((ctx.selection.sketches?.length ?? 0) > 1) return no('Select one open or closed sketch for Thin extrude.');
-    return no('Finish an open or closed sketch (or pick a direct curve) first.');
+    if ((ctx.selection.sketches?.length ?? 0) > 1) return THIN_EXTRUDE_MULTI_SKETCH_NO;
+    return THIN_EXTRUDE_NO_PROFILE_NO;
   },
   fields: (ctx, values) => {
     const p = extrudeProfile(ctx);

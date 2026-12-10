@@ -607,6 +607,12 @@ function targetValuesFromDatum(datum: FaceDatum): Values {
   };
 }
 
+const ALIGN_NO_TARGET = no('Select two or more bodies/parts to align, pick a planar, cylindrical, or conical face to mate, or select one body to drop on the floor.');
+const DISTRIBUTE_NEED_THREE = no('Select three or more bodies or placed parts to distribute.');
+const DISTRIBUTE_MISSING_STEPS = [{ label: 'Bodies', text: 'select three or more bodies or parts', done: false }] as const;
+const SNAP_MOVE_NO_TARGET = no('Pick a source vertex or edge (or Shift-pick source and target vertices/edges across bodies) to snap move or copy.');
+const SNAP_MOVE_FALLBACK_DEFAULTS: Values = { mode: 'move', sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'none' };
+
 export const alignCommand: Command = {
   id: 'align', label: 'Align', icon: 'cad-align', group: 'modify', shortcut: 'A',
   keywords: 'place on put mate snap floor ground drop touch stack flush coplanar spin rotate oblique cylinder cone concentric multi align min center max left right front back top bottom anchor bounds plane construction',
@@ -614,7 +620,7 @@ export const alignCommand: Command = {
   available: ctx => {
     const multi = multiSelection(ctx, 2);
     if (multi) return 'error' in multi ? no(multi.error) : ok;
-    return source(ctx) || wholeBody(ctx) ? ok : no('Select two or more bodies/parts to align, pick a planar, cylindrical, or conical face to mate, or select one body to drop on the floor.');
+    return source(ctx) || wholeBody(ctx) ? ok : ALIGN_NO_TARGET;
   },
   fields: (ctx, values) => {
     const multi = multiSelection(ctx, 2);
@@ -860,14 +866,14 @@ export const distributeCommand: Command = {
   hint: 'Evenly distribute 3+ bodies or placed parts along X, Y or Z by centers or clear gaps (outer two stay fixed)',
   available: ctx => {
     const multi = multiSelection(ctx, 3);
-    if (!multi) return no('Select three or more bodies or placed parts to distribute.');
+    if (!multi) return DISTRIBUTE_NEED_THREE;
     return 'error' in multi ? no(multi.error) : ok;
   },
   fields: () => DISTRIBUTE_FIELDS,
   defaults: () => DISTRIBUTE_DEFAULTS,
   steps: (ctx) => {
     const multi = multiSelection(ctx, 3);
-    if (!multi || 'error' in multi) return [{ label: 'Bodies', text: 'select three or more bodies or parts', done: false }];
+    if (!multi || 'error' in multi) return [...DISTRIBUTE_MISSING_STEPS];
     const noun = multi.kind === 'instance' ? 'Parts' : 'Bodies';
     return [{ label: noun, text: `${multi.items.length} selected · outer two stay fixed`, done: true }];
   },
@@ -1123,13 +1129,11 @@ export const snapMoveCommand: Command = {
   id: 'snap-move', label: 'Snap Move / Copy', icon: 'cad-snap', group: 'modify',
   keywords: 'snap move copy multi point vertex edge midpoint endpoint align lock axis x y z xy xz yz translate',
   hint: 'Snap a vertex or edge on one body to one target (Move) or multiple targets (Copy), with optional axis lock',
-  available: ctx => snapSelection(ctx)
-    ? ok
-    : no('Pick a source vertex or edge (or Shift-pick source and target vertices/edges across bodies) to snap move or copy.'),
+  available: ctx => snapSelection(ctx) ? ok : SNAP_MOVE_NO_TARGET,
   fields: () => SNAP_MOVE_FIELDS,
   defaults: (ctx): Values => {
     const pair = snapSelection(ctx, 'midpoint', 'midpoint');
-    if (!pair) return { mode: 'move', sourceAnchor: 'midpoint', targetAnchor: 'midpoint', axisLock: 'none' };
+    if (!pair) return SNAP_MOVE_FALLBACK_DEFAULTS;
     const specs = pair.targets.map(endpointToSpec);
     return {
       mode: specs.length >= 2 ? 'copy' : 'move',

@@ -10,7 +10,7 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { mountRowsOf, NO_MOUNTS, noMountRow, patternPoints, type StudioMountRow } from '../engine/mountRows';
 import type { BodyResult } from '../engine/evaluate';
 import { refOf } from './bodyRef';
-import type { Command, Ctx, HandleSpec, Values } from './commands';
+import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 import { coded, refusal } from '../engine/refusal';
 import { r6 } from '../util/round';
 
@@ -114,20 +114,31 @@ function directionText(d: readonly number[]): string {
   return k >= 0 && d.every((c, i) => i === k || Math.abs(c) < 1e-9) ? `${d[k] > 0 ? '+' : '−'}${'XYZ'[k]}` : `(${d.map(r6).join(', ')})`;
 }
 
+const MOUNT_NO_FACE = no('[MOUNT_FACE] select the flat face the mount goes on');
+const MOUNT_BAD_FACE_AXIS = no('[MOUNT_FACE] a mount goes on a flat face facing ±X, ±Y or ±Z');
+const MOUNT_TURN_OPTIONS = TURNS.map(t => ({ value: t, label: `${t}°` }));
+const MOUNT_PILOT_OPTIONS = [
+  { value: 'through', label: 'Through' },
+  { value: 'recess', label: 'A recess, its depth' },
+] as const;
+const MOUNT_AXIS_X_FIELD: Field = { key: 'x', label: 'Axis at', kind: 'mm' };
+const MOUNT_AXIS_Y_FIELD: Field = { key: 'y', label: 'Axis at', kind: 'mm' };
+const MOUNT_TURN_FIELD: Field = { key: 'turn', label: 'Turn', kind: 'choice', options: MOUNT_TURN_OPTIONS };
+
 export const mountCommand: Command = {
   id: 'mount', label: 'Mount', icon: 'cad-hole', group: 'create',
   hint: 'Cut a motor\'s, servo\'s or bearing unit\'s mounting holes into a flat face, from your datasheet\'s mount rows',
   keywords: 'mount motor stepper nema servo bearing unit pillow block flange bolt pattern pilot register',
   available: ctx => {
-    if (ctx.selection.faces.length !== 1) return no('[MOUNT_FACE] select the flat face the mount goes on');
+    if (ctx.selection.faces.length !== 1) return MOUNT_NO_FACE;
     const f = ctx.selection.faces[0], face = ctx.bodies[f.body]?.mesh.faces[f.face];
-    return face?.kind === 'plane' && faceAxis(face.normal) ? ok : no('[MOUNT_FACE] a mount goes on a flat face facing ±X, ±Y or ±Z');
+    return face?.kind === 'plane' && faceAxis(face.normal) ? ok : MOUNT_BAD_FACE_AXIS;
   },
   fields: ctx => [
     { key: 'row', label: 'Mount', kind: 'choice', options: [...mountRowsOf(ctx.doc).values()].map(r => ({ value: r.id, label: `${r.designation ?? r.id} (${r.type})` })), empty: NO_MOUNTS, unknown: id => noMountRow(id, [...mountRowsOf(ctx.doc).keys()]) },
-    { key: 'turn', label: 'Turn', kind: 'choice', options: TURNS.map(t => ({ value: t, label: `${t}°` })) },
-    { key: 'pilot', label: 'Pilot', kind: 'choice', options: [{ value: 'through', label: 'Through' }, { value: 'recess', label: 'A recess, its depth' }], when: (v: Values) => { const r = mountRowsOf(ctx.doc).get(String(v.row)); return !!r?.pilotDepth; } },
-    { key: 'x', label: 'Axis at', kind: 'mm' }, { key: 'y', label: 'Axis at', kind: 'mm' },
+    MOUNT_TURN_FIELD,
+    { key: 'pilot', label: 'Pilot', kind: 'choice', options: MOUNT_PILOT_OPTIONS, when: (v: Values) => { const r = mountRowsOf(ctx.doc).get(String(v.row)); return !!r?.pilotDepth; } },
+    MOUNT_AXIS_X_FIELD, MOUNT_AXIS_Y_FIELD,
   ],
   defaults: ctx => {
     const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face], fa = faceAxis(face.normal)!, [a, b] = PLANE[fa.axis], first = [...mountRowsOf(ctx.doc).keys()][0];
