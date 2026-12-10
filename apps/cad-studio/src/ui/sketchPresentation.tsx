@@ -1,4 +1,10 @@
-import type { EditRefusalClassification, SketchPick, SolveDiagnostics } from '@barocss/cad-model/sketch';
+import type {
+  EditRefusalClassification,
+  GcsSketchDiagnostics,
+  GcsVertexFreedom,
+  SketchPick,
+  SolveDiagnostics,
+} from '@barocss/cad-model/sketch';
 
 /** Hide only the duplicate action for two actual points; circle/edge dimension choices stay unchanged. */
 export function duplicatePointDistance(picked: readonly SketchPick[], dimension: string | null | undefined): boolean {
@@ -61,16 +67,32 @@ export function SketchRefusalDiagnostic({ refusal }: { refusal: SolverRefusalDia
   </div>;
 }
 
+/** Human-readable nullspace free-motion summary for an under-constrained sketch vertex. */
+export function formatVertexFreedomLabel(v: GcsVertexFreedom): string {
+  const name = `P${v.pointIndex + 1}`;
+  if (v.freeDof === 2) return `${name} (2D free)`;
+  if (v.freeDof === 1 && v.freeDirections.length > 0) {
+    const [dx, dy] = v.freeDirections[0];
+    if (Math.abs(dy) < 0.15) return `${name} (↔X)`;
+    if (Math.abs(dx) < 0.15) return `${name} (↕Y)`;
+    const deg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+    return `${name} (${deg}°)`;
+  }
+  return `${name} (locked)`;
+}
+
 export function SketchSolverDiagnostics({
   rank,
   dof,
   rows,
   diagnostics,
+  gcsDiagnostics,
 }: {
   rank: number;
   dof: number;
   rows?: number;
   diagnostics?: SolveDiagnostics;
+  gcsDiagnostics?: GcsSketchDiagnostics | null;
 }) {
   const redundant = diagnostics?.redundantRows ?? (rows !== undefined ? Math.max(0, rows - rank) : 0);
   const stateLabel = redundant > 0
@@ -78,6 +100,12 @@ export function SketchSolverDiagnostics({
     : dof === 0
       ? 'Fully defined'
       : `Under-defined (${dof} DOF)`;
+  const freeVertices = gcsDiagnostics
+    ? gcsDiagnostics.vertexFreedoms.filter(v => v.status === 'under-constrained')
+    : [];
+  const freeVertexSummary = freeVertices.length > 0
+    ? `${freeVertices.slice(0, 4).map(formatVertexFreedomLabel).join(', ')}${freeVertices.length > 4 ? ` +${freeVertices.length - 4}` : ''}`
+    : 'All vertices locked';
   return <details className="sk-solver-diagnostics" onKeyDown={event => {
     if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
   }}>
@@ -89,6 +117,19 @@ export function SketchSolverDiagnostics({
       <div className="kv" data-solver-field="residuals">Max residual<b>{fmtResidual(diagnostics.maxLinearResidualMM)} mm · {fmtResidual(diagnostics.maxAngularResidualRad)} rad</b></div>
       <div className="kv" data-solver-field="tolerances">Tolerances<b>lin {fmtTol(diagnostics.tolerances.linear)} mm · ang {fmtTol(diagnostics.tolerances.angular)} rad · rank {fmtTol(diagnostics.tolerances.rankRelative)}</b></div>
       <div className="kv" data-solver-field="iterations">Iterations<b>{diagnostics.iterations} iter · {diagnostics.evaluations} eval</b></div>
+    </>}
+    {gcsDiagnostics && <>
+      <div className="kv" data-solver-field="gcs-nullspace">Nullspace DoF<b>{freeVertexSummary}</b></div>
+      {gcsDiagnostics.minimalConflictingIds.length > 0 && (
+        <div className="kv" data-solver-field="gcs-conflict-iis">
+          Conflict IIS<b>{gcsDiagnostics.minimalConflictingIds.join(', ')}</b>
+        </div>
+      )}
+      {gcsDiagnostics.singleRemovalFixes.length > 0 && (
+        <div className="kv" data-solver-field="gcs-conflict-fixes">
+          1-drop fixes<b>{gcsDiagnostics.singleRemovalFixes.join(', ')}</b>
+        </div>
+      )}
     </>}
   </details>;
 }
