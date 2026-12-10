@@ -2120,3 +2120,10 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  computeKelsallBankRecovery,
+  analyzeFlotationBankKelsall,
+  type FlotationBankInput,
+  type FlotationCellStageResult,
+  type FlotationBankResult,
+} from './analysis/flotation-bank-kelsall-kinetics.js';
