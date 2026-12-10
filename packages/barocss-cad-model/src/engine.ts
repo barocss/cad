@@ -54,8 +54,17 @@ export {
 } from './engine/parameterUsages';
 export {
   PARAMETER_NAME,
-  setParameterExpression,
+  addParameters,
   applyParameterBatch,
+  parameterUses,
+  referencesRenamed,
+  removeDrivenDimension,
+  removeParameter,
+  renameDrivenDimension,
+  renameParameter,
+  setDrivenDimension,
+  setParameterExpression,
+  withParameters,
 } from './engine/parameters';
 export {
   isReservedParameterIdentifier,
@@ -92,3 +101,29 @@ export { BRIEF_FIELDS, type Brief, type BriefKey } from './engine/schema/brief';
 export type { FriendlyError } from './engine/errors';
 export { finiteBinary64Integer } from './engine/binary64';
 export { stepLengthUnit } from './engine/stepUnits';
+export { flatFaceOf, hostOf, splitPart } from './engine/occurrences';
+export { withInspectionViews } from './engine/inspectionViews';
+export {
+  evaluateDrivenDimensionsFromBodies,
+  type DrivenBodyInput,
+  type DrivenDimensionEntry,
+  type ParameterUsage,
+} from './engine/drivenDimensions';
+export { editBearingRows } from './engine/bearings';
+export { editConnectorRows } from './engine/connectors';
+export { editDriveRows } from './engine/drives';
+export { editORingRows } from './engine/orings';
+export { editRingRows } from './engine/rings';
+export {
+  clampPlaceOnFacePoint,
+  computePlaceOnFaceFrame,
+  matVec3,
+  placeOnFaceRotation,
+  safeUnit,
+  sampleMeshSurfaceHit,
+  type SurfaceCandidate,
+  type SurfaceRayHit,
+} from './engine/placeOnFace';
+export { circularPatternOverlapDiagnostic } from './engine/circularPatternSpan';
+export { resolveSkeletons } from './frames/skeleton';
+export type { Mat3 } from './util/rotation';

@@ -687,7 +687,8 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       .map(x => {
         const clean = x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x;
         if ('offsetOf' in clean) {
-          const { offsetOf: _drop, ...rest } = clean;
+          const rest = { ...clean };
+          delete (rest as { offsetOf?: unknown }).offsetOf;
           return rest as SketchShape;
         }
         return clean;

@@ -329,6 +329,7 @@ export class GpuRenderer implements ViewRenderer {
     let viewer: Viewer | undefined;
     try {
       viewer = await createViewer(canvas, { controls: false, camera: { up: [0, 0, 1] }, pixelRatio: viewportPixelRatio(), onRequestRender: () => host.request(),
+        // eslint-disable-next-line no-console -- WebGPU runtime error surface
         onError: message => { recovery.report(message); console.error('[barocss viewer]', message); } });
       recovery.attach(viewer);
       viewer.outlineWidth = SELECTION_OUTLINE_WIDTH;

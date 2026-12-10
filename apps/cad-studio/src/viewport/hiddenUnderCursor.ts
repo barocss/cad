@@ -1,6 +1,6 @@
 import { invert } from '@barocss/gpu/viewer';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine';
 import type { InstanceItem, PeekHiddenTarget } from './viewportSceneShared';
 
 export interface HiddenCursorCandidateInstance extends Pick<InstanceItem, 'id' | 'looks'> {

@@ -1,6 +1,6 @@
 import { encodeBinaryStl, readStl } from '@barocss/cad';
 import type { BodyResult } from '@barocss/cad-model/engine';
-import { MM_PER_INCH } from '@barocss/cad-model/util/units';
+import { MM_PER_INCH } from '@barocss/cad-model/doc';
 
 export type StlQualityPreset = 'automatic' | '8' | '16' | '32';
 export type StlExportFormat = 'binary' | 'ascii-named-faces';

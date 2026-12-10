@@ -5,7 +5,6 @@ import type { ScreenBox } from './sketchConstraintMarkLayout';
 import {
   dimSupportsParameters,
   fixedNumericCalloutParameterRefusal,
-  formatModelDimNumber,
   type ModelSketchDimCallout,
 } from '../viewport/modelSketchDimensions';
 import {

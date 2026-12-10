@@ -87,7 +87,14 @@ export * from './app/pipingHvacStress';
 export * from './app/openCadScriptingStress';
 export * from './app/compositePlyDrapingStress';
 export * from './app/parametricShowcaseModels';
-export { awaitingPlaceOnFaceTarget, PLACE_ON_FACE } from './app/placeOnFaceCommand';
+export {
+  awaitingPlaceOnFaceTarget,
+  hasPlaceOnFaceTarget,
+  PLACE_ON_FACE,
+  placeOnFaceSourceFrame,
+  placeOnFaceSpinStep,
+  placeOnFaceValuesFromHit,
+} from './app/placeOnFaceCommand';
 export { awaitingExtrudeEndFace, EXTRUDE_END_FACE_EDIT, isExtrudeToFace } from './app/extrudeEndFacePick';
 export { awaitingOffsetPlane, isReferencePlaneEdit } from './app/offsetPlanePick';
 export { awaitingRevolveAxis, REVOLVE_AXIS_EDIT } from './app/revolveAxisEdit';

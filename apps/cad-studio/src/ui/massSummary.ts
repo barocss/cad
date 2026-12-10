@@ -1,7 +1,7 @@
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { bodyMaterialOf, bodyName, lookOf } from '@barocss/cad-model/app/bodies';
-import { bodyMass, combined } from '@barocss/cad-model/app/mass';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import { bodyMaterialOf, bodyName, lookOf } from '@barocss/cad-model/app';
+import { bodyMass, combined } from '@barocss/cad-model/app';
 import { bodyTopologyLabel } from './bodyTopologyLabel';
 
 export type MassExclusionReason =

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import type { Command, Ctx, Selection } from '@barocss/cad-model/app/commands';
+import type { Command, Ctx, Selection } from '@barocss/cad-model/app';
 import { emptySel } from '../app/studioConstants';
 import type { PickFilter } from '../app/useStudioPreferences';
 import type { DragSelectMode } from '../viewport/lassoSelection';

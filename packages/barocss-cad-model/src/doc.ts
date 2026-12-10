@@ -15,3 +15,6 @@ export * from './util/digest';
 export * from './util/revision';
 export { writeZip, type ZipEntry } from './io/zip';
 export type * from './doc/kicadPcbTypes';
+export { dimNumber, type Dim } from './doc/dim';
+export { featureLabel } from './doc/labels';
+export { MM_PER_INCH } from './util/units';

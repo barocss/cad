@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
 import { threadLines, threadsOf } from '@barocss/cad-model/app/threads';
-import type { ModelNode, PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { ModelNode, PartInstance, StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
-import { hostOf } from '@barocss/cad-model/engine/occurrences';
+import { hostOf } from '@barocss/cad-model/engine';
 import { nestedBodyIndexes } from '../assembly/nestedSelection';
 import { FADED } from '../viewport/displayPolicy';
 import type { InstanceRenderLook, InstanceRenderLooks } from '../viewport/instanceLook';

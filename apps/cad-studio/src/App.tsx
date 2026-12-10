@@ -15,7 +15,6 @@ import { countRender, onBlockRender } from './devRenders';
 import { ChatColumn } from './layout/ChatColumn';
 import { Dock } from './layout/Dock';
 import { PreviewSection } from './layout/PreviewSection';
-import { CHAT_STRIP } from './layout/useLayout';
 import { createStudioStore, StudioStoreProvider } from './state/store';
 import { useVariantExplorer } from './state/useVariantExplorer';
 import { indexedDbBlobStore } from './ui/blobStore';
@@ -74,7 +73,7 @@ function StudioShell() {
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
     robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, navigationPreferences, mouseGesturePreferences, spacePanActive, spacePanProps, setOrtho, setToast,
     selectSketchTool, toggleSketchConstruction, lastRepeatableTarget, invokeGestureCommand, gestureSlotAvailability,
-    sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
+    sectionLiveView, viewDisplay, setViewBackend, modelSelection,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles,
     modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim, effectiveParameters, shownDoc,
@@ -109,7 +108,7 @@ function StudioShell() {
     observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval,
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, saveAcceptanceScope,
     reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies, setChatPreviewDoc,
-    chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt, toast, recovery, recoveryActions, workerFailure,
+    chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt, toast, recoveryActions, workerFailure,
   } = c;
   const mcpSelection = useMemo(() => ({
     fileName,

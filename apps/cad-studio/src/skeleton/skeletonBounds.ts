@@ -1,9 +1,9 @@
-import { dimNumber, type Dim } from '@barocss/cad-model/doc/dim';
-import { featureLabel } from '@barocss/cad-model/doc/labels';
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { featureId } from '@barocss/cad-model/engine/ids';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import { resolveSkeletons } from '@barocss/cad-model/frames/skeleton';
+import { dimNumber, type Dim } from '@barocss/cad-model/doc';
+import { featureLabel } from '@barocss/cad-model/doc';
+import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { featureId } from '@barocss/cad-model/doc';
+import type { Vec3 } from '@barocss/cad-model/engine';
+import { resolveSkeletons } from '@barocss/cad-model/engine';
 
 export type SkeletonNode = Extract<ModelNode, { kind: 'skeleton' }>;
 export type BoundingBox3 = { min: Vec3; max: Vec3 };

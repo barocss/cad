@@ -1,5 +1,5 @@
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { DisplayEdge, DisplayFace, DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { DisplayEdge, DisplayFace, DisplayMesh, Vec3 } from '@barocss/cad-model/engine';
 import {
   rayInLocalSpace,
   rayIntersectsAabb,

@@ -1,9 +1,9 @@
 import { refOf } from '@barocss/cad-model/app/bodyRef';
-import { bodyBounds } from '@barocss/cad-model/engine/bounds';
-import { withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { bodyBounds } from '@barocss/cad-model/doc';
+import { withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { friendlyCause, type FriendlyError } from '@barocss/cad-model/engine/errors';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import { bodyKeyFor } from '@barocss/cad-model/doc';
 import type { VolumeReply } from '../engine/client';
 
 interface Pair { a: string; b: string }

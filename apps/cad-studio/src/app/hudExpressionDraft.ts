@@ -1,4 +1,4 @@
-import { shownFields } from '@barocss/cad-model/app/commands';
+import { shownFields } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { extrudeJoinContext, type Active, type HudExpressionDraft } from './commandState';
 import { evaluateInlineFieldInput, unitKindForFieldMeta } from './inlineDimensionHelper';

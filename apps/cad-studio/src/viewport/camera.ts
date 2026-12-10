@@ -113,7 +113,7 @@ export class OrbitCamera {
 
   private setOrientationQuat(q: Quat): void {
     this.q = normQuat(q);
-    const { forward, right, up } = quatToBasis(this.q);
+    const { forward, up } = quatToBasis(this.q);
     const radial: Vec3 = [-forward[0], -forward[1], -forward[2]];
     this.pitch = Math.asin(Math.max(-1, Math.min(1, radial[2])));
     if (Math.hypot(radial[0], radial[1]) > 1e-6) this.yaw = Math.atan2(radial[1], radial[0]);

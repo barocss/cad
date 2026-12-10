@@ -1,9 +1,9 @@
-import type { FaceSel } from '@barocss/cad-model/app/commands';
-import { BASE, type FaceTable, type MateRef } from '@barocss/cad-model/assembly/mates';
-import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { flatFaceOf, hostOf, splitPart } from '@barocss/cad-model/engine/occurrences';
-import { placementOf } from '@barocss/cad-model/engine/placement';
+import type { FaceSel } from '@barocss/cad-model/app';
+import { BASE, type FaceTable, type MateRef } from '@barocss/cad-model/assembly';
+import type { PartInstance, StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import { flatFaceOf, hostOf, splitPart } from '@barocss/cad-model/engine';
+import { placementOf } from '@barocss/cad-model/engine';
 import { viewportInstanceSelection, type PlacedEntry } from '../assembly/nestedSelection';
 import type { StepConnection } from './assemblySteps';
 

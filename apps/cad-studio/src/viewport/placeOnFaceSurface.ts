@@ -6,8 +6,8 @@ import {
   hasPlaceOnFaceTarget,
   PLACE_ON_FACE,
   placeOnFaceSourceFrame,
-} from '@barocss/cad-model/app/placeOnFaceCommand';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+} from '@barocss/cad-model/app';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import {
   clampPlaceOnFacePoint,
   computePlaceOnFaceFrame,
@@ -17,10 +17,10 @@ import {
   sampleMeshSurfaceHit,
   type SurfaceCandidate,
   type SurfaceRayHit,
-} from '@barocss/cad-model/engine/placeOnFace';
-import { placementOf } from '@barocss/cad-model/engine/placement';
-import type { Mat3 } from '@barocss/cad-model/util/rotation';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+} from '@barocss/cad-model/engine';
+import { placementOf } from '@barocss/cad-model/engine';
+import type { Mat3 } from '@barocss/cad-model/engine';
+import type { Vec3 } from '@barocss/cad-model/engine';
 import type { Active } from '../app/commandState';
 import { poseMatrix } from './instancePose';
 

@@ -1,12 +1,12 @@
-import type { Command } from '@barocss/cad-model/app/commands';
-import { BASE, KIND_LABEL, type FaceTable, type Mate, type MateRef, type Problem } from '@barocss/cad-model/assembly/mates';
-import type { AssemblyStep, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { hostOf } from '@barocss/cad-model/engine/occurrences';
+import type { Command } from '@barocss/cad-model/app';
+import { BASE, KIND_LABEL, type FaceTable, type Mate, type MateRef, type Problem } from '@barocss/cad-model/assembly';
+import type { AssemblyStep, StudioDoc } from '@barocss/cad-model/doc';
+import { hostOf } from '@barocss/cad-model/engine';
 import type { RenderCamera } from '@barocss/cad-model/engine/render';
 import {
   isSameOrAncestorRef, refsOverlap, resolveOccurrence, stepCoveringOccurrence,
   stepOfOccurrence, stepStateOf, stepsOf, type StepState,
-} from '@barocss/cad-model/assembly/steps';
+} from '@barocss/cad-model/assembly';
 import { OrbitCamera } from '../viewport/camera';
 import { singleNested, singleTop } from '../assembly/nestedSelection';
 

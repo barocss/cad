@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import type { DrivenDimensionSpec, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { setDrivenDimension } from '@barocss/cad-model/engine/parameters';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { DrivenDimensionSpec, StudioDoc } from '@barocss/cad-model/doc';
+import { setDrivenDimension } from '@barocss/cad-model/engine';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import type { ProjectStore } from '../storage/store';
 import { measurementLineFor, type useLiveMeasurement } from '../state/useLiveMeasurement';
 import { usePinnedFaceReadout, usePinnedFaceSession } from '../state/usePinnedFaceMeasurement';

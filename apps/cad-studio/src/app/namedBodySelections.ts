@@ -1,11 +1,11 @@
 // #1638: Strict stable-key resolution for persisted named body selections in CAD Studio.
 // Recall never mutates geometry, visibility, camera, or feature history, never unhides hidden bodies,
 // and never substitutes a renamed or newly added body that happens to share a display name.
-import { lookOf } from '@barocss/cad-model/app/bodies';
+import { lookOf } from '@barocss/cad-model/app';
 import type { NamedBodySelection } from '@barocss/cad-model/engine';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import { bodyKeyFor } from '@barocss/cad-model/doc';
 
 export interface NamedBodySelectionResolution {
   readonly resolvedIndices: number[];

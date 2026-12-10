@@ -1,6 +1,6 @@
-import type { Selection } from '@barocss/cad-model/app/commands';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { Selection } from '@barocss/cad-model/app';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import type { Vec3 } from '@barocss/cad-model/engine';
 import type { EdgeRef, FaceRef } from './renderer';
 import { bodyEntirelyBehindEye } from './boxSelectionDepth';
 import { transformPoint } from './hiddenUnderCursor';

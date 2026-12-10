@@ -21,6 +21,7 @@ export class ViewportErrorBoundary extends Component<ViewportErrorBoundaryProps,
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
+    // eslint-disable-next-line no-console -- error boundary diagnostic log
     console.error('Viewport render error caught by ViewportErrorBoundary:', error, info);
     this.props.onError?.(error, info);
   }
