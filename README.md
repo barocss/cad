@@ -26,16 +26,36 @@ pnpm dev
 
 ## Workspace packages
 
+### Core kernel & domain modules
+
+`@barocss/cad` is the pure-TypeScript B-rep/NURBS kernel. Domain-specific fabrication, mechanical hardware, engineering simulation, and 3D engine adapters are split into zero-cross-coupling sibling packages that plug into `@barocss/cad` via `PartOperationRegistry`:
+
+```text
+@barocss/cad (Core B-rep / NURBS / Boolean / Surface / Thread kernel + PartOperationRegistry)
+ ├── @barocss/cad-frames       Structural frames, weldments, section tables, gussets/beads & cut lists
+ ├── @barocss/cad-sheet        Sheet metal (flanges, hems, jogs, forming), K-factor flat DXF, nesting & joinery
+ ├── @barocss/cad-parts        Gears, drives, shafts, bearings, springs, cams, O-rings, hardware & ISO 286 fits
+ ├── @barocss/cad-cae          FEA, thermal/CFD, 3/5-axis CAM, DFM, mold, tolerance, robotics & multiphysics (140+ modules)
+ ├── @barocss/cad-interop      Three.js / Babylon.js / Pixi3D adapters, GLB/packet codecs, KiCad PCB & STEP healing
+ └── @barocss/cad-projection   Deterministic 2D HLR vector SVG & CPU PNG technical drawing projection
+```
+
 | Package | Use it to |
 | --- | --- |
-| [`@barocss/cad`](packages/barocss-cad) | Build and inspect exact B-rep & NURBS solids, mass properties, and STEP/IGES/STL/DXF exchange files. |
+| [`@barocss/cad`](packages/barocss-cad) | Build and inspect exact B-rep & NURBS solids, surfaces, mass properties, and STEP/IGES/STL/DXF exchange files. |
+| [`@barocss/cad-frames`](packages/barocss-cad-frames) | Model structural frames, weldments, standard profile tables, gussets, end caps, weld beads, hardware, and CSV cut lists. |
+| [`@barocss/cad-sheet`](packages/barocss-cad-sheet) | Design sheet-metal enclosures (flanges, hems, jogs, louvers, forming), unfold exact K-factor flat-pattern DXFs, nest blanks, and cut CNC joinery. |
+| [`@barocss/cad-parts`](packages/barocss-cad-parts) | Generate standard mechanical parts (involute gears, belt/chain drives, shafts, bearings, springs, cams, O-rings, flanges, knobs, handwheels, eye bolts) and verify ISO 286 fits. |
+| [`@barocss/cad-cae`](packages/barocss-cad-cae) | Run FEA, thermal/CFD, 3-axis & 5-axis CAM, DFM/cost, mold design, tolerance stack-up, robotics IK, mechanical design accelerators, structural codes, manufacturing physics, and multiphysics solvers. |
+| [`@barocss/cad-interop`](packages/barocss-cad-interop) | Adapt CAD geometry to Three.js, Babylon.js, or Pixi3D, export GLB/binary transport packets, import KiCad PCBs, process point clouds, and heal STEP imports. |
 | [`@barocss/cad-projection`](packages/barocss-cad-projection) | Project solids, curves, trimmed surfaces, and meshes into deterministic SVG vectors and CPU PNGs without a browser or GPU. |
 | [`@barocss/cad-model`](packages/barocss-cad-model) | Work with editable `.bcad` Studio documents, assemblies, 2D drawings, engineering checks, and 132 agent actions. |
 | [`@barocss/cad-react`](packages/barocss-cad-react) | Compose CAD geometry declaratively in JSX and embed `<CadViewport />` & `<CadDrawing />` via `@barocss/cad-react/sdk`. |
 | [`@barocss/cad-worker`](packages/barocss-cad-worker) | Run off-main-thread B-rep evaluation and parallel Generative Variant Explorer worker pools. |
-| [`@barocss/cad-interop`](packages/barocss-cad-interop) | Load native assets, adapt geometry to other renderers, and export GLB previews. |
-| [`@barocss/gpu`](packages/barocss-gpu) | Render PBR scenes, shadows, and DFM compute analyses with WebGPU. |
+| [`@barocss/cad-cli`](packages/barocss-cad-cli) | Run headless CLI commands for `.bcad` inspection, export, and automation. |
+| [`@barocss/gpu`](packages/barocss-gpu) | Render PBR scenes, MatCap shading, shadows, and DFM compute analyses with WebGPU. |
 | [`@barocss/viewer`](packages/barocss-viewer) | Embed a framework-agnostic CAD review canvas with selection, inspection, and review snapshots. |
+| [`@barocss/studio-ui`](packages/barocss-studio-ui) | Shared accessible Studio UI primitives, menus, popovers, and overlays. |
 | [`@barocss/physics`](packages/barocss-physics) | Run bounded fixed-step engineering physics checks. |
 
 ## Model a part in TypeScript
