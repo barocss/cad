@@ -250,6 +250,17 @@ const mcpLiveBridge: Plugin = {
 // both the main bundle and every worker bundle.
 const workspaceTreeshake = true;
 
+const CODE_SPLIT_GROUPS = [
+  { name: 'vendor-react', test: /node_modules\/(?:react|react-dom|scheduler)\//, priority: 40 },
+  { name: 'vendor-radix', test: /node_modules\/(?:@radix-ui|cmdk|react-resizable-panels|react-remove-scroll|use-sidecar|aria-hidden|floating-ui)\//, priority: 35 },
+  { name: 'vendor-ai', test: /node_modules\/(?:ai|@ai-sdk|swr)\//, priority: 30 },
+  { name: 'vendor-icons', test: /node_modules\/lucide-react\//, priority: 25 },
+  { name: 'vendor-zod', test: /node_modules\/zod\//, priority: 20 },
+  { name: 'cad-gpu', test: /packages\/barocss-gpu\//, priority: 15 },
+];
+
+const EAGER_PRELOAD_ALLOWLIST = /^(?:assets\/)?(?:index|vendor-react|vendor-radix|vendor-icons|cad-gpu|rolldown-runtime)-/;
+
 export default defineConfig({
   base: process.env.VITE_BASE || '/',
   // (G12b: Tailwind v4 for the shadcn/ui components; `@/` is src/, as components.json has it.)
@@ -261,8 +272,23 @@ export default defineConfig({
   preview: { proxy: { '/api/chat': chat } },
   build: {
     target: 'es2022', outDir: 'dist',
+    chunkSizeWarningLimit: 1200,
+    modulePreload: {
+      polyfill: true,
+      resolveDependencies: (_filename, deps, { hostType }) => (
+        hostType === 'html'
+          ? deps.filter(dep => EAGER_PRELOAD_ALLOWLIST.test(dep))
+          : deps
+      ),
+    },
     rolldownOptions: {
       treeshake: workspaceTreeshake,
+      output: {
+        codeSplitting: {
+          minSize: 24_000,
+          groups: CODE_SPLIT_GROUPS,
+        },
+      },
       onwarn(warning, defaultHandler) {
         // Suppress harmless third-party React Server Components `"use client"` directives from Radix/SWR in client bundles.
         if (warning.code === 'MODULE_LEVEL_DIRECTIVE' && /use client/i.test(warning.message)) return;
