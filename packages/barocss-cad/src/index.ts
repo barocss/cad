@@ -2120,3 +2120,13 @@ export {
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
 } from './io/hybrid-reverse-engineering.js';
+export {
+  GAMMA_SHIELD_DATA,
+  computeTaylorBuildupFactor,
+  analyzeNuclearGammaShielding,
+  type GammaShieldMaterial,
+  type GammaEnergyPresetKey,
+  type GammaShieldCrossSection,
+  type NuclearGammaShieldingInput,
+  type NuclearGammaShieldingResult,
+} from './analysis/nuclear-gamma-shielding-buildup.js';
