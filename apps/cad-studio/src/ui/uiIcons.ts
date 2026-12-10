@@ -1,7 +1,7 @@
 // Static generic UI glyphs. Command geometry remains in cadIcons.tsx.
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Bandage, BookOpen, Box, Boxes, BoxSelect, Camera,
-  Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDot,
+  Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDot,
   CircleHelp, Compass, Copy, CopyPlus, Download, Ellipsis, EllipsisVertical, Eraser, Eye,
   EyeOff, FileInput, Focus, FolderOpen, Ghost, Grid2x2, Hand, History, Image,
   Info, LassoSelect, Layers, LibraryBig, Lightbulb, Link, List, ListFilter, LocateFixed, Lock,
@@ -30,6 +30,7 @@ export const UI_ICONS: Readonly<Record<string, LucideIcon>> = {
   chat: MessageSquare,
   check: Check,
   check_circle: CircleCheck,
+  chevron_left: ChevronLeft,
   chevron_right: ChevronRight,
   close: X,
   compare: SplitSquareHorizontal,
