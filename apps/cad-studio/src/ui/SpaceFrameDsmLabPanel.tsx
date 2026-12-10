@@ -1,10 +1,24 @@
 import { useMemo, useState } from 'react';
+import type { AwsWeldElectrodeId } from '@barocss/cad-cae/mechanical';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { InspectorSection, MetricCard, MetricGrid } from '@/components/ui/inspector';
+import {
+  DockTab,
+  DockTabs,
+  InspectorSection,
+  MetricCard,
+  MetricGrid,
+} from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
+import {
+  WELD_ELECTRODE_OPTIONS,
+  WELD_PATTERN_OPTIONS,
+  buildWeldHotspotSvgModel,
+  runAwsWeldGroupCalculation,
+  type WeldPatternKind,
+} from './awsWeldGroupPanelModel';
 import {
   SPACE_FRAME_MATERIAL_OPTIONS,
   SPACE_FRAME_PRESET_OPTIONS,
@@ -23,7 +37,10 @@ export interface SpaceFrameDsmLabPanelProps {
   readonly onCommit: (next: StudioDoc, reset?: boolean) => boolean;
 }
 
+type FrameLabTab = 'space-frame' | 'aws-weld';
+
 export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
+  const [tab, setTab] = useState<FrameLabTab>('space-frame');
   const initialPreset = SPACE_FRAME_PRESET_OPTIONS[0];
   const [presetId, setPresetId] = useState<SpaceFramePresetId>(initialPreset.id);
   const [profileKind, setProfileKind] = useState<SpaceFrameProfileKind>(initialPreset.defaultProfile);
@@ -36,6 +53,16 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
   const [verticalLoadN, setVerticalLoadN] = useState<number>(initialPreset.defaultVerticalLoadN);
   const [lateralLoadN, setLateralLoadN] = useState<number>(initialPreset.defaultLateralLoadN);
   const [includeGravity, setIncludeGravity] = useState<boolean>(true);
+
+  // AWS D1.1 Fillet Weld Group inputs
+  const [weldPattern, setWeldPattern] = useState<WeldPatternKind>('c-channel');
+  const [weldElectrode, setWeldElectrode] = useState<AwsWeldElectrodeId>('E70XX');
+  const [weldWidthMM, setWeldWidthMM] = useState<number>(80);
+  const [weldHeightMM, setWeldHeightMM] = useState<number>(120);
+  const [weldLegMM, setWeldLegMM] = useState<number>(8);
+  const [weldLoadN, setWeldLoadN] = useState<number>(28_000);
+  const [weldEccXMM, setWeldEccXMM] = useState<number>(180);
+  const [weldArmZMM, setWeldArmZMM] = useState<number>(40);
 
   const applyPreset = (nextId: SpaceFramePresetId) => {
     const p = getSpaceFramePreset(nextId);
@@ -93,8 +120,58 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
     );
   }, [evalResult]);
 
+  const weldResult = useMemo(() => {
+    try {
+      return runAwsWeldGroupCalculation({
+        pattern: weldPattern,
+        electrode: weldElectrode,
+        widthMM: weldWidthMM,
+        heightMM: weldHeightMM,
+        legSizeMM: weldLegMM,
+        shearLoadFyN: weldLoadN,
+        eccentricityXMM: weldEccXMM,
+        outOfPlaneArmZMM: weldArmZMM,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    weldPattern,
+    weldElectrode,
+    weldWidthMM,
+    weldHeightMM,
+    weldLegMM,
+    weldLoadN,
+    weldEccXMM,
+    weldArmZMM,
+  ]);
+
+  const weldDiagram = useMemo(() => {
+    if (!weldResult) return null;
+    return buildWeldHotspotSvgModel(weldResult, weldEccXMM);
+  }, [weldResult, weldEccXMM]);
+
   return (
     <div className="flex flex-col gap-3" data-space-frame-dsm-lab="true">
+      <DockTabs>
+        <DockTab
+          active={tab === 'space-frame'}
+          onClick={() => setTab('space-frame')}
+          cadTabId="frame-dsm"
+        >
+          3D Space Frame
+        </DockTab>
+        <DockTab
+          active={tab === 'aws-weld'}
+          onClick={() => setTab('aws-weld')}
+          cadTabId="frame-aws-weld"
+        >
+          AWS D1.1 Weld
+        </DockTab>
+      </DockTabs>
+
+      {tab === 'space-frame' ? (
+        <>
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
           <div className="text-[11px] font-semibold tracking-wide text-[var(--ink)]">
@@ -139,7 +216,7 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
             </NativeSelect>
           </label>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2">
             <label className="flex flex-col gap-1 text-[10px] text-[var(--muted)]">
               Profile Section
               <NativeSelect
@@ -399,6 +476,200 @@ export function SpaceFrameDsmLabPanel(_props: SpaceFrameDsmLabPanelProps) {
             </div>
           </InspectorSection>
         </>
+      )}
+        </>
+      ) : (
+        <div className="flex flex-col gap-2.5" data-aws-weld-group-panel="true">
+          <InspectorSection title="AWS D1.1 Fillet Weld Group">
+            <div className="grid grid-cols-1 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Weld Seam Pattern</span>
+                <NativeSelect
+                  value={weldPattern}
+                  onChange={e => setWeldPattern(e.target.value as WeldPatternKind)}
+                  className="h-7 text-[11px]"
+                >
+                  {WELD_PATTERN_OPTIONS.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>AWS Electrode Grade</span>
+                <NativeSelect
+                  value={weldElectrode}
+                  onChange={e => setWeldElectrode(e.target.value as AwsWeldElectrodeId)}
+                  className="h-7 text-[11px]"
+                >
+                  {WELD_ELECTRODE_OPTIONS.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Width b (mm)</span>
+                <Input
+                  type="number"
+                  min="20"
+                  step="10"
+                  value={weldWidthMM}
+                  onChange={e => setWeldWidthMM(Math.max(20, Number(e.target.value) || 60))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Height d (mm)</span>
+                <Input
+                  type="number"
+                  min="20"
+                  step="10"
+                  value={weldHeightMM}
+                  onChange={e => setWeldHeightMM(Math.max(20, Number(e.target.value) || 100))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Leg h (mm)</span>
+                <Input
+                  type="number"
+                  min="3"
+                  max="25"
+                  step="1"
+                  value={weldLegMM}
+                  onChange={e => setWeldLegMM(Math.max(3, Number(e.target.value) || 6))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Load Fy (N)</span>
+                <Input
+                  type="number"
+                  min="500"
+                  step="2000"
+                  value={weldLoadN}
+                  onChange={e => setWeldLoadN(Math.max(500, Number(e.target.value) || 10_000))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Ecc. e_x (mm)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  step="20"
+                  value={weldEccXMM}
+                  onChange={e => setWeldEccXMM(Math.max(0, Number(e.target.value) || 0))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-muted-foreground">
+                <span>Arm e_z (mm)</span>
+                <Input
+                  type="number"
+                  min="0"
+                  step="10"
+                  value={weldArmZMM}
+                  onChange={e => setWeldArmZMM(Math.max(0, Number(e.target.value) || 0))}
+                  className="h-6 px-1.5 font-mono text-[11px]"
+                />
+              </label>
+            </div>
+          </InspectorSection>
+
+          {weldResult && weldDiagram && (
+            <>
+              <InspectorSection title="Weld Group Hotspot Map">
+                <div className="rounded-md border border-[var(--line-soft)] bg-[var(--panel-2)] p-2">
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--muted)]">
+                    <span>Seams (Cobalt) · Critical Hotspot (Red)</span>
+                    <span className="font-mono text-[var(--ink)]">{weldResult.criticalSegmentId}</span>
+                  </div>
+                  <svg
+                    viewBox={`0 0 ${weldDiagram.width} ${weldDiagram.height}`}
+                    className="h-[128px] w-full"
+                    role="img"
+                    aria-label="AWS D1.1 fillet weld hotspot diagram"
+                  >
+                    <line
+                      x1={weldDiagram.centroidX}
+                      y1={weldDiagram.centroidY}
+                      x2={weldDiagram.loadX}
+                      y2={weldDiagram.loadY}
+                      stroke="var(--muted)"
+                      strokeDasharray="3 2"
+                      strokeOpacity={0.5}
+                      strokeWidth={1.1}
+                    />
+                    {weldDiagram.segments.map(s => (
+                      <line
+                        key={s.id}
+                        x1={s.x1}
+                        y1={s.y1}
+                        x2={s.x2}
+                        y2={s.y2}
+                        stroke={s.critical ? '#ef4444' : 'var(--accent)'}
+                        strokeWidth={s.critical ? 3.2 : 2.2}
+                        strokeLinecap="round"
+                      />
+                    ))}
+                    <circle cx={weldDiagram.centroidX} cy={weldDiagram.centroidY} r={3} fill="var(--ink)" fillOpacity={0.7} />
+                    <circle cx={weldDiagram.hotX} cy={weldDiagram.hotY} r={4.2} fill="#ef4444" />
+                    <circle cx={weldDiagram.loadX} cy={weldDiagram.loadY} r={3} fill="#34d399" />
+                  </svg>
+                </div>
+              </InspectorSection>
+
+              <InspectorSection
+                title="Throat Stress &amp; Minimum Leg Size"
+                meta={
+                  <Badge
+                    variant={weldResult.passesAwsCheck ? 'secondary' : 'destructive'}
+                    className="font-mono text-[10px]"
+                  >
+                    {weldResult.passesAwsCheck
+                      ? `AWS PASS (${weldResult.awsSafetyFactor.toFixed(2)}×)`
+                      : 'UNDERSIZED'}
+                  </Badge>
+                }
+              >
+                <MetricGrid>
+                  <MetricCard
+                    label="Peak Throat τ"
+                    value={`${weldResult.maxThroatStressMPa.toFixed(1)} MPa`}
+                  />
+                  <MetricCard
+                    label="AWS Allow τ_all"
+                    value={`${weldResult.awsAllowableShearMPa.toFixed(1)} MPa`}
+                  />
+                  <MetricCard
+                    label="Min Required Leg h"
+                    value={`${weldResult.requiredMinLegSizeMM.toFixed(2)} mm`}
+                  />
+                  <MetricCard
+                    label="Effective Throat te"
+                    value={`${weldResult.effectiveThroatMM.toFixed(2)} mm`}
+                  />
+                  <MetricCard
+                    label="Peak Flow / Weld L"
+                    value={`${weldResult.maxForceFlowNPerMM.toFixed(0)} N/mm · ${weldResult.section.totalWeldLengthMM.toFixed(0)} mm`}
+                    wide
+                  />
+                </MetricGrid>
+              </InspectorSection>
+            </>
+          )}
+        </div>
       )}
     </div>
   );
