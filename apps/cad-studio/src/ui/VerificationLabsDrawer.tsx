@@ -86,6 +86,9 @@ const OpticsPhotonicsLabPanel = lazy(() =>
 const PrecisionDrivesLabPanel = lazy(() =>
   import('./PrecisionDrivesLabPanel').then(m => ({ default: m.PrecisionDrivesLabPanel })),
 );
+const PowerVacuumLabPanel = lazy(() =>
+  import('./PowerVacuumLabPanel').then(m => ({ default: m.PowerVacuumLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -199,6 +202,7 @@ export type VerificationLabId =
   | 'contact-springs'
   | 'optics-photonics'
   | 'precision-drives'
+  | 'power-vacuum'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -259,6 +263,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'contact-springs', label: 'Contact & Springs', category: 'simulation' },
   { id: 'optics-photonics', label: 'Optics & Photonics', category: 'simulation' },
   { id: 'precision-drives', label: 'Precision Drives', category: 'simulation' },
+  { id: 'power-vacuum', label: 'Power & Vacuum', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -450,6 +455,9 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               )}
               {activeLab === 'precision-drives' && (
                 <PrecisionDrivesLabPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'power-vacuum' && (
+                <PowerVacuumLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
