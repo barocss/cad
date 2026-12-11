@@ -85,7 +85,7 @@ import type { DisplayEdge } from '../engine/mesh';
 import { centreOf, oneBody, refOf, selectedBodies } from './bodyRef';
 import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { roundFaceAxis } from './measure';
-import { qualifyDraftFaces, smartHoleCenter2D } from './commandQualification';
+import { clampThinWallEdgeSize, qualifyDraftFaces, smartHoleCenter2D, thinWallThicknessOf } from './commandQualification';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
 import { isHollowed, planLattice, type TpmsKind } from '../print/lattice';
@@ -792,8 +792,8 @@ const LATTICE_FIELDS: readonly Field[] = [
 
 const FACE_FILLET_DEFAULTS: Values = { r: 2 };
 const FULL_ROUND_DEFAULTS: Values = { along: 'auto' };
-const CHAMFER_DEFAULTS: Values = { profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', overflow: 'none' };
-const FILLET_DEFAULTS: Values = { radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no', overflow: 'none' };
+const CHAMFER_DEFAULTS: Values = Object.freeze({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', overflow: 'none' });
+const FILLET_DEFAULTS: Values = Object.freeze({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no', overflow: 'none' });
 const CONVERT_MESH_TO_CAD_DEFAULTS: Values = { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' };
 const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count: 3 };
 const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
@@ -1627,7 +1627,16 @@ const allCommands: Command[] = [
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
     fields: (_ctx, values) => (values?.profile === 'two-distance' ? CHAMFER_TWO_DIST_FIELDS : CHAMFER_EQUAL_FIELDS),
-    defaults: () => CHAMFER_DEFAULTS,
+    defaults: ctx => {
+      const sel = edgesOfOneBody(ctx);
+      if (!sel) return CHAMFER_DEFAULTS;
+      const t = thinWallThicknessOf(ctx.doc, refOf(sel.body));
+      const d = clampThinWallEdgeSize(Number(CHAMFER_DEFAULTS.distance), t);
+      if (d === Number(CHAMFER_DEFAULTS.distance)) return CHAMFER_DEFAULTS;
+      const rawD2 = t !== null ? Math.round(t * 0.45 * 10) / 10 : Number(CHAMFER_DEFAULTS.distance2);
+      const d2 = t !== null ? Math.min(Number(CHAMFER_DEFAULTS.distance2), rawD2 >= d && 2 * rawD2 < t ? rawD2 : d) : Number(CHAMFER_DEFAULTS.distance2);
+      return { ...CHAMFER_DEFAULTS, distance: d, distance2: d2 };
+    },
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
     build: (ctx, v) => {
@@ -1683,7 +1692,14 @@ const allCommands: Command[] = [
         ...FILLET_TAIL_FIELDS,
       ];
     },
-    defaults: () => FILLET_DEFAULTS,
+    defaults: ctx => {
+      const sel = edgesOfOneBody(ctx);
+      if (!sel) return FILLET_DEFAULTS;
+      const t = thinWallThicknessOf(ctx.doc, refOf(sel.body));
+      const r = clampThinWallEdgeSize(Number(FILLET_DEFAULTS.radius), t);
+      if (r === Number(FILLET_DEFAULTS.radius)) return FILLET_DEFAULTS;
+      return { ...FILLET_DEFAULTS, radius: r, stationRadius: r, station2Radius: r };
+    },
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'radius', Number(v.radius), 'fillet',
       Number(v.endRadius ?? 0) === 0 && (!v.stationMode || v.stationMode === 'ends') && (!v.shape || v.shape === 'circular')),

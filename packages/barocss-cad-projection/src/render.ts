@@ -1,4 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
+import { isBreakLineEdge } from './break-view.js';
 import { compactCoord, compactDecimalsForScale, compactFillPolygons } from './compact-fills.js';
 import { curvePoints, validateCurve } from './curves.js';
 import {
@@ -166,6 +167,7 @@ function edgeFacesAttribute(edge: ProjectedEdge, local: string): string | undefi
 }
 
 function edgeKindAttribute(edge: ProjectedEdge): string {
+  if (isBreakLineEdge(edge)) return 'break-line';
   if (edge.faceGuide) return 'face-guide';
   if (edge.tangent) return 'tangent';
   return edge.kind;
@@ -284,7 +286,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
         if (!visible && options.hiddenLines !== true) continue;
         const ink = (visible ? inkOrder(built.projection.edges) : built.projection.edges)
           .flatMap(edge => inkCurves(edge, visible, guides).map(curve =>
-            `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`))
+            `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : visible && isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"' : ''}>${curveSvg(curve)}</g>`))
           .join('');
         dPaths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
       }
@@ -316,7 +318,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     let paths = '';
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
-      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
+      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : visible && isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
     const callouts = calloutsByView.get(cell.id)?.join('') ?? '';

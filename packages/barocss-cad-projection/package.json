@@ -33,6 +33,10 @@
       "types": "./src/detail.ts",
       "import": "./src/detail.ts"
     },
+    "./break-view": {
+      "types": "./src/break-view.ts",
+      "import": "./src/break-view.ts"
+    },
     "./diff": {
       "types": "./src/diff.ts",
       "import": "./src/diff.ts"
@@ -132,6 +136,10 @@
       "./detail": {
         "types": "./dist/detail.d.ts",
         "import": "./dist/detail.js"
+      },
+      "./break-view": {
+        "types": "./dist/break-view.d.ts",
+        "import": "./dist/break-view.js"
       },
       "./diff": {
         "types": "./dist/diff.d.ts",

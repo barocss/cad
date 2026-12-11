@@ -1,4 +1,5 @@
 import { dxfHatchLines, type BrepProjection, type ProjectedCurve, type ProjectedEdge } from '@barocss/cad';
+import { isBreakLineEdge } from './break-view.js';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
@@ -98,6 +99,7 @@ const PDF_COLORS = Object.freeze({
   dim: Object.freeze({ r: 0.1, g: 0.34, b: 0.24 }),
   hatch: Object.freeze({ r: 0.34, g: 0.38, b: 0.44 }),
   faceGuide: Object.freeze({ r: 0.62, g: 0.66, b: 0.72 }),
+  breakLine: Object.freeze({ r: 0.2, g: 0.25, b: 0.33 }),
   cellFrame: Object.freeze({ r: 0.82, g: 0.85, b: 0.89 }),
   titleBg: Object.freeze({ r: 0.96, g: 0.97, b: 0.98 }),
   labelText: Object.freeze({ r: 0.22, g: 0.26, b: 0.32 }),
@@ -122,6 +124,7 @@ const PDF_LINE_WIDTHS_MM = Object.freeze({
   dim: 0.18,
   hatch: 0.15,
   faceGuide: 0.15,
+  breakLine: 0.18,
   cellFrame: 0.15,
 });
 
@@ -1254,10 +1257,23 @@ function buildDrawingPdfContent(
     // 2e. Visible outline edges (crisp solid dark ink)
     stream.setStroke(PDF_COLORS.visible, PDF_LINE_WIDTHS_MM.visible);
     for (const edge of orderedEdges) {
-      if (edge.faceGuide) continue;
+      if (edge.faceGuide || isBreakLineEdge(edge)) continue;
       for (const piece of edge.pieces) {
         if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
           visiblePaths++;
+        }
+      }
+    }
+
+    // 2e2. Break-view cut lines (thin crisp ISO 128-24 stroke)
+    const breakEdges = orderedEdges.filter(e => isBreakLineEdge(e));
+    if (breakEdges.length) {
+      stream.setStroke(PDF_COLORS.breakLine, PDF_LINE_WIDTHS_MM.breakLine);
+      for (const edge of breakEdges) {
+        for (const piece of edge.pieces) {
+          if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
+            visiblePaths++;
+          }
         }
       }
     }
