@@ -143,7 +143,10 @@ test('R10.1 typed refusals: TANGENT_FACES, RADIUS_EXCEEDS_FACE (planes, translat
   // (NOT_ANALYTIC_PAIR's cases — two crossing rods' saddle, an oblique groove's rim — are built since by the rolling ball,
   // R10.2a and R10.2b, D89 and D90: test/r10-2.test.mjs and r10-2b.test.mjs.)
   assert.throws(() => evaluateCadPart(D([...rodOnPlate, { id: 'f', kind: 'chamfer', target: 'u', edges: [junction], distance: 1 }])), e => (e.details?.category ?? e.code) === 'CAPABILITY' && /chamfers along horizontal edges need planar faces/.test(e.message));
-  assert.throws(() => evaluateCadPart(D([...coneBody, { id: 'f', kind: 'chamfer', target: 'r', edges: [ringEdge(coneBody, 'r.side1#1', 'r.side2#1')], distance: 1 }])), e => (e.details?.category ?? e.code) === 'CAPABILITY' && /chamfers along a circle between curved faces/.test(e.message));
+  // Coaxial curved-face chamfers (e.g. cylinder x cone) are now supported with strict B-rep validity.
+  const coneChamfered = out([...coneBody, { id: 'f', kind: 'chamfer', target: 'r', edges: [ringEdge(coneBody, 'r.side1#1', 'r.side2#1')], distance: 1 }]);
+  assert.equal(checkOutput(coneChamfered).valid, true);
+  assert.ok(massPropertiesOf(coneChamfered).volume < vol(coneBody), 'convex cylinder x cone chamfer removes material');
 });
 
 test('R10.1 names: the fillet face is f.face and every other face and edge keeps its name as the radius changes; a sketch-tagged rod keeps its tagged wall names', () => {

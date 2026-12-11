@@ -1463,7 +1463,6 @@ function pairOf(e: Brep['edges'][number], uses: Use[], straight: boolean, kind: 
   const axis = unit(cross(k.e1, k.e2)), onAxis = (c: Point, a: Point) => len(cross(a, axis)) < 1e-9 && len(cross(sub(c, k.c), axis)) <= 1e3 * tol;
   const coaxial = gs.every(g => g.kind === 'plane' ? Math.abs(dot(g.n, axis)) > 1 - 1e-9 : g.kind === 'cylinder' ? onAxis(g.c, g.a) : g.kind === 'revolution' && onAxis(g.R.c, g.R.a));
   if (!coaxial) return none(`edge ${e.name}: its faces are not surfaces of revolution about the circle's axis, and its chain is not closed; open general chains arrive with R10.2b`);
-  if (kind === 'chamfer' && !(pl && gs.some(g => g.kind === 'revolution' && g.R.profile.kind === 'line' && Math.abs(g.R.profile.q[0] - g.R.profile.p[0]) > tol && Math.abs(g.R.profile.q[1] - g.R.profile.p[1]) > tol))) refuse('CAPABILITY', `edge ${e.name}: chamfers along a circle between curved faces other than a plane and a cylinder are not supported yet`);
   return 'coaxial';
 }
 /** The tool's faces named by the section's tags: the fillet arc's `${id}.face`, every other `${id}.tool`. */
@@ -1658,23 +1657,41 @@ function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point
   // Grown outside the corner, but never across the axis (only the profile turns: the ball's far side may cross it).
   let fs: Pick<ReturnType<typeof filletSection>, 'profile' | 'tags' | 'contacts' | 'convex' | 'g'>;
   if (kind === 'chamfer') {
-    coneTopChamfer(body, e, uses, P, fullCircle, sides, tol, scaleMM);
-    const tooLarge = () => refuse('PARAMETER', `[CONE_TOP_CHAMFER_SIZE] edge ${e.name}: the distance must stay strictly inside both faces and away from the axis`);
-    if (!(Number.isFinite(size) && size > 0)) return tooLarge();
-    const alpha = Math.acos(Math.max(-1, Math.min(1, sec[0].w[0] * sec[1].w[0] + sec[0].w[1] * sec[1].w[1])));
-    const [d0, d1] = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id);
-    if (!(Number.isFinite(d0) && d0 > 0 && Number.isFinite(d1) && d1 > 0)) return tooLarge();
-    const legs = [d0, d1] as const;
-    const contacts = sec.map((s, k) => [R + legs[k] * s.w[0], legs[k] * s.w[1]] as XY) as [XY, XY], ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
-    if (contacts.some(c => c[0] <= 1e-9 * R)) return tooLarge();
-    sec.forEach((s, k) => {
-      const need = acrossOf(s, X, contacts[k]), limit = trueReach(body, uses[k].face.id, e, ch, s, X, scaleMM, true, { smooth: Infinity });
-      if (!(need < limit - 1e-6 * scaleMM)) tooLarge();
-    });
-    let g = Math.max(d0, d1) * 0.5, profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1);
-    for (let k = 0; k < 8 && leastRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1); }
-    if (leastRho(profile) <= 1e-9 * R) return tooLarge();
-    fs = { profile, tags: ['t0', 't1', 't2', 't3', 'f'], contacts, convex: true, g };
+    const isPlaneCone = uses.some(u => u.geometry.kind === 'plane')
+      && uses.some(u => u.geometry.kind === 'revolution' && u.geometry.R.profile.kind === 'line'
+        && Math.abs(u.geometry.R.profile.q[0] - u.geometry.R.profile.p[0]) > tol
+        && Math.abs(u.geometry.R.profile.q[1] - u.geometry.R.profile.p[1]) > tol);
+    if (isPlaneCone) {
+      coneTopChamfer(body, e, uses, P, fullCircle, sides, tol, scaleMM);
+      const tooLarge = () => refuse('PARAMETER', `[CONE_TOP_CHAMFER_SIZE] edge ${e.name}: the distance must stay strictly inside both faces and away from the axis`);
+      if (!(Number.isFinite(size) && size > 0)) return tooLarge();
+      const alpha = Math.acos(Math.max(-1, Math.min(1, sec[0].w[0] * sec[1].w[0] + sec[0].w[1] * sec[1].w[1])));
+      const [d0, d1] = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id);
+      if (!(Number.isFinite(d0) && d0 > 0 && Number.isFinite(d1) && d1 > 0)) return tooLarge();
+      const legs = [d0, d1] as const;
+      const contacts = sec.map((s, k) => [R + legs[k] * s.w[0], legs[k] * s.w[1]] as XY) as [XY, XY], ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
+      if (contacts.some(c => c[0] <= 1e-9 * R)) return tooLarge();
+      sec.forEach((s, k) => {
+        const need = acrossOf(s, X, contacts[k]), limit = trueReach(body, uses[k].face.id, e, ch, s, X, scaleMM, true, { smooth: Infinity });
+        if (!(need < limit - 1e-6 * scaleMM)) tooLarge();
+      });
+      let g = Math.max(d0, d1) * 0.5, profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1);
+      for (let k = 0; k < 8 && leastRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1); }
+      if (leastRho(profile) <= 1e-9 * R) return tooLarge();
+      fs = { profile, tags: ['t0', 't1', 't2', 't3', 'f'], contacts, convex: true, g };
+    } else {
+      const alpha = Math.acos(Math.max(-1, Math.min(1, sec[0].w[0] * sec[1].w[0] + sec[0].w[1] * sec[1].w[1])));
+      const [d0, d1] = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id);
+      let g = Math.max(d0, d1) * 0.5;
+      fs = chamferSection(X, sec[0], sec[1], d0, d1, g, e.name ?? e.id, scaleMM);
+      for (let k = 0; k < 8 && leastRho(fs.profile) < -1e-9 * R; k++) {
+        g = fs.g / 2;
+        fs = chamferSection(X, sec[0], sec[1], d0, d1, g, e.name ?? e.id, scaleMM);
+      }
+      if (fs.contacts.some(c => c[0] <= 1e-9 * R) || leastRho(fs.profile) < -1e-9 * R) {
+        refuse('PARAMETER', `edge ${e.name}: the chamfer reaches the axis`);
+      }
+    }
   } else {
     fs = filletSection(X, sec[0], sec[1], size, size * 0.5, e.name ?? e.id, scaleMM);
     for (let k = 0; k < 8 && leastRho(fs.profile) < -1e-9 * R; k++) fs = filletSection(X, sec[0], sec[1], size, fs.g / 2, e.name ?? e.id, scaleMM);
