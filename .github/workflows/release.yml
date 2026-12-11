@@ -55,7 +55,8 @@ jobs:
         run: |
           pnpm type-check
           node scripts/build-library.mjs
-          pnpm --filter @barocss/cad test:consumer
+          pnpm --filter @barocss/cad test:api-smoke
+          node examples/starters/verify-starters.mjs
           pnpm --filter @barocss/cad-projection test:consumer:smoke
           pnpm check:release:pack
           pnpm --filter @barocss/cad-studio-app exec vite build
