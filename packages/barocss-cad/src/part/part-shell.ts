@@ -8,6 +8,7 @@ import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, prismaticFromPro
 import { erodeSection } from '../features/section-offset.js';
 import { booleanCurveRegions, curveTolerance, regionMoments, segReverse, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
+import { circleOf } from '../brep/brep-tessellate.js';
 import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { revolveProfile, revolveMassProperties, type RevolveInput } from '../features/revolve.js';
@@ -29,7 +30,7 @@ import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
-import { validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers, Part, Finish, SweepStep } from './part-model.js';
 import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-runtime.js';
 import { finishEdges } from './part-finish.js';
@@ -473,6 +474,169 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
   return { solid: made.solid, ...(made.shellOffset ? { shellOffset: made.shellOffset } : {}) };
 }
 
+const PRISMATIC_X_AXIS: Point = [1, 0, 0];
+const PRISMATIC_Y_AXIS: Point = [0, 1, 0];
+
+/**
+ * Exact 2D-offset prismatic shell for curved/biarc extrusions stored as general B-Reps on arbitrary
+ * 3D planes (e.g. non-XY extruded ellipse, closed spline, equation curve, or thin-extruded Bezier).
+ * Extracts the exact 2D cap loops perpendicular to the extrusion axis, runs fast 2D erosion (`hollowOf`),
+ * subtracts the inner prism, and transforms back to the source 3D frame.
+ */
+function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string, fail: Tools['fail']): Brep | null {
+  if (body.bodies.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed || body.faces.length < 4) return null;
+  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs)));
+  const tol = 1e-6 * size;
+  const geoms = new Map<string, ReturnType<typeof faceGeometry>>();
+  const planes: { face: Brep['faces'][number]; n: Point; o: Point }[] = [];
+  let hasCylinder = false;
+  for (const f of body.faces) {
+    if (isFacetFace(f)) return null;
+    let g: ReturnType<typeof faceGeometry>;
+    try { g = faceGeometry(f, size); } catch { return null; }
+    if (g.kind === 'plane') planes.push({ face: f, n: unit(g.n), o: g.o });
+    else if (g.kind === 'cylinder') hasCylinder = true;
+    else return null;
+    geoms.set(f.id, g);
+  }
+  if (!hasCylinder || planes.length < 2) return null;
+
+  // Find two opposite parallel cap planes perpendicular to every side face's rulings.
+  let capLo: (typeof planes)[number] | null = null;
+  let capHi: (typeof planes)[number] | null = null;
+  let u: Point | null = null;
+  let zLo = 0, zHi = 0;
+  for (let i = 0; i < planes.length && !u; i++) {
+    for (let j = i + 1; j < planes.length; j++) {
+      const a = planes[i], b = planes[j];
+      if (dot(a.n, b.n) > -1 + 1e-6) continue;
+      const cand = a.n;
+      const za = dot(a.o, cand), zb = dot(b.o, cand);
+      if (Math.abs(za - zb) <= tol) continue;
+      const hi = za > zb ? a : b;
+      const lo = za > zb ? b : a;
+      const axis = hi.n;
+      let ok = true;
+      for (const f of body.faces) {
+        if (f === hi.face || f === lo.face) continue;
+        const g = geoms.get(f.id)!;
+        if (g.kind === 'plane') {
+          if (Math.abs(dot(unit(g.n), axis)) > 1e-5) { ok = false; break; }
+        } else if (g.kind === 'cylinder') {
+          if (len(cross(unit(g.a), axis)) > 1e-5) { ok = false; break; }
+        }
+      }
+      if (ok) {
+        capHi = hi;
+        capLo = lo;
+        u = axis;
+        zLo = dot(lo.o, axis);
+        zHi = dot(hi.o, axis);
+        break;
+      }
+    }
+  }
+  if (!u || !capLo || !capHi || !(zHi > zLo + tol)) return null;
+
+  const e1 = unit(cross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS));
+  const e2 = cross(u, e1);
+  const origin = scale(u, zLo);
+  const proj2 = (p: Point): XY => {
+    const d = sub(p, origin);
+    return [dot(d, e1), dot(d, e2)];
+  };
+
+  const loops = new Map(body.loops.map(l => [l.id, l]));
+  const coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const facesOfEdge = new Map<string, Brep['faces'][number][]>();
+  for (const f of body.faces) {
+    for (const lid of f.loops) {
+      for (const cid of loops.get(lid)!.coedges) {
+        const eid = coedges.get(cid)!.edge;
+        const list = facesOfEdge.get(eid);
+        if (list) list.push(f); else facesOfEdge.set(eid, [f]);
+      }
+    }
+  }
+
+  let outerRing: CurveSegment2[] | null = null;
+  const holeRings: CurveSegment2[][] = [];
+  for (const lid of capHi.face.loops) {
+    const lp = loops.get(lid)!;
+    const segs: CurveSegment2[] = [];
+    for (const cid of lp.coedges) {
+      const ce = coedges.get(cid)!;
+      const e = edges.get(ce.edge)!;
+      const adj = facesOfEdge.get(e.id)?.find(f => f !== capHi!.face);
+      const tag = adj?.name?.replace(/#\d+$/, '');
+      const c = e.curve;
+      const [t0, t1] = curveDomain(c);
+      const pStart = evaluateCurve(c, ce.sense === 'forward' ? t0 : t1);
+      const pEnd = evaluateCurve(c, ce.sense === 'forward' ? t1 : t0);
+      if (c.degree === 1 && c.controlPoints.length === 2) {
+        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd), ...(tag ? { tag } : {}) });
+      } else {
+        const circ = circleOf(c);
+        if (!circ) return null;
+        const cn = unit(cross(circ.e1, circ.e2));
+        if (Math.abs(Math.abs(dot(cn, u)) - 1) > 1e-5) return null;
+        const c2 = proj2(circ.c);
+        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
+        const ang2 = (pt: Point): number => {
+          const q = proj2(pt);
+          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
+        };
+        const TAU2 = 2 * Math.PI;
+        const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
+        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
+        const ccw = wrap2(aEnd - aStart) || TAU2;
+        const viaM = wrap2(aMid - aStart);
+        const sweep = viaM < ccw ? ccw : ccw - TAU2;
+        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep, ...(tag ? { tag } : {}) });
+      }
+    }
+    if (!segs.length) return null;
+    if (lp.kind === 'outer') outerRing = segs;
+    else holeRings.push(segs);
+  }
+  if (!outerRing) return null;
+  // Normalize 2D loop orientations (outer CCW, holes CW) regardless of face.sense (e.g. STEP-imported faces).
+  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
+    const area = regionMoments({ outer: ring, holes: [] })[0];
+    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
+  };
+  outerRing = orientLoop(outerRing, true);
+  const orientedHoles = holeRings.map(h => orientLoop(h, false));
+
+  const height = zHi - zLo;
+  const region: CurveRegion2 = { outer: outerRing, holes: orientedHoles };
+  const prism: PrismaticSolid = {
+    kind: 'prismatic-solid',
+    slabs: [{ z0: 0, z1: height, regions: [region] }],
+    caps: [
+      { z: height, regions: [region], tag: capHi.face.name ?? `${at}.top` },
+      { z: 0, regions: [region], tag: capLo.face.name ?? `${at}.bottom` },
+    ],
+  };
+
+  try {
+    const h = hollowOf(prism, t, open, at, fail);
+    const diff = booleanPrismatic(prism, h.hollow, 'difference');
+    const localBrep = brepFromPrismatic(diff, { id: at });
+    const worldBrep = transformBrep(localBrep, {
+      matrix: [e1[0], e2[0], u[0], e1[1], e2[1], u[1], e1[2], e2[2], u[2]],
+      offset: origin,
+    });
+    const report = checkBrep(worldBrep, { strict: true });
+    if (!report.valid || worldBrep.bodies.length !== 1) return null;
+    return worldBrep;
+  } catch (cause) {
+    if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) return null;
+    throw cause;
+  }
+}
+
 /** The slab route's refusals of a face's kind or trim, which the offset route may take instead (other refusals stand). */
 const OFFSET_ROUTE = /freeform faces joined to others|trimmed by a curve other than its rulings and circles|bounded by a curve that is not a line or an arc/;
 /** General B-Rep shell pipeline: slab-based generalShell, then smooth offsetShell/offsetCavity, then regionShell. */
@@ -490,6 +654,8 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
       unit: 'mm',
       recoveryHint: `Enter Wall less than ${limit} mm to keep the selected face open.`,
     });
+  const prismaticBrep = tryPrismaticBrepShell(body, t, open, at, fail);
+  if (prismaticBrep) return { solid: { kind: 'brep', brep: prismaticBrep } };
   try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
   catch (cause) {
     // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept

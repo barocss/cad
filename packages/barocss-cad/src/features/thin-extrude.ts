@@ -392,7 +392,7 @@ function curveToSegs2D(
   curve: Curve,
   project: (p: Point) => XY,
   projectVec: (v: Point) => XY,
-  maxChordErr = 5e-4,
+  maxChordErr = 1e-2,
 ): Seg2[] {
   try {
     validateCurve(curve);
@@ -424,7 +424,7 @@ function curveToSegs2D(
   const evalP = (t: number): XY => project(evaluateCurve(curve, t));
   const evalT = (t: number): XY => unit2(projectVec(curveTangentAt(curve, t)));
 
-  // Collect interior knot breakpoints plus minimum initial subdivision.
+  // Collect interior knot breakpoints plus compact adaptive subdivision.
   const uniqueKnots: number[] = [t0];
   for (const k of curve.knots) {
     if (k > t0 + 1e-12 && k < t1 - 1e-12 && k - uniqueKnots[uniqueKnots.length - 1] > 1e-9) {
@@ -434,7 +434,7 @@ function curveToSegs2D(
   uniqueKnots.push(t1);
 
   const segs: Seg2[] = [];
-  const MAX_SEGS = 48;
+  const MAX_SEGS = 8;
 
   const buildSpan = (a: number, b: number, depth: number): void => {
     const pA = evalP(a), pB = evalP(b);
@@ -451,24 +451,49 @@ function curveToSegs2D(
       return;
     }
 
+    // Single G1-tangent circular arc check before emitting a 2-arc biarc.
+    const pQ1 = evalP(a + 0.25 * (b - a));
+    const pQ3 = evalP(a + 0.75 * (b - a));
+    const bStart = bulgeFromTangent(pA, tA, pB);
+    const bEnd = bulgeFromTangent(pB, scale2(tB, -1), pA);
+    if (Math.abs(bStart + bEnd) <= 1e-3 && Math.abs(bStart) > 1e-7) {
+      const single = segFromBulge(pA, pB, 0.5 * (bStart - bEnd));
+      if (single && Math.max(pointToSegDist2(pQ1, single), pointToSegDist2(pMid, single), pointToSegDist2(pQ3, single)) <= maxChordErr) {
+        segs.push(single);
+        return;
+      }
+    }
+
     const ba = biarc2D(pA, tA, pB, tB);
     if (ba) {
       const s1 = segFromBulge(pA, ba.joint, ba.bulge1);
       const s2 = segFromBulge(ba.joint, pB, ba.bulge2);
       if (s1 && s2) {
-        const d1 = pointToSegDist2(pMid, s1);
-        const d2 = pointToSegDist2(pMid, s2);
-        const pQ1 = evalP(a + 0.25 * (b - a));
-        const pQ3 = evalP(a + 0.75 * (b - a));
-        const err = Math.max(Math.min(d1, d2), pointToSegDist2(pQ1, s1), pointToSegDist2(pQ3, s2));
-        if (err <= maxChordErr || depth >= 5 || segs.length + 2 >= MAX_SEGS) {
+        const dQ1 = Math.min(pointToSegDist2(pQ1, s1), pointToSegDist2(pQ1, s2));
+        const dMid = Math.min(pointToSegDist2(pMid, s1), pointToSegDist2(pMid, s2));
+        const dQ3 = Math.min(pointToSegDist2(pQ3, s1), pointToSegDist2(pQ3, s2));
+        const err = Math.max(dQ1, dMid, dQ3);
+        if (err <= maxChordErr || depth >= 2 || segs.length + 2 >= MAX_SEGS) {
+          // Merge nearly concentric same-sense twin arcs into a single cleaner cylindrical wall.
+          if (
+            s1.kind === 'arc' && s2.kind === 'arc' && s1.direction === s2.direction
+            && Math.abs(s1.sweep + s2.sweep) <= Math.PI * 1.1
+            && dist2(s1.center, s2.center) <= 1e-3 * Math.max(1, s1.radius)
+            && Math.abs(s1.radius - s2.radius) <= 1e-3 * Math.max(1, s1.radius)
+          ) {
+            const merged = segFromBulge(pA, pB, 0.5 * (bStart - bEnd));
+            if (merged && Math.max(pointToSegDist2(pQ1, merged), pointToSegDist2(pMid, merged), pointToSegDist2(pQ3, merged)) <= maxChordErr) {
+              segs.push(merged);
+              return;
+            }
+          }
           segs.push(s1, s2);
           return;
         }
       }
     }
 
-    if (depth < 5 && segs.length + 2 < MAX_SEGS && chord > 0.02) {
+    if (depth < 2 && segs.length + 2 < MAX_SEGS && chord > 0.02) {
       const mid = 0.5 * (a + b);
       buildSpan(a, mid, depth + 1);
       buildSpan(mid, b, depth + 1);
@@ -481,14 +506,10 @@ function curveToSegs2D(
     }
   };
 
+  // Start with one span per knot interval and let adaptive subdivision refine only where needed.
   for (let i = 0; i < uniqueKnots.length - 1; i++) {
     const ka = uniqueKnots[i], kb = uniqueKnots[i + 1];
-    const subCount = Math.max(4, Math.min(8, Math.ceil((kb - ka) * 8 / (t1 - t0))));
-    for (let j = 0; j < subCount; j++) {
-      const a = ka + ((kb - ka) * j) / subCount;
-      const b = ka + ((kb - ka) * (j + 1)) / subCount;
-      buildSpan(a, b, 0);
-    }
+    buildSpan(ka, kb, 0);
   }
 
   if (!segs.length) fail('GEOMETRY', 'spline curve could not be converted into valid wall segments');
