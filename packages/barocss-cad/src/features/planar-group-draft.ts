@@ -2,7 +2,7 @@
 // an arbitrary unit pull direction about a body-end or interior neutral plane, mitres adjacent
 // planar walls along exact shared edges, preserves holed caps and native entity identities, and
 // refuses collapse, self-intersection or hole collisions with DRAFT_TOPOLOGY_CHANGE.
-import { checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateCurve } from '../core/math.js';
@@ -421,6 +421,199 @@ export function draftPlanarWallGroup(
     const chart = affineChart(face.surface, face.sense);
     if (!chart || Math.abs(Math.abs(dot(chart.normal, d)) - 1) > 1e-9) return undefined;
     affectedCaps.push(face);
+  }
+
+  // Check for clean pyramid apex (1 unique moved cap vertex) or hip-roof ridge (2 unique moved cap vertices) collapse
+  // on a single unholed straight-edged cap face before rejecting zero-length cap edges.
+  const apexTol = Math.max(1e-5 * extent, 100 * linTol);
+  if (affectedCaps.length === 1 && affectedCaps[0].loops.length === 1) {
+    const cap = affectedCaps[0];
+    const capLoop = lMap.get(cap.loops[0])!;
+    const capCoedges = capLoop.coedges.map(cid => cMap.get(cid)!);
+    const allStraight = capCoedges.every(c => {
+      const e = eMap.get(c.edge)!;
+      return e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+    });
+    if (allStraight) {
+      let collapsedEdgeCount = 0;
+      let invertedEdge = false;
+      const capVertexIds: string[] = [];
+      const seenCapV = new Set<string>();
+      for (const c of capCoedges) {
+        const e = eMap.get(c.edge)!;
+        const oldA = vMap.get(e.vertices[0])!, oldB = vMap.get(e.vertices[1])!;
+        const newA = moved.get(e.vertices[0]) ?? oldA, newB = moved.get(e.vertices[1]) ?? oldB;
+        const oldVec = sub(oldB, oldA), newVec = sub(newB, newA);
+        const newLen = len(newVec);
+        if (newLen <= apexTol) collapsedEdgeCount++;
+        else if (!(dot(newVec, oldVec) > 0)) { invertedEdge = true; break; }
+        for (const vid of e.vertices) {
+          if (!seenCapV.has(vid)) { seenCapV.add(vid); capVertexIds.push(vid); }
+        }
+      }
+      if (collapsedEdgeCount > 0 && !invertedEdge) {
+        const clusters: { ids: string[]; pts: Point[] }[] = [];
+        const vCluster = new Map<string, number>();
+        for (const vid of capVertexIds) {
+          const pt = moved.get(vid) ?? vMap.get(vid)!;
+          let found = -1;
+          for (let ci = 0; ci < clusters.length; ci++) {
+            if (dist(pt, clusters[ci].pts[0]) <= apexTol) { found = ci; break; }
+          }
+          if (found >= 0) { clusters[found].ids.push(vid); clusters[found].pts.push(pt); vCluster.set(vid, found); }
+          else { vCluster.set(vid, clusters.length); clusters.push({ ids: [vid], pts: [pt] }); }
+        }
+        const m = clusters.length;
+        const validRidge = m === 1 || (m === 2 && (() => {
+          const c0 = clusters[0].pts[0], c1 = clusters[1].pts[0];
+          if (!(dist(c0, c1) > apexTol)) return false;
+          let fwd = 0, rev = 0;
+          for (const c of capCoedges) {
+            const e = eMap.get(c.edge)!;
+            const s0 = vCluster.get(c.sense === 'forward' ? e.vertices[0] : e.vertices[1])!;
+            const s1 = vCluster.get(c.sense === 'forward' ? e.vertices[1] : e.vertices[0])!;
+            if (s0 === 0 && s1 === 1) fwd++;
+            else if (s0 === 1 && s1 === 0) rev++;
+          }
+          return fwd === 1 && rev === 1;
+        })());
+        if (validRidge) {
+          const clusterCentroids: Point[] = clusters.map(cl => [
+            cl.pts.reduce((a, p) => a + p[0], 0) / cl.pts.length,
+            cl.pts.reduce((a, p) => a + p[1], 0) / cl.pts.length,
+            cl.pts.reduce((a, p) => a + p[2], 0) / cl.pts.length,
+          ]);
+          const canonV = new Map<string, string>();
+          for (let ci = 0; ci < clusters.length; ci++) {
+            const keepId = clusters[ci].ids[0];
+            for (const vid of clusters[ci].ids) canonV.set(vid, keepId);
+          }
+          const remapV = (vid: string) => canonV.get(vid) ?? vid;
+          const posOf = new Map<string, Point>();
+          const keptVertices: { id: string; point: Point }[] = [];
+          for (const v of brep.vertices) {
+            const ci = vCluster.get(v.id);
+            if (ci !== undefined) {
+              if (v.id === clusters[ci].ids[0]) {
+                posOf.set(v.id, clusterCentroids[ci]);
+                keptVertices.push({ id: v.id, point: clusterCentroids[ci] });
+              }
+            } else {
+              const pt = moved.get(v.id) ?? v.point;
+              posOf.set(v.id, pt);
+              keptVertices.push({ id: v.id, point: pt });
+            }
+          }
+
+          // Remap edges: drop collapsed cap edges; merge the two ridge edges (m = 2) into one shared edge.
+          const ridgeEdgeId = m === 2 ? `${id}_ridge` : null;
+          const ridgeV0 = m === 2 ? clusters[0].ids[0] : '';
+          const ridgeV1 = m === 2 ? clusters[1].ids[0] : '';
+          const collapsedEdges = new Set<string>();
+          const ridgeSourceEdges = new Set<string>();
+          for (const c of capCoedges) {
+            const e = eMap.get(c.edge)!;
+            const a0 = remapV(e.vertices[0]), a1 = remapV(e.vertices[1]);
+            if (a0 === a1) collapsedEdges.add(e.id);
+            else ridgeSourceEdges.add(e.id);
+          }
+
+          const keptEdges: { id: string; name?: string; curve: BrepEdge['curve']; vertices: readonly [string, string] }[] = [];
+          const keptEdgeById = new Map<string, { id: string; curve: BrepEdge['curve']; vertices: readonly [string, string] }>();
+          for (const e of brep.edges) {
+            if (collapsedEdges.has(e.id) || ridgeSourceEdges.has(e.id)) continue;
+            const v0 = remapV(e.vertices[0]), v1 = remapV(e.vertices[1]);
+            const p0 = posOf.get(v0)!, p1 = posOf.get(v1)!;
+            const updatedCurve = (e.vertices[0] !== v0 || e.vertices[1] !== v1 || moved.has(e.vertices[0]) || moved.has(e.vertices[1]))
+              ? (e.curve.degree === 1 && e.curve.controlPoints.length === 2
+                  ? lineCurve(e.curve.id, p0, p1)
+                  : { ...e.curve, controlPoints: e.curve.controlPoints.map((pt, idx) => idx === 0 ? p0 : idx === e.curve.controlPoints.length - 1 ? p1 : pt) })
+              : e.curve;
+            const rec = { id: e.id, ...(e.name ? { name: e.name } : {}), curve: updatedCurve, vertices: [v0, v1] as readonly [string, string] };
+            keptEdges.push(rec);
+            keptEdgeById.set(rec.id, rec);
+          }
+          if (ridgeEdgeId) {
+            const rec = { id: ridgeEdgeId, curve: lineCurve(ridgeEdgeId, posOf.get(ridgeV0)!, posOf.get(ridgeV1)!), vertices: [ridgeV0, ridgeV1] as readonly [string, string] };
+            keptEdges.push(rec);
+            keptEdgeById.set(rec.id, rec);
+          }
+
+          const rebuiltFaces: { id: string; name?: string; surface: BrepFace['surface']; sense: BrepFace['sense']; analytic?: BrepFace['analytic']; loops: { kind: 'outer' | 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
+          for (const face of brep.faces) {
+            if (face.id === cap.id) continue;
+            const faceLoopsInput: { kind: 'outer' | 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
+            const allFacePoles: Point[] = [];
+            for (const lid of face.loops) {
+              const lp = lMap.get(lid)!;
+              const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+              for (const cid of lp.coedges) {
+                const c = cMap.get(cid)!, origE = eMap.get(c.edge)!;
+                if (collapsedEdges.has(origE.id)) continue;
+                if (ridgeSourceEdges.has(origE.id) && ridgeEdgeId) {
+                  const startV = remapV(c.sense === 'forward' ? origE.vertices[0] : origE.vertices[1]);
+                  const sense: 'forward' | 'reversed' = startV === ridgeV0 ? 'forward' : 'reversed';
+                  uses.push({ edge: ridgeEdgeId, sense });
+                  allFacePoles.push(...keptEdgeById.get(ridgeEdgeId)!.curve.controlPoints);
+                } else {
+                  uses.push({ edge: origE.id, sense: c.sense });
+                  allFacePoles.push(...keptEdgeById.get(origE.id)!.curve.controlPoints);
+                }
+              }
+              faceLoopsInput.push({ kind: lp.kind, uses });
+            }
+
+            let surface = face.surface;
+            let analytic = face.analytic;
+            if (affectedWallFaces.has(face.id)) {
+              const origChart = affineChart(face.surface, face.sense);
+              if (!origChart) return fail('GEOMETRY', 'Draft cannot preserve a planar chart.');
+              let seed: Chart | undefined = origChart;
+              if (selectedSet.has(face.id)) {
+                const w = wallInfo.get(face.id)!;
+                const lift = (p: Point): Point => {
+                  const distOff = dot(sub(p, w.origin), w.normal) - shiftAt(dot(p, d));
+                  return add(p, scale(w.normal, -distOff));
+                };
+                seed = affineChart({ ...origChart.surface, controlPoints: origChart.surface.controlPoints.map(row => row.map(lift)) }, face.sense);
+              }
+              const fitted = seed && coverAffineTrim(seed, face.sense, allFacePoles, roundoff);
+              if (!fitted) return fail('GEOMETRY', 'Draft cannot preserve the planar supports and their trims.');
+              surface = fitted.surface;
+              analytic = planeDescriptorFromBilinear(fitted.surface, face.sense);
+            }
+            rebuiltFaces.push({
+              id: face.id,
+              ...(face.name ? { name: face.name } : {}),
+              surface,
+              sense: face.sense,
+              ...(analytic ? { analytic } : {}),
+              loops: faceLoopsInput,
+            });
+          }
+
+          const collapsed = buildBrep({
+            source: { family: 'draft', id },
+            vertices: keptVertices,
+            edges: keptEdges,
+            bodies: [{ id: brep.bodies[0].id, kind: 'solid', shells: [{ id: brep.shells[0].id, closed: true, faces: rebuiltFaces }] }],
+          });
+          const fNameMap = new Map(collapsed.faces.map(f => [f.id, f.name ?? f.id]));
+          const lFaceMap = new Map(collapsed.loops.map(l => [l.id, l.face]));
+          const edgeFaceNames = new Map<string, string[]>();
+          for (const co of collapsed.coedges) {
+            const list = edgeFaceNames.get(co.edge) ?? [];
+            list.push(fNameMap.get(lFaceMap.get(co.loop)!)!);
+            edgeFaceNames.set(co.edge, list);
+          }
+          const namedEdges = collapsed.edges.map(e => e.name ? e : { ...e, name: [...new Set(edgeFaceNames.get(e.id) ?? [])].sort().join('|') });
+          const result: Brep = { ...collapsed, edges: namedEdges };
+          const report = checkBrep(result, { strict: true });
+          if (!report.valid) return fail('GEOMETRY', `The drafted solid is invalid: ${report.issues[0]}`);
+          return result;
+        }
+      }
+    }
   }
 
   // Validate cap loop topology: no collapsed/inverted edges, no self-intersection, no hole collision.

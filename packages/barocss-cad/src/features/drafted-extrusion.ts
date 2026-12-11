@@ -12,7 +12,7 @@ import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre,
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { dot } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
@@ -333,6 +333,212 @@ function validateSectionRegion(outer: readonly DraftProfileSegment[], holes: rea
   }
 }
 
+/** Build a non-degenerate rectangular bilinear plane surface covering `points` with outward normal `outward`. */
+function nonDegeneratePlaneSurface(id: string, points: readonly Point[], outward: Point): Surface {
+  const n = unit(outward);
+  const uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
+  const vAxis = cross(n, uAxis);
+  const origin = points[0];
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const p of points) {
+    const d = sub(p, origin), u = dot(d, uAxis), v = dot(d, vAxis);
+    if (u < uMin) uMin = u; if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v; if (v > vMax) vMax = v;
+  }
+  const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
+  const at = (u: number, v: number): Point => add(origin, add(scale(uAxis, u), scale(vAxis, v)));
+  return {
+    kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
+    controlPoints: [[at(uMin - pad, vMin - pad), at(uMin - pad, vMax + pad)], [at(uMax + pad, vMin - pad), at(uMax + pad, vMax + pad)]],
+    weights: [[1, 1], [1, 1]],
+  };
+}
+
+/**
+ * When an inward-drafted straight-line polygon cleanly collapses at z1 into a single pyramid apex (m = 1) or
+ * a zero-width hip-roof ridge (m = 2) without wall inversion, build the exact closed manifold solid directly.
+ * Returns null if the top section does not cleanly collapse (either non-collapsed frustum or invalid overshoot).
+ */
+function tryCollapsedPolygonDraft(
+  built: readonly DraftProfileSegment[],
+  reversed: boolean,
+  d: number,
+  z0: number,
+  z1: number,
+  id: string,
+  tag: string,
+  sideTags: readonly string[] | undefined,
+): Brep | null {
+  if (!(d > 0) || built.length < 3 || !built.every(s => s.kind === 'line')) return null;
+  const lines = built as readonly Extract<ProfileSegment, { kind: 'line' }>[];
+  const n = lines.length;
+  let scaleMM = Math.max(1, Math.abs(z0), Math.abs(z1), Math.abs(d));
+  for (const s of lines) scaleMM = Math.max(scaleMM, Math.abs(s.start[0]), Math.abs(s.start[1]));
+  const linTol = Math.max(1e-9, linearToleranceMM(scaleMM));
+  const apexTol = Math.max(1e-5 * scaleMM, 100 * linTol);
+
+  const leftOf = (s: Extract<ProfileSegment, { kind: 'line' }>): XY => [-(s.end[1] - s.start[1]) / s.length, (s.end[0] - s.start[0]) / s.length];
+  const dirOf = (s: Extract<ProfileSegment, { kind: 'line' }>): XY => [(s.end[0] - s.start[0]) / s.length, (s.end[1] - s.start[1]) / s.length];
+  const corners: XY[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = lines[(i - 1 + n) % n], b = lines[i], v = b.start;
+    const da = dirOf(a), db = dirOf(b), cr = da[0] * db[1] - da[1] * db[0];
+    if (Math.abs(cr) <= 1e-9) {
+      if (da[0] * db[0] + da[1] * db[1] <= 0) return null;
+      const l = leftOf(b);
+      corners.push([v[0] + l[0] * d, v[1] + l[1] * d]);
+    } else {
+      const la = leftOf(a), lb = leftOf(b);
+      const pa: XY = [v[0] + la[0] * d, v[1] + la[1] * d], pb: XY = [v[0] + lb[0] * d, v[1] + lb[1] * d];
+      const s = ((pb[0] - pa[0]) * db[1] - (pb[1] - pa[1]) * db[0]) / cr;
+      corners.push([pa[0] + da[0] * s, pa[1] + da[1] * s]);
+    }
+  }
+
+  // Must have at least one collapsed top edge, and zero inverted top edges.
+  let collapsedCount = 0;
+  for (let i = 0; i < n; i++) {
+    const a = corners[i], b = corners[(i + 1) % n], s = lines[i];
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (segLen <= apexTol) {
+      collapsedCount++;
+    } else {
+      const along = (b[0] - a[0]) * (s.end[0] - s.start[0]) + (b[1] - a[1]) * (s.end[1] - s.start[1]);
+      if (!(along > 0)) return null; // Wall inverted past apex -> let normal path refuse!
+    }
+  }
+  if (collapsedCount === 0) return null;
+
+  // Cluster top corners within apexTol into unique top vertices.
+  const clusterOf = new Array<number>(n).fill(-1);
+  const clusters: XY[][] = [];
+  for (let i = 0; i < n; i++) {
+    const q = corners[i];
+    let found = -1;
+    for (let c = 0; c < clusters.length; c++) {
+      const rep = clusters[c][0];
+      if (Math.hypot(q[0] - rep[0], q[1] - rep[1]) <= apexTol) { found = c; break; }
+    }
+    if (found >= 0) { clusterOf[i] = found; clusters[found].push(q); }
+    else { clusterOf[i] = clusters.length; clusters.push([q]); }
+  }
+  if (clusters.length !== 1 && clusters.length !== 2) return null;
+
+  const topCenters: XY[] = clusters.map(pts => [
+    pts.reduce((a, p) => a + p[0], 0) / pts.length,
+    pts.reduce((a, p) => a + p[1], 0) / pts.length,
+  ]);
+  for (const tc of topCenters) {
+    if (!pointInLoop2D(tc, lines)) return null;
+  }
+  if (clusters.length === 2 && !(Math.hypot(topCenters[1][0] - topCenters[0][0], topCenters[1][1] - topCenters[0][1]) > apexTol)) {
+    return null;
+  }
+  // Verify every base wall's offset distance to its incident top vertex(es) equals d within apexTol (exact convergence).
+  for (let i = 0; i < n; i++) {
+    const s = lines[i], l = leftOf(s);
+    for (const cIdx of [clusterOf[i], clusterOf[(i + 1) % n]]) {
+      const tc = topCenters[cIdx];
+      const distIn = (tc[0] - s.start[0]) * l[0] + (tc[1] - s.start[1]) * l[1];
+      if (Math.abs(distIn - d) > apexTol) return null;
+    }
+  }
+  // For hip-roof ridge (m = 2), require exactly 2 non-collapsed edges sharing the ridge in opposite directions.
+  if (clusters.length === 2) {
+    let fwd = 0, rev = 0;
+    for (let i = 0; i < n; i++) {
+      const c0 = clusterOf[i], c1 = clusterOf[(i + 1) % n];
+      if (c0 === 0 && c1 === 1) fwd++;
+      else if (c0 === 1 && c1 === 0) rev++;
+    }
+    if (fwd !== 1 || rev !== 1) return null;
+  }
+
+  const prefix = `${id}_`;
+  const vertices: { id: string; point: Point }[] = [];
+  for (let i = 0; i < n; i++) vertices.push({ id: `${prefix}b${i}`, point: [lines[i].start[0], lines[i].start[1], z0] });
+  for (let c = 0; c < topCenters.length; c++) vertices.push({ id: `${prefix}t${c}`, point: [topCenters[c][0], topCenters[c][1], z1] });
+
+  const edges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const vPoint = new Map(vertices.map(v => [v.id, v.point]));
+  const mkLineEdge = (eid: string, v0: string, v1: string) => {
+    const p0 = vPoint.get(v0)!, p1 = vPoint.get(v1)!;
+    edges.push({ id: eid, curve: { kind: 'curve', id: eid, degree: 1, knots: [0, 0, 1, 1], controlPoints: [p0, p1], weights: [1, 1] }, vertices: [v0, v1] });
+  };
+  for (let i = 0; i < n; i++) {
+    mkLineEdge(`${prefix}be${i}`, `${prefix}b${i}`, `${prefix}b${(i + 1) % n}`);
+    mkLineEdge(`${prefix}se${i}`, `${prefix}b${i}`, `${prefix}t${clusterOf[i]}`);
+  }
+  if (clusters.length === 2) {
+    mkLineEdge(`${prefix}ridge`, `${prefix}t0`, `${prefix}t1`);
+  }
+
+  const curveOf = new Map(edges.map(e => [e.id, e.curve]));
+  type Use = { edge: string; sense: 'forward' | 'reversed' };
+  const orient = (uses: Use[], outward: Point) => dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0
+    ? uses
+    : [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as Use['sense'] }));
+  const senseFor = (surface: Surface, outward: Point): 'forward' | 'reversed' => dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
+
+  const authored = (i: number) => reversed ? n - 1 - i : i;
+  const names = lines.map((_, i) => sideTags ? sideName(tag, authored(i), sideTags) : `${tag}.side${i}`);
+  const faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; analytic?: AnalyticSurfaceDescriptor; loops: { kind: 'outer' | 'inner'; uses: Use[] }[] }[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const s = lines[i], c0 = clusterOf[i], c1 = clusterOf[(i + 1) % n];
+    const p0 = vPoint.get(`${prefix}b${i}`)!, p1 = vPoint.get(`${prefix}b${(i + 1) % n}`)!;
+    const t0 = vPoint.get(`${prefix}t${c0}`)!, t1 = vPoint.get(`${prefix}t${c1}`)!;
+    // Outward normal of the tilted planar wall: cross(base edge, slope edge), oriented along right of CCW base.
+    const rawN = cross(sub(p1, p0), sub(t0, p0));
+    const horizOut: Point = [(s.end[1] - s.start[1]) / s.length, -(s.end[0] - s.start[0]) / s.length, 0];
+    const outward = unit(dot(rawN, horizOut) >= 0 ? rawN : scale(rawN, -1));
+    const facePts = c0 === c1 ? [p0, p1, t0] : [p0, p1, t1, t0];
+    const surface = nonDegeneratePlaneSurface(`${prefix}f${i}`, facePts, outward);
+    const sense = senseFor(surface, outward);
+    const rawUses: Use[] = c0 === c1
+      ? [
+          { edge: `${prefix}be${i}`, sense: 'forward' },
+          { edge: `${prefix}se${(i + 1) % n}`, sense: 'forward' },
+          { edge: `${prefix}se${i}`, sense: 'reversed' },
+        ]
+      : [
+          { edge: `${prefix}be${i}`, sense: 'forward' },
+          { edge: `${prefix}se${(i + 1) % n}`, sense: 'forward' },
+          { edge: `${prefix}ridge`, sense: c0 === 0 ? 'reversed' : 'forward' },
+          { edge: `${prefix}se${i}`, sense: 'reversed' },
+        ];
+    faces.push({
+      id: `${prefix}f${i}`, name: names[i], surface, sense,
+      analytic: analyticPlane(p0, outward),
+      loops: [{ kind: 'outer', uses: orient(rawUses, outward) }],
+    });
+  }
+
+  // Bottom cap face (no top cap face when collapsed to apex/ridge).
+  const botPts = lines.map((_, i) => vPoint.get(`${prefix}b${i}`)!);
+  const botOut: Point = [0, 0, -1];
+  const botSurf = nonDegeneratePlaneSurface(`${id}_bottom`, botPts, botOut);
+  faces.push({
+    id: `${id}_bottom`, name: `${tag}.bottom`, surface: botSurf, sense: senseFor(botSurf, botOut),
+    analytic: analyticPlane(botPts[0], botOut),
+    loops: [{ kind: 'outer', uses: orient(lines.map((_, i) => ({ edge: `${prefix}be${i}`, sense: 'forward' as const })), botOut) }],
+  });
+
+  if (!vertices.every(v => withinModelingRange(v.point)) || !faces.every(f => f.surface.controlPoints.every(row => row.every(withinModelingRange)))) {
+    fail('the drafted extrusion exceeds the ±10000 mm modeling coordinate range');
+  }
+
+  const brep = buildBrep({ source: { family: 'drafted-extrusion', id }, vertices, edges, bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
+  const faceName = new Map(brep.faces.map(f => [f.id, f.name!])), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const byEdge = new Map<string, string[]>(); for (const c of brep.coedges) byEdge.set(c.edge, [...(byEdge.get(c.edge) ?? []), faceName.get(loopFace.get(c.loop)!)!]);
+  const base = (e: Brep['edges'][number]) => [...new Set(byEdge.get(e.id))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
+  for (const e of brep.edges) count.set(base(e), (count.get(base(e)) ?? 0) + 1);
+  const named: Brep = { ...brep, edges: brep.edges.map(e => { const b = base(e), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
+  const report = checkBrep(named, { strict: true });
+  if (!report.valid) fail(`the drafted extrusion is invalid: ${report.issues[0]}`);
+  return named;
+}
+
 export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   const { z0, z1, tag } = input, id = input.id ?? tag, theta = input.draft * Math.PI / 180;
   if (!(Math.abs(input.draft) < 89)) fail('the draft angle must be below 89°');
@@ -359,6 +565,10 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   }
 
   const d = (z1 - z0) * Math.tan(theta);
+  if (theta > 0 && !holesInput.length) {
+    const collapsed = tryCollapsedPolygonDraft(built, loop0.reversed, d, z0, z1, id, tag, input.sideTags);
+    if (collapsed) return collapsed;
+  }
   const bottom = splitSingleCircle(built);
   // Preserve legacy dyadic refusal on 2-segment off-circle chords and 3-segment off-circle radial sectors when unholed.
   const allowNonTangentOuter = holesInput.length > 0 || (built.length >= 3 && !isRadialSectorProfile(built));

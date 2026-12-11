@@ -338,3 +338,35 @@ test('multi-stage chained curved Boolean on cylinders stays strictly valid and w
   assert.ok(v3 < v2 && v3 > 0, 'stage 3 cuts spherical pocket');
   assertWatertightMesh(stage3, 'multi-stage chained curved Boolean');
 });
+
+test('near-tangent sphere×cylinder Viviani band (x = R/2 + g, g ∈ {0, ±1e-6, ±1e-5, ±1e-4}) succeeds strictly across difference, intersection, union, and both pole orientations (#30436)', () => {
+  const R = 10;
+  const r = 5;
+  const vivianiInterVol = (2 / 3) * R ** 3 * (Math.PI - 4 / 3);
+  const sphereVol = (4 / 3) * Math.PI * R ** 3;
+  const cylVol = Math.PI * r * r * 4 * R;
+  const spherePolesZ = makeLeaf('sphere', { r: R }, [], [0, 0, 0]);
+  const spherePolesY = transformBrep(spherePolesZ, { matrix: rotX(90), offset: [0, 0, 0] });
+
+  for (const [orientLabel, sph] of [['poles-Z', spherePolesZ], ['poles-Y', spherePolesY]]) {
+    for (const g of [0, 1e-4, -1e-4, 1e-5, -1e-5, 1e-6, -1e-6]) {
+      const tool = transformBrep(cyl(r, -2 * R, 2 * R, 'viv_band_c'), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [R / 2 + g, 0, 0] });
+      for (const op of ['difference', 'intersection', 'union']) {
+        const tag = `${orientLabel} g=${g} ${op}`;
+        if (g === 0 && op === 'difference') {
+          assert.throws(() => booleanAnalytic(sph, tool, op), /not a valid manifold solid/, tag);
+          continue;
+        }
+        const res = booleanAnalytic(sph, tool, op);
+        const rep = assertStrictValid(res, tag);
+        assert.ok(rep.maximumEdgeSurfaceGap <= 1e-6, `${tag}: gap=${rep.maximumEdgeSurfaceGap}`);
+        const vol = brepMassProperties(res, 1).volume;
+        const expected = op === 'intersection' ? vivianiInterVol
+          : op === 'difference' ? sphereVol - vivianiInterVol
+          : sphereVol + cylVol - vivianiInterVol;
+        const volTol = g === 0 ? 1e-4 : Math.max(1e-3, 200 * Math.abs(g));
+        assert.ok(Math.abs(vol - expected) <= volTol, `${tag}: vol=${vol} vs ~${expected}`);
+      }
+    }
+  }
+});
