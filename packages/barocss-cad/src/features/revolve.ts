@@ -5,13 +5,12 @@
 // seams); a partial turn gets two planar end caps. The profile may reach the axis at vertices (poles:
 // spheres, cone tips, discs) and run along it (axis segments bound no wall; the caps of a partial turn
 // share them), but not touch or cross it anywhere else.
-import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, loopVectorArea, mergeBreps, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, flipAnalyticDescriptor } from '../brep/analytic-descriptor.js';
-import { curveTolerance, intersectSegments, locateInRegion, segStart } from '../brep/curved-arrangement.js';
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from '../brep/planar-arrangement.js';
 import { sideName, SIDE_TAG } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { curveRingFromProfileSegments } from './holed-profile.js';
+import { classifyNestedProfileLoops, type NestedProfileRegion } from './holed-profile.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
 import {
   evaluateNurbs2,
@@ -28,7 +27,7 @@ import type { Curve, Point, Surface } from '../types.js';
 export interface RevolveInput {
   readonly id?: string;
   readonly profile: readonly ProfileSegmentInput[];
-  /** Strictly interior, pairwise disjoint bore loops. No touching or nested loops. */
+  /** Strictly interior, pairwise non-intersecting bore/island loops classified by even-odd nesting parity. */
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
   /** One side-tag list per authored bore loop (SideTags.holes). */
   readonly holeTags?: readonly (readonly string[])[];
@@ -42,10 +41,17 @@ export interface RevolveInput {
   readonly sideTags?: readonly string[];
 }
 
-/** Validate native bore boundaries without subtracting solids or changing authored loop topology. */
-function profileLoops(input: RevolveInput): readonly (readonly ProfileSegment[])[] {
-  const loops = [input.profile, ...Array.from(input.holes ?? [])].map(p => buildProfileLoop(p, { maximumSegments: 1024 }).segments);
-  if (loops.length === 1) return loops;
+/** Validate and classify outer + bore/island loops using even-odd nesting parity (outer -> hole -> nested island -> ...). */
+function profileLoops(input: RevolveInput): {
+  readonly loops: readonly (readonly ProfileSegment[])[];
+  readonly regions: readonly NestedProfileRegion[];
+  readonly depths: readonly number[];
+} {
+  const builtLoops = [input.profile, ...Array.from(input.holes ?? [])].map(p => buildProfileLoop(p, { maximumSegments: 1024 }));
+  const loops = builtLoops.map(l => l.segments);
+  if (loops.length === 1) {
+    return { loops, regions: [], depths: [0] };
+  }
   const seenTags = new Set<string>();
   if (input.holeTags && input.holeTags.length !== loops.length - 1) throw new BrepError('INPUT', 'revolve: holeTags must have one list per bore');
   for (const [i, tags] of [input.sideTags, ...Array.from(input.holeTags ?? [])].entries()) if (tags) {
@@ -56,22 +62,17 @@ function profileLoops(input: RevolveInput): readonly (readonly ProfileSegment[])
       seenTags.add(tag);
     }
   }
-  const rings = loops.map(loop => curveRingFromProfileSegments(loop));
-  const tolerance = curveTolerance(rings);
-  for (let i = 1; i < rings.length; i++) {
-    for (let j = 0; j < i; j++) {
-      if (rings[i].some(a => rings[j].some(b => intersectSegments(a, b, tolerance).length))) throw new BrepError('GEOMETRY', 'revolve: bore boundaries must not touch or cross');
-      const p = segStart(rings[i][0]), where = locateInRegion(p, { outer: rings[j], holes: [] }, tolerance);
-      if (j === 0 ? where !== 'in' : where !== 'out') throw new BrepError('GEOMETRY', 'revolve: bores must be strictly inside the profile and pairwise disjoint');
-      if (j > 0 && locateInRegion(segStart(rings[j][0]), { outer: rings[i], holes: [] }, tolerance) !== 'out') throw new BrepError('GEOMETRY', 'revolve: nested bores are not supported');
-    }
+  const { regions } = classifyNestedProfileLoops(builtLoops[0], builtLoops.slice(1), 'revolve: bore');
+  const depths = new Array<number>(loops.length).fill(0);
+  for (const reg of regions) {
+    depths[reg.outerIndex] = reg.depth;
+    for (const hIdx of reg.holeIndices) depths[hIdx] = reg.depth + 1;
   }
-  return loops;
+  return { loops, regions, depths };
 }
 
-/** Assemble the outer and bore walls directly. A partial turn shares each bore edge with a cap inner loop. */
-function revolveHollow(input: RevolveInput, clearance?: SweepClearance): Brep {
-  profileLoops(input);
+/** Assemble one non-nested hollow revolved solid (one outer loop with 1+ direct inner bore loops). */
+function revolveSingleHollow(input: RevolveInput, clearance?: SweepClearance, prefixShellIds = false): Brep {
   const id = input.id ?? 'revolve', full = input.angle === 360;
   const outer = revolveOuterProfile({ ...input, holes: undefined, holeTags: undefined }, clearance);
   const bores = input.holes!.map((profile, i) => revolveOuterProfile({
@@ -103,11 +104,42 @@ function revolveHollow(input: RevolveInput, clearance?: SweepClearance): Brep {
     boreFaces[i] = boreFaces[i].map(f => ({ ...f, name: f.name?.replace(`${id}_hole${i}.side[`, `${id}.side[`) }));
   }
   const all = [outer, ...bores];
+  const shellId = prefixShellIds ? `${id}_s` : 's';
+  const holeShellId = (i: number) => (prefixShellIds ? `${id}_hole${i}` : `hole${i}`);
   const brep = buildBrep({ source: { family: 'revolve', id }, vertices: all.flatMap(b => b.vertices), edges: all.flatMap(b => b.edges),
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: full
-      ? [{ id: 's', closed: true, faces }, ...boreFaces.map((f, i) => ({ id: `hole${i}`, closed: true, faces: f }))]
-      : [{ id: 's', closed: true, faces: [...faces, ...boreFaces.flat()] }] }] });
+      ? [{ id: shellId, closed: true, faces }, ...boreFaces.map((f, i) => ({ id: holeShellId(i), closed: true, faces: f }))]
+      : [{ id: shellId, closed: true, faces: [...faces, ...boreFaces.flat()] }] }] });
   return nameRevolvedEdges(brep);
+}
+
+/** Assemble the outer and bore walls directly, supporting nested concentric islands via even-odd nesting regions. */
+function revolveHollow(input: RevolveInput, clearance?: SweepClearance): Brep {
+  const { regions } = profileLoops(input);
+  if (regions.length <= 1) return revolveSingleHollow(input, clearance);
+  const id = input.id ?? 'revolve';
+  const holes = input.holes!;
+  const built = regions.map((reg, rIdx) => {
+    const regId = rIdx === 0 ? id : `${id}_island${rIdx}`;
+    const regOuter = reg.outerIndex === 0 ? input.profile : holes[reg.outerIndex - 1];
+    const regHoles = reg.holeIndices.length ? reg.holeIndices.map(idx => holes[idx - 1]) : undefined;
+    const regSideTags = reg.outerIndex === 0 ? input.sideTags : input.holeTags?.[reg.outerIndex - 1];
+    const regHoleTags = input.holeTags && reg.holeIndices.length
+      ? reg.holeIndices.map(idx => input.holeTags![idx - 1])
+      : undefined;
+    const sub: RevolveInput = {
+      ...input,
+      id: regId,
+      profile: regOuter,
+      holes: regHoles,
+      sideTags: regSideTags,
+      holeTags: regHoleTags,
+    };
+    return regHoles?.length
+      ? revolveSingleHollow(sub, clearance, rIdx > 0)
+      : revolveOuterProfile(sub, clearance, rIdx > 0);
+  });
+  return mergeBreps(built, { family: 'revolve', id });
 }
 
 /** Unit circle arc from 0 through `sweep` (≤ 2π) as rational quadratic control points (x, y) and weights. */
@@ -138,7 +170,7 @@ export function revolveSweepProfile(input: RevolveInput, clearance: SweepClearan
   return input.holes?.length ? revolveHollow(input, clearance) : revolveOuterProfile(input, clearance);
 }
 
-function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): Brep {
+function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, prefixShellIds = false): Brep {
   const id = input.id ?? 'revolve', deg = input.angle;
   if (!(typeof deg === 'number' && deg > 0 && deg <= 360)) throw new BrepError('INPUT', 'revolve: the angle must be in (0, 360] degrees');
   const startDeg = input.startAngle ?? 0;
@@ -340,7 +372,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
     faces.push({ id: `${id}_${name}`, name: `${id}.${name}`, surface, sense: senseFor(surface, outward), analytic: analyticPlane(A0, unit(outward)), loops: [{ kind: 'outer', uses }] });
   }
   const brep = buildBrep({ source: { family: 'revolve', id }, vertices, edges: edges.map(e => ({ ...e, name: e.id })),
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
+    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: prefixShellIds ? `${id}_s` : 's', closed: true, faces }] }] });
   return nameRevolvedEdges(brep);
 }
 
@@ -378,7 +410,7 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   if (!(density > 0 && Number.isFinite(density))) throw new BrepError('INPUT', 'a positive finite density is required');
   const alpha = input.angle * Math.PI / 180, [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
   let D: Point = [dx / dl, dy / dl, 0], S: Point = [-D[1], D[0], 0]; const Z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
-  const loops = profileLoops(input), loop = loops[0];
+  const { loops, depths } = profileLoops(input), loop = loops[0];
   const hrOf = (x: number, y: number): XY => { const q: Point = [x - A0[0], y - A0[1], 0]; return [dot(q, D), dot(q, S)]; };
   // The side of the axis the profile lies on (from a point off it: a vertex may be on the axis).
   const off = loop.map(sg => {
@@ -393,27 +425,30 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   const GL = [[0.0198550717512319, 0.0506142681451881], [0.1016667612931866, 0.1111905172266872], [0.2372337950418355, 0.1568533229389436], [0.4082826787521751, 0.1813418916891810], [0.5917173212478249, 0.1813418916891810], [0.7627662049581645, 0.1568533229389436], [0.8983332387068134, 0.1111905172266872], [0.9801449282487681, 0.0506142681451881]];
   const moment = (m: number, k: number) => {
     let acc = 0;
-    for (const [index, boundary] of loops.entries()) for (const seg of boundary) {
-      if (seg.kind === 'nurbs') {
-        const breaks = nurbs2KnotBreaks(seg);
-        for (let b = 0; b + 1 < breaks.length; b++) {
-          const du = breaks[b + 1] - breaks[b];
-          for (const [x, w] of GL) {
-            const { point: [X, Y], derivative: [dx0, dy0] } = evaluateNurbs2D1(seg, breaks[b] + du * x);
-            const [h, r] = hrOf(X, Y), dr = (dx0 * S[0] + dy0 * S[1]) * du;
-            acc += (index === 0 ? 1 : -1) * w * h ** (m + 1) * r ** k / (m + 1) * dr;
+    for (const [index, boundary] of loops.entries()) {
+      const sign = depths[index] % 2 === 0 ? 1 : -1;
+      for (const seg of boundary) {
+        if (seg.kind === 'nurbs') {
+          const breaks = nurbs2KnotBreaks(seg);
+          for (let b = 0; b + 1 < breaks.length; b++) {
+            const du = breaks[b + 1] - breaks[b];
+            for (const [x, w] of GL) {
+              const { point: [X, Y], derivative: [dx0, dy0] } = evaluateNurbs2D1(seg, breaks[b] + du * x);
+              const [h, r] = hrOf(X, Y), dr = (dx0 * S[0] + dy0 * S[1]) * du;
+              acc += sign * w * h ** (m + 1) * r ** k / (m + 1) * dr;
+            }
           }
+          continue;
         }
-        continue;
-      }
-      const pieces = seg.kind === 'line' ? 1 : Math.max(1, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 8)));
-      for (let p = 0; p < pieces; p++) for (const [x, w] of GL) {
-        const t = (p + x) / pieces;
-        let X: number, Y: number, dX: number, dY: number;
-        if (seg.kind === 'line') { X = seg.start[0] + (seg.end[0] - seg.start[0]) * t; Y = seg.start[1] + (seg.end[1] - seg.start[1]) * t; dX = seg.end[0] - seg.start[0]; dY = seg.end[1] - seg.start[1]; }
-        else { const a = seg.startAngle + seg.sweep * t; X = seg.center[0] + seg.radius * Math.cos(a); Y = seg.center[1] + seg.radius * Math.sin(a); dX = -seg.radius * Math.sin(a) * seg.sweep; dY = seg.radius * Math.cos(a) * seg.sweep; }
-        const [h, r] = hrOf(X, Y), dr = dX * S[0] + dY * S[1];
-        acc += (index === 0 ? 1 : -1) * w / pieces * h ** (m + 1) * r ** k / (m + 1) * dr;
+        const pieces = seg.kind === 'line' ? 1 : Math.max(1, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 8)));
+        for (let p = 0; p < pieces; p++) for (const [x, w] of GL) {
+          const t = (p + x) / pieces;
+          let X: number, Y: number, dX: number, dY: number;
+          if (seg.kind === 'line') { X = seg.start[0] + (seg.end[0] - seg.start[0]) * t; Y = seg.start[1] + (seg.end[1] - seg.start[1]) * t; dX = seg.end[0] - seg.start[0]; dY = seg.end[1] - seg.start[1]; }
+          else { const a = seg.startAngle + seg.sweep * t; X = seg.center[0] + seg.radius * Math.cos(a); Y = seg.center[1] + seg.radius * Math.sin(a); dX = -seg.radius * Math.sin(a) * seg.sweep; dY = seg.radius * Math.cos(a) * seg.sweep; }
+          const [h, r] = hrOf(X, Y), dr = dX * S[0] + dY * S[1];
+          acc += sign * w / pieces * h ** (m + 1) * r ** k / (m + 1) * dr;
+        }
       }
     }
     return acc;

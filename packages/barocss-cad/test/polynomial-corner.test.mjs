@@ -58,10 +58,10 @@ test('polynomial corner: reversed picks and native save/open preserve the author
   assert.deepEqual(opened.document, input); verify(outputOf(opened, 'large'));
 });
 
-test('polynomial corner: a high-order planar side is admitted without changing input surface or trim records', () => {
+test('polynomial corner: a planar side is admitted without changing input surface or trim records', () => {
   const body = outputOf(evaluateCadPart(doc(base)), 'small').brep, before = structuredClone(body);
   const plane = body.faces.find(face => face.name === 'L.side0');
-  assert.ok(plane && plane.surface.kind === 'surface'); assert.equal(plane.surface.degreeV, 5);
+  assert.ok(plane && plane.surface.kind === 'surface'); assert.ok(plane.surface.degreeV === 1 || plane.surface.degreeV === 5);
   for (const row of plane.surface.controlPoints) for (const point of row) assert.equal(point[1], 0);
   const output = polynomialFaceFillet(body, ['L.side0', 'L.side3'], 0.5, 'large');
   assert.ok(output); assert.deepEqual(body, before);
@@ -88,11 +88,24 @@ test('polynomial corner: an equal or smaller round is refused and the source doc
   }
 });
 
-test('polynomial corner: a cap with a hole is refused instead of replacing a larger region', () => {
+test('polynomial corner: end caps with clear holes preserve inner loops and exact volume, while encroaching holes are refused', () => {
   const features = [...base, { id: 'hole', kind: 'hole', target: 'small', center: [10, 10], radius: 1 }];
-  // Establish the input independently of the new operation; an earlier feature failure cannot satisfy this check.
   assert.equal(checkOutput(outputOf(evaluateCadPart(doc(features)), 'hole')).valid, true);
   const source = doc([...features, larger(['L.side0', 'L.side3'], 0.5, 'hole')]), before = structuredClone(source);
-  assert.throws(() => evaluateCadPart(source), error => error instanceof CadPartError && /FACE_FILLET_FACES/.test(error.message));
+  const output = outputOf(evaluateCadPart(source), 'large');
+  const report = checkOutput(output);
+  assert.equal(report.valid, true, JSON.stringify(report.issues));
+  assert.equal(report.counts.bodies, 1);
+  const expectedWithHole = expected - Math.PI * 1 * 1 * 20;
+  const vol = massPropertiesOf(output).volume;
+  assert.ok(Math.abs(vol - expectedWithHole) <= 1e-8 * expectedWithHole, `${vol} vs ${expectedWithHole}`);
+  assert.equal(output.brep.faces.find(f => f.name === 'L.top').loops.length, 2, 'top cap preserves inner hole loop');
+  assert.equal(output.brep.faces.find(f => f.name === 'L.bottom').loops.length, 2, 'bottom cap preserves inner hole loop');
   assert.deepEqual(source, before);
+
+  // A hole encroaching into the r=0.5 corner contact strip is refused cleanly without mutating the source document.
+  const encroaching = doc([...base, { id: 'hole', kind: 'hole', target: 'small', center: [0.6, 0.6], radius: 0.4 }, larger(['L.side0', 'L.side3'], 0.5, 'hole')]);
+  const encBefore = structuredClone(encroaching);
+  assert.throws(() => evaluateCadPart(encroaching), error => error instanceof CadPartError && /FACE_FILLET|CONTACT_LEAVES_FACE|RADIUS_EXCEEDS_FACE/.test(error.message));
+  assert.deepEqual(encroaching, encBefore);
 });

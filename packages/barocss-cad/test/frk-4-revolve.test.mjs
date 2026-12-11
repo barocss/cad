@@ -51,10 +51,17 @@ test('FRk4 two offset bores preserve nonzero product moments, winding and persis
   const clockwise={...input,holes:[rect(0,100,24,34).reverse()]};
   near(revolveMassProperties(clockwise,1).volume,revolveMassProperties(input,1).volume,'authored winding');
 });
-test('FRk4 bore refusal: outside, touching, crossing, overlapping, nested; no Boolean repair',()=>{
+test('FRk4 bore refusal: outside, touching, crossing, overlapping; nested concentric islands now succeed with exact Pappus volume',()=>{
   const p=rect(0,100,30,40), base={profile:p,axis:{origin:[0,0],direction:[1,0]},angle:90};
-  const bad=[[rect(40,100,4,4)],[rect(13,100,4,4)],[rect(15,100,5,5)],[circle(0,100,5),circle(4,100,5)],[circle(0,100,8),circle(0,100,3)]];
+  const bad=[[rect(40,100,4,4)],[rect(13,100,4,4)],[rect(15,100,5,5)],[circle(0,100,5),circle(4,100,5)]];
   for(const holes of bad) for(const fn of [revolveProfile,x=>revolveMassProperties(x,1)]) assert.throws(()=>fn({...base,holes}),/revolve:.*(bore|bores)/);
+  const nested={...base,holes:[circle(0,100,8),circle(0,100,3)]};
+  const b=revolveProfile(nested);
+  assertValidBrep(b);
+  assert.equal(b.bodies.length,2);
+  const expected=(30*40-Math.PI*64+Math.PI*9)*100*(Math.PI/2);
+  near(revolveMassProperties(nested,1).volume,expected,'nested revolve closed-form volume');
+  near(brepMassProperties(b,1).volume,expected,'nested revolve B-rep volume',1e-5);
 });
 test('FRk4 no-hole behavior remains identical when holes is empty',()=>{
   const input={id:'plain',profile:rect(0,100,30,40),axis:{origin:[0,0],direction:[1,0]},angle:120};

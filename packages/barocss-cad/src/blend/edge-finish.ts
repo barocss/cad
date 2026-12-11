@@ -637,7 +637,45 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // A closed loop makes a ring; an open chain (R10.2b) a capped tool, run on past an end where the body ends there
     // (a convex finish) or into a wall (a concave one), else stopped at it.
     const loop = closedLoop(comp), open = loop ? null : openChain(comp);
-    if (!loop && !open) refuse('CAPABILITY', `edge ${general[0].name}: its chain branches; finishing it there is not supported yet`);
+    if (!loop && !open) {
+      // Decompose branching general chains into ordered non-branching tangent-continuous waves (primary chain first,
+      // then branching spur chains re-resolved on the updated body).
+      if (!options.phased) {
+        const subComps = components(comp, (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)));
+        if (subComps.length >= 2 && subComps.every(sc => closedLoop(sc) || openChain(sc))) {
+          const ordered = [...subComps].sort((a, b) => {
+            const ac = closedLoop(a) ? 0 : 1, bc = closedLoop(b) ? 0 : 1;
+            if (ac !== bc) return ac - bc;
+            if (b.length !== a.length) return b.length - a.length;
+            const an = a.map(e => e.name ?? e.id).sort().join(',');
+            const bn = b.map(e => e.name ?? e.id).sort().join(',');
+            return an < bn ? -1 : an > bn ? 1 : 0;
+          });
+          const compIds = new Set(comp.map(e => e.id));
+          const otherEdges = [...chain.values()].filter(e => !compIds.has(e.id));
+          const waves: string[][] = ordered.map(sc => sc.map(e => e.name ?? e.id));
+          if (otherEdges.length) waves.push(otherEdges.map(e => e.name ?? e.id));
+          let cur = body;
+          for (let wi = 0; wi < waves.length; wi++) {
+            const targetNames = new Set<string>();
+            for (const want of waves[wi]) {
+              const base = want.split('#')[0];
+              const exact = cur.edges.filter(e => e.name === want);
+              if (exact.length) {
+                for (const e of exact) if (e.name) targetNames.add(e.name);
+              } else {
+                const split = cur.edges.filter(e => e.name === base || e.name?.startsWith(`${base}#`));
+                for (const e of split) if (e.name) targetNames.add(e.name);
+              }
+            }
+            if (!targetNames.size) continue;
+            cur = finishEdges(cur, [...targetNames], size, kind, `${id}_b${wi}`, { ...options, phased: true });
+          }
+          return cur;
+        }
+      }
+      refuse('CAPABILITY', `edge ${general[0].name}: its chain branches; finishing it there is not supported yet`);
+    }
     // (Each joint of the chain carries it on tangentially or rolls round a corner: anything else — a corner where a third
     // finished edge leaves, so no ball rolls round it — is a vertex blend, R10.3b.)
     const seq = (loop ?? open)!;
@@ -740,6 +778,38 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
                 clipSpec: { kind: 'sphere', c: sp0.c, r: sp0.r },
               };
             }
+            const coneOf = (h: Geo): { c: Point; a: Point; slope: number; cosHalf: number } | null => {
+              if (h.kind !== 'revolution' || h.R.profile.kind !== 'line') return null;
+              const { p: pA, q: pB } = h.R.profile;
+              const dr = pB[0] - pA[0], dh = pB[1] - pA[1];
+              if (Math.abs(dr) <= 1e-9 * scaleMM || Math.abs(dh) <= 1e-9 * scaleMM) return null;
+              const rawSlope = dr / dh;
+              const sign = rawSlope > 0 ? 1 : -1;
+              const a = scale(unit(h.R.a), sign);
+              const slope = Math.abs(rawSlope);
+              const hApex = pA[1] - pA[0] / rawSlope;
+              const apex = add(h.R.c, scale(unit(h.R.a), hApex));
+              return { c: apex, a, slope, cosHalf: 1 / Math.hypot(1, slope) };
+            };
+            const cn0 = coneOf(gs[0]);
+            if (cn0 && gs.every(h => {
+              const cn = coneOf(h);
+              return !!cn && len(sub(cn.a, cn0.a)) < 1e-7 && len(sub(cn.c, cn0.c)) < 1e3 * tol && Math.abs(cn.slope - cn0.slope) < 1e-7;
+            })) {
+              const dEnd = sub(end.x, cn0.c), hEnd = dot(dEnd, cn0.a);
+              const radEnd = sub(dEnd, scale(cn0.a, hEnd));
+              const rEnd = Math.max(1e-3, len(radEnd));
+              const radUnit = unit(sub(unit(radEnd), scale(cn0.a, cn0.slope)));
+              const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * rEnd)));
+              const dk = sub(kept, cn0.c), hk = dot(dk, cn0.a), rhok = len(sub(dk, scale(cn0.a, hk)));
+              const inside = hk > 0 && rhok < cn0.slope * hk;
+              return {
+                surface: { kind: 'cone', c: cn0.c, a: cn0.a, r0: 0, slope: cn0.slope, cosHalf: cn0.cosHalf, inside },
+                radUnit,
+                kept,
+                clipSpec: { kind: 'cone', c: cn0.c, a: cn0.a, r0: 0, slope: cn0.slope },
+              };
+            }
             return null;
           };
           const g0 = others.map(geom);
@@ -772,6 +842,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
                 }
                 if (prev.clip.kind === 'sphere' && curved.clipSpec.kind === 'sphere') {
                   return len(sub(prev.clip.c, curved.clipSpec.c)) < 1e3 * tol && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol;
+                }
+                if (prev.clip.kind === 'cone' && curved.clipSpec.kind === 'cone') {
+                  return len(sub(prev.clip.a, curved.clipSpec.a)) < 1e-7 && len(sub(prev.clip.c, curved.clipSpec.c)) < 1e3 * tol && Math.abs(prev.clip.slope - curved.clipSpec.slope) < 1e-7;
                 }
                 return false;
               });
@@ -1282,7 +1355,8 @@ function openChain(comp: readonly Edge[]): { e: Edge; reversed: boolean }[] | nu
 type EndClip =
   | { readonly kind: 'plane'; readonly o: Point; readonly n: Point }
   | { readonly kind: 'cylinder'; readonly c: Point; readonly a: Point; readonly r: number; readonly seams: readonly Point[] }
-  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number };
+  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number }
+  | { readonly kind: 'cone'; readonly c: Point; readonly a: Point; readonly r0: number; readonly slope: number };
 /**
  * The tool less the end face's side away from `kept` (a point on the fillet's side): beyond a plane, or — keeping
  * `kept`'s side of a cylinder or sphere — inside or outside it. Kept outside a cylinder or sphere (a hole's wall,
@@ -1292,6 +1366,34 @@ function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: num
   if (clip.kind === 'plane') {
     const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : scale(clip.n, -1);
     return booleanAnalytic(tool, halfSpace(clip.o, away, size, `${id}_clip`), 'difference', { id: opId });
+  }
+  if (clip.kind === 'cone') {
+    const a = unit(clip.a), dk = sub(kept, clip.c), hk = dot(dk, a), rhok = len(sub(dk, scale(a, hk)));
+    const inside = hk > 0 && rhok < clip.r0 + clip.slope * hk;
+    const hMax = Math.max(hk + size, 4 * size);
+    const rMax = clip.r0 + clip.slope * hMax;
+    const refDir = sub(end?.x ?? kept, clip.c);
+    const rad0 = sub(refDir, scale(a, dot(refDir, a)));
+    const e1 = len(rad0) > 1e-12 ? unit(rad0) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
+    const e3 = cross(e1, a);
+    const rawCone = revolveProfile({
+      id: `${id}_cone`,
+      profile: [
+        { kind: 'line', start: [clip.r0, 0] },
+        { kind: 'line', start: [rMax, hMax] },
+        { kind: 'line', start: [0, hMax] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    const cone = transformBrep(rawCone, {
+      matrix: [e1[0], a[0], e3[0], e1[1], a[1], e3[1], e1[2], a[2], e3[2]],
+      offset: [clip.c[0], clip.c[1], clip.c[2]],
+    });
+    if (!end) return booleanAnalytic(tool, cone, inside ? 'intersection' : 'difference', { id: opId });
+    const beyond = halfSpace(add(end.x, scale(end.out, end.back)), scale(end.out, -1), size, `${id}_near`);
+    const remove = booleanAnalytic(beyond, cone, inside ? 'difference' : 'intersection', { id: `${id}_rm` });
+    return booleanAnalytic(tool, remove, 'difference', { id: opId });
   }
   if (clip.kind === 'sphere') {
     const inside = len(sub(kept, clip.c)) < clip.r;
