@@ -19,15 +19,19 @@ import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace } from '../brep
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace, withCavities } from '../brep/brep-glue.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { joined } from './general-shell.js';
+import { grownRegion, joined } from './general-shell.js';
 import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';
 import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
+import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+const TAU = 2 * Math.PI;
+const wrapAngle = (a: number) => ((a % TAU) + TAU) % TAU;
+const ringsOfRegions = (rs: readonly CurveRegion2[]) => rs.flatMap(r => [r.outer, ...r.holes]);
 
 const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`, undefined, undefined, diagnostic); };
 /** How far a slab reaches out of the body, in walls (the slab route's). */
@@ -74,6 +78,7 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   }
   const size = parts.size, slabs: Brep[] = [], reports: OffsetCavityReport[] = [];
   parts.bands.forEach((P, k) => slabs.push(bandOf(P.n, P.o, t, 4 * size * (1 + 0.013 * k), `${id}_p${k}`)));
+  parts.planarSlabs.forEach((P, k) => slabs.push(planarSlabOf(P, t, size, `${id}_s${k}`)));
   parts.regions.forEach((R, k) => {
     const built = regionSlab(work, R, t, `${id}_g${k}`, id);
     slabs.push(built.slab);
@@ -87,8 +92,10 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
     faces: reports.reduce((acc, r) => acc + r.faces, 0),
     minRadiusMM: reports.length ? Math.min(...reports.map(r => r.minRadiusMM)) : Infinity,
   };
-  // Nothing opened: the union's voids are the hollow (its slabs reach out of the body everywhere), the body's cavities.
-  if (!open.size) {
+  // Nothing opened and no recessed planar slabs: every void of `wall` lies strictly inside `body`.
+  // When finite planar slabs exist (e.g. pockets/steps), `wall` may also enclose an external air pocket outside `body`,
+  // so intersect `body` with `wall` to keep only true interior cavities.
+  if (!open.size && !parts.planarSlabs.length) {
     const brep = wall.bodies.flatMap(b => b.shells.slice(1)).reduce((acc, sh, k) => withCavities(acc, voidSolid(wall, sh, `${id}_h${k}`), { family: 'shell', id }), body);
     return { brep, report };
   }
@@ -115,19 +122,150 @@ function planeOf(f: BrepFace): { n: Point; o: Point } | null {
   try { const g = faceGeometry(f); return g.kind === 'plane' ? { n: unit(g.n), o: g.o } : null; } catch { return null; }
 }
 
+interface PlanarSlabSpec {
+  readonly n: Point;
+  readonly o: Point;
+  readonly e1: Point;
+  readonly e2: Point;
+  readonly regions: CurveRegion2[];
+  readonly edgeKind: ReadonlyMap<string, { readonly kind: 'convex' | 'concave' | 'open'; readonly cosAngle: number }>;
+}
+
+/** Extract line/circular-arc 2D rings for a planar face in local `(e1, e2)` around `o`, or null if any edge is non-line/non-arc. */
+function planarFaceRegion2D(
+  body: Brep,
+  f: BrepFace,
+  o: Point,
+  e1: Point,
+  e2: Point,
+  size: number,
+  loops: ReadonlyMap<string, Brep['loops'][number]>,
+  coedges: ReadonlyMap<string, Brep['coedges'][number]>,
+  edges: ReadonlyMap<string, Brep['edges'][number]>,
+): CurveRegion2 | null {
+  const to2 = (p: Point): XY => { const d = sub(p, o); return [dot(d, e1), dot(d, e2)]; };
+  const parseRing = (cids: readonly string[]): CurveSegment2[] | null => {
+    const segs: CurveSegment2[] = [];
+    for (const cid of cids) {
+      const c = coedges.get(cid)!, edge = edges.get(c.edge)!, curve = edge.curve;
+      const [t0, t1] = curveDomain(curve);
+      const p0 = evaluateCurve(curve, t0), pm = evaluateCurve(curve, (t0 + t1) / 2), p1 = evaluateCurve(curve, t1);
+      const s = c.sense === 'forward' ? p0 : p1, e = c.sense === 'forward' ? p1 : p0;
+      if (curve.degree === 1 && curve.controlPoints.length === 2) {
+        segs.push({ kind: 'line', a: to2(s), b: to2(e), tag: c.edge });
+        continue;
+      }
+      const circ = circleOf(curve);
+      let c2: XY, r: number;
+      if (circ) {
+        c2 = to2(circ.c); r = circ.r;
+      } else {
+        const A = to2(s), B = to2(pm), C = to2(e);
+        const det = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
+        if (Math.abs(det) < 1e-12 * size * size) return null;
+        const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
+        c2 = [
+          (aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / det,
+          (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / det,
+        ];
+        r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
+        for (let i = 1; i < 16; i++) {
+          const q = to2(evaluateCurve(curve, t0 + (t1 - t0) * i / 16));
+          if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) return null;
+        }
+      }
+      const ang = (pt: Point) => { const q = to2(pt); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
+      const a0 = ang(s), ccw = wrapAngle(ang(e) - a0) || TAU, viaM = wrapAngle(ang(pm) - a0);
+      segs.push({ kind: 'arc', c: c2, r, t0: a0, sweep: viaM < ccw ? ccw : ccw - TAU, tag: c.edge });
+    }
+    return segs;
+  };
+  const unify = (rg: CurveSegment2[]): CurveSegment2[] => {
+    const out = rg.map(g => ({ ...g }));
+    for (let i = 0; i < out.length; i++) {
+      const g = out[i]; if (g.kind !== 'arc') continue;
+      const run = [i];
+      for (let j = i + 1; j < out.length; j++) {
+        const h = out[j];
+        if (h.kind === 'arc' && Math.hypot(h.c[0] - g.c[0], h.c[1] - g.c[1]) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j);
+        else break;
+      }
+      if (run.length < 2) continue;
+      const arcs = run.map(j => out[j] as Extract<CurveSegment2, { kind: 'arc' }>);
+      const c: XY = [arcs.reduce((x, a) => x + a.c[0], 0) / arcs.length, arcs.reduce((x, a) => x + a.c[1], 0) / arcs.length];
+      const r = arcs.reduce((x, a) => x + a.r, 0) / arcs.length;
+      const ang = (p: XY) => Math.atan2(p[1] - c[1], p[0] - c[0]);
+      const ends = arcs.map(a => [[a.c[0] + a.r * Math.cos(a.t0), a.c[1] + a.r * Math.sin(a.t0)] as XY, [a.c[0] + a.r * Math.cos(a.t0 + a.sweep), a.c[1] + a.r * Math.sin(a.t0 + a.sweep)] as XY]);
+      run.forEach((j, k) => {
+        const a = arcs[k], t0 = ang(ends[k][0]), t1 = k + 1 < run.length ? ang(ends[k + 1][0]) : ang(ends[k][1]);
+        const d = ((t1 - t0) % TAU + TAU) % TAU;
+        out[j] = { ...a, c, r, t0, sweep: a.sweep >= 0 ? (d || TAU) : -(((t0 - t1) % TAU + TAU) % TAU || TAU) };
+      });
+      i = run[run.length - 1];
+    }
+    return out;
+  };
+  let outer: CurveSegment2[] | null = null;
+  const holes: CurveSegment2[][] = [];
+  for (const lid of f.loops) {
+    const l = loops.get(lid)!;
+    const parsed = parseRing(l.coedges);
+    if (!parsed) return null;
+    const unified = unify(parsed);
+    if (l.kind === 'outer') outer = unified;
+    else holes.push(unified);
+  }
+  return outer ? { outer, holes } : null;
+}
+
+/** Build a finite grown planar slab for a non-bounding plane (step, pocket floor/wall, boss side) in `regionShell`. */
+function planarSlabOf(P: PlanarSlabSpec, t: number, size: number, id: string): Brep {
+  const tol = 1e-9 * size;
+  const regions = booleanCurveRegions(P.regions.flatMap(r => [r.outer, ...r.holes]), [], 'union', tol);
+  const grown = grownRegion(
+    regions,
+    tag => {
+      if (tag === undefined) return t;
+      const info = P.edgeKind.get(tag);
+      if (!info || info.kind === 'convex') return t;
+      if (info.kind === 'open') {
+        const c = Math.abs(info.cosAngle);
+        return c > 1e-6 && c < 1 - 1e-6 ? t * Math.max(1, c / Math.sqrt(1 - c * c) + 0.5) : t;
+      }
+      // Concave plane-plane edge (angle <= 90 deg): grow by t * tan(theta / 2) to mitre cleanly.
+      const c = info.cosAngle;
+      return Math.abs(c) < 1e-12 ? t : t * Math.tan(Math.acos(Math.min(1, c)) / 2);
+    },
+    tag => tag !== undefined && P.edgeKind.get(tag)?.kind === 'concave',
+    t,
+    tol,
+  );
+  const prism = brepFromPrismatic(prismaticExtrude(ringsOfRegions(grown), -t, OUT * t), { id });
+  const { e1, e2, n, o } = P;
+  return transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] });
+}
+
 /**
  * The kept faces in their parts: smooth components (faces joined by edges within SMOOTH_EDGE) that are faces of one
- * bounding plane (bands), or regions of the offset route's faces. Every sharp edge between kept faces has a band on a
- * side.
+ * bounding plane (bands), non-bounding planes bounded by lines/arcs meeting planar or convex sharp edges (planarSlabs),
+ * or regions of the offset route's faces.
  */
 function partsOf(body: Brep, open: ReadonlySet<string>) {
   let size = 1;
   for (const v of body.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
   const kept = body.faces.filter(f => !(f.name && open.has(f.name))), keptIds = new Set(kept.map(f => f.id));
   const facesOf = new Map<string, BrepFace[]>();
-  for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) { const e = coedges.get(cid)!.edge; facesOf.set(e, [...(facesOf.get(e) ?? []), f]); }
+  const coedgeFaceUse = new Map<string, { face: BrepFace; forward: boolean }[]>();
+  for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
+    const c = coedges.get(cid)!, e = c.edge;
+    facesOf.set(e, [...(facesOf.get(e) ?? []), f]);
+    const list = coedgeFaceUse.get(e) ?? [];
+    list.push({ face: f, forward: c.sense === 'forward' });
+    coedgeFaceUse.set(e, list);
+  }
   const angles = edgeAngles(body, keptIds), planes = new Map(kept.map(f => [f.id, planeOf(f)])), offsetable = new Map(kept.map(f => [f.id, offsetFace(body, f)]));
+  const allPlanes = new Map(body.faces.map(f => [f.id, planeOf(f)]));
   // Two kept faces' edge is smooth: its normals within SMOOTH_EDGE (two planes: their normals the same).
   const smooth = (e: string, a: BrepFace, b: BrepFace) => {
     const pa = planes.get(a.id), pb = planes.get(b.id);
@@ -147,13 +285,73 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   // The body's points (its tessellation's, on its faces) for the bounding test.
   const P = tessellateBrep(body, { segmentsPerQuarter: 8 }).positions;
   const bounds = (n: Point, o: Point) => { const tol = 1e-6 * size; for (let i = 0; i < P.length; i += 3) if ((P[i] - o[0]) * n[0] + (P[i + 1] - o[1]) * n[1] + (P[i + 2] - o[2]) * n[2] > tol) return false; return true; };
-  const bands: { n: Point; o: Point; faces: BrepFace[] }[] = [], regions: Set<string>[] = [], bandOf = new Map<string, number>(), regionOf = new Map<string, number>(), crossed = new Set<string>();
+  const edgeConvexity = (eid: string, faceA: BrepFace, faceB: BrepFace): { kind: 'convex' | 'concave'; cosAngle: number } | null => {
+    const uses = coedgeFaceUse.get(eid);
+    const useA = uses?.find(u => u.face.id === faceA.id);
+    const edge = edges.get(eid);
+    if (!useA || !edge) return null;
+    const [t0, t1] = curveDomain(edge.curve), tm = (t0 + t1) / 2, h = 1e-6 * (t1 - t0);
+    const pm = evaluateCurve(edge.curve, tm);
+    const T0 = unit(sub(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h)));
+    const T = useA.forward ? T0 : scale(T0, -1);
+    const nA = faceNormalAtPoint(faceA, pm), nB = faceNormalAtPoint(faceB, pm);
+    if (!nA || !nB) return null;
+    return { kind: dot(cross(nA, nB), T) > 0 ? 'convex' : 'concave', cosAngle: dot(nA, nB) };
+  };
+  const bands: { n: Point; o: Point; faces: BrepFace[] }[] = [], planarSlabs: PlanarSlabSpec[] = [], regions: Set<string>[] = [];
+  const bandOf = new Map<string, number>(), planarSlabOfMap = new Map<string, number>(), regionOf = new Map<string, number>(), crossed = new Set<string>();
+  const sharpByFace = new Map<string, { e: string; other: BrepFace }[]>();
+  for (const { e, a, b } of sharp) {
+    sharpByFace.set(a.id, [...(sharpByFace.get(a.id) ?? []), { e, other: b }]);
+    sharpByFace.set(b.id, [...(sharpByFace.get(b.id) ?? []), { e, other: a }]);
+  }
   for (const fs of groups.values()) {
     const p0 = planes.get(fs[0].id);
     const flat = !!p0 && fs.every(f => { const p = planes.get(f.id); return !!p && len(cross(p.n, p0.n)) < SMOOTH_EDGE && Math.abs(dot(sub(p.o, p0.o), p0.n)) < 1e-7 * size; });
     if (flat && bounds(p0!.n, p0!.o)) { for (const f of fs) bandOf.set(f.id, bands.length); bands.push({ n: p0!.n, o: p0!.o, faces: fs }); continue; }
-    // (A plane the body crosses — a step, a pocket — is a region of its own: its sharp edges must border bands.)
-    if (flat) for (const f of fs) crossed.add(f.id);
+    // Try finite grown planar slab for a non-bounding plane (step, boss side, pocket floor/wall) whose boundary is
+    // line/arc and whose sharp concave neighbours are planar within 90°.
+    if (flat) {
+      const n = p0!.n, o = scale(n, dot(p0!.o, n));
+      const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), e2 = cross(n, e1);
+      const parsedRegions: CurveRegion2[] = [];
+      let canUsePlanarSlab = true;
+      for (const f of fs) {
+        const reg = planarFaceRegion2D(body, f, o, e1, e2, size, loops, coedges, edges);
+        if (!reg) { canUsePlanarSlab = false; break; }
+        parsedRegions.push(reg);
+      }
+      const edgeKind = new Map<string, { kind: 'convex' | 'concave' | 'open'; cosAngle: number }>();
+      if (canUsePlanarSlab) {
+        for (const f of fs) {
+          for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
+            const eid = coedges.get(cid)!.edge;
+            const other = (facesOf.get(eid) ?? []).find(g => g.id !== f.id);
+            if (!other) continue;
+            if (!keptIds.has(other.id)) {
+              const op = allPlanes.get(other.id);
+              edgeKind.set(eid, { kind: 'open', cosAngle: op ? dot(n, op.n) : 0 });
+              continue;
+            }
+            if (fs.some(x => x.id === other.id)) continue;
+            const conv = edgeConvexity(eid, f, other);
+            if (!conv) { canUsePlanarSlab = false; break; }
+            if (conv.kind === 'concave') {
+              const otherPlane = planes.get(other.id);
+              if (!otherPlane || conv.cosAngle < -1e-12) { canUsePlanarSlab = false; break; }
+            }
+            edgeKind.set(eid, conv);
+          }
+          if (!canUsePlanarSlab) break;
+        }
+      }
+      if (canUsePlanarSlab) {
+        for (const f of fs) planarSlabOfMap.set(f.id, planarSlabs.length);
+        planarSlabs.push({ n, o, e1, e2, regions: parsedRegions, edgeKind });
+        continue;
+      }
+      for (const f of fs) crossed.add(f.id);
+    }
     for (const f of fs) if (!offsetable.get(f.id)) {
       const faceId = f.name ?? f.id;
       refuse(`[SHELL_FACE_KIND] face ${faceId} is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet`, {
@@ -167,6 +365,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   }
   for (const { e, a, b } of sharp) {
     if (bandOf.has(a.id) || bandOf.has(b.id)) continue;
+    if (planarSlabOfMap.has(a.id) || planarSlabOfMap.has(b.id)) continue;
     const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : [0, 0, 0];
     const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
     const flatOne = [a, b].find(f => crossed.has(f.id));
@@ -187,7 +386,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     });
   }
   const neighbours = (f: BrepFace) => f.loops.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => (facesOf.get(coedges.get(cid)!.edge) ?? []).filter(g => g !== f)));
-  return { size, bands, regions, regionOf, neighbours };
+  return { size, bands, planarSlabs, regions, regionOf, neighbours };
 }
 
 /** A plane's band: from t inside it to 1.37 t out, a square of half-side L round the origin's foot. */

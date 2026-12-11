@@ -65,12 +65,26 @@ export function validateSimpleCurveRing(ring: readonly CurveSegment2[], tol: num
   }
 }
 
-/** Validate an outer CCW profile loop and 0+ inner holes in 2D (simple, strictly contained, disjoint, non-nested). */
-export function validateProfileHoles2D(
+export interface NestedProfileRegion {
+  /** Index in `[outer, ...holes]` (`0` = main outer, `1..m` = `holes[idx - 1]`). */
+  readonly outerIndex: number;
+  readonly outer: CurveSegment2[];
+  /** Indices in `[outer, ...holes]` of direct odd-depth child holes. */
+  readonly holeIndices: readonly number[];
+  readonly holes: readonly CurveSegment2[][];
+  /** Even nesting depth (0 = outermost, 2 = island inside hole, 4 = ...). */
+  readonly depth: number;
+}
+
+/**
+ * Validate and classify an outer CCW profile loop and 0+ inner loops in 2D using even-odd nesting tree
+ * classification (outer -> hole -> nested island -> island hole -> ...).
+ */
+export function classifyNestedProfileLoops(
   outer: ProfileLoop,
   holes: readonly ProfileLoop[],
   context: string,
-): CurveSegment2[][] {
+): { readonly rings: CurveSegment2[][]; readonly regions: NestedProfileRegion[] } {
   const rings = [outer, ...holes].map(l => curveRingFromProfileSegments(l.segments));
   const tol = curveTolerance(rings);
   for (const ring of rings) validateSimpleCurveRing(ring, tol, context);
@@ -94,21 +108,66 @@ export function validateProfileHoles2D(
             }
           }
         }
-      } else {
-        for (const p of [segStart(rings[i][0]), segAt(rings[i][0], 0.5)]) {
-          if (locateInRegion(p, { outer: rings[j], holes: [] }, tol) !== 'out') {
-            throw new BrepError('GEOMETRY', `${context}: nested holes are not supported`);
-          }
-        }
-        for (const p of [segStart(rings[j][0]), segAt(rings[j][0], 0.5)]) {
-          if (locateInRegion(p, { outer: rings[i], holes: [] }, tol) !== 'out') {
-            throw new BrepError('GEOMETRY', `${context}: nested holes are not supported`);
-          }
-        }
       }
     }
   }
-  return rings;
+
+  const areas = rings.map(r => Math.abs(ringArea(r)));
+  const strictlyContains = (containerIdx: number, candidateIdx: number): boolean => {
+    if (containerIdx === candidateIdx || !(areas[containerIdx] > areas[candidateIdx])) return false;
+    const region = { outer: rings[containerIdx], holes: [] };
+    const sampleSeg = rings[candidateIdx][0];
+    return locateInRegion(segStart(sampleSeg), region, tol) === 'in'
+      && locateInRegion(segAt(sampleSeg, 0.5), region, tol) === 'in';
+  };
+
+  const depth = new Array<number>(rings.length).fill(0);
+  const parent = new Array<number>(rings.length).fill(-1);
+  for (let i = 1; i < rings.length; i++) {
+    let d = 0, bestParent = 0, bestArea = areas[0];
+    for (let j = 0; j < rings.length; j++) {
+      if (j === i || !strictlyContains(j, i)) continue;
+      d++;
+      if (areas[j] < bestArea) { bestArea = areas[j]; bestParent = j; }
+    }
+    depth[i] = d;
+    parent[i] = bestParent;
+  }
+
+  const childHoles = new Map<number, number[]>();
+  for (let i = 0; i < rings.length; i++) {
+    if (depth[i] % 2 === 0) childHoles.set(i, []);
+  }
+  for (let i = 1; i < rings.length; i++) {
+    if (depth[i] % 2 === 1) {
+      const p = parent[i];
+      const list = childHoles.get(p);
+      if (list) list.push(i);
+    }
+  }
+
+  const regions: NestedProfileRegion[] = [];
+  for (const [outerIndex, holeIndices] of childHoles) {
+    holeIndices.sort((a, b) => a - b);
+    regions.push({
+      outerIndex,
+      outer: rings[outerIndex],
+      holeIndices,
+      holes: holeIndices.map(h => rings[h]),
+      depth: depth[outerIndex],
+    });
+  }
+  regions.sort((a, b) => a.depth - b.depth || a.outerIndex - b.outerIndex);
+  return { rings, regions };
+}
+
+/** Validate an outer CCW profile loop and 0+ inner loops in 2D (simple, strictly contained, pairwise disjoint; nested islands admitted). */
+export function validateProfileHoles2D(
+  outer: ProfileLoop,
+  holes: readonly ProfileLoop[],
+  context: string,
+): CurveSegment2[][] {
+  return classifyNestedProfileLoops(outer, holes, context).rings;
 }
 
 function pointSegDistSq2D(p: XY, a: XY, b: XY): number {

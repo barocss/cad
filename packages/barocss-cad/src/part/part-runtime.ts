@@ -3,7 +3,7 @@
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { equationCurveParameters } from '../sketch/equation-curve.js';
-import { BrepError, isFacetFace, nurbsOf, type Brep } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -21,7 +21,7 @@ import { combineMassProperties, prismaticMassProperties, brepMassProperties, typ
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import { validateProfileHoles2D } from '../features/holed-profile.js';
+import { classifyNestedProfileLoops } from '../features/holed-profile.js';
 import type { BeadSharedComponent } from './part-frame-types.js';
 import type { FacetPatch, Point } from '../types.js';
 import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
@@ -481,13 +481,41 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
   // The path runs through the profile's centroid (or a given point): the profile is moved there, the body back.
   const outerLoop = buildProfileLoop(profile, { maximumSegments: 1024 });
   const holeList = holes?.length ? holes : undefined;
+  const centre = through ?? outerLoop.centroid;
   if (holeList) {
     if (holeTags && holeTags.length !== holeList.length) fail('INPUT', 'sweep: holeTags must have one list per hole');
     if ((sideTags && !holeTags) || (holeTags && !sideTags)) fail('INPUT', 'sweep: sideTags and holeTags must be paired when holes are tagged');
     const holeLoops = holeList.map(h => buildProfileLoop(h, { maximumSegments: 1024 }));
-    validateProfileHoles2D(outerLoop, holeLoops, 'sweep');
+    const { regions } = classifyNestedProfileLoops(outerLoop, holeLoops, 'sweep');
+    if (regions.length > 1) {
+      const built = regions.map((reg, rIdx) => {
+        const regOuter = reg.outerIndex === 0 ? profile : holeList[reg.outerIndex - 1];
+        const regHoles = reg.holeIndices.length ? reg.holeIndices.map(idx => holeList[idx - 1]) : undefined;
+        const regSideTags = sideTags
+          ? (reg.outerIndex === 0 ? sideTags : holeTags![reg.outerIndex - 1])
+          : undefined;
+        const regHoleTags = holeTags && reg.holeIndices.length
+          ? reg.holeIndices.map(idx => holeTags[idx - 1])
+          : undefined;
+        return sweepBrep(
+          regOuter,
+          steps,
+          rIdx === 0 ? at : `${at}_island${rIdx}`,
+          fail,
+          centre,
+          regSideTags,
+          regHoles,
+          regHoleTags,
+        );
+      });
+      const idAxes: [Point, Point, Point] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      const zeroOffset: Point = [0, 0, 0];
+      return {
+        brep: mergeBreps(built.map(item => item.brep), { family: 'sweep', id: at }),
+        mass: d => combineMassProperties(built.map(item => ({ props: item.mass(d), axes: idAxes, offset: zeroOffset }))),
+      };
+    }
   }
-  const centre = through ?? outerLoop.centroid;
   const shiftSegments = (segments: readonly ProfileSegmentInput[]): ProfileSegmentInput[] => segments.map(g => {
     if (g.kind === 'line') return { kind: 'line', start: [g.start[0] - centre[0], g.start[1] - centre[1]] };
     if (g.kind === 'arc') return { ...g, start: [g.start[0] - centre[0], g.start[1] - centre[1]], center: [g.center[0] - centre[0], g.center[1] - centre[1]] };

@@ -6,21 +6,25 @@
 // arc takes the arc's weights). The section at a fraction λ of a span is (1 − λ)·C₀(s) + λ·C₁(s), so
 // its area moments are polynomials of degree ≤ 4 in λ: the mass integrals are exact by three-point
 // Gauss quadrature across, and to rounding along the (rational) edges by 24-point quadrature.
-import { buildBrep, checkBrep, lineCurve, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { buildProfileLoop, capSurface, type ProfileSegmentInput } from './extruded-profile-solid.js';
-import { validateLoftSlice2D, validateProfileHoles2D } from './holed-profile.js';
-import { brepMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
+import { classifyNestedProfileLoops, validateLoftSlice2D, validateProfileHoles2D } from './holed-profile.js';
+import { brepMassProperties, combineMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { gauss } from '../core/quadrature.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { LoftGuideFactory } from './loft-guide.js';
 import { admitNurbsGuide, type LoftNurbsGuideInput, type LoftNurbsGuideSpan } from './loft-nurbs-guide.js';
 import { orientedLoftSolid } from './oriented-loft.js';
+import { inlineEllipseToNurbsSegments } from './framed-nurbs-loft.js';
 import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
 import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
 
-type Piece = { readonly kind: 'line'; readonly a: XY; readonly b: XY } | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly dt: number };
+type Piece =
+  | { readonly kind: 'line'; readonly a: XY; readonly b: XY }
+  | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly dt: number }
+  | { readonly kind: 'conic'; readonly p: readonly [XY, XY, XY]; readonly w: readonly [number, number, number] };
 /** One span of a piece as a Bézier curve in the plane: control points and weights. */
 interface Bezier { readonly p: readonly XY[]; readonly w: readonly number[] }
 type H = [number, number, number, number];
@@ -31,15 +35,17 @@ export interface LoftSectionFrame {
   readonly xAxis: readonly [number, number, number];
   readonly yAxis: readonly [number, number, number];
 }
-/** Polygon/arc loops keep their existing z path. Two to eight conic sections can use explicit identical-axis parallel frames. */
+/** Polygon/arc loops keep their existing z path. Two to eight conic sections can use explicit identical-axis parallel frames or z heights. */
 export type LoftSectionInput = ({ readonly profile: readonly ProfileSegmentInput[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[] } & (
   | { readonly z: number; readonly frame?: never }
   | { readonly frame: LoftSectionFrame; readonly z?: never }
-)) | {
-  /** Loft-only conic on identical-axis parallel frames; +X seam, clockwise normalized to ccw. */
+)) | ({
+  /** Loft-only conic on identical-axis parallel frames or z heights; +X seam, clockwise normalized to ccw. */
   readonly profile: { readonly kind: 'ellipse'; readonly center: readonly [number, number]; readonly radii: readonly [number, number]; readonly direction?: 'ccw' | 'cw' };
-  readonly frame: LoftSectionFrame; readonly z?: never;
-};
+} & (
+  | { readonly frame: LoftSectionFrame; readonly z?: never }
+  | { readonly z: number; readonly frame?: never }
+));
 export interface LoftQuadraticGuide {
   readonly kind: 'quadratic-bezier';
   readonly controlPoints: readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
@@ -67,7 +73,7 @@ export interface LoftInput {
   readonly holeTags?: readonly (readonly string[])[];
 }
 
-const startOf = (q: Piece): XY => q.kind === 'line' ? q.a : [q.c[0] + q.r * Math.cos(q.t0), q.c[1] + q.r * Math.sin(q.t0)];
+const startOf = (q: Piece): XY => q.kind === 'line' ? q.a : q.kind === 'conic' ? q.p[0] : [q.c[0] + q.r * Math.cos(q.t0), q.c[1] + q.r * Math.sin(q.t0)];
 /** Returns circle geometry when a normalized CCW loop is a single continuous smooth full circle. */
 function fullCircleOf(loop: ReturnType<typeof buildProfileLoop>): { readonly c: XY; readonly r: number } | null {
   if (loop.segments.length === 0) return null;
@@ -109,13 +115,32 @@ function collapsesQuadSpan(lower: readonly Piece[], upper: readonly Piece[]): bo
   return spread <= linearToleranceMM(size);
 }
 
-const lengthOf = (q: Piece) => q.kind === 'line' ? Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]) : q.r * Math.abs(q.dt);
+const lengthOf = (q: Piece): number => {
+  if (q.kind === 'line') return Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]);
+  if (q.kind === 'arc') return q.r * Math.abs(q.dt);
+  let len = 0;
+  for (let i = 0; i < G6.x.length; i++) {
+    const [, d] = at(q, G6.x[i]);
+    len += G6.w[i] * Math.hypot(d[0], d[1]);
+  }
+  return len;
+};
 const half = (q: Piece): [Piece, Piece] => {
   if (q.kind === 'line') { const m: XY = [(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2]; return [{ kind: 'line', a: q.a, b: m }, { kind: 'line', a: m, b: q.b }]; }
-  return [{ ...q, dt: q.dt / 2 }, { ...q, t0: q.t0 + q.dt / 2, dt: q.dt / 2 }];
+  if (q.kind === 'arc') return [{ ...q, dt: q.dt / 2 }, { ...q, t0: q.t0 + q.dt / 2, dt: q.dt / 2 }];
+  const [p0, p1, p2] = q.p, w = q.w[1], denom = 1 + w;
+  const p01: XY = [(p0[0] + w * p1[0]) / denom, (p0[1] + w * p1[1]) / denom];
+  const p12: XY = [(w * p1[0] + p2[0]) / denom, (w * p1[1] + p2[1]) / denom];
+  const pm: XY = [(p01[0] + p12[0]) / 2, (p01[1] + p12[1]) / 2];
+  const wHalf = Math.sqrt(denom / 2);
+  return [
+    { kind: 'conic', p: [p0, p01, pm], w: [1, wHalf, 1] },
+    { kind: 'conic', p: [pm, p12, p2], w: [1, wHalf, 1] },
+  ];
 };
 const bezier = (q: Piece): Bezier => {
   if (q.kind === 'line') return { p: [q.a, q.b], w: [1, 1] };
+  if (q.kind === 'conic') return { p: q.p, w: q.w };
   const t1 = q.t0 + q.dt, tm = q.t0 + q.dt / 2, w = Math.cos(Math.abs(q.dt) / 2), rm = q.r / w;
   return { p: [startOf(q), [q.c[0] + rm * Math.cos(tm), q.c[1] + rm * Math.sin(tm)], [q.c[0] + q.r * Math.cos(t1), q.c[1] + q.r * Math.sin(t1)]], w: [1, w, 1] };
 };
@@ -168,7 +193,14 @@ function alignLoopSections(
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
       if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
-      if (g.kind !== 'arc') throw new BrepError('INPUT', 'loft requires line or circular arc profile segments');
+      if (g.kind === 'nurbs') {
+        if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
+          const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
+          if (si === 0) src0.push(from);
+          return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
+        }
+        throw new BrepError('INPUT', 'loft requires line, circular arc, or rational quadratic conic profile segments');
+      }
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
       return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
@@ -281,7 +313,9 @@ function at(b: Bezier, s: number): [XY, XY] {
 }
 
 export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
-  const zPath = !input.sections.some(s => s.frame !== undefined || !Array.isArray(s.profile));
+  const hasFrames = input.sections.some(s => s.frame !== undefined);
+  const allZ = !hasFrames && input.sections.every(s => typeof s.z === 'number');
+  const zPath = allZ && !input.sections.some(s => !Array.isArray(s.profile));
   const hasHoles = input.sections.some(s => 'holes' in s && Boolean(s.holes?.length));
   if (hasHoles) {
     if (!zPath || input.guide !== undefined || Object.hasOwn(input, 'guides')) {
@@ -294,9 +328,101 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
     if (input.holeTags !== undefined && input.holeTags.length !== holeCounts[0]) {
       throw new BrepError('INPUT', 'loft: holeTags must have one list per hole');
     }
+    const zSections = input.sections as readonly { readonly profile: readonly ProfileSegmentInput[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly z: number }[];
+    const classified = zSections.map((sec, si) => classifyNestedProfileLoops(
+      buildProfileLoop(sec.profile),
+      (sec.holes ?? []).map(h => buildProfileLoop(h)),
+      `loft section ${si}`,
+    ).regions);
+    const baseRegions = classified[0];
+    if (baseRegions.length > 1) {
+      for (let si = 1; si < classified.length; si++) {
+        const cur = classified[si];
+        const same = cur.length === baseRegions.length && cur.every((r, idx) =>
+          r.outerIndex === baseRegions[idx].outerIndex
+          && r.holeIndices.length === baseRegions[idx].holeIndices.length
+          && r.holeIndices.every((h, hi) => h === baseRegions[idx].holeIndices[hi]));
+        if (!same) {
+          throw new BrepError('GEOMETRY', `loft section ${si}: nested island hierarchy must match section 0`);
+        }
+      }
+      const built = baseRegions.map((reg, rIdx) => {
+        const subSections = zSections.map(sec => {
+          const regOuter = reg.outerIndex === 0 ? sec.profile : sec.holes![reg.outerIndex - 1];
+          const regHoles = reg.holeIndices.length ? reg.holeIndices.map(hIdx => sec.holes![hIdx - 1]) : undefined;
+          return { profile: regOuter, ...(regHoles ? { holes: regHoles } : {}), z: sec.z };
+        });
+        const subSideTags = input.sideTags
+          ? (reg.outerIndex === 0 ? input.sideTags : input.holeTags?.[reg.outerIndex - 1])
+          : undefined;
+        const subHoleTags = input.holeTags && reg.holeIndices.length
+          ? reg.holeIndices.map(hIdx => input.holeTags![hIdx - 1])
+          : undefined;
+        return legacyLoft({
+          id: rIdx === 0 ? input.id : `${input.id}_island${rIdx}`,
+          name: rIdx === 0 ? input.name : `${input.name}.island${rIdx}`,
+          sections: subSections,
+          ...(input.smooth !== undefined ? { smooth: input.smooth } : {}),
+          ...(subSideTags ? { sideTags: subSideTags } : {}),
+          ...(subHoleTags ? { holeTags: subHoleTags } : {}),
+        });
+      });
+      const prefixBrepIds = (b: Brep, pfx: string): Brep => ({
+        ...b,
+        bodies: b.bodies.map(body => ({ ...body, id: `${pfx}${body.id}`, shells: body.shells.map(s => `${pfx}${s}`) })),
+        shells: b.shells.map(sh => ({ ...sh, id: `${pfx}${sh.id}`, body: `${pfx}${sh.body}`, faces: sh.faces.map(f => `${pfx}${f}`) })),
+        faces: b.faces.map(f => ({
+          ...f,
+          id: `${pfx}${f.id}`,
+          shell: `${pfx}${f.shell}`,
+          loops: f.loops.map(l => `${pfx}${l}`),
+          surface: f.surface.kind === 'surface' ? { ...f.surface, id: `${pfx}${f.surface.id}` } : f.surface,
+        })),
+        loops: b.loops.map(l => ({ ...l, id: `${pfx}${l.id}`, face: `${pfx}${l.face}`, coedges: l.coedges.map(c => `${pfx}${c}`) })),
+        coedges: b.coedges.map(c => ({
+          ...c,
+          id: `${pfx}${c.id}`,
+          edge: `${pfx}${c.edge}`,
+          loop: `${pfx}${c.loop}`,
+          next: `${pfx}${c.next}`,
+          prev: `${pfx}${c.prev}`,
+          twin: c.twin === null ? null : `${pfx}${c.twin}`,
+          pcurve: c.pcurve ? { ...c.pcurve, id: `${pfx}${c.pcurve.id}` } : null,
+        })),
+        edges: b.edges.map(e => ({
+          ...e,
+          id: `${pfx}${e.id}`,
+          vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`] as [string, string],
+          curve: { ...e.curve, id: `${pfx}${e.curve.id}` },
+        })),
+        vertices: b.vertices.map(v => ({ ...v, id: `${pfx}${v.id}` })),
+      });
+      const idAxes: [Point, Point, Point] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      const zeroOffset: Point = [0, 0, 0];
+      return {
+        brep: mergeBreps(built.map((item, rIdx) => (rIdx === 0 ? item.brep : prefixBrepIds(item.brep, `i${rIdx}_`))), { family: 'loft', id: input.id }),
+        mass: density => combineMassProperties(built.map(item => ({ props: item.mass(density), axes: idAxes, offset: zeroOffset }))),
+      };
+    }
     return legacyLoft(input);
   }
   if (Object.hasOwn(input, 'guides')) return twoGuideLoftSolid(input);
+  if (allZ && !zPath) {
+    const expanded: LoftSectionInput[] = input.sections.map(s => (
+      Array.isArray(s.profile)
+        ? s
+        : {
+          profile: inlineEllipseToNurbsSegments(s.profile, [0, 0], detail => {
+            throw new BrepError('INPUT', `loft: inline ellipse ${detail}`);
+          }),
+          z: s.z as number,
+        }
+    ));
+    const normalized: LoftInput = { ...input, sections: expanded };
+    if (normalized.guide?.kind === 'nurbs') return legacyLoft({ ...normalized, guide: undefined }, undefined, normalized.guide);
+    if (normalized.guide !== undefined) return orientedLoftSolid(normalized, legacyLoft);
+    return legacyLoft(normalized);
+  }
   // (CG1.3: a general guide on sections stacked along z, ruled; the Bézier guides keep their framed paths.)
   if (input.guide?.kind === 'nurbs' && zPath) return legacyLoft({ ...input, guide: undefined }, undefined, input.guide);
   if (input.guide !== undefined || !zPath) return orientedLoftSolid(input, legacyLoft);
@@ -324,7 +450,14 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
       if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
-      if (g.kind !== 'arc') throw new BrepError('INPUT', 'loft requires line or circular arc profile segments');
+      if (g.kind === 'nurbs') {
+        if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
+          const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
+          if (si === 0) src0.push(from);
+          return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
+        }
+        throw new BrepError('INPUT', 'loft requires line, circular arc, or rational quadratic conic profile segments');
+      }
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
       return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
@@ -452,20 +585,50 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
           const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0], nl = Math.hypot(nx, ny, nz);
           if (Math.abs(nx * d[0] + ny * d[1] + nz * d[2]) / nl > tol) { lo = quadratic(lo, 1); hi = quadratic(hi, 1); }
         }
-        if (guide && lo.w.some((w, j) => w !== hi.w[j])) fail('guided mixed curves need identical rational weights');
-        const differW = holeCount > 0 && lo.w.some((w, j) => Math.abs(w - hi.w[j]) > 1e-12);
+        const hasDifferW = lo.w.some((w, j) => Math.abs(w - hi.w[j]) > 1e-12);
+        const differW = hasDifferW;
         spans.push({ lo, hi, z0: z[k], z1: z[k + 1], ...(nurbsSpans && holeIndex < 0 ? { nurbs: nurbsSpans[k] } : {}), differW });
         spanEdgeLoHi.push({ lo, hi });
         const fid = `${pfx}f${k}_${i}`;
+        let controlPoints: Point[][];
+        let weights: number[][];
+        if (guide && hasDifferW) {
+          const ref = guide.controls([0, 0, z[k]], [0, 0, z[k + 1]]);
+          const dz = z[k + 1] - z[k];
+          controlPoints = [];
+          weights = [];
+          for (let j = 0; j < lo.p.length; j++) {
+            const w0 = lo.w[j], w1 = hi.w[j];
+            const p0 = lo.p[j], p1 = hi.p[j];
+            const rowP: Point[] = [];
+            const rowW: number[] = [];
+            for (let c = 0; c < ref.length; c++) {
+              const a = c === 0 ? 0 : c === ref.length - 1 ? 1 : (ref[c][2] - z[k]) / dz;
+              const b = 1 - a;
+              const wc = b * w0 + a * w1;
+              rowW.push(wc);
+              rowP.push([
+                (b * w0 * p0[0] + a * w1 * p1[0]) / wc + ref[c][0],
+                (b * w0 * p0[1] + a * w1 * p1[1]) / wc + ref[c][1],
+                ref[c][2],
+              ]);
+            }
+            controlPoints.push(rowP);
+            weights.push(rowW);
+          }
+        } else {
+          controlPoints = lo.p.map((p, j) => {
+            const a: Point = [p[0], p[1], z[k]], b: Point = [hi.p[j][0], hi.p[j][1], z[k + 1]];
+            return guide ? guide.controls(a, b) : [a, b];
+          });
+          weights = lo.w.map((w, j) => guide ? Array(guide.knots.length - guide.degree - 1).fill(w) : [w, hi.w[j]]);
+        }
         const surface: Surface = {
           kind: 'surface', id: fid, degreeU: lo.p.length - 1, degreeV: guide ? guide.degree : 1,
           knotsU: lo.p.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1],
           knotsV: guide ? [...guide.knots] : [0, 0, 1, 1],
-          controlPoints: lo.p.map((p, j) => {
-            const a: Point = [p[0], p[1], z[k]], b: Point = [hi.p[j][0], hi.p[j][1], z[k + 1]];
-            return guide ? guide.controls(a, b) : [a, b];
-          }),
-          weights: lo.w.map((w, j) => guide ? Array(guide.knots.length - guide.degree - 1).fill(w) : [w, hi.w[j]]),
+          controlPoints,
+          weights,
         };
         faces.push({
           id: fid, surface, sense: 'forward', name: sName(k, i),
@@ -509,6 +672,9 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   }
 
   // Volume integrals [V, ∫x, ∫y, ∫z, ∫x², ∫y², ∫z², ∫xy, ∫xz, ∫yz] by sections (Green's theorem along them).
+  if (spans.some(s => s.differW && (s.nurbs !== undefined || guideFactory !== undefined))) {
+    return { brep, mass: density => brepMassProperties(brep, density) };
+  }
   const guide1Outer = guideFactory?.(vertices[0].point, vertices[n].point);
   const I = Array(10).fill(0) as number[];
   for (const { lo, hi, z0, z1, nurbs, differW } of spans) {

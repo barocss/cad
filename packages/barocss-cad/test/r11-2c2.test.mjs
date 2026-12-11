@@ -100,12 +100,19 @@ test('R11.2c-2 the filleted pipe tee shelled closed, and with its branch\'s end 
   }
 });
 
-test('R11.2c-2 refused by name: two smooth regions meeting sharply (an unfilleted tee), a plane the body crosses beside a region, an opened curved face beside a region', () => {
+test('R11.2c-2 refused by name: two smooth regions meeting sharply (an unfilleted tee), a non-bounding plane beside a curved smooth region, an opened curved face beside a region', () => {
   const bare = TEE.slice(0, 5);
   refused([...bare, { id: 'sh', kind: 'shell', target: 'u', thickness: 1 }], 'CAPABILITY', /\[SHELL_REGIONS_SHARP\] faces [ab]\.side0#\d and [ab]\.side0#\d of two smooth regions meet at a sharp edge/);
-  // A pocket in the conic box's floor: its floor is a plane the body crosses, beside its walls.
+  // A rectangular pocket in the conic box's floor now shells cleanly via finite grown planar slabs.
   const pocket = [...BOX, { id: 'p', kind: 'sketch', profile: 'rectangle', min: [10, 10], max: [30, 20] }, { id: 'pe', kind: 'extrude', sketch: 'p', height: 5 }, { id: 'd', kind: 'difference', target: 'f', tool: 'pe' }];
-  refused([...pocket, { id: 'sh', kind: 'shell', target: 'd', thickness: 1 }], 'CAPABILITY', /\[SHELL_PLANE_NOT_BOUNDING\] face pe\.\w+ is a plane the body crosses/);
+  const shelledPocket = out([...pocket, { id: 'sh', kind: 'shell', target: 'd', thickness: 1 }]);
+  valid(shelledPocket, 'pocketed conic box closed shell');
+  assert.equal(shelledPocket.brep.shells.length, 2);
+  const boxClosed1 = massPropertiesOf(out([...BOX, { id: 'sh', kind: 'shell', target: 'f', thickness: 1 }])).volume;
+  assert.ok(Math.abs(massPropertiesOf(shelledPocket).volume - (boxClosed1 + 320)) < 1e-6);
+  // A non-bounding plane meeting a curved freeform boss at a sharp concave edge remains refused with SHELL_PLANE_NOT_BOUNDING.
+  const loftBoss = [...BOX.slice(0, 2), { id: 'a', kind: 'sketch', profile: 'rectangle', min: [10, 10], max: [30, 25] }, { id: 'b', kind: 'sketch', profile: 'circle', center: [20, 17.5], radius: 5 }, { id: 'L', kind: 'loft', sections: [{ sketch: 'a', z: 20 }, { sketch: 'b', z: 30 }] }, { id: 'u', kind: 'union', target: 'e', tool: 'L' }];
+  refused([...loftBoss, { id: 'sh', kind: 'shell', target: 'u', thickness: 1 }], 'CAPABILITY', /\[SHELL_PLANE_NOT_BOUNDING\] face e\.top is a plane the body crosses/);
   const fillet = out(TEE).brep.faces.find(f => /^f\./.test(f.name)).name;
   refused([...TEE, { id: 'sh', kind: 'shell', target: 'f', thickness: 1, open: [fillet] }], 'CAPABILITY', /\[SHELL_OPENING_NOT_PLANAR\] the opened face f\.face#\d+ lies beside a smooth region and is not a plane/);
 });

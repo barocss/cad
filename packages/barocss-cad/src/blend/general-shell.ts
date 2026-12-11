@@ -625,7 +625,7 @@ function stripBeyond(g: CurveSegment2, G: number): CurveSegment2[][] {
  * edge is one of two lines (the offsets meeting there), else a round; the strip beyond each side that does not grow
  * taken off, and the region itself kept whole. Grown by t everywhere it is the region grown by the wall (D106).
  */
-function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number): CurveRegion2[] {
+export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number): CurveRegion2[] {
   // Every side grown by the wall or not at all, and no corner of two growing sides at a concave edge: the region grown
   // by the wall (rounds at every corner), less the strips beyond the sides it stops at — as before D107, to the bit.
   const rings = ringsOf(regions), simple = rings.every(ring => ring.every((s, i) => {

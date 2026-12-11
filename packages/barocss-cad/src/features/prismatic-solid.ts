@@ -21,7 +21,7 @@
 // the names of their two faces.
 import { authoredPrismaticCircles, authoredBrepEdgeRadii } from '../brep/authored-circle-nominal.js';
 import {
-  booleanCurveRegions, curveArrangementVertices, locateInRegion, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart,
+  booleanCurveRegions, curveArrangementVertices, intersectSegments, locateInRegion, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart, segmentsApart,
   type CurveRegion2, type CurveSegment2, type XY,
 } from '../brep/curved-arrangement.js';
 import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
@@ -138,28 +138,89 @@ function ringContains(
   return interior ? locateInRegion(interior, region, tol) === 'in' : false;
 }
 
+function ringsDisjoint(
+  a: readonly CurveSegment2[],
+  b: readonly CurveSegment2[],
+  tol: number,
+): boolean {
+  for (const sa of a) {
+    for (const sb of b) {
+      if (!segmentsApart(sa, sb, tol) && intersectSegments(sa, sb, tol, true).length > 0) return false;
+    }
+  }
+  return true;
+}
+
+function ringStrictlyContains(
+  container: readonly CurveSegment2[],
+  candidate: readonly CurveSegment2[],
+  containerArea: number,
+  candidateArea: number,
+  tol: number,
+): boolean {
+  return containerArea > candidateArea
+    && ringsDisjoint(container, candidate, tol)
+    && ringContains(container, candidate, containerArea, candidateArea, tol);
+}
+
 function differenceCurveLoopsByNesting(
   outers: readonly (readonly CurveSegment2[])[],
   holes: readonly (readonly CurveSegment2[])[],
   tol: number,
 ): CurveRegion2[] {
-  if (outers.length <= 1 || !holes.length) return booleanCurveRegions(outers, holes, 'difference', tol);
-  const outerAreas = outers.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
-  const outerDepth = outers.map((candidate, i) => {
+  if (!holes.length) return booleanCurveRegions(outers, holes, 'difference', tol);
+
+  // Promote any hole loop strictly nested inside an odd number of enclosing holes (even-odd parity:
+  // outer -> hole -> nested island -> island hole -> ...) so concentric rings passed via `holes`
+  // survive as independent solid islands alongside explicit `regions`.
+  const allOuters: (readonly CurveSegment2[])[] = [...outers];
+  const remainingHoles: (readonly CurveSegment2[])[] = [];
+  if (holes.length > 1) {
+    const holeAreas = holes.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
+    const outerAreas0 = outers.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
+    const holeEnclosingOuterCount = holes.map((h, hi) => {
+      let c = 0;
+      for (let oi = 0; oi < outers.length; oi++) {
+        if (ringStrictlyContains(outers[oi], h, outerAreas0[oi], holeAreas[hi], tol)) c++;
+      }
+      return c;
+    });
+    for (let i = 0; i < holes.length; i++) {
+      let containingHoles = 0;
+      for (let j = 0; j < holes.length; j++) {
+        if (j === i) continue;
+        // Only count enclosing holes that lie inside the exact same set of explicit outer loops.
+        if (holeEnclosingOuterCount[j] === holeEnclosingOuterCount[i]
+          && ringStrictlyContains(holes[j], holes[i], holeAreas[j], holeAreas[i], tol)) {
+          containingHoles++;
+        }
+      }
+      if (containingHoles % 2 === 1) allOuters.push(holes[i]);
+      else remainingHoles.push(holes[i]);
+    }
+  } else {
+    remainingHoles.push(holes[0]);
+  }
+
+  if (allOuters.length <= 1 || !remainingHoles.length) {
+    return booleanCurveRegions(allOuters, remainingHoles, 'difference', tol);
+  }
+  const outerAreas = allOuters.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
+  const outerDepth = allOuters.map((candidate, i) => {
     let d = 0;
-    for (let j = 0; j < outers.length; j++) {
-      if (j !== i && ringContains(outers[j], candidate, outerAreas[j], outerAreas[i], tol)) d++;
+    for (let j = 0; j < allOuters.length; j++) {
+      if (j !== i && ringContains(allOuters[j], candidate, outerAreas[j], outerAreas[i], tol)) d++;
     }
     return d;
   });
   const maxDepth = Math.max(...outerDepth);
-  if (maxDepth === 0) return booleanCurveRegions(outers, holes, 'difference', tol);
+  if (maxDepth === 0) return booleanCurveRegions(allOuters, remainingHoles, 'difference', tol);
   const holesByDepth = new Map<number, (readonly CurveSegment2[])[]>();
-  for (const h of holes) {
+  for (const h of remainingHoles) {
     const hArea = Math.abs(regionArea({ outer: h, holes: [] }));
     let assigned = 0;
-    for (let j = 0; j < outers.length; j++) {
-      if (outerDepth[j] > assigned && ringContains(outers[j], h, outerAreas[j], hArea, tol)) assigned = outerDepth[j];
+    for (let j = 0; j < allOuters.length; j++) {
+      if (outerDepth[j] > assigned && ringContains(allOuters[j], h, outerAreas[j], hArea, tol)) assigned = outerDepth[j];
     }
     let list = holesByDepth.get(assigned);
     if (!list) holesByDepth.set(assigned, list = []);
@@ -167,7 +228,7 @@ function differenceCurveLoopsByNesting(
   }
   const combined: CurveRegion2[] = [];
   for (let d = 0; d <= maxDepth; d++) {
-    const levelOuters = outers.filter((_, i) => outerDepth[i] === d);
+    const levelOuters = allOuters.filter((_, i) => outerDepth[i] === d);
     if (!levelOuters.length) continue;
     const levelHoles = holesByDepth.get(d) ?? [];
     combined.push(...booleanCurveRegions(levelOuters, levelHoles, 'difference', tol));

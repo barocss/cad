@@ -9,12 +9,65 @@ import type { Point, XY } from '../types.js';
 
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed polynomial guide ${detail}`); };
 const separation = 'loft: framed polynomial guides need positive plane separation';
+const QUARTER_KNOTS = Object.freeze([0, 0, 0, 1, 1, 1] as const);
+const QUARTER_WEIGHTS = Object.freeze([1, Math.SQRT1_2, 1] as const);
 
 function shiftedPoint(p: readonly [number, number], shift: XY): XY {
   return shift[0] === 0 && shift[1] === 0 ? [p[0], p[1]] : [p[0] + shift[0], p[1] + shift[1]];
 }
+
+/** Convert an inline ellipse profile into 4 exact rational quadratic NURBS quarter-ellipses in CCW order from +X. */
+export function inlineEllipseToNurbsSegments(
+  profile: unknown,
+  shift: XY,
+  onFail: (detail: string) => never = fail,
+): ProfileSegmentInput[] {
+  if (!profile || typeof profile !== 'object' || (profile as { kind?: unknown }).kind !== 'ellipse') {
+    return onFail('needs line/arc profile arrays or an inline ellipse profile');
+  }
+  const value = profile as Exclude<LoftInput['sections'][number]['profile'], readonly ProfileSegmentInput[]>;
+  const pair = (p: unknown, label: string): XY => {
+    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => typeof x === 'number' && Number.isFinite(x))) {
+      return onFail(`needs a finite two-component ellipse ${label}`);
+    }
+    return [p[0], p[1]];
+  };
+  const center = pair(value.center, 'center');
+  const radii = pair(value.radii, 'radii');
+  if (value.direction !== undefined && value.direction !== 'ccw' && value.direction !== 'cw') {
+    return onFail('needs ellipse direction ccw or cw');
+  }
+  const limit = ExtrudedProfileLimits.coordinateMM;
+  if (radii[0] < ExtrudedProfileLimits.minimumRadiusMM || radii[1] < ExtrudedProfileLimits.minimumRadiusMM
+    || radii[0] > limit || radii[1] > limit) {
+    return onFail('needs positive ellipse radii within the existing profile radius bounds');
+  }
+  if (Math.abs(center[0]) > limit || Math.abs(center[1]) > limit) {
+    return onFail('ellipse center leaves the existing modeling coordinate range');
+  }
+  const cx = center[0] + shift[0], cy = center[1] + shift[1];
+  const rx = radii[0], ry = radii[1];
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)
+    || Math.abs(cx) + rx > limit || Math.abs(cy) + ry > limit) {
+    return onFail('shifted ellipse leaves the existing modeling coordinate range');
+  }
+  const p0: XY = [cx + rx, cy];
+  const p1: XY = [cx, cy + ry];
+  const p2: XY = [cx - rx, cy];
+  const p3: XY = [cx, cy - ry];
+  const segments: ProfileSegmentInput[] = [
+    { kind: 'nurbs', start: p0, degree: 2, knots: QUARTER_KNOTS, controlPoints: [p0, [cx + rx, cy + ry], p1], weights: QUARTER_WEIGHTS },
+    { kind: 'nurbs', start: p1, degree: 2, knots: QUARTER_KNOTS, controlPoints: [p1, [cx - rx, cy + ry], p2], weights: QUARTER_WEIGHTS },
+    { kind: 'nurbs', start: p2, degree: 2, knots: QUARTER_KNOTS, controlPoints: [p2, [cx - rx, cy - ry], p3], weights: QUARTER_WEIGHTS },
+    { kind: 'nurbs', start: p3, degree: 2, knots: QUARTER_KNOTS, controlPoints: [p3, [cx + rx, cy - ry], p0], weights: QUARTER_WEIGHTS },
+  ];
+  const loop = buildProfileLoop(segments);
+  if (loop.reversed) return onFail('loses ellipse orientation under the frame translation');
+  return segments;
+}
+
 function localProfile(profile: LoftInput['sections'][number]['profile'], shift: XY): ProfileSegmentInput[] {
-  if (!Array.isArray(profile)) return fail('needs line/arc profile arrays; inline ellipses are not supported');
+  if (!Array.isArray(profile)) return inlineEllipseToNurbsSegments(profile, shift, fail);
   const source = profile as readonly ProfileSegmentInput[], original = buildProfileLoop(source), copy: ProfileSegmentInput[] = [];
   for (const segment of source) copy.push(segment.kind === 'line'
     ? { ...segment, start: shiftedPoint(segment.start, shift) }
