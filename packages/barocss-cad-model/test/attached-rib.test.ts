@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateCadPart, type CadPartFeature } from '@barocss/cad';
 import { part } from '../src/api';
+import { commandById } from '../src/app';
 import { attachedRibSignature } from '../src/engine/attachedRib';
-import { withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { withNode, emptyDoc, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { friendly, friendlyCause } from '../src/engine/errors';
+import { evaluateDoc } from '../src/engine/evaluate';
 import { toPartDocument } from '../src/engine/part';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 
@@ -52,17 +55,86 @@ test('attached Rib: save and fresh Open retain the source cap and reproduce the 
   }
 });
 
-test('attached Rib: lost identity, reversed source and changed XY support refuse without altering the recipe', () => {
+test('attached Rib: lost identity, reversed source and unsupported XY overhang refuse without altering the recipe', () => {
   const original = seed(), before = structuredClone(original);
   const variants: StudioDoc[] = [stockHeight(original, -12), stockHeight(original, 0), stockHeight(original, .5)];
   const renamed = structuredClone(original); renamed.nodes[1].id = 'n9'; variants.push(renamed);
   const suppressed = structuredClone(original); suppressed.nodes[1].suppressed = true; variants.push(suppressed);
-  const xy = structuredClone(original), profile = xy.nodes[0]; assert.ok(profile.kind === 'sketch' && profile.profile === 'rectangle');
-  profile.max[0] = 50; variants.push(xy);
   const unsupported = structuredClone(original), narrow = unsupported.nodes[0]; assert.ok(narrow.kind === 'sketch' && narrow.profile === 'rectangle');
   narrow.min = [15, -45]; narrow.max = [25, 75]; variants.push(unsupported); // Same centroid and area, but the actual trim no longer supports the Rib.
+  const shrunkPastRib = structuredClone(original), tiny = shrunkPastRib.nodes[0]; assert.ok(tiny.kind === 'sketch' && tiny.profile === 'rectangle');
+  tiny.max = [25, 30]; variants.push(shrunkPastRib); // Rib x=[10,30] genuinely overhangs cap max X=25.
   for (const changed of variants) assert.throws(() => toPartDocument(changed), /Attached Rib:/);
   assert.deepEqual(original, before);
+});
+
+test('attached Rib: upstream XY stock resizes survive TNP when rib footprint stays strictly inside cap (Wave 15B / chain08)', () => {
+  const original = seed('top');
+  // Widening stock X from 40 -> 50 keeps rib [10,30]x[14,16] strictly supported
+  const widened = structuredClone(original);
+  assert.ok(widened.nodes[0].kind === 'sketch' && widened.nodes[0].profile === 'rectangle');
+  widened.nodes[0].max[0] = 50;
+  near(outcome(widened).mass.volume, 50 * 30 * 10 + 20 * 2 * 5);
+
+  // Full chain08: Extrude -> Rib -> Hole -> Fillet -> Chamfer across nominal, +20%, -15%, and genuine overhang refusal
+  const XY_PLANE = { origin: [0, 0, 0] as const, normal: [0, 0, 1] as const, xAxis: [1, 0, 0] as const };
+  let d = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40], plane: XY_PLANE });
+  d = withNode(d, { kind: 'extrude', sketch: 0, height: 14 });
+  const run = (doc: StudioDoc, id: string, sel: { faces: { body: number; face: number }[]; edges: { body: number; edge: number }[]; bodies: number[] }, overrides: Record<string, unknown>) => {
+    const ev = evaluateDoc(doc, 0);
+    assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+    const cmd = commandById(id)!;
+    const ctx = { doc, bodies: ev.bodies, selection: sel };
+    assert.ok(cmd.available(ctx).ok);
+    const vals = { ...(cmd.defaults ? cmd.defaults(ctx) : {}), ...overrides };
+    return cmd.build(ctx, vals);
+  };
+  let ev = evaluateDoc(d, 0); assert.ok(ev.ok);
+  const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal?.[2] > 0.9);
+  d = run(d, 'rib', { faces: [{ body: 0, face: topFace }], edges: [], bodies: [] }, { length: 30, width: 4, height: 10, x: 30, y: 20 });
+  ev = evaluateDoc(d, 0); assert.ok(ev.ok);
+  const plateTop = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal?.[2] > 0.9 && Math.abs((f.centroid?.[2] ?? 0) - 14) < 1);
+  d = run(d, 'hole', { faces: [{ body: 0, face: plateTop }], edges: [], bodies: [] }, { d: 8, x: 12, y: 20, through: true });
+  ev = evaluateDoc(d, 0); assert.ok(ev.ok);
+  const botEdge = ev.bodies[0].mesh.edges.findIndex(e => e.straight && e.a && e.b && Math.abs(e.a[2]) < 1e-3 && Math.abs(e.b[2]) < 1e-3);
+  d = run(d, 'fillet', { faces: [], edges: [{ body: 0, edge: botEdge }], bodies: [] }, { r: 2 });
+  ev = evaluateDoc(d, 0); assert.ok(ev.ok);
+  const topEdge = ev.bodies[0].mesh.edges.findIndex(e => e.straight && e.a && e.b && e.a[2] > 23 && e.b[2] > 23);
+  d = run(d, 'chamfer', { faces: [], edges: [{ body: 0, edge: topEdge }], bodies: [] }, { d: 1 });
+
+  for (const factor of [1, 1.2, 0.85]) {
+    const mutated = structuredClone(d);
+    assert.ok(mutated.nodes[0].kind === 'sketch' && mutated.nodes[0].profile === 'rectangle');
+    assert.ok(mutated.nodes[1].kind === 'extrude');
+    mutated.nodes[0].max = [60 * factor, 40 * factor];
+    mutated.nodes[1].height = 14 * factor;
+    const res = evaluateDoc(mutated, 0);
+    assert.ok(res.ok, `factor ${factor} failed: ${res.ok ? '' : res.error.detail}`);
+    assert.equal(res.bodies.length, 1);
+    const out = outcome(mutated);
+    assert.ok(out.mass.volume > 0);
+  }
+
+  // Genuine overhang: shrinking stock max X to 40 (< rib max X=45) must still refuse
+  const overhang = structuredClone(d);
+  assert.ok(overhang.nodes[0].kind === 'sketch' && overhang.nodes[0].profile === 'rectangle');
+  overhang.nodes[0].max = [40, 40];
+  const overhangEval = evaluateDoc(overhang, 0);
+  assert.equal(overhangEval.ok, false);
+  assert.equal(overhangEval.error.code, 'BAD_REFERENCE');
+  assert.match(overhangEval.error.detail, /Attached Rib:/);
+});
+
+test('error detail hygiene: friendly() and friendlyCause() never produce empty detail or "GEOMETRY undefined"', () => {
+  for (const msg of ['', '   ', 'n2: ', 'undefined']) {
+    const fe = friendly(msg, 'GEOMETRY');
+    assert.equal(fe.code, 'GEOMETRY');
+    assert.ok(fe.detail.length > 0 && !fe.detail.includes('undefined'), `bad detail: ${fe.detail}`);
+  }
+  const bareErr = Object.assign(new Error(''), { code: 'GEOMETRY' });
+  const fromCause = friendlyCause(bareErr);
+  assert.equal(fromCause.code, 'GEOMETRY');
+  assert.ok(fromCause.detail.length > 0 && !fromCause.detail.includes('undefined'), `bad cause detail: ${fromCause.detail}`);
 });
 
 test('attached Rib: invalid anchors, zero overlap, missing exterior and unsupported positions never fall back to absolute Rib', () => {
