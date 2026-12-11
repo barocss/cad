@@ -71,11 +71,18 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   const [t0, t1] = curveDomain(req.path), probe = Array.from({ length: 65 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / 64));
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
   if (!(length > 1e-9)) throw new RangeError('the path has no length');
-  if (Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length)) throw new RangeError('the path is closed: a closed sweep is not supported yet (open the path)');
+  const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   const N = req.samples ?? Math.max(32, Math.min(512, Math.ceil(length / Math.max(size / 3, length / 512))));
   const P = Array.from({ length: N + 1 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / N));
   // Tangents: the curve's derivative; at a corner (a C0 knot, where it has none) the samples' difference.
-  const T = P.map((_, k) => { try { return unit(evaluateCurveD1(req.path, t0 + (t1 - t0) * k / N).derivative); } catch { return unit(sub(P[Math.min(N, k + 1)], P[Math.max(0, k - 1)])); } });
+  const T = P.map((_, k) => {
+    try { return unit(evaluateCurveD1(req.path, t0 + (t1 - t0) * k / N).derivative); }
+    catch {
+      const prev = isClosed && k === 0 ? P[N - 1] : P[Math.max(0, k - 1)];
+      const next = isClosed && k === N ? P[1] : P[Math.min(N, k + 1)];
+      return unit(sub(next, prev));
+    }
+  });
   // The frames: X square to the start tangent (the profile's X, else its Y), then carried by double reflection.
   let x0 = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, T[0]), T[0]));
   if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, T[0]), T[0]));
@@ -86,21 +93,44 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
     const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1), tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1), v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
     X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
   }
+  if (isClosed) {
+    const y0 = unit(cross(T[0], X[0]));
+    const twist = Math.atan2(dot(X[N], y0), dot(X[N], X[0]));
+    if (Math.abs(twist) > 1e-12) {
+      for (let k = 1; k < N; k++) {
+        const ang = -twist * (k / N), ca = Math.cos(ang), sa = Math.sin(ang);
+        const yk = unit(cross(T[k], X[k]));
+        X[k] = unit([ca * X[k][0] + sa * yk[0], ca * X[k][1] + sa * yk[1], ca * X[k][2] + sa * yk[2]]);
+      }
+    }
+    P[N] = P[0];
+    T[N] = T[0];
+    X[N] = X[0];
+  }
   assertSweepNoFoldOver(loops[0], P, T, X);
-  // Rings: every loop's points placed in each frame (Y = T × X).
+  // Rings: every loop's points placed in each frame (Y = T × X); closed sweeps reuse ring 0 for ring N.
   const pos: number[] = [], idx: number[] = [];
-  const rings = P.map((p, k) => { const x = X[k], y = cross(T[k], x); return loops.map(l => l.map(([u, v]) => { pos.push(p[0] + u * x[0] + v * y[0], p[1] + u * x[1] + v * y[1], p[2] + u * x[2] + v * y[2]); return pos.length / 3 - 1; })); });
-  for (let k = 0; k < N; k++) loops.forEach((l, li) => {
-    const a = rings[k][li], b = rings[k + 1][li];
-    for (let j = 0; j < l.length; j++) { const j1 = (j + 1) % l.length; idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]); }
+  const ringCount = isClosed ? N : N + 1;
+  const rings = Array.from({ length: ringCount }, (_, k) => {
+    const p = P[k], x = X[k], y = cross(T[k], x);
+    return loops.map(l => l.map(([u, v]) => { pos.push(p[0] + u * x[0] + v * y[0], p[1] + u * x[1] + v * y[1], p[2] + u * x[2] + v * y[2]); return pos.length / 3 - 1; }));
   });
-  // Caps: the profile triangulated (holes cut out), facing back at the start and forward at the end.
-  const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
-  const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
-  const at = (k: number) => rings[k].flat();
-  for (const t of tris) {
-    const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]], s = at(0), e = at(N);
-    idx.push(e[a], e[b], e[c], s[a], s[c], s[b]);
+  for (let k = 0; k < N; k++) {
+    const nextK = isClosed ? (k + 1) % N : k + 1;
+    loops.forEach((l, li) => {
+      const a = rings[k][li], b = rings[nextK][li];
+      for (let j = 0; j < l.length; j++) { const j1 = (j + 1) % l.length; idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]); }
+    });
+  }
+  // Caps: the profile triangulated (holes cut out), facing back at the start and forward at the end (open paths only).
+  if (!isClosed) {
+    const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
+    const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
+    const at = (k: number) => rings[k].flat();
+    for (const t of tris) {
+      const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]], s = at(0), e = at(N);
+      idx.push(e[a], e[b], e[c], s[a], s[c], s[b]);
+    }
   }
   return brepFromTriangles(pos, idx, { id: req.id ?? 'sweep', maximumTriangles: 400_000 });
 }
