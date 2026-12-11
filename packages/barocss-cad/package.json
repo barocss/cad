@@ -12,6 +12,7 @@
     "./brep": {"types": "./src/brep/index.ts", "import": "./src/brep/index.ts"},
     "./io": {"types": "./src/io/index.ts", "import": "./src/io/index.ts"},
     "./mesh": {"types": "./src/mesh/index.ts", "import": "./src/mesh/index.ts"},
+    "./worker": {"types": "./src/worker/index.ts", "import": "./src/worker/index.ts"},
     "./internal/part-kernel": {"types": "./src/part/part-kernel.ts", "import": "./src/part/part-kernel.ts"}
   },
   "publishConfig": {
@@ -24,6 +25,7 @@
       "./brep": {"types": "./dist/brep/index.d.ts", "import": "./dist/brep/index.js"},
       "./io": {"types": "./dist/io/index.d.ts", "import": "./dist/io/index.js"},
       "./mesh": {"types": "./dist/mesh/index.d.ts", "import": "./dist/mesh/index.js"},
+      "./worker": {"types": "./dist/worker/index.d.ts", "import": "./dist/worker/index.js"},
       "./internal/part-kernel": {"types": "./dist/part/part-kernel.d.ts", "import": "./dist/part/part-kernel.js"}
     }
   },
