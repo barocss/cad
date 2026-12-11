@@ -13,6 +13,8 @@
     "test:starters": "node examples/starters/verify-starters.mjs",
     "lint": "pnpm -r run lint",
     "check:deps": "node scripts/check-deps.mjs --check",
+    "check:api": "node scripts/check-api-surface.mjs --check",
+    "check:api:write": "node scripts/check-api-surface.mjs --write",
     "check:release": "node scripts/check-release-pack.mjs",
     "check:release:pack": "node scripts/check-release-pack.mjs --pack"
   },

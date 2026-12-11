@@ -55,6 +55,7 @@ jobs:
         run: |
           pnpm type-check
           node scripts/build-library.mjs
+          pnpm check:api
           pnpm --filter @barocss/cad test:api-smoke
           pnpm --filter @barocss/cad test:consumer
           node examples/starters/verify-starters.mjs
