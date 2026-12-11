@@ -919,7 +919,7 @@
 
 .studio.ia-3panel .corner-left {
   left: calc(14px + var(--strip-w, 0px));
-  max-width: min(360px, max(200px, calc(100% - 520px)));
+  max-width: min(380px, max(272px, calc(100% - 410px)));
 }
 
 /* Prevent the repeat-last-command chip from overflowing across Display in .corner-right. */

@@ -78,7 +78,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
   const hideModelTools = activeWorkspace === 'Render' || activeWorkspace === 'Draw';
   const { chat, inspector, library, parameters, versions, quickFit, route } = panels;
 
-  return <header className="topbar">
+  return <header className={sketching ? 'topbar is-sketching' : 'topbar'}>
     <span className="brand"><Icon name="deployed_code" className="accent" />barocss</span>
     <div className="doc-tab">
       <label className="doc-tab-label"><span className="sr">File name</span>
