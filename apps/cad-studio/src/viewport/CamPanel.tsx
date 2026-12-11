@@ -4,6 +4,8 @@ import { camOmissionsOf, camStatusOmissionSuffix, formatCamRefusal } from './cam
 import type { CamState } from './camPreview';
 import { CAM_TOOL_NOSE_RINGS, CAM_TOOL_SECTORS } from './camToolGeometry';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 // G23 CNC (G-R3): the material-removal preview's controls. Session only: nothing here is saved; the program comes from
 // the document's machining stock and geometry, so Save and Open give the same preview. NOT FOR PRODUCTION stays shown.
 
@@ -53,8 +55,8 @@ export function CamPanel({ options, onOptions, state, reason }: {
         )}
       </>}
     </div>}
-    {setups.length > 0 && <label>Setup <select aria-label="CNC setup" value={Math.min(options.setup, setups.length - 1)} onChange={e => onOptions({ setup: Number(e.target.value), progress: 0 })}>
-      {setups.map((s, i) => <option key={s.setup} value={i}>{s.setup} · {s.moves.length} moves</option>)}</select></label>}
+    {setups.length > 0 && <label>Setup <NativeSelect aria-label="CNC setup" value={Math.min(options.setup, setups.length - 1)} onChange={e => onOptions({ setup: Number(e.target.value), progress: 0 })}>
+      {setups.map((s, i) => <option key={s.setup} value={i}>{s.setup} · {s.moves.length} moves</option>)}</NativeSelect></label>}
     <div><label>Progress <input aria-label="CNC progress" type="range" min={0} max={count} step={0.05} value={Math.min(options.progress, count)} disabled={!count || !!reason}
       onChange={e => onOptions({ progress: e.target.valueAsNumber })} /></label>
       <button className="ghost small" aria-label="CNC progress to the end" disabled={!count || !!reason} onClick={() => onOptions({ progress: count })}>End</button></div>
@@ -63,7 +65,7 @@ export function CamPanel({ options, onOptions, state, reason }: {
     <div>
       <label><input type="checkbox" aria-label="Set the CNC tool" checked={!!tool} onChange={e => setTool(e.target.checked ? { kind: pkg?.tool.kind ?? 'flat', diameter: pkg?.tool.diameter ?? 6 } : null)} /> Set tool</label>
       {tool && <>
-        <select aria-label="CNC tool shape" value={tool.kind ?? 'flat'} onChange={e => setTool({ kind: e.target.value as ToolShape['kind'], cornerRadius: undefined })}>{KINDS.map(k => <option key={k} value={k}>{k}</option>)}</select>
+        <NativeSelect aria-label="CNC tool shape" value={tool.kind ?? 'flat'} onChange={e => setTool({ kind: e.target.value as ToolShape['kind'], cornerRadius: undefined })}>{KINDS.map(k => <option key={k} value={k}>{k}</option>)}</NativeSelect>
         <input aria-label="CNC tool diameter (mm)" type="number" min="0.1" step="0.5" value={tool.diameter ?? pkg?.tool.diameter ?? 6} style={{ width: 56 }}
           onChange={e => { const n = e.target.valueAsNumber; if (Number.isFinite(n) && n > 0) setTool({ diameter: n }); }} /> Ø mm
         {tool.kind === 'bull' && <><input aria-label="CNC tool corner radius (mm)" type="number" min="0.05" step="0.25" value={tool.cornerRadius ?? (tool.diameter ?? 6) / 4} style={{ width: 56 }}

@@ -4,6 +4,8 @@ import { PATTERN_MIN, PATTERN_MAX, type AddPatternOptions, type EditPatternOptio
 import { Button } from '@/components/ui/button';
 import { FIELD } from './panelStyles';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 // Roadmap 10 ③ (#2180, RS7.4): a part instance repeated along a line or about an axis. The seed's panel makes, edits and
 // deletes its pattern; an occurrence's panel names its pattern and offers Skip (its placement is the seed's to drive).
 
@@ -91,18 +93,18 @@ export function InstancePatternControls({ inst, pattern, occurrenceOf, onAdd, on
     <div className="flex flex-col gap-1 rounded-md border border-border p-2" role="group" aria-label="Instance pattern" aria-describedby={error ? errorId : undefined}>
       <div className="card-title">PATTERN{pattern ? ` · ${pattern.id}` : ''}</div>
       {!pattern && <label className={FIELD}><span>Kind</span>
-        <select aria-label="Pattern kind" value={draft.kind} onChange={e => set('kind', e.target.value as Draft['kind'])}><option value="linear">Linear</option><option value="circular">Circular</option></select></label>}
+        <NativeSelect aria-label="Pattern kind" value={draft.kind} onChange={e => set('kind', e.target.value as Draft['kind'])}><option value="linear">Linear</option><option value="circular">Circular</option></NativeSelect></label>}
       <label className={FIELD}><span>Count</span><input aria-label="Pattern count" type="number" step="1" value={draft.count} onChange={e => set('count', e.target.value)} /></label>
       {kind === 'linear'
         ? <label className={FIELD}><span>Spacing mm</span><input aria-label="Pattern spacing" type="number" step="any" value={draft.spacing} onChange={e => set('spacing', e.target.value)} /></label>
         : <label className={FIELD}><span>Angle °</span><input aria-label="Pattern angle" type="number" step="any" value={draft.angle} onChange={e => set('angle', e.target.value)} /></label>}
       {kind === 'circular' && <Button variant="ghost" disabled={fullCircleAngle(draft) === undefined} title="Set the angle to 360° divided by count, including the seed; keep the turn direction. Apply to commit." onClick={() => { const angle = fullCircleAngle(draft); if (angle !== undefined) set('angle', angle); }}>Space full circle</Button>}
       {kind === 'circular' && <label className={FIELD}><span>Orientation</span>
-        <select aria-label="Pattern orientation" value={draft.orientation} onChange={e => set('orientation', e.target.value as PatternOrientation)}>
+        <NativeSelect aria-label="Pattern orientation" value={draft.orientation} onChange={e => set('orientation', e.target.value as PatternOrientation)}>
           <option value="rotate">Rotate with pattern</option><option value="keep">Keep seed orientation</option>
-        </select></label>}
+        </NativeSelect></label>}
       <label className={FIELD}><span>{kind === 'linear' ? 'Along' : 'About'}</span>
-        <select aria-label="Pattern axis" value={draft.axis} onChange={e => set('axis', e.target.value as Axis)}>{([...Object.keys(AXES), 'Custom'] as Axis[]).map(a => <option key={a} value={a}>{a}</option>)}</select></label>
+        <NativeSelect aria-label="Pattern axis" value={draft.axis} onChange={e => set('axis', e.target.value as Axis)}>{([...Object.keys(AXES), 'Custom'] as Axis[]).map(a => <option key={a} value={a}>{a}</option>)}</NativeSelect></label>
       {draft.axis === 'Custom' && <fieldset className="flex flex-col gap-1"><legend>{kind === 'linear' ? 'Direction vector' : 'Axis direction'}</legend>
         {(['X', 'Y', 'Z'] as const).map(a => {
           const key = `vector${a}` as 'vectorX' | 'vectorY' | 'vectorZ';

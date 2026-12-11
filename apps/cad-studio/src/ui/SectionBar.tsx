@@ -15,6 +15,8 @@ import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Icon } from './atoms';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 type Box = { min: Vec3; max: Vec3 };
 const AXES = ['x', 'y', 'z'] as const;
 const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -71,12 +73,12 @@ export function sectionHandles(section: Section, box: Box, set: (f: (s: Section 
 function SectionSketchControls({ excluded, onSketch }: { excluded: boolean; onSketch(mode: SectionOutlineMode): void }) {
   const [mode, setMode] = useState<SectionOutlineMode>('all');
   return <span className="cad-display-control">
-    <select aria-label="Section outlines" title="Section outlines" value={mode} disabled={excluded}
+    <NativeSelect aria-label="Section outlines" title="Section outlines" value={mode} disabled={excluded}
       onChange={event => setMode(event.target.value as SectionOutlineMode)}>
       <option value="all">All</option>
       <option value="outer">Outer only</option>
       <option value="inner">Inner only</option>
-    </select>
+    </NativeSelect>
     <Button size="sm" variant="ghost" aria-label="Sketch the section" data-sketch-action="" data-tip="Sketch the section"
       data-tip-desc="Copy the visible cut outlines into an independent sketch" disabled={excluded}
       onClick={() => onSketch(mode)}><Icon name="cad-sketch" small /></Button>

@@ -25,6 +25,8 @@ import { MapLegend, MouldLegend, ThicknessUnavailableLegend } from './MapLegend'
 import { SectionBar } from './SectionBar';
 import { SelectMenu } from './SelectMenu';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
 type SectionProps = ComponentProps<typeof SectionBar>;
 type AnalysisMode = 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
@@ -341,11 +343,11 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
                   <div className="display-section-head">
                     <span className="display-section-title">Shading Style</span>
                     <label className="cad-display-control cad-display-control-compact"><span className="sr">CAD display mode</span>
-                      <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
+                      <NativeSelect aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
                         data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
                         onChange={event => { clearDisplayModeFailure(); setDisplayMode(event.target.value as DisplayMode); }}>
                         {CAD_DISPLAY_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-                      </select>
+                      </NativeSelect>
                     </label>
                   </div>
                   <div className="display-shading-grid" role="group" aria-label="Shading styles">
@@ -400,12 +402,12 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
                     <span className="display-section-title">Isolation &amp; Visibility</span>
                     {setIsolationContextMode && (
                       <label className="cad-display-control cad-display-control-compact"><span className="sr">Isolate context</span>
-                        <select aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
+                        <NativeSelect aria-label="Isolate context" title="Context display while isolating" value={isolationContextMode} disabled={!!displayScopeReason}
                           onChange={event => setIsolationContextMode(event.target.value as 'hide' | 'ghost' | 'wireframe')}>
                           <option value="ghost">Context: Ghost</option>
                           <option value="wireframe">Context: Wireframe</option>
                           <option value="hide">Context: Hide</option>
-                        </select>
+                        </NativeSelect>
                       </label>
                     )}
                   </div>

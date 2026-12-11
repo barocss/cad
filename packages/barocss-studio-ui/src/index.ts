@@ -63,6 +63,18 @@ export {
   type StatusBannerTone,
 } from './panel';
 export { ScrollArea, ScrollBar } from './scroll-area';
+export {
+  Select,
+  SelectGroup,
+  SelectValue,
+  SelectTrigger,
+  SelectContent,
+  SelectLabel,
+  SelectItem,
+  SelectSeparator,
+  SelectScrollUpButton,
+  SelectScrollDownButton,
+} from './select';
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './table';
 export { ToggleGroup, ToggleGroupItem, toggleVariants } from './toggle-group';
 export { ToolIconButton, toolButtonVariants } from './tool-button';

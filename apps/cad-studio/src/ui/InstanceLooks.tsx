@@ -7,6 +7,8 @@ import { AppearanceRows } from './AppearanceRows';
 import { Icon } from './atoms';
 import { CONTROL, FIELD } from './panelStyles';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 // Roadmap 10 ① (#2233): the Appearance of one occurrence of a placed part. By default each body (or the whole part, when it has one)
 // shows a Colour row and a Material row; a field this occurrence overrides carries a small accent dot and a Reset, an inherited one
 // shows nothing. Visible, face colours, where each field comes from and held looks are under Details, closed. One edit is one undo step.
@@ -54,10 +56,10 @@ export function InstanceLooksControls({ occurrence, rows, held = [], readOnly = 
               </span>
             </div>
             <label className={FIELD}><span className="inline-flex items-center gap-1">Material<Overridden source={look.from.material} label={`${label}material`} onReset={readOnly ? undefined : () => onReset(key, 'material')} /></span>
-              <select aria-label={`${label}Material`} className={`${CONTROL} min-w-0 truncate`} disabled={readOnly} value={look.material ?? ''} onChange={e => onSet(key, { material: e.target.value || null })}>
+              <NativeSelect aria-label={`${label}Material`} className={`${CONTROL} min-w-0 truncate`} disabled={readOnly} value={look.material ?? ''} onChange={e => onSet(key, { material: e.target.value || null })}>
                 <option value="">as the part has it</option>
                 {MATERIALS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-              </select>
+              </NativeSelect>
               {look.material && (() => { const m = MATERIALS.find(x => x.id === look.material); return m ? <span className="muted small">{m.density} g/cm³</span> : null; })()}</label>
           </div>);
       }} />

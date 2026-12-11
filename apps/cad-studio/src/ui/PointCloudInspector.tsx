@@ -12,6 +12,8 @@ type PointCloudDisplayColormap = PointCloudBodyData['display']['colormap'];
 import { bodyName } from '@barocss/cad-model/app';
 import { FIELD } from './panelStyles';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 interface PointCloudInspectorProps {
   doc: StudioDoc;
   body: BodyResult;
@@ -81,7 +83,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
 
       <label className="kv">
         <span>Color by</span>
-        <select
+        <NativeSelect
           className={FIELD}
           aria-label="Color by"
           value={currentColorValue}
@@ -101,13 +103,13 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
             <option key={k} value={`scalar:${k}`}>Scalar: {k}</option>
           ))}
           <option value="uniform">Uniform color</option>
-        </select>
+        </NativeSelect>
       </label>
 
       {d.colorMode === 'elevation' && (
         <label className="kv">
           <span>Axis</span>
-          <select
+          <NativeSelect
             className={FIELD}
             aria-label="Elevation axis"
             value={d.elevationAxis}
@@ -116,7 +118,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
             <option value="z">Z (Height)</option>
             <option value="y">Y</option>
             <option value="x">X</option>
-          </select>
+          </NativeSelect>
         </label>
       )}
 
@@ -124,7 +126,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
         <>
           <label className="kv">
             <span>Colormap</span>
-            <select
+            <NativeSelect
               className={FIELD}
               aria-label="Colormap"
               value={d.colormap}
@@ -134,7 +136,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
               <option value="viridis">Viridis</option>
               <option value="coolwarm">Cool-Warm</option>
               <option value="grayscale">Grayscale</option>
-            </select>
+            </NativeSelect>
           </label>
           {pc.valueRange && (
             <div className="kv">
@@ -185,7 +187,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
 
       <div className="kv">
         <span>Filter property</span>
-        <select
+        <NativeSelect
           className={FIELD}
           aria-label="Filter property"
           value={d.filterProperty ?? ''}
@@ -197,7 +199,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
         >
           <option value="">None (show all)</option>
           {filterOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-        </select>
+        </NativeSelect>
       </div>
 
       {d.filterProperty && (

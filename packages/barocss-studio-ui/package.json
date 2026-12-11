@@ -14,27 +14,91 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": { "types": "./src/index.ts", "import": "./src/index.ts" },
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
     "./tokens.css": "./src/tokens.css",
-    "./utils": { "types": "./src/utils.ts", "import": "./src/utils.ts" },
-    "./badge": { "types": "./src/badge.tsx", "import": "./src/badge.tsx" },
-    "./button": { "types": "./src/button.tsx", "import": "./src/button.tsx" },
-    "./collapsible": { "types": "./src/collapsible.tsx", "import": "./src/collapsible.tsx" },
-    "./command": { "types": "./src/command.tsx", "import": "./src/command.tsx" },
-    "./dialog": { "types": "./src/dialog.tsx", "import": "./src/dialog.tsx" },
-    "./dropdown-menu": { "types": "./src/dropdown-menu.tsx", "import": "./src/dropdown-menu.tsx" },
-    "./fields": { "types": "./src/fields.tsx", "import": "./src/fields.tsx" },
-    "./input": { "types": "./src/input.tsx", "import": "./src/input.tsx" },
-    "./inspector": { "types": "./src/inspector.tsx", "import": "./src/inspector.tsx" },
-    "./kpi": { "types": "./src/kpi.tsx", "import": "./src/kpi.tsx" },
-    "./native-select": { "types": "./src/native-select.tsx", "import": "./src/native-select.tsx" },
-    "./panel": { "types": "./src/panel.tsx", "import": "./src/panel.tsx" },
-    "./scroll-area": { "types": "./src/scroll-area.tsx", "import": "./src/scroll-area.tsx" },
-    "./table": { "types": "./src/table.tsx", "import": "./src/table.tsx" },
-    "./toggle-group": { "types": "./src/toggle-group.tsx", "import": "./src/toggle-group.tsx" },
-    "./tool-button": { "types": "./src/tool-button.tsx", "import": "./src/tool-button.tsx" },
-    "./tooltip": { "types": "./src/tooltip.tsx", "import": "./src/tooltip.tsx" },
-    "./unit-input": { "types": "./src/unit-input.tsx", "import": "./src/unit-input.tsx" }
+    "./utils": {
+      "types": "./src/utils.ts",
+      "import": "./src/utils.ts"
+    },
+    "./badge": {
+      "types": "./src/badge.tsx",
+      "import": "./src/badge.tsx"
+    },
+    "./button": {
+      "types": "./src/button.tsx",
+      "import": "./src/button.tsx"
+    },
+    "./collapsible": {
+      "types": "./src/collapsible.tsx",
+      "import": "./src/collapsible.tsx"
+    },
+    "./command": {
+      "types": "./src/command.tsx",
+      "import": "./src/command.tsx"
+    },
+    "./dialog": {
+      "types": "./src/dialog.tsx",
+      "import": "./src/dialog.tsx"
+    },
+    "./dropdown-menu": {
+      "types": "./src/dropdown-menu.tsx",
+      "import": "./src/dropdown-menu.tsx"
+    },
+    "./fields": {
+      "types": "./src/fields.tsx",
+      "import": "./src/fields.tsx"
+    },
+    "./input": {
+      "types": "./src/input.tsx",
+      "import": "./src/input.tsx"
+    },
+    "./inspector": {
+      "types": "./src/inspector.tsx",
+      "import": "./src/inspector.tsx"
+    },
+    "./kpi": {
+      "types": "./src/kpi.tsx",
+      "import": "./src/kpi.tsx"
+    },
+    "./native-select": {
+      "types": "./src/native-select.tsx",
+      "import": "./src/native-select.tsx"
+    },
+    "./panel": {
+      "types": "./src/panel.tsx",
+      "import": "./src/panel.tsx"
+    },
+    "./scroll-area": {
+      "types": "./src/scroll-area.tsx",
+      "import": "./src/scroll-area.tsx"
+    },
+    "./select": {
+      "types": "./src/select.tsx",
+      "import": "./src/select.tsx"
+    },
+    "./table": {
+      "types": "./src/table.tsx",
+      "import": "./src/table.tsx"
+    },
+    "./toggle-group": {
+      "types": "./src/toggle-group.tsx",
+      "import": "./src/toggle-group.tsx"
+    },
+    "./tool-button": {
+      "types": "./src/tool-button.tsx",
+      "import": "./src/tool-button.tsx"
+    },
+    "./tooltip": {
+      "types": "./src/tooltip.tsx",
+      "import": "./src/tooltip.tsx"
+    },
+    "./unit-input": {
+      "types": "./src/unit-input.tsx",
+      "import": "./src/unit-input.tsx"
+    }
   },
   "files": [
     "src",
@@ -55,6 +119,7 @@
     "@radix-ui/react-dialog": "1.2.0",
     "@radix-ui/react-dropdown-menu": "2.1.25",
     "@radix-ui/react-scroll-area": "1.3.0",
+    "@radix-ui/react-select": "^2.2.5",
     "@radix-ui/react-slot": "1.4.0",
     "@radix-ui/react-toggle-group": "1.1.20",
     "@radix-ui/react-tooltip": "1.3.0",

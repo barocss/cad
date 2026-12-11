@@ -66,6 +66,8 @@ import {
 import type { DimensionUnitKind } from '@barocss/cad-model/engine';
 import { detachNodeToFixedPlane, inspectPlaneAttachment } from '@barocss/cad-model/engine';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface InlineParameterBatchItem {
   assignments: { name: string; value: number; expr: string | null }[];
   promotions: StagedDimensionPromotion[];
@@ -399,11 +401,11 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           onChange={event => { retireEvaluation(); setTyped(values => ({ ...values, sourceWidth: event.target.value })); }} /><em>mm</em>
       </span></div>}
       {linearPattern && <div className="field"><span>Distance mode</span>
-        <select aria-label="Distance mode" value={linearPattern.kind === 'linear-pattern' ? 'spacing' : 'span'} disabled={pending}
+        <NativeSelect aria-label="Distance mode" value={linearPattern.kind === 'linear-pattern' ? 'spacing' : 'span'} disabled={pending}
           onChange={event => changeDistanceMode(event.target.value as LinearPatternDistanceMode)}>
           <option value="spacing">Spacing</option>
           <option value="span">Total span</option>
-        </select>
+        </NativeSelect>
       </div>}
       {node?.kind === 'sew' && <SewSourceList names={node.names} />}
       {splitProblem && <p role="status" className="hud-error">{splitProblem}</p>}
@@ -692,7 +694,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 {parsedLabel.zeroMeaning === 'none' ? 'None' : 'Auto'}
               </button>
             )}
-            {names.length > 0 && 'bind' in f && <select className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={boundParamName ?? ''}
+            {names.length > 0 && 'bind' in f && <NativeSelect className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={boundParamName ?? ''}
               onChange={e => {
                 retireEvaluation();
                 setFieldExpr(null);
@@ -707,12 +709,12 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                   else onRefuse(`${f.label} is not stored as it is shown, so it cannot take a parameter.`);
                 } catch (error) { onRefuse(error instanceof Error ? error.message.replace(/^\[\w+\] /, '') : String(error)); }
               }}>
-              <option value="">ƒ</option>{names.map(n => <option key={n} value={n}>{n}</option>)}</select>}</span>
+              <option value="">ƒ</option>{names.map(n => <option key={n} value={n}>{n}</option>)}</NativeSelect>}</span>
             {exprError && <div id={exprErrorId} role="status" className="col-span-2 hud-error">{exprError}</div>}
             {!exprError && exprHint && <span id={exprHintId} className="muted small col-span-2">{exprHint}</span>}
             </>;
           })()
-            : f.kind === 'choice' ? <select disabled={ordinaryLocked} aria-label={f.label}
+            : f.kind === 'choice' ? <NativeSelect disabled={ordinaryLocked} aria-label={f.label}
                 aria-invalid={refusedHistoryField || undefined} aria-describedby={refusedHistoryField ? historyErrorId : undefined}
                 value={selectedGuide ?? f.get(draft)} onChange={e => {
                 retireEvaluation();
@@ -748,7 +750,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 } catch (error) {
                   onRefuse(error instanceof Error ? error.message.replace(/^\[\w+\] /, '') : String(error));
                 }
-              }}>{f.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+              }}>{f.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</NativeSelect>
             : <input type="checkbox" className="check" disabled={ordinaryLocked} aria-label={f.label} checked={f.get(draft)} onChange={e => { retireEvaluation(); setDraft(d => f.set(d, e.target.checked)); }} />}
           {interiorProblem && <div id={interiorId} role="status" className="col-span-2 hud-error">{interiorProblem}</div>}
           {range && <span id={rangeId} role={(rule === 'scale-factor' || rule === 'open-unit' || rule === 'chamfer-angle' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? 'status' : undefined} className={(rule === 'scale-factor' || rule === 'open-unit' || rule === 'chamfer-angle' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? 'hud-error small col-span-2' : 'muted small col-span-2'}>{range}</span>}

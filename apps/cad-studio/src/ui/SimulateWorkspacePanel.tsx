@@ -25,9 +25,9 @@ import { Button } from '@/components/ui/button';
 import { PropertyRow } from '@/components/ui/fields';
 import { Input } from '@/components/ui/input';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
-import { NativeSelect } from '@/components/ui/native-select';
 import { StatusBanner } from '@/components/ui/panel';
-import { CONTROL, FIELD, NUM, TICK } from './panelStyles';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { FIELD, NUM, TICK } from './panelStyles';
 import {
   formatWorkspaceReportCsv,
   WorkspaceKpiGrid,
@@ -323,16 +323,19 @@ export function SimulateWorkspacePanel({
               </label>
               <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <span>Protocol</span>
-                <NativeSelect
-                  className="w-full max-w-full"
-                  aria-label="Telemetry protocol"
+                <Select
                   value={draftSensorProtocol}
-                  onChange={e => setDraftSensorProtocol(e.target.value as SimulationTelemetryProtocol)}
+                  onValueChange={value => setDraftSensorProtocol(value as SimulationTelemetryProtocol)}
                 >
-                  <option value="mqtt">MQTT</option>
-                  <option value="opcua">OPC-UA</option>
-                  <option value="websocket">WebSocket</option>
-                </NativeSelect>
+                  <SelectTrigger className="w-full" aria-label="Telemetry protocol">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="mqtt">MQTT</SelectItem>
+                    <SelectItem value="opcua">OPC-UA</SelectItem>
+                    <SelectItem value="websocket">WebSocket</SelectItem>
+                  </SelectContent>
+                </Select>
               </label>
             </div>
             <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
@@ -447,19 +450,22 @@ export function SimulateWorkspacePanel({
       {mode === 'fea' && <>
       <div className="block" style={{ marginTop: 6 }}>
         <div className="block-title">MATERIAL &amp; STUDY (.bcad)</div>
-        <label className={FIELD}>
+        <div className={FIELD}>
           <span>Material</span>
-          <NativeSelect
-            className={CONTROL}
-            aria-label="Simulation material"
+          <Select
             value={study.material}
-            onChange={e => updateStudy({ material: e.target.value as SimulationMaterialId }, !!outcome?.ok)}
+            onValueChange={value => updateStudy({ material: value as SimulationMaterialId }, !!outcome?.ok)}
           >
-            {MATERIAL_OPTIONS.map(m => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </NativeSelect>
-        </label>
+            <SelectTrigger aria-label="Simulation material">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {MATERIAL_OPTIONS.map(m => (
+                <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="muted small" style={{ marginTop: 2 }}>
           E = {(matSpec.youngsModulusMPa / 1000).toFixed(1)} GPa · ν = {matSpec.poissonsRatio} · Yield = {matSpec.yieldStrengthMPa} MPa
         </div>
@@ -482,19 +488,22 @@ export function SimulateWorkspacePanel({
             <em>×</em>
           </span>
         </label>
-        <label className={FIELD}>
+        <div className={FIELD}>
           <span>Mesh Grid</span>
-          <NativeSelect
-            className={CONTROL}
-            aria-label="FEA mesh resolution"
+          <Select
             value={String(study.meshDivisions ?? 10)}
-            onChange={e => updateStudy({ meshDivisions: Number(e.target.value) }, !!outcome?.ok)}
+            onValueChange={value => updateStudy({ meshDivisions: Number(value) }, !!outcome?.ok)}
           >
-            <option value="8">Coarse (8 div)</option>
-            <option value="10">Medium (10 div)</option>
-            <option value="14">Fine (14 div)</option>
-          </NativeSelect>
-        </label>
+            <SelectTrigger aria-label="FEA mesh resolution">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="8">Coarse (8 div · Fast)</SelectItem>
+              <SelectItem value="10">Medium (10 div · Balanced)</SelectItem>
+              <SelectItem value="14">Fine (14 div · High detail)</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <label className={FIELD}>
           <span>Gravity (-Z)</span>
           <input
@@ -574,19 +583,22 @@ export function SimulateWorkspacePanel({
               onKeyDown={e => e.stopPropagation()}
             />
           </label>
-          <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <span>Direction</span>
-            <NativeSelect
-              className={CONTROL}
-              aria-label="Force load direction"
+            <Select
               value={draftDirection}
-              onChange={e => setDraftDirection(e.target.value as SimulationLoadDirection)}
+              onValueChange={value => setDraftDirection(value as SimulationLoadDirection)}
             >
-              {DIRECTION_OPTIONS.map(d => (
-                <option key={d.id} value={d.id}>{d.label}</option>
-              ))}
-            </NativeSelect>
-          </label>
+              <SelectTrigger aria-label="Force load direction">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DIRECTION_OPTIONS.map(d => (
+                  <SelectItem key={d.id} value={d.id}>{d.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         <div style={{ marginTop: 8 }}>

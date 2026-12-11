@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { AlignNode } from '@barocss/cad-model/engine/doc';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 type Target = AlignNode['target'];
 export type AlignTargetOption = { target: Target; bodyName: string; hidden?: true };
 const keyOf = (target: Target) => 'plane' in target ? JSON.stringify(['plane', target.plane]) : JSON.stringify([target.feature, target.face, target.axis, target.sign]);
@@ -26,14 +28,14 @@ export function AlignHistoryTarget({ value, disabled, read, onChange }: {
   const choices = current && !current.hidden ? available : [current ?? { target: value, bodyName: '' }, ...available];
   return <div className="field">
     <span>Target face</span>
-    <select aria-label="Target face" disabled={disabled || !available.length} value={key} onChange={event => {
+    <NativeSelect aria-label="Target face" disabled={disabled || !available.length} value={key} onChange={event => {
       const next = available.find(({ target }) => keyOf(target) === event.target.value);
       if (next) onChange(next.target);
     }}>
       {choices.map(({ target, bodyName, hidden }) => <option key={keyOf(target)} value={keyOf(target)} disabled={hidden}>
         {labelOf(target, bodyName)}
       </option>)}
-    </select>
+    </NativeSelect>
     {current && (
       <div className="col-start-2 min-w-0 [overflow-wrap:anywhere]" role="group" aria-label="Current Align target">
         <div>{current.bodyName}</div>

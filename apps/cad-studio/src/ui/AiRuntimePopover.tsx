@@ -15,6 +15,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import './quickstart.css';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface AiRuntimePopoverProps {
   settings: StoredAiRuntimeSettings;
   resolved: ResolvedAiRuntime;
@@ -160,7 +162,7 @@ export function AiRuntimePopover({
             </div>
             <div className="ai-runtime-row">
               <label className="sr" htmlFor="byok-provider">Provider</label>
-              <select
+              <NativeSelect
                 id="byok-provider"
                 className="ai-runtime-select"
                 aria-label="BYOK provider"
@@ -170,7 +172,7 @@ export function AiRuntimePopover({
                 {BYOK_PROVIDERS.map(p => (
                   <option key={p.id} value={p.id}>{p.label}</option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <div className="ai-runtime-row">
               <Input

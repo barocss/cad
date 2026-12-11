@@ -5,6 +5,8 @@ import { cadContractAttrs } from '../ui/cadContract';
 import { STL_EXPORT_UNITS } from './stlApproximation';
 import type { ModelExportController } from './useModelExports';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 /** Export options presented by the model export controller. */
 export function ModelExportDialogs({ controller }: { controller: ModelExportController }) {
   const {
@@ -53,19 +55,19 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
             auditId="stl-quality-help"
           />
         </div>
-          <label className="kv"><span>Target</span><select aria-label="STL export target" value={stlTarget} disabled={stlBusy} onChange={e => changeStlTarget?.(e.target.value)}>
+          <label className="kv"><span>Target</span><NativeSelect aria-label="STL export target" value={stlTarget} disabled={stlBusy} onChange={e => changeStlTarget?.(e.target.value)}>
             {targetOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select></label>
-          <label className="kv"><span>Format</span><select aria-label="STL export format" value={stlFormat} disabled={stlBusy} onChange={e => changeStlFormat?.(e.target.value)}>
+          </NativeSelect></label>
+          <label className="kv"><span>Format</span><NativeSelect aria-label="STL export format" value={stlFormat} disabled={stlBusy} onChange={e => changeStlFormat?.(e.target.value)}>
             <option value="binary">Binary STL (.stl)</option>
             <option value="ascii-named-faces">ASCII STL — Named Faces (CFD) (.stl)</option>
-          </select></label>
-          <label className="kv"><span>Units</span><select aria-label="STL export unit" value={stlUnit} disabled={stlBusy} onChange={e => changeStlUnit?.(e.target.value)}>
+          </NativeSelect></label>
+          <label className="kv"><span>Units</span><NativeSelect aria-label="STL export unit" value={stlUnit} disabled={stlBusy} onChange={e => changeStlUnit?.(e.target.value)}>
             {STL_EXPORT_UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
-          </select></label>
-          <label className="kv"><span>Quality</span><select autoFocus aria-label="STL export quality" value={stlQuality} disabled={stlBusy} onChange={e => changeStlQuality(e.target.value)}>
+          </NativeSelect></label>
+          <label className="kv"><span>Quality</span><NativeSelect autoFocus aria-label="STL export quality" value={stlQuality} disabled={stlBusy} onChange={e => changeStlQuality(e.target.value)}>
             <option value="automatic">Automatic</option><option value="8">Draft 8</option><option value="16">Standard 16</option><option value="32">Fine 32</option>
-          </select></label>
+          </NativeSelect></label>
           {changeStlOrientToBed && (
             <label className="kv" title={stlHasBedOrientation ? 'Rotate each body using its Print Face or print direction onto the Z=0 build plate' : 'Set a Print Face (Ctrl+B) or print direction to orient onto Z=0'}>
               <span>Print bed Z=0</span>

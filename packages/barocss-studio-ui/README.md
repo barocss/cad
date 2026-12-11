@@ -16,7 +16,8 @@ Shared accessible React + Radix + Tailwind v4 UI primitives for BaroCSS CAD Stud
 | `@barocss/studio-ui/tool-button` | `ToolIconButton`, `toolButtonVariants` |
 | `@barocss/studio-ui/unit-input` | `UnitInput` (tabular-nums CAD dimension input with accessible inline unit badge) |
 | `@barocss/studio-ui/input` | `Input` |
-| `@barocss/studio-ui/native-select` | `NativeSelect` |
+| `@barocss/studio-ui/select` | `Select`, `SelectGroup`, `SelectValue`, `SelectTrigger`, `SelectContent`, `SelectLabel`, `SelectItem`, `SelectSeparator`, `SelectScrollUpButton`, `SelectScrollDownButton` (Radix shadcn/ui Select) |
+| `@barocss/studio-ui/native-select` | `NativeSelect` (token-styled native `<select>` for native-form / `.selectOption()` compatibility) |
 | `@barocss/studio-ui/badge` | `Badge`, `badgeVariants` |
 | `@barocss/studio-ui/dialog` | `Dialog`, `DialogContent`, `DialogTitle`, `DialogDescription`, `DialogClose` |
 | `@barocss/studio-ui/dropdown-menu` | `DropdownMenu`, `DropdownMenuTrigger`, `DropdownMenuGroup`, `DropdownMenuContent`, `DropdownMenuItem`, `DropdownMenuLabel`, `DropdownMenuSeparator` |

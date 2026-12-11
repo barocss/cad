@@ -48,6 +48,8 @@ import { LocalParametricCopilotPane } from './LocalParametricCopilotPane';
 import { cadContractAttrs } from './cadContract';
 import './chat.css';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface ChatOutboxMessage {
   id: number;
   text: string;
@@ -356,12 +358,12 @@ export function ChatPanel(props: ChatPanelProps) {
         />
         <span className="grow" />
         <ChatIntegrationsPopover browserSummary={browserSummary} browserProposal={browserProposal} />
-        <select className="chat-autonomy" aria-label="Autonomy" title={autonomyModeOf(autonomy).tooltip} value={autonomy} disabled={running}
+        <NativeSelect className="chat-autonomy" aria-label="Autonomy" title={autonomyModeOf(autonomy).tooltip} value={autonomy} disabled={running}
           onChange={e => {
             browserProposal?.revoke();
             chat.setAutonomy(Number(e.currentTarget.value));
           }}>
-          {AUTONOMY_MODES.map(mode => <option key={mode.level} value={mode.level} title={mode.tooltip}>{mode.label}</option>)}</select>
+          {AUTONOMY_MODES.map(mode => <option key={mode.level} value={mode.level} title={mode.tooltip}>{mode.label}</option>)}</NativeSelect>
         {props.onExploreVariants && (
           <button
             className="tool small"

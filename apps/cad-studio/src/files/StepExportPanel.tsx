@@ -5,6 +5,8 @@ import { cadContractAttrs } from '../ui/cadContract';
 import type { StepFaceAssociation } from '@barocss/cad-model/engine/editableStepEvidence';
 import type { ModelExportController } from './useModelExports';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 const bodyCount = (count: number, label: string) => `${count} ${label} ${count === 1 ? 'body' : 'bodies'}`;
 const roleLabels: Record<StepFaceAssociation['role'], string> = {
   'x-min': '−X side', 'x-max': '+X side', 'y-min': '−Y side', 'y-max': '+Y side',
@@ -68,12 +70,12 @@ export function StepExportPanel({ controller }: { controller: ModelExportControl
     <div className="card-title">STEP EXPORT {step.stage === 'ready' && <span className="muted">{step.profile}</span>} <button className="ghost small" aria-label="Close STEP export" onClick={clearStepAsk}>Close</button></div>
     <div className="kv"><span>File</span><b>{step.name}.step</b></div>
     <div className="kv"><span>Units</span><b>mm · embedded (ISO 10303-21)</b></div>
-    <label className="kv"><span>Root bodies</span><select aria-label="STEP root body scope" value={step.rootScope} onChange={e => void exportStepFile(step.meshes, e.target.value as typeof step.rootScope)}>
+    <label className="kv"><span>Root bodies</span><NativeSelect aria-label="STEP root body scope" value={step.rootScope} onChange={e => void exportStepFile(step.meshes, e.target.value as typeof step.rootScope)}>
       <option value="all">All root bodies</option><option value="visible">Visible root bodies</option>
-    </select></label>
-    {step.hasMeshes && <label className="kv"><span className="cad-scope-row">Mesh bodies <InfoTip title="Mesh export" desc="Auto uses planar faces for small closed meshes, tessellation otherwise." auditId="step-mesh-auto-help" /></span><select aria-label="STEP mesh representation" value={step.meshes} onChange={e => void exportStepFile(e.target.value as typeof step.meshes, step.rootScope)}>
+    </NativeSelect></label>
+    {step.hasMeshes && <label className="kv"><span className="cad-scope-row">Mesh bodies <InfoTip title="Mesh export" desc="Auto uses planar faces for small closed meshes, tessellation otherwise." auditId="step-mesh-auto-help" /></span><NativeSelect aria-label="STEP mesh representation" value={step.meshes} onChange={e => void exportStepFile(e.target.value as typeof step.meshes, step.rootScope)}>
       <option value="auto">Auto</option><option value="tessellated">Tessellated</option><option value="planar">Planar faces</option>
-    </select></label>}
+    </NativeSelect></label>}
     {step.stage === 'preparing' && <p role="status">Preparing STEP…</p>}
     {step.stage === 'error' && <p role="alert">{step.error}</p>}
     {step.stage === 'ready' && <>

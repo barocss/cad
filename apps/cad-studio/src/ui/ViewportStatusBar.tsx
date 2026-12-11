@@ -22,6 +22,8 @@ import {
   type OrbitAroundMode,
 } from '../viewport/navigationPreferences';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface StatusBarNavigationControls {
   navigation: NavigationPreferencesState;
   spacePanActive?: boolean;
@@ -144,7 +146,7 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
 
   const navControlsContent = nav && navPrefs ? (
     <>
-      <select
+      <NativeSelect
         className="nav-status-select"
         aria-label="Navigation preset"
         title="Switch CAD navigation preset"
@@ -156,7 +158,7 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
             {p.label}{p.id === navPrefs.preset && navPrefs.overrides.length > 0 ? ' *' : ''}
           </option>
         ))}
-      </select>
+      </NativeSelect>
       <button
         type="button"
         className={navPrefs.freeOrbit ? 'nav-status-btn on' : 'nav-status-btn'}

@@ -11,6 +11,8 @@ import { MAKE_CURVES_HELP } from './sketchPresentation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface SketchOffsetCreateInput {
   distance: string | number;
   instances?: string | number;
@@ -158,7 +160,7 @@ function ParametricOffsetRow({
         </span>
       </div>
       <div className="sk-offset" style={{ marginTop: 4, gap: 4, flexWrap: 'wrap' }}>
-        <select
+        <NativeSelect
           aria-label={`Offset ${num} direction`}
           className="text-xs rounded border border-input bg-transparent px-1.5 py-1"
           value={spec.side}
@@ -166,8 +168,8 @@ function ParametricOffsetRow({
         >
           <option value="out">Outward</option>
           <option value="in">Inward</option>
-        </select>
-        <select
+        </NativeSelect>
+        <NativeSelect
           aria-label={`Offset ${num} corners`}
           className="text-xs rounded border border-input bg-transparent px-1.5 py-1"
           value={spec.cornerStyle ?? 'miter'}
@@ -176,7 +178,7 @@ function ParametricOffsetRow({
           <option value="miter">Miter</option>
           <option value="round">Round</option>
           <option value="bevel">Bevel</option>
-        </select>
+        </NativeSelect>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
           <input
             type="checkbox"
@@ -323,7 +325,7 @@ export function SketchOutlineTools({
               />
               <em>×</em>
             </span>
-            <select
+            <NativeSelect
               aria-label="Offset corner style"
               className="text-xs rounded border border-input bg-transparent px-1.5 py-1"
               value={cornerStyle}
@@ -332,7 +334,7 @@ export function SketchOutlineTools({
               <option value="miter">Miter</option>
               <option value="round">Round</option>
               <option value="bevel">Bevel</option>
-            </select>
+            </NativeSelect>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
               <input
                 type="checkbox"
