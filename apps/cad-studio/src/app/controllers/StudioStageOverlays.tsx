@@ -34,6 +34,7 @@ const DeleteDependentsDialog = lazy(() => import('../../ui/DeleteDependentsDialo
 const FeatureHistoryMenu = lazy(() => import('../../ui/FeatureHistoryMenu').then(m => ({ default: m.FeatureHistoryMenu })));
 const FlatPatternDialog = lazy(() => import('../../ui/FlatPatternDialog').then(m => ({ default: m.FlatPatternDialog })));
 const MeshFileDialogs = lazy(() => import('../../files/MeshFileDialogs').then(m => ({ default: m.MeshFileDialogs })));
+const DxfImportDialog = lazy(() => import('../../files/DxfImportDialog').then(m => ({ default: m.DxfImportDialog })));
 const ModelExportDialogs = lazy(() => import('../../files/ModelExportDialogs').then(m => ({ default: m.ModelExportDialogs })));
 const NavigationPreferencesDialog = lazy(() => import('../../ui/NavigationPreferencesDialog').then(m => ({ default: m.NavigationPreferencesDialog })));
 const Palette = lazy(() => import('../../ui/Palette').then(m => ({ default: m.Palette })));
@@ -115,7 +116,7 @@ export function StudioStageOverlays({
     shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection, applyPrintFaceSelection,
     selectOther, setSelectOther, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate,
     cutListView, setCutListView, material, flatPattern, meshImport, modelExports,
-    recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk,
+    recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk, dxfAsk, setDxfAsk, confirmDxfImport,
     stepAsk, stlAsk,
     active, chatRunning, previewBodies, chatAndHealth, aiRuntime,
     showQuickstart, setQuickstartDismissed, handleQuickstartPrompt, handleQuickstartCard,
@@ -688,6 +689,15 @@ export function StudioStageOverlays({
         </Suspense>
       )}
       {flatPattern && <Suspense fallback={<div className="toast card recovery flat-pattern muted small" role="status">Loading flat pattern…</div>}><FlatPatternDialog {...flatPattern} /></Suspense>}
+      {!workerFailure && dxfAsk && (
+        <Suspense fallback={null}>
+          <DxfImportDialog
+            ask={dxfAsk}
+            onConfirm={confirmDxfImport}
+            onCancel={() => setDxfAsk(null)}
+          />
+        </Suspense>
+      )}
       {!workerFailure && (meshAsk || repairAsk || stlAsk) && (
         <Suspense fallback={null}>
           <MeshFileDialogs controller={meshImport}>
@@ -697,7 +707,7 @@ export function StudioStageOverlays({
       )}
       <StudioNoticeStack
         recovery={recovery}
-        notice={workerFailure || (!cascade && !meshAsk && !repairAsk && !stepAsk && !stlAsk) ? toast : null}
+        notice={workerFailure || (!cascade && !meshAsk && !repairAsk && !dxfAsk && !stepAsk && !stlAsk) ? toast : null}
         restoreRecovery={recoveryActions.restore}
         discardRecovery={recoveryActions.discard}
         dismissNotice={workerFailure ? undefined : () => setToast(null)}

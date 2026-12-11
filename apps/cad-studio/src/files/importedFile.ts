@@ -8,6 +8,8 @@ import { stepLengthUnit } from '@barocss/cad-model/engine/stepUnits';
 import { readMeshFile } from '@barocss/cad-model/engine/meshImport';
 import { importPointCloudFile } from '@barocss/cad-model/engine';
 import { DWG_ROUTES, dwgRefusal } from '@barocss/cad-model/sketch/dxfRead';
+import { parseDxfImportSource } from './dxfImportModel';
+import type { DxfImportQuestion } from './DxfImportDialog';
 import { emptyDirect } from '../app/directGeometry';
 import { bodyTopologyCounts } from '../ui/bodyTopologyLabel';
 import { quantityText } from '../ui/quantityText';
@@ -21,6 +23,7 @@ interface ImportedFileOptions {
   ownership: ImportOwner;
   worker: { engine: EngineClient; nextRevision(): number };
   mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
+  dxf?: { setDxfAsk(ask: DxfImportQuestion | null): void };
   changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDoc?(next: StudioDoc): boolean; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
   onNotice(notice: StudioNotice): void;
 }
@@ -45,7 +48,7 @@ function stepFlatnessPmiNotice(pmi: StepPmiInspectionReport | null): string {
   return parts.length ? ` ${parts.join(' ')}` : '';
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
-export async function openImportedFile(file: File, { doc, ownership, worker, mesh, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
+export async function openImportedFile(file: File, { doc, ownership, worker, mesh, dxf, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
   if (!ownership.isCurrent()) return;
   const { engine, nextRevision } = worker;
   const { setStage, setRepairAsk, setMeshAsk, beginStageAbort } = mesh;
@@ -54,6 +57,15 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
   try {
       // A DWG is not read (O61): its routes named, the part unchanged.
       if (/\.dwg$/i.test(file.name)) { const bytes = await file.slice(0, 6).arrayBuffer(); if (!ownership.isCurrent()) return; const e = dwgRefusal(new TextDecoder('latin1').decode(new Uint8Array(bytes)));  setToast({ title: 'DWG files are not read', hint: e ? e.message.replace(/^\[[A-Z_]+\] /, '') : `This is not a DWG file the studio knows. ${DWG_ROUTES}`, detail: '' }); return; }
+      // An ASCII DXF file parses its 2D entities and opens the interactive Sketch/Extrude import dialog.
+      if (/\.dxf$/i.test(file.name)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!ownership.isCurrent()) return;
+        const name = file.name.replace(/\.dxf$/i, '').trim() || 'dxf-import';
+        const source = parseDxfImportSource(bytes, name);
+        dxf?.setDxfAsk({ name, source, hasExistingNodes: doc.nodes.length > 0 });
+        return;
+      }
       // A KiCad PCB file builds a linked parametric board substrate with copper layers, castellations, and 3D components.
       if (/\.kicad_pcb$/i.test(file.name)) {
         const source = await file.text();

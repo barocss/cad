@@ -51,6 +51,7 @@ import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/l
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { resolveSketchDims } from '@barocss/cad-model/sketch';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
+import { isCadOpenableFile } from '../../files/importedFilePredicates';
 import type { SketchTool } from '@barocss/cad-model/sketch';
 import type { Vec3 } from '@barocss/cad-model/engine';
 import { pickPlacedPart } from '../../assembly/groundSelection';
@@ -1522,7 +1523,7 @@ export function useStudioSessionController() {
     commit, onNotice: setToast,
   });
 
-  const { open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun, decideTaskRunCandidate, cancelLocalCandidateReview, meshImport, editRepair } = useStudioDocumentFiles({
+  const { open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun, decideTaskRunCandidate, cancelLocalCandidateReview, meshImport, editRepair, dxfAsk, setDxfAsk, confirmDxfImport } = useStudioDocumentFiles({
     document: { doc, docNow, fileName, fileNameNow, recoveryDoc: recovery?.doc ?? null, project },
     ownership: {
       saveAcceptanceScope, saveDocumentToken, beginOpenIntent, currentOpenScope, isOpenCurrent, sessionBlocked,
@@ -3186,6 +3187,15 @@ export function useStudioSessionController() {
     }
     void open(file);
   };
+  const handleViewportDropFiles = (files: readonly File[]) => {
+    const cadFile = files.find(file => isCadOpenableFile(file.name));
+    if (cadFile) {
+      setQuickstartDismissed(true);
+      void open(cadFile);
+      return;
+    }
+    referenceCanvases.dropFilesOnViewport(files);
+  };
   const activeSurfacedParams = surfacedParams.filter(name => name in doc.parameters);
   const handleQuickParameterChange = (name: string, value: number) => {
     if (doc.parameters[name] === value) return;
@@ -3394,7 +3404,7 @@ export function useStudioSessionController() {
     open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun,
     rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval,
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun,
-    meshImport, editRepair, meshAsk, repairAsk, stage, stageProgress, evalProgress, stopStage, cancelWork,
+    meshImport, editRepair, meshAsk, repairAsk, dxfAsk, setDxfAsk, confirmDxfImport, stage, stageProgress, evalProgress, stopStage, cancelWork,
     modelExports, stepAsk, stlAsk, askStlExport, exportStepFile, exportQuote, exportThreeMf,
     canExportIges, exportIges, exportSketchDxf, explodeTextNode,
     documentEntry, recovery, recoveryActions,
@@ -3462,7 +3472,7 @@ export function useStudioSessionController() {
     setQuickstartDismissed,
     handleQuickstartPrompt,
     handleQuickstartCard,
-    handleQuickstartDrop,
+    handleQuickstartDrop, handleViewportDropFiles,
     activeSurfacedParams,
     setSurfacedParams,
     handleQuickParameterChange,

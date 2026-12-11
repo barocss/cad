@@ -254,7 +254,7 @@ function StudioShell() {
       tool={referenceCanvases.tool ?? skel.tool}
       canvases={referenceCanvases.viewportCanvases}
       tracePreview={referenceCanvases.tracePreview}
-      onDropFiles={referenceCanvases.dropFilesOnViewport}
+      onDropFiles={c.handleViewportDropFiles}
       skeletonBounds={skeletonBounds}
       handles={sectionDrag.length ? sectionDrag : handles}
       instancePreview={instancePreview}
