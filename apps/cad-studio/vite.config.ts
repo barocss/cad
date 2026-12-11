@@ -256,7 +256,7 @@ const CODE_SPLIT_GROUPS = [
   { name: 'vendor-ai', test: /node_modules\/(?:ai|@ai-sdk|swr)\//, priority: 30 },
   { name: 'vendor-icons', test: /node_modules\/lucide-react\//, priority: 25 },
   { name: 'vendor-zod', test: /node_modules\/zod\//, priority: 20 },
-  { name: 'cad-gpu', test: /packages\/barocss-gpu\//, priority: 15 },
+  { name: 'cad-gpu', test: /(?:packages\/barocss-gpu|node_modules\/@barocss\/gpu)\//, priority: 15 },
 ];
 
 const EAGER_PRELOAD_ALLOWLIST = /^(?:assets\/)?(?:index|vendor-react|vendor-radix|vendor-icons|cad-gpu|rolldown-runtime)-/;

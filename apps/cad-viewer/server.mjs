@@ -50,8 +50,11 @@ const sourceResolver = { name: 'cad-viewer-own-public-source', setup(builder) {
   builder.onResolve({ filter: /^@barocss\// }, async ({ path }) => {
     const parts = path.split('/'), name = parts.slice(0, 2).join('/');
     const item = packages.get(name);
+    // In standalone barocss/cad-studio repos, published MIT SDKs (@barocss/cad, @barocss/viewer, etc.)
+    // live in node_modules rather than local packages/*; let esbuild resolve them normally.
+    if (!item) return undefined;
     const subpath = parts.length === 2 ? '.' : './' + parts.slice(2).join('/');
-    const target = resolvePackageExport(item?.manifest, subpath);
+    const target = resolvePackageExport(item.manifest, subpath);
     if (typeof target !== 'string' || !target.startsWith('./src/'))
       throw new Error('Missing own public source entry: ' + path);
     const absolutePath = await realpath(resolve(item.directory, target));
@@ -116,8 +119,8 @@ const cssInputs = await Promise.all([...new Set([...cssDependencies, ...candidat
   return { path: relative(root, path), absolutePath, role: extname(path) === '.css' ? 'stylesheet' : 'candidate-source',
     bytes: bytes.length, sha256: sha(bytes) };
 }));
-const sample = await readFile(resolve(root, 'packages/barocss-cad-interop/examples/document-gpu-v2.cad-document.json'));
-const assemblySample = await readFile(resolve(root, 'examples/gpu-scene/fixtures/assembly-revision0.json'));
+const sample = await readFile(resolve(directory, 'fixtures/document-gpu-v2.cad-document.json'));
+const assemblySample = await readFile(resolve(directory, 'fixtures/assembly-revision0.json'));
 const audit = { mode: 'source-react-shadcn-app', bundleSHA256: sha(bundle.outputFiles[0].contents), inputs,
   ownSourceCount: ownSource.length, ownDistCount: ownDist.length, ownSource, ownDist,
   htmlSHA256: sha(html), cssSHA256: sha(css), sampleSHA256: sha(sample),
