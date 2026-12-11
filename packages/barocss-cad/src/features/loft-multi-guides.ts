@@ -26,12 +26,7 @@ export type LoftMultiGuideCurve =
   | LoftQuadraticGuide
   | {
       readonly kind: 'cubic-bezier';
-      readonly controlPoints: readonly [
-        readonly [number, number, number],
-        readonly [number, number, number],
-        readonly [number, number, number],
-        readonly [number, number, number],
-      ];
+      readonly controlPoints: readonly (readonly [number, number, number])[];
     }
   | LoftNurbsGuideInput;
 

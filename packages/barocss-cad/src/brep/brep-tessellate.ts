@@ -1610,28 +1610,15 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
   let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
   const getWorldD1Into = () => (worldD1Into ??= surfaceD1Into(S));
-  // Arc-length scale of each direction (4-segment polyline so closed/periodic surfaces do not collapse to 0).
+  // Arc-length scale of each direction (preserve exact 1-chord scale for open faces; use 4-segment polyline only when closed/periodic).
   let Lu = 0, Lv = 0;
   for (let i = 0; i < 8; i++) {
     const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
-    let segU = 0, segV = 0;
-    atInto(U[0], b, _p0);
-    for (let s = 1; s <= 4; s++) {
-      atInto(U[0] + (U[1] - U[0]) * s / 4, b, _pa);
-      segU += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
-      _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
-    }
-    atInto(a, V[0], _p0);
-    for (let s = 1; s <= 4; s++) {
-      atInto(a, V[0] + (V[1] - V[0]) * s / 4, _pa);
-      segV += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
-      _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
-    }
-    Lu += segU / 8;
-    Lv += segV / 8;
+    atInto(U[1], b, _pa); atInto(U[0], b, _p0);
+    Lu += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+    atInto(a, V[1], _pa); atInto(a, V[0], _p0);
+    Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
   }
-  const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
-  // Detect periodic seam closure along U or V so seam edges visited twice in a loop unwrap to opposite sides of [D0, D1].
   const seamCloseTol = Math.max(1e-6 * (Lu + Lv + 1), near);
   let closedU = true;
   for (let i = 0; i <= 4; i++) {
@@ -1645,6 +1632,35 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     atInto(a, V[0], _p0); atInto(a, V[1], _pa);
     if (Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) > seamCloseTol) { closedV = false; break; }
   }
+  if (closedU) {
+    Lu = 0;
+    for (let i = 0; i < 8; i++) {
+      const b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
+      let segU = 0;
+      atInto(U[0], b, _p0);
+      for (let s = 1; s <= 4; s++) {
+        atInto(U[0] + (U[1] - U[0]) * s / 4, b, _pa);
+        segU += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+        _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
+      }
+      Lu += segU / 8;
+    }
+  }
+  if (closedV) {
+    Lv = 0;
+    for (let i = 0; i < 8; i++) {
+      const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8;
+      let segV = 0;
+      atInto(a, V[0], _p0);
+      for (let s = 1; s <= 4; s++) {
+        atInto(a, V[0] + (V[1] - V[0]) * s / 4, _pa);
+        segV += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+        _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
+      }
+      Lv += segV / 8;
+    }
+  }
+  const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
   // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
   // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
   const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
