@@ -63,6 +63,8 @@ export {
   generateHexBoxFeaMesh,
   generateTetBoxFeaMesh,
   solveStructuralFea3D,
+  prepareStructuralFeaSystem,
+  finalizeStructuralFeaResult,
   buildFeaMatvecWgsl,
   voxelizeBrepToHexFeaMesh,
   selectFeaNodesOnPlane,
@@ -77,6 +79,7 @@ export {
   type FeaFixedConstraint,
   type FeaNodalLoad,
   type FeaSolveInput,
+  type PreparedStructuralFeaSystem,
   type FeaElementStress,
   type FeaSolveResult,
 } from './analysis/structural-fea.js';

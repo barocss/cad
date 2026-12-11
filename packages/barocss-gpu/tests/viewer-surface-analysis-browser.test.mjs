@@ -20,12 +20,8 @@ function loadPlaywright(pwDir) {
 }
 
 async function serve() {
-  const files = new Map(
-    (await readdir(dist, { recursive: true }))
-      .filter(f => f.endsWith('.js'))
-      .map(f => [`/viewer/${f.split(path.sep).join('/')}`, path.join(dist, f)]),
-  );
-  files.set('/core/barocss-error.js', path.join(dist, '../core/barocss-error.js'));
+  const distRoot = path.resolve(dist, '..');
+  const files = new Map((await readdir(distRoot, { recursive: true })).filter(f => f.endsWith('.js')).map(f => [`/${f.split(path.sep).join('/')}`, path.join(distRoot, f)]));
   const server = createServer(async (req, res) => {
     if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return; }
     if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(pageHtml); return; }

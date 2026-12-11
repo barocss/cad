@@ -14,8 +14,8 @@ const dist = path.join(packageRoot, 'dist/viewer');
 const html = '<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#202020}canvas{display:block;width:320px;height:240px}</style><canvas id="c"></canvas>';
 
 async function serve() {
-  const files = new Map((await readdir(dist, { recursive: true })).filter(file => file.endsWith('.js')).map(file => [`/viewer/${file.split(path.sep).join('/')}`, path.join(dist, file)]));
-  files.set('/core/barocss-error.js', path.join(dist, '../core/barocss-error.js'));
+  const distRoot = path.resolve(dist, '..');
+  const files = new Map((await readdir(distRoot, { recursive: true })).filter(f => f.endsWith('.js')).map(f => [`/${f.split(path.sep).join('/')}`, path.join(distRoot, f)]));
   const server = createServer(async (request, response) => {
     if (request.url === '/favicon.ico') { response.writeHead(204); response.end(); return; }
     if (request.url === '/') { response.writeHead(200, { 'content-type': 'text/html' }); response.end(html); return; }
