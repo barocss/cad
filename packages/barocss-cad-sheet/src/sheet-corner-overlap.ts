@@ -54,9 +54,12 @@ export interface CornerOverlapPlan {
 }
 
 interface AdjacentFlangeInfo {
+  readonly kind: 'same-base' | 'coplanar-return';
   readonly bend: SheetBendReport;
   readonly lInFace: BrepFace;
   readonly lOutFace: BrepFace;
+  readonly baseNormal1: Point;
+  readonly pWall1Out: Point;
   readonly m1: Point;
   readonly axis1: Point;
   readonly dirOut1: Point;
@@ -124,10 +127,14 @@ function findAdjacentFlangeAtEnd(params: {
   readonly m2: Point;
   readonly dirOut2: Point;
   readonly trim2: number;
+  readonly th2: number;
+  readonly R2: number;
   readonly gap: number;
 }): AdjacentFlangeInfo | null {
-  const { brep, sheet, baseNormal: n, edgeA, pEnd, m2, dirOut2, trim2, gap } = params;
+  const { brep, sheet, baseNormal: n, edgeA, pEnd, m2, dirOut2, trim2, th2, R2, gap } = params;
   const T = sheet.thickness;
+  const k2OutRef = sub(scale(m2, Math.sin(th2)), scale(n, Math.cos(th2)));
+  const pi2RefOut = add(edgeA, add(scale(m2, -trim2 + (R2 + T) * Math.sin(th2)), scale(n, R2 - (R2 + T) * Math.cos(th2))));
   const edgeToFaces = new Map<string, BrepFace[]>();
   const loopFace = new Map(brep.loops.map(l => [l.id, brep.faces.find(f => f.id === l.face)!]));
   for (const ce of brep.coedges) {
@@ -156,9 +163,9 @@ function findAdjacentFlangeAtEnd(params: {
     if (Math.abs(dot(axis1, dirOut2)) > 1 - 1e-4) continue;
 
     // Resolve tangent planar leg faces & base skin side across straight edges of innerFaces & outerFaces.
-    const findTangentLeg = (cylFaces: readonly BrepFace[]): { leg: BrepFace; baseFace: BrepFace | null } | null => {
-      let leg: BrepFace | null = null;
-      let baseFace: BrepFace | null = null;
+    const findTangentPlanes = (cylFaces: readonly BrepFace[]): { readonly face: BrepFace; readonly normal: Point; readonly origin: Point }[] => {
+      const found: { readonly face: BrepFace; readonly normal: Point; readonly origin: Point }[] = [];
+      const seenFaces = new Set<string>();
       const seenEdges = new Set<string>();
       for (const cf of cylFaces) {
         for (const l of brep.loops) {
@@ -174,78 +181,115 @@ function findAdjacentFlangeAtEnd(params: {
             const el = len(ed);
             if (!(el > 1e-8) || Math.abs(dot(ed, axis1)) / el < 1 - 1e-4) continue;
             for (const adj of edgeToFaces.get(e.id) ?? []) {
-              if (adj.id === cf.id) continue;
+              if (adj.id === cf.id || seenFaces.has(adj.id)) continue;
               const ga = faceGeometry(adj);
               if (ga.kind !== 'plane') continue;
               if (Math.abs(dot(ga.n, axis1)) > 1e-4) continue; // cap face, not tangent face
-              if (Math.abs(Math.abs(dot(ga.n, n)) - 1) <= 1e-5) {
-                baseFace = adj;
-              } else {
-                leg = adj;
-              }
+              seenFaces.add(adj.id);
+              found.push({ face: adj, normal: unit(ga.n), origin: ga.o });
             }
           }
         }
       }
-      return leg ? { leg, baseFace } : null;
+      return found;
     };
 
-    const inAdj = findTangentLeg(innerFaces);
-    const outAdj = findTangentLeg(outerFaces);
-    if (!inAdj || !outAdj) continue;
+    const inPlanes = findTangentPlanes(innerFaces);
+    const outPlanes = findTangentPlanes(outerFaces);
+    if (!inPlanes.length || !outPlanes.length) continue;
 
-    // Require existing bend to sit on the same base skin plane (same bend side).
-    if (inAdj.baseFace) {
-      const gb = faceGeometry(inAdj.baseFace);
-      if (gb.kind !== 'plane' || dot(gb.n, n) < 1 - 1e-4 || Math.abs(dot(sub(gb.o, edgeA), n)) > 1e-3) {
-        continue;
+    // Classify either a same-base-plane corner (both bends off base plate `n`) or a coplanar inward
+    // return-flange corner (bends off perpendicular walls whose legs lie in the same roof plane `k2OutRef`).
+    let cornerKind: 'same-base' | 'coplanar-return' | null = null;
+    let baseNormal1: Point = n;
+    let pBase1In: Point = edgeA;
+    let inLegFace: BrepFace | null = null;
+    let outLegFace: BrepFace | null = null;
+
+    const sameBaseIn = inPlanes.find(p => dot(p.normal, n) > 1 - 1e-4 && Math.abs(dot(sub(p.origin, edgeA), n)) <= 1e-3);
+    const sameBaseOut = outPlanes.find(p => dot(p.normal, n) > 1 - 1e-4 && Math.abs(dot(sub(p.origin, edgeA), n) + T) <= 1e-3);
+    if (sameBaseIn || sameBaseOut) {
+      inLegFace = inPlanes.find(p => Math.abs(Math.abs(dot(p.normal, n)) - 1) > 1e-5)?.face ?? null;
+      outLegFace = outPlanes.find(p => Math.abs(Math.abs(dot(p.normal, n)) - 1) > 1e-5)?.face ?? null;
+      if (inLegFace && outLegFace) {
+        cornerKind = 'same-base';
+        baseNormal1 = n;
+        pBase1In = edgeA;
       }
-    } else if (outAdj.baseFace) {
-      const gb = faceGeometry(outAdj.baseFace);
-      if (gb.kind !== 'plane' || dot(gb.n, n) < 1 - 1e-4 || Math.abs(dot(sub(gb.o, edgeA), n) + T) > 1e-3) {
-        continue;
-      }
-    } else {
-      continue;
     }
 
-    const gIn = faceGeometry(inAdj.leg);
-    const gOut = faceGeometry(outAdj.leg);
+    if (!cornerKind) {
+      // Check coplanar return-flange: outer leg plane matches our bent leg's outer plane `k2OutRef` at `pi2RefOut`.
+      const coplanarOutLeg = outPlanes.find(p =>
+        dot(p.normal, k2OutRef) > 1 - 1e-4 && Math.abs(dot(sub(p.origin, pi2RefOut), k2OutRef)) <= 1e-2,
+      );
+      const coplanarInLeg = inPlanes.find(p =>
+        dot(p.normal, k2OutRef) < -1 + 1e-4 && Math.abs(dot(sub(p.origin, pi2RefOut), k2OutRef) + T) <= 1e-2,
+      );
+      if (coplanarOutLeg && coplanarInLeg) {
+        const wallIn = inPlanes.find(p => p.face.id !== coplanarInLeg.face.id);
+        const wallOut = outPlanes.find(p => p.face.id !== coplanarOutLeg.face.id);
+        if (wallIn || wallOut) {
+          // Wall inner skin normal points into the sheet interior (`wallIn.normal` or `-wallOut.normal`).
+          baseNormal1 = wallIn ? wallIn.normal : scale(wallOut!.normal, -1);
+          // Walls must meet at an angle (not coplanar), and `dirOut2` must point toward wall1.
+          if (Math.abs(dot(baseNormal1, n)) < 1 - 1e-4 && dot(dirOut2, baseNormal1) < -1e-4) {
+            pBase1In = wallIn ? wallIn.origin : add(wallOut!.origin, scale(baseNormal1, T));
+            inLegFace = coplanarInLeg.face;
+            outLegFace = coplanarOutLeg.face;
+            cornerKind = 'coplanar-return';
+          }
+        }
+      }
+    }
+
+    if (!cornerKind || !inLegFace || !outLegFace) continue;
+
+    const gIn = faceGeometry(inLegFace);
+    const gOut = faceGeometry(outLegFace);
     if (gIn.kind !== 'plane' || gOut.kind !== 'plane') continue;
     const k1Out = unit(gOut.n);
-    const m1Raw = sub(k1Out, scale(n, dot(k1Out, n)));
+    const m1Raw = sub(k1Out, scale(baseNormal1, dot(k1Out, baseNormal1)));
     const sin1 = len(m1Raw);
     if (!(sin1 > 1e-6)) continue;
     const m1 = scale(m1Raw, 1 / sin1);
-    const cos1 = -dot(k1Out, n);
+    const cos1 = -dot(k1Out, baseNormal1);
     const th1 = Math.atan2(sin1, cos1);
-    const d1 = add(scale(m1, cos1), scale(n, sin1));
+    const d1 = add(scale(m1, cos1), scale(baseNormal1, sin1));
 
-    // Must meet along our edge's outward end direction dirOut2.
-    if (dot(dirOut2, m1) <= 1e-4) continue;
+    if (cornerKind === 'same-base') {
+      // Must meet along our edge's outward end direction dirOut2.
+      if (dot(dirOut2, m1) <= 1e-4) continue;
+    } else {
+      // Coplanar return flanges share the same rim direction m1 ≈ m2 and bend inward toward each other.
+      if (dot(m1, m2) < 1 - 1e-4) continue;
+    }
 
     // Must be physically adjacent to pEnd.
     const dist = Math.min(
       minDistToFaceEdges(brep, innerFaces, pEnd),
       minDistToFaceEdges(brep, outerFaces, pEnd),
     );
-    const reachLimit = Math.max(0.5, b1.setback + trim2 + T + gap * 2 + 0.5);
+    const reachLimit = Math.max(0.5, b1.setback + trim2 + T + gap * 2 + 1.5);
     if (dist > reachLimit) continue;
 
-    const dirOut1 = dot(axis1, m2) >= 0 ? axis1 : scale(axis1, -1);
+    const dirOut1 = cornerKind === 'same-base'
+      ? (dot(axis1, m2) >= 0 ? axis1 : scale(axis1, -1))
+      : (dot(axis1, n) <= 0 ? axis1 : scale(axis1, -1));
     const r1 = gCyl.r;
     const c1Cyl = gCyl.c;
-    // Project c1Cyl onto base skin n-plane (distance r1 along -n from bend center).
-    const baseHeight = dot(edgeA, n);
-    const pTanBase1: Point = add(c1Cyl, scale(n, baseHeight - dot(c1Cyl, n)));
+    // Project c1Cyl onto wall1's inner base skin plane (distance r1 along -baseNormal1 from bend center).
+    const baseHeight1 = dot(pBase1In, baseNormal1);
+    const pTanBase1: Point = add(c1Cyl, scale(baseNormal1, baseHeight1 - dot(c1Cyl, baseNormal1)));
+    const pWall1Out: Point = add(pBase1In, scale(baseNormal1, -T));
 
-    const legOutIds = new Set(brep.faces.filter(f => baseName(f.name ?? f.id) === baseName(outAdj.leg.name ?? outAdj.leg.id)).map(f => f.id));
+    const legOutIds = new Set(brep.faces.filter(f => baseName(f.name ?? f.id) === baseName(outLegFace.name ?? outLegFace.id)).map(f => f.id));
     const bendIds = new Set([...innerFaces.map(f => f.id), ...outerFaces.map(f => f.id)]);
     const legVerts = collectFaceVertices(brep, legOutIds);
     const bendVerts = collectFaceVertices(brep, bendIds);
 
     let straight1 = 0;
-    const pi1Ref = add(pTanBase1, add(scale(m1, r1 * sin1), scale(n, r1 * (1 - cos1))));
+    const pi1Ref = add(pTanBase1, add(scale(m1, r1 * sin1), scale(baseNormal1, r1 * (1 - cos1))));
     let curLegMaxU1 = -Infinity;
     let curMinU1 = Infinity;
     for (const v of legVerts) {
@@ -265,9 +309,12 @@ function findAdjacentFlangeAtEnd(params: {
     if (dist < bestDist) {
       bestDist = dist;
       best = {
+        kind: cornerKind,
         bend: b1,
-        lInFace: inAdj.leg,
-        lOutFace: outAdj.leg,
+        lInFace: inLegFace,
+        lOutFace: outLegFace,
+        baseNormal1,
+        pWall1Out,
         m1,
         axis1,
         dirOut1,
@@ -314,6 +361,11 @@ function makePrismSpec(params: {
   };
 }
 
+function reverseLoopNames(outer: readonly string[]): string[] {
+  const n = outer.length;
+  return outer.map((_, i) => outer[(n - 2 - i + n) % n]);
+}
+
 function makeRightHandedPrism(params: {
   readonly uVec: Point;
   readonly vVec: Point;
@@ -326,14 +378,17 @@ function makeRightHandedPrism(params: {
   readonly names?: { readonly outer: readonly string[]; readonly bottom: string; readonly top: string };
 }): CornerPrismSpec {
   const { uVec, vVec, zVec, origin, uvPts, from, height, tag, names } = params;
-  // Ensure CCW orientation in (uVec, vVec) projected onto +zVec, with det = +1.
+  // Ensure CCW orientation in (uVec, vVec) projected onto +zVec, with det = +1,
+  // permuting `names.outer` in lockstep whenever the polygon loop is reversed (#30546).
   const det = dot(cross(uVec, vVec), zVec);
   let area = 0;
   for (let i = 0; i < uvPts.length; i++) {
     const a = uvPts[i], b = uvPts[(i + 1) % uvPts.length];
     area += a[0] * b[1] - b[0] * a[1];
   }
-  const ordered = area >= 0 ? uvPts : [...uvPts].reverse();
+  const reversedForArea = area < 0;
+  const ordered = reversedForArea ? [...uvPts].reverse() : uvPts;
+  let outerNames = names ? (reversedForArea ? reverseLoopNames(names.outer) : [...names.outer]) : undefined;
   if (det >= 0) {
     return makePrismSpec({
       outer: ordered.map(p => ({ kind: 'line' as const, start: p })),
@@ -344,12 +399,11 @@ function makeRightHandedPrism(params: {
       yAxis: vVec,
       zAxis: zVec,
       origin,
-      ...(names ? { names } : {}),
+      ...(names && outerNames ? { names: { outer: outerNames, bottom: names.bottom, top: names.top } } : {}),
     });
   }
-  // Flip zAxis to -zVec and invert from/height so det(xAxis, yAxis, -zAxis) > 0?
-  // Wait: simpler: swap uVec and vVec -> xAxis = vVec, yAxis = uVec gives det > 0!
   const swapped = ordered.map(([u, v]): [number, number] => [v, u]).reverse();
+  if (outerNames) outerNames = reverseLoopNames(outerNames);
   return makePrismSpec({
     outer: swapped.map(p => ({ kind: 'line' as const, start: p })),
     from,
@@ -359,7 +413,7 @@ function makeRightHandedPrism(params: {
     yAxis: uVec,
     zAxis: zVec,
     origin,
-    ...(names ? { names } : {}),
+    ...(names && outerNames ? { names: { outer: outerNames, bottom: names.bottom, top: names.top } } : {}),
   });
 }
 
@@ -411,6 +465,8 @@ export function planCornerOverlap(params: {
         m2,
         dirOut2: eSpec.dirOut2,
         trim2,
+        th2,
+        R2,
         gap: overlap.cornerGap ?? 0.2,
       }),
     };
@@ -447,6 +503,130 @@ export function planCornerOverlap(params: {
   for (const match of preliminaryMatches) {
     if (!match || !match.adj) continue;
     const { end, dirSign, dirOut2, adj } = match;
+
+    if (adj.kind === 'coplanar-return') {
+      // Coplanar inward return flanges on perpendicular walls meet in the same roof plane (`k1Out ≈ k2Out`):
+      // close the corner with a symmetric 45° miter (exact perpendicular gap `gap`) and flush base cuts (#30546).
+      const plateCuts: CornerPrismSpec[] = [];
+      const plateAdds: CornerPrismSpec[] = [];
+      const pieceAdds: CornerPrismSpec[] = [];
+      const pieceCuts: CornerPrismSpec[] = [];
+
+      const pWall2Out = add(edgeA, scale(n, -T));
+      const dMiter = gap / Math.SQRT2;
+      const denom2 = dot(dirOut2, adj.baseNormal1); // < 0 (points toward wall1 outer face)
+      const denom1 = dot(adj.dirOut1, n);           // < 0 (points toward wall2 outer face)
+      if (Math.abs(denom2) < 1e-4 || Math.abs(denom1) < 1e-4) continue;
+
+      const x2InAt = (s2: number): number => dot(sub(add(pi2Base, scale(d2, s2)), pWall2Out), n);
+      const legStopSOut2 = (s2: number): number =>
+        (x2InAt(s2) + dMiter - dot(sub(pi2Base, adj.pWall1Out), adj.baseNormal1)) / denom2;
+
+      const pi1Anchored = sub(
+        add(adj.pTanBase1, add(scale(adj.m1, adj.r1 * adj.sin1), scale(adj.baseNormal1, adj.r1 * (1 - adj.cos1)))),
+        scale(adj.dirOut1, dot(adj.pTanBase1, adj.dirOut1)),
+      );
+      const y1InAt = (s1: number): number => dot(sub(add(pi1Anchored, scale(adj.d1, s1)), adj.pWall1Out), adj.baseNormal1);
+      const legStopU1 = (s1: number): number =>
+        (y1InAt(s1) + dMiter - dot(sub(pi1Anchored, pWall2Out), n)) / denom1;
+
+      const sOut2Leg0 = legStopSOut2(0);
+      const sOut2LegS = legStopSOut2(straight2);
+      const u1Leg0 = legStopU1(0);
+      const u1LegS = legStopU1(adj.straight1);
+
+      // Stop both bends flush at the miter start so bend zones and walls never collide.
+      const maxSOut2Bend = sOut2Leg0;
+      const zBendAtEnd = Math.min(dirSign * match.zEnd, maxSOut2Bend) * dirSign;
+      const maxU1Bend = u1Leg0;
+      const zLegEndAt0 = dirSign * sOut2Leg0;
+      const zLegEndAtStraight = dirSign * sOut2LegS;
+
+      if (end === 'lo') z0Bend = zBendAtEnd;
+      else z1Bend = zBendAtEnd;
+
+      const trimExtend = trim2 > 0 ? Math.min(0.25, 0.5 * gap) : 0;
+      if (end === 'lo') z0Trim = z0 - trimExtend;
+      else z1Trim = z1 + trimExtend;
+
+      // 1. Cut F1 bend back to `maxU1Bend` cleanly flush with wall1 trim plane (`m1 = 0`, no step into wall1).
+      if (maxU1Bend < adj.curBendMaxU1 - 1e-5) {
+        const xMax1 = adj.r1 + T + 2;
+        const bendPoly: [number, number][] = [
+          [0, -T - 1],
+          [xMax1, -T - 1],
+          [xMax1, adj.r1 + T + 1],
+          [0, adj.r1 + T + 1],
+        ];
+        const u1To = Math.max(adj.curBendMaxU1, u1Leg0, u1LegS) + 2;
+        plateCuts.push(makeRightHandedPrism({
+          uVec: adj.m1,
+          vVec: adj.baseNormal1,
+          zVec: adj.dirOut1,
+          origin: adj.pTanBase1,
+          uvPts: bendPoly,
+          from: maxU1Bend - dot(adj.pTanBase1, adj.dirOut1),
+          height: u1To - maxU1Bend,
+          tag: `${at}.${end}.f1bcut`,
+        }));
+      }
+
+      // 2. Miter-cut F1 straight leg along exact 45° symmetric line.
+      if (Math.min(u1Leg0, u1LegS) < adj.curLegMaxU1 - 1e-5) {
+        const sTop1 = adj.straight1 + 2;
+        const u1LegAtTop = legStopU1(sTop1);
+        const u1CutMax = Math.max(adj.curLegMaxU1, u1Leg0, u1LegS, u1LegAtTop) + 2;
+        plateCuts.push(makeRightHandedPrism({
+          uVec: adj.d1,
+          vVec: adj.dirOut1,
+          zVec: adj.k1Out,
+          origin: sub(pi1Anchored, scale(adj.k1Out, dot(pi1Anchored, adj.k1Out) - dot(adj.pIn1, adj.k1Out))),
+          uvPts: [
+            [-1, legStopU1(-1)],
+            [-1, u1CutMax],
+            [sTop1, u1CutMax],
+            [sTop1, u1LegAtTop],
+          ],
+          from: -1,
+          height: T + 2,
+          tag: `${at}.${end}.f1lcut`,
+        }));
+      }
+
+      // 3. Miter-cut new return flange F2 straight leg cleanly inside `zBendAtEnd`.
+      const sOut2Bend = dirSign * zBendAtEnd;
+      if (Math.min(sOut2Leg0, sOut2LegS) < sOut2Bend - 1e-5) {
+        const sTop2 = straight2 + 2;
+        pieceCuts.push(makeRightHandedPrism({
+          uVec: d2,
+          vVec: dirOut2,
+          zVec: k2Out,
+          origin: pi2Base,
+          uvPts: [
+            [0, sOut2Leg0],
+            [0, sOut2Bend + 2],
+            [sTop2, sOut2Bend + 2],
+            [sTop2, legStopSOut2(sTop2)],
+          ],
+          from: -1,
+          height: T + 2,
+          tag: `${at}.${end}.f2mcut`,
+        }));
+      }
+
+      ends.push({
+        end,
+        zBendEnd: zBendAtEnd,
+        zLegEndAt0,
+        zLegEndAtStraight,
+        trimExtend,
+        plateCuts,
+        plateAdds,
+        pieceAdds,
+        pieceCuts,
+      });
+      continue;
+    }
 
     // Same-side check for leg overlap; if bent opposite ways, legs don't cross.
     const sameBendSide = dot(adj.d1, n) > 0;

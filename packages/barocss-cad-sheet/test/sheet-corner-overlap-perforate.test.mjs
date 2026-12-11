@@ -426,3 +426,65 @@ test('Issue #1404: sheet-perforate enforces exact round margin along oblique str
   assertValidSolid(slotPassOut, 'slotted pass 11.25deg');
   assert.equal(slotPassOut.sheet.perforations?.[0]?.holeCount, 1);
 });
+
+test('Issue #30546: material-inside inward return flanges close coplanar miter corners cleanly across butt/partial/full and 4-wall enclosed boxes', () => {
+  const W = 100, D = 80, T = 2, R = 2, K = 0.44, H = 30, lip = 16, gap = 0.4;
+
+  // 1. 2-wall L-return across butt, partial, and full cornerOverlap modes:
+  for (const cornerOverlap of ['butt', 'partial', 'full']) {
+    const extra = cornerOverlap === 'partial' ? { overlapRatio: 0.6 } : {};
+    const snap = evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [W, D] },
+      { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, kFactor: K },
+      { id: 'f1', kind: 'sheet-flange', target: 'p', edge: 'p.side0|p.top', length: H, position: 'material-inside', cornerOverlap, cornerGap: gap, ...extra },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: H, position: 'material-inside', cornerOverlap, cornerGap: gap, ...extra },
+      // Unambiguous f2.tip|f2.leg.inner edge selection (regression for makeRightHandedPrism face-name permutation):
+      { id: 'r1', kind: 'sheet-flange', target: 'f2', edge: 'f1.tip|f1.leg.inner', length: lip, position: 'material-inside', cornerOverlap, cornerGap: gap, ...extra },
+      { id: 'r2', kind: 'sheet-flange', target: 'r1', edge: 'f2.tip|f2.leg.inner', length: lip, position: 'material-inside', cornerOverlap, cornerGap: gap, ...extra },
+    ]));
+    const out = outputOf(snap, 'r2');
+    assertValidSolid(out, `L-return ${cornerOverlap}`);
+    assert.equal(out.sheet.bends.length, 4, `L-return ${cornerOverlap} bends`);
+
+    // Verify symmetric 45° miter gap between coplanar return lips r1 & r2 at the corner (W, 0):
+    // For corner (x=W, y=0) with inward directions (-1, 0) and (0, +1), the miter bisector is (W - x) - y = 0.
+    // On r1's miter face, (W - x) - y >= gap / sqrt(2); on r2's miter face, y - (W - x) >= gap / sqrt(2).
+    const r1Pts = faceVerts(out.brep, 'r1.leg.outer');
+    const r2Pts = faceVerts(out.brep, 'r2.leg.outer');
+    const minDiagR1 = Math.min(...r1Pts.map(pt => (W - pt[0]) - pt[1]));
+    const minDiagR2 = Math.min(...r2Pts.map(pt => pt[1] - (W - pt[0])));
+    // Perpendicular distance from diagonal is ((W - x) - y) / sqrt(2), so total perpendicular gap = (minDiagR1 + minDiagR2) / sqrt(2):
+    const measuredGap = (minDiagR1 + minDiagR2) / Math.SQRT2;
+    near(measuredGap, gap, 1e-4, `L-return ${cornerOverlap} perpendicular miter gap`);
+
+    // Flat pattern and shop DXF unfold cleanly with all 4 bends:
+    const flat = flatPatternOf(out);
+    assert.equal(flat.bends.length, 4, `L-return ${cornerOverlap} flat bends`);
+    const dxfText = writeDxf(flatPatternDxf(flat, { profile: 'shop' })).text;
+    assert.ok(dxfText.includes('OUTER_CUT') && dxfText.includes('BEND_UP'));
+  }
+
+  // 2. 4-wall enclosed electronics tray with 4 inward return lips (8 bends total):
+  const snap4 = evaluateCadPart(doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [W, D] },
+    { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, kFactor: K },
+    { id: 'f1', kind: 'sheet-flange', target: 'p', edge: 'p.side0|p.top', length: H, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: H, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'f3', kind: 'sheet-flange', target: 'f2', edge: 'p.side2|p.top', length: H, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'f4', kind: 'sheet-flange', target: 'f3', edge: 'p.side3|p.top', length: H, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'r1', kind: 'sheet-flange', target: 'f4', edge: 'f1.tip|f1.leg.inner', length: 14, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'r2', kind: 'sheet-flange', target: 'r1', edge: 'f2.tip|f2.leg.inner', length: 14, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'r3', kind: 'sheet-flange', target: 'r2', edge: 'f3.tip|f3.leg.inner', length: 14, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+    { id: 'r4', kind: 'sheet-flange', target: 'r3', edge: 'f4.tip|f4.leg.inner', length: 14, position: 'material-inside', cornerOverlap: 'butt', cornerGap: gap },
+  ]));
+  const out4 = outputOf(snap4, 'r4');
+  assertValidSolid(out4, '4-wall enclosed box with 4 inward return lips');
+  assert.equal(out4.sheet.bends.length, 8);
+  const flat4 = flatPatternOf(out4);
+  assert.equal(flat4.bends.length, 8);
+  const mp4 = massPropertiesOf(out4);
+  assert.ok(mp4.volume > 0);
+  const step4 = importStep(exportStep(out4.brep, { name: 'box4-return' }));
+  assert.equal(step4.bodies.length, 1);
+  assert.equal(checkBrep(step4, { strict: true }).valid, true);
+});

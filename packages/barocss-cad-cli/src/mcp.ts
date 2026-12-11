@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
@@ -83,6 +84,52 @@ interface McpSession {
 }
 
 const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
+
+export interface DiskFileMeta {
+  readonly path: string;
+  readonly sizeBytes: number;
+  readonly mtimeMs: number;
+}
+
+function readCliPackageVersion(): string {
+  const candidates: string[] = [];
+  if (typeof import.meta.dirname === 'string' && import.meta.dirname.length > 0) {
+    candidates.push(resolve(import.meta.dirname, '..', 'package.json'));
+  }
+  try {
+    candidates.push(fileURLToPath(new URL('../package.json', import.meta.url)));
+  } catch {
+    // Ignore non-file import.meta.url schemes.
+  }
+  for (const candidate of candidates) {
+    try {
+      const raw = JSON.parse(readFileSync(candidate, 'utf8')) as { name?: unknown; version?: unknown };
+      if (raw.name === '@barocss/cad-cli' && typeof raw.version === 'string' && raw.version.length > 0) {
+        return raw.version;
+      }
+    } catch {
+      // Try next candidate path.
+    }
+  }
+  return '0.2.0';
+}
+
+const CLI_PACKAGE_VERSION = readCliPackageVersion();
+
+function statDiskMeta(filePath: string | null | undefined): DiskFileMeta | undefined {
+  if (!filePath) return undefined;
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return undefined;
+    return {
+      path: filePath,
+      sizeBytes: st.size,
+      mtimeMs: st.mtimeMs,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 function makeChatState(doc: StudioDoc, bodies: readonly BodyResult[] = []): ChatState {
   return {
@@ -354,6 +401,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           docPath: loaded.path,
           persist: false,
         });
+        const disk = statDiskMeta(committed.path);
         return toolOk({
           ok: true,
           path: committed.path,
@@ -364,6 +412,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           parameterCount,
           instanceCount,
           notes: loaded.notes,
+          sdkVersion: CLI_PACKAGE_VERSION,
+          ...(disk ? { disk } : {}),
         });
       }
 
@@ -567,7 +617,12 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (!snapshot.ok && snapshot.bodies.length === 0 && snapshot.refusals.length > 0) {
           return toolRefusal(snapshot.refusals[0]);
         }
-        return toolOk({ ...snapshot });
+        const disk = statDiskMeta(target.path);
+        return toolOk({
+          ...snapshot,
+          sdkVersion: CLI_PACKAGE_VERSION,
+          ...(disk ? { disk } : {}),
+        });
       }
 
       case 'export_step': {
@@ -1099,7 +1154,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
           result: {
             protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: 'barocss-cad-mcp', version: '1.0.0' },
+            serverInfo: { name: 'barocss-cad-mcp', version: CLI_PACKAGE_VERSION },
           },
         };
       }
