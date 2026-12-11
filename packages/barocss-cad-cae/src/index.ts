@@ -482,3 +482,50 @@ export * from './structural.js';
 export * from './manufacturing.js';
 
 export * from './geometry-cam.js';
+
+export {
+  exportCalculixDeck,
+  exportOpenFoamCase,
+  exportElmerSif,
+  parseLegacyVtkAscii,
+  parseCalculixDat,
+  parseCalculixFrd,
+  externalSolverResultToEngineeringReport,
+  type ExternalSolverKind,
+  type ExternalSolverMeshStats,
+  type ExternalSolverCaseBundle,
+  type CalculixSurfacePressureLoad,
+  type CalculixDeckInput,
+  type SurfaceTriangleMeshInput,
+  type OpenFoamCaseInput,
+  type ElmerBoundaryCondition,
+  type ElmerSifInput,
+  type ExternalSolverFieldSummary,
+  type ExternalSolverEigenmode,
+  type ExternalSolverResult,
+  type ExternalSolverReportBridgeOptions,
+  type ExternalSolverReportStressBin,
+  type ExternalSolverReportStressSummary,
+  type ExternalSolverReportThermalSummary,
+  type ExternalSolverReportKpiRow,
+  type ExternalSolverEngineeringReportFragment,
+} from './analysis/solver-bridge.js';
+
+export {
+  generateDesignSweepSamples,
+  extractParetoFrontier,
+  runDesignSweep,
+  type DesignSweepParamValue,
+  type DesignSweepContinuousParam,
+  type DesignSweepDiscreteParam,
+  type DesignSweepParameter,
+  type DesignSweepParamVector,
+  type DesignSweepObjective,
+  type DesignSweepConstraint,
+  type DesignSweepSamplePlanOptions,
+  type DesignSweepEvalContext,
+  type DesignSweepProgress,
+  type DesignSweepRunOptions,
+  type DesignSweepEvaluation,
+  type DesignSweepResult,
+} from './analysis/design-sweep.js';

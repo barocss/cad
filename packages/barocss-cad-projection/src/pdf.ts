@@ -19,6 +19,8 @@ import {
   type DrawingCenterline,
   type DrawingDimension,
   type DrawingDisplayUnit,
+  type DrawingGdtKind,
+  type DrawingPmiAnnotation,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
@@ -39,6 +41,7 @@ export {
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  drawingPmiFromStepSemanticReport,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
@@ -50,6 +53,8 @@ export {
   type DrawingCenterline,
   type DrawingDimension,
   type DrawingDisplayUnit,
+  type DrawingGdtKind,
+  type DrawingPmiAnnotation,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
@@ -63,6 +68,7 @@ export {
   type SheetRect,
   type SheetSize,
   type SheetSizeName,
+  type StepSemanticPmiLike,
   type SheetViewPlacement,
 } from './sheet-layout.js';
 
@@ -125,6 +131,8 @@ const DASH_PATTERNS_PT = Object.freeze({
 const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
 const BOM_HEADERS_MM: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
 const BOM_HEADERS_IN: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
+const PMI_COLUMN_RATIOS: readonly number[] = Object.freeze([0.11, 0.28, 0.27, 0.14, 0.20]);
+const PMI_HEADERS: readonly string[] = Object.freeze(['SYM', 'PMI / GD&T', 'SPECIFICATION', 'DATUMS', 'TARGET FACE']);
 const REPORT_KPI_RATIOS: readonly number[] = Object.freeze([0.16, 0.32, 0.2, 0.18, 0.14]);
 const REPORT_KPI_HEADERS: readonly string[] = Object.freeze(['CATEGORY', 'METRIC', 'MEASURED', 'LIMIT', 'STATUS']);
 const REPORT_BC_RATIOS: readonly number[] = Object.freeze([0.18, 0.28, 0.54]);
@@ -173,6 +181,7 @@ export interface PdfRenderStats {
   readonly hatchLines: number;
   readonly fillPolygons: number;
   readonly bomRows: number;
+  readonly pmiCount: number;
   readonly byteLength: number;
 }
 
@@ -783,6 +792,234 @@ function drawDimension(
   });
 }
 
+function drawGdtSymbolMm(
+  stream: PdfContentStream,
+  kind: DrawingGdtKind,
+  cx: number,
+  cy: number,
+  sizeMm: number,
+): void {
+  const h = sizeMm * 0.44;
+  stream.setStroke(PDF_COLORS.visible, 0.22);
+  if (kind === 'flatness') {
+    stream.polylineMm(
+      [
+        [cx - h, cy - h * 0.55],
+        [cx + h * 0.55, cy - h * 0.55],
+        [cx + h, cy + h * 0.55],
+        [cx - h * 0.55, cy + h * 0.55],
+      ],
+      true,
+    );
+  } else if (kind === 'perpendicularity') {
+    stream.lineMm(cx - h * 0.85, cy - h * 0.75, cx + h * 0.85, cy - h * 0.75);
+    stream.lineMm(cx, cy - h * 0.75, cx, cy + h * 0.8);
+  } else if (kind === 'position') {
+    const r = h * 0.65;
+    stream.circleStrokeMm(cx, cy, r);
+    stream.lineMm(cx - h * 0.95, cy, cx + h * 0.95, cy);
+    stream.lineMm(cx, cy - h * 0.95, cx, cy + h * 0.95);
+  } else if (kind === 'concentricity') {
+    stream.circleStrokeMm(cx, cy, h * 0.82);
+    stream.circleStrokeMm(cx, cy, h * 0.44);
+  } else if (kind === 'parallelism') {
+    stream.lineMm(cx - h * 0.7, cy - h * 0.75, cx - h * 0.1, cy + h * 0.75);
+    stream.lineMm(cx + h * 0.1, cy - h * 0.75, cx + h * 0.7, cy + h * 0.75);
+  } else if (kind === 'cylindricity') {
+    stream.circleStrokeMm(cx, cy, h * 0.5);
+    stream.lineMm(cx - h * 0.9, cy - h * 0.75, cx - h * 0.45, cy + h * 0.75);
+    stream.lineMm(cx + h * 0.45, cy - h * 0.75, cx + h * 0.9, cy + h * 0.75);
+  } else if (kind === 'roundness') {
+    stream.circleStrokeMm(cx, cy, h * 0.78);
+  } else {
+    // surface-profile: upper semicircle + baseline
+    const r = h * 0.78;
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= 12; i++) {
+      const a = (Math.PI * i) / 12;
+      pts.push([cx + r * Math.cos(a), cy - h * 0.35 + r * Math.sin(a)]);
+    }
+    stream.polylineMm(pts, true);
+  }
+}
+
+function formatPmiToleranceValue(mm: number, displayUnit: DrawingDisplayUnit): string {
+  const digits = displayUnit === 'in' ? 4 : 3;
+  const val = convertLengthFromMm(mm, displayUnit);
+  return val.toFixed(digits).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function drawPmiCalloutOnView(
+  stream: PdfContentStream,
+  view: SheetViewPlacement,
+  item: DrawingPmiAnnotation,
+  displayUnit: DrawingDisplayUnit,
+): void {
+  if (!item.anchor) return;
+  const [ax, ay] = transformViewPoint(view, item.anchor);
+  const dx = item.leaderOffset?.[0] ?? 14;
+  const dy = item.leaderOffset?.[1] ?? 10;
+  const lx = ax + dx;
+  const ly = ay + dy;
+
+  if (item.kind === 'datum') {
+    // ISO 5459 filled datum triangle at anchor + stem + boxed datum letter
+    const boxSize = 5.2;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    stream.setFill(PDF_COLORS.visible);
+    stream.arrowHeadMm(ax, ay, -ux, -uy, 2.2, 1.3);
+    stream.setStroke(PDF_COLORS.visible, 0.25);
+    stream.lineMm(ax, ay, lx, ly);
+    const bx = dx >= 0 ? lx : lx - boxSize;
+    const by = ly - boxSize / 2;
+    stream.fillRectMm(bx, by, boxSize, boxSize, PDF_COLORS.white);
+    stream.setStroke(PDF_COLORS.visible, 0.3);
+    stream.rectMm(bx, by, boxSize, boxSize, false);
+    stream.textMm(item.label.toUpperCase(), bx + boxSize / 2, by + 1.4, 7.2, {
+      bold: true,
+      align: 'center',
+      color: PDF_COLORS.visible,
+    });
+    return;
+  }
+
+  if (item.kind === 'gdt') {
+    const len = Math.hypot(dx, dy) || 1;
+    stream.setStroke(PDF_COLORS.visible, 0.22);
+    stream.setFill(PDF_COLORS.visible);
+    stream.arrowHeadMm(ax, ay, -dx / len, -dy / len, 2.2, 0.7);
+    stream.lineMm(ax, ay, lx, ly);
+
+    const frameH = 5.4;
+    const symW = 5.6;
+    const mcSuffix = item.materialCondition && item.materialCondition !== 'RFS' ? ` (${item.materialCondition === 'MMC' ? 'M' : 'L'})` : '';
+    const tolText = `${item.diameterZone ? 'Ø' : ''}${formatPmiToleranceValue(item.toleranceMM, displayUnit)}${mcSuffix}`;
+    const tolW = Math.max(11, approxTextWidthMm(tolText, 6.8) + 3.2);
+    const datumRefs = item.datumRefs ?? [];
+    const datumCellW = 5.2;
+    const totalW = symW + tolW + datumRefs.length * datumCellW;
+    const fx = dx >= 0 ? lx : lx - totalW;
+    const fy = ly - frameH / 2;
+
+    stream.fillRectMm(fx, fy, totalW, frameH, PDF_COLORS.white);
+    stream.setStroke(PDF_COLORS.visible, 0.28);
+    stream.rectMm(fx, fy, totalW, frameH, false);
+    drawGdtSymbolMm(stream, item.gdtKind, fx + symW / 2, fy + frameH / 2, 3.6);
+
+    let cx = fx + symW;
+    stream.setStroke(PDF_COLORS.visible, 0.25);
+    stream.lineMm(cx, fy, cx, fy + frameH);
+    stream.textMm(tolText, cx + tolW / 2, fy + 1.5, 6.8, { align: 'center', color: PDF_COLORS.visible });
+    cx += tolW;
+    for (const d of datumRefs) {
+      stream.lineMm(cx, fy, cx, fy + frameH);
+      stream.textMm(d.toUpperCase(), cx + datumCellW / 2, fy + 1.5, 6.8, { bold: true, align: 'center', color: PDF_COLORS.visible });
+      cx += datumCellW;
+    }
+    return;
+  }
+
+  // Semantic dimension leader callout
+  const len = Math.hypot(dx, dy) || 1;
+  stream.setStroke(PDF_COLORS.dim, 0.2);
+  stream.setFill(PDF_COLORS.dim);
+  stream.arrowHeadMm(ax, ay, -dx / len, -dy / len, 2.2, 0.7);
+  stream.lineMm(ax, ay, lx, ly);
+  const pfx = item.dimKind === 'diameter' ? 'Ø' : item.dimKind === 'radius' ? 'R' : '';
+  const nom = formatDisplayLength(item.nominalMM, displayUnit);
+  const tolStr =
+    item.plusToleranceMM !== undefined || item.minusToleranceMM !== undefined
+      ? ` +${formatPmiToleranceValue(Math.abs(item.plusToleranceMM ?? 0), displayUnit)}/-${formatPmiToleranceValue(Math.abs(item.minusToleranceMM ?? item.plusToleranceMM ?? 0), displayUnit)}`
+      : '';
+  stream.textMm(`${pfx}${nom}${tolStr}`, lx + (dx >= 0 ? 1.2 : -1.2), ly - 0.8, 6.8, {
+    align: dx >= 0 ? 'left' : 'right',
+    color: PDF_COLORS.dim,
+  });
+}
+
+function drawPmiTable(
+  stream: PdfContentStream,
+  rect: SheetRect,
+  pmi: readonly DrawingPmiAnnotation[],
+  displayUnit: DrawingDisplayUnit,
+): void {
+  const visible = pmi.slice(0, 8);
+  const headerH = 6.5;
+  const rowH = (rect.height - headerH) / Math.max(1, visible.length);
+
+  stream.setFill(PDF_COLORS.titleBg);
+  stream.rectFillMm({ x: rect.x, y: rect.y + rect.height - headerH, width: rect.width, height: headerH });
+  stream.setStroke(PDF_COLORS.border, PDF_LINE_WIDTHS_MM.titleGrid);
+  stream.rectStrokeMm(rect);
+
+  const headerY = rect.y + rect.height - headerH;
+  stream.lineMm(rect.x, headerY, rect.x + rect.width, headerY);
+
+  let cx = rect.x;
+  for (let c = 0; c < PMI_COLUMN_RATIOS.length; c++) {
+    const colW = rect.width * PMI_COLUMN_RATIOS[c];
+    if (c > 0) stream.lineMm(cx, rect.y, cx, rect.y + rect.height);
+    stream.textMm(PMI_HEADERS[c], cx + colW / 2, headerY + 2, 6, { bold: true, align: 'center', color: PDF_COLORS.visible });
+    cx += colW;
+  }
+
+  for (let r = 0; r < visible.length; r++) {
+    const item = visible[r];
+    const rowY = headerY - (r + 1) * rowH;
+    if (r < visible.length - 1) {
+      stream.setStroke(PDF_COLORS.border, PDF_LINE_WIDTHS_MM.titleGrid);
+      stream.lineMm(rect.x, rowY, rect.x + rect.width, rowY);
+    }
+
+    const col0W = rect.width * PMI_COLUMN_RATIOS[0];
+    const col1W = rect.width * PMI_COLUMN_RATIOS[1];
+    const col2W = rect.width * PMI_COLUMN_RATIOS[2];
+    const col3W = rect.width * PMI_COLUMN_RATIOS[3];
+
+    const c0 = rect.x;
+    const c1 = c0 + col0W;
+    const c2 = c1 + col1W;
+    const c3 = c2 + col2W;
+    const c4 = c3 + col3W;
+    const textY = rowY + rowH * 0.3;
+
+    if (item.kind === 'datum') {
+      const box = Math.min(3.8, rowH * 0.72);
+      stream.setStroke(PDF_COLORS.visible, 0.24);
+      stream.rectMm(c0 + (col0W - box) / 2, rowY + (rowH - box) / 2, box, box, false);
+      stream.textMm(item.label.toUpperCase(), c0 + col0W / 2, textY, 6, { bold: true, align: 'center', color: PDF_COLORS.visible });
+      stream.textMm(`DATUM ${item.label.toUpperCase()}`, c1 + 1.5, textY, 6, { bold: true, color: PDF_COLORS.visible });
+      stream.textMm('Reference Datum Feature', c2 + 1.5, textY, 5.8, { color: PDF_COLORS.labelText });
+      stream.textMm('-', c3 + col3W / 2, textY, 6, { align: 'center', color: PDF_COLORS.mutedText });
+      stream.textMm(truncateText(item.targetFace ?? '-', 18), c4 + 1.5, textY, 5.8, { color: PDF_COLORS.labelText });
+    } else if (item.kind === 'gdt') {
+      drawGdtSymbolMm(stream, item.gdtKind, c0 + col0W / 2, rowY + rowH / 2, Math.min(3.6, rowH * 0.68));
+      const label = item.name ? truncateText(item.name, 22) : item.gdtKind.toUpperCase();
+      const mc = item.materialCondition && item.materialCondition !== 'RFS' ? ` (${item.materialCondition === 'MMC' ? 'M' : 'L'})` : '';
+      const spec = `${item.diameterZone ? 'Ø' : ''}${formatPmiToleranceValue(item.toleranceMM, displayUnit)} ${displayUnit}${mc}`;
+      const datums = item.datumRefs && item.datumRefs.length > 0 ? item.datumRefs.map(d => d.toUpperCase()).join(' | ') : '-';
+      stream.textMm(label, c1 + 1.5, textY, 5.8, { color: PDF_COLORS.visible });
+      stream.textMm(spec, c2 + 1.5, textY, 6, { bold: true, color: PDF_COLORS.visible });
+      stream.textMm(datums, c3 + col3W / 2, textY, 6, { bold: true, align: 'center', color: PDF_COLORS.visible });
+      stream.textMm(truncateText(item.targetFace ?? '-', 18), c4 + 1.5, textY, 5.8, { color: PDF_COLORS.labelText });
+    } else {
+      const sym = item.dimKind === 'diameter' ? 'Ø' : item.dimKind === 'radius' ? 'R' : 'L';
+      stream.textMm(sym, c0 + col0W / 2, textY, 6.5, { bold: true, align: 'center', color: PDF_COLORS.dim });
+      const label = item.name ? truncateText(item.name, 22) : `${item.dimKind.toUpperCase()} SIZE`;
+      const plus = item.plusToleranceMM !== undefined ? formatPmiToleranceValue(Math.abs(item.plusToleranceMM), displayUnit) : null;
+      const minus = item.minusToleranceMM !== undefined ? formatPmiToleranceValue(Math.abs(item.minusToleranceMM), displayUnit) : plus;
+      const tolPart = plus !== null ? ` +${plus}/-${minus}` : '';
+      const spec = `${formatDisplayLength(item.nominalMM, displayUnit)}${tolPart}`;
+      stream.textMm(label, c1 + 1.5, textY, 5.8, { color: PDF_COLORS.visible });
+      stream.textMm(spec, c2 + 1.5, textY, 5.8, { color: PDF_COLORS.dim });
+      stream.textMm('-', c3 + col3W / 2, textY, 6, { align: 'center', color: PDF_COLORS.mutedText });
+      stream.textMm(truncateText(item.targetFace ?? '-', 18), c4 + 1.5, textY, 5.8, { color: PDF_COLORS.labelText });
+    }
+  }
+}
+
 interface PdfPageSpec {
   readonly widthPt: number;
   readonly heightPt: number;
@@ -898,6 +1135,7 @@ function buildDrawingPdfContent(
     displayUnit: resolved.displayUnit,
     titleBlock: resolved.titleBlock ?? false,
     bom: resolved.bom,
+    pmi: resolved.pmi,
   });
 
   const includeHidden = options.hiddenLines !== false;
@@ -1028,7 +1266,7 @@ function buildDrawingPdfContent(
     }
   }
 
-  // 3. Engineering dimensions
+  // 3. Engineering dimensions & view-anchored PMI/GD&T callouts
   let dimensionCount = 0;
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
@@ -1036,8 +1274,14 @@ function buildDrawingPdfContent(
     drawDimension(stream, target, dim, resolved.displayUnit);
     dimensionCount++;
   }
+  for (const pmiItem of resolved.pmi) {
+    if (!pmiItem.anchor) continue;
+    const target = pmiItem.viewId ? viewById.get(pmiItem.viewId) : defaultView;
+    if (!target) continue;
+    drawPmiCalloutOnView(stream, target, pmiItem, resolved.displayUnit);
+  }
 
-  // 4. Title block & BOM table
+  // 4. Title block, BOM table & Semantic PMI / GD&T schedule table
   if (layout.titleBlockRect && resolved.titleBlock) {
     drawTitleBlock(
       stream,
@@ -1050,6 +1294,9 @@ function buildDrawingPdfContent(
   }
   if (layout.bomRect && resolved.bom.length) {
     drawBomTable(stream, layout.bomRect, resolved.bom, resolved.displayUnit);
+  }
+  if (layout.pmiTableRect && resolved.pmi.length) {
+    drawPmiTable(stream, layout.pmiTableRect, resolved.pmi, resolved.displayUnit);
   }
 
   const widthPt = layout.sheetWidthMm * MM_TO_PT;
@@ -1070,6 +1317,7 @@ function buildDrawingPdfContent(
       hatchLines,
       fillPolygons,
       bomRows: resolved.bom.length,
+      pmiCount: resolved.pmi.length,
     },
   };
 }

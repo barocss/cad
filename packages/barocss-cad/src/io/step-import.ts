@@ -2,11 +2,16 @@ import { readSurfaceColours } from './step-colours.js';
 import {
   extractStepSchema,
   readFlatnessPmiFromData,
+  readSemanticPmiFromData,
   verifyAp242FlatnessPmiBindings,
+  verifyAp242SemanticPmiBindings,
   type Ap242FlatnessVerificationResult,
+  type Ap242SemanticPmiVerificationResult,
   type ExpectedFlatnessPmiBinding,
+  type ExpectedSemanticPmiVerification,
   type StepFlatnessPmiRecord,
   type StepPmiInspectionReport,
+  type StepSemanticPmiReport,
 } from './step-pmi.js';
 import {
   readNamedCoordinateSystemsFromData,
@@ -1112,6 +1117,11 @@ export function inspectStepFlatnessPmi(source: string): StepPmiInspectionReport 
   return readFlatnessPmiFromData(parseData(source), extractStepSchema(source));
 }
 
+/** Independently inspects full ISO 10303-242 Semantic PMI (datums, GD&T tolerances, dimensions, material, colors). */
+export function inspectStepSemanticPmi(source: string): StepSemanticPmiReport {
+  return readSemanticPmiFromData(parseData(source), extractStepSchema(source));
+}
+
 /** Independently inspects semantic named coordinate systems (UCS) from CONSTRUCTIVE_GEOMETRY_REPRESENTATION entities (#205). */
 export function inspectStepNamedCoordinateSystems(source: string): StepNamedCoordinateSystemReport {
   return readNamedCoordinateSystemsFromData(parseData(source));
@@ -1124,6 +1134,15 @@ export function verifyAp242FlatnessPmi(
   options?: { readonly allowUnsupportedPmi?: boolean; readonly toleranceEpsMM?: number },
 ): Ap242FlatnessVerificationResult {
   return verifyAp242FlatnessPmiBindings(inspectStepFlatnessPmi(source), expected, options);
+}
+
+/** Independently verifies expected AP242 semantic PMI (datums, GD&T tolerances, dimensions, material, face colors). */
+export function verifyAp242SemanticPmi(
+  source: string,
+  expected: ExpectedSemanticPmiVerification,
+  options?: { readonly toleranceEpsMM?: number },
+): Ap242SemanticPmiVerificationResult {
+  return verifyAp242SemanticPmiBindings(inspectStepSemanticPmi(source), expected, options);
 }
 
 export interface StepImportOptions {
@@ -1194,18 +1213,31 @@ export function importStepWithReport(
   readonly presentationLosses: readonly StepPresentationLossEntry[];
   readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
   readonly pmiReport: StepPmiInspectionReport;
+  readonly semanticPmi: StepSemanticPmiReport;
 } {
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
   const offsetApproximations: StepOffsetApproximationEntry[] = [];
   let presentationLosses: StepPresentationLossEntry[] = [];
+  const extractedSchema = extractStepSchema(source);
   let pmiReport: StepPmiInspectionReport = {
-    schema: extractStepSchema(source),
+    schema: extractedSchema,
     isAp242: false,
     supportedTypes: ['FLATNESS_TOLERANCE'],
     flatness: [],
     unsupportedPmi: [],
     invalidFlatness: [],
+  };
+  let semanticPmi: StepSemanticPmiReport = {
+    schema: extractedSchema,
+    isAp242: false,
+    datums: [],
+    tolerances: [],
+    dimensions: [],
+    material: null,
+    faceColors: {},
+    bodyColors: [],
+    invalidEntries: [],
   };
   const faceIdByStepEntity = new Map<number, string>();
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
@@ -1251,18 +1283,20 @@ export function importStepWithReport(
       };
       visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
       if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
-      pmiReport = readFlatnessPmiFromData(data, extractStepSchema(source), faceIdByStepEntity);
+      pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
+      semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
       reportStageProgress('Complete', totalDefs, totalDefs);
       return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
     const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations, faceIdByStepEntity);
-    pmiReport = readFlatnessPmiFromData(data, extractStepSchema(source), faceIdByStepEntity);
+    pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
+    semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
     reportStageProgress('Complete', 1, 1);
     return result;
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport };
+  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */

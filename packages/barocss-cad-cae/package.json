@@ -73,6 +73,10 @@
     "./geometry-cam": {
       "types": "./src/geometry-cam.ts",
       "import": "./src/geometry-cam.ts"
+    },
+    "./solver-bridge": {
+      "types": "./src/analysis/solver-bridge.ts",
+      "import": "./src/analysis/solver-bridge.ts"
     }
   },
   "publishConfig": {
@@ -135,6 +139,10 @@
       "./geometry-cam": {
         "types": "./dist/geometry-cam.d.ts",
         "import": "./dist/geometry-cam.js"
+      },
+      "./solver-bridge": {
+        "types": "./dist/analysis/solver-bridge.d.ts",
+        "import": "./dist/analysis/solver-bridge.js"
       }
     }
   },

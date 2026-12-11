@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { evaluateCadPart, parseDxf } from '@barocss/cad';
+import { evaluateCadPart, exportStep, faceGeometry, importStepWithReport, parseDxf } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectSixViews } from '../src/index.js';
 import {
   ENGINEERING_REPORT_PDF_VERSION,
   PDF_WRITER_VERSION,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
+  drawingPmiFromStepSemanticReport,
   formatScaleLabel,
   renderEngineeringReportPdf,
   renderEngineeringReportPdfBytes,
@@ -574,4 +575,75 @@ test('Issue #3382: displayUnit="in" and customFields format imperial dimensions,
   assert.match(report.text, /\(Min wall 0\.125 in\)/);
   assert.match(report.text, /\(Project: PRISM-A1\)/);
   assert.match(report.text, /\(PROJECT\)/, 'Page 2 title block must receive forwarded customFields');
+});
+
+test('#3371 AP242 semantic PMI renders GD&T Feature Control Frames, datum tags, and non-overlapping PMI schedule on PDF sheets', () => {
+  const plate = makeBracketPart()[0];
+  const geoms = plate.faces.map(f => ({ face: f, geom: faceGeometry(f) }));
+  const bottom = geoms.find(g => g.geom.kind === 'plane' && Math.abs(g.geom.n[2] + 1) < 1e-6)!;
+  const left = geoms.find(g => g.geom.kind === 'plane' && Math.abs(g.geom.n[0] + 1) < 1e-6)!;
+  const bore = geoms.find(g => g.geom.kind === 'cylinder')!;
+  const bottomName = bottom.face.name ?? bottom.face.id;
+  const leftName = left.face.name ?? left.face.id;
+  const boreName = bore.face.name ?? bore.face.id;
+
+  const step = exportStep(plate, {
+    name: 'PMI Flange',
+    timestamp: '2026-12-11T00:00:00',
+    semanticPmi: {
+      datums: [
+        { label: 'A', targetFaceId: bottomName },
+        { label: 'B', targetFaceId: leftName },
+      ],
+      tolerances: [
+        { name: 'Base Flatness', kind: 'flatness', toleranceMM: 0.05, targetFaceId: bottomName },
+        { name: 'Side Perp', kind: 'perpendicularity', toleranceMM: 0.08, datumRefs: ['A'], targetFaceId: leftName },
+        { name: 'Bore Position', kind: 'position', toleranceMM: 0.12, diameterZone: true, materialCondition: 'MMC', datumRefs: ['A', 'B'], targetFaceId: boreName },
+      ],
+      dimensions: [
+        { name: 'Center Bore', kind: 'diameter', nominalMM: 16.0, plusToleranceMM: 0.05, minusToleranceMM: 0.02, targetFaceId: boreName },
+      ],
+      material: { name: 'Aluminum 6061-T6', densityKgPerM3: 2700 },
+    },
+  });
+
+  const imported = importStepWithReport(step);
+  const pmiFromStep = drawingPmiFromStepSemanticReport(imported.semanticPmi);
+  assert.equal(pmiFromStep.length, 6);
+
+  // Add view-anchored on-drawing datum + FCF callouts on top of the STEP-derived PMI schedule
+  const pmiWithAnchors = pmiFromStep.map((item, idx) =>
+    idx === 0
+      ? { ...item, viewId: 'front', anchor: [0, 0] as const, leaderOffset: [-18, -10] as const }
+      : idx === 4
+        ? { ...item, viewId: 'top', anchor: [0, 0] as const, leaderOffset: [20, 14] as const }
+        : item,
+  );
+
+  const four = projectFourViews([imported.brep]);
+  const pdf = renderPdf(
+    {
+      projection: four,
+      titleBlock: { title: 'PMI Flange Bracket', partNumber: 'PMI-3371', material: imported.semanticPmi.material?.name },
+      pmi: pmiWithAnchors,
+    },
+    { sheet: 'A3', orientation: 'landscape' },
+  );
+
+  assertValidPdf14(pdf.bytes, pdf.text);
+  assert.equal(pdf.stats.pmiCount, 6);
+  assert.ok(pdf.layout.pmiTableRect && pdf.layout.titleBlockRect);
+  assert.ok(
+    pdf.layout.pmiTableRect.x + pdf.layout.pmiTableRect.width <= pdf.layout.titleBlockRect.x,
+    'PMI table on bottom-left must not overlap title block on bottom-right',
+  );
+  assert.ok(
+    pdf.layout.drawingRect.y >= pdf.layout.pmiTableRect.y + pdf.layout.pmiTableRect.height,
+    'Drawing view region must stay cleanly above PMI schedule table',
+  );
+  assert.match(pdf.text, /\(PMI \/ GD&T\)/);
+  assert.match(pdf.text, /\(DATUM A\)/);
+  assert.match(pdf.text, /\(Base Flatness\)/);
+  assert.match(pdf.text, /\(Bore Position\)/);
+  assert.match(pdf.text, /\(A \| B\)/);
 });

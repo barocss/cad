@@ -191,6 +191,114 @@ export interface DrawingBomRow {
   readonly massGrams?: number;
 }
 
+export type DrawingGdtKind =
+  | 'flatness'
+  | 'perpendicularity'
+  | 'position'
+  | 'concentricity'
+  | 'parallelism'
+  | 'cylindricity'
+  | 'roundness'
+  | 'surface-profile';
+
+export type DrawingPmiAnnotation =
+  | {
+      readonly kind: 'datum';
+      readonly label: string;
+      readonly targetFace?: string;
+      readonly viewId?: string;
+      /** Optional 2D model-space anchor coordinate inside `viewId` for drawing an on-view datum triangle. */
+      readonly anchor?: readonly [number, number];
+      /** Optional leader offset in sheet mm from the anchor to the datum box. */
+      readonly leaderOffset?: readonly [number, number];
+    }
+  | {
+      readonly kind: 'gdt';
+      readonly gdtKind: DrawingGdtKind;
+      readonly toleranceMM: number;
+      readonly diameterZone?: boolean;
+      readonly materialCondition?: 'RFS' | 'MMC' | 'LMC';
+      readonly datumRefs?: readonly string[];
+      readonly name?: string;
+      readonly targetFace?: string;
+      readonly viewId?: string;
+      readonly anchor?: readonly [number, number];
+      readonly leaderOffset?: readonly [number, number];
+    }
+  | {
+      readonly kind: 'dimension';
+      readonly dimKind: 'linear' | 'diameter' | 'radius';
+      readonly nominalMM: number;
+      readonly plusToleranceMM?: number;
+      readonly minusToleranceMM?: number;
+      readonly name?: string;
+      readonly targetFace?: string;
+      readonly viewId?: string;
+      readonly anchor?: readonly [number, number];
+      readonly leaderOffset?: readonly [number, number];
+    };
+
+/** Structural view of `@barocss/cad` `StepSemanticPmiReport` so STEP AP242 PMI converts directly to drawing annotations. */
+export interface StepSemanticPmiLike {
+  readonly datums?: readonly {
+    readonly label: string;
+    readonly targetFaceNames: readonly string[];
+  }[];
+  readonly tolerances?: readonly {
+    readonly kind: DrawingGdtKind;
+    readonly name: string;
+    readonly toleranceMM: number;
+    readonly diameterZone?: boolean;
+    readonly materialCondition?: 'RFS' | 'MMC' | 'LMC';
+    readonly datumRefs?: readonly string[];
+    readonly targetFaceNames: readonly string[];
+  }[];
+  readonly dimensions?: readonly {
+    readonly kind: 'linear' | 'diameter' | 'radius';
+    readonly name: string;
+    readonly nominalMM: number;
+    readonly plusToleranceMM?: number;
+    readonly minusToleranceMM?: number;
+    readonly targetFaceNames: readonly string[];
+  }[];
+}
+
+/** Converts a STEP AP242 `StepSemanticPmiReport` into `DrawingPmiAnnotation[]` for PDF drawing sheets. */
+export function drawingPmiFromStepSemanticReport(report: StepSemanticPmiLike): DrawingPmiAnnotation[] {
+  const out: DrawingPmiAnnotation[] = [];
+  for (const d of report.datums ?? []) {
+    out.push({
+      kind: 'datum',
+      label: d.label,
+      ...(d.targetFaceNames[0] ? { targetFace: d.targetFaceNames[0] } : {}),
+    });
+  }
+  for (const t of report.tolerances ?? []) {
+    out.push({
+      kind: 'gdt',
+      gdtKind: t.kind,
+      toleranceMM: t.toleranceMM,
+      ...(t.diameterZone ? { diameterZone: true } : {}),
+      ...(t.materialCondition && t.materialCondition !== 'RFS' ? { materialCondition: t.materialCondition } : {}),
+      ...(t.datumRefs && t.datumRefs.length > 0 ? { datumRefs: [...t.datumRefs] } : {}),
+      ...(t.name ? { name: t.name } : {}),
+      ...(t.targetFaceNames[0] ? { targetFace: t.targetFaceNames[0] } : {}),
+    });
+  }
+  for (const dim of report.dimensions ?? []) {
+    out.push({
+      kind: 'dimension',
+      dimKind: dim.kind,
+      nominalMM: dim.nominalMM,
+      ...(dim.plusToleranceMM !== undefined ? { plusToleranceMM: dim.plusToleranceMM } : {}),
+      ...(dim.minusToleranceMM !== undefined ? { minusToleranceMM: dim.minusToleranceMM } : {}),
+      ...(dim.name ? { name: dim.name } : {}),
+      ...(dim.targetFaceNames[0] ? { targetFace: dim.targetFaceNames[0] } : {}),
+    });
+  }
+  return out;
+}
+
 /** Optional enriched drawing sheet input bundling a `ProjectionDocument` with engineering annotations. */
 export interface DrawingSheetInput {
   readonly projection: ProjectionDocument;
@@ -199,6 +307,8 @@ export interface DrawingSheetInput {
   readonly centerlines?: readonly DrawingCenterline[];
   readonly sectionHatches?: readonly DrawingSectionHatch[];
   readonly bom?: readonly DrawingBomRow[];
+  /** Optional semantic PMI / GD&T annotations (datums, feature control frames, dimensional tolerances). */
+  readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
 }
@@ -224,6 +334,8 @@ export interface SheetLayoutOptions {
   readonly customFields?: readonly DrawingTitleBlockCustomField[];
   /** Optional BOM rows rendered above the title block. */
   readonly bom?: readonly DrawingBomRow[];
+  /** Optional semantic PMI / GD&T annotations rendered as a bottom-left PMI table and/or on-view FCF callouts. */
+  readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Draw view title captions under each view cell. Default: `true`. */
   readonly viewLabels?: boolean;
   /** Draw thin cell frame dividers between views. Default: `false`. */
@@ -257,6 +369,7 @@ export interface SheetLayout {
   readonly borderRect: SheetRect;
   readonly titleBlockRect: SheetRect | null;
   readonly bomRect: SheetRect | null;
+  readonly pmiTableRect: SheetRect | null;
   readonly drawingRect: SheetRect;
   readonly scale: number;
   readonly scaleLabel: string;
@@ -272,6 +385,7 @@ export interface ResolvedSheetInput {
   readonly centerlines: readonly DrawingCenterline[];
   readonly sectionHatches: readonly DrawingSectionHatch[];
   readonly bom: readonly DrawingBomRow[];
+  readonly pmi: readonly DrawingPmiAnnotation[];
   readonly displayUnit: DrawingDisplayUnit;
 }
 
@@ -291,6 +405,7 @@ export function resolveSheetInput(
     readonly centerlines?: readonly DrawingCenterline[];
     readonly sectionHatches?: readonly DrawingSectionHatch[];
     readonly bom?: readonly DrawingBomRow[];
+    readonly pmi?: readonly DrawingPmiAnnotation[];
     readonly projectionAngle?: DrawingProjectionAngle;
   },
 ): ResolvedSheetInput {
@@ -333,7 +448,11 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.bom ? input.bom : []),
     ...(options?.bom ?? []),
   ];
-  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, displayUnit };
+  const pmi = [
+    ...(isDrawingSheetInput(input) && input.pmi ? input.pmi : []),
+    ...(options?.pmi ?? []),
+  ];
+  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, pmi, displayUnit };
 }
 
 export function resolveSheetSizeMm(
@@ -448,8 +567,27 @@ export function computeSheetLayout(
         }
       : null;
 
-  const bottomReserve =
+  const pmiList = options.pmi ?? [];
+  const pmiRowH = 5.5;
+  const pmiHeaderH = 6.5;
+  const pmiVisibleRows = Math.min(pmiList.length, 8);
+  const pmiAvailW = titleBlockRect ? borderRect.width - tbWidth - 6 : borderRect.width;
+  const pmiTableWidth = Math.min(185, Math.max(90, pmiAvailW));
+  const pmiTableHeight = pmiVisibleRows > 0 ? pmiHeaderH + pmiVisibleRows * pmiRowH : 0;
+  const pmiTableRect: SheetRect | null =
+    pmiVisibleRows > 0 && pmiAvailW >= 70
+      ? {
+          x: borderRect.x,
+          y: borderRect.y,
+          width: Math.min(pmiTableWidth, pmiAvailW),
+          height: pmiTableHeight,
+        }
+      : null;
+
+  const rightReserve =
     (titleBlockRect ? titleBlockRect.height + 4 : 4) + (bomRect ? bomRect.height + 4 : 0);
+  const leftReserve = pmiTableRect ? pmiTableRect.height + 4 : 4;
+  const bottomReserve = Math.max(rightReserve, leftReserve);
   const drawingRect: SheetRect = {
     x: borderRect.x + 6,
     y: borderRect.y + bottomReserve,
@@ -537,6 +675,7 @@ export function computeSheetLayout(
     borderRect,
     titleBlockRect,
     bomRect,
+    pmiTableRect,
     drawingRect,
     scale,
     scaleLabel: explicitLabel ?? formatScaleLabel(scale),

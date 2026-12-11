@@ -30,22 +30,45 @@ export function readSurfaceColours(data: Map<number, StepEntity>): Map<number, s
     const entity = value && typeof value === 'object' && 'ref' in value && data.get(value.ref);
     return entity && entity.type === type ? entity.args : [];
   }
-  function single(value: StepValue | undefined) { return Array.isArray(value) && value.length === 1 ? value[0] : undefined; }
+  function asList(value: StepValue | undefined): StepValue[] {
+    return Array.isArray(value) ? value : value !== undefined ? [value] : [];
+  }
+  function extractHexFromStyleItem(styleVal: StepValue): string | undefined {
+    const psa = args(styleVal, 'PRESENTATION_STYLE_ASSIGNMENT');
+    const candidates = psa.length > 0 ? asList(psa[0]) : [styleVal];
+    for (const usageVal of candidates) {
+      const [side, style] = args(usageVal, 'SURFACE_STYLE_USAGE');
+      if (!side || typeof side !== 'object' || !('enum' in side)) continue;
+      if (side.enum !== 'BOTH' && side.enum !== 'POSITIVE' && side.enum !== 'NEGATIVE') continue;
+      const [, surfaces] = args(style, 'SURFACE_SIDE_STYLE');
+      for (const surfVal of asList(surfaces)) {
+        const [area] = args(surfVal, 'SURFACE_STYLE_FILL_AREA');
+        const [, fills] = args(area, 'FILL_AREA_STYLE');
+        for (const fillVal of asList(fills)) {
+          const [, colour] = args(fillVal, 'FILL_AREA_STYLE_COLOUR');
+          const rgb = args(colour, 'COLOUR_RGB').slice(1);
+          if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
+            return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+          }
+        }
+      }
+    }
+    return undefined;
+  }
   for (const representation of data.values()) {
     if (representation.type !== 'MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION' || !Array.isArray(representation.args[1])) continue;
     for (const item of representation.args[1]) {
-      const [, styles, target] = args(item, 'STYLED_ITEM');
+      const entity = item && typeof item === 'object' && 'ref' in item ? data.get(item.ref) : undefined;
+      if (!entity || (entity.type !== 'STYLED_ITEM' && entity.type !== 'OVER_RIDING_STYLED_ITEM')) continue;
+      const [, styles, target] = entity.args;
       if (!target || typeof target !== 'object' || !('ref' in target)) continue;
-      const [set] = args(single(styles), 'PRESENTATION_STYLE_ASSIGNMENT');
-      const [side, style] = args(single(set), 'SURFACE_STYLE_USAGE');
-      if (!side || typeof side !== 'object' || !('enum' in side) || side.enum !== 'BOTH') continue;
-      const [, surfaces] = args(style, 'SURFACE_SIDE_STYLE');
-      const [area] = args(single(surfaces), 'SURFACE_STYLE_FILL_AREA');
-      const [, fills] = args(area, 'FILL_AREA_STYLE');
-      const [, colour] = args(single(fills), 'FILL_AREA_STYLE_COLOUR');
-      const rgb = args(colour, 'COLOUR_RGB').slice(1);
-      if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1))
-        colours.set(target.ref, '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join(''));
+      for (const styleVal of asList(styles)) {
+        const hex = extractHexFromStyleItem(styleVal);
+        if (hex) {
+          colours.set(target.ref, hex);
+          break;
+        }
+      }
     }
   }
   return colours;

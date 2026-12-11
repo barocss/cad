@@ -71,6 +71,7 @@ export {
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  drawingPmiFromStepSemanticReport,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
@@ -84,6 +85,8 @@ export {
   type DrawingCenterline,
   type DrawingDimension,
   type DrawingDisplayUnit,
+  type DrawingGdtKind,
+  type DrawingPmiAnnotation,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
@@ -101,6 +104,7 @@ export {
   type SheetSize,
   type SheetSizeName,
   type SheetViewPlacement,
+  type StepSemanticPmiLike,
 } from './pdf.js';
 export {
   DXF_DRAWING_EXPORTER_VERSION,
