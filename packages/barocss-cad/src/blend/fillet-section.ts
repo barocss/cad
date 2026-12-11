@@ -96,6 +96,67 @@ function nearest(points: XY[], X: XY): XY | null {
   return best;
 }
 
+const SECTION_TAGS: readonly string[] = Object.freeze(['t0', 't1', 't2', 't3', 'f']);
+
+/** The point at arc-length `d` along a section side from X in direction `s.w` (exact for lines and circles). */
+function pointAtDistance(X: XY, s: SectionSide, d: number, name: string, faceIndex: number): XY {
+  if (s.curve.kind === 'line') return at2(X, s.w, d);
+  const { c, r } = s.curve;
+  const maxArc = 0.5 * Math.PI * r;
+  if (!(d < maxArc - 1e-9 * r)) {
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer distance ${+d.toFixed(6)} mm exceeds quarter-arc curvature limit ${+maxArc.toFixed(6)} mm on face ${faceIndex}`, {
+      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
+      entityIds: [name],
+      measured: d,
+      limit: maxArc,
+      unit: 'mm',
+      recoveryHint: 'Use a smaller chamfer distance along the curved face.',
+    });
+  }
+  const ux = X[0] - c[0], uy = X[1] - c[1];
+  const dir = Math.sign(cross2([ux, uy], s.w)) || 1;
+  const ang = dir * (d / r);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  return [c[0] + ux * ca - uy * sa, c[1] + ux * sa + uy * ca];
+}
+
+/**
+ * The chamfer of distances (d1, d2) along two section sides (lines or circles) meeting at X, its tool
+ * grown by g outside the corner along both sides' outward offsets so no tool face lies on the body.
+ */
+export function chamferSection(X: XY, s1: SectionSide, s2: SectionSide, d1: number, d2: number, g: number, name: string, scale: number): FilletSection {
+  if (dot2(s1.w, s2.w) < -1 + 1e-9) refuseFillet('TANGENT_FACES', `edge ${name}: its faces meet tangentially; there is no corner to finish`);
+  const convex = dot2(s2.w, s1.n) < 0, sigma = convex ? -1 : 1, tau1 = outwardOf(s1, X), tau2 = outwardOf(s2, X);
+  const sides = [s1, s2], taus = [tau1, tau2];
+  const T1 = pointAtDistance(X, s1, d1, name, 1);
+  const T2 = pointAtDistance(X, s2, d2, name, 2);
+  const n1 = normalAt(s1, tau1, T1), n2 = normalAt(s2, tau2, T2);
+  const tol = 1e-9 * Math.max(1, scale);
+  if (dist2(T1, T2) <= tol || dot2(sub2(T2, T1), n1) * sigma <= tol || dot2(sub2(T1, T2), n2) * sigma <= tol) {
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer (${+d1.toFixed(6)}, ${+d2.toFixed(6)}) mm cannot form a valid bevel across the curved corner`, {
+      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
+      entityIds: [name],
+      measured: Math.max(d1, d2),
+      unit: 'mm',
+      recoveryHint: 'Use a smaller chamfer distance so the bevel enters both faces cleanly.',
+    });
+  }
+  for (let k = 0; k < 2; k++) { const curve = sides[k].curve; if (curve.kind === 'circle' && taus[k] * -sigma < 0) g = Math.min(g, curve.r / 2); }
+  let O: XY | null = null, g1: SectionCurve | null = null, g2: SectionCurve | null = null;
+  for (let tries = 0; tries < 8 && !O; tries++) {
+    g1 = offsetCurve(s1, tau1, -sigma * g); g2 = offsetCurve(s2, tau2, -sigma * g);
+    O = g1 && g2 ? nearest(meet(g1, g2), X) : null;
+    if (!O) g /= 2;
+  }
+  if (!O) throw new BrepError('GEOMETRY', `edge ${name}: the chamfer tool's grown corner was not found`);
+  const T1o = at2(T1, n1, -sigma * g), T2o = at2(T2, n2, -sigma * g);
+  const profile: ProfileSegmentInput[] = [
+    { kind: 'line', start: T1 }, along(g1!, T1o, O), along(g2!, O, T2o), { kind: 'line', start: T2o },
+    { kind: 'line', start: T2 },
+  ];
+  return { profile, tags: [...SECTION_TAGS], centre: [(T1[0] + T2[0]) / 2, (T1[1] + T2[1]) / 2], contacts: [T1, T2], convex, g };
+}
+
 /**
  * The fillet of radius r between two sides meeting at X, its tool grown by g outside the corner (g is reduced
  * where a face's outward offset would shrink a circle past half its radius). `scale` sets the tolerances.
@@ -144,7 +205,7 @@ export function filletSection(X: XY, s1: SectionSide, s2: SectionSide, r: number
     { kind: 'line', start: T1 }, along(g1!, T1o, O), along(g2!, O, T2o), { kind: 'line', start: T2o },
     { kind: 'arc', start: T2, center: C!, direction: mid < sweep ? 'ccw' : 'cw' },
   ];
-  return { profile, tags: ['t0', 't1', 't2', 't3', 'f'], centre: C!, contacts: [T1, T2], convex, g };
+  return { profile, tags: [...SECTION_TAGS], centre: C!, contacts: [T1, T2], convex, g };
 }
 
 /** How far a point lies into a side from X, along its curve: a line's distance along w, a circle's angle towards w (0 to 2π). */

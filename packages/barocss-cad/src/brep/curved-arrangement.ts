@@ -28,6 +28,8 @@ import {
 
 import type { XY } from '../types.js';
 export type { XY };
+/** Optional zero-allocation evaluator attached to tabulated domain curves (`(t, out) => void`). */
+export type CurveEval2 = ((t: number) => XY) & { readonly into?: (t: number, out: [number, number]) => void };
 /**
  * A line from a to b, or an arc about c with radius r from angle t0 through the signed sweep. `tag`
  * (optional) names where the segment came from; pieces of it keep the tag through every Boolean.
@@ -36,7 +38,7 @@ export type CurveSegment2 =
   | { readonly kind: 'line'; readonly a: XY; readonly b: XY; readonly tag?: string }
   | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly sweep: number; readonly tag?: string }
   /** f over t0 → t1 (either order); `src` (optional) is the same curve in 3D, on the same parameter. */
-  | { readonly kind: 'curve'; readonly f: (t: number) => XY; readonly t0: number; readonly t1: number; readonly tag?: string; readonly src?: (t: number) => readonly [number, number, number]; readonly nurbs?: NurbsCurve2 };
+  | { readonly kind: 'curve'; readonly f: CurveEval2; readonly t0: number; readonly t1: number; readonly tag?: string; readonly src?: (t: number) => readonly [number, number, number]; readonly nurbs?: NurbsCurve2 };
 /** A region: closed rings (material on the left: outer counter-clockwise, holes clockwise). */
 export type CurveRegion2 = { readonly outer: readonly CurveSegment2[]; readonly holes: readonly (readonly CurveSegment2[])[] };
 /** Outer boundary followed by any hole rings of a 2D curve region. */
@@ -368,21 +370,46 @@ function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
   return true;
 }
 let _gnDx = 0, _gnDy = 0, _gnD2 = 0;
+const _gnQ1: [number, number] = [0, 0];
+const _gnQ2: [number, number] = [0, 0];
 /**
  * Exact 60-step golden-section search for the u in [lo, hi] nearest p, using scalar distance math
  * and recording the converged delta (_gnDx, _gnDy, _gnD2) so paramOf/segDistance avoid redundant evals.
+ * When `earlyStopD2 > 0` is given (for boolean distance checks), returns early as soon as any
+ * evaluated point on the curve satisfies squared distance <= earlyStopD2.
  */
-function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number {
-  const px = p[0], py = p[1];
+function goldenNearest(s: CurveSegment2, px: number, py: number, lo: number, hi: number, earlyStopD2 = -1): number {
   const isCurve = s.kind === 'curve';
   const t0 = isCurve ? s.t0 : 0, dt = isCurve ? s.t1 - s.t0 : 0;
+  const fInto = isCurve ? s.f.into : undefined;
+  if (fInto) {
+    for (let i = 0; i < 60; i++) {
+      const span = hi - lo;
+      const m1 = hi - span * 0.6180339887, m2 = lo + span * 0.6180339887;
+      fInto(t0 + dt * m1, _gnQ1);
+      const dx1 = _gnQ1[0] - px, dy1 = _gnQ1[1] - py;
+      const d1 = dx1 * dx1 + dy1 * dy1;
+      if (d1 <= earlyStopD2) { _gnDx = dx1; _gnDy = dy1; _gnD2 = d1; return m1; }
+      fInto(t0 + dt * m2, _gnQ2);
+      const dx2 = _gnQ2[0] - px, dy2 = _gnQ2[1] - py;
+      const d2 = dx2 * dx2 + dy2 * dy2;
+      if (d2 <= earlyStopD2) { _gnDx = dx2; _gnDy = dy2; _gnD2 = d2; return m2; }
+      if (d1 < d2) hi = m2; else lo = m1;
+    }
+    const mid = (lo + hi) / 2;
+    fInto(t0 + dt * mid, _gnQ1);
+    _gnDx = _gnQ1[0] - px; _gnDy = _gnQ1[1] - py; _gnD2 = _gnDx * _gnDx + _gnDy * _gnDy;
+    return mid;
+  }
   for (let i = 0; i < 60; i++) {
     const span = hi - lo;
     const m1 = hi - span * 0.6180339887, m2 = lo + span * 0.6180339887;
     const q1 = isCurve ? s.f(t0 + dt * m1) : segAt(s, m1);
-    const d1 = (q1[0] - px) * (q1[0] - px) + (q1[1] - py) * (q1[1] - py);
+    const dx1 = q1[0] - px, dy1 = q1[1] - py, d1 = dx1 * dx1 + dy1 * dy1;
+    if (d1 <= earlyStopD2) { _gnDx = dx1; _gnDy = dy1; _gnD2 = d1; return m1; }
     const q2 = isCurve ? s.f(t0 + dt * m2) : segAt(s, m2);
-    const d2 = (q2[0] - px) * (q2[0] - px) + (q2[1] - py) * (q2[1] - py);
+    const dx2 = q2[0] - px, dy2 = q2[1] - py, d2 = dx2 * dx2 + dy2 * dy2;
+    if (d2 <= earlyStopD2) { _gnDx = dx2; _gnDy = dy2; _gnD2 = d2; return m2; }
     if (d1 < d2) hi = m2; else lo = m1;
   }
   const mid = (lo + hi) / 2;
@@ -409,13 +436,13 @@ export function paramOf(s: CurveSegment2, p: XY): number {
     // off the curve keeps the search beside its nearest sample, and so does a point by a closed curve's ends: there the
     // chord across from its nearest end is not searched — the arrangement takes such a point at the end it is nearest.
     // L4 fuzz 73, D197.)
-    const u0 = goldenNearest(s, p, lo, hi), d0 = _gnD2, dx0 = _gnDx, dy0 = _gnDy;
+    const u0 = goldenNearest(s, px, py, lo, hi), d0 = _gnD2, dx0 = _gnDx, dy0 = _gnDy;
     const on = 1e-6 * (1 + Math.abs(px) + Math.abs(py)), on2 = on * on, N = CURVE_SAMPLES;
     if (d0 > on2) {
       const closed = Math.hypot(ps[0][0] - ps[N][0], ps[0][1] - ps[N][1]) <= on;
-      for (const k of nearerChords(ps, p, d0)) {
+      for (const k of nearerChords(ps, px, py, d0)) {
         if (closed && ((best === N && k === 0) || (best === 0 && k === N - 1))) continue;
-        const u = goldenNearest(s, p, Math.max(0, (k - 0.5) / CURVE_SAMPLES), Math.min(1, (k + 1.5) / CURVE_SAMPLES));
+        const u = goldenNearest(s, px, py, Math.max(0, (k - 0.5) / CURVE_SAMPLES), Math.min(1, (k + 1.5) / CURVE_SAMPLES));
         if (_gnD2 <= on2) return u;
       }
       _gnDx = dx0; _gnDy = dy0; _gnD2 = d0;
@@ -434,12 +461,12 @@ export function paramOf(s: CurveSegment2, p: XY): number {
   if (dt > w && TWO_PI - dt < dt - w) dt -= TWO_PI;
   return dt / w;
 }
-/** The chords k (samples k to k + 1) of a polyline whose squared distance from p is below d2, nearest first. */
-function nearerChords(ps: readonly XY[], p: XY, d2: number): number[] {
+/** The chords k (samples k to k + 1) of a polyline whose squared distance from (px, py) is below d2, nearest first. */
+function nearerChords(ps: readonly XY[], px: number, py: number, d2: number): number[] {
   const out: { k: number; d: number }[] = [];
   for (let k = 0; k + 1 < ps.length; k++) {
     const a = ps[k], b = ps[k + 1], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0, ex = a[0] + t * dx - p[0], ey = a[1] + t * dy - p[1], d = ex * ex + ey * ey;
+    const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - a[0]) * dx + (py - a[1]) * dy) / l2)) : 0, ex = a[0] + t * dx - px, ey = a[1] + t * dy - py, d = ex * ex + ey * ey;
     if (d < d2) out.push({ k, d });
   }
   return out.sort((x, y) => x.d - y.d).map(x => x.k);
@@ -457,7 +484,7 @@ function hypotWithin(dx: number, dy: number, eps: number): boolean {
   return Math.hypot(dx, dy) <= eps;
 }
 /** Exact equivalent of `!surelyOff(s, [px, py], eps) && segDistance(s, [px, py]) <= eps` with conservative AABB/annulus culling. */
-function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: number, pt?: XY): boolean {
+function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: number): boolean {
   if (s.kind === 'line') {
     const ax = s.a[0], ay = s.a[1], bx = s.b[0], by = s.b[1];
     const pad = eps * (1 + 1e-9) + 1e-12 * (Math.abs(ax) + Math.abs(bx) + Math.abs(ay) + Math.abs(by));
@@ -492,11 +519,49 @@ function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: number,
     const { lo, hi } = samples(s);
     if (px < lo[0] - eps || py < lo[1] - eps || px > hi[0] + eps || py > hi[1] + eps) return false;
   }
-  paramOf(s, pt ?? [px, py]);
-  return hypotWithin(_gnDx, _gnDy, eps);
+  const ps = samplesOf(s);
+  let best = 0, bd = Infinity;
+  for (let k = 0; k <= CURVE_SAMPLES; k++) {
+    const q = ps[k], dx = q[0] - px, dy = q[1] - py, v = dx * dx + dy * dy;
+    if (v < bd) { bd = v; best = k; }
+  }
+  if (hypotWithin(ps[best][0] - px, ps[best][1] - py, eps)) return true;
+  // Probe linear projection onto the two chords adjacent to `best` — for smooth curves this hits within eps in 1 eval.
+  const t0 = s.t0, dt = s.t1 - t0, fInto = s.f.into;
+  for (let side = -1; side <= 1; side += 2) {
+    const nb = best + side;
+    if (nb < 0 || nb > CURVE_SAMPLES) continue;
+    const a = ps[best], b = ps[nb], cdx = b[0] - a[0], cdy = b[1] - a[1], l2 = cdx * cdx + cdy * cdy;
+    if (!(l2 > 0)) continue;
+    const frac = ((px - a[0]) * cdx + (py - a[1]) * cdy) / l2;
+    if (frac > 0 && frac < 1) {
+      const uProj = (best + side * frac) / CURVE_SAMPLES;
+      if (fInto) {
+        fInto(t0 + dt * uProj, _gnQ1);
+        if (hypotWithin(_gnQ1[0] - px, _gnQ1[1] - py, eps)) return true;
+      } else {
+        const qp = s.f(t0 + dt * uProj);
+        if (hypotWithin(qp[0] - px, qp[1] - py, eps)) return true;
+      }
+    }
+  }
+  const earlyD2 = eps > 1e-100 && eps < 1e100 ? eps * eps * 0.9999999999 : -1;
+  goldenNearest(s, px, py, Math.max(0, (best - 1) / CURVE_SAMPLES), Math.min(1, (best + 1) / CURVE_SAMPLES), earlyD2);
+  if (hypotWithin(_gnDx, _gnDy, eps)) return true;
+  const d0 = _gnD2;
+  const on = 1e-6 * (1 + Math.abs(px) + Math.abs(py)), on2 = on * on, N = CURVE_SAMPLES;
+  if (d0 > on2) {
+    const closed = Math.hypot(ps[0][0] - ps[N][0], ps[0][1] - ps[N][1]) <= on;
+    for (const k of nearerChords(ps, px, py, d0)) {
+      if (closed && ((best === N && k === 0) || (best === 0 && k === N - 1))) continue;
+      goldenNearest(s, px, py, Math.max(0, (k - 0.5) / CURVE_SAMPLES), Math.min(1, (k + 1.5) / CURVE_SAMPLES), Math.min(earlyD2, on2 * 0.9999999999));
+      if (_gnD2 <= on2) return hypotWithin(_gnDx, _gnDy, eps);
+    }
+  }
+  return false;
 }
 function pointWithinSeg(s: CurveSegment2, p: XY, eps: number): boolean {
-  return pointWithinSegXY(s, p[0], p[1], eps, p);
+  return pointWithinSegXY(s, p[0], p[1], eps);
 }
 /** Distance from p to the segment (scalar fast paths avoid temporary [x, y] allocations). */
 export function segDistance(s: CurveSegment2, p: XY): number {
@@ -514,34 +579,18 @@ export function segDistance(s: CurveSegment2, p: XY): number {
   return Math.hypot(_gnDx, _gnDy);
 }
 /** Intersection points of two segments (crossings, tangencies, endpoints touching, overlap ends). */
-/** Points shared by two segments (crossings, tangencies, touching ends, overlap ends) within eps. */
-/**
- * Whether m (at u on s) is a point of a touch at an end e of s lying on t (t's end, or a point inside it): s from e
- * stays within eps of t up to m and past it, then leaves t away from t's ends — a curve meeting a line to second order
- * (a G2 fillet's section at a planar face, R10.5b) lies that close to it for a while, and Newton, slow at a triple root,
- * stops anywhere in there. e is a vertex already. (Where s leaves t at an end of t, or never, the two overlap: m is a
- * point of the overlap. Nor at an end of either.)
- */
-function touchOfEnd(s: CurveSegment2, t: CurveSegment2, u: number, m: XY, eps: number): boolean {
-  if ([segStart(s), segEnd(s), segStart(t), segEnd(t)].some(q => Math.hypot(q[0] - m[0], q[1] - m[1]) <= eps)) return false;
-  for (const [e, ue] of [[segStart(s), 0], [segEnd(s), 1]] as const) {
-    if (Math.abs(u - ue) > 0.25 || segDistance(t, e) > eps) continue;
-    let hug = true;
-    for (let k = 1; k < 8 && hug; k++) hug = segDistance(t, segAt(s, ue + (u - ue) * k / 8)) <= eps;
-    if (hug && leavesAwayFromEnds(s, t, e, ue, Math.abs(u - ue), eps)) return true;
-  }
-  return false;
-}
 /** Whether s, walked from its end e (at ue), leaves t (by eps) past `from` of its parameter, and not at an end of t (other than e). */
-function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: number, from: number, eps: number): boolean {
+function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: number, from: number, eps: number, t0: XY, t1: XY): boolean {
   const dir = ue === 0 ? 1 : -1;
   let prev = segAt(s, ue + dir * from);
   for (let k = 1; k <= 64; k++) {
     const x = from + (1 - from) * k / 64, q = segAt(s, ue + dir * x);
-    if (segDistance(t, q) > eps) {
+    if (!pointWithinSeg(t, q, eps)) {
       const step = Math.hypot(q[0] - prev[0], q[1] - prev[1]) + eps;
       const last = prev;
-      return ![segStart(t), segEnd(t)].some(w => Math.hypot(w[0] - e[0], w[1] - e[1]) > eps && Math.hypot(w[0] - last[0], w[1] - last[1]) <= step);
+      if (Math.hypot(t0[0] - e[0], t0[1] - e[1]) > eps && hypotWithin(t0[0] - last[0], t0[1] - last[1], step)) return false;
+      if (Math.hypot(t1[0] - e[0], t1[1] - e[1]) > eps && hypotWithin(t1[0] - last[0], t1[1] - last[1], step)) return false;
+      return true;
     }
     prev = q;
   }
@@ -555,7 +604,7 @@ function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: numbe
 function overlapEnds(s: CurveSegment2, t: CurveSegment2, points: XY[], eps: number): XY[] {
   if (points.length < 3) return points;
   const at = points.map(p => ({ p, u: paramOf(s, p) })).sort((a, b) => a.u - b.u);
-  const along = at.slice(0, -1).map((a, i) => { const q = segAt(s, (a.u + at[i + 1].u) / 2); return segDistance(t, q) <= eps; });
+  const along = at.slice(0, -1).map((a, i) => { const q = segAt(s, (a.u + at[i + 1].u) / 2); return pointWithinSeg(t, q, eps); });
   return at.filter((_, i) => !(i > 0 && i < at.length - 1 && along[i - 1] && along[i])).map(a => a.p);
 }
 /**
@@ -657,6 +706,54 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
       bMinX[j] = (rx < wx ? rx : wx) - padX; bMaxX[j] = (rx > wx ? rx : wx) + padX;
       bMinY[j] = (ry < wy ? ry : wy) - padY; bMaxY[j] = (ry > wy ? ry : wy) + padY;
     }
+    // Precompute endpoints and lazy end-on-other flags once per intersectSegments(s, t) call.
+    const s0 = segStart(s), s1 = segEnd(s), t0 = segStart(t), t1 = segEnd(t);
+    let s0OnT: boolean | undefined, s1OnT: boolean | undefined, t0OnS: boolean | undefined, t1OnS: boolean | undefined;
+    const rejected: XY[] = [];
+    const checkTouchST = (u: number, m: XY): boolean => {
+      const mx = m[0], my = m[1];
+      if (hypotWithin(s0[0] - mx, s0[1] - my, eps) || hypotWithin(s1[0] - mx, s1[1] - my, eps)
+        || hypotWithin(t0[0] - mx, t0[1] - my, eps) || hypotWithin(t1[0] - mx, t1[1] - my, eps)) return false;
+      if (u <= 0.25) {
+        s0OnT ??= pointWithinSeg(t, s0, eps);
+        if (s0OnT) {
+          let hug = true;
+          for (let k = 1; k < 8 && hug; k++) hug = pointWithinSeg(t, segAt(s, u * k / 8), eps);
+          if (hug && leavesAwayFromEnds(s, t, s0, 0, u, eps, t0, t1)) return true;
+        }
+      }
+      if (1 - u <= 0.25) {
+        s1OnT ??= pointWithinSeg(t, s1, eps);
+        if (s1OnT) {
+          let hug = true;
+          for (let k = 1; k < 8 && hug; k++) hug = pointWithinSeg(t, segAt(s, 1 + (u - 1) * k / 8), eps);
+          if (hug && leavesAwayFromEnds(s, t, s1, 1, 1 - u, eps, t0, t1)) return true;
+        }
+      }
+      return false;
+    };
+    const checkTouchTS = (v: number, m: XY): boolean => {
+      const mx = m[0], my = m[1];
+      if (hypotWithin(s0[0] - mx, s0[1] - my, eps) || hypotWithin(s1[0] - mx, s1[1] - my, eps)
+        || hypotWithin(t0[0] - mx, t0[1] - my, eps) || hypotWithin(t1[0] - mx, t1[1] - my, eps)) return false;
+      if (v <= 0.25) {
+        t0OnS ??= pointWithinSeg(s, t0, eps);
+        if (t0OnS) {
+          let hug = true;
+          for (let k = 1; k < 8 && hug; k++) hug = pointWithinSeg(s, segAt(t, v * k / 8), eps);
+          if (hug && leavesAwayFromEnds(t, s, t0, 0, v, eps, s0, s1)) return true;
+        }
+      }
+      if (1 - v <= 0.25) {
+        t1OnS ??= pointWithinSeg(s, t1, eps);
+        if (t1OnS) {
+          let hug = true;
+          for (let k = 1; k < 8 && hug; k++) hug = pointWithinSeg(s, segAt(t, 1 + (v - 1) * k / 8), eps);
+          if (hug && leavesAwayFromEnds(t, s, t1, 1, 1 - v, eps, s0, s1)) return true;
+        }
+      }
+      return false;
+    };
     for (let i = 0; i < ns; i++) {
       const px = A[i][0], py = A[i][1], qx = A[i + 1][0], qy = A[i + 1][1];
       const d1x = qx - px, d1y = qy - py;
@@ -714,7 +811,11 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
           const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2];
           let dup = false;
           for (let oi = 0; oi < out.length; oi++) { if (hypotWithin(out[oi][0] - m[0], out[oi][1] - m[1], eps)) { dup = true; break; } }
-          if (!dup && !touchOfEnd(s, t, u, m, eps) && !touchOfEnd(t, s, v, m, eps) && pointWithinSeg(s, m, eps) && pointWithinSeg(t, m, eps)) out.push(m);
+          if (!dup) for (let ri = 0; ri < rejected.length; ri++) { if (hypotWithin(rejected[ri][0] - m[0], rejected[ri][1] - m[1], eps)) { dup = true; break; } }
+          if (!dup) {
+            if (checkTouchST(u, m) || checkTouchTS(v, m)) rejected.push(m);
+            else if (pointWithinSeg(s, m, eps) && pointWithinSeg(t, m, eps)) out.push(m);
+          }
         }
       }
     }

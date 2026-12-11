@@ -6,7 +6,7 @@ import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep } from '../brep
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
-import { booleanAnalytic } from '../brep/analytic-boolean.js';
+import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile } from '../blend/edge-finish.js';
 import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -177,6 +177,12 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   // (F0: a mesh body's region edges cannot be rounded yet; its names would not survive the planar path.)
   if (brep.faces.some(isFacetFace)) fail('CAPABILITY', `${kind} on mesh faces is not supported yet (general fillet and chamfer arrive with R10)`);
   const vertical: { x: number; y: number; z0: number; z1: number; name: string }[] = [], wedges: Brep['edges'][number][] = [], general: string[] = [];
+  const loopFaceForEdge = new Map(brep.loops.map(l => [l.id, l.face]));
+  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const bothFacesPlanar = (edge: Brep['edges'][number]): boolean => {
+    const adj = brep.coedges.filter(c => c.edge === edge.id).map(c => faceById.get(loopFaceForEdge.get(c.loop)!)!);
+    return adj.length === 2 && adj.every(f => faceGeometry(f).kind === 'plane');
+  };
   for (const name of names) {
     const e = byName.get(name);
     if (!e) fail('SELECTION', `no edge named ${name}; edges: ${brep.edges.slice(0, 12).map(x => x.name).join(', ')}${brep.edges.length > 12 ? ', …' : ''}`);
@@ -185,7 +191,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     // (A variable radius or cliff/rollover option routes directly through finishBrepEdges.)
     if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver) { general.push(name); continue; }
     if (straight && part.solid.kind === 'upright' && Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && uprightCorner(part.solid.solid, a[0], a[1], tol)) vertical.push({ x: a[0], y: a[1], z0: Math.min(a[2], b[2]), z1: Math.max(a[2], b[2]), name: name });
-    else if (straight && kind === 'chamfer') wedges.push(e!);
+    else if (straight && kind === 'chamfer' && bothFacesPlanar(e!)) wedges.push(e!);
     else general.push(name);
   }
   try { guardTangentEdges(brep, names); }

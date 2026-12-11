@@ -28,7 +28,7 @@ import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace
 import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
 import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies, type BooleanStrategyFaceSource } from './boolean-strategies.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
-import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
+import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveEval2, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
 import { nameEdges } from '../features/prismatic-solid.js';
 import { baseName } from './polyhedral-boolean.js';
 import { evaluateCurve, curveDomain, curveEvaluator, validateCurve } from '../core/math.js';
@@ -157,7 +157,7 @@ function arcNearPlane(k: Extract<Curve3, { kind: 'arc' }>, P: Plane, reach: numb
  * interpolated piece by piece; one sample's tangent averaged across such a knot put both intervals beside
  * it up to 4e-4 mm off (a bevel pair's toe edges, D150).
  */
-function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = []): (x: number) => XY {
+function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = []): CurveEval2 {
   const exact = memo(g), N = 128, span = t1 - t0;
   // Sample fractions: the uniform 128 with the breaks among them (a uniform one within 1e-9 of a break gives way).
   const inner = breaks.filter(b => b > 1e-9 && b < 1 - 1e-9).sort((a, b) => a - b);
@@ -305,9 +305,13 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
     const Farr = Float64Array.from(F);
     return { p, data, Farr, uniform: inner.length === 0 && n === N, exactMask };
   };
-  return x => {
+  const evalInto = (x: number, out: [number, number]): void => {
     if (table === null) table = build();
-    if (table === false || !(span !== 0)) return exact(x);
+    if (table === false || !(span !== 0)) {
+      const r = exact(x);
+      out[0] = r[0]; out[1] = r[1];
+      return;
+    }
     const f = (x - t0) / span;
     const Farr = table.Farr;
     // Fast-path cached interval hint (golden-search / monotonic sweeps), then uniform O(1) index, else binary search.
@@ -327,17 +331,22 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       lastA = a;
     }
     const fa = Farr[a], h = Farr[b] - fa, u = (f - fa) / h;
-    if (u <= 0) return table.p[a];
-    if (u >= 1) return table.p[b];
-    if (table.exactMask && table.exactMask[a]) return exact(x);
+    if (u <= 0) { const pa = table.p[a]; out[0] = pa[0]; out[1] = pa[1]; return; }
+    if (u >= 1) { const pb = table.p[b]; out[0] = pb[0]; out[1] = pb[1]; return; }
+    if (table.exactMask && table.exactMask[a]) { const r = exact(x); out[0] = r[0]; out[1] = r[1]; return; }
     const u2 = u * u, u3 = u2 * u, H = h * span;
     const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * H, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * H;
     const d = table.data, oa = a * 6, ob = b * 6;
-    return [
-      d[oa] * h00 + d[oa + 4] * h10 + d[ob] * h01 + d[ob + 2] * h11,
-      d[oa + 1] * h00 + d[oa + 5] * h10 + d[ob + 1] * h01 + d[ob + 3] * h11,
-    ];
+    out[0] = d[oa] * h00 + d[oa + 4] * h10 + d[ob] * h01 + d[ob + 2] * h11;
+    out[1] = d[oa + 1] * h00 + d[oa + 5] * h10 + d[ob + 1] * h01 + d[ob + 3] * h11;
   };
+  const fn = ((x: number): XY => {
+    const out: [number, number] = [0, 0];
+    evalInto(x, out);
+    return out;
+  }) as ((x: number) => XY) & { into?: (t: number, out: [number, number]) => void };
+  fn.into = evalInto;
+  return fn;
 }
 /**
  * The sample fractions F (with `isBreak` alongside), each interval where the curve passes nearer a pole than twice its
@@ -653,7 +662,7 @@ function intervals(f: GFace, k: Probe, tol: number, strict = false): [number, nu
   for (const pr of probe) for (const ring of rings) for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); found.push(y); params.push(param(y)); }
   // (Only crossings the halves did not find: on a face round the whole turn the seam's is found by both.)
   for (const pr of past) for (const ring of rings) for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => len(sub(q, y)) <= curveSnapTol)) params.push(param(y)); }
-  return insideIntervals(f, params, at, tol);
+  return insideIntervals(f, params, at, tol, strict);
 }
 /** The parts of a line along U in a cylinder's domain that run past its window's ends, each moved by a turn into the window. */
 function wrappedPast(g: CurveSegment2, c: Cylinder): CurveSegment2[] {
@@ -1043,14 +1052,35 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       return patchIntervals(revs, at, lo, hi);
     };
     const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
+      // Probe the cheaper face (plane before cylinder before nurbs) first; overlaps(ia, ib) is commutative.
+      const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
+      const first = swap ? fb : fa, second = swap ? fa : fb;
       for (const [l, h] of onPatches(at, lo, hi)) {
-        const ia = intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
-        for (const [a, b] of overlaps(ia, intervals(fb, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut(make(a, b));
+        const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
+        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut(make(a, b));
       }
     };
     const arcAround = (centre: P3, n: P3, e1: P3, r: number) => {
       if (r <= tol) return;
       const e2 = cross(n, e1), at = (t: number) => add(centre, add(scale(e1, r * Math.cos(t)), scale(e2, r * Math.sin(t))));
+      // When one face is a plane containing the circle (or a coaxial cylinder), probe it once with exact
+      // circle/line segments and restrict the other face's probe to only the overlapping parameter ranges.
+      const isAnalyticCircleHost = (S: Surf) =>
+        (S.kind === 'plane' && Math.abs(Math.abs(dot(S.n, n)) - 1) <= 1e-9)
+        || (S.kind === 'cylinder' && Math.abs(Math.abs(dot(S.a, n)) - 1) <= 1e-9 && len(cross(sub(centre, S.c), S.a)) <= tol);
+      const fastFace = isAnalyticCircleHost(A) ? fa : isAnalyticCircleHost(B) ? fb : null;
+      if (fastFace) {
+        const other = fastFace === fa ? fb : fa;
+        const ip = intervals(fastFace, { kind: 'circle', c: centre, n, e1, r, lo: 0 }, tol, true);
+        if (!ip.length) return;
+        for (const [p0, p1] of ip) {
+          for (const [l, h] of onPatches(at, p0, p1)) {
+            for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
+              if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
+          }
+        }
+        return;
+      }
       piece(at, 0, TWO_PI, (a, b) => ({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a }));
     };
     const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
@@ -1144,8 +1174,15 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       }
       // A sphere and any plane: a circle.
       if (R.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol) {
+        const po = dot(P.n, P.o);
+        const dMin = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po;
+        const dMax = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po;
+        if (dMin > tol || dMax < -tol) return true;
         const C = add(R.c, scale(R.a, R.profile.c[1])), d = dot(sub(C, P.o), P.n), w = R.profile.r ** 2 - d * d;
-        if (w > tol * tol) circle(sub(C, scale(P.n, d)), P.n, Math.sqrt(w));
+        if (w > tol * tol) {
+          if (dMin >= -tol || dMax <= tol) edgesOn(fr, fp);
+          else circle(sub(C, scale(P.n, d)), P.n, Math.sqrt(w));
+        }
         return true;
       }
       return false;
@@ -1164,6 +1201,40 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       if (crossings.some(edge)) { edgesOn(fa, fb); edgesOn(fb, fa); }
       for (const c of crossings) if (!edge(c)) circle(add(RA.c, scale(RA.a, c[1])), RA.a, c[0]);
       return true;
+    }
+    // A sphere is rotationally symmetric about every axis through its centre: when a cylinder's axis
+    // passes through the sphere's centre, their intersection is empty (rc > rs), a tangent great circle
+    // (rc ≈ rs, e.g. corner sphere tangent to fillet cylinders), or two parallel circles (rc < rs).
+    if (sphereCylinderPair) {
+      const sphFace = A.kind === 'cylinder' ? fb : fa;
+      const cylFace = A.kind === 'cylinder' ? fa : fb;
+      const sphRev = A.kind === 'cylinder' ? RB! : RA!;
+      const cylSurf = cylFace.surf as Cylinder;
+      const sphPr = sphRev.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+      const sphC = add(sphRev.c, scale(sphRev.a, sphPr.c[1]));
+      const sphR = sphPr.r;
+      if (len(cross(sub(sphC, cylSurf.c), cylSurf.a)) <= tol) {
+        if (cylSurf.r > sphR + tol) return true;
+        if (Math.abs(cylSurf.r - sphR) <= tol) {
+          const beforeA = fa.cuts.length, beforeB = fb.cuts.length;
+          edgesOn(sphFace, cylFace);
+          edgesOn(cylFace, sphFace);
+          // The tangent great circle lies in the plane through sphC normal to cylSurf.a. If the
+          // cylinder's tight AABB stays on one side of that plane, the circle cannot enter its
+          // strict interior — boundary edges (already handled by edgesOn) are the only contacts.
+          const ca = cylSurf.a, eq = dot(ca, sphC);
+          const cMin = ca[0] * (ca[0] >= 0 ? cylFace.min[0] : cylFace.max[0]) + ca[1] * (ca[1] >= 0 ? cylFace.min[1] : cylFace.max[1]) + ca[2] * (ca[2] >= 0 ? cylFace.min[2] : cylFace.max[2]) - eq;
+          const cMax = ca[0] * (ca[0] >= 0 ? cylFace.max[0] : cylFace.min[0]) + ca[1] * (ca[1] >= 0 ? cylFace.max[1] : cylFace.min[1]) + ca[2] * (ca[2] >= 0 ? cylFace.max[2] : cylFace.min[2]) - eq;
+          if (cMin < -tol && cMax > tol && fa.cuts.length === beforeA && fb.cuts.length === beforeB) circle(sphC, cylSurf.a, sphR);
+          return true;
+        }
+        const dh = Math.sqrt(Math.max(0, sphR * sphR - cylSurf.r * cylSurf.r));
+        if (dh > tol) {
+          circle(add(sphC, scale(cylSurf.a, dh)), cylSurf.a, cylSurf.r);
+          circle(add(sphC, scale(cylSurf.a, -dh)), cylSurf.a, cylSurf.r);
+          return true;
+        }
+      }
     }
     return false;
   }

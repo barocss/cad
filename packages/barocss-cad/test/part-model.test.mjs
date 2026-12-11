@@ -135,7 +135,10 @@ test('shell: the section eroded exactly, open faces removed, the result still up
   }
   refused(D([...box, shell('e', 20, ['e.top'])]), 'PARAMETER', /leaves no hollow/);
   refused(D([...box, shell('e', 2, ['nope'])]), 'SELECTION', /no face named nope/);
-  refused(D([...slot, shell('e', 1, ['e.top', 'e.side1'])]), 'CAPABILITY', /only straight walls can be left open/);
+  // Opening a curved cylindrical wall on a slot now delegates to generalShell (#3227).
+  const openCurvedSlot = evaluateCadPart(D([...slot, shell('e', 1, ['e.top', 'e.side1'])])).outputs[0];
+  assert.equal(checkBrep(openCurvedSlot.brep, { strict: true }).valid, true);
+  assert.ok(volume(openCurvedSlot) > 0 && volume(openCurvedSlot) < (160 + 16 * pi) * 6);
 });
 
 test('shell: a direct Split cap must resolve to one native face', () => {
@@ -232,7 +235,10 @@ test('shell after fillets and chamfers: the hollow takes the same finishes, offs
   assert.ok(sharp.brep.faces.some(f => f.name === 'sh.floor') && sharp.brep.faces.some(f => f.name === 'sh.in.e.side0'));
   const named = evaluateCadPart(D([...box, { id: 'f', kind: 'fillet', target: 'e', edges: bottom, radius: 4 }, { id: 'sh', kind: 'shell', target: 'f', thickness: 2, open: ['e.top'] }])).outputs.at(-1);
   assert.ok(named.brep.faces.some(f => /^sh\.in\.f\./.test(f.name)), named.brep.faces.map(f => f.name).join(' '));
-  refused(D([...box, { id: 'f', kind: 'fillet', target: 'e', edges: top, radius: 3 }, { id: 'sh', kind: 'shell', target: 'f', thickness: 2, open: ['e.top'] }]), 'CAPABILITY', /borders an open face/);
+  // Shelling a top-filleted box while opening its top face now delegates to generalShell (#3227).
+  const openFilletedTop = evaluateCadPart(D([...box, { id: 'f', kind: 'fillet', target: 'e', edges: top, radius: 3 }, { id: 'sh', kind: 'shell', target: 'f', thickness: 2, open: ['e.top'] }])).outputs.at(-1);
+  assert.equal(checkBrep(openFilletedTop.brep, { strict: true }).valid, true);
+  assert.ok(volume(openFilletedTop) > 0 && volume(openFilletedTop) < 48000);
   // A moved copy is shelled as its original, then moved (a scaled one with the wall scaled back).
   const trayOf = (more, target) => volume(evaluateCadPart(D([...box, { id: 'f', kind: 'fillet', target: 'e', edges: bottom, radius: 4 }, ...more, { id: 'sh', kind: 'shell', target, thickness: 2, open: ['e.top'] }])).outputs.at(-1));
   const still = trayOf([], 'f');
@@ -241,7 +247,10 @@ test('shell after fillets and chamfers: the hollow takes the same finishes, offs
   assert.ok(close(trayOf([{ id: 'm', kind: 'mirror', target: 'f', plane: 'xz' }], 'm'), still, 1e-9));
   const big = evaluateCadPart(D([...box, { id: 'k', kind: 'scale', target: 'e', factor: 2 }, { id: 'sh', kind: 'shell', target: 'k', thickness: 4, open: ['e.top'] }])).outputs.at(-1);
   assert.ok(close(volume(big), 8 * (48000 - 56 * 36 * 18), 1e-12));
-  refused(D([...box, rect('t', 70, 0, 80, 10), extrude('b', 't', 5), { id: 'u', kind: 'union', target: 'e', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['e.side0|e.top'], radius: 3 }, { id: 'sh', kind: 'shell', target: 'f', thickness: 2 }]), 'CAPABILITY', /extruded from one section/);
+  // Shelling a multi-slab filleted body now delegates to generalShell (#3227).
+  const multiSlabFillet = evaluateCadPart(D([...box, rect('t', 70, 0, 80, 10), extrude('b', 't', 5), { id: 'u', kind: 'union', target: 'e', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['e.side0|e.top'], radius: 3 }, { id: 'sh', kind: 'shell', target: 'f', thickness: 2 }])).outputs.at(-1);
+  assert.equal(checkBrep(multiSlabFillet.brep, { strict: true }).valid, true);
+  assert.ok(volume(multiSlabFillet) > 0 && volume(multiSlabFillet) < 48500);
 });
 
 test('shell stepped bodies: a boss on a plate, an overhang; the hollow at z is the sections within the wall of z, eroded', () => {
@@ -259,7 +268,10 @@ test('shell stepped bodies: a boss on a plate, an overhang; the hollow at z is t
     assert.ok(close(volume(o), exact, 1e-12), `${name}: ${volume(o)} vs ${exact}`);
   }
   assert.ok(['sh.floor', 'sh.step1', 'sh.in.q.side0', 'sh.in.p.side0'].every(n => cases[1][1].brep.faces.some(f => f.name === n)));
-  refused(D([...boss, { id: 'sh', kind: 'shell', target: 'u', thickness: 2, open: ['p.top'] }]), 'CAPABILITY', /a step between sections/);
+  // Opening a step/ledge face on a stepped upright body now delegates to generalShell (#3227).
+  const openStep = shell(boss, ['p.top']);
+  assert.equal(checkBrep(openStep.brep, { strict: true }).valid, true);
+  assert.ok(volume(openStep) > 0 && volume(openStep) < 18400);
 });
 
 test('shell revolved and swept bodies: the section eroded and made again, exact with closed-form mass', () => {
@@ -286,7 +298,11 @@ test('shell revolved and swept bodies: the section eroded and made again, exact 
     for (let i = 0; i < 3; i++) assert.ok(Math.abs(m.inertia[i][i] - mesh.inertia[i][i]) < 2e-3 * m.inertia[i][i], `${name}: inertia ${i}`);
   }
   assert.ok(evaluateCadPart(cases[0][1]).outputs.at(-1).brep.faces.some(f => /^sh\.in\d*\.side/.test(f.name)));
-  refused(shell([cup[0], { ...cup[1], angle: 180 }], 'r', 2), 'CAPABILITY', /a full turn/);
+  // Partial-turn revolved straight-profile solids now delegate to generalShell (#3227).
+  const halfCup = evaluateCadPart(shell([cup[0], { ...cup[1], angle: 180 }], 'r', 2)).outputs.at(-1);
+  assert.equal(checkBrep(halfCup.brep, { strict: true }).valid, true);
+  assert.deepEqual(checkBrep(halfCup.brep, { strict: true }).topology.map(t => t.shells), [2]);
+  assert.ok(volume(halfCup) > 0 && volume(halfCup) < 0.5 * pi * 400 * 30);
   refused(shell(pipe, 'w', 1, ['w.s1.side0']), 'CAPABILITY', /end faces/);
   refused(shell([circle('c', 0, 0, 3), { id: 'w', kind: 'sweep', sketch: 'c', path: [{ kind: 'bend', radius: 20, angle: 90, toward: 'x' }] }], 'w', 1), 'CAPABILITY', /straight run/);
   refused(shell(cup, 'r', 2, ['r.side7']), 'SELECTION', /no face named r\.side7/);
