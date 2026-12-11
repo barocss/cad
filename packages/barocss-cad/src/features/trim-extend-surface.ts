@@ -140,19 +140,70 @@ function resolveOpenBoundaryEdges(
     const dom = surfaceDomain(surf);
     const tolU = 1e-3 * Math.max(1e-6, dom.u[1] - dom.u[0]);
     const tolV = 1e-3 * Math.max(1e-6, dom.v[1] - dom.v[0]);
+    const openEdges: {
+      edgeId: string;
+      face: BrepFace;
+      coedgeSense: 'forward' | 'reversed';
+      u0: number; v0: number;
+      uMid: number; vMid: number;
+      u1: number; v1: number;
+    }[] = [];
     for (const [edgeId, uses] of usesByEdge) {
       if (uses.length !== 1) continue;
       const e = edgeById.get(edgeId);
       if (!e) continue;
       const [t0, t1] = curveDomain(e.curve);
+      const p0 = evaluateCurve(e.curve, t0);
       const mid = evaluateCurve(e.curve, (t0 + t1) * 0.5);
-      const { u, v } = closestSurfacePointUV(surf, mid);
+      const p1 = evaluateCurve(e.curve, t1);
+      const uv0 = closestSurfacePointUV(surf, p0);
+      const uvMid = closestSurfacePointUV(surf, mid);
+      const uv1 = closestSurfacePointUV(surf, p1);
+      openEdges.push({
+        edgeId,
+        face: uses[0].face,
+        coedgeSense: uses[0].sense,
+        u0: uv0.u, v0: uv0.v,
+        uMid: uvMid.u, vMid: uvMid.v,
+        u1: uv1.u, v1: uv1.v,
+      });
       const match =
-        (side === 'u-min' && Math.abs(u - dom.u[0]) <= tolU) ||
-        (side === 'u-max' && Math.abs(u - dom.u[1]) <= tolU) ||
-        (side === 'v-min' && Math.abs(v - dom.v[0]) <= tolV) ||
-        (side === 'v-max' && Math.abs(v - dom.v[1]) <= tolV);
+        (side === 'u-min' && Math.abs(uvMid.u - dom.u[0]) <= tolU) ||
+        (side === 'u-max' && Math.abs(uvMid.u - dom.u[1]) <= tolU) ||
+        (side === 'v-min' && Math.abs(uvMid.v - dom.v[0]) <= tolV) ||
+        (side === 'v-max' && Math.abs(uvMid.v - dom.v[1]) <= tolV);
       if (match) out.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense });
+    }
+    // Padded carrier surfaces (e.g. `surfacePatch` planar patches or trimmed sheets) keep their
+    // outer loop strictly inside the carrier domain; fall back to extremal open-boundary UV bounds.
+    if (!out.length && openEdges.length) {
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      for (const oe of openEdges) {
+        minU = Math.min(minU, oe.u0, oe.uMid, oe.u1);
+        maxU = Math.max(maxU, oe.u0, oe.uMid, oe.u1);
+        minV = Math.min(minV, oe.v0, oe.vMid, oe.v1);
+        maxV = Math.max(maxV, oe.v0, oe.vMid, oe.v1);
+      }
+      const eTolU = 1e-3 * Math.max(1e-6, maxU - minU);
+      const eTolV = 1e-3 * Math.max(1e-6, maxV - minV);
+      const onTargetAll = (oe: (typeof openEdges)[number]): boolean =>
+        (side === 'u-min' && Math.abs(oe.u0 - minU) <= eTolU && Math.abs(oe.uMid - minU) <= eTolU && Math.abs(oe.u1 - minU) <= eTolU) ||
+        (side === 'u-max' && Math.abs(oe.u0 - maxU) <= eTolU && Math.abs(oe.uMid - maxU) <= eTolU && Math.abs(oe.u1 - maxU) <= eTolU) ||
+        (side === 'v-min' && Math.abs(oe.v0 - minV) <= eTolV && Math.abs(oe.vMid - minV) <= eTolV && Math.abs(oe.v1 - minV) <= eTolV) ||
+        (side === 'v-max' && Math.abs(oe.v0 - maxV) <= eTolV && Math.abs(oe.vMid - maxV) <= eTolV && Math.abs(oe.v1 - maxV) <= eTolV);
+      for (const oe of openEdges) {
+        if (onTargetAll(oe)) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
+      }
+      if (!out.length) {
+        const onTargetMid = (oe: (typeof openEdges)[number]): boolean =>
+          (side === 'u-min' && Math.abs(oe.uMid - minU) <= eTolU) ||
+          (side === 'u-max' && Math.abs(oe.uMid - maxU) <= eTolU) ||
+          (side === 'v-min' && Math.abs(oe.vMid - minV) <= eTolV) ||
+          (side === 'v-max' && Math.abs(oe.vMid - maxV) <= eTolV);
+        for (const oe of openEdges) {
+          if (onTargetMid(oe)) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
+        }
+      }
     }
     if (!out.length) throw new TrimExtendError('SELECTION', `no open boundary edge lies on ${side}`);
     return out;

@@ -2,10 +2,11 @@
 // Revolves an open or closed chain of 3D curves around an axis into a strict zero-thickness
 // open (or closed-torus) sheet B-rep using exact tensor-product rational NURBS surfaces of revolution.
 import { KernelError } from '../core/barocss-error.js';
-import { validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { curvePiece } from '../nurbs/curves/curve-segment.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -224,8 +225,45 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
   const poleTol = Math.max(tol * 10, 1e-5);
 
+  // Split curves at interior C0 knots (multiplicity >= degree, e.g. multi-segment polylines) so each
+  // smooth meridian span becomes its own smooth revolved face instead of a single kinked C0 face.
+  const splitC0Curve = (c: Curve): Curve[] => {
+    if (c.degree === 1 && c.controlPoints.length > 2) {
+      const segs: Curve[] = [];
+      for (let i = 0; i < c.controlPoints.length - 1; i++) {
+        const a = c.controlPoints[i], b = c.controlPoints[i + 1];
+        if (len(sub(b, a)) <= poleTol * 0.1) continue;
+        segs.push(lineCurve(`${c.id}_s${i}`, a, b));
+      }
+      return segs.length ? segs : [c];
+    }
+    const [lo, hi] = curveDomain(c);
+    const span = hi - lo;
+    if (!(span > 0)) return [c];
+    const c0Breaks: number[] = [];
+    let i = c.degree + 1;
+    const end = c.knots.length - c.degree - 1;
+    while (i < end) {
+      const u = c.knots[i];
+      let j = i + 1;
+      while (j < end && Math.abs(c.knots[j] - u) <= 1e-12 * span) j++;
+      if (j - i >= c.degree && u > lo + 1e-9 * span && u < hi - 1e-9 * span) {
+        c0Breaks.push(u);
+      }
+      i = j;
+    }
+    if (!c0Breaks.length) return [c];
+    const params = [lo, ...c0Breaks, hi];
+    const out: Curve[] = [];
+    for (let k = 0; k < params.length - 1; k++) {
+      out.push(curvePiece(c, params[k], params[k + 1], `${c.id}_s${k}`));
+    }
+    return out;
+  };
+
   // Filter out degenerate zero-radius meridian segments that lie entirely on the revolve axis.
-  const activeCurves = options.curves.filter(c =>
+  const expandedCurves = options.curves.flatMap(splitC0Curve);
+  const activeCurves = expandedCurves.filter(c =>
     c.controlPoints.some(p => radialDistance(p, origin, axis) > poleTol),
   );
   if (!activeCurves.length) {

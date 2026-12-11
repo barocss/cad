@@ -1,7 +1,10 @@
 // R5.3 (D225): the part model's shell and thicken features, moved out of part-model.ts's operation() as they were
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
-import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, isFacetFace, mergeBreps, nurbsOf, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
+import { draftedExtrusion } from '../features/drafted-extrusion.js';
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -30,7 +33,7 @@ import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
-import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, validateSurface } from '../core/math.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers, Part, Finish, SweepStep } from './part-model.js';
 import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-runtime.js';
 import { finishEdges } from './part-finish.js';
@@ -637,6 +640,387 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
   }
 }
 
+function flipAnalyticDescriptor(a: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined {
+  if (!a) return undefined;
+  if (a.kind === 'plane') return { ...a, normal: scale(a.normal, -1) };
+  return { ...a, outward: a.outward === 1 ? -1 : 1 };
+}
+
+function ringToProfileInputs(ring: readonly CurveSegment2[]): ProfileSegmentInput[] | null {
+  const TAU2 = 2 * Math.PI;
+  const out: ProfileSegmentInput[] = [];
+  for (const s of ring) {
+    if (s.kind === 'line') {
+      out.push({ kind: 'line', start: s.a });
+    } else if (s.kind === 'arc') {
+      const dir = s.sweep >= 0 ? ('ccw' as const) : ('cw' as const);
+      const absSweep = Math.abs(s.sweep);
+      if (absSweep >= TAU2 - 1e-6) {
+        const aMid = s.t0 + s.sweep * 0.5;
+        out.push(
+          { kind: 'arc', start: [s.c[0] + s.r * Math.cos(s.t0), s.c[1] + s.r * Math.sin(s.t0)], center: s.c, direction: dir },
+          { kind: 'arc', start: [s.c[0] + s.r * Math.cos(aMid), s.c[1] + s.r * Math.sin(aMid)], center: s.c, direction: dir },
+        );
+      } else {
+        out.push({
+          kind: 'arc',
+          start: [s.c[0] + s.r * Math.cos(s.t0), s.c[1] + s.r * Math.sin(s.t0)],
+          center: s.c,
+          direction: dir,
+        });
+      }
+    } else {
+      return null;
+    }
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * Exact 2D-offset drafted extrusion shell for uniformly drafted curved/biarc/polygonal extrusions
+ * (e.g. `Ellipse -> Extrude -> Draft(3°) -> Shell(t=2)` with 193+ conical/planar wall slabs).
+ * Extracts the exact 2D cap loops perpendicular to the draft pull axis, erodes the base loop by
+ * `zInLo * tan(α) + t / cos(α)`, builds the exact inner drafted cavity via `draftedExtrusion`,
+ * and stitches the outer body, reversed inner cavity, and planar rim cap(s) directly with zero 3D Booleans.
+ */
+function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string): Brep | null {
+  if (body.bodies.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed || body.faces.length < 4) return null;
+  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs)));
+  const tol = 1e-6 * size;
+  const planes: { face: Brep['faces'][number]; n: Point; o: Point }[] = [];
+  for (const f of body.faces) {
+    if (isFacetFace(f)) return null;
+    let g: ReturnType<typeof faceGeometry>;
+    try { g = faceGeometry(f, size); } catch { g = { kind: 'other' }; }
+    if (g.kind === 'plane') planes.push({ face: f, n: unit(g.n), o: g.o });
+  }
+  if (planes.length < 2) return null;
+
+  // Locate two opposite parallel planar caps such that every remaining face has uniform non-zero draft slope along `u`.
+  let capLo: (typeof planes)[number] | null = null;
+  let capHi: (typeof planes)[number] | null = null;
+  let u: Point | null = null;
+  let zLo = 0, zHi = 0;
+  let sinAlpha = 0;
+
+  const faceCenterNormal = (f: Brep['faces'][number]): Point | null => {
+    const S = nurbsOf(f);
+    const u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1];
+    const v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1];
+    const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
+    const du = Math.max(1e-6 * (u1 - u0), 1e-9), dv = Math.max(1e-6 * (v1 - v0), 1e-9);
+    const P0 = evaluateSurface(S, um, vm);
+    const Pu = evaluateSurface(S, Math.min(u1, um + du), vm);
+    const Pv = evaluateSurface(S, um, Math.min(v1, vm + dv));
+    const raw = cross(sub(Pu, P0), sub(Pv, P0));
+    if (!(len(raw) > 1e-12)) return null;
+    return unit(scale(raw, f.sense === 'forward' ? 1 : -1));
+  };
+
+  for (let i = 0; i < planes.length && !u; i++) {
+    for (let j = i + 1; j < planes.length; j++) {
+      const a = planes[i], b = planes[j];
+      if (dot(a.n, b.n) > -1 + 1e-6) continue;
+      const cand = a.n;
+      const za = dot(a.o, cand), zb = dot(b.o, cand);
+      if (Math.abs(za - zb) <= tol) continue;
+      const hi = za > zb ? a : b;
+      const lo = za > zb ? b : a;
+      const axis = hi.n;
+      let refSin: number | null = null;
+      let ok = true;
+      for (const f of body.faces) {
+        if (f === hi.face || f === lo.face) continue;
+        const nf = faceCenterNormal(f);
+        if (!nf) { ok = false; break; }
+        const s = dot(nf, axis);
+        if (!(Math.abs(s) > 1e-4 && Math.abs(s) < 0.98)) { ok = false; break; }
+        if (refSin === null) refSin = s;
+        else if (Math.abs(s - refSin) > 2e-3) { ok = false; break; }
+      }
+      if (ok && refSin !== null) {
+        capHi = hi;
+        capLo = lo;
+        u = axis;
+        zLo = dot(lo.o, axis);
+        zHi = dot(hi.o, axis);
+        sinAlpha = refSin;
+        break;
+      }
+    }
+  }
+  if (!u || !capLo || !capHi || !(zHi > zLo + tol)) return null;
+
+  const openSet = new Set(open);
+  const capLoName = capLo.face.name ?? capLo.face.id;
+  const capHiName = capHi.face.name ?? capHi.face.id;
+  for (const nm of openSet) {
+    if (nm !== capLoName && nm !== capHiName) return null;
+  }
+  const openTop = openSet.has(capHiName);
+  const openBot = openSet.has(capLoName);
+
+  const height = zHi - zLo;
+  const zInLo = openBot ? 0 : t;
+  const zInHi = openTop ? height : height - t;
+  if (!(zInHi > zInLo + 1e-3)) return null;
+
+  const alpha = Math.asin(sinAlpha);
+  const draftDeg = (alpha * 180) / Math.PI;
+  if (!(Math.abs(draftDeg) < 88)) return null;
+  const dInLo = zInLo * Math.tan(alpha) + t / Math.cos(alpha);
+  if (!(dInLo > 1e-6)) return null;
+
+  const e1 = unit(cross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS));
+  const e2 = cross(u, e1);
+  const origin = scale(u, zLo);
+  const proj2 = (p: Point): XY => {
+    const d = sub(p, origin);
+    return [dot(d, e1), dot(d, e2)];
+  };
+
+  const loops = new Map(body.loops.map(l => [l.id, l]));
+  const coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const TAU2 = 2 * Math.PI;
+  const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
+
+  let outerRing: CurveSegment2[] | null = null;
+  const holeRings: CurveSegment2[][] = [];
+  for (const lid of capLo.face.loops) {
+    const lp = loops.get(lid)!;
+    const segs: CurveSegment2[] = [];
+    for (const cid of lp.coedges) {
+      const ce = coedges.get(cid)!;
+      const e = edges.get(ce.edge)!;
+      const c = e.curve;
+      const [t0, t1] = curveDomain(c);
+      const pStart = evaluateCurve(c, ce.sense === 'forward' ? t0 : t1);
+      const pEnd = evaluateCurve(c, ce.sense === 'forward' ? t1 : t0);
+      if (c.degree === 1 && c.controlPoints.length === 2) {
+        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd) });
+      } else {
+        const circ = circleOf(c);
+        if (!circ) return null;
+        const cn = unit(cross(circ.e1, circ.e2));
+        if (Math.abs(Math.abs(dot(cn, u)) - 1) > 1e-4) return null;
+        const c2 = proj2(circ.c);
+        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
+        const ang2 = (pt: Point): number => {
+          const q = proj2(pt);
+          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
+        };
+        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
+        const ccw = wrap2(aEnd - aStart) || TAU2;
+        const viaM = wrap2(aMid - aStart);
+        const sweep = viaM < ccw ? ccw : ccw - TAU2;
+        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep });
+      }
+    }
+    if (!segs.length) return null;
+    if (lp.kind === 'outer') outerRing = segs;
+    else holeRings.push(segs);
+  }
+  if (!outerRing) return null;
+
+  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
+    const area = regionMoments({ outer: ring, holes: [] })[0];
+    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
+  };
+  outerRing = orientLoop(outerRing, true);
+  const orientedHoles = holeRings.map(h => orientLoop(h, false));
+
+  let eroded: CurveRegion2[];
+  try {
+    eroded = erodeSection(
+      [{ outer: outerRing, holes: orientedHoles }],
+      dInLo,
+      () => false,
+      tag => `${at}.in.${tag ?? 'wall'}`,
+      curveTolerance([outerRing, ...orientedHoles]),
+    );
+  } catch {
+    return null;
+  }
+  if (!eroded.length) return null;
+
+  const worldMat: [number, number, number, number, number, number, number, number, number] = [
+    e1[0], e2[0], u[0],
+    e1[1], e2[1], u[1],
+    e1[2], e2[2], u[2],
+  ];
+  const innerWorldBreps: Brep[] = [];
+  for (let ri = 0; ri < eroded.length; ri++) {
+    const reg = eroded[ri];
+    if (reg.holes.length > 0 && (openTop || openBot)) return null;
+    const prof = ringToProfileInputs(reg.outer);
+    if (!prof) return null;
+    const holesProf: ProfileSegmentInput[][] = [];
+    for (const h of reg.holes) {
+      const hp = ringToProfileInputs(h);
+      if (!hp) return null;
+      holesProf.push(hp);
+    }
+    try {
+      const localInner = draftedExtrusion({
+        profile: prof,
+        ...(holesProf.length ? { holes: holesProf } : {}),
+        z0: zInLo,
+        z1: zInHi,
+        draft: draftDeg,
+        tag: eroded.length === 1 ? `${at}.in` : `${at}.in${ri}`,
+        id: `${at}_in_${ri}`,
+      });
+      innerWorldBreps.push(transformBrep(localInner, { matrix: worldMat, offset: origin }));
+    } catch {
+      return null;
+    }
+  }
+
+  // Closed drafted shell: nest inner cavity(s) cleanly without modifying outer faces.
+  if (!openTop && !openBot) {
+    let cur = body;
+    for (const inn of innerWorldBreps) {
+      cur = withCavities(cur, inn, { family: 'shell', id: at });
+    }
+    const report = checkBrep(cur, { strict: true });
+    if (!report.valid || cur.bodies.length !== 1) return null;
+    return attachOperationLineage(cur, [body], at, 'shell');
+  }
+
+  // Open-cap drafted shell: directly assemble outer faces (minus opened cap), reversed inner faces
+  // (minus opened cap), and exact planar rim cap(s) with outer loop from `body` and hole loop(s) from `inner`.
+  const vertices: { id: string; point: Point; tolerance?: number }[] = body.vertices.map(v => ({
+    id: `o_${v.id}`,
+    point: v.point,
+    tolerance: v.tolerance,
+  }));
+  const edgesOut: { id: string; name?: string; curve: Brep['edges'][number]['curve']; vertices: [string, string]; tolerance?: number }[] = body.edges.map(e => ({
+    id: `o_${e.id}`,
+    name: e.name,
+    curve: e.curve,
+    vertices: [`o_${e.vertices[0]}`, `o_${e.vertices[1]}`],
+    tolerance: e.tolerance,
+  }));
+
+  const facesOut: BrepFaceInput[] = [];
+  const outerLoopUses = (f: Brep['faces'][number]) => f.loops.map((lid, li) => {
+    const lp = loops.get(lid)!;
+    return {
+      kind: li === 0 ? ('outer' as const) : ('inner' as const),
+      uses: lp.coedges.map(cid => {
+        const ce = coedges.get(cid)!;
+        return { edge: `o_${ce.edge}`, sense: ce.sense };
+      }),
+    };
+  });
+
+  for (const f of body.faces) {
+    if ((openTop && f.id === capHi.face.id) || (openBot && f.id === capLo.face.id)) continue;
+    facesOut.push({
+      id: `o_${f.id}`,
+      name: f.name,
+      surface: nurbsOf(f),
+      sense: f.sense,
+      ...(f.analytic ? { analytic: f.analytic } : {}),
+      loops: outerLoopUses(f),
+    });
+  }
+
+  const topRimHoles: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
+  const botRimHoles: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
+
+  for (let ri = 0; ri < innerWorldBreps.length; ri++) {
+    const inn = innerWorldBreps[ri];
+    const pfx = `i${ri}_`;
+    const iLoops = new Map(inn.loops.map(l => [l.id, l]));
+    const iCoedges = new Map(inn.coedges.map(c => [c.id, c]));
+    for (const v of inn.vertices) {
+      vertices.push({ id: `${pfx}${v.id}`, point: v.point, tolerance: v.tolerance });
+    }
+    for (const e of inn.edges) {
+      edgesOut.push({
+        id: `${pfx}${e.id}`,
+        name: e.name,
+        curve: e.curve,
+        vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`],
+        tolerance: e.tolerance,
+      });
+    }
+    const innTop = inn.faces.find(f => f.name?.endsWith('.top'));
+    const innBot = inn.faces.find(f => f.name?.endsWith('.bottom'));
+    if ((openTop && !innTop) || (openBot && !innBot)) return null;
+
+    const reversedUses = (lid: string): { edge: string; sense: 'forward' | 'reversed' }[] => {
+      const lp = iLoops.get(lid)!;
+      return [...lp.coedges].reverse().map(cid => {
+        const ce = iCoedges.get(cid)!;
+        return { edge: `${pfx}${ce.edge}`, sense: ce.sense === 'forward' ? 'reversed' : 'forward' };
+      });
+    };
+
+    for (const f of inn.faces) {
+      if (openTop && innTop && f.id === innTop.id) {
+        if (f.loops.length !== 1) return null;
+        topRimHoles.push({ kind: 'inner', uses: reversedUses(f.loops[0]) });
+        continue;
+      }
+      if (openBot && innBot && f.id === innBot.id) {
+        if (f.loops.length !== 1) return null;
+        botRimHoles.push({ kind: 'inner', uses: reversedUses(f.loops[0]) });
+        continue;
+      }
+      facesOut.push({
+        id: `${pfx}${f.id}`,
+        name: f.name,
+        surface: nurbsOf(f),
+        sense: f.sense === 'forward' ? 'reversed' : 'forward',
+        ...(f.analytic ? { analytic: flipAnalyticDescriptor(f.analytic) } : {}),
+        loops: f.loops.map((lid, li) => ({
+          kind: li === 0 ? ('outer' as const) : ('inner' as const),
+          uses: reversedUses(lid),
+        })),
+      });
+    }
+  }
+
+  if (openTop) {
+    facesOut.push({
+      id: `o_${capHi.face.id}`,
+      name: capHi.face.name ?? `${at}.rim.top`,
+      surface: nurbsOf(capHi.face),
+      sense: capHi.face.sense,
+      ...(capHi.face.analytic ? { analytic: capHi.face.analytic } : {}),
+      loops: [...outerLoopUses(capHi.face), ...topRimHoles],
+    });
+  }
+  if (openBot) {
+    facesOut.push({
+      id: `o_${capLo.face.id}`,
+      name: capLo.face.name ?? `${at}.rim.bottom`,
+      surface: nurbsOf(capLo.face),
+      sense: capLo.face.sense,
+      ...(capLo.face.analytic ? { analytic: capLo.face.analytic } : {}),
+      loops: [...outerLoopUses(capLo.face), ...botRimHoles],
+    });
+  }
+
+  try {
+    const built = buildBrep({
+      source: { family: 'shell', id: at },
+      vertices,
+      edges: edgesOut,
+      bodies: [{ id: `${at}_body`, kind: 'solid', shells: [{ id: `${at}_shell`, closed: true, faces: facesOut }] }],
+    });
+    normalizeBrepEdgeNames(built);
+    const report = checkBrep(built, { strict: true });
+    if (!report.valid || built.bodies.length !== 1) return null;
+    return attachOperationLineage(built, [body], at, 'shell');
+  } catch {
+    return null;
+  }
+}
+
 /** The slab route's refusals of a face's kind or trim, which the offset route may take instead (other refusals stand). */
 const OFFSET_ROUTE = /freeform faces joined to others|trimmed by a curve other than its rulings and circles|bounded by a curve that is not a line or an arc/;
 /** General B-Rep shell pipeline: slab-based generalShell, then smooth offsetShell/offsetCavity, then regionShell. */
@@ -656,6 +1040,8 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
     });
   const prismaticBrep = tryPrismaticBrepShell(body, t, open, at, fail);
   if (prismaticBrep) return { solid: { kind: 'brep', brep: prismaticBrep } };
+  const draftedBrep = tryDraftedBrepShell(body, t, open, at);
+  if (draftedBrep) return { solid: { kind: 'brep', brep: draftedBrep } };
   try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
   catch (cause) {
     // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept

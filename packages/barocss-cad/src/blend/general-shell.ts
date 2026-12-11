@@ -149,7 +149,35 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   if (body.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'shell of a mesh body: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   // (Every failure is a typed refusal: the refusals by name below as they are, any other — a profile, a Boolean that
   // cannot close the result — with its reason, D108.)
-  try { return shellBody(body, t, open, id, join); }
+  try {
+    // Normalize macro-scale bodies (span > 500 mm) to centered ~100 mm modeling coordinates so internal
+    // slab growth, 2D booleanCurveRegions, and analytic slab unions operate at peak numeric accuracy.
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of body.vertices) {
+      const [x, y, z] = v.point;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ);
+    if (Number.isFinite(span) && span > 500) {
+      const s = 100 / span;
+      const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
+      const normBody = transformBrep(body, {
+        matrix: [s, 0, 0, 0, s, 0, 0, 0, s],
+        offset: [-cx * s, -cy * s, -cz * s],
+      });
+      const normShell = shellBody(normBody, t * s, open, id, join, s);
+      const inv = 1 / s;
+      const restored = transformBrep(normShell, {
+        matrix: [inv, 0, 0, 0, inv, 0, 0, 0, inv],
+        offset: [cx, cy, cz],
+      });
+      return attachOperationLineage(restored, [body], id, 'shell');
+    }
+    return shellBody(body, t, open, id, join, 1);
+  }
   catch (cause) {
     if (isAbortError(cause)) throw cause;
     if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
@@ -398,7 +426,7 @@ function tryCylinderManifoldShell(
   }
 }
 
-function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin): Brep {
+function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin, coordScale = 1): Brep {
   throwIfCancelled();
   const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs))), tol = 1e-9 * size, out = 1.37 * t;
   const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
@@ -414,9 +442,10 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   }
   // A convex round face whose radius the wall all but reaches: its offset a circle of less than 0.01 mm, the kernel's
   // least arc — refused by name rather than made with a sliver core (D108).
+  const minCore = 0.01 * coordScale;
   for (const sh of shapes.values()) {
     const r = sh.cylinder && sh.cylinder.out > 0 ? sh.cylinder.r : sh.rev && sh.rev.R.profile.kind === 'arc' && (sh.rev.m0[0] - sh.rev.R.profile.c[0]) * sh.rev.nm[0] + (sh.rev.m0[1] - sh.rev.R.profile.c[1]) * sh.rev.nm[1] > 0 ? sh.rev.R.profile.r : NaN;
-    if (r - t > tol && r - t < 0.01) refuse(`[WALL_NEAR_RADIUS] a wall of ${t} mm on ${sh.name} (radius ${+r.toFixed(6)} mm) leaves a core ${+(r - t).toExponential(2)} mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less`);
+    if (r - t > tol && r - t < minCore) refuse(`[WALL_NEAR_RADIUS] a wall of ${t / coordScale} mm on ${sh.name} (radius ${+(r / coordScale).toFixed(6)} mm) leaves a core ${+((r - t) / coordScale).toExponential(2)} mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less`);
   }
   // Multi-cylinder pipe manifolds (tees, crosses, Y-junctions) shell exactly via analytic bore cavity subtraction.
   const manifoldShell = tryCylinderManifoldShell(body, allShapes, open, t, out, size, tol, id, join);

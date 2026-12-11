@@ -720,6 +720,122 @@ function throughPole(k: Extract<Curve3, { kind: 'param' }>, fa: GFace, fb: GFace
  * (There one surface's normal is undefined, so the march stops a step's fraction away. The cut then ended 1e-4 short of
  * the domain's side at the pole and did not divide the face. L4 fuzz 158, D208.)
  */
+/**
+ * An open chain marched with `skipNear: alongWithin` can terminate a fraction of a step short of a
+ * tangent shared curve in `along` (where `nA × nB → 0`, e.g. a swept cylinder meeting its own tangent
+ * torus bend). Extend any open endpoint that aims directly at a curve in `along` within `2 * reach`
+ * cleanly onto that curve so the face splits across the tangent seam instead of leaving a dangling cut.
+ */
+function toAlongBoundary(
+  chain: IntersectionChain,
+  along: readonly Curve3[],
+  fa: GFace,
+  fb: GFace,
+  boxA: readonly [XY, XY],
+  boxB: readonly [XY, XY],
+  reach: number,
+  tols: BooleanTolerances,
+): IntersectionChain {
+  if (chain.closed || chain.points.length < 2 || !along.length) return chain;
+  const tol = tols.baseTol, maxDist = 2 * reach;
+  let { points, tangents, uvA, uvB } = chain;
+  for (const end of [0, 1] as const) {
+    const i = end ? points.length - 1 : 0;
+    const adj = end ? points.length - 2 : 1;
+    const x = points[i];
+    const dirRaw = sub(x, points[adj]);
+    const dirLen = len(dirRaw);
+    if (!(dirLen > 1e-12)) continue;
+    const outDir = scale(dirRaw, 1 / dirLen);
+    let bestQ: P3 | null = null;
+    let bestD = maxDist;
+    for (const k of along) {
+      const N = 32;
+      let u0 = 0, d0 = Infinity;
+      for (let s = 0; s <= N; s++) {
+        const d = len(sub(pointOf(k, s / N), x));
+        if (d < d0) { d0 = d; u0 = s / N; }
+      }
+      if (d0 > maxDist + len(sub(pointOf(k, 1 / N), pointOf(k, 0)))) continue;
+      let lo = Math.max(0, u0 - 1 / N), hi = Math.min(1, u0 + 1 / N);
+      for (let it = 0; it < 48 && hi - lo > 1e-14; it++) {
+        const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
+        if (len(sub(pointOf(k, m1), x)) < len(sub(pointOf(k, m2), x))) hi = m2;
+        else lo = m1;
+      }
+      const q = pointOf(k, 0.5 * (lo + hi));
+      const diff = sub(q, x);
+      const d = len(diff);
+      if (d <= tol || d > bestD) continue;
+      if (dot(diff, outDir) < 0.5 * d) continue;
+      const pa = to2(fa, q), pb = to2(fb, q);
+      if (!inBox(pa, boxA, tol * 10) || !inBox(pb, boxB, tol * 10)) continue;
+      bestD = d;
+      bestQ = q;
+    }
+    if (!bestQ) continue;
+    // Insert intermediate points projected onto both surfaces so the cubic chain stays strictly
+    // within surface tolerance across the gap to the tangent boundary curve (avoids chord sagitta).
+    const bridgePts: P3[] = [];
+    const bridgeUva: XY[] = [];
+    const bridgeUvb: XY[] = [];
+    const subSteps = Math.max(4, Math.min(8, Math.ceil(bestD / Math.max(reach * 0.15, tol * 100))));
+    for (let si = 1; si < subSteps; si++) {
+      const f = si / subSteps;
+      let m: P3 = [x[0] + (bestQ[0] - x[0]) * f, x[1] + (bestQ[1] - x[1]) * f, x[2] + (bestQ[2] - x[2]) * f];
+      let ma = to2(fa, m), mb = to2(fb, m);
+      for (let it = 0; it < 12; it++) {
+        m = to3(fa, ma);
+        mb = to2(fb, m);
+        m = to3(fb, mb);
+        ma = to2(fa, m);
+        const da = len(sub(to3(fa, ma), m));
+        if (da <= tol * 0.1) break;
+      }
+      if (inBox(ma, boxA, tol * 10) && inBox(mb, boxB, tol * 10)) {
+        bridgePts.push(m);
+        bridgeUva.push(ma);
+        bridgeUvb.push(mb);
+      }
+    }
+    const pa = to2(fa, bestQ), pb = to2(fb, bestQ);
+    const tailPts = [...bridgePts, bestQ];
+    const tailUva = [...bridgeUva, pa];
+    const tailUvb = [...bridgeUvb, pb];
+    if (end) {
+      const nextPts = [...points, ...tailPts];
+      const nextTans = [...tangents];
+      for (let k = points.length; k < nextPts.length; k++) {
+        const prev = nextPts[k - 1];
+        const next = k + 1 < nextPts.length ? nextPts[k + 1] : nextPts[k];
+        const dv = sub(next, prev);
+        nextTans.push(len(dv) > 1e-12 ? unit(dv) : tangents[tangents.length - 1]);
+      }
+      points = nextPts;
+      tangents = nextTans;
+      uvA = [...uvA, ...tailUva];
+      uvB = [...uvB, ...tailUvb];
+    } else {
+      const headPts = [...tailPts].reverse();
+      const headUva = [...tailUva].reverse();
+      const headUvb = [...tailUvb].reverse();
+      const nextPts = [...headPts, ...points];
+      const headTans: P3[] = [];
+      for (let k = 0; k < headPts.length; k++) {
+        const prev = k > 0 ? nextPts[k - 1] : nextPts[k];
+        const next = nextPts[k + 1];
+        const dv = sub(next, prev);
+        headTans.push(len(dv) > 1e-12 ? unit(dv) : tangents[0]);
+      }
+      points = nextPts;
+      tangents = [...headTans, ...tangents];
+      uvA = [...headUva, ...uvA];
+      uvB = [...headUvb, ...uvB];
+    }
+  }
+  return points === chain.points ? chain : { points, tangents, closed: false, uvA, uvB };
+}
+
 function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly [XY, XY], boxB: readonly [XY, XY], reach: number, tols: BooleanTolerances): IntersectionChain {
   if (chain.closed || chain.points.length < 2) return chain;
   const tol = tols.baseTol, { curveSnapTol, broadPhasePadTol } = tols;
@@ -1059,7 +1175,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       // A chain running along such an edge is that edge again.
       if (along.length && chain.points.every(onAlong)) continue;
       if (touched && chain.touches) appendAll(touched, chain.touches);
-      paramCuts(chainCurve(toPoles(chain, fa, fb, PA.box, PB.box, reach, tols), { A: PA, B: PB }), 0, 1, true);
+      const extended = along.length
+        ? toAlongBoundary(toPoles(chain, fa, fb, PA.box, PB.box, reach, tols), along, fa, fb, PA.box, PB.box, reach, tols)
+        : toPoles(chain, fa, fb, PA.box, PB.box, reach, tols);
+      paramCuts(chainCurve(extended, { A: PA, B: PB }), 0, 1, true);
     }
   };
   // Surfaces of revolution (cones, spheres, tori) meeting a plane square to their axis or through it,
@@ -2444,7 +2563,50 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       const p = lazyFarPiece(f, meta); pieces.push(p); far.add(p);
       continue;
     }
-    const regions = f.cuts.length ? curveFaceRegions(regionRings(f.region), f.cuts, tol) : [f.region];
+    let regions: CurveRegion2[];
+    if (!f.cuts.length) {
+      regions = [f.region];
+    } else if (!f.region.holes.length) {
+      regions = curveFaceRegions(regionRings(f.region), f.cuts, tol);
+    } else {
+      // Partition inner hole loops into those touched by any cut vs completely disjoint holes.
+      // Preserving untouched holes verbatim avoids re-running 2D arrangement on fine grazing-bore
+      // loops far from the current cut (which can otherwise desynchronize micro-edges against frozen neighbours).
+      const holePad = Math.max(tols.curveSnapTol, 1e-3);
+      const segsBox = (segs: readonly CurveSegment2[]): [number, number, number, number] => {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const s of segs) {
+          const steps = s.kind === 'line' ? 1 : 8;
+          for (let k = 0; k <= steps; k++) {
+            const p = segAtAny(s, k / steps);
+            if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+            if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+          }
+        }
+        return [x0, y0, x1, y1];
+      };
+      const cutBoxes = f.cuts.map(c => segsBox([c]));
+      const touchedHoles: (readonly CurveSegment2[])[] = [];
+      const untouchedHoles: (readonly CurveSegment2[])[] = [];
+      for (const h of f.region.holes) {
+        const hb = segsBox(h);
+        const overlapsCut = cutBoxes.some(cb =>
+          hb[0] <= cb[2] + holePad && hb[2] >= cb[0] - holePad &&
+          hb[1] <= cb[3] + holePad && hb[3] >= cb[1] - holePad,
+        );
+        if (overlapsCut) touchedHoles.push(h);
+        else untouchedHoles.push(h);
+      }
+      const splitRegions = curveFaceRegions([f.region.outer, ...touchedHoles], f.cuts, tol);
+      if (untouchedHoles.length) {
+        regions = splitRegions.map(r => {
+          const extra = untouchedHoles.filter(h => h.length > 0 && locateInRegion(segAtAny(h[0], 0.5), r, tol) === 'in');
+          return extra.length ? { outer: r.outer, holes: [...r.holes, ...extra] } : r;
+        });
+      } else {
+        regions = splitRegions;
+      }
+    }
     for (const region of regions) {
       const p2 = regionInteriorPoint(region); if (!p2 || Math.abs(regionArea(region)) <= tol * tol) continue;
       const x = to3(f, p2), other = f.solid === 0 ? B : A, otherBvh = f.solid === 0 ? bvhB : bvhA;
@@ -3364,7 +3526,16 @@ function fitWith(
     const cp: P3[] = [at(0)], knots = [0, 0, 0, 0];
     for (let i = 0; i < n; i++) {
       const u0 = i / n, u1 = (i + 1) / n, P0 = at(u0), P1 = at(u1), du = (u1 - u0) / 3;
-      cp.push(add(P0, handles ? handles[i] : scale(d(u0), du)), sub(P1, handles ? handles[i + 1] : scale(d(u1), du)), P1);
+      let h0 = handles ? handles[i] : scale(d(u0), du);
+      let h1 = handles ? handles[i + 1] : scale(d(u1), du);
+      if (!handles) {
+        // Guard finite-difference Hermite handles against derivative blow-up at grazing/sqrt branch points
+        // (e.g. tangent cylinder×cylinder cusps where |d(u)| → ∞ and a huge handle creates a backwards loop).
+        const chordVec = sub(P1, P0), chord = len(chordVec);
+        if (len(h0) > 2 * chord) h0 = scale(chordVec, 1 / 3);
+        if (len(h1) > 2 * chord) h1 = scale(chordVec, 1 / 3);
+      }
+      cp.push(add(P0, h0), sub(P1, h1), P1);
       if (i < n - 1) knots.push(u1, u1, u1);
     }
     knots.push(1, 1, 1, 1);
