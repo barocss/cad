@@ -40,6 +40,14 @@
     "./explode": {
       "types": "./src/explode.ts",
       "import": "./src/explode.ts"
+    },
+    "./pdf": {
+      "types": "./src/pdf.ts",
+      "import": "./src/pdf.ts"
+    },
+    "./dxf": {
+      "types": "./src/dxf.ts",
+      "import": "./src/dxf.ts"
     }
   },
   "files": [
@@ -132,6 +140,14 @@
       "./explode": {
         "types": "./dist/explode.d.ts",
         "import": "./dist/explode.js"
+      },
+      "./pdf": {
+        "types": "./dist/pdf.d.ts",
+        "import": "./dist/pdf.js"
+      },
+      "./dxf": {
+        "types": "./dist/dxf.d.ts",
+        "import": "./dist/dxf.js"
       }
     }
   },

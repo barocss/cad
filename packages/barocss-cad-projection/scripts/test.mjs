@@ -78,6 +78,7 @@ const BASE_GROUPS = Object.freeze({
     'explode-text.test.ts',
     'projection-modular-and-perf.test.ts',
     'complex-industrial-assembly.test.ts',
+    'pdf-dxf-export.test.ts',
   ]),
   fills: Object.freeze([
     'fills.test.ts',

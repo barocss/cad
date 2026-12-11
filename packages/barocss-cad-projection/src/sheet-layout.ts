@@ -1,0 +1,581 @@
+import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
+import type { ProjectedFill } from './fill-visibility.js';
+import type { ProjectionDocument, ProjectionView } from './project.js';
+
+export type SheetSizeName =
+  | 'A4'
+  | 'A3'
+  | 'A2'
+  | 'A1'
+  | 'A0'
+  | 'ANSI-A'
+  | 'ANSI-B'
+  | 'ANSI-C'
+  | 'ANSI-D';
+
+export interface CustomSheetSize {
+  readonly widthMm: number;
+  readonly heightMm: number;
+}
+
+export type SheetSize = SheetSizeName | CustomSheetSize;
+export type SheetOrientation = 'landscape' | 'portrait';
+export type DrawingProjectionAngle = 'third-angle' | 'first-angle';
+
+export interface SheetDimensionsMm {
+  readonly widthMm: number;
+  readonly heightMm: number;
+}
+
+/** Standard ISO A-series and ANSI drawing sheet dimensions in landscape orientation (mm). */
+export const SHEET_SIZES_MM: Readonly<Record<SheetSizeName, SheetDimensionsMm>> = Object.freeze({
+  A4: Object.freeze({ widthMm: 297, heightMm: 210 }),
+  A3: Object.freeze({ widthMm: 420, heightMm: 297 }),
+  A2: Object.freeze({ widthMm: 594, heightMm: 420 }),
+  A1: Object.freeze({ widthMm: 841, heightMm: 594 }),
+  A0: Object.freeze({ widthMm: 1189, heightMm: 841 }),
+  'ANSI-A': Object.freeze({ widthMm: 279.4, heightMm: 215.9 }),
+  'ANSI-B': Object.freeze({ widthMm: 431.8, heightMm: 279.4 }),
+  'ANSI-C': Object.freeze({ widthMm: 558.8, heightMm: 431.8 }),
+  'ANSI-D': Object.freeze({ widthMm: 863.6, heightMm: 558.8 }),
+});
+
+/** ISO 5455 preferred engineering drawing scales (descending). */
+export const STANDARD_SCALES: readonly number[] = Object.freeze([
+  50, 20, 10, 5, 2, 1, 0.5, 0.25, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001,
+]);
+
+export const DEFAULT_SHEET_VIEW_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  front: 'FRONT',
+  back: 'BACK',
+  top: 'TOP',
+  bottom: 'BOTTOM',
+  right: 'RIGHT',
+  left: 'LEFT',
+  iso: 'ISOMETRIC',
+  dimetric: 'DIMETRIC',
+  trimetric: 'TRIMETRIC',
+  camera: 'CAMERA',
+  custom: 'CUSTOM',
+});
+
+const THIRD_ANGLE_FOUR_IDS: readonly string[] = Object.freeze(['top', 'iso', 'front', 'right']);
+const FIRST_ANGLE_FOUR_IDS: readonly string[] = Object.freeze(['front', 'right', 'top', 'iso']);
+const FOUR_VIEW_KEY_SET: ReadonlySet<string> = new Set(['front', 'top', 'right', 'iso']);
+
+export interface DrawingTitleBlockFieldToggles {
+  readonly partNumber?: boolean;
+  readonly material?: boolean;
+  readonly mass?: boolean;
+  readonly author?: boolean;
+  readonly organization?: boolean;
+  readonly scale?: boolean;
+  readonly projection?: boolean;
+  readonly date?: boolean;
+  readonly revision?: boolean;
+}
+
+export interface DrawingTitleBlock {
+  readonly title?: string;
+  readonly partNumber?: string;
+  readonly revision?: string;
+  readonly author?: string;
+  readonly date?: string;
+  readonly material?: string;
+  /** Formatted mass string (e.g. `"82.4 g"`) or numeric grams via `massGrams`. */
+  readonly mass?: string;
+  readonly massGrams?: number;
+  readonly units?: string;
+  readonly scaleLabel?: string;
+  readonly sheet?: string;
+  /** Organization / company name rendered in the title block header. */
+  readonly organization?: string;
+  /** Alias for `organization`. */
+  readonly company?: string;
+  readonly notes?: string;
+  readonly projectionAngle?: DrawingProjectionAngle;
+  /** Toggle individual metadata cells on/off (all default to `true`). */
+  readonly fields?: DrawingTitleBlockFieldToggles;
+}
+
+export type DrawingDimension =
+  | {
+      readonly kind: 'linear';
+      readonly viewId?: string;
+      readonly p1: readonly [number, number];
+      readonly p2: readonly [number, number];
+      /** Signed perpendicular offset of the dimension line from the measured segment (view model mm). */
+      readonly offset?: number;
+      readonly axis?: 'aligned' | 'horizontal' | 'vertical';
+      readonly label?: string;
+    }
+  | {
+      readonly kind: 'diameter' | 'radius';
+      readonly viewId?: string;
+      readonly center: readonly [number, number];
+      readonly radius: number;
+      /** Leader angle in degrees (default: 45). */
+      readonly angleDeg?: number;
+      readonly label?: string;
+    };
+
+export interface DrawingCenterline {
+  readonly viewId?: string;
+  readonly a: readonly [number, number];
+  readonly b: readonly [number, number];
+}
+
+export interface DrawingSectionHatch {
+  readonly viewId?: string;
+  readonly loops: readonly (readonly (readonly [number, number])[])[];
+  /** Hatch line angle in degrees (default: 45). */
+  readonly angleDeg?: number;
+  /** Hatch line spacing in sheet mm (default: 2.5). */
+  readonly spacingMm?: number;
+}
+
+export interface DrawingBomRow {
+  readonly item: number | string;
+  readonly partNumber: string;
+  readonly description: string;
+  readonly material?: string;
+  readonly quantity: number;
+  readonly massGrams?: number;
+}
+
+/** Optional enriched drawing sheet input bundling a `ProjectionDocument` with engineering annotations. */
+export interface DrawingSheetInput {
+  readonly projection: ProjectionDocument;
+  readonly titleBlock?: DrawingTitleBlock;
+  readonly dimensions?: readonly DrawingDimension[];
+  readonly centerlines?: readonly DrawingCenterline[];
+  readonly sectionHatches?: readonly DrawingSectionHatch[];
+  readonly bom?: readonly DrawingBomRow[];
+}
+
+export interface SheetLayoutOptions {
+  /** Standard ISO/ANSI sheet name or custom `{ widthMm, heightMm }`. Default: `'A3'`. */
+  readonly sheet?: SheetSize;
+  /** Default: `'landscape'`. */
+  readonly orientation?: SheetOrientation;
+  /** Outer page margin in mm. Default: `10`. */
+  readonly marginMm?: number;
+  /** Uniform scale override (e.g. `1`, `0.5`, `2`) or `'auto'` to pick the largest standard scale. Default: `'auto'`. */
+  readonly scale?: number | 'auto';
+  /** Projection convention for view ordering and ISO 128 symbol. Default: `'third-angle'`. */
+  readonly projectionAngle?: DrawingProjectionAngle;
+  /** Draw sheet border frame. Default: `true`. */
+  readonly border?: boolean;
+  /** Draw ISO/ANSI title block in bottom-right corner. Default: `true`. */
+  readonly titleBlock?: DrawingTitleBlock | boolean;
+  /** Optional BOM rows rendered above the title block. */
+  readonly bom?: readonly DrawingBomRow[];
+  /** Draw view title captions under each view cell. Default: `true`. */
+  readonly viewLabels?: boolean;
+  /** Draw thin cell frame dividers between views. Default: `false`. */
+  readonly frameCells?: boolean;
+}
+
+export interface SheetRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface SheetViewPlacement {
+  readonly id: string;
+  readonly label: string;
+  readonly cell: SheetRect;
+  readonly scale: number;
+  /** Sheet X (mm) corresponding to model X = 0. */
+  readonly originX: number;
+  /** Sheet Y (mm) corresponding to model Y = 0. */
+  readonly originY: number;
+  readonly projection: BrepProjection;
+  readonly fills?: readonly ProjectedFill[];
+}
+
+export interface SheetLayout {
+  readonly sheetWidthMm: number;
+  readonly sheetHeightMm: number;
+  readonly marginMm: number;
+  readonly borderRect: SheetRect;
+  readonly titleBlockRect: SheetRect | null;
+  readonly bomRect: SheetRect | null;
+  readonly drawingRect: SheetRect;
+  readonly scale: number;
+  readonly scaleLabel: string;
+  readonly projectionAngle: DrawingProjectionAngle;
+  readonly views: readonly SheetViewPlacement[];
+}
+
+export interface ResolvedSheetInput {
+  readonly projection: ProjectionDocument;
+  readonly titleBlock: DrawingTitleBlock | null;
+  readonly dimensions: readonly DrawingDimension[];
+  readonly centerlines: readonly DrawingCenterline[];
+  readonly sectionHatches: readonly DrawingSectionHatch[];
+  readonly bom: readonly DrawingBomRow[];
+}
+
+export function isDrawingSheetInput(
+  input: ProjectionDocument | DrawingSheetInput,
+): input is DrawingSheetInput {
+  return 'projection' in input && input.projection !== undefined;
+}
+
+export function resolveSheetInput(
+  input: ProjectionDocument | DrawingSheetInput,
+  options?: {
+    readonly titleBlock?: DrawingTitleBlock | boolean;
+    readonly dimensions?: readonly DrawingDimension[];
+    readonly centerlines?: readonly DrawingCenterline[];
+    readonly sectionHatches?: readonly DrawingSectionHatch[];
+    readonly bom?: readonly DrawingBomRow[];
+    readonly projectionAngle?: DrawingProjectionAngle;
+  },
+): ResolvedSheetInput {
+  const baseDoc = isDrawingSheetInput(input) ? input.projection : input;
+  const inputTb = isDrawingSheetInput(input) ? input.titleBlock : undefined;
+  const optTb = options?.titleBlock;
+  let titleBlock: DrawingTitleBlock | null;
+  if (optTb === false) {
+    titleBlock = null;
+  } else {
+    const merged: DrawingTitleBlock = {
+      ...(inputTb ?? {}),
+      ...(typeof optTb === 'object' && optTb !== null ? optTb : {}),
+      ...(options?.projectionAngle !== undefined ? { projectionAngle: options.projectionAngle } : {}),
+    };
+    titleBlock = merged;
+  }
+  const dimensions = [
+    ...(isDrawingSheetInput(input) && input.dimensions ? input.dimensions : []),
+    ...(options?.dimensions ?? []),
+  ];
+  const centerlines = [
+    ...(isDrawingSheetInput(input) && input.centerlines ? input.centerlines : []),
+    ...(options?.centerlines ?? []),
+  ];
+  const sectionHatches = [
+    ...(isDrawingSheetInput(input) && input.sectionHatches ? input.sectionHatches : []),
+    ...(options?.sectionHatches ?? []),
+  ];
+  const bom = [
+    ...(isDrawingSheetInput(input) && input.bom ? input.bom : []),
+    ...(options?.bom ?? []),
+  ];
+  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom };
+}
+
+export function resolveSheetSizeMm(
+  sheet: SheetSize = 'A3',
+  orientation: SheetOrientation = 'landscape',
+): SheetDimensionsMm {
+  let w: number;
+  let h: number;
+  if (typeof sheet === 'string') {
+    const preset = SHEET_SIZES_MM[sheet];
+    if (!preset) {
+      throw new Error(`Unknown sheet size "${sheet}".`);
+    }
+    w = preset.widthMm;
+    h = preset.heightMm;
+  } else {
+    w = sheet.widthMm;
+    h = sheet.heightMm;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 50 || h < 50 || w > 5000 || h > 5000) {
+      throw new Error(`Custom sheet dimensions must be finite numbers in [50, 5000] mm (got ${w} x ${h}).`);
+    }
+  }
+  if (orientation === 'portrait' && w > h) return { widthMm: h, heightMm: w };
+  if (orientation === 'landscape' && h > w) return { widthMm: h, heightMm: w };
+  return { widthMm: w, heightMm: h };
+}
+
+export function formatScaleLabel(scale: number): string {
+  if (!Number.isFinite(scale) || scale <= 0) return '1:1';
+  if (scale >= 1) {
+    const rounded = Math.round(scale * 100) / 100;
+    return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(2).replace(/\.?0+$/, '')}:1`;
+  }
+  const inv = 1 / scale;
+  const rounded = Math.round(inv * 100) / 100;
+  return `1:${Number.isInteger(rounded) ? rounded : rounded.toFixed(2).replace(/\.?0+$/, '')}`;
+}
+
+function orderViewsForSheet(
+  views: readonly ProjectionView[],
+  projectionAngle: DrawingProjectionAngle,
+): readonly ProjectionView[] {
+  if (views.length !== 4) return views;
+  if (!views.every(v => FOUR_VIEW_KEY_SET.has(v.id))) return views;
+  const byId = new Map(views.map(v => [v.id, v]));
+  const order = projectionAngle === 'first-angle' ? FIRST_ANGLE_FOUR_IDS : THIRD_ANGLE_FOUR_IDS;
+  return order.map(id => byId.get(id)!);
+}
+
+function pickStandardScale(rawScale: number): number {
+  if (!Number.isFinite(rawScale) || rawScale <= 0) return 1;
+  for (const s of STANDARD_SCALES) {
+    if (s <= rawScale * 1.0001) return s;
+  }
+  return rawScale;
+}
+
+/**
+ * Compute deterministic, Y-up (bottom-left origin, mm) multi-view drawing sheet placements shared
+ * identically by both `/pdf` and `/dxf` exporters.
+ */
+export function computeSheetLayout(
+  doc: ProjectionDocument,
+  options: SheetLayoutOptions = {},
+): SheetLayout {
+  if (!doc.views.length || doc.views.length > 6) {
+    throw new Error('Drawing sheet supports 1 to 6 projected views.');
+  }
+  const { widthMm: sheetWidthMm, heightMm: sheetHeightMm } = resolveSheetSizeMm(
+    options.sheet ?? 'A3',
+    options.orientation ?? 'landscape',
+  );
+  const marginMm = options.marginMm ?? 10;
+  if (!Number.isFinite(marginMm) || marginMm < 0 || marginMm * 2 >= Math.min(sheetWidthMm, sheetHeightMm) - 20) {
+    throw new Error(`Invalid sheet margin ${marginMm} mm for ${sheetWidthMm} x ${sheetHeightMm} mm sheet.`);
+  }
+  const borderRect: SheetRect = {
+    x: marginMm,
+    y: marginMm,
+    width: sheetWidthMm - 2 * marginMm,
+    height: sheetHeightMm - 2 * marginMm,
+  };
+
+  const hasTitleBlock = options.titleBlock !== false;
+  const tbWidth = Math.min(140, borderRect.width * 0.55);
+  const tbHeight = Math.min(34, borderRect.height * 0.22);
+  const titleBlockRect: SheetRect | null = hasTitleBlock
+    ? {
+        x: borderRect.x + borderRect.width - tbWidth,
+        y: borderRect.y,
+        width: tbWidth,
+        height: tbHeight,
+      }
+    : null;
+
+  const bomRows = options.bom ?? [];
+  const bomRowH = 5.5;
+  const bomHeaderH = 6.5;
+  const bomHeight = bomRows.length > 0 ? bomHeaderH + bomRows.length * bomRowH : 0;
+  const bomRect: SheetRect | null =
+    bomRows.length > 0
+      ? {
+          x: borderRect.x + borderRect.width - tbWidth,
+          y: (titleBlockRect ? titleBlockRect.y + titleBlockRect.height : borderRect.y) + 2,
+          width: tbWidth,
+          height: bomHeight,
+        }
+      : null;
+
+  const bottomReserve = titleBlockRect ? titleBlockRect.height + 4 : 4;
+  const drawingRect: SheetRect = {
+    x: borderRect.x + 6,
+    y: borderRect.y + bottomReserve,
+    width: borderRect.width - 12,
+    height: Math.max(20, borderRect.height - bottomReserve - 6),
+  };
+
+  const projectionAngle: DrawingProjectionAngle =
+    options.projectionAngle ??
+    (typeof options.titleBlock === 'object' && options.titleBlock !== null
+      ? options.titleBlock.projectionAngle
+      : undefined) ??
+    'third-angle';
+
+  const ordered = orderViewsForSheet(doc.views, projectionAngle);
+  const cols = ordered.length === 1 ? 1 : ordered.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(ordered.length / cols);
+  const cellGap = 6;
+  const cw = (drawingRect.width - (cols - 1) * cellGap) / cols;
+  const ch = (drawingRect.height - (rows - 1) * cellGap) / rows;
+  const labelReserve = options.viewLabels === false ? 3 : 9;
+  const pad = Math.min(8, Math.min(cw, ch) * 0.08);
+  const usableW = Math.max(10, cw - 2 * pad);
+  const usableH = Math.max(10, ch - pad - labelReserve);
+
+  let maxFittingScale = Infinity;
+  for (const v of ordered) {
+    const { min, max } = v.projection;
+    if (![min[0], min[1], max[0], max[1]].every(Number.isFinite) || max[0] < min[0] || max[1] < min[1]) {
+      throw new Error(`View "${v.id}" has invalid projection bounds.`);
+    }
+    const dx = Math.max(1e-6, max[0] - min[0]);
+    const dy = Math.max(1e-6, max[1] - min[1]);
+    const fit = Math.min(usableW / dx, usableH / dy);
+    if (fit < maxFittingScale) maxFittingScale = fit;
+  }
+
+  let scale: number;
+  if (typeof options.scale === 'number') {
+    if (!Number.isFinite(options.scale) || options.scale <= 0) {
+      throw new Error(`Drawing scale must be a finite positive number (got ${options.scale}).`);
+    }
+    scale = options.scale;
+  } else {
+    scale = pickStandardScale(maxFittingScale);
+  }
+
+  const views: SheetViewPlacement[] = ordered.map((v, i) => {
+    const col = i % cols;
+    const rowFromTop = Math.floor(i / cols);
+    const cellX = drawingRect.x + col * (cw + cellGap);
+    // Top row has highest Y in bottom-left Y-up coordinates
+    const cellY = drawingRect.y + (rows - 1 - rowFromTop) * (ch + cellGap);
+    const { min, max } = v.projection;
+    const dx = max[0] - min[0];
+    const dy = max[1] - min[1];
+    const contentY = cellY + labelReserve;
+    const contentH = ch - labelReserve - pad;
+    const originX = cellX + pad + (usableW - dx * scale) / 2 - min[0] * scale;
+    const originY = contentY + (contentH - dy * scale) / 2 - min[1] * scale;
+    const label = DEFAULT_SHEET_VIEW_LABELS[v.id] ?? v.id.toUpperCase();
+    return {
+      id: v.id,
+      label,
+      cell: { x: cellX, y: cellY, width: cw, height: ch },
+      scale,
+      originX,
+      originY,
+      projection: v.projection,
+      ...(v.fills !== undefined ? { fills: v.fills } : {}),
+    };
+  });
+
+  const explicitLabel =
+    typeof options.titleBlock === 'object' && options.titleBlock?.scaleLabel
+      ? options.titleBlock.scaleLabel
+      : undefined;
+
+  return {
+    sheetWidthMm,
+    sheetHeightMm,
+    marginMm,
+    borderRect,
+    titleBlockRect,
+    bomRect,
+    drawingRect,
+    scale,
+    scaleLabel: explicitLabel ?? formatScaleLabel(scale),
+    projectionAngle,
+    views,
+  };
+}
+
+/** Transform a 2D point from view model coordinates (mm) into sheet coordinates (mm, Y-up). */
+export function transformViewPoint(
+  view: SheetViewPlacement,
+  p: readonly [number, number],
+): [number, number] {
+  return [view.originX + p[0] * view.scale, view.originY + p[1] * view.scale];
+}
+
+/**
+ * Automatically detect full or near-circular projected arcs in a view and emit orthogonal
+ * crosshair centerlines extending 15% beyond the circle radius (model space coordinates).
+ */
+export function detectAutoCenterlines(projection: BrepProjection): DrawingCenterline[] {
+  const seen: { cx: number; cy: number; r: number }[] = [];
+  const out: DrawingCenterline[] = [];
+
+  const considerArc = (c: ProjectedCurve) => {
+    if (c.kind !== 'arc') return;
+    const ru = Math.hypot(c.u[0], c.u[1]);
+    const rv = Math.hypot(c.v[0], c.v[1]);
+    if (!(ru > 1e-4 && rv > 1e-4)) return;
+    // Only true circular holes/bosses in orthographic views (u and v perpendicular & equal length)
+    const dotUV = Math.abs(c.u[0] * c.v[0] + c.u[1] * c.v[1]);
+    if (Math.abs(ru - rv) > 1e-3 * Math.max(ru, rv) || dotUV > 1e-3 * ru * rv) return;
+    if (Math.abs(c.t1 - c.t0) < Math.PI * 0.45) return;
+    const r = 0.5 * (ru + rv);
+    const cx = c.center[0];
+    const cy = c.center[1];
+    for (const prev of seen) {
+      if (Math.hypot(prev.cx - cx, prev.cy - cy) <= Math.max(0.25, 0.05 * Math.min(prev.r, r))) {
+        if (r > prev.r) prev.r = r;
+        return;
+      }
+    }
+    seen.push({ cx, cy, r });
+  };
+
+  for (const edge of projection.edges) {
+    for (const piece of edge.pieces) {
+      if (piece.ink !== false && piece.visible) considerArc(piece.curve);
+    }
+  }
+
+  for (const { cx, cy, r } of seen) {
+    const ext = r * 1.2;
+    out.push({ a: [cx - ext, cy], b: [cx + ext, cy] });
+    out.push({ a: [cx, cy - ext], b: [cx, cy + ext] });
+  }
+  return out;
+}
+
+export interface ProjectionSymbolGeometry {
+  readonly trapezoid: readonly (readonly [number, number])[];
+  readonly outerCircle: { readonly cx: number; readonly cy: number; readonly r: number };
+  readonly innerCircle: { readonly cx: number; readonly cy: number; readonly r: number };
+  readonly centerlines: readonly (readonly [readonly [number, number], readonly [number, number]])[];
+}
+
+/**
+ * Exact ISO 128-30 projection angle symbol primitives placed inside `rect` (mm, Y-up).
+ * Third-angle: concentric circles on the left, truncated cone on the right.
+ * First-angle: truncated cone on the left, concentric circles on the right.
+ */
+export function projectionSymbolGeometry(
+  rect: SheetRect,
+  angle: DrawingProjectionAngle,
+): ProjectionSymbolGeometry {
+  const cy = rect.y + rect.height / 2;
+  const rOuter = Math.min(rect.height * 0.34, rect.width * 0.14);
+  const rInner = rOuter * 0.52;
+  const trapLen = rOuter * 2.1;
+  const gap = rOuter * 0.85;
+  const totalW = 2 * rOuter + gap + trapLen;
+  const startX = rect.x + (rect.width - totalW) / 2;
+
+  const isThird = angle === 'third-angle';
+  const circleCx = isThird ? startX + rOuter : startX + trapLen + gap + rOuter;
+  const trapLeftX = isThird ? startX + 2 * rOuter + gap : startX;
+  const trapRightX = trapLeftX + trapLen;
+  // Smaller end faces the circle (ISO 128-30)
+  const leftHalfH = isThird ? rInner : rOuter;
+  const rightHalfH = isThird ? rOuter : rInner;
+
+  const trapezoid: readonly (readonly [number, number])[] = [
+    [trapLeftX, cy - leftHalfH],
+    [trapRightX, cy - rightHalfH],
+    [trapRightX, cy + rightHalfH],
+    [trapLeftX, cy + leftHalfH],
+  ];
+
+  const cExt = rOuter * 1.3;
+  const centerlines: readonly (readonly [readonly [number, number], readonly [number, number]])[] = [
+    [
+      [startX - rOuter * 0.25, cy],
+      [startX + totalW + rOuter * 0.25, cy],
+    ],
+    [
+      [circleCx, cy - cExt],
+      [circleCx, cy + cExt],
+    ],
+  ];
+
+  return {
+    trapezoid,
+    outerCircle: { cx: circleCx, cy, r: rOuter },
+    innerCircle: { cx: circleCx, cy, r: rInner },
+    centerlines,
+  };
+}

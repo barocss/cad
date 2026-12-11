@@ -1,0 +1,358 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { evaluateCadPart, parseDxf } from '@barocss/cad';
+import { projectBreps, projectFourViews, projectSixViews } from '../src/index.js';
+import {
+  PDF_WRITER_VERSION,
+  SHEET_SIZES_MM,
+  STANDARD_SCALES,
+  formatScaleLabel,
+  renderPdf,
+  renderPdfBytes,
+  type DrawingSheetInput,
+} from '../src/pdf.js';
+import {
+  DXF_DRAWING_EXPORTER_VERSION,
+  DRAWING_DXF_LAYER_NAMES,
+  DRAWING_DXF_LAYERS,
+  DRAWING_DXF_LINETYPES,
+  exportDrawingDxf,
+  type DrawingDxfLayerName,
+} from '../src/dxf.js';
+
+function makeBracketPart() {
+  const part = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'outline', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+      { id: 'plate', kind: 'extrude', sketch: 'outline', height: 10 },
+      { id: 'bore-a', kind: 'hole', target: 'plate', center: [20, 25], radius: 6 },
+      { id: 'bore-b', kind: 'hole', target: 'bore-a', center: [60, 25], radius: 8 },
+    ],
+  });
+  return part.outputs.map(o => o.brep);
+}
+
+/** Verify PDF 1.4 binary header, xref byte offsets, trailer, startxref, and zero NaN/Infinity. */
+function assertValidPdf14(bytes: Uint8Array, text: string): void {
+  assert.ok(bytes instanceof Uint8Array && bytes.byteLength > 200);
+  assert.ok(text.startsWith('%PDF-1.4\n'), 'PDF must start with %PDF-1.4 header');
+  assert.ok(text.endsWith('%%EOF\n'), 'PDF must end with %%EOF');
+  assert.equal(/\b(?:NaN|Infinity|-Infinity)\b/.test(text), false, 'PDF must contain zero NaN/Infinity');
+
+  const startxrefMatch = /startxref\n(\d+)\n%%EOF\n$/.exec(text);
+  assert.ok(startxrefMatch, 'PDF must contain startxref offset');
+  const xrefPos = Number(startxrefMatch[1]);
+  const decoder = new TextDecoder('latin1');
+  const atXref = decoder.decode(bytes.subarray(xrefPos, xrefPos + 5));
+  assert.equal(atXref, 'xref\n', `startxref offset ${xrefPos} must point directly to xref table`);
+
+  const xrefBlock = decoder.decode(bytes.subarray(xrefPos)).split('trailer\n')[0];
+  const lines = xrefBlock.replace(/\n$/, '').split('\n');
+  assert.equal(lines[0], 'xref');
+  const [, countStr] = lines[1].split(' ');
+  const objCount = Number(countStr);
+  assert.equal(lines.length, objCount + 2);
+  assert.equal(lines[2], '0000000000 65535 f ');
+
+  for (let id = 1; id < objCount; id++) {
+    const entry = lines[2 + id];
+    assert.match(entry, /^\d{10} 00000 n $/, `xref entry ${id} must be 20-byte PDF 1.4 format`);
+    const objOffset = Number(entry.slice(0, 10));
+    const header = decoder.decode(bytes.subarray(objOffset, objOffset + 16));
+    assert.ok(header.startsWith(`${id} 0 obj\n`), `xref offset for object ${id} must point to "${id} 0 obj"`);
+  }
+}
+
+test('Issue #3360: @barocss/cad-projection/pdf produces valid, deterministic PDF 1.4 four-view engineering sheets', () => {
+  const breps = makeBracketPart();
+  const four = projectFourViews(breps, { fills: [{ bodyIndex: 0, color: '#dbeafe' }] });
+
+  const sheetInput: DrawingSheetInput = {
+    projection: four,
+    titleBlock: {
+      title: 'Mounting Plate Ø16 & Ø12 (±0.1°)',
+      partNumber: 'BCS-PLT-100',
+      revision: 'B',
+      author: 'BaroCSS SDK',
+      date: '2026-12-11',
+      material: 'AL 6061-T6',
+      massGrams: 82.4,
+      organization: 'BaroCSS Labs',
+      units: 'mm',
+      sheet: '1/1',
+      projectionAngle: 'third-angle',
+    },
+    dimensions: [
+      { kind: 'linear', viewId: 'top', p1: [0, 0], p2: [80, 0], axis: 'horizontal', offset: -12 },
+      { kind: 'linear', viewId: 'top', p1: [0, 0], p2: [0, 50], axis: 'vertical', offset: -12 },
+      { kind: 'diameter', viewId: 'top', center: [60, 25], radius: 8, angleDeg: 45 },
+      { kind: 'radius', viewId: 'top', center: [20, 25], radius: 6, angleDeg: 135 },
+    ],
+    sectionHatches: [
+      {
+        viewId: 'front',
+        loops: [[[0, 0], [80, 0], [80, 10], [0, 10]]],
+        angleDeg: 45,
+        spacingMm: 2.5,
+      },
+    ],
+    bom: [
+      { item: 1, partNumber: 'BCS-PLT-100', description: 'Mounting Plate', material: '6061-T6', quantity: 2, massGrams: 82.4 },
+      { item: 2, partNumber: 'ISO-4762-M6', description: 'Socket Head Cap Screw', material: 'A2-70', quantity: 4, massGrams: 6.2 },
+    ],
+  };
+
+  const resA = renderPdf(sheetInput, { sheet: 'A3', hiddenLines: true, frameCells: true });
+  const resB = renderPdf(sheetInput, { sheet: 'A3', hiddenLines: true, frameCells: true });
+
+  assert.equal(resA.contract, PDF_WRITER_VERSION);
+  assert.equal(resA.viewCount, 4);
+  assert.equal(resA.widthMm, 420);
+  assert.equal(resA.heightMm, 297);
+  assert.ok(Math.abs(resA.widthPt - (420 * 72) / 25.4) < 1e-6);
+  assert.ok(Math.abs(resA.heightPt - (297 * 72) / 25.4) < 1e-6);
+  assertValidPdf14(resA.bytes, resA.text);
+
+  // Byte-for-byte determinism across repeated runs
+  assert.deepEqual(resA.bytes, resB.bytes);
+  assert.deepEqual(renderPdfBytes(sheetInput, { sheet: 'A3', hiddenLines: true, frameCells: true }), resA.bytes);
+
+  // Verify stroke dash patterns, cubic Bezier curves, title block, WinAnsi symbols, and BOM
+  assert.ok(resA.text.includes('[4 3] 0 d'), 'hidden line dash pattern must be emitted');
+  assert.ok(resA.text.includes('[8 2 1.5 2] 0 d'), 'centerline dash-dot pattern must be emitted');
+  assert.ok(resA.text.includes(' c\n') || resA.text.includes(' c '), 'circular/elliptical arcs must use cubic Bezier operators');
+  assert.ok(resA.text.includes('(THIRD ANGLE)'), 'ISO 128 third-angle label must be present');
+  assert.ok(resA.text.includes('\\33016'), 'diameter Ø symbol must be WinAnsi encoded');
+  assert.ok(resA.text.includes('\\2610.1\\260'), '± and ° symbols must be WinAnsi encoded');
+  assert.ok(resA.text.includes('(BCS-PLT-100)'), 'part number must appear in title block & BOM');
+  assert.ok(resA.text.includes('(BaroCSS Labs)'), 'organization must appear in title block');
+  assert.ok(resA.text.includes('(82.4 g)'), 'mass must appear in title block');
+  assert.ok(resA.text.includes('(ISO-4762-M6)'), 'BOM row must be rendered');
+  assert.ok(resA.stats.visiblePaths > 20);
+  assert.ok(resA.stats.hiddenPaths > 0);
+  assert.ok(resA.stats.centerlinePaths >= 4, 'auto circular crosshairs must be emitted');
+  assert.equal(resA.stats.dimensionCount, 4);
+  assert.ok(resA.stats.hatchLines > 5);
+  assert.ok(resA.stats.fillPolygons > 0);
+  assert.equal(resA.stats.bomRows, 2);
+});
+
+test('Issue #3360: PDF supports ISO A4/ANSI sizes, portrait/landscape, first-angle, and 6-view sheets', () => {
+  const breps = makeBracketPart();
+  const six = projectSixViews(breps);
+  const a4Portrait = renderPdf(six, {
+    sheet: 'A4',
+    orientation: 'portrait',
+    projectionAngle: 'first-angle',
+  });
+  assertValidPdf14(a4Portrait.bytes, a4Portrait.text);
+  assert.equal(a4Portrait.widthMm, 210);
+  assert.equal(a4Portrait.heightMm, 297);
+  assert.equal(a4Portrait.viewCount, 6);
+  assert.ok(a4Portrait.text.includes('(FIRST ANGLE)'));
+
+  const ansiB = renderPdf(projectBreps(breps, { view: 'top' }), {
+    sheet: 'ANSI-B',
+    scale: 1,
+    titleBlock: false,
+  });
+  assertValidPdf14(ansiB.bytes, ansiB.text);
+  assert.equal(ansiB.widthMm, SHEET_SIZES_MM['ANSI-B'].widthMm);
+  assert.equal(ansiB.heightMm, SHEET_SIZES_MM['ANSI-B'].heightMm);
+  assert.equal(ansiB.scaleLabel, '1:1');
+  assert.equal(formatScaleLabel(0.5), '1:2');
+  assert.equal(formatScaleLabel(2), '2:1');
+  assert.ok(Object.isFrozen(SHEET_SIZES_MM));
+  assert.ok(Object.isFrozen(STANDARD_SCALES));
+});
+
+test('Issue #3360: @barocss/cad-projection/dxf exports AC1015 layered drawing that roundtrips via parseDxf', () => {
+  const breps = makeBracketPart();
+  const four = projectFourViews(breps);
+
+  const sheetInput: DrawingSheetInput = {
+    projection: four,
+    titleBlock: {
+      title: 'Mounting Plate',
+      partNumber: 'BCS-PLT-100',
+      revision: 'A',
+      material: 'AL 6061',
+      massGrams: 82.4,
+      organization: 'BaroCSS Labs',
+      date: '2026-12-11',
+    },
+    dimensions: [
+      { kind: 'linear', viewId: 'top', p1: [0, 0], p2: [80, 0], axis: 'horizontal', offset: -10 },
+      { kind: 'diameter', viewId: 'top', center: [60, 25], radius: 8 },
+    ],
+    sectionHatches: [
+      {
+        viewId: 'front',
+        loops: [[[0, 0], [80, 0], [80, 10], [0, 10]]],
+        angleDeg: 45,
+        spacingMm: 2.5,
+      },
+    ],
+    bom: [
+      { item: 1, partNumber: 'BCS-PLT-100', description: 'Plate', quantity: 1, massGrams: 82.4 },
+    ],
+  };
+
+  const dxfA = exportDrawingDxf(sheetInput, { sheet: 'A3', version: 'AC1015' });
+  const dxfB = exportDrawingDxf(sheetInput, { sheet: 'A3', version: 'AC1015' });
+
+  assert.equal(dxfA.contract, DXF_DRAWING_EXPORTER_VERSION);
+  assert.equal(dxfA.version, 'AC1015');
+  assert.equal(dxfA.text, dxfB.text, 'DXF output must be deterministic');
+  assert.deepEqual(dxfA.bytes, dxfB.bytes);
+  assert.ok(Object.isFrozen(DRAWING_DXF_LAYER_NAMES));
+  assert.ok(Object.isFrozen(DRAWING_DXF_LAYERS));
+  assert.ok(Object.isFrozen(DRAWING_DXF_LINETYPES));
+
+  // Every canonical CAD layer must be populated
+  for (const layer of DRAWING_DXF_LAYER_NAMES) {
+    assert.ok(dxfA.layerCounts[layer] > 0, `expected entities on layer ${layer}, got ${dxfA.layerCounts[layer]}`);
+  }
+
+  // Roundtrip parse via @barocss/cad parseDxf (strict mode!)
+  const parsed = parseDxf(dxfA.text, { strict: true });
+  assert.equal(parsed.warnings.length, 0, `unexpected parseDxf warnings: ${JSON.stringify(parsed.warnings)}`);
+  assert.equal(parsed.report.acadVersion, 'AC1015');
+  assert.equal(parsed.report.units, 'mm');
+
+  // Verify every canonical layer exists in parsed layer table and entity counts match
+  const parsedLayerNames = new Set((parsed.document.layers ?? []).map(l => l.name));
+  for (const layer of DRAWING_DXF_LAYER_NAMES) {
+    assert.ok(parsedLayerNames.has(layer), `parsed DXF missing layer ${layer}`);
+  }
+  const parsedCounts: Record<DrawingDxfLayerName, number> = {
+    VISIBLE: 0,
+    HIDDEN: 0,
+    CENTER: 0,
+    DIM: 0,
+    SECTION_HATCH: 0,
+    BORDER: 0,
+  };
+  for (const e of parsed.document.entities) {
+    const layer = e.layer as DrawingDxfLayerName | undefined;
+    if (layer && layer in parsedCounts) parsedCounts[layer]++;
+  }
+  assert.deepEqual(parsedCounts, dxfA.layerCounts, 'roundtrip parsed entity counts per layer must match exported counts');
+
+  // Verify sheet bounding box parity (within border margin)
+  assert.ok(parsed.report.extents);
+  assert.ok(Math.abs(parsed.report.extents.min[0] - 10) < 1e-4);
+  assert.ok(Math.abs(parsed.report.extents.min[1] - 10) < 1e-4);
+  assert.ok(Math.abs(parsed.report.extents.max[0] - 410) < 1e-4);
+  assert.ok(Math.abs(parsed.report.extents.max[1] - 287) < 1e-4);
+});
+
+test('Issue #3360: DXF R12 (AC1009) and 1:1 model mode roundtrip cleanly with exact model bounding box', () => {
+  const breps = makeBracketPart();
+  const topView = projectBreps(breps, { view: 'top' });
+
+  // 1:1 model mode (CNC/CAM workflow)
+  const modelDxf = exportDrawingDxf(topView, {
+    mode: 'model',
+    version: 'AC1015',
+    hiddenLines: false,
+    autoCenterlines: false,
+  });
+  assert.equal(modelDxf.scale, 1);
+  assert.equal(modelDxf.layerCounts.BORDER, 0);
+  assert.ok(modelDxf.layerCounts.VISIBLE > 0);
+  const parsedModel = parseDxf(modelDxf.text, { strict: true });
+  assert.ok(parsedModel.report.extents);
+  const extW = parsedModel.report.extents.max[0] - parsedModel.report.extents.min[0];
+  const extH = parsedModel.report.extents.max[1] - parsedModel.report.extents.min[1];
+  assert.ok(Math.abs(extW - 80) < 1e-3, `expected 80 mm model width, got ${extW}`);
+  assert.ok(Math.abs(extH - 50) < 1e-3, `expected 50 mm model height, got ${extH}`);
+
+  // DXF R12 (AC1009) four-view with isometric ellipses -> polyline approximation
+  const four = projectFourViews(breps);
+  const r12 = exportDrawingDxf(
+    {
+      projection: four,
+      sectionHatches: [
+        { viewId: 'front', loops: [[[0, 0], [80, 0], [80, 10], [0, 10]]], angleDeg: 45, spacingMm: 3 },
+      ],
+    },
+    { version: 'AC1009', sheet: 'A3', r12ChordTolerance: 0.05 },
+  );
+  assert.equal(r12.version, 'AC1009');
+  assert.ok(r12.report.r12);
+  const parsedR12 = parseDxf(r12.text, { strict: true });
+  assert.equal(parsedR12.report.acadVersion, 'AC1009');
+  assert.ok(parsedR12.document.entities.length > 30);
+});
+
+test('Issue #3360: toggleable title block metadata (partNumber, material, mass, author, organization, scale, projection)', () => {
+  const breps = makeBracketPart();
+  const topView = projectBreps(breps, { view: 'top' });
+
+  const fullPdf = renderPdf(topView, {
+    titleBlock: {
+      title: 'Bracket Plate',
+      partNumber: 'PN-42',
+      material: 'Ti-6Al-4V',
+      massGrams: 142.5,
+      author: 'J. Park',
+      organization: 'BaroCSS Labs',
+    },
+  });
+  assertValidPdf14(fullPdf.bytes, fullPdf.text);
+  assert.ok(fullPdf.text.includes('(BaroCSS Labs)'));
+  assert.ok(fullPdf.text.includes('(142.5 g)'));
+  assert.ok(fullPdf.text.includes('(THIRD ANGLE)'));
+
+  const strippedOpts = {
+    titleBlock: {
+      title: 'Minimal Sheet',
+      partNumber: 'PN-42',
+      material: 'Ti-6Al-4V',
+      massGrams: 142.5,
+      author: 'J. Park',
+      organization: 'BaroCSS Labs',
+      fields: {
+        partNumber: false,
+        material: false,
+        mass: false,
+        author: false,
+        organization: false,
+        scale: false,
+        projection: false,
+      },
+    },
+  };
+  const strippedPdf = renderPdf(topView, strippedOpts);
+  assertValidPdf14(strippedPdf.bytes, strippedPdf.text);
+  assert.equal(strippedPdf.text.includes('(BaroCSS Labs)'), false);
+  assert.equal(strippedPdf.text.includes('(142.5 g)'), false);
+  assert.equal(strippedPdf.text.includes('(THIRD ANGLE)'), false);
+  assert.equal(strippedPdf.text.includes('(DRAWN BY)'), false);
+
+  const strippedDxf = exportDrawingDxf(topView, strippedOpts);
+  assert.equal(strippedDxf.text.includes('BaroCSS Labs'), false);
+  assert.equal(strippedDxf.text.includes('142.5 g'), false);
+  assert.equal(strippedDxf.text.includes('THIRD ANGLE'), false);
+  const parsed = parseDxf(strippedDxf.text, { strict: true });
+  assert.equal(parsed.warnings.length, 0);
+});
+
+test('Issue #3360: pdf.ts, dxf.ts, and sheet-layout.ts contain zero node:* imports (browser/Worker safe)', () => {
+  const srcDir = resolve(process.cwd(), 'src');
+  for (const file of ['sheet-layout.ts', 'pdf.ts', 'dxf.ts']) {
+    const content = readFileSync(resolve(srcDir, file), 'utf8');
+    assert.equal(
+      /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/.test(content),
+      false,
+      `${file} must not import node:*`,
+    );
+  }
+});
