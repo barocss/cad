@@ -868,16 +868,31 @@ export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {
 
   const nU = surface.controlPoints.length;
   const nV = surface.controlPoints[0].length;
-  const orig = surface.controlPoints;
+  const worldOrig = surface.controlPoints;
+  // Centroid-shift before fairing iterations so thin-plate smoothing is exact far from the world origin.
+  let cx = 0, cy = 0, cz = 0;
+  const totalPts = nU * nV;
+  for (let i = 0; i < nU; i++) {
+    for (let j = 0; j < nV; j++) {
+      const p = worldOrig[i][j];
+      cx += p[0];
+      cy += p[1];
+      cz += p[2];
+    }
+  }
+  const centroid: Point = [cx / totalPts, cy / totalPts, cz / totalPts];
+  const orig: Point[][] = Array.from({ length: nU }, (_, i) =>
+    Array.from({ length: nV }, (_, j) => sub(worldOrig[i][j], centroid)),
+  );
   let cur: Point[][] = Array.from({ length: nU }, (_, i) =>
-    Array.from({ length: nV }, (_, j) => [...orig[i][j]] as Point),
+    Array.from({ length: nV }, (_, j) => [orig[i][j][0], orig[i][j][1], orig[i][j][2]] as Point),
   );
 
   const energyBefore = discreteBendingEnergy(cur);
 
   for (let it = 0; it < iters; it++) {
     const next: Point[][] = Array.from({ length: nU }, (_, i) =>
-      Array.from({ length: nV }, (_, j) => [...cur[i][j]] as Point),
+      Array.from({ length: nV }, (_, j) => [cur[i][j][0], cur[i][j][1], cur[i][j][2]] as Point),
     );
     for (let i = lockRings; i < nU - lockRings; i++) {
       for (let j = lockRings; j < nV - lockRings; j++) {
@@ -909,7 +924,17 @@ export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {
     }
   }
 
-  const faired: Surface = { ...surface, controlPoints: cur };
+  const worldCur: Point[][] = Array.from({ length: nU }, (_, i) =>
+    Array.from({ length: nV }, (_, j) => {
+      const locked = i < lockRings || i >= nU - lockRings || j < lockRings || j >= nV - lockRings;
+      if (locked) {
+        const p = worldOrig[i][j];
+        return [p[0], p[1], p[2]] as Point;
+      }
+      return add(cur[i][j], centroid);
+    }),
+  );
+  const faired: Surface = { ...surface, controlPoints: worldCur };
   validateSurface(faired);
   const energyAfter = discreteBendingEnergy(cur);
   const energyReductionPct = energyBefore > 1e-12 ? ((energyBefore - energyAfter) / energyBefore) * 100 : 0;

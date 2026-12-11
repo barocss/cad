@@ -132,10 +132,10 @@ export function fitSetbackG1Patch(
       return out;
     };
 
-    // 1. High-weight boundary positions + exact corners.
+    // 1. High-weight boundary positions + exact corners (centroid-shifted for far-from-origin invariance).
     for (const s of bSamples) {
       const w = s.isCorner ? 900 : 450;
-      addRow(evalRow(s.u, s.v, 0, 0), w, s.pt[0], s.pt[1], s.pt[2]);
+      addRow(evalRow(s.u, s.v, 0, 0), w, s.pt[0] - center[0], s.pt[1] - center[1], s.pt[2] - center[2]);
     }
 
     // 2. Interior biharmonic / isometric smoothing + Monge tangent stabilization.
@@ -172,7 +172,7 @@ export function fitSetbackG1Patch(
       addRow(entries, tc.w, tc.targetDeriv[0], tc.targetDeriv[1], tc.targetDeriv[2]);
     }
 
-    // Solve SPD for X, Y, Z.
+    // Solve SPD in centroid-local coordinates so refinement passes and normal checks are origin-invariant.
     const px = solveSpdSystem(A, rhsX, nPoles);
     const py = solveSpdSystem(A, rhsY, nPoles);
     const pz = solveSpdSystem(A, rhsZ, nPoles);
@@ -250,13 +250,18 @@ export function fitSetbackG1Patch(
     }
   }
 
-  // Orient outward: if the patch normal opposes the corner's outward normal, reverse the u rows (flips Su x Sv).
+  // Orient outward in centroid-local coordinates: if the patch normal opposes the corner's outward normal, reverse the u rows.
   let facing = 0;
   for (const [u, v] of [[0.5, 0.5], [0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]] as const) {
     const n = unitSurfaceNormal(surf, 'forward', u, v);
     if (n) facing += dot(n, avgNormal);
   }
   if (facing < 0) surf = { ...surf, controlPoints: [...surf.controlPoints].reverse(), weights: [...surf.weights].reverse() };
+  // Restore world origin after all local solves, G1 refinement passes, and orientation checks.
+  surf = {
+    ...surf,
+    controlPoints: surf.controlPoints.map(row => row.map(p => add(p, center))),
+  };
   validateSurface(surf);
   return surf;
 }
