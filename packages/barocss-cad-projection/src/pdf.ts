@@ -1,25 +1,28 @@
-import { dxfHatchLines, type BrepProjection, type ProjectedCurve, type ProjectedEdge } from '@barocss/cad';
+import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
 import { isBreakLineEdge } from './break-view.js';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
 import {
-  GRAMS_PER_POUND,
   MM_PER_INCH,
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  formatBomRowCells,
   formatDisplayLength,
   formatDisplayMass,
+  generateSectionHatchSegments,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
+  type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
+  type DrawingDetailView,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingGdtKind,
@@ -29,6 +32,8 @@ import {
   type DrawingSheetInput,
   type DrawingTitleBlock,
   type DrawingTitleBlockCustomField,
+  type ResolvedDrawingBalloon,
+  type SheetDetailPlacement,
   type SheetLayout,
   type SheetLayoutOptions,
   type SheetRect,
@@ -39,6 +44,7 @@ export {
   DEFAULT_DIMENSION_TEXT_HEIGHT_MM,
   DEFAULT_SHEET_VIEW_LABELS,
   GRAMS_PER_POUND,
+  ISO_128_HATCH_PRESETS,
   MAX_DIMENSION_TEXT_HEIGHT_MM,
   MIN_DIMENSION_TEXT_HEIGHT_MM,
   MM_PER_INCH,
@@ -49,18 +55,24 @@ export {
   detectAutoCenterlines,
   detectSilhouetteExtrema,
   drawingPmiFromStepSemanticReport,
+  formatBomRowCells,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
+  generateSectionHatchSegments,
+  layoutDrawingBalloons,
   overallHeightDimensionForProjection,
+  parseDrawingScale,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetSizeMm,
   type CustomSheetSize,
+  type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
+  type DrawingDetailView,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingGdtKind,
@@ -71,7 +83,12 @@ export {
   type DrawingTitleBlock,
   type DrawingTitleBlockCustomField,
   type DrawingTitleBlockFieldToggles,
+  type HatchStrokeSegment,
+  type ResolvedDrawingBalloon,
   type ResolvedLinearDimension,
+  type SectionHatchMaterial,
+  type SectionHatchPatternSpec,
+  type SheetDetailPlacement,
   type SheetDimensionsMm,
   type SheetLayout,
   type SheetLayoutOptions,
@@ -186,6 +203,10 @@ export interface PdfRenderOptions extends SheetLayoutOptions {
   readonly centerlines?: readonly DrawingCenterline[];
   /** Additional explicit section hatches (model mm). */
   readonly sectionHatches?: readonly DrawingSectionHatch[];
+  /** Optional magnified circular/rectangular detail views cropped from parent views. */
+  readonly details?: readonly DrawingDetailView[];
+  /** Optional assembly balloon callouts linked to BOM items. */
+  readonly balloons?: readonly DrawingBalloon[];
 }
 
 export interface PdfRenderStats {
@@ -196,6 +217,8 @@ export interface PdfRenderStats {
   readonly hatchLines: number;
   readonly fillPolygons: number;
   readonly bomRows: number;
+  readonly detailViews: number;
+  readonly balloons: number;
   readonly pmiCount: number;
   readonly byteLength: number;
 }
@@ -343,18 +366,40 @@ class PdfContentStream {
     }
   }
 
-  circleStrokeMm(cx: number, cy: number, r: number): void {
-    if (!(r > 1e-6)) return;
+  private circlePathOps(cx: number, cy: number, r: number): string[] {
     const k = 0.5522847498307936 * r;
-    const parts = [
+    return [
       `${pt(cx + r)} ${pt(cy)} m`,
       `${pt(cx + r)} ${pt(cy + k)} ${pt(cx + k)} ${pt(cy + r)} ${pt(cx)} ${pt(cy + r)} c`,
       `${pt(cx - k)} ${pt(cy + r)} ${pt(cx - r)} ${pt(cy + k)} ${pt(cx - r)} ${pt(cy)} c`,
       `${pt(cx - r)} ${pt(cy - k)} ${pt(cx - k)} ${pt(cy - r)} ${pt(cx)} ${pt(cy - r)} c`,
       `${pt(cx + k)} ${pt(cy - r)} ${pt(cx + r)} ${pt(cy - k)} ${pt(cx + r)} ${pt(cy)} c`,
-      'h S',
+      'h',
     ];
-    this.ops.push(parts.join(' '));
+  }
+
+  circleStrokeMm(cx: number, cy: number, r: number): void {
+    if (!(r > 1e-6)) return;
+    this.ops.push([...this.circlePathOps(cx, cy, r), 'S'].join(' '));
+  }
+
+  circleFillMm(cx: number, cy: number, r: number): void {
+    if (!(r > 1e-6)) return;
+    this.ops.push([...this.circlePathOps(cx, cy, r), 'f'].join(' '));
+  }
+
+  circleFillStrokeMm(cx: number, cy: number, r: number): void {
+    if (!(r > 1e-6)) return;
+    this.ops.push([...this.circlePathOps(cx, cy, r), 'B'].join(' '));
+  }
+
+  clipCircleMm(cx: number, cy: number, r: number): void {
+    if (!(r > 1e-6)) return;
+    this.ops.push([...this.circlePathOps(cx, cy, r), 'W n'].join(' '));
+  }
+
+  clipRectMm(rect: SheetRect): void {
+    this.ops.push(`${pt(rect.x)} ${pt(rect.y)} ${pt(rect.width)} ${pt(rect.height)} re W n`);
   }
 
   textMm(
@@ -656,21 +701,107 @@ function drawBomTable(
     if (r < rows.length - 1) {
       stream.lineMm(rect.x, ry, rect.x + rect.width, ry);
     }
-    const massCell =
-      row.massGrams !== undefined
-        ? (displayUnit === 'in' ? (row.massGrams / GRAMS_PER_POUND).toFixed(3) : row.massGrams.toFixed(1))
-        : '-';
-    const vals = [
-      String(row.item),
-      row.partNumber,
-      row.description,
-      row.material ?? '-',
-      String(row.quantity),
-      massCell,
-    ];
+    const vals = formatBomRowCells(row, r, displayUnit);
     for (let c = 0; c < vals.length; c++) {
       stream.textMm(vals[c], colXs[c] + 1.5, ry + 1.6, 6, { color: PDF_COLORS.border });
     }
+  }
+}
+
+function drawBalloon(stream: PdfContentStream, balloon: ResolvedDrawingBalloon): void {
+  const [ax, ay] = balloon.anchorMm;
+  const [lx, ly] = balloon.leaderEndMm;
+  const [cx, cy] = balloon.centerMm;
+
+  stream.setStroke(PDF_COLORS.border, 0.22);
+  stream.lineMm(ax, ay, lx, ly);
+
+  stream.setFill(PDF_COLORS.border);
+  if (balloon.terminator === 'arrow') {
+    const dx = lx - ax;
+    const dy = ly - ay;
+    const dl = Math.hypot(dx, dy);
+    if (dl > 1e-4) {
+      const ux = dx / dl;
+      const uy = dy / dl;
+      const px = -uy;
+      const py = ux;
+      const arrowLen = 2.4;
+      const halfW = 0.85;
+      stream.fillPolygonEvenOddMm([
+        [
+          [ax, ay],
+          [ax + ux * arrowLen + px * halfW, ay + uy * arrowLen + py * halfW],
+          [ax + ux * arrowLen - px * halfW, ay + uy * arrowLen - py * halfW],
+        ],
+      ]);
+    }
+  } else {
+    stream.circleFillMm(ax, ay, 0.75);
+  }
+
+  stream.setFill({ r: 1, g: 1, b: 1 });
+  stream.setStroke(PDF_COLORS.border, 0.3);
+  stream.circleFillStrokeMm(cx, cy, balloon.radiusMm);
+
+  const fontSizePt = Math.max(6.5, Math.min(9.5, balloon.radiusMm * 2.1));
+  const baselineShift = (fontSizePt * 0.34) / MM_TO_PT;
+  stream.textMm(balloon.item, cx, cy - baselineShift, fontSizePt, {
+    bold: true,
+    align: 'center',
+    color: PDF_COLORS.border,
+  });
+}
+
+function drawSectionHatchForPlacement(
+  stream: PdfContentStream,
+  placement: Pick<SheetViewPlacement, 'originX' | 'originY' | 'scale'>,
+  hatch: DrawingSectionHatch,
+): number {
+  const allModelLoops = [...hatch.loops, ...(hatch.holes ?? [])];
+  const sheetLoops = allModelLoops
+    .filter(loop => loop.length >= 3)
+    .map(loop => loop.map(p => [placement.originX + p[0] * placement.scale, placement.originY + p[1] * placement.scale] as const));
+  if (!sheetLoops.length) return 0;
+  const segments = generateSectionHatchSegments(sheetLoops, {
+    material: hatch.material,
+    angleDeg: hatch.angleDeg,
+    spacingMm: hatch.spacingMm,
+  });
+  if (!segments.length) return 0;
+  const solid = segments.filter(s => !s.dashed);
+  const dashed = segments.filter(s => s.dashed);
+  if (solid.length) {
+    stream.setStroke(PDF_COLORS.hatch, PDF_LINE_WIDTHS_MM.hatch);
+    for (const seg of solid) {
+      stream.lineMm(seg.a[0], seg.a[1], seg.b[0], seg.b[1]);
+    }
+  }
+  if (dashed.length) {
+    stream.setStroke(PDF_COLORS.hatch, PDF_LINE_WIDTHS_MM.hatch, DASH_PATTERNS_PT.hidden);
+    for (const seg of dashed) {
+      stream.lineMm(seg.a[0], seg.a[1], seg.b[0], seg.b[1]);
+    }
+  }
+  return segments.length;
+}
+
+function drawDetailCallout(stream: PdfContentStream, detail: SheetDetailPlacement): void {
+  const [cx, cy] = detail.calloutCenterMm;
+  stream.setStroke(PDF_COLORS.border, 0.25, DASH_PATTERNS_PT.hidden);
+  if (detail.calloutRectMm) {
+    stream.rectStrokeMm(detail.calloutRectMm);
+    stream.textMm(
+      detail.id,
+      detail.calloutRectMm.x + detail.calloutRectMm.width + 1.5,
+      detail.calloutRectMm.y + detail.calloutRectMm.height + 1.0,
+      8.5,
+      { bold: true, color: PDF_COLORS.border },
+    );
+  } else if (detail.calloutRadiusMm !== undefined) {
+    stream.circleStrokeMm(cx, cy, detail.calloutRadiusMm);
+    const off = detail.calloutRadiusMm * Math.SQRT1_2 + 1.5;
+    stream.textMm(detail.id, cx + off, cy + off, 8.5, { bold: true, color: PDF_COLORS.border });
   }
 }
 
@@ -1177,6 +1308,8 @@ function buildDrawingPdfContent(
     displayUnit: resolved.displayUnit,
     titleBlock: resolved.titleBlock ?? false,
     bom: resolved.bom,
+    balloons: resolved.balloons,
+    details: resolved.details,
     pmi: resolved.pmi,
   });
 
@@ -1223,22 +1356,11 @@ function buildDrawingPdfContent(
       }
     }
 
-    // 2b. Section hatches targeting this view
+    // 2b. Section hatches targeting this view (ISO 128 material presets + inner holes)
     for (const hatch of resolved.sectionHatches) {
       const target = hatch.viewId ? viewById.get(hatch.viewId) : defaultView;
       if (target !== view || !hatch.loops.length) continue;
-      const sheetLoops = hatch.loops
-        .filter(loop => loop.length >= 3)
-        .map(loop => ({ points: loop.map(p => transformViewPoint(view, p)) }));
-      if (!sheetLoops.length) continue;
-      const segments = dxfHatchLines(sheetLoops, hatch.angleDeg ?? 45, hatch.spacingMm ?? 2.5);
-      if (segments.length) {
-        stream.setStroke(PDF_COLORS.hatch, PDF_LINE_WIDTHS_MM.hatch);
-        for (const [a, b] of segments) {
-          stream.lineMm(a[0], a[1], b[0], b[1]);
-          hatchLines++;
-        }
-      }
+      hatchLines += drawSectionHatchForPlacement(stream, view, hatch);
     }
 
     const guides = faceGuideStrokes(view.projection, view.scale * MM_TO_PT, faceGuideStyle);
@@ -1321,13 +1443,97 @@ function buildDrawingPdfContent(
     }
   }
 
-  // 3. Engineering dimensions & view-anchored PMI/GD&T callouts
+  // 2.5. Magnified detail view callouts & clipped detail views
+  for (const detail of layout.details) {
+    drawDetailCallout(stream, detail);
+    const detailPlacement: SheetViewPlacement = {
+      id: detail.id,
+      label: detail.label,
+      cell: detail.cell,
+      scale: detail.scale,
+      originX: detail.originX,
+      originY: detail.originY,
+      projection: detail.projection,
+      ...(detail.fills !== undefined ? { fills: detail.fills } : {}),
+    };
+    stream.save();
+    if (detail.borderRectMm) {
+      stream.clipRectMm(detail.borderRectMm);
+    } else if (detail.borderRadiusMm !== undefined) {
+      stream.clipCircleMm(detail.centerMm[0], detail.centerMm[1], detail.borderRadiusMm);
+    }
+    if (includeFills && detail.fills?.length) {
+      const checked = checkedProjectedFills(detail.fills);
+      for (const fill of checked) {
+        const rgb = parseHexColor(fill.color);
+        if (!rgb) continue;
+        stream.setFill(rgb);
+        const rings = fill.polygons.map(ring => ring.map(p => transformViewPoint(detailPlacement, p)));
+        stream.fillPolygonEvenOddMm(rings);
+        fillPolygons += rings.length;
+      }
+    }
+    for (const hatch of resolved.sectionHatches) {
+      const hatchParentId = hatch.viewId ?? defaultView.id;
+      if (hatchParentId !== detail.parentId || !hatch.loops.length) continue;
+      hatchLines += drawSectionHatchForPlacement(stream, detailPlacement, hatch);
+    }
+    const detailGuides = faceGuideStrokes(detail.projection, detail.scale * MM_TO_PT, faceGuideStyle);
+    const detailEdges = inkOrder(detail.projection.edges);
+    if (includeHidden) {
+      stream.setStroke(PDF_COLORS.hidden, PDF_LINE_WIDTHS_MM.hidden, DASH_PATTERNS_PT.hidden);
+      for (const edge of detailEdges) {
+        if (edge.faceGuide) continue;
+        for (const piece of edge.pieces) {
+          if (piece.ink !== false && !piece.visible && emitProjectedCurve(stream, detailPlacement, piece.curve)) {
+            hiddenPaths++;
+          }
+        }
+      }
+    }
+    stream.setStroke(PDF_COLORS.visible, PDF_LINE_WIDTHS_MM.visible);
+    for (const edge of detailEdges) {
+      if (edge.faceGuide) {
+        const curves = detailGuides.get(edge) ?? [];
+        for (const curve of curves) {
+          if (emitProjectedCurve(stream, detailPlacement, curve)) visiblePaths++;
+        }
+        continue;
+      }
+      for (const piece of edge.pieces) {
+        if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, detailPlacement, piece.curve)) {
+          visiblePaths++;
+        }
+      }
+    }
+    stream.restore();
+
+    stream.setStroke(PDF_COLORS.border, 0.35);
+    if (detail.borderRectMm) {
+      stream.rectStrokeMm(detail.borderRectMm);
+    } else if (detail.borderRadiusMm !== undefined) {
+      stream.circleStrokeMm(detail.centerMm[0], detail.centerMm[1], detail.borderRadiusMm);
+    }
+    const captionY = detail.borderRectMm
+      ? detail.borderRectMm.y - 4.5
+      : detail.centerMm[1] - (detail.borderRadiusMm ?? 10) - 4.5;
+    stream.textMm(detail.label, detail.centerMm[0], Math.max(detail.cell.y + 2, captionY), 7.5, {
+      bold: true,
+      align: 'center',
+      color: PDF_COLORS.labelText,
+    });
+  }
+
+  // 3. Engineering dimensions, balloons & view-anchored PMI/GD&T callouts
   let dimensionCount = 0;
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
     drawDimension(stream, target, dim, resolved.displayUnit, resolved.dimensionTextHeightMm);
     dimensionCount++;
+  }
+  for (const balloon of layout.balloons) {
+    drawBalloon(stream, balloon);
   }
   for (const pmiItem of resolved.pmi) {
     if (!pmiItem.anchor) continue;
@@ -1372,6 +1578,8 @@ function buildDrawingPdfContent(
       hatchLines,
       fillPolygons,
       bomRows: resolved.bom.length,
+      detailViews: layout.details.length,
+      balloons: layout.balloons.length,
       pmiCount: resolved.pmi.length,
     },
   };

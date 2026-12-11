@@ -16,26 +16,32 @@ import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
 import {
-  GRAMS_PER_POUND,
+  ISO_128_HATCH_PRESETS,
   MM_PER_INCH,
   computeSheetLayout,
   detectAutoCenterlines,
+  formatBomRowCells,
   formatDisplayLength,
   formatDisplayMass,
+  generateSectionHatchSegments,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
+  type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
+  type DrawingDetailView,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
   type DrawingTitleBlock,
+  type ResolvedDrawingBalloon,
+  type SheetDetailPlacement,
   type SheetLayout,
   type SheetLayoutOptions,
   type SheetRect,
@@ -45,21 +51,28 @@ import {
 export {
   DEFAULT_SHEET_VIEW_LABELS,
   GRAMS_PER_POUND,
+  ISO_128_HATCH_PRESETS,
   MM_PER_INCH,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  formatBomRowCells,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
+  generateSectionHatchSegments,
+  layoutDrawingBalloons,
+  parseDrawingScale,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveSheetSizeMm,
   type CustomSheetSize,
+  type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
+  type DrawingDetailView,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingProjectionAngle,
@@ -68,6 +81,11 @@ export {
   type DrawingTitleBlock,
   type DrawingTitleBlockCustomField,
   type DrawingTitleBlockFieldToggles,
+  type HatchStrokeSegment,
+  type ResolvedDrawingBalloon,
+  type SectionHatchMaterial,
+  type SectionHatchPatternSpec,
+  type SheetDetailPlacement,
   type SheetDimensionsMm,
   type SheetLayout,
   type SheetLayoutOptions,
@@ -145,6 +163,10 @@ export interface DxfDrawingExportOptions extends SheetLayoutOptions {
   readonly centerlines?: readonly DrawingCenterline[];
   /** Additional explicit section hatches (model mm). */
   readonly sectionHatches?: readonly DrawingSectionHatch[];
+  /** Optional magnified circular/rectangular detail views cropped from parent views. */
+  readonly details?: readonly DrawingDetailView[];
+  /** Optional assembly balloon callouts linked to BOM item numbers. */
+  readonly balloons?: readonly DrawingBalloon[];
 }
 
 export interface DxfDrawingExportResult {
@@ -544,18 +566,7 @@ function appendBomEntities(
     if (r < rows.length - 1) {
       out.push({ type: 'line', a: [rect.x, ry], b: [rect.x + rect.width, ry], layer: 'BORDER' });
     }
-    const massCell =
-      row.massGrams !== undefined
-        ? (displayUnit === 'in' ? (row.massGrams / GRAMS_PER_POUND).toFixed(3) : row.massGrams.toFixed(1))
-        : '-';
-    const vals = [
-      String(row.item),
-      row.partNumber,
-      row.description,
-      row.material ?? '-',
-      String(row.quantity),
-      massCell,
-    ];
+    const vals = formatBomRowCells(row, r, displayUnit);
     for (let c = 0; c < vals.length; c++) {
       out.push({
         type: 'text',
@@ -793,6 +804,8 @@ export function buildDrawingDxfDocument(
     displayUnit,
     titleBlock: resolved.titleBlock ?? false,
     bom: resolved.bom,
+    balloons: resolved.balloons,
+    details: resolved.details,
   });
 
   if (options.border !== false) {
@@ -834,10 +847,18 @@ export function buildDrawingDxfDocument(
     }
   }
 
+  for (const detail of layout.details) {
+    appendDetailViewEntities(entities, detail, includeHidden, faceGuideStyle);
+  }
+
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
     appendDimensionEntities(entities, target, dim, displayUnit, resolved.dimensionTextHeightMm);
+  }
+
+  for (const balloon of layout.balloons) {
+    appendBalloonEntities(entities, balloon);
   }
 
   if (layout.titleBlockRect && resolved.titleBlock) {
@@ -884,18 +905,39 @@ function emitViewEntities(
   const oy = isModelMode ? 0 : view.originY;
   const s = isModelMode ? 1 : view.scale;
 
-  // Section hatches on SECTION_HATCH layer
+  // Section hatches on SECTION_HATCH layer (ISO 128 material presets + inner holes)
   for (const hatch of hatches) {
-    const loops = hatch.loops
+    const allModelLoops = [...hatch.loops, ...(hatch.holes ?? [])];
+    const loops = allModelLoops
       .filter(loop => loop.length >= 3)
       .map(loop => ({ points: loop.map(p => [ox + p[0] * s, oy + p[1] * s] as DxfXY) }));
     if (!loops.length) continue;
+    const preset = ISO_128_HATCH_PRESETS[hatch.material ?? 'steel'] ?? ISO_128_HATCH_PRESETS.steel;
+    const angle = hatch.angleDeg ?? preset.angleDeg;
+    const spacing = hatch.spacingMm ?? preset.spacingMm;
     entities.push({
       type: 'hatch',
       loops,
-      fill: { kind: 'lines', angle: hatch.angleDeg ?? 45, spacing: hatch.spacingMm ?? 2.5 },
+      fill: { kind: 'lines', angle, spacing },
       layer: 'SECTION_HATCH',
     });
+    // Emit exact clipped line geometry for multi-pass ISO 128 presets (aluminum paired, plastic cross, brass dashed)
+    if (preset.crossAngleDeg !== undefined || preset.pairedOffsetRatio !== undefined || preset.alternateDashed) {
+      const sheetPolys = loops.map(l => l.points);
+      const segments = generateSectionHatchSegments(sheetPolys, {
+        material: hatch.material,
+        angleDeg: hatch.angleDeg,
+        spacingMm: hatch.spacingMm,
+      });
+      for (const seg of segments) {
+        entities.push({
+          type: 'line',
+          a: [seg.a[0], seg.a[1]],
+          b: [seg.b[0], seg.b[1]],
+          layer: 'SECTION_HATCH',
+        });
+      }
+    }
   }
 
   const guides = faceGuideStrokes(view.projection, s * (72 / 25.4), faceGuideStyle);
@@ -928,6 +970,113 @@ function emitViewEntities(
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-9) continue;
     entities.push({ type: 'line', a, b, layer: 'CENTER' });
   }
+}
+
+function appendDetailViewEntities(
+  entities: DxfEntity[],
+  detail: SheetDetailPlacement,
+  includeHidden: boolean,
+  faceGuideStyle: FaceGuideStyle,
+): void {
+  // 1. Callout circle/rect + label on parent view
+  const [ccx, ccy] = detail.calloutCenterMm;
+  if (detail.calloutRectMm) {
+    entities.push(...rectLines(detail.calloutRectMm, 'CENTER'));
+    entities.push({
+      type: 'text',
+      at: [detail.calloutRectMm.x + detail.calloutRectMm.width + 1.5, detail.calloutRectMm.y + detail.calloutRectMm.height + 1.0],
+      height: 3.0,
+      text: detail.id,
+      layer: 'DIM',
+    });
+  } else if (detail.calloutRadiusMm !== undefined) {
+    entities.push({
+      type: 'circle',
+      center: [ccx, ccy],
+      radius: detail.calloutRadiusMm,
+      layer: 'CENTER',
+    });
+    const off = detail.calloutRadiusMm * Math.SQRT1_2 + 1.5;
+    entities.push({
+      type: 'text',
+      at: [ccx + off, ccy + off],
+      height: 3.0,
+      text: detail.id,
+      layer: 'DIM',
+    });
+  }
+
+  // 2. Clipped magnified geometry inside the detail view cell
+  const detailPlacement: SheetViewPlacement = {
+    id: detail.id,
+    label: detail.label,
+    cell: detail.cell,
+    scale: detail.scale,
+    originX: detail.originX,
+    originY: detail.originY,
+    projection: detail.projection,
+  };
+  emitViewEntities(entities, detailPlacement, includeHidden, false, faceGuideStyle, [], [], false);
+
+  // 3. Solid boundary circle/rect + caption
+  if (detail.borderRectMm) {
+    entities.push(...rectLines(detail.borderRectMm, 'BORDER'));
+  } else if (detail.borderRadiusMm !== undefined) {
+    entities.push({
+      type: 'circle',
+      center: [detail.centerMm[0], detail.centerMm[1]],
+      radius: detail.borderRadiusMm,
+      layer: 'BORDER',
+    });
+  }
+  const captionY = detail.borderRectMm
+    ? detail.borderRectMm.y - 4.5
+    : detail.centerMm[1] - (detail.borderRadiusMm ?? 10) - 4.5;
+  entities.push({
+    type: 'text',
+    at: [detail.centerMm[0], Math.max(detail.cell.y + 2, captionY)],
+    height: 2.6,
+    text: detail.label,
+    align: 'center',
+    layer: 'BORDER',
+  });
+}
+
+function appendBalloonEntities(entities: DxfEntity[], balloon: ResolvedDrawingBalloon): void {
+  const [ax, ay] = balloon.anchorMm;
+  const [lx, ly] = balloon.leaderEndMm;
+  const [cx, cy] = balloon.centerMm;
+
+  entities.push({ type: 'line', a: [ax, ay], b: [lx, ly], layer: 'DIM' });
+  if (balloon.terminator === 'arrow') {
+    const dx = lx - ax;
+    const dy = ly - ay;
+    const dl = Math.hypot(dx, dy);
+    if (dl > 1e-4) {
+      const ux = dx / dl;
+      const uy = dy / dl;
+      const px = -uy;
+      const py = ux;
+      const aLen = 2.4;
+      const hw = 0.85;
+      entities.push(
+        { type: 'line', a: [ax, ay], b: [ax + ux * aLen + px * hw, ay + uy * aLen + py * hw], layer: 'DIM' },
+        { type: 'line', a: [ax, ay], b: [ax + ux * aLen - px * hw, ay + uy * aLen - py * hw], layer: 'DIM' },
+      );
+    }
+  } else {
+    entities.push({ type: 'circle', center: [ax, ay], radius: 0.7, layer: 'DIM' });
+  }
+  entities.push({ type: 'circle', center: [cx, cy], radius: balloon.radiusMm, layer: 'DIM' });
+  const textH = Math.max(2.2, Math.min(3.4, balloon.radiusMm * 0.72));
+  entities.push({
+    type: 'text',
+    at: [cx, cy - textH * 0.45],
+    height: textH,
+    text: balloon.item,
+    align: 'center',
+    layer: 'DIM',
+  });
 }
 
 /**
