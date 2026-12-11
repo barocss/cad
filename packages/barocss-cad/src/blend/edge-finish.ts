@@ -368,58 +368,148 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (edges.every(edge => edge.name)) for (const edge of edges) options.tangentTargets.add(edge.name!);
   }
 
-  // R10.3b (D93): a corner where three finished edges meet the two ways round — a boss's upright edge and its foot, an
-  // L-plate's inner upright edge and its top — is blended in two passes: the odd one out first (rounding the boss's
-  // upright edge down to the plate), then the others, which now run tangentially round the first's round (the foot round
-  // the rounded corner: R10.1's or the rolling ball's). More edges at a corner (always refused regardless of shape/radii),
-  // or an edge odd at one corner and not at another, are refused.
+  // R10.3b (D93) + multi-wave DAG mixed-convexity vertex blending:
+  // Corners where convex and concave finished edges meet (2-edge inside/step corners, 3-edge boss/L-plate corners,
+  // multi-corner precedence chains, and constant-radius circular 4+ edge mixed corners) are blended in topological
+  // waves so earlier passes create smooth tangent faces that later waves roll across cleanly.
   if (kind === 'fillet' && !options.phased) {
     const convexOf = new Map<string, boolean>(), convex = (e: Brep['edges'][number]) => {
       let c = convexOf.get(e.id);
       if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unit(cross(n, u.sense === 'forward' ? E0.out : scale(E0.out, -1))) }; })); convexOf.set(e.id, c); }
       return c;
     };
-    const first = new Set<string>(), later = new Set<string>();
-    for (const [v, incident] of atVertex) {
-      const here = [...new Set(incident.filter(e => chain.has(e.id)))];
-      if (here.length < 3) continue;
-      const cs = here.map(convex), nConvex = cs.filter(c => c).length;
-      if (nConvex === 0 || nConvex === here.length) continue;
-      const pt = body.vertices.find(x => x.id === v)!.point;
-      const where = pt.map(x => +x.toFixed(3)).join(', ');
-      if (options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length) {
-        refuse('CAPABILITY', 'Custom setbacks are not supported at mixed convex/concave corners.', vertexBlendDiagnostic(here[0].name));
+    const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
+    const hasCustomSetback = options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length > 0;
+    const afterOf = new Map<string, Set<string>>();
+    const inDag = new Set<string>();
+    const addOrder = (a: string, b: string) => {
+      if (a === b) return;
+      inDag.add(a);
+      inDag.add(b);
+      let s = afterOf.get(a);
+      if (!s) afterOf.set(a, s = new Set());
+      s.add(b);
+    };
+      let balancedMultiInfo: { count: number; where: string; pt: Point; entityIds: string[] } | null = null;
+      let hasTwoEdgeMixed = false;
+      for (const [v, incident] of atVertex) {
+        const here = [...new Set(incident.filter(e => chain.has(e.id)))];
+        if (here.length < 2) continue;
+        const cs = here.map(convex), nConvex = cs.filter(c => c).length, nConcave = here.length - nConvex;
+        if (nConvex === 0 || nConcave === 0) continue;
+        const pt = body.vertices.find(x => x.id === v)!.point;
+        const where = pt.map(x => +x.toFixed(3)).join(', ');
+        if (here.length >= 3 && hasCustomSetback) {
+          refuse('CAPABILITY', 'Custom setbacks are not supported at mixed convex/concave corners.', vertexBlendDiagnostic(here[0].name));
+        }
+        if (here.length > 3 && !isPlainCircular) {
+          refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${here.length} finished edges meet at (${where}), the two ways round; blending more than three there is not supported yet`, {
+            diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
+            entityIds: here.map(e => e.name ?? e.id),
+            measured: here.length,
+            limit: 3,
+            unit: 'count',
+            location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
+            recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
+          });
+        }
+        if (here.length === 3 && perEdgeRadii && (options.edgeRadii || options.radii)) {
+          refuse('CAPABILITY', 'Unequal radii on a mixed convex/concave corner are unsupported.', vertexBlendDiagnostic(here[0].name));
+        }
+        if (!isPlainCircular || hasCustomSetback) continue;
+        const convEdges = here.filter((_, k) => cs[k]);
+        const concEdges = here.filter((_, k) => !cs[k]);
+        if (here.length === 2) {
+          hasTwoEdgeMixed = true;
+          addOrder(convEdges[0].id, concEdges[0].id);
+        } else if (nConvex === 1) {
+          for (const q of concEdges) addOrder(convEdges[0].id, q.id);
+        } else if (nConcave === 1) {
+          for (const q of convEdges) addOrder(concEdges[0].id, q.id);
+        } else {
+          // Balanced N>=4 mixed corner (e.g. 2 convex + 2 concave saddle or 3+3 stepped L-boss): convex pass then concave pass.
+          balancedMultiInfo ??= { count: here.length, where, pt, entityIds: here.map(e => e.name ?? e.id) };
+          for (const cEdge of convEdges) for (const vEdge of concEdges) addOrder(cEdge.id, vEdge.id);
+        }
       }
-      if (here.length > 3) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${here.length} finished edges meet at (${where}), the two ways round; blending more than three there is not supported yet`, {
-        diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-        entityIds: here.map(e => e.name ?? e.id),
-        measured: here.length,
-        limit: 3,
-        unit: 'count',
-        location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-        recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
-      });
-      if (perEdgeRadii && (options.edgeRadii || options.radii)) {
-        refuse('CAPABILITY', 'Unequal radii on a mixed convex/concave corner are unsupported.', vertexBlendDiagnostic(here[0].name));
+    if (inDag.size) {
+      const peelWaves = (edgesMap: Map<string, Set<string>>): string[][] | null => {
+        const indeg = new Map<string, number>();
+        for (const eid of inDag) indeg.set(eid, 0);
+        for (const [, outs] of edgesMap) for (const b of outs) indeg.set(b, (indeg.get(b) ?? 0) + 1);
+        const waves: string[][] = [];
+        let remaining = inDag.size;
+        while (remaining > 0) {
+          const wave: string[] = [];
+          for (const [eid, deg] of indeg) if (deg === 0) wave.push(eid);
+          if (!wave.length) return null;
+          waves.push(wave);
+          for (const eid of wave) {
+            indeg.delete(eid);
+            remaining--;
+            for (const b of edgesMap.get(eid) ?? []) {
+              const prev = indeg.get(b);
+              if (prev !== undefined) indeg.set(b, prev - 1);
+            }
+          }
+        }
+        return waves;
+      };
+      const runWaves = (waves: string[][]): Brep => {
+        const pairOfNames = (n: string) => n.split('|').map(x => x.replace(/#\d+$/, '')).sort().join('|');
+        const unscheduled = Array.from(chain.values()).filter(e => !inDag.has(e.id)).map(e => e.id);
+        const allWaves = waves.map((w, idx) => idx === waves.length - 1 ? w.concat(unscheduled) : w);
+        const phasedOptions = { ...options, phased: true };
+        let cur = body;
+        for (let wi = 0; wi < allWaves.length; wi++) {
+          const waveIds = allWaves[wi];
+          const waveNames = wi === 0
+            ? waveIds.map(x => { const e = body.edges.find(q => q.id === x)!; return e.name ?? e.id; })
+            : (() => {
+              const wantedPairs = new Set(waveIds.map(x => { const e = body.edges.find(q => q.id === x)!; return pairOfNames(e.name ?? e.id); }));
+              return cur.edges.filter(e => wantedPairs.has(pairOfNames(e.name ?? e.id))).map(e => e.name ?? e.id);
+            })();
+          if (!waveNames.length) continue;
+          cur = finishBrepEdges(cur, waveNames, size, kind, id, phasedOptions);
+        }
+        return cur;
+      };
+      const waves = peelWaves(afterOf);
+      if (!waves) {
+        const cycleEdge = body.edges.find(e => inDag.has(e.id))!;
+        return refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edge ${cycleEdge.name} is the odd one out at one corner and not at another; blending those corners is not supported yet`, vertexBlendDiagnostic(cycleEdge.name));
       }
-      if (!options.radii && (!options.shape || options.shape.kind === 'circular')) {
-        const odd = nConvex === 1 ? cs.indexOf(true) : cs.indexOf(false);
-        here.forEach((e, k) => (k === odd ? first : later).add(e.id));
+      try {
+        return runWaves(waves);
+      } catch (firstErr) {
+        if ((hasTwoEdgeMixed || balancedMultiInfo !== null) && firstErr instanceof BrepError) {
+          // Retry with inverted convex/concave wave priority for 2-edge or balanced 4+-edge mixed corners.
+          const revAfter = new Map<string, Set<string>>();
+          for (const [a, outs] of afterOf) for (const b of outs) {
+            let s = revAfter.get(b);
+            if (!s) revAfter.set(b, s = new Set());
+            s.add(a);
+          }
+          const revWaves = peelWaves(revAfter);
+          if (revWaves) {
+            try { return runWaves(revWaves); } catch (secondErr) {
+              if (balancedMultiInfo !== null && secondErr instanceof BrepError) {
+                return refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${balancedMultiInfo.count} finished edges meet at (${balancedMultiInfo.where}), the two ways round; blending more than three there is not supported yet`, {
+                  diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
+                  entityIds: balancedMultiInfo.entityIds,
+                  measured: balancedMultiInfo.count,
+                  limit: 3,
+                  unit: 'count',
+                  location: [+balancedMultiInfo.pt[0].toFixed(3), +balancedMultiInfo.pt[1].toFixed(3), +balancedMultiInfo.pt[2].toFixed(3)],
+                  recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
+                });
+              }
+              throw secondErr;
+            }
+          }
+        }
+        throw firstErr;
       }
-    }
-    if (first.size) {
-      for (const x of first) if (later.has(x)) {
-        const edgeName = body.edges.find(e => e.id === x)!.name;
-        refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edge ${edgeName} is the odd one out at one corner and not at another; blending those corners is not supported yet`, vertexBlendDiagnostic(edgeName));
-      }
-      const pass1 = finishBrepEdges(body, [...first].map(x => { const e = body.edges.find(q => q.id === x)!; return e.name ?? e.id; }), size, kind, id, { ...options, phased: true });
-      // (The rest by their faces: an edge keeps the names of the faces it joins; the first pass may have cut it shorter or
-      // in pieces, and the edges round its round continue it.)
-      const pairOfNames = (n: string) => n.split('|').map(x => x.replace(/#\d+$/, '')).sort().join('|');
-      const rest = new Set([...chain.values()].filter(e => !first.has(e.id)).map(e => pairOfNames(e.name ?? e.id)));
-      const names2 = pass1.edges.filter(e => rest.has(pairOfNames(e.name ?? e.id))).map(e => e.name ?? e.id);
-      if (!names2.length) return pass1;
-      return finishBrepEdges(pass1, names2, size, kind, id, { ...options, phased: true });
     }
   }
 
@@ -581,123 +671,129 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         const radial = radialRimTangents(e, usesOf.get(e.id)!, atVertex, facesOf, geom, options.radii.map(station => station.at), scaleMM);
         if (radial) endTangents = reversed ? [scale(radial[1], -1), scale(radial[0], -1)] : radial;
       }
-      if (!endTangents) past = [0, 1].map(i => {
-        const o = open[i === 0 ? 0 : open.length - 1], E = ends(o.e), end = i === 0 ? (o.reversed ? E[1] : E[0]) : (o.reversed ? E[0] : E[1]);
-        // Another finished edge at the end: where it shares a face with this one at a convex corner of that face, the
-        // same way round (a rounded top's corner, its upright edge left sharp), both run past and the Boolean makes the
-        // mitre between them — this one until its section clears the other's own face (R10.3a, D92); a corner of three
-        // finished edges is a vertex blend (R10.3b).
-        const meet = (atVertex.get(end.v) ?? []).filter(x => !comp.includes(x) && chain.has(x.id));
-        if (meet.length) {
-          const x = meet[0], shared = facesOf(x).filter(f => facesOf(o.e).includes(f)), ownDir = end === E[0] ? E[0].out : scale(E[1].out, -1);
-          const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unit(cross(nn, u.sense === 'forward' ? ownDir : scale(ownDir, -1))) }; });
-          const ex = ends(x), xe = ex.find(q => q.v === end.v)!, sw = into.find(q => q.f === shared[0]), xOwn = xe === ex[0] ? xe.out : scale(xe.out, -1);
-          const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unit(cross(nn, u.sense === 'forward' ? xOwn : scale(xOwn, -1))) }; });
-          const across = facesOf(x).find(f => f !== shared[0]);
-          // (Planes only for now: the end edge's faces and the other's own face — a rolling-ball tool mitred with a curved
-          // face's tool, an oblique groove's rim meeting the plate's end, leaves the analytic Boolean a sliver.)
-          const planar = [...facesOf(o.e), ...(across ? [across] : [])].every(f => geom(f).kind === 'plane');
-          if (meet.length > 1 || shared.length !== 1 || !sw || !(dot(xe.out, sw.w) > 1e-6) || convexAt(xs) !== convex0 || !across || !planar) refuse('CAPABILITY', `edge ${o.e.name}: it meets another finished edge at its end; blending them there arrives with R10.3b`);
-          const ga = geom(across!);
-          return ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x) };
-        }
-        // (The end's other faces: not the sides, nor a side's smooth continuation past the end — the same normal there.)
-        const nOf = (f: string) => normalOf(geom(f), end.x) ?? sheetNormal(faces.get(f)!, end.x), sideNs = [...sideFaces].filter(f => (atVertex.get(end.v) ?? []).some(x => facesOf(x).includes(f))).map(nOf);
-        const others = [...new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(x => !sideFaces.has(x)))].filter(f => !sideNs.some(n => len(sub(n, nOf(f))) < 1e-9));
-        let worst = Infinity;
-        for (const f of others) worst = Math.min(worst, -dot(nOf(f), end.out));
-        if (worst === Infinity) return null;
-        const clip = convex0 ? worst <= 1e-6 : worst >= -1e-6;
-        const sphereOf = (h: Geo): { c: Point; r: number } | null => {
-          if (h.kind !== 'revolution' || h.R.profile.kind !== 'arc') return null;
-          if (Math.abs(h.R.profile.c[0]) > 1e-6 * scaleMM) return null;
-          return { c: add(h.R.c, scale(unit(h.R.a), h.R.profile.c[1])), r: h.R.profile.r };
-        };
-        const curvedSurfaceOf = (gs: readonly Geo[]): { surface: EndSurface; radUnit: Point; kept: Point; clipSpec: EndClip } | null => {
-          if (!gs.length) return null;
-          const epsBase = Math.min(0.05 * Math.max(len(sub(E[1].x, E[0].x)), 1e-3 * scaleMM), 0.1 * maxSize);
-          if (gs.every(h => h.kind === 'cylinder')) {
-            const c0 = gs[0] as Extract<FaceGeometry, { kind: 'cylinder' }>, ax = unit(c0.a);
-            const sameCyl = gs.every(h => {
-              const b = h as Extract<FaceGeometry, { kind: 'cylinder' }>;
-              return len(cross(unit(b.a), ax)) < 1e-9 && Math.abs(b.r - c0.r) < 1e3 * tol && len(cross(sub(b.c, c0.c), ax)) < 1e3 * tol;
-            });
-            if (!sameCyl) return null;
-            const dEnd = sub(end.x, c0.c), radEnd = sub(dEnd, scale(ax, dot(dEnd, ax)));
-            const radUnit = unit(radEnd);
-            const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * c0.r)));
-            const dk = sub(kept, c0.c), inside = len(sub(dk, scale(ax, dot(dk, ax)))) < c0.r;
-            return {
-              surface: { kind: 'cylinder', c: c0.c, a: ax, r: c0.r, inside },
-              radUnit,
-              kept,
-              clipSpec: { kind: 'cylinder', c: c0.c, a: c0.a, r: c0.r, seams: seamsOf(c0) },
-            };
+      if (!endTangents) {
+        const computedPast: (EndPlane | null)[] = [null, null];
+        for (let i = 0; i < 2; i++) {
+          const o = open[i === 0 ? 0 : open.length - 1], E = ends(o.e), end = i === 0 ? (o.reversed ? E[1] : E[0]) : (o.reversed ? E[0] : E[1]);
+          // Another finished edge at the end: where it shares a face with this one at a convex corner of that face, the
+          // same way round (a rounded top's corner, its upright edge left sharp), both run past and the Boolean makes the
+          // mitre between them — this one until its section clears the other's own face (R10.3a, D92); a corner of three
+          // finished edges is a vertex blend (R10.3b).
+          const meet = (atVertex.get(end.v) ?? []).filter(x => !comp.includes(x) && chain.has(x.id));
+          if (meet.length) {
+            const x = meet[0], shared = facesOf(x).filter(f => facesOf(o.e).includes(f)), ownDir = end === E[0] ? E[0].out : scale(E[1].out, -1);
+            const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unit(cross(nn, u.sense === 'forward' ? ownDir : scale(ownDir, -1))) }; });
+            const ex = ends(x), xe = ex.find(q => q.v === end.v)!, sw = into.find(q => q.f === shared[0]), xOwn = xe === ex[0] ? xe.out : scale(xe.out, -1);
+            const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unit(cross(nn, u.sense === 'forward' ? xOwn : scale(xOwn, -1))) }; });
+            const across = facesOf(x).find(f => f !== shared[0]);
+            // (Planes only for now: the end edge's faces and the other's own face — a rolling-ball tool mitred with a curved
+            // face's tool, an oblique groove's rim meeting the plate's end, leaves the analytic Boolean a sliver.)
+            const planar = facesOf(o.e).every(f => geom(f).kind === 'plane') && (!across || geom(across).kind === 'plane');
+            if (meet.length > 1 || shared.length !== 1 || !sw || !(dot(xe.out, sw.w) > 1e-6) || convexAt(xs) !== convex0 || !across || !planar) refuse('CAPABILITY', `edge ${o.e.name}: it meets another finished edge at its end; blending them there arrives with R10.3b`);
+            const ga = geom(across!);
+            computedPast[i] = ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x) };
+            continue;
           }
-          const sp0 = sphereOf(gs[0]);
-          if (sp0 && gs.every(h => { const s = sphereOf(h); return !!s && len(sub(s.c, sp0.c)) < 1e3 * tol && Math.abs(s.r - sp0.r) < 1e3 * tol; })) {
-            const radUnit = unit(sub(end.x, sp0.c));
-            const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * sp0.r)));
-            const inside = len(sub(kept, sp0.c)) < sp0.r;
-            return {
-              surface: { kind: 'sphere', c: sp0.c, r: sp0.r, inside },
-              radUnit,
-              kept,
-              clipSpec: { kind: 'sphere', c: sp0.c, r: sp0.r },
-            };
-          }
-          return null;
-        };
-        const g0 = others.map(geom);
-        if (clip) {
-          // One plane (or coplanar split faces), one cylinder (or coaxial split faces), or one sphere:
-          // the lofted tool runs past the end and is trimmed analytically against the terminating carrier.
-          const oneplane = g0.length > 0 && g0.every(h => h.kind === 'plane') && g0.every(h => {
-            const a = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>, b = h as Extract<FaceGeometry, { kind: 'plane' }>;
-            return len(sub(a.n, b.n)) < 1e-9 && Math.abs(dot(sub(b.o, a.o), a.n)) < 1e3 * tol;
-          });
-          if (oneplane) {
-            const pl = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>;
-            if (Math.abs(dot(pl.n, end.out)) > 1 - 1e-9) squareEnd = o.e.name ?? o.e.id;
-            clips.push({ clip: { kind: 'plane', o: pl.o, n: pl.n } });
-            clipped[i] = true;
-            return { o: pl.o, n: pl.n };
-          }
-          const curved = curvedSurfaceOf(g0);
-          if (curved) {
-            const back = Math.min(0.45 * Math.max(chainChord, 1e-3 * scaleMM), 4 * maxSize);
-            if (curved.clipSpec.kind === 'cylinder') usedCylinder = true;
-            // Deduplicate identical inside-carrier clips (e.g. both ends of a chain terminating on the same outer cylinder
-            // or sphere) and intersect directly with the carrier when `inside` so no auxiliary half-space cuts the tool.
-            const dupInside = curved.surface.inside && clips.some(prev => {
-              if (prev.clip.kind !== curved.clipSpec.kind) return false;
-              if (prev.clip.kind === 'cylinder' && curved.clipSpec.kind === 'cylinder') {
-                const pa = unit(prev.clip.a), ca = unit(curved.clipSpec.a);
-                return len(cross(pa, ca)) < 1e-9 && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol && len(cross(sub(prev.clip.c, curved.clipSpec.c), ca)) < 1e3 * tol;
-              }
-              if (prev.clip.kind === 'sphere' && curved.clipSpec.kind === 'sphere') {
-                return len(sub(prev.clip.c, curved.clipSpec.c)) < 1e3 * tol && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol;
-              }
-              return false;
-            });
-            if (!dupInside) {
-              clips.push({
-                clip: curved.clipSpec,
-                kept: curved.kept,
-                ...(curved.surface.inside ? {} : { end: { x: end.x, out: end.out, back } }),
+          // (The end's other faces: not the sides, nor a side's smooth continuation past the end — the same normal there.)
+          const nOf = (f: string) => normalOf(geom(f), end.x) ?? sheetNormal(faces.get(f)!, end.x);
+          const sideNs = Array.from(sideFaces).filter(f => (atVertex.get(end.v) ?? []).some(x => facesOf(x).includes(f))).map(nOf);
+          const others = Array.from(new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(x => !sideFaces.has(x)))).filter(f => !sideNs.some(n => len(sub(n, nOf(f))) < 1e-9));
+          let worst = Infinity;
+          for (const f of others) worst = Math.min(worst, -dot(nOf(f), end.out));
+          if (worst === Infinity) { computedPast[i] = null; continue; }
+          const clip = convex0 ? worst <= 1e-6 : worst >= -1e-6;
+          const sphereOf = (h: Geo): { c: Point; r: number } | null => {
+            if (h.kind !== 'revolution' || h.R.profile.kind !== 'arc') return null;
+            if (Math.abs(h.R.profile.c[0]) > 1e-6 * scaleMM) return null;
+            return { c: add(h.R.c, scale(unit(h.R.a), h.R.profile.c[1])), r: h.R.profile.r };
+          };
+          const curvedSurfaceOf = (gs: readonly Geo[]): { surface: EndSurface; radUnit: Point; kept: Point; clipSpec: EndClip } | null => {
+            if (!gs.length) return null;
+            const epsBase = Math.min(0.05 * Math.max(len(sub(E[1].x, E[0].x)), 1e-3 * scaleMM), 0.1 * maxSize);
+            if (gs.every(h => h.kind === 'cylinder')) {
+              const c0 = gs[0] as Extract<FaceGeometry, { kind: 'cylinder' }>, ax = unit(c0.a);
+              const sameCyl = gs.every(h => {
+                const b = h as Extract<FaceGeometry, { kind: 'cylinder' }>;
+                return len(cross(unit(b.a), ax)) < 1e-9 && Math.abs(b.r - c0.r) < 1e3 * tol && len(cross(sub(b.c, c0.c), ax)) < 1e3 * tol;
               });
+              if (!sameCyl) return null;
+              const dEnd = sub(end.x, c0.c), radEnd = sub(dEnd, scale(ax, dot(dEnd, ax)));
+              const radUnit = unit(radEnd);
+              const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * c0.r)));
+              const dk = sub(kept, c0.c), inside = len(sub(dk, scale(ax, dot(dk, ax)))) < c0.r;
+              return {
+                surface: { kind: 'cylinder', c: c0.c, a: ax, r: c0.r, inside },
+                radUnit,
+                kept,
+                clipSpec: { kind: 'cylinder', c: c0.c, a: c0.a, r: c0.r, seams: seamsOf(c0) },
+              };
             }
-            return { o: end.x, n: curved.radUnit, surface: curved.surface };
+            const sp0 = sphereOf(gs[0]);
+            if (sp0 && gs.every(h => { const s = sphereOf(h); return !!s && len(sub(s.c, sp0.c)) < 1e3 * tol && Math.abs(s.r - sp0.r) < 1e3 * tol; })) {
+              const radUnit = unit(sub(end.x, sp0.c));
+              const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * sp0.r)));
+              const inside = len(sub(kept, sp0.c)) < sp0.r;
+              return {
+                surface: { kind: 'sphere', c: sp0.c, r: sp0.r, inside },
+                radUnit,
+                kept,
+                clipSpec: { kind: 'sphere', c: sp0.c, r: sp0.r },
+              };
+            }
+            return null;
+          };
+          const g0 = others.map(geom);
+          if (clip) {
+            // One plane (or coplanar split faces), one cylinder (or coaxial split faces), or one sphere:
+            // the lofted tool runs past the end and is trimmed analytically against the terminating carrier.
+            const oneplane = g0.length > 0 && g0.every(h => h.kind === 'plane') && g0.every(h => {
+              const a = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>, b = h as Extract<FaceGeometry, { kind: 'plane' }>;
+              return len(sub(a.n, b.n)) < 1e-9 && Math.abs(dot(sub(b.o, a.o), a.n)) < 1e3 * tol;
+            });
+            if (oneplane) {
+              const pl = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>;
+              if (Math.abs(dot(pl.n, end.out)) > 1 - 1e-9) squareEnd = o.e.name ?? o.e.id;
+              clips.push({ clip: { kind: 'plane', o: pl.o, n: pl.n } });
+              clipped[i] = true;
+              computedPast[i] = { o: pl.o, n: pl.n };
+              continue;
+            }
+            const curved = curvedSurfaceOf(g0);
+            if (curved) {
+              const back = Math.min(0.45 * Math.max(chainChord, 1e-3 * scaleMM), 4 * maxSize);
+              if (curved.clipSpec.kind === 'cylinder') usedCylinder = true;
+              // Deduplicate identical inside-carrier clips (e.g. both ends of a chain terminating on the same outer cylinder
+              // or sphere) and intersect directly with the carrier when `inside` so no auxiliary half-space cuts the tool.
+              const dupInside = curved.surface.inside && clips.some(prev => {
+                if (prev.clip.kind !== curved.clipSpec.kind) return false;
+                if (prev.clip.kind === 'cylinder' && curved.clipSpec.kind === 'cylinder') {
+                  const pa = unit(prev.clip.a), ca = unit(curved.clipSpec.a);
+                  return len(cross(pa, ca)) < 1e-9 && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol && len(cross(sub(prev.clip.c, curved.clipSpec.c), ca)) < 1e3 * tol;
+                }
+                if (prev.clip.kind === 'sphere' && curved.clipSpec.kind === 'sphere') {
+                  return len(sub(prev.clip.c, curved.clipSpec.c)) < 1e3 * tol && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol;
+                }
+                return false;
+              });
+              if (!dupInside) {
+                clips.push(curved.surface.inside
+                  ? { clip: curved.clipSpec, kept: curved.kept }
+                  : { clip: curved.clipSpec, kept: curved.kept, end: { x: end.x, out: end.out, back } });
+              }
+              computedPast[i] = { o: end.x, n: curved.radUnit, surface: curved.surface };
+              continue;
+            }
+            refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
           }
-          refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
+          // (Run past where the body ends: until the section clears the end — its one plane, or its exact curved carrier.)
+          const g = others.length === 1 ? g0[0] : null;
+          if (g?.kind === 'plane') { computedPast[i] = { o: g.o, n: g.n }; continue; }
+          const curved = curvedSurfaceOf(g0);
+          if (curved) { computedPast[i] = { o: end.x, n: curved.radUnit, surface: curved.surface }; continue; }
+          computedPast[i] = { o: end.x, n: nOf(others[0]) };
         }
-        // (Run past where the body ends: until the section clears the end — its one plane, or its exact curved carrier.)
-        const g = others.length === 1 ? g0[0] : null;
-        if (g?.kind === 'plane') return { o: g.o, n: g.n };
-        const curved = curvedSurfaceOf(g0);
-        if (curved) return { o: end.x, n: curved.radUnit, surface: curved.surface };
-        return { o: end.x, n: nOf(others[0]) };
-      });
+        past = computedPast;
+      }
     }
     // (A variable radius: the points on this chain's edges.)
     const radiiHere = options.radii?.filter(p => comp.some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM)));
