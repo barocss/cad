@@ -884,6 +884,40 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
               computedPast[i] = { o: end.x, n: curved.radUnit, surface: curved.surface };
               continue;
             }
+            // Mixed terminating faces at a general chamfer/fillet end (e.g., an earlier planar chamfer beside a cone wall, #30778):
+            // clip sequentially against each unique plane and curved carrier (cylinder/sphere/cone).
+            if (g0.length > 1) {
+              const planes = g0.filter((h): h is Extract<FaceGeometry, { kind: 'plane' }> => h.kind === 'plane');
+              const curvedFaces = g0.filter(h => h.kind !== 'plane');
+              const curvedCarrier = curvedFaces.length ? curvedSurfaceOf(curvedFaces) : null;
+              if (planes.length + (curvedCarrier ? curvedFaces.length : 0) === g0.length && (planes.length > 0 || curvedCarrier)) {
+                const uniquePlanes: Extract<FaceGeometry, { kind: 'plane' }>[] = [];
+                for (const pl of planes) {
+                  if (!uniquePlanes.some(u => len(sub(u.n, pl.n)) < 1e-9 && Math.abs(dot(sub(pl.o, u.o), u.n)) < 1e3 * tol)) {
+                    uniquePlanes.push(pl);
+                  }
+                }
+                for (const pl of uniquePlanes) {
+                  clips.push({ clip: { kind: 'plane', o: pl.o, n: pl.n } });
+                }
+                if (curvedCarrier) {
+                  const back = Math.min(0.45 * Math.max(chainChord, 1e-3 * scaleMM), 4 * maxSize);
+                  if (curvedCarrier.clipSpec.kind === 'cylinder') usedCylinder = true;
+                  clips.push(curvedCarrier.surface.inside
+                    ? { clip: curvedCarrier.clipSpec, kept: curvedCarrier.kept }
+                    : { clip: curvedCarrier.clipSpec, kept: curvedCarrier.kept, end: { x: end.x, out: end.out, back } });
+                }
+                clipped[i] = uniquePlanes.length > 0 && !curvedCarrier;
+                if (uniquePlanes.length > 0) {
+                  // Choose the plane most aligned with the outgoing chain tangent for past-extension measurement.
+                  uniquePlanes.sort((a, b) => Math.abs(dot(b.n, end.out)) - Math.abs(dot(a.n, end.out)));
+                  computedPast[i] = { o: uniquePlanes[0].o, n: uniquePlanes[0].n };
+                } else if (curvedCarrier) {
+                  computedPast[i] = { o: end.x, n: curvedCarrier.radUnit, surface: curvedCarrier.surface };
+                }
+                continue;
+              }
+            }
             refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
           }
           // (Run past where the body ends: until the section clears the end — its one plane, or its exact curved carrier.)
@@ -2049,11 +2083,16 @@ function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point
   // Grown outside the corner, but never across the axis (only the profile turns: the ball's far side may cross it).
   let fs: Pick<ReturnType<typeof filletSection>, 'profile' | 'tags' | 'contacts' | 'convex' | 'g'>;
   if (kind === 'chamfer') {
-    const isPlaneCone = uses.some(u => u.geometry.kind === 'plane')
-      && uses.some(u => u.geometry.kind === 'revolution' && u.geometry.R.profile.kind === 'line'
-        && Math.abs(u.geometry.R.profile.q[0] - u.geometry.R.profile.p[0]) > tol
-        && Math.abs(u.geometry.R.profile.q[1] - u.geometry.R.profile.p[1]) > tol);
-    if (isPlaneCone) {
+    const planeUse = uses.find(u => u.geometry.kind === 'plane');
+    const coneUse = uses.find(u => u.geometry.kind === 'revolution' && u.geometry.R.profile.kind === 'line'
+      && Math.abs(u.geometry.R.profile.q[0] - u.geometry.R.profile.p[0]) > tol
+      && Math.abs(u.geometry.R.profile.q[1] - u.geometry.R.profile.p[1]) > tol);
+    const isPlaneCone = !!(planeUse && coneUse);
+    // Pointed cone base rim (apex r === 0, single planar cap, convex full-circle rim) uses the general coaxial chamfer path (#30778).
+    const isPointedConeBase = isPlaneCone && fullCircle && convexAt(sides) && coneUse.geometry.kind === 'revolution'
+      && coneUse.geometry.R.profile.kind === 'line'
+      && Math.min(coneUse.geometry.R.profile.p[0], coneUse.geometry.R.profile.q[0]) <= 1e3 * tol;
+    if (isPlaneCone && !isPointedConeBase) {
       coneTopChamfer(body, e, uses, P, fullCircle, sides, tol, scaleMM);
       const tooLarge = () => refuse('PARAMETER', `[CONE_TOP_CHAMFER_SIZE] edge ${e.name}: the distance must stay strictly inside both faces and away from the axis`);
       if (!(Number.isFinite(size) && size > 0)) return tooLarge();

@@ -2371,32 +2371,42 @@ function buildComponentBrep(
         if (g > maxGap) { maxGap = g; gapStart = phis[i]; }
       }
       const phiStart = gapStart + maxGap;
-      const phiSpan = Math.min(TAU - 1e-4, Math.max(0.05, TAU - maxGap));
+      const phiSpan = Math.min(TAU - 1e-4, Math.max(0, TAU - maxGap));
       let hMin = Infinity, hMax = -Infinity;
       for (const p of verts) {
         const h = dot(sub(p, refOrigin), axis);
         if (h < hMin) hMin = h; if (h > hMax) hMax = h;
       }
-      const pm = phiStart + phiSpan * 0.5;
-      const rad = add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm)));
-      const outwardMid = m.kind === 'cone'
-        ? scale(sub(scale(rad, Math.cos(m.halfAngle)), scale(axis, Math.sin(m.halfAngle))), m.outward)
-        : scale(rad, m.outward);
-      const fid = `${idPrefix}_f${faces.length}`;
-      const surf = m.kind === 'cylinder'
-        ? buildCylinderSurface(fid, m, U, V, phiStart, phiStart + phiSpan, hMin, hMax)
-        : m.kind === 'cone'
-          ? buildConeSurface(fid, m, U, V, phiStart, phiStart + phiSpan, hMin, hMax)
-          : buildSphereSurface(fid, m, U, V, axis, phiStart, phiStart + phiSpan, -Math.PI / 2, Math.PI / 2);
       const scored = rings.map(r => ({ uses: r.uses, mag: len(curveAreaVec(r.uses)) })).sort((a, b) => b.mag - a.mag);
-      const loops: GraphLoopRef[] = scored.map((r, idx) => ({
-        kind: idx === 0 ? 'outer' : 'inner',
-        uses: orientUses(r.uses, idx === 0 ? outwardMid : scale(outwardMid, -1)),
-      }));
-      const desc = descriptorOf(m);
-      faces.push({ id: fid, name: `${m.kind}${reg.id}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops });
-      faceReports.push({ faceId: fid, name: `${m.kind}${reg.id}`, kind: m.kind, triangleCount: reg.tris.length, maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
-      continue;
+      // Sliver-to-facet fallback (#30276): when reconstruction squeezes a thin conic/curved patch degenerate
+      // (tiny axial span, needle angular width, collapsed cone radius, or near-zero loop area), preserve it as
+      // a clean facet face instead of emitting a degenerate conic surface that fails strict B-Rep validation.
+      const isDegenerateAxial = (m.kind === 'cylinder' || m.kind === 'cone') && !(hMax - hMin > 1e-4 * mesh.extentMM);
+      const isDegenerateConeRadius = m.kind === 'cone'
+        && !(Math.max(Math.abs(hMin), Math.abs(hMax)) * Math.tan(m.halfAngle) > 1e-4 * mesh.extentMM);
+      const isSliverWedge = !(phiSpan > 2e-3) || !(scored[0] && scored[0].mag > 1e-8 * mesh.extentMM * mesh.extentMM);
+      if (!isDegenerateAxial && !isDegenerateConeRadius && !isSliverWedge) {
+        const pm = phiStart + phiSpan * 0.5;
+        const rad = add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm)));
+        const outwardMid = m.kind === 'cone'
+          ? scale(sub(scale(rad, Math.cos(m.halfAngle)), scale(axis, Math.sin(m.halfAngle))), m.outward)
+          : scale(rad, m.outward);
+        const fid = `${idPrefix}_f${faces.length}`;
+        const surf = m.kind === 'cylinder'
+          ? buildCylinderSurface(fid, m, U, V, phiStart, phiStart + phiSpan, hMin, hMax)
+          : m.kind === 'cone'
+            ? buildConeSurface(fid, m, U, V, phiStart, phiStart + phiSpan, hMin, hMax)
+            : buildSphereSurface(fid, m, U, V, axis, phiStart, phiStart + phiSpan, -Math.PI / 2, Math.PI / 2);
+        const loops: GraphLoopRef[] = scored.map((r, idx) => ({
+          kind: idx === 0 ? 'outer' : 'inner',
+          uses: orientUses(r.uses, idx === 0 ? outwardMid : scale(outwardMid, -1)),
+        }));
+        const desc = descriptorOf(m);
+        faces.push({ id: fid, name: `${m.kind}${reg.id}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops });
+        faceReports.push({ faceId: fid, name: `${m.kind}${reg.id}`, kind: m.kind, triangleCount: reg.tris.length, maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+        continue;
+      }
+      // Fall through to FacetPatch emitter below for degenerate sliver curved regions.
     }
 
     // FacetPatch (unrecognized freeform region preserved cleanly)
@@ -2583,13 +2593,67 @@ export function convertMeshToCad(
     let built: { brep: Brep; faceReports: RecognizedFaceReport[] };
     try {
       built = buildComponentBrep(compId, mesh, geom, regions, residualTol, !keepUnrecognizedFacets);
-      const chk = checkBrep(built.brep, { strict: true });
-      if (!chk.valid && keepUnrecognizedFacets && regions.some(r => r.model.kind === 'facets')) {
-        built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+      let chk = checkBrep(built.brep, { strict: true });
+      if (!chk.valid && keepUnrecognizedFacets) {
+        // Targeted sliver-to-facet demotion (#30276): demote any offending or thin curved/conic regions
+        // to FacetPatch while keeping all healthy analytic faces intact.
+        const issueText = chk.issues.join('\n');
+        const badRegionIds = new Set<number>();
+        for (const r of regions) {
+          if (r.model.kind === 'cone' || r.model.kind === 'cylinder' || r.model.kind === 'sphere') {
+            if (issueText.includes(`${r.model.kind}${r.id}`)) badRegionIds.add(r.id);
+          }
+        }
+        if (badRegionIds.size === 0) {
+          for (const r of regions) {
+            if (r.model.kind === 'cone' || r.model.kind === 'cylinder' || r.model.kind === 'sphere') {
+              let regArea = 0;
+              for (const t of r.tris) regArea += geom.areas[t];
+              if (regArea < 1e-3 * mesh.extentMM * mesh.extentMM || r.tris.length <= minCurvedTriangles + 2) {
+                badRegionIds.add(r.id);
+              }
+            }
+          }
+        }
+        if (badRegionIds.size > 0) {
+          const demoted: RegionInfo[] = regions.map(r => (
+            badRegionIds.has(r.id) ? { ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 } : r
+          ));
+          try {
+            const retried = buildComponentBrep(compId, mesh, geom, demoted, residualTol, false);
+            const rChk = checkBrep(retried.brep, { strict: true });
+            if (rChk.valid) {
+              built = retried;
+              chk = rChk;
+            }
+          } catch {
+            // Fall through to exploded-facet fallback below.
+          }
+        }
+      }
+      if (!chk.valid && keepUnrecognizedFacets) {
+        const explodedRegions: RegionInfo[] = regions.map(r => (
+          r.model.kind === 'plane' ? r : { ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 }
+        ));
+        try {
+          const fallback = buildComponentBrep(compId, mesh, geom, explodedRegions, residualTol, true);
+          if (checkBrep(fallback.brep, { strict: true }).valid) built = fallback;
+          else built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+        } catch {
+          built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+        }
       }
     } catch {
       // Fallback: triangulated exact planar B-rep preserves strict validity cleanly
-      built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+      const allFacets: RegionInfo[] = regions.map(r => ({ ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 }));
+      try {
+        built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+        if (!checkBrep(built.brep, { strict: true }).valid) {
+          built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+        }
+      } catch {
+        built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+      }
     }
 
     builtBreps.push(built.brep);
