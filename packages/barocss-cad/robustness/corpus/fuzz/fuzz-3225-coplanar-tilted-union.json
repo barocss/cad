@@ -1,0 +1,94 @@
+{
+  "id": "fuzz-3225-coplanar-tilted-union",
+  "about": "Issue #3225 RB corpus: tilted non-axis-aligned coplanar boxes under union.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "normal": [
+              0,
+              0.6,
+              0.8
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "min": [
+            0,
+            0
+          ],
+          "max": [
+            20,
+            20
+          ]
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "normal": [
+              0,
+              0.6,
+              0.8
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "min": [
+            10,
+            0
+          ],
+          "max": [
+            30,
+            20
+          ]
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  }
+}

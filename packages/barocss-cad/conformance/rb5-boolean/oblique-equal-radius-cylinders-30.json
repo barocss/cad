@@ -1,0 +1,118 @@
+{
+  "id": "rb5-boolean-oblique-equal-radius-cylinders-30",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Equal-radius cylinders (r=8) crossing at 30 deg with branching elliptical curves: exact Steinmetz volume 16*r^3/(3*sin 30 deg).",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              -30
+            ],
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 8
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 60
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "normal": [
+              0.49999999999999994,
+              0,
+              0.8660254037844387
+            ],
+            "xAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 8
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 60,
+          "from": -30
+        },
+        {
+          "id": "u",
+          "kind": "intersect",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 5461.333333333334,
+          "relTol": 0.00001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            -4.591565223271094e-15,
+            -1.5063515131163353e-14,
+            4.33621392760746e-14
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "id": "fuzz-3225-coincident-subpatch-loft-union",
+  "about": "Issue #3225 RB corpus: small coincident sub-patch ruled NURBS loft (z in [11,13]) inside full loft ([0,30]) union.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "a0",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -10,
+              -10
+            ],
+            [
+              10,
+              -10
+            ],
+            [
+              10,
+              10
+            ],
+            [
+              -10,
+              10
+            ]
+          ]
+        },
+        {
+          "id": "a1",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -3.660254037844,
+              -13.660254037844
+            ],
+            [
+              13.660254037844,
+              -3.660254037844
+            ],
+            [
+              3.660254037844,
+              13.660254037844
+            ],
+            [
+              -13.660254037844,
+              3.660254037844
+            ]
+          ]
+        },
+        {
+          "id": "A",
+          "kind": "loft",
+          "sections": [
+            {
+              "sketch": "a0",
+              "z": 0
+            },
+            {
+              "sketch": "a1",
+              "z": 30
+            }
+          ]
+        },
+        {
+          "id": "b0",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -7.675426480543,
+              -11.342093147209
+            ],
+            [
+              11.342093147209,
+              -7.675426480543
+            ],
+            [
+              7.675426480543,
+              11.342093147209
+            ],
+            [
+              -11.342093147209,
+              7.675426480543
+            ]
+          ]
+        },
+        {
+          "id": "b1",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -7.252776749732,
+              -11.586110083066
+            ],
+            [
+              11.586110083066,
+              -7.252776749732
+            ],
+            [
+              7.252776749732,
+              11.586110083066
+            ],
+            [
+              -11.586110083066,
+              7.252776749732
+            ]
+          ]
+        },
+        {
+          "id": "B",
+          "kind": "loft",
+          "sections": [
+            {
+              "sketch": "b0",
+              "z": 11
+            },
+            {
+              "sketch": "b1",
+              "z": 13
+            }
+          ]
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "A",
+          "tool": "B"
+        }
+      ]
+    }
+  }
+}

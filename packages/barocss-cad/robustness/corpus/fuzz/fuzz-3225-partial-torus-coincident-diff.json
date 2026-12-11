@@ -1,0 +1,73 @@
+{
+  "id": "fuzz-3225-partial-torus-coincident-diff",
+  "about": "Issue #3225 RB corpus: 30 deg partial torus sector subtracted from coincident full torus.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "circle",
+          "center": [
+            15,
+            0
+          ],
+          "radius": 5
+        },
+        {
+          "id": "a",
+          "kind": "revolve",
+          "sketch": "as",
+          "axis": {
+            "origin": [
+              0,
+              0
+            ],
+            "direction": "y"
+          },
+          "angle": 360
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "center": [
+            15,
+            0
+          ],
+          "radius": 5
+        },
+        {
+          "id": "br",
+          "kind": "revolve",
+          "sketch": "bs",
+          "axis": {
+            "origin": [
+              0,
+              0
+            ],
+            "direction": "y"
+          },
+          "angle": 30
+        },
+        {
+          "id": "b",
+          "kind": "rotate",
+          "target": "br",
+          "axis": "y",
+          "angle": 15
+        },
+        {
+          "id": "u",
+          "kind": "difference",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "id": "rb5-boolean-partial-penetration-cylinders-eq-r",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Offset equal-radius crossing cylinders (r=10, offset y=6) with partial-penetration smooth return loops under union.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              -20
+            ],
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 10
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 40
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              -20,
+              6,
+              0
+            ],
+            "normal": [
+              1,
+              0,
+              0
+            ],
+            "xAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 10
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 40
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 21281.2143264147,
+          "relTol": 0.0001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            -7.430152916696701e-14,
+            2.999999999999994,
+            4.2171921994778575e-13
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}

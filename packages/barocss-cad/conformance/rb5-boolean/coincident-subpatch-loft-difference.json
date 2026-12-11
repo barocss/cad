@@ -1,0 +1,175 @@
+{
+  "id": "rb5-boolean-coincident-subpatch-loft-difference",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Coincident sub-patch ruled hyperbolic-paraboloid NURBS loft (z in [11,13] inside [0,30]) subtracted cleanly without marching collapse.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "a0",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -10,
+              -10
+            ],
+            [
+              10,
+              -10
+            ],
+            [
+              10,
+              10
+            ],
+            [
+              -10,
+              10
+            ]
+          ]
+        },
+        {
+          "id": "a1",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -3.660254037844,
+              -13.660254037844
+            ],
+            [
+              13.660254037844,
+              -3.660254037844
+            ],
+            [
+              3.660254037844,
+              13.660254037844
+            ],
+            [
+              -13.660254037844,
+              3.660254037844
+            ]
+          ]
+        },
+        {
+          "id": "A",
+          "kind": "loft",
+          "sections": [
+            {
+              "sketch": "a0",
+              "z": 0
+            },
+            {
+              "sketch": "a1",
+              "z": 30
+            }
+          ]
+        },
+        {
+          "id": "b0",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -7.675426480543,
+              -11.342093147209
+            ],
+            [
+              11.342093147209,
+              -7.675426480543
+            ],
+            [
+              7.675426480543,
+              11.342093147209
+            ],
+            [
+              -11.342093147209,
+              7.675426480543
+            ]
+          ]
+        },
+        {
+          "id": "b1",
+          "kind": "sketch",
+          "profile": "polygon",
+          "points": [
+            [
+              -7.252776749732,
+              -11.586110083066
+            ],
+            [
+              11.586110083066,
+              -7.252776749732
+            ],
+            [
+              7.252776749732,
+              11.586110083066
+            ],
+            [
+              -11.586110083066,
+              7.252776749732
+            ]
+          ]
+        },
+        {
+          "id": "B",
+          "kind": "loft",
+          "sections": [
+            {
+              "sketch": "b0",
+              "z": 11
+            },
+            {
+              "sketch": "b1",
+              "z": 13
+            }
+          ]
+        },
+        {
+          "id": "u",
+          "kind": "difference",
+          "target": "A",
+          "tool": "B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 10715.468468060668,
+          "relTol": 0.0001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            -6.656475368012123e-12,
+            -4.975963177852611e-13,
+            15.209638598925597
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 2,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          },
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}

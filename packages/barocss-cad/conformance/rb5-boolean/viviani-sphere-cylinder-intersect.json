@@ -1,0 +1,133 @@
+{
+  "id": "rb5-boolean-viviani-sphere-cylinder-intersect",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Viviani figure-8 branching intersection of sphere (R=10) and internally tangent cylinder (r=5 at x=5): exact volume (4/3)*R^3*(pi/2 - 2/3).",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "loop",
+          "segments": [
+            {
+              "kind": "arc",
+              "start": [
+                0,
+                -10
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "direction": "ccw"
+            },
+            {
+              "kind": "line",
+              "start": [
+                0,
+                10
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ar",
+          "kind": "revolve",
+          "sketch": "as",
+          "axis": {
+            "origin": [
+              0,
+              0
+            ],
+            "direction": "y"
+          },
+          "angle": 360
+        },
+        {
+          "id": "a",
+          "kind": "translate",
+          "target": "ar",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              5,
+              0,
+              -15
+            ],
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 5
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 30
+        },
+        {
+          "id": "u",
+          "kind": "intersect",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 1205.5062135043065,
+          "relTol": 0.0001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            4.42414420888584,
+            -1.191810760106872e-11,
+            -6.03472236001377e-11
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}

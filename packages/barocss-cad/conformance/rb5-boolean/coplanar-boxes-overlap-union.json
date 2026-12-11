@@ -1,0 +1,91 @@
+{
+  "id": "rb5-boolean-coplanar-boxes-overlap-union",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Coplanar overlapping rectangular blocks share flush top, bottom, and side planes under union.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "min": [
+            0,
+            0
+          ],
+          "max": [
+            20,
+            20
+          ]
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "min": [
+            10,
+            0
+          ],
+          "max": [
+            30,
+            20
+          ]
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 6000,
+          "relTol": 0.000001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            15.000000000000005,
+            10.000000000000004,
+            4.999999999999999
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}
