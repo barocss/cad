@@ -1,0 +1,16 @@
+{
+  "name": "@barocss/starter-ai-code-to-step-loop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Demo 3: Autonomous AI Code-to-STEP Agent Loop using @barocss/cad-react/dsl, checkBrep, and @barocss/cad-projection visual oracle",
+  "scripts": {
+    "run:loop": "node cli.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "^0.1.0",
+    "@barocss/cad-projection": "^0.1.0",
+    "@barocss/cad-react": "^0.1.0",
+    "react": "^19.0.0"
+  }
+}

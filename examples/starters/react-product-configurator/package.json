@@ -1,0 +1,23 @@
+{
+  "name": "@barocss/starter-react-product-configurator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Demo 1: <150-line React 3D Product Configurator with live WebGPU 3D, 2D HLR SVG drawing, and STEP AP242 export",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@barocss/cad": "^0.1.0",
+    "@barocss/cad-projection": "^0.1.0",
+    "@barocss/cad-react": "^0.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.0.0"
+  }
+}
