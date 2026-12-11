@@ -1,8 +1,32 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { PanelCard } from '@/components/ui/panel';
+import {
+  filterVerificationLabs,
+  getVerificationLabIndexInCategory,
+  stepVerificationLabInCategory,
+  VERIFICATION_LAB_CATEGORIES,
+  VERIFICATION_LAB_CATEGORY_LABELS,
+  VERIFICATION_LAB_ENTRIES,
+  type VerificationLabCategory,
+  type VerificationLabCategoryId,
+  type VerificationLabEntry,
+  type VerificationLabId,
+} from './verificationLabsSearchModel';
+
+export {
+  VERIFICATION_LAB_CATEGORIES,
+  VERIFICATION_LAB_ENTRIES,
+  type VerificationLabCategory,
+  type VerificationLabCategoryId,
+  type VerificationLabEntry,
+  type VerificationLabId,
+};
 
 // Domain & Plant Labs
 const AssemblyKinematicsLabPanel = lazy(() =>
@@ -189,156 +213,6 @@ const BatchFastenerPanel = lazy(() =>
   import('./BatchFastenerPanel').then(m => ({ default: m.BatchFastenerPanel })),
 );
 
-export type VerificationLabCategoryId = 'domain' | 'simulation' | 'ai-agents' | 'kernel';
-
-export interface VerificationLabCategory {
-  readonly id: VerificationLabCategoryId;
-  readonly label: string;
-}
-
-export const VERIFICATION_LAB_CATEGORIES: readonly VerificationLabCategory[] = [
-  { id: 'domain', label: 'Domain' },
-  { id: 'simulation', label: 'CAE & LOD' },
-  { id: 'ai-agents', label: 'AI & Agents' },
-  { id: 'kernel', label: 'Kernel' },
-];
-
-export type VerificationLabId =
-  | 'assembly-kinematics'
-  | 'associative-drawing'
-  | 'direct-modeling'
-  | 'sheet-metal-nesting'
-  | 'additive-tpms-simp'
-  | 'ecad-mcad-harness'
-  | 'robotics-urdf-ik'
-  | 'reverse-engineering'
-  | 'mold-design'
-  | 'tolerance-stackup'
-  | 'piping-hvac'
-  | 'open-cad-scripting'
-  | 'composite-ply-draping'
-  | 'bim-ergo-twin'
-  | 'structural-fea'
-  | 'fem-solid-validation'
-  | 'assembly-preview-scaling'
-  | 'gpu-physics-xr'
-  | 'behavioral-modeling'
-  | 'engineering-calculators'
-  | 'space-frame-dsm'
-  | 'shrink-fit-vessel'
-  | 'battery-hx-thermal'
-  | 'rotor-vibration'
-  | 'aero-acoustics'
-  | 'contact-springs'
-  | 'optics-photonics'
-  | 'precision-drives'
-  | 'power-vacuum'
-  | 'thermal-ultrasonic'
-  | 'fluid-hvac'
-  | 'brakes-clutches'
-  | 'magnetic-piezo'
-  | 'linkages-hoists'
-  | 'steel-viv'
-  | 'mounts-seals'
-  | 'girders-cfs'
-  | 'ai-copilot'
-  | 'multiplayer-collab'
-  | 'local-visual-review'
-  | 'webmcp-policy'
-  | 'multi-agent-delivery'
-  | 'agent-benchmark'
-  | 'native-point-tangent'
-  | 'boolean-contact'
-  | 'nurbs-surface-join'
-  | 'direct-manipulation'
-  | 'exact-thicken'
-  | 'certified-predicates'
-  | 'non-manifold-boolean'
-  | 'kernel-throughput'
-  | 'profile-similarity'
-  | 'smooth-screw'
-  | 'step-named-ucs'
-  | 'step-healing'
-  | 'rigid-block'
-  | 'fit-coupon'
-  | 'hinge-cable'
-  | 'batch-fastener';
-
-export interface VerificationLabEntry {
-  readonly id: VerificationLabId;
-  readonly label: string;
-  readonly category: VerificationLabCategoryId;
-}
-
-export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
-  // Domain & Plant
-  { id: 'assembly-kinematics', label: '3D Kinematics & Sweep', category: 'domain' },
-  { id: 'associative-drawing', label: 'Associative 2D Drawing', category: 'domain' },
-  { id: 'direct-modeling', label: 'Direct Modeling & Heal', category: 'domain' },
-  { id: 'sheet-metal-nesting', label: 'Sheet Relief & Nesting', category: 'domain' },
-  { id: 'additive-tpms-simp', label: 'TPMS, SIMP & 3MF', category: 'domain' },
-  { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness', category: 'domain' },
-  { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK', category: 'domain' },
-  { id: 'reverse-engineering', label: 'Reverse Eng. Scan', category: 'domain' },
-  { id: 'mold-design', label: 'Mold & Die Split', category: 'domain' },
-  { id: 'tolerance-stackup', label: 'Tolerance & Cpk', category: 'domain' },
-  { id: 'piping-hvac', label: 'Piping & HVAC ISO', category: 'domain' },
-  { id: 'open-cad-scripting', label: 'Node Scripting & SDK', category: 'domain' },
-  { id: 'composite-ply-draping', label: 'CFRP Ply & Draping', category: 'domain' },
-  { id: 'bim-ergo-twin', label: 'BIM, Ergo & Twin', category: 'domain' },
-
-  // Simulation & CAE
-  { id: 'structural-fea', label: 'Structural FEA', category: 'simulation' },
-  { id: 'fem-solid-validation', label: 'FEM Solid Validation', category: 'simulation' },
-  { id: 'assembly-preview-scaling', label: 'Preview & LOD Scaling', category: 'simulation' },
-  { id: 'gpu-physics-xr', label: 'WebGPU Physics & XR', category: 'simulation' },
-  { id: 'behavioral-modeling', label: 'Goal-Seek & BMX', category: 'simulation' },
-  { id: 'engineering-calculators', label: 'Bolt & Heatsink Calc', category: 'simulation' },
-  { id: 'space-frame-dsm', label: '3D Space Frame', category: 'simulation' },
-  { id: 'shrink-fit-vessel', label: 'Shrink-Fit & Vessel', category: 'simulation' },
-  { id: 'battery-hx-thermal', label: 'Battery & HX Thermal', category: 'simulation' },
-  { id: 'rotor-vibration', label: 'Rotor & Vibration', category: 'simulation' },
-  { id: 'aero-acoustics', label: 'Aero & Acoustics', category: 'simulation' },
-  { id: 'contact-springs', label: 'Contact & Springs', category: 'simulation' },
-  { id: 'optics-photonics', label: 'Optics & Photonics', category: 'simulation' },
-  { id: 'precision-drives', label: 'Precision Drives', category: 'simulation' },
-  { id: 'power-vacuum', label: 'Power & Vacuum', category: 'simulation' },
-  { id: 'thermal-ultrasonic', label: 'Thermal & Ultrasonic', category: 'simulation' },
-  { id: 'fluid-hvac', label: 'Fluid & HVAC', category: 'simulation' },
-  { id: 'brakes-clutches', label: 'Brakes & Clutches', category: 'simulation' },
-  { id: 'magnetic-piezo', label: 'Magnetic & Piezo', category: 'simulation' },
-  { id: 'linkages-hoists', label: 'Linkages & Hoists', category: 'simulation' },
-  { id: 'steel-viv', label: 'Steel & VIV', category: 'simulation' },
-  { id: 'mounts-seals', label: 'Mounts & Seals', category: 'simulation' },
-  { id: 'girders-cfs', label: 'Girders & CFS', category: 'simulation' },
-
-  // AI & Agents
-  { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
-  { id: 'multiplayer-collab', label: 'CRDT Collab & Diff', category: 'ai-agents' },
-  { id: 'local-visual-review', label: 'Local Visual Review', category: 'ai-agents' },
-  { id: 'webmcp-policy', label: 'WebMCP L2 Policy', category: 'ai-agents' },
-  { id: 'multi-agent-delivery', label: 'Multi-Agent Delivery', category: 'ai-agents' },
-  { id: 'agent-benchmark', label: 'Agent Benchmark', category: 'ai-agents' },
-
-  // Kernel & Geometry Qualification
-  { id: 'native-point-tangent', label: 'Native Point & D1', category: 'kernel' },
-  { id: 'boolean-contact', label: 'Boolean Contact', category: 'kernel' },
-  { id: 'nurbs-surface-join', label: 'NURBS Surface Join', category: 'kernel' },
-  { id: 'direct-manipulation', label: 'Direct Manipulation', category: 'kernel' },
-  { id: 'exact-thicken', label: 'Exact Thicken', category: 'kernel' },
-  { id: 'certified-predicates', label: 'Certified Predicates', category: 'kernel' },
-  { id: 'non-manifold-boolean', label: 'Non-Manifold Boolean', category: 'kernel' },
-  { id: 'kernel-throughput', label: 'Kernel Throughput', category: 'kernel' },
-  { id: 'profile-similarity', label: 'Profile Similarity', category: 'kernel' },
-  { id: 'smooth-screw', label: 'Smooth Screw', category: 'kernel' },
-  { id: 'step-named-ucs', label: 'STEP Named UCS', category: 'kernel' },
-  { id: 'step-healing', label: 'STEP Heal & Stress', category: 'kernel' },
-  { id: 'rigid-block', label: 'Rigid Block', category: 'kernel' },
-  { id: 'fit-coupon', label: 'Fit Coupon', category: 'kernel' },
-  { id: 'hinge-cable', label: 'Hinge Cable', category: 'kernel' },
-  { id: 'batch-fastener', label: 'Batch Fastener', category: 'kernel' },
-];
-
 export interface VerificationLabsDrawerProps {
   doc: StudioDoc;
   onCommit(next: StudioDoc, reset?: boolean): boolean;
@@ -346,7 +220,7 @@ export interface VerificationLabsDrawerProps {
 }
 
 /**
- * Collapsible, categorized Verification Labs drawer:
+ * Collapsible, categorized Verification Labs drawer with a compact Searchable Combobox Select:
  * keeps all QA/qualification workbenches, fixture loaders, and benchmarks completely out of
  * the default Design inspector and renders at most one active workbench at a time.
  */
@@ -354,29 +228,95 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
   const [open, setOpen] = useState(defaultOpen);
   const [category, setCategory] = useState<VerificationLabCategoryId>('domain');
   const [activeLab, setActiveLab] = useState<VerificationLabId>('assembly-kinematics');
+  const [comboOpen, setComboOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [highlightIdx, setHighlightIdx] = useState(0);
 
-  const visibleEntries = VERIFICATION_LAB_ENTRIES.filter(e => e.category === category);
+  const comboRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeEntry = useMemo(
+    () => VERIFICATION_LAB_ENTRIES.find(e => e.id === activeLab) ?? VERIFICATION_LAB_ENTRIES[0],
+    [activeLab],
+  );
+  const filtered = useMemo(
+    () => filterVerificationLabs(searchQuery, category),
+    [searchQuery, category],
+  );
+  const position = useMemo(
+    () => getVerificationLabIndexInCategory(activeLab, category),
+    [activeLab, category],
+  );
+
+  useEffect(() => {
+    if (!comboOpen) return;
+    setHighlightIdx(0);
+    const id = requestAnimationFrame(() => searchInputRef.current?.focus());
+    const onPointerDown = (ev: MouseEvent) => {
+      if (comboRef.current && !comboRef.current.contains(ev.target as Node)) {
+        setComboOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      cancelAnimationFrame(id);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [comboOpen]);
+
+  useEffect(() => {
+    setHighlightIdx(0);
+  }, [searchQuery, category]);
 
   const selectCategory = (nextCat: VerificationLabCategoryId) => {
     setCategory(nextCat);
     const first = VERIFICATION_LAB_ENTRIES.find(e => e.category === nextCat);
     if (first) setActiveLab(first.id);
+    setSearchQuery('');
+  };
+
+  const pickLab = (entry: VerificationLabEntry) => {
+    setActiveLab(entry.id);
+    if (entry.category !== category) setCategory(entry.category);
+    setSearchQuery('');
+    setComboOpen(false);
+  };
+
+  const stepLab = (delta: -1 | 1) => {
+    const next = stepVerificationLabInCategory(activeLab, category, delta);
+    setActiveLab(next.id);
+  };
+
+  const handleSearchKeyDown = (ev: React.KeyboardEvent<HTMLInputElement>) => {
+    const list = filtered.entries;
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      if (list.length > 0) setHighlightIdx(i => (i + 1) % list.length);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (list.length > 0) setHighlightIdx(i => (i - 1 + list.length) % list.length);
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const target = list[highlightIdx] ?? list[0];
+      if (target) pickLab(target);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      setComboOpen(false);
+    }
   };
 
   return (
     <div
-      className="block"
+      className={
+        defaultOpen
+          ? 'block px-3 py-2.5'
+          : open
+            ? 'block mt-2 border-t border-[var(--line-soft)] px-3 py-2.5'
+            : 'block mt-2 border-t border-[var(--line-soft)] px-3 py-2'
+      }
       data-verification-labs-drawer="true"
-      style={{
-        marginTop: defaultOpen ? 0 : 8,
-        padding: defaultOpen ? '10px 12px' : open ? '10px 12px' : '8px 12px',
-        borderTop: defaultOpen ? '0' : '1px solid var(--line-soft)',
-      }}
     >
-      <div
-        className="block-title"
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.05em', color: 'var(--muted)' }}
-      >
+      <div className="block-title flex items-center justify-between gap-1.5 text-[11px] font-semibold tracking-[0.05em] text-muted-foreground">
         <span>VERIFICATION LABS · {VERIFICATION_LAB_ENTRIES.length}</span>
         {!defaultOpen && (
           <Button
@@ -392,8 +332,8 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
       </div>
 
       {open && (
-        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {/* Category Rail (Exclusive 4-group filter so lab buttons never form a scroll wall) */}
+        <div className="mt-2 flex flex-col gap-2">
+          {/* Category Rail (4-group quick filter) */}
           <DockTabs aria-label="Verification Lab Categories">
             {VERIFICATION_LAB_CATEGORIES.map(cat => (
               <DockTab
@@ -408,19 +348,155 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
             ))}
           </DockTabs>
 
-          {/* Active Category Lab Selector */}
-          <div className="flex flex-wrap gap-1">
-            {visibleEntries.map(entry => (
+          {/* Compact Searchable Combobox Select + Prev/Next Step Controls */}
+          <div ref={comboRef} className="relative" data-verification-lab-combobox="true">
+            <div className="flex items-center gap-1">
               <Button
-                key={entry.id}
                 type="button"
-                size="xs"
-                variant={activeLab === entry.id ? 'secondary' : 'outline'}
-                onClick={() => setActiveLab(entry.id)}
+                variant="outline"
+                size="sm"
+                role="combobox"
+                aria-expanded={comboOpen}
+                aria-haspopup="listbox"
+                aria-controls="verification-labs-listbox"
+                data-lab-combobox-trigger="true"
+                onClick={() => setComboOpen(v => !v)}
+                className="h-7 min-w-0 flex-1 justify-between gap-1.5 px-2 text-left text-[11.5px] font-medium"
               >
-                {entry.label}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{activeEntry.label}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1">
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {position.index}/{position.total}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${comboOpen ? 'rotate-180' : ''}`}
+                  />
+                </span>
               </Button>
-            ))}
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="Previous lab"
+                title="Previous lab in category"
+                data-lab-step-prev="true"
+                onClick={() => stepLab(-1)}
+                className="h-7 w-6 shrink-0 px-0"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="Next lab"
+                title="Next lab in category"
+                data-lab-step-next="true"
+                onClick={() => stepLab(1)}
+                className="h-7 w-6 shrink-0 px-0"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+
+            {comboOpen && (
+              <div
+                className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-md border border-[var(--line-soft)] bg-popover shadow-lg"
+                data-lab-combobox-popover="true"
+              >
+                <div className="flex items-center gap-1 border-b border-[var(--line-soft)] px-2 py-1.5">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <Input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    onKeyDown={handleSearchKeyDown}
+                    placeholder={`Search all ${VERIFICATION_LAB_ENTRIES.length} labs…`}
+                    aria-label="Search verification labs"
+                    data-lab-combobox-search="true"
+                    className="h-6 border-0 bg-transparent px-1 text-[11.5px] shadow-none focus-visible:ring-0"
+                  />
+                  {searchQuery && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      aria-label="Clear lab search"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="h-5 w-5 shrink-0 px-0 text-muted-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between border-b border-[var(--line-soft)] bg-muted/20 px-2 py-1 text-[10px] text-muted-foreground">
+                  <span>
+                    {filtered.isGlobalSearch
+                      ? `All ${VERIFICATION_LAB_ENTRIES.length} labs · ${filtered.entries.length} match${filtered.entries.length === 1 ? '' : 'es'}`
+                      : `${VERIFICATION_LAB_CATEGORY_LABELS[category]} (${filtered.entries.length}) · type to search all`}
+                  </span>
+                  <span className="font-mono text-[9.5px]">↑↓ ↵</span>
+                </div>
+
+                <div
+                  id="verification-labs-listbox"
+                  role="listbox"
+                  aria-label="Verification Labs"
+                  className="max-h-64 overflow-y-auto p-1"
+                >
+                  {filtered.entries.length === 0 ? (
+                    <div className="px-2 py-4 text-center text-[11px] text-muted-foreground">
+                      No labs match &ldquo;{searchQuery.trim()}&rdquo;
+                    </div>
+                  ) : (
+                    filtered.entries.map((entry, idx) => {
+                      const selected = entry.id === activeLab;
+                      const highlighted = idx === highlightIdx;
+                      return (
+                        <Button
+                          key={entry.id}
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          role="option"
+                          aria-selected={selected}
+                          data-lab-option={entry.id}
+                          onMouseEnter={() => setHighlightIdx(idx)}
+                          onClick={() => pickLab(entry)}
+                          className={`h-7 w-full justify-between gap-1.5 rounded px-2 text-left text-[11px] font-normal ${
+                            selected
+                              ? 'bg-primary/15 font-medium text-foreground'
+                              : highlighted
+                                ? 'bg-accent text-accent-foreground'
+                                : 'text-foreground/90'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <Check
+                              className={`h-3 w-3 shrink-0 text-primary ${selected ? 'opacity-100' : 'opacity-0'}`}
+                            />
+                            <span className="truncate">{entry.label}</span>
+                          </span>
+                          {filtered.isGlobalSearch && (
+                            <Badge variant="outline" className="h-4 shrink-0 px-1 font-mono text-[9px]">
+                              {VERIFICATION_LAB_CATEGORY_LABELS[entry.category]}
+                            </Badge>
+                          )}
+                        </Button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Single Active Lab Card with clean card boundary & wrap-safe status strings */}
