@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-cad-model-src.tsbuildinfo"
-  },
-  "include": [
-    "src/**/*.ts"
-  ]
-}

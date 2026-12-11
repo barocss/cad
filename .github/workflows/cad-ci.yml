@@ -20,8 +20,6 @@ jobs:
     outputs:
       run_type_check: ${{ steps.affected.outputs.run_type_check }}
       run_libs_build: ${{ steps.affected.outputs.run_libs_build }}
-      run_apps_build: ${{ steps.affected.outputs.run_apps_build }}
-      run_docs: ${{ steps.affected.outputs.run_docs }}
       run_tests: ${{ steps.affected.outputs.run_tests }}
       run_projection: ${{ steps.affected.outputs.run_projection }}
     steps:
@@ -41,7 +39,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run_type_check == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -56,27 +54,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .tsbuild
-          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-${{ github.sha }}
+          key: tsbuildinfo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-${{ github.sha }}
           restore-keys: |
-            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
-            tsbuildinfo-${{ runner.os }}-
+            tsbuildinfo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
+            tsbuildinfo-sdk-${{ runner.os }}-
       - run: pnpm check:deps
-      - name: Type-check workspace
-        run: |
-          /usr/bin/time -f 'Peak RSS of the largest type-check process = %M KiB' pnpm type-check
-          group=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
-          peak="/sys/fs/cgroup${group%/}/memory.peak"
-          if [[ -n "$group" && -r "$peak" ]]; then
-            echo "Runner cgroup $group lifetime peak = $(cat "$peak") bytes"
-          else
-            echo "Runner cgroup memory peak unavailable"
-          fi
+      - name: Type-check all 11 MIT SDKs
+        run: pnpm type-check
 
   build:
     needs: changes
-    if: needs.changes.outputs.run_libs_build == 'true' || needs.changes.outputs.run_apps_build == 'true'
+    if: needs.changes.outputs.run_libs_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -103,51 +93,20 @@ jobs:
             packages/barocss-cad-projection/dist
             packages/barocss-viewer/dist
             packages/barocss-cad-react/dist
-          key: libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
+          key: libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
           restore-keys: |
-            libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
-            libbuild-${{ runner.os }}-
-      - name: Build libraries
-        if: needs.changes.outputs.run_libs_build == 'true'
+            libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
+            libbuild-sdk-${{ runner.os }}-
+      - name: Build all 11 MIT SDK libraries
         run: pnpm build:library
-      - name: Build apps in parallel
-        if: needs.changes.outputs.run_apps_build == 'true'
-        run: |
-          node scripts/ci-parallel.mjs --concurrency=2 \
-            "cad-studio::pnpm --filter @barocss/cad-studio-app exec vite build" \
-            "casual-studio::pnpm build:casual" \
-            "cad-viewer::pnpm build:viewer"
-
-  docs:
-    needs: changes
-    if: needs.changes.outputs.run_docs == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Verify docs links and runnable samples in parallel
-        run: |
-          node scripts/ci-parallel.mjs --concurrency=2 \
-            "library-docs-samples::pnpm --filter @barocss/library-docs test:samples" \
-            "check-docs::pnpm --filter @barocss/library-docs check:docs"
-      - name: Build library-docs site
-        run: pnpm build:docs
+      - name: Audit release manifests & packed tarballs
+        run: pnpm check:release
 
   test:
     needs: changes
     if: needs.changes.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -159,23 +118,20 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @barocss/cad-projection check:coverage
-      - name: Run unit and integration test suites in parallel
+      - name: Run SDK unit and integration test suites in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
-            "ai-eval::pnpm test:ai-eval" \
-            "cad-model::pnpm --filter @barocss/cad-model test api-variable-fillet" \
-            "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
-            "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
             "physics::pnpm --filter @barocss/physics test" \
-            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/release-notes.test.mjs scripts/export-docs-repo.test.mjs scripts/export-sdk-repo.test.mjs scripts/export-cloud-repo.test.mjs scripts/export-studio-repo.test.mjs"
+            "starters::pnpm test:starters" \
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/release-notes.test.mjs"
 
   test-projection:
     needs: changes
     if: needs.changes.outputs.run_projection == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

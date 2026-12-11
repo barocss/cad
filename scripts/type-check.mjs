@@ -48,41 +48,24 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-cad-frames', dir: 'packages/barocss-cad-frames', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-cad-sheet', dir: 'packages/barocss-cad-sheet', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-cad-parts', dir: 'packages/barocss-cad-parts', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
-  { id: 'barocss-studio-ui', dir: 'packages/barocss-studio-ui', tsconfig: 'tsconfig.json', deps: [] },
   { id: 'barocss-cad-projection', dir: 'packages/barocss-cad-projection', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts'] },
   { id: 'barocss-physics', dir: 'packages/barocss-physics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-gpu', dir: 'packages/barocss-gpu', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-cad-interop', dir: 'packages/barocss-cad-interop', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
-  { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
-  { id: 'barocss-cad-worker', dir: 'packages/barocss-cad-worker', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
-  { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-worker', 'barocss-viewer'] },
+  { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-viewer'] },
 ]);
 
 /**
- * Default leaf/app type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
+ * Default leaf type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
-const CHECKS = Object.freeze([
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
-  { id: 'cad-studio', dir: 'apps/cad-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-model', 'barocss-cad-worker', 'barocss-gpu', 'barocss-studio-ui'] },
-  { id: 'casual-studio', dir: 'apps/casual-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model', 'barocss-cad-worker'] },
-  { id: 'cad-viewer', dir: 'apps/cad-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-projection', 'barocss-cad-react', 'barocss-viewer', 'barocss-cad-interop', 'barocss-gpu', 'barocss-studio-ui'] },
-]);
+const CHECKS = Object.freeze([]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));
-
-// The optional full model project keeps tests, type contracts and benchmarks in one program.
-const MODEL_TESTS_BENCH = Object.freeze({
-  ...LIB_BY_ID.get('barocss-cad-model'),
-  id: 'barocss-cad-model-tests',
-  tsconfig: 'tsconfig.json',
-  nodeArgs: Object.freeze(['--max-old-space-size=6144']),
-});
 
 function parseArgs(argv) {
   let clean = false;
   let noCache = false;
-  let modelTestsBench = false;
   let concurrency = process.env.TYPECHECK_CONCURRENCY ? Number(process.env.TYPECHECK_CONCURRENCY) : undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -90,8 +73,6 @@ function parseArgs(argv) {
       clean = true;
     } else if (arg === '--no-cache') {
       noCache = true;
-    } else if (arg === '--model-tests-bench') {
-      modelTestsBench = true;
     } else if (arg.startsWith('--concurrency=')) {
       concurrency = Number(arg.slice('--concurrency='.length));
     } else if ((arg === '--concurrency' || arg === '-j') && i + 1 < argv.length) {
@@ -104,7 +85,7 @@ function parseArgs(argv) {
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, noCache, modelTestsBench, concurrency: effectiveConcurrency };
+  return { clean, noCache, concurrency: effectiveConcurrency };
 }
 
 /** Recursively collect transitive upstream library IDs (excluding self). */
@@ -430,7 +411,7 @@ function runTsc(task, configPath) {
 }
 
 async function main() {
-  const { clean, noCache, concurrency, modelTestsBench } = parseArgs(process.argv.slice(2));
+  const { clean, noCache, concurrency } = parseArgs(process.argv.slice(2));
   if (clean) {
     rmSync(TSBUILD_DIR, { recursive: true, force: true });
   }
@@ -438,10 +419,8 @@ async function main() {
   mkdirSync(TYPES_DIR, { recursive: true });
   mkdirSync(INFO_DIR, { recursive: true });
 
-  const checks = modelTestsBench ? [MODEL_TESTS_BENCH] : CHECKS;
-  const libraries = modelTestsBench
-    ? transitiveDeps(MODEL_TESTS_BENCH.deps).map(id => LIB_BY_ID.get(id))
-    : LIBRARIES;
+  const checks = CHECKS;
+  const libraries = LIBRARIES;
   const tasks = [
     ...libraries.map(lib => ({ ...lib, kind: 'emit', taskKey: `emit-${lib.id}`, depKeys: lib.deps.map(d => `emit-${d}`) })),
     ...checks.map(chk => ({ ...chk, kind: 'check', taskKey: `check-${chk.id}`, depKeys: chk.deps.map(d => `emit-${d}`) })),
