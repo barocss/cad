@@ -1051,10 +1051,11 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
   // General NURBS / oblique cylinders: March with intersectPatches!
   const pA = gfacePatch(fa, tol);
   const pB = gfacePatch(fb, tol);
+  const marchStep = Math.max(0.2, Math.min(2.5, span * 0.015));
   let chains;
   try {
     chains = intersectPatches(pA, pB, {
-      step: Math.max(0.2, Math.min(2.5, span * 0.015)),
+      step: marchStep,
       tolerance: Math.max(tol * 4, 1e-4),
       grid: 24,
     });
@@ -1063,11 +1064,112 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     transferBoundaryTouches(fb, fa, tol);
     return;
   }
+
+  // Exact boundary crossing candidates so open marching chains reach face boundary loops cleanly
+  // instead of stopping a fraction of a step inside the domain (which leaves dangling interior slits).
+  const collectBoundaryCrossings = (src: GFace, dst: GFace): P3[] => {
+    const hits: P3[] = [];
+    const surfTol = Math.max(tol * 25, 1e-3);
+    const dstDist = (pt: P3): number => {
+      if (dst.surf.kind === 'plane') return Math.abs(dot(sub(pt, dst.surf.o), dst.surf.n));
+      const uv = to2(dst, pt);
+      return len(sub(to3(dst, uv), pt));
+    };
+    const pushHit = (pt: P3) => {
+      if (!hits.some(h => len(sub(h, pt)) <= surfTol * 2)) hits.push(pt);
+    };
+    const N = 32;
+    for (const ring of regionRings(src.region)) {
+      for (const bseg of ring) {
+        const k3 = segment2ToCurve3(src, bseg);
+        if (dst.surf.kind === 'plane') {
+          const pn = dst.surf.n, po = dst.surf.o;
+          const signed = (u: number) => dot(sub(curve3Point(k3, u), po), pn);
+          let uPrev = 0, fPrev = signed(0);
+          if (Math.abs(fPrev) <= surfTol) pushHit(curve3Point(k3, 0));
+          for (let i = 1; i <= N; i++) {
+            const uCur = i / N, fCur = signed(uCur);
+            if (Math.abs(fCur) <= surfTol) {
+              pushHit(curve3Point(k3, uCur));
+            } else if ((fPrev < 0 && fCur > 0) || (fPrev > 0 && fCur < 0)) {
+              let lo = uPrev, hi = uCur, flo = fPrev;
+              for (let it = 0; it < 28; it++) {
+                const mid = 0.5 * (lo + hi);
+                const fm = signed(mid);
+                if ((flo < 0 && fm < 0) || (flo > 0 && fm > 0)) { lo = mid; flo = fm; }
+                else { hi = mid; }
+              }
+              pushHit(curve3Point(k3, 0.5 * (lo + hi)));
+            }
+            uPrev = uCur;
+            fPrev = fCur;
+          }
+        } else {
+          const ds = new Float64Array(N + 1);
+          for (let i = 0; i <= N; i++) ds[i] = dstDist(curve3Point(k3, i / N));
+          for (let i = 0; i <= N; i++) {
+            const isLocalMin = (i === 0 || ds[i] <= ds[i - 1]) && (i === N || ds[i] <= ds[i + 1]);
+            if (!isLocalMin || ds[i] > marchStep * 2) continue;
+            let lo = Math.max(0, (i - 1) / N), hi = Math.min(1, (i + 1) / N);
+            for (let it = 0; it < 20; it++) {
+              const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+              if (dstDist(curve3Point(k3, m1)) < dstDist(curve3Point(k3, m2))) hi = m2;
+              else lo = m1;
+            }
+            const pt = curve3Point(k3, 0.5 * (lo + hi));
+            if (dstDist(pt) <= surfTol) pushHit(pt);
+          }
+        }
+      }
+    }
+    return hits;
+  };
+
+  let boundaryCrossings: P3[] | null = null;
+  const getBoundaryCrossings = (): P3[] => {
+    if (!boundaryCrossings) {
+      boundaryCrossings = [...collectBoundaryCrossings(fa, fb), ...collectBoundaryCrossings(fb, fa)];
+    }
+    return boundaryCrossings;
+  };
+  const snapOpenEndpoint = (pts: P3[], atStart: boolean): void => {
+    if (pts.length < 2) return;
+    const endPt = atStart ? pts[0] : pts[pts.length - 1];
+    const adjPt = atStart ? pts[1] : pts[pts.length - 2];
+    const segVec = sub(endPt, adjPt);
+    const segLen = len(segVec);
+    const outDir = segLen > 1e-12 ? scale(segVec, 1 / segLen) : null;
+    const reach = Math.max(marchStep * 2.5, 0.5);
+    let best: P3 | null = null;
+    let bestDist = Infinity;
+    for (const cand of getBoundaryCrossings()) {
+      const diff = sub(cand, endPt);
+      const d = len(diff);
+      if (d > reach) continue;
+      if (outDir && d > tol * 50 && dot(diff, outDir) < -0.25 * d) continue;
+      if (d < bestDist) { bestDist = d; best = cand; }
+    }
+    if (!best) return;
+    if (bestDist <= Math.max(tol * 25, segLen * 0.25)) {
+      if (atStart) pts[0] = best;
+      else pts[pts.length - 1] = best;
+    } else if (atStart) {
+      pts.unshift(best);
+    } else {
+      pts.push(best);
+    }
+  };
+
   let chainIdx = 0;
   for (const ch of chains) {
     if (ch.points.length < 2) continue;
     const pts = ch.points.slice();
-    if (ch.closed) pts.push(ch.points[0]);
+    if (ch.closed) {
+      pts.push(ch.points[0]);
+    } else {
+      snapOpenEndpoint(pts, true);
+      snapOpenEndpoint(pts, false);
+    }
     const cleanA = fa.id.replace(/[^A-Za-z0-9_-]/g, '_');
     const cleanB = fb.id.replace(/[^A-Za-z0-9_-]/g, '_');
     const curve = fitClampedCurve(pts, `${cleanA}_${cleanB}_int_${chainIdx++}`);

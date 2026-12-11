@@ -83,8 +83,22 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   const rawIdx = mesh.indices;
   if (rawIdx.length < 3) throw new RangeError('the sheet body has no surface triangles to thicken');
 
-  // Weld coincident vertices shared across adjacent sheet faces.
-  const QUANT = 1e4;
+  // Weld coincident vertices shared across adjacent sheet faces using an adaptive quantization
+  // finer than the shortest non-degenerate mesh edge so micro-triangles never collapse non-manifoldly.
+  let minEdgeLenSq = Infinity;
+  for (let i = 0; i < rawIdx.length; i += 3) {
+    const i0 = rawIdx[i] * 3, i1 = rawIdx[i + 1] * 3, i2 = rawIdx[i + 2] * 3;
+    const d01 = (rawPos[i1] - rawPos[i0]) ** 2 + (rawPos[i1 + 1] - rawPos[i0 + 1]) ** 2 + (rawPos[i1 + 2] - rawPos[i0 + 2]) ** 2;
+    const d12 = (rawPos[i2] - rawPos[i1]) ** 2 + (rawPos[i2 + 1] - rawPos[i1 + 1]) ** 2 + (rawPos[i2 + 2] - rawPos[i1 + 2]) ** 2;
+    const d20 = (rawPos[i0] - rawPos[i2]) ** 2 + (rawPos[i0 + 1] - rawPos[i2 + 1]) ** 2 + (rawPos[i0 + 2] - rawPos[i2 + 2]) ** 2;
+    if (d01 > 1e-14 && d01 < minEdgeLenSq) minEdgeLenSq = d01;
+    if (d12 > 1e-14 && d12 < minEdgeLenSq) minEdgeLenSq = d12;
+    if (d20 > 1e-14 && d20 < minEdgeLenSq) minEdgeLenSq = d20;
+  }
+  const weldTol = Number.isFinite(minEdgeLenSq)
+    ? Math.max(1e-7, Math.min(1e-4, Math.sqrt(minEdgeLenSq) * 0.1))
+    : 1e-4;
+  const QUANT = 1 / weldTol;
   const vertKeyToIdx = new Map<string, number>();
   const verts: Point[] = [];
   const remap = new Int32Array(rawPos.length / 3);
@@ -101,6 +115,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   }
 
   const tris: [number, number, number][] = [];
+  const seenTri = new Set<string>();
   const nx = new Float64Array(verts.length);
   const ny = new Float64Array(verts.length);
   const nz = new Float64Array(verts.length);
@@ -110,10 +125,13 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   for (let i = 0; i < rawIdx.length; i += 3) {
     const a = remap[rawIdx[i]], b = remap[rawIdx[i + 1]], c = remap[rawIdx[i + 2]];
     if (a === b || b === c || c === a) continue;
+    const tKey = a < b && a < c ? `${a}:${b}:${c}` : b < c ? `${b}:${c}:${a}` : `${c}:${a}:${b}`;
+    if (seenTri.has(tKey)) continue;
     const pa = verts[a], pb = verts[b], pc = verts[c];
     const ab = sub(pb, pa), ac = sub(pc, pa);
     const fn = cross(ab, ac);
     if (Math.hypot(fn[0], fn[1], fn[2]) < 1e-14) continue;
+    seenTri.add(tKey);
     tris.push([a, b, c]);
     nx[a] += fn[0]; ny[a] += fn[1]; nz[a] += fn[2];
     nx[b] += fn[0]; ny[b] += fn[1]; nz[b] += fn[2];
