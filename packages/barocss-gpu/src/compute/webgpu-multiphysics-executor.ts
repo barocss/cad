@@ -52,8 +52,57 @@ export type FdtdEmiWebGpuResult = FdtdEmiResult & WebGpuComputeExecutionMeta;
 export type LbmThermalCfdWebGpuResult = LbmThermalCfdResult & WebGpuComputeExecutionMeta;
 export type RayleighAcousticWebGpuResult = RayleighAcousticFieldResult & WebGpuComputeExecutionMeta;
 
+export type StructuralFeaElementKind = 'hex8' | 'tet4';
+
+export interface StructuralFeaGpuSystemInput {
+  readonly elementKind: StructuralFeaElementKind;
+  readonly nodeCount: number;
+  readonly elementCount: number;
+  readonly elements: Uint32Array;
+  readonly elemK: readonly Float64Array[];
+  readonly fixedMask: Uint8Array;
+  readonly diag: Float64Array;
+  readonly fExt: Float64Array;
+  readonly tolerance?: number;
+  readonly maxIterations?: number;
+  /** WGSL compute shader returned by `@barocss/cad-cae`'s `buildFeaMatvecWgsl(elementKind)`. */
+  readonly matvecWgsl?: string;
+}
+
+export interface StructuralFeaGpuSolveResult extends WebGpuComputeExecutionMeta {
+  readonly converged: boolean;
+  readonly iterations: number;
+  readonly relativeResidual: number;
+  readonly dofCount: number;
+  readonly displacementsMM: Float64Array;
+  readonly maxDisplacementMM: number;
+  readonly gpuMatvecDispatches: number;
+}
+
+export interface StructuralFeaCaeAdapter<TInput, TPrepared, TResult> {
+  prepareStructuralFeaSystem(input: TInput): TPrepared & {
+    readonly input: { readonly mesh: { readonly elementKind: StructuralFeaElementKind; readonly nodeCount: number; readonly elementCount: number; readonly elements: Uint32Array } };
+    readonly elemK: readonly Float64Array[];
+    readonly fixedMask: Uint8Array;
+    readonly diag: Float64Array;
+    readonly fExt: Float64Array;
+    readonly tol: number;
+    readonly maxIter: number;
+  };
+  finalizeStructuralFeaResult(
+    system: TPrepared,
+    displacementsMM: Float64Array,
+    solver: { readonly converged: boolean; readonly iterations: number; readonly relativeResidual: number },
+  ): TResult;
+  buildFeaMatvecWgsl(elementKind?: StructuralFeaElementKind, workgroupSize?: number): string;
+}
+
+export type StructuralFeaWebGpuResult<TResult = Record<string, unknown>> = TResult & WebGpuComputeExecutionMeta & {
+  readonly gpuMatvecDispatches: number;
+};
+
 export interface WebGpuParityEntry {
-  readonly solver: 'fdtd' | 'lbm' | 'nvh-rayleigh';
+  readonly solver: 'fdtd' | 'lbm' | 'nvh-rayleigh' | 'structural-fea';
   readonly label: string;
   readonly backend: ComputeExecutionBackend;
   readonly shaderValidated: boolean;
@@ -1185,7 +1234,649 @@ export async function evaluateRayleighAcousticFieldWebGpu(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Unified CPU-vs-WebGPU Parity & Speedup Qualification Benchmark
+// 4. Live WebGPU Matrix-Free Structural FEA (Jacobi-PCG with buildFeaMatvecWgsl)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic atomic-free nodal gather WGSL kernel paired with `@barocss/cad-cae`'s
+ * `buildFeaMatvecWgsl` (`fea_matvec_ebE`). Sums per-element force vectors `yElemOut`
+ * incident to each DOF using precomputed CSR node-to-element incidence tables and
+ * zeroes constrained DOFs via `fixedMask`.
+ */
+export const FEA_GATHER_NODAL_WGSL = /* wgsl */ `
+struct GatherParams {
+  dofCount: u32,
+  elemDof: u32,
+  pad0: u32,
+  pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> gp: GatherParams;
+@group(0) @binding(1) var<storage, read> nodeElemOffsets: array<u32>;
+@group(0) @binding(2) var<storage, read> nodeElemIndices: array<u32>;
+@group(0) @binding(3) var<storage, read> nodeLocalIndices: array<u32>;
+@group(0) @binding(4) var<storage, read> fixedMask: array<u32>;
+@group(0) @binding(5) var<storage, read> yElemOut: array<f32>;
+@group(0) @binding(6) var<storage, read_write> yNodal: array<f32>;
+
+@compute @workgroup_size(64)
+fn fea_gather_nodal(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let d = gid.x;
+  if (d >= gp.dofCount) { return; }
+  if (fixedMask[d] != 0u) {
+    yNodal[d] = 0.0;
+    return;
+  }
+  let node = d / 3u;
+  let comp = d - node * 3u;
+  let start = nodeElemOffsets[node];
+  let end = nodeElemOffsets[node + 1u];
+  var sum: f32 = 0.0;
+  for (var k: u32 = start; k < end; k = k + 1u) {
+    let e = nodeElemIndices[k];
+    let localNode = nodeLocalIndices[k];
+    sum = sum + yElemOut[e * gp.elemDof + localNode * 3u + comp];
+  }
+  yNodal[d] = sum;
+}
+`;
+
+function buildNodeElementCsr(
+  elements: Uint32Array,
+  nNodes: number,
+  nElem: number,
+  nodesPerElem: number,
+): {
+  readonly offsets: Uint32Array;
+  readonly elemIndices: Uint32Array;
+  readonly localIndices: Uint32Array;
+} {
+  const counts = new Uint32Array(nNodes);
+  for (let e = 0; e < nElem; e++) {
+    const base = e * nodesPerElem;
+    for (let l = 0; l < nodesPerElem; l++) {
+      counts[elements[base + l]]++;
+    }
+  }
+  const offsets = new Uint32Array(nNodes + 1);
+  for (let n = 0; n < nNodes; n++) offsets[n + 1] = offsets[n] + counts[n];
+  const total = offsets[nNodes];
+  const elemIndices = new Uint32Array(total);
+  const localIndices = new Uint32Array(total);
+  const cursor = new Uint32Array(offsets);
+  for (let e = 0; e < nElem; e++) {
+    const base = e * nodesPerElem;
+    for (let l = 0; l < nodesPerElem; l++) {
+      const n = elements[base + l];
+      const slot = cursor[n]++;
+      elemIndices[slot] = e;
+      localIndices[slot] = l;
+    }
+  }
+  return { offsets, elemIndices, localIndices };
+}
+
+function defaultFeaMatvecWgsl(elementKind: StructuralFeaElementKind, workgroupSize = 64): string {
+  const nodesPerElem = elementKind === 'hex8' ? 8 : 4;
+  const elemDof = nodesPerElem * 3;
+  const wg = Math.max(1, Math.min(256, Math.floor(workgroupSize)));
+  return `// #1562 Matrix-Free FEA Element-by-Element Matvec (${elementKind.toUpperCase()})
+struct Params {
+  elementCount: u32,
+  dofCount: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> elements: array<u32>;
+@group(0) @binding(2) var<storage, read> elemK: array<f32>;
+@group(0) @binding(3) var<storage, read> fixedMask: array<u32>;
+@group(0) @binding(4) var<storage, read> xVec: array<f32>;
+@group(0) @binding(5) var<storage, read_write> yElemOut: array<f32>;
+
+@compute @workgroup_size(${wg})
+fn fea_matvec_ebE(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let e = gid.x;
+  if (e >= params.elementCount) { return; }
+  var ue: array<f32, ${elemDof}>;
+  let eOff = e * ${nodesPerElem}u;
+  for (var i: u32 = 0u; i < ${nodesPerElem}u; i = i + 1u) {
+    let g = elements[eOff + i] * 3u;
+    let l = i * 3u;
+    ue[l]      = select(xVec[g],      0.0, fixedMask[g]      != 0u);
+    ue[l + 1u] = select(xVec[g + 1u], 0.0, fixedMask[g + 1u] != 0u);
+    ue[l + 2u] = select(xVec[g + 2u], 0.0, fixedMask[g + 2u] != 0u);
+  }
+  let kBase = e * ${elemDof * elemDof}u;
+  let yBase = e * ${elemDof}u;
+  for (var r: u32 = 0u; r < ${elemDof}u; r = r + 1u) {
+    var acc: f32 = 0.0;
+    let rOff = kBase + r * ${elemDof}u;
+    for (var c: u32 = 0u; c < ${elemDof}u; c = c + 1u) {
+      acc = acc + elemK[rOff + c] * ue[c];
+    }
+    yElemOut[yBase + r] = acc;
+  }
+}
+`;
+}
+
+function solveStructuralFeaPcgCpu(system: StructuralFeaGpuSystemInput): {
+  readonly converged: boolean;
+  readonly iterations: number;
+  readonly relativeResidual: number;
+  readonly displacementsMM: Float64Array;
+  readonly maxDisplacementMM: number;
+} {
+  const nodesPerElem = system.elementKind === 'hex8' ? 8 : 4;
+  const elemDof = nodesPerElem * 3;
+  const dofCount = system.nodeCount * 3;
+  const { elements, elemK, fixedMask, diag, fExt, elementCount } = system;
+  const tol = Math.max(1e-13, system.tolerance ?? 1e-8);
+  const maxIter = Math.max(10, Math.floor(system.maxIterations ?? 4000));
+
+  const elemU = new Float64Array(elemDof);
+  const u = new Float64Array(dofCount);
+  const r = new Float64Array(dofCount);
+  const z = new Float64Array(dofCount);
+  const p = new Float64Array(dofCount);
+  const Ap = new Float64Array(dofCount);
+  const invDiag = new Float64Array(dofCount);
+
+  let fNorm2 = 0;
+  for (let i = 0; i < dofCount; i++) {
+    invDiag[i] = !fixedMask[i] && diag[i] > 1e-18 ? 1 / diag[i] : 0;
+    r[i] = fixedMask[i] ? 0 : fExt[i];
+    fNorm2 += r[i] * r[i];
+    z[i] = invDiag[i] * r[i];
+    p[i] = z[i];
+  }
+
+  const fNorm = Math.sqrt(fNorm2);
+  let rz = 0;
+  for (let i = 0; i < dofCount; i++) rz += r[i] * z[i];
+
+  let iterations = 0;
+  let relRes = 0;
+  let converged = fNorm < 1e-18;
+
+  if (!converged) {
+    for (let it = 1; it <= maxIter; it++) {
+      iterations = it;
+      Ap.fill(0);
+      for (let e = 0; e < elementCount; e++) {
+        const eOff = e * nodesPerElem;
+        const Ke = elemK[e];
+        for (let i = 0; i < nodesPerElem; i++) {
+          const g = elements[eOff + i] * 3;
+          const l = i * 3;
+          elemU[l]     = fixedMask[g]     ? 0 : p[g];
+          elemU[l + 1] = fixedMask[g + 1] ? 0 : p[g + 1];
+          elemU[l + 2] = fixedMask[g + 2] ? 0 : p[g + 2];
+        }
+        for (let i = 0; i < nodesPerElem; i++) {
+          const g = elements[eOff + i] * 3;
+          for (let c = 0; c < 3; c++) {
+            const rOff = (i * 3 + c) * elemDof;
+            let sum = 0;
+            for (let j = 0; j < elemDof; j++) sum += Ke[rOff + j] * elemU[j];
+            Ap[g + c] += sum;
+          }
+        }
+      }
+      for (let i = 0; i < dofCount; i++) if (fixedMask[i]) Ap[i] = 0;
+
+      let pAp = 0;
+      for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
+      if (!(pAp > 1e-30)) break;
+      const alpha = rz / pAp;
+      let rNorm2 = 0;
+      for (let i = 0; i < dofCount; i++) {
+        u[i] += alpha * p[i];
+        r[i] -= alpha * Ap[i];
+        rNorm2 += r[i] * r[i];
+      }
+      relRes = Math.sqrt(rNorm2) / fNorm;
+      if (relRes <= tol) {
+        converged = true;
+        break;
+      }
+      let rzNext = 0;
+      for (let i = 0; i < dofCount; i++) {
+        z[i] = invDiag[i] * r[i];
+        rzNext += r[i] * z[i];
+      }
+      const beta = rz > 1e-30 ? rzNext / rz : 0;
+      for (let i = 0; i < dofCount; i++) p[i] = z[i] + beta * p[i];
+      rz = rzNext;
+    }
+  }
+
+  let maxDisplacementMM = 0;
+  for (let n = 0; n < system.nodeCount; n++) {
+    const mag = Math.hypot(u[n * 3], u[n * 3 + 1], u[n * 3 + 2]);
+    if (mag > maxDisplacementMM) maxDisplacementMM = mag;
+  }
+
+  return { converged, iterations, relativeResidual: relRes, displacementsMM: u, maxDisplacementMM };
+}
+
+/**
+ * Executes 3D linear static structural FEA on a live WebGPU `GPUDevice` using mixed-precision
+ * matrix-free Jacobi-PCG: per-element matrix-vector products (`buildFeaMatvecWgsl` / `fea_matvec_ebE`)
+ * and atomic-free nodal gather (`FEA_GATHER_NODAL_WGSL`) run on the GPU while Krylov orthogonalization
+ * runs in f64 on the host for `< 1e-3` displacement & von Mises parity with CPU `solveStructuralFea3D`.
+ * Falls back transparently to CPU matrix-free PCG when `device` is `null` or validation fails.
+ */
+export async function executeStructuralFeaGpu(
+  device: MultiphysicsGpuDevice | null,
+  system: StructuralFeaGpuSystemInput,
+): Promise<StructuralFeaGpuSolveResult> {
+  const t0 = nowMs();
+  const nNodes = system.nodeCount;
+  const nElem = system.elementCount;
+  const nodesPerElem = system.elementKind === 'hex8' ? 8 : 4;
+  const elemDof = nodesPerElem * 3;
+  const dofCount = nNodes * 3;
+
+  if (!device) {
+    const cpu = solveStructuralFeaPcgCpu(system);
+    return {
+      ...cpu,
+      dofCount,
+      backend: 'cpu',
+      computeTimeMs: Number((nowMs() - t0).toFixed(2)),
+      shaderValidated: false,
+      gpuMatvecDispatches: 0,
+    };
+  }
+
+  const { elements, elemK, fixedMask, diag, fExt } = system;
+  const tol = Math.max(1e-13, system.tolerance ?? 1e-8);
+  const maxIter = Math.max(10, Math.floor(system.maxIterations ?? 4000));
+
+  // Normalize element stiffness blocks by max diagonal so f32 storage stays O(1)
+  let maxDiag = 0;
+  for (let i = 0; i < dofCount; i++) {
+    if (!fixedMask[i] && diag[i] > maxDiag) maxDiag = diag[i];
+  }
+  const kScale = maxDiag > 1e-18 ? 1 / maxDiag : 1;
+  const invKScale = 1 / kScale;
+
+  const elemKFlat = new Float32Array(nElem * elemDof * elemDof);
+  const kBlockLen = elemDof * elemDof;
+  for (let e = 0; e < nElem; e++) {
+    const src = elemK[e];
+    const dstBase = e * kBlockLen;
+    for (let j = 0; j < kBlockLen; j++) elemKFlat[dstBase + j] = src[j] * kScale;
+  }
+
+  const fixedU32 = new Uint32Array(dofCount);
+  for (let i = 0; i < dofCount; i++) fixedU32[i] = fixedMask[i];
+
+  const csr = buildNodeElementCsr(elements, nNodes, nElem, nodesPerElem);
+
+  const buffers: MultiphysicsGpuBuffer[] = [];
+  const track = (b: MultiphysicsGpuBuffer): MultiphysicsGpuBuffer => { buffers.push(b); return b; };
+
+  device.pushErrorScope('validation');
+  try {
+    const matvecWgsl = system.matvecWgsl ?? defaultFeaMatvecWgsl(system.elementKind, 64);
+
+    const matvecParamsBuf = track(device.createBuffer({ size: 16, usage: BUF_UNIFORM | BUF_COPY_DST }));
+    device.queue.writeBuffer(matvecParamsBuf, 0, new Uint32Array([nElem, dofCount, 0, 0]));
+
+    const gatherParamsBuf = track(device.createBuffer({ size: 16, usage: BUF_UNIFORM | BUF_COPY_DST }));
+    device.queue.writeBuffer(gatherParamsBuf, 0, new Uint32Array([dofCount, elemDof, 0, 0]));
+
+    const elementsBuf = track(createStorageBuffer(device, elements));
+    const elemKBuf = track(createStorageBuffer(device, elemKFlat));
+    const fixedBuf = track(createStorageBuffer(device, fixedU32));
+    const xVecBuf = track(createStorageBuffer(device, new Float32Array(dofCount)));
+    const yElemBuf = track(createStorageBuffer(device, new Float32Array(nElem * elemDof)));
+    const offsetsBuf = track(createStorageBuffer(device, csr.offsets));
+    const elemIdxBuf = track(createStorageBuffer(device, csr.elemIndices));
+    const localIdxBuf = track(createStorageBuffer(device, csr.localIndices));
+    const yNodalBuf = track(createStorageBuffer(device, new Float32Array(dofCount), BUF_COPY_SRC));
+    const stagingBytes = Math.max(16, dofCount * 4);
+    const stagingBuf = track(device.createBuffer({ size: stagingBytes, usage: BUF_MAP_READ | BUF_COPY_DST }));
+
+    const matvecMod = device.createShaderModule({ code: matvecWgsl, label: 'fea-matvec-ebe' });
+    const gatherMod = device.createShaderModule({ code: FEA_GATHER_NODAL_WGSL, label: 'fea-gather-nodal' });
+
+    const matvecPipe = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: matvecMod, entryPoint: 'fea_matvec_ebE' },
+    });
+    const gatherPipe = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: gatherMod, entryPoint: 'fea_gather_nodal' },
+    });
+
+    const matvecBg = device.createBindGroup({
+      layout: matvecPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: matvecParamsBuf } },
+        { binding: 1, resource: { buffer: elementsBuf } },
+        { binding: 2, resource: { buffer: elemKBuf } },
+        { binding: 3, resource: { buffer: fixedBuf } },
+        { binding: 4, resource: { buffer: xVecBuf } },
+        { binding: 5, resource: { buffer: yElemBuf } },
+      ],
+    });
+    const gatherBg = device.createBindGroup({
+      layout: gatherPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: gatherParamsBuf } },
+        { binding: 1, resource: { buffer: offsetsBuf } },
+        { binding: 2, resource: { buffer: elemIdxBuf } },
+        { binding: 3, resource: { buffer: localIdxBuf } },
+        { binding: 4, resource: { buffer: fixedBuf } },
+        { binding: 5, resource: { buffer: yElemBuf } },
+        { binding: 6, resource: { buffer: yNodalBuf } },
+      ],
+    });
+
+    const wgElem = Math.ceil(nElem / 64);
+    const wgDof = Math.ceil(dofCount / 64);
+
+    // Mixed-precision Jacobi-PCG: GPU f32 matrix-free matvec + f64 Krylov updates
+    const u = new Float64Array(dofCount);
+    const r = new Float64Array(dofCount);
+    const z = new Float64Array(dofCount);
+    const p = new Float64Array(dofCount);
+    const pF32 = new Float32Array(dofCount);
+    const Ap = new Float64Array(dofCount);
+    const invDiag = new Float64Array(dofCount);
+
+    let fNorm2 = 0;
+    for (let i = 0; i < dofCount; i++) {
+      invDiag[i] = !fixedMask[i] && diag[i] > 1e-18 ? 1 / diag[i] : 0;
+      r[i] = fixedMask[i] ? 0 : fExt[i];
+      fNorm2 += r[i] * r[i];
+      z[i] = invDiag[i] * r[i];
+      p[i] = z[i];
+    }
+
+    const fNorm = Math.sqrt(fNorm2);
+    let rz = 0;
+    for (let i = 0; i < dofCount; i++) rz += r[i] * z[i];
+
+    // f32 matvec floor: stop once residual reaches target tolerance (clamped to f32 floor 5e-5)
+    const gpuTol = Math.max(tol, 5e-5);
+    let iterations = 0;
+    let relRes = 0;
+    let converged = fNorm < 1e-18;
+
+    if (!converged) {
+      for (let it = 1; it <= maxIter; it++) {
+        iterations = it;
+        let pMax = 0;
+        for (let i = 0; i < dofCount; i++) {
+          const ap = Math.abs(p[i]);
+          if (ap > pMax) pMax = ap;
+        }
+        if (!(pMax > 1e-30)) break;
+        const pScale = 1 / pMax;
+        for (let i = 0; i < dofCount; i++) pF32[i] = p[i] * pScale;
+
+        device.queue.writeBuffer(xVecBuf, 0, pF32);
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginComputePass();
+        pass.setPipeline(matvecPipe);
+        pass.setBindGroup(0, matvecBg);
+        pass.dispatchWorkgroups(wgElem);
+        pass.setPipeline(gatherPipe);
+        pass.setBindGroup(0, gatherBg);
+        pass.dispatchWorkgroups(wgDof);
+        pass.end();
+        enc.copyBufferToBuffer(yNodalBuf, 0, stagingBuf, 0, dofCount * 4);
+        device.queue.submit([enc.finish()]);
+
+        await stagingBuf.mapAsync(MAP_READ_MODE);
+        const mapped = new Float32Array(stagingBuf.getMappedRange(), 0, dofCount);
+        const unscale = pMax * invKScale;
+        for (let i = 0; i < dofCount; i++) Ap[i] = mapped[i] * unscale;
+        stagingBuf.unmap();
+
+        let pAp = 0;
+        for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
+        if (!(pAp > 1e-30)) break;
+        const alpha = rz / pAp;
+        let rNorm2 = 0;
+        for (let i = 0; i < dofCount; i++) {
+          u[i] += alpha * p[i];
+          r[i] -= alpha * Ap[i];
+          rNorm2 += r[i] * r[i];
+        }
+        relRes = Math.sqrt(rNorm2) / fNorm;
+        if (relRes <= gpuTol) {
+          converged = true;
+          break;
+        }
+        let rzNext = 0;
+        for (let i = 0; i < dofCount; i++) {
+          z[i] = invDiag[i] * r[i];
+          rzNext += r[i] * z[i];
+        }
+        const beta = rz > 1e-30 ? rzNext / rz : 0;
+        for (let i = 0; i < dofCount; i++) p[i] = z[i] + beta * p[i];
+        rz = rzNext;
+      }
+    }
+
+    const validationErr = await device.popErrorScope();
+    if (validationErr) {
+      const cpu = solveStructuralFeaPcgCpu(system);
+      return {
+        ...cpu,
+        dofCount,
+        backend: 'cpu',
+        computeTimeMs: Number((nowMs() - t0).toFixed(2)),
+        shaderValidated: false,
+        validationError: validationErr.message,
+        gpuMatvecDispatches: 0,
+      };
+    }
+
+    let maxDisplacementMM = 0;
+    for (let n = 0; n < nNodes; n++) {
+      const mag = Math.hypot(u[n * 3], u[n * 3 + 1], u[n * 3 + 2]);
+      if (mag > maxDisplacementMM) maxDisplacementMM = mag;
+    }
+
+    return {
+      converged,
+      iterations,
+      relativeResidual: relRes,
+      dofCount,
+      displacementsMM: u,
+      maxDisplacementMM,
+      backend: 'webgpu',
+      computeTimeMs: Number((nowMs() - t0).toFixed(2)),
+      shaderValidated: true,
+      gpuMatvecDispatches: iterations,
+    };
+  } catch (err) {
+    await device.popErrorScope().catch(() => null);
+    const cpu = solveStructuralFeaPcgCpu(system);
+    return {
+      ...cpu,
+      dofCount,
+      backend: 'cpu',
+      computeTimeMs: Number((nowMs() - t0).toFixed(2)),
+      shaderValidated: false,
+      validationError: err instanceof Error ? err.message : String(err),
+      gpuMatvecDispatches: 0,
+    };
+  } finally {
+    for (const b of buffers) b.destroy();
+  }
+}
+
+/**
+ * High-level end-to-end structural FEA bridge wiring `@barocss/cad-cae`
+ * (`prepareStructuralFeaSystem`, `buildFeaMatvecWgsl`, `finalizeStructuralFeaResult`)
+ * onto `executeStructuralFeaGpu`, returning a full `FeaSolveResult` with WebGPU metadata.
+ */
+export async function runStructuralFeaWebGpu<TInput, TPrepared, TResult>(
+  device: MultiphysicsGpuDevice | null,
+  input: TInput,
+  cae: StructuralFeaCaeAdapter<TInput, TPrepared, TResult>,
+): Promise<StructuralFeaWebGpuResult<TResult>> {
+  const prepared = cae.prepareStructuralFeaSystem(input);
+  const { mesh } = prepared.input;
+  const solved = await executeStructuralFeaGpu(device, {
+    elementKind: mesh.elementKind,
+    nodeCount: mesh.nodeCount,
+    elementCount: mesh.elementCount,
+    elements: mesh.elements,
+    elemK: prepared.elemK,
+    fixedMask: prepared.fixedMask,
+    diag: prepared.diag,
+    fExt: prepared.fExt,
+    tolerance: prepared.tol,
+    maxIterations: prepared.maxIter,
+    matvecWgsl: cae.buildFeaMatvecWgsl(mesh.elementKind, 64),
+  });
+  const finalized = cae.finalizeStructuralFeaResult(prepared, solved.displacementsMM, {
+    converged: solved.converged,
+    iterations: solved.iterations,
+    relativeResidual: solved.relativeResidual,
+  });
+  return {
+    ...finalized,
+    backend: solved.backend,
+    computeTimeMs: solved.computeTimeMs,
+    shaderValidated: solved.shaderValidated,
+    ...(solved.validationError ? { validationError: solved.validationError } : {}),
+    gpuMatvecDispatches: solved.gpuMatvecDispatches,
+  };
+}
+
+/**
+ * Builds a compact self-contained 3D Hex8 cantilever beam system (8x2x2 = 32 elements, Steel A36)
+ * so `benchmarkWebGpuMultiphysicsParity` runs zero-extra-dependency in any browser or Node environment.
+ */
+function buildBenchmarkHex8CantileverSystem(): StructuralFeaGpuSystemInput {
+  const nx = 8, ny = 2, nz = 2;
+  const dx = 10, dy = 8, dz = 8;
+  const vx = nx + 1, vy = ny + 1, vz = nz + 1;
+  const nodeCount = vx * vy * vz;
+  const elementCount = nx * ny * nz;
+  const dofCount = nodeCount * 3;
+  const elements = new Uint32Array(elementCount * 8);
+  const idx = (ix: number, iy: number, iz: number): number => (iz * vy + iy) * vx + ix;
+
+  // Build canonical 24x24 Hex8 stiffness matrix for congruent dx×dy×dz Steel A36 brick (2x2x2 Gauss)
+  const E = 200_000, nu = 0.26;
+  const c = E / ((1 + nu) * (1 - 2 * nu));
+  const lam = c * nu, mu = c * (1 - 2 * nu) * 0.5, diagD = c * (1 - nu);
+  const D = [
+    diagD, lam, lam, 0, 0, 0,
+    lam, diagD, lam, 0, 0, 0,
+    lam, lam, diagD, 0, 0, 0,
+    0, 0, 0, mu, 0, 0,
+    0, 0, 0, 0, mu, 0,
+    0, 0, 0, 0, 0, mu,
+  ];
+  const signs: readonly (readonly [number, number, number])[] = [
+    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+  ];
+  const gp = 1 / Math.sqrt(3);
+  const gPts = [-gp, gp];
+  const Ke = new Float64Array(24 * 24);
+  const detJ = (dx * dy * dz) / 8;
+  const B = new Float64Array(6 * 24);
+  const DB = new Float64Array(6 * 24);
+
+  for (const xi of gPts) {
+    for (const eta of gPts) {
+      for (const zeta of gPts) {
+        B.fill(0);
+        for (let i = 0; i < 8; i++) {
+          const [sx, sy, sz] = signs[i];
+          const gx = (0.125 * sx * (1 + sy * eta) * (1 + sz * zeta)) / (dx * 0.5);
+          const gy = (0.125 * sy * (1 + sx * xi) * (1 + sz * zeta)) / (dy * 0.5);
+          const gz = (0.125 * sz * (1 + sx * xi) * (1 + sy * eta)) / (dz * 0.5);
+          const col = i * 3;
+          B[0 * 24 + col] = gx;
+          B[1 * 24 + col + 1] = gy;
+          B[2 * 24 + col + 2] = gz;
+          B[3 * 24 + col] = gy; B[3 * 24 + col + 1] = gx;
+          B[4 * 24 + col + 1] = gz; B[4 * 24 + col + 2] = gy;
+          B[5 * 24 + col] = gz; B[5 * 24 + col + 2] = gx;
+        }
+        for (let r = 0; r < 6; r++) {
+          for (let j = 0; j < 24; j++) {
+            let s = 0;
+            for (let k = 0; k < 6; k++) s += D[r * 6 + k] * B[k * 24 + j];
+            DB[r * 24 + j] = s;
+          }
+        }
+        for (let i = 0; i < 24; i++) {
+          for (let j = 0; j < 24; j++) {
+            let s = 0;
+            for (let k = 0; k < 6; k++) s += B[k * 24 + i] * DB[k * 24 + j];
+            Ke[i * 24 + j] += s * detJ;
+          }
+        }
+      }
+    }
+  }
+
+  const elemK: Float64Array[] = new Array(elementCount);
+  const diag = new Float64Array(dofCount);
+  const fixedMask = new Uint8Array(dofCount);
+  const fExt = new Float64Array(dofCount);
+
+  let e = 0;
+  for (let iz = 0; iz < nz; iz++) {
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const nodes = [
+          idx(ix, iy, iz), idx(ix + 1, iy, iz), idx(ix + 1, iy + 1, iz), idx(ix, iy + 1, iz),
+          idx(ix, iy, iz + 1), idx(ix + 1, iy, iz + 1), idx(ix + 1, iy + 1, iz + 1), idx(ix, iy + 1, iz + 1),
+        ];
+        for (let l = 0; l < 8; l++) {
+          elements[e * 8 + l] = nodes[l];
+          const g = nodes[l] * 3;
+          const ld = l * 3;
+          diag[g] += Ke[ld * 24 + ld];
+          diag[g + 1] += Ke[(ld + 1) * 24 + (ld + 1)];
+          diag[g + 2] += Ke[(ld + 2) * 24 + (ld + 2)];
+        }
+        elemK[e++] = Ke;
+      }
+    }
+  }
+
+  const tipCount = vy * vz;
+  for (let iz = 0; iz < vz; iz++) {
+    for (let iy = 0; iy < vy; iy++) {
+      const root = idx(0, iy, iz) * 3;
+      fixedMask[root] = 1; fixedMask[root + 1] = 1; fixedMask[root + 2] = 1;
+      const tip = idx(nx, iy, iz) * 3;
+      fExt[tip + 2] = -250 / tipCount;
+    }
+  }
+
+  return {
+    elementKind: 'hex8',
+    nodeCount,
+    elementCount,
+    elements,
+    elemK,
+    fixedMask,
+    diag,
+    fExt,
+    tolerance: 1e-6,
+    maxIterations: 1500,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Unified CPU-vs-WebGPU Parity & Speedup Qualification Benchmark
 // ---------------------------------------------------------------------------
 
 function fieldParityStats(a: Float32Array, b: Float32Array): { maxAbsError: number; relErrorPct: number } {
@@ -1294,6 +1985,29 @@ export async function benchmarkWebGpuMultiphysicsParity(
       maxAbsError: stats.maxAbsError,
       relErrorPct: stats.relErrorPct,
       parityPassed: stats.maxAbsError < 0.05 && Math.abs(cpu.peakSplDB - gpu.peakSplDB) < 0.2,
+      validationError: gpu.validationError,
+    });
+  }
+
+  // 4. Matrix-Free 3D Structural FEA (Hex8 Cantilever Beam · Jacobi-PCG)
+  {
+    const feaSystem = buildBenchmarkHex8CantileverSystem();
+    const tCpu0 = nowMs();
+    const cpu = solveStructuralFeaPcgCpu(feaSystem);
+    const cpuMs = Math.max(0.01, nowMs() - tCpu0);
+    const gpu = await executeStructuralFeaGpu(device, feaSystem);
+    const dispRelErr = Math.abs(cpu.maxDisplacementMM - gpu.maxDisplacementMM) / Math.max(1e-9, cpu.maxDisplacementMM);
+    entries.push({
+      solver: 'structural-fea',
+      label: '3D Hex8 Matrix-Free FEA Cantilever (32 elems · PCG)',
+      backend: gpu.backend,
+      shaderValidated: gpu.shaderValidated,
+      cpuTimeMs: Number(cpuMs.toFixed(2)),
+      gpuTimeMs: gpu.computeTimeMs,
+      speedupX: Number((cpuMs / Math.max(0.05, gpu.computeTimeMs)).toFixed(2)),
+      maxAbsError: Number(Math.abs(cpu.maxDisplacementMM - gpu.maxDisplacementMM).toFixed(6)),
+      relErrorPct: Number((dispRelErr * 100).toFixed(4)),
+      parityPassed: gpu.converged && dispRelErr < 1e-3,
       validationError: gpu.validationError,
     });
   }

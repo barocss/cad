@@ -643,19 +643,35 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
   return mask;
 }
 
+export interface PreparedStructuralFeaSystem {
+  readonly input: FeaSolveInput;
+  readonly mat: FeaMaterialSpec;
+  readonly D: Float64Array;
+  readonly nodesPerElem: 8 | 4;
+  readonly elemDof: number;
+  readonly dofCount: number;
+  readonly fixedMask: Uint8Array;
+  readonly elemK: readonly Float64Array[];
+  readonly elemVol: Float64Array;
+  readonly diag: Float64Array;
+  readonly fExt: Float64Array;
+  readonly totalVolumeMM3: number;
+  readonly totalAppliedForceN: readonly [number, number, number];
+  readonly tol: number;
+  readonly maxIter: number;
+}
+
 /**
- * Solves 3D linear static elasticity using a matrix-free element-by-element Jacobi-PCG solver
- * (never assembling a global stiffness matrix), returning nodal displacements, von Mises stress,
- * Factor of Safety, strain energy, and reaction force equilibrium.
- * @throws {RangeError} For invalid inputs, an invalid sampled element Jacobian, or unconstrained rigid modes.
+ * Prepares per-element stiffness blocks, Jacobi diagonal preconditioner, boundary masks,
+ * and external load vector for both CPU and WebGPU matrix-free Jacobi-PCG solvers.
  */
-export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
+export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStructuralFeaSystem {
   const mat = typeof input.material === 'string' ? FEA_MATERIALS[input.material] : input.material;
   const { mesh } = input;
   const nNodes = mesh.nodeCount;
   const nElem = mesh.elementCount;
   const dofCount = nNodes * 3;
-  const nodesPerElem = mesh.elementKind === 'hex8' ? 8 : 4;
+  const nodesPerElem: 8 | 4 = mesh.elementKind === 'hex8' ? 8 : 4;
   const fixedMask = structuralBoundaryMask(input, nodesPerElem);
   const elemDof = nodesPerElem * 3;
   const tol = Math.max(1e-13, input.tolerance ?? 1e-8);
@@ -735,94 +751,79 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
     appFz += fExt[i * 3 + 2];
   }
 
-  // Matrix-free element-by-element operator: y = K * x (optionally zeroing constrained DOFs)
-  const elemU = new Float64Array(elemDof);
-  const applyK = (x: Float64Array, y: Float64Array, enforceZeroBC: boolean): void => {
-    y.fill(0);
-    for (let e = 0; e < nElem; e++) {
-      const eOff = e * nodesPerElem;
-      const Ke = elemK[e];
-      for (let i = 0; i < nodesPerElem; i++) {
-        const g = mesh.elements[eOff + i] * 3;
-        const l = i * 3;
-        elemU[l]     = enforceZeroBC && fixedMask[g]     ? 0 : x[g];
-        elemU[l + 1] = enforceZeroBC && fixedMask[g + 1] ? 0 : x[g + 1];
-        elemU[l + 2] = enforceZeroBC && fixedMask[g + 2] ? 0 : x[g + 2];
-      }
-      for (let i = 0; i < nodesPerElem; i++) {
-        const g = mesh.elements[eOff + i] * 3;
-        for (let c = 0; c < 3; c++) {
-          const rIdx = i * 3 + c;
-          const rOff = rIdx * elemDof;
-          let sum = 0;
-          for (let j = 0; j < elemDof; j++) sum += Ke[rOff + j] * elemU[j];
-          y[g + c] += sum;
-        }
-      }
-    }
-    if (enforceZeroBC) {
-      for (let i = 0; i < dofCount; i++) if (fixedMask[i]) y[i] = 0;
-    }
+  return {
+    input,
+    mat,
+    D,
+    nodesPerElem,
+    elemDof,
+    dofCount,
+    fixedMask,
+    elemK,
+    elemVol,
+    diag,
+    fExt,
+    totalVolumeMM3,
+    totalAppliedForceN: [appFx, appFy, appFz],
+    tol,
+    maxIter,
   };
+}
 
-  // Jacobi-Preconditioned Conjugate Gradient (PCG)
-  const u = new Float64Array(dofCount);
-  const r = new Float64Array(dofCount);
-  const z = new Float64Array(dofCount);
-  const p = new Float64Array(dofCount);
-  const Ap = new Float64Array(dofCount);
-  const invDiag = new Float64Array(dofCount);
-
-  let fNorm2 = 0;
-  for (let i = 0; i < dofCount; i++) {
-    invDiag[i] = !fixedMask[i] && diag[i] > 1e-18 ? 1 / diag[i] : 0;
-    r[i] = fixedMask[i] ? 0 : fExt[i];
-    fNorm2 += r[i] * r[i];
-    z[i] = invDiag[i] * r[i];
-    p[i] = z[i];
-  }
-
-  const fNorm = Math.sqrt(fNorm2);
-  let rz = 0;
-  for (let i = 0; i < dofCount; i++) rz += r[i] * z[i];
-
-  let iterations = 0;
-  let relRes = 0;
-  let converged = fNorm < 1e-18;
-
-  if (!converged) {
-    for (let it = 1; it <= maxIter; it++) {
-      iterations = it;
-      applyK(p, Ap, true);
-      let pAp = 0;
-      for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
-      if (!(pAp > 1e-30)) break;
-      const alpha = rz / pAp;
-      let rNorm2 = 0;
-      for (let i = 0; i < dofCount; i++) {
-        u[i] += alpha * p[i];
-        r[i] -= alpha * Ap[i];
-        rNorm2 += r[i] * r[i];
+function applyElementByElementK(
+  system: PreparedStructuralFeaSystem,
+  x: Float64Array,
+  y: Float64Array,
+  enforceZeroBC: boolean,
+  elemU: Float64Array,
+): void {
+  const { input: { mesh }, nodesPerElem, elemDof, dofCount, fixedMask, elemK } = system;
+  const nElem = mesh.elementCount;
+  y.fill(0);
+  for (let e = 0; e < nElem; e++) {
+    const eOff = e * nodesPerElem;
+    const Ke = elemK[e];
+    for (let i = 0; i < nodesPerElem; i++) {
+      const g = mesh.elements[eOff + i] * 3;
+      const l = i * 3;
+      elemU[l]     = enforceZeroBC && fixedMask[g]     ? 0 : x[g];
+      elemU[l + 1] = enforceZeroBC && fixedMask[g + 1] ? 0 : x[g + 1];
+      elemU[l + 2] = enforceZeroBC && fixedMask[g + 2] ? 0 : x[g + 2];
+    }
+    for (let i = 0; i < nodesPerElem; i++) {
+      const g = mesh.elements[eOff + i] * 3;
+      for (let c = 0; c < 3; c++) {
+        const rIdx = i * 3 + c;
+        const rOff = rIdx * elemDof;
+        let sum = 0;
+        for (let j = 0; j < elemDof; j++) sum += Ke[rOff + j] * elemU[j];
+        y[g + c] += sum;
       }
-      relRes = Math.sqrt(rNorm2) / fNorm;
-      if (relRes <= tol) {
-        converged = true;
-        break;
-      }
-      let rzNext = 0;
-      for (let i = 0; i < dofCount; i++) {
-        z[i] = invDiag[i] * r[i];
-        rzNext += r[i] * z[i];
-      }
-      const beta = rz > 1e-30 ? rzNext / rz : 0;
-      for (let i = 0; i < dofCount; i++) p[i] = z[i] + beta * p[i];
-      rz = rzNext;
     }
   }
+  if (enforceZeroBC) {
+    for (let i = 0; i < dofCount; i++) if (fixedMask[i]) y[i] = 0;
+  }
+}
+
+/**
+ * Post-processes solved nodal displacements into reaction forces, strain energy,
+ * element Cauchy/von Mises stresses, nodal averaged von Mises stress, and safety factors.
+ */
+export function finalizeStructuralFeaResult(
+  system: PreparedStructuralFeaSystem,
+  u: Float64Array,
+  solver: { readonly converged: boolean; readonly iterations: number; readonly relativeResidual: number },
+): FeaSolveResult {
+  const { input: { mesh }, mat, D, nodesPerElem, elemDof, dofCount, fixedMask, elemVol, fExt, totalVolumeMM3, totalAppliedForceN } = system;
+  const nNodes = mesh.nodeCount;
+  const nElem = mesh.elementCount;
+  const elemU = new Float64Array(elemDof);
+  const coords = new Float64Array(nodesPerElem * 3);
 
   // Compute full unmasked K*u for reaction forces at constrained DOFs: R = K*u - fExt
   const KuFull = new Float64Array(dofCount);
-  applyK(u, KuFull, false);
+  applyElementByElementK(system, u, KuFull, false, elemU);
   let reactFx = 0, reactFy = 0, reactFz = 0;
   for (let i = 0; i < nNodes; i++) {
     const g = i * 3;
@@ -909,9 +910,9 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   }
 
   return {
-    converged,
-    iterations,
-    relativeResidual: relRes,
+    converged: solver.converged,
+    iterations: solver.iterations,
+    relativeResidual: solver.relativeResidual,
     dofCount,
     displacementsMM: u,
     displacementMagnitudesMM,
@@ -920,12 +921,85 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
     maxVonMisesMPa,
     minSafetyFactor,
     strainEnergyNMM,
-    totalAppliedForceN: [appFx, appFy, appFz],
+    totalAppliedForceN: totalAppliedForceN,
     totalReactionForceN: [reactFx, reactFy, reactFz],
     totalVolumeMM3,
     totalMassKg: mat.densityKgPerM3 * totalVolumeMM3 * 1e-9,
     elementStresses,
   };
+}
+
+/**
+ * Solves 3D linear static elasticity using a matrix-free element-by-element Jacobi-PCG solver
+ * (never assembling a global stiffness matrix), returning nodal displacements, von Mises stress,
+ * Factor of Safety, strain energy, and reaction force equilibrium.
+ * @throws {RangeError} For invalid inputs, an invalid sampled element Jacobian, or unconstrained rigid modes.
+ */
+export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
+  const system = prepareStructuralFeaSystem(input);
+  const { elemDof, dofCount, fixedMask, diag, fExt, tol, maxIter } = system;
+  const elemU = new Float64Array(elemDof);
+
+  // Jacobi-Preconditioned Conjugate Gradient (PCG)
+  const u = new Float64Array(dofCount);
+  const r = new Float64Array(dofCount);
+  const z = new Float64Array(dofCount);
+  const p = new Float64Array(dofCount);
+  const Ap = new Float64Array(dofCount);
+  const invDiag = new Float64Array(dofCount);
+
+  let fNorm2 = 0;
+  for (let i = 0; i < dofCount; i++) {
+    invDiag[i] = !fixedMask[i] && diag[i] > 1e-18 ? 1 / diag[i] : 0;
+    r[i] = fixedMask[i] ? 0 : fExt[i];
+    fNorm2 += r[i] * r[i];
+    z[i] = invDiag[i] * r[i];
+    p[i] = z[i];
+  }
+
+  const fNorm = Math.sqrt(fNorm2);
+  let rz = 0;
+  for (let i = 0; i < dofCount; i++) rz += r[i] * z[i];
+
+  let iterations = 0;
+  let relRes = 0;
+  let converged = fNorm < 1e-18;
+
+  if (!converged) {
+    for (let it = 1; it <= maxIter; it++) {
+      iterations = it;
+      applyElementByElementK(system, p, Ap, true, elemU);
+      let pAp = 0;
+      for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
+      if (!(pAp > 1e-30)) break;
+      const alpha = rz / pAp;
+      let rNorm2 = 0;
+      for (let i = 0; i < dofCount; i++) {
+        u[i] += alpha * p[i];
+        r[i] -= alpha * Ap[i];
+        rNorm2 += r[i] * r[i];
+      }
+      relRes = Math.sqrt(rNorm2) / fNorm;
+      if (relRes <= tol) {
+        converged = true;
+        break;
+      }
+      let rzNext = 0;
+      for (let i = 0; i < dofCount; i++) {
+        z[i] = invDiag[i] * r[i];
+        rzNext += r[i] * z[i];
+      }
+      const beta = rz > 1e-30 ? rzNext / rz : 0;
+      for (let i = 0; i < dofCount; i++) p[i] = z[i] + beta * p[i];
+      rz = rzNext;
+    }
+  }
+
+  return finalizeStructuralFeaResult(system, u, {
+    converged,
+    iterations,
+    relativeResidual: relRes,
+  });
 }
 
 /**
