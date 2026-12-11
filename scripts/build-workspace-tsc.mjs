@@ -115,10 +115,21 @@ function buildDistDeclarationPaths(pkgEntry, baseDir) {
       ? target
       : (target?.types ?? null);
     if (typeof rawTypes !== 'string' || !rawTypes.startsWith('./dist/')) continue;
-    if (rawTypes.includes('*')) continue;
+    const spec = subpath === '.' ? pkgName : `${pkgName}/${subpath.slice(2)}`;
+    if (rawTypes.includes('*')) {
+      if (subpath === './*' && rawTypes === './dist/*.d.ts') {
+        const distDir = resolve(dir, 'dist');
+        if (existsSync(distDir)) {
+          paths[spec] = [
+            relativePosix(baseDir, join(distDir, '*.d.ts')),
+            relativePosix(baseDir, join(distDir, '*/index.d.ts')),
+          ];
+        }
+      }
+      continue;
+    }
     const absTarget = resolve(dir, rawTypes);
     if (!existsSync(absTarget)) continue;
-    const spec = subpath === '.' ? pkgName : `${pkgName}/${subpath.slice(2)}`;
     paths[spec] = [relativePosix(baseDir, absTarget)];
   }
   return paths;

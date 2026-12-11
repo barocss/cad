@@ -1,0 +1,110 @@
+{
+  "plain-mm-single": {
+    "geometry": "ffb2117f1fcf46c15f118ab71e0f718718146b24db46c1b72021eeed2311c61c",
+    "textPayload": "36a0ce2ef659428c4ce50be5cfa445295634ae72e5f9f54bd5674c0e9166b47e",
+    "circleMarks": "f49f53409cb2e95ba2a710ac7068b8f6e9063e5a89a1d10062b6ca9d41347010",
+    "circleDxf": [
+      "bbd083266541b70f777986c9be3028187ba00e8fad316c8df782a46f753698e8",
+      "2dfe697ecea54bf84338fce54d533398f596f138f5ce28cb282e501504c828fb"
+    ]
+  },
+  "plain-mm-dual": {
+    "geometry": "ffb2117f1fcf46c15f118ab71e0f718718146b24db46c1b72021eeed2311c61c",
+    "textPayload": "7b4643e1b1047b90318e1c10ef3427de460e9f915d3def8c618c1045eba496bd",
+    "circleMarks": "2e323f5d82c763c8c2dd91919f0837b29826316f9b8c198ff1dcf07e05881ee8",
+    "circleDxf": [
+      "891090f05ba670a472e9305c78992c08615efafc92e0b7e1996b1323322492a4",
+      "6334ceaeaae9c02d33df1248afbb5afc7dd859a2d1f27c8ba2ea95f139b1f501"
+    ]
+  },
+  "plain-inch-single": {
+    "geometry": "ffb2117f1fcf46c15f118ab71e0f718718146b24db46c1b72021eeed2311c61c",
+    "textPayload": "0899397af8e7c86aa441f352f141fe3dacaa0ef1ddae2acc24c2914a80a2d298",
+    "circleMarks": "c81968f99008583d21dd36e248c32c2652131e03fdb0f9ec0fd28bfa708eb455",
+    "circleDxf": [
+      "6cc91c59977feb457b42c15aa62e1a357629c40076a26137c7d6de5fe875c579",
+      "6a802765b4df8e3d0a8444bb557a4310ffc8cfc910024a9908414cb022235a0e"
+    ]
+  },
+  "plain-inch-dual": {
+    "geometry": "ffb2117f1fcf46c15f118ab71e0f718718146b24db46c1b72021eeed2311c61c",
+    "textPayload": "ffd46a951bc560882d798d9107f809e0b9202cc829504e00c684db3a6f1cfadf",
+    "circleMarks": "52a8525b1d7e1c6e4c19a5561d4c33c0bba18da8099ec755d8cd88b63980ed63",
+    "circleDxf": [
+      "c22411ed550685da5e2b6c08731dfc90940984e296349cc394aa3cb3bca76ed1",
+      "80479fd64a00d67c7dc5cdd917cdd76cdd734044883dccba0c92e07d80073e5f"
+    ]
+  },
+  "iso-mm-single": {
+    "geometry": "f8d6675271378275276bffeaebcd157e73047ec4b01e431bdcb11a5173647c30",
+    "textPayload": "36a0ce2ef659428c4ce50be5cfa445295634ae72e5f9f54bd5674c0e9166b47e",
+    "circleMarks": "b870d921f81c52f40a5a28c6067287a514e6061c8af60c877ad8fc3ef3e58a2a",
+    "circleDxf": [
+      "4cf01e5dc99404cdd80a43c6e1ffe08311183bb3260bc0d081e0048c2acde9eb",
+      "423f05a5ba2179cac9e966ea5d19d7d9111a927b2ba749128d79f04dec4633f8"
+    ]
+  },
+  "iso-mm-dual": {
+    "geometry": "f8d6675271378275276bffeaebcd157e73047ec4b01e431bdcb11a5173647c30",
+    "textPayload": "7b4643e1b1047b90318e1c10ef3427de460e9f915d3def8c618c1045eba496bd",
+    "circleMarks": "f491e41f20261f0a51ef14b46088b9d7a0a7c50001e99574a2b2638a5bed31dc",
+    "circleDxf": [
+      "287b54119c65283104e09f11c2b3bc5a69de4d58aa2d639d16a65806675b24f3",
+      "f990b7f5663dc909c32ccb6a9ce7ec2f7ca013b2f342fe49e2f0c18970fc68c3"
+    ]
+  },
+  "iso-inch-single": {
+    "geometry": "f8d6675271378275276bffeaebcd157e73047ec4b01e431bdcb11a5173647c30",
+    "textPayload": "0899397af8e7c86aa441f352f141fe3dacaa0ef1ddae2acc24c2914a80a2d298",
+    "circleMarks": "0153eea0cf4aa6654e7e31325fa324d26801cbc4847635274ec96301429ed4c3",
+    "circleDxf": [
+      "b21264324ef6ee4daf90fc0c50cbca40fb7de507144e2955f599847bae96ebf8",
+      "de9eb9ec65c234870b168755114b036944d3d65d10aee68b39c92e63e12d3e83"
+    ]
+  },
+  "iso-inch-dual": {
+    "geometry": "f8d6675271378275276bffeaebcd157e73047ec4b01e431bdcb11a5173647c30",
+    "textPayload": "ffd46a951bc560882d798d9107f809e0b9202cc829504e00c684db3a6f1cfadf",
+    "circleMarks": "cfa1c92e676c952932340257d1f90b9cb6775213d769f99e042026c98db4b892",
+    "circleDxf": [
+      "28685fd401a3bc9ba5c703ebc023058af79d561b9610f369863ca81b0873ad9f",
+      "c12a740c3c0bb557e4318567d35919a733cffab8ce4b88ff1d519d1f15c081fa"
+    ]
+  },
+  "asme-mm-single": {
+    "geometry": "d89903ee0f5522c77016122fa7a3ce5a7ba0b8a6f55207b0fb05ac38f5a673e1",
+    "textPayload": "80e2b12c64b41ba3227a4f31045c79268412a28dc9cb25f533443a62fa574a7a",
+    "circleMarks": "6e97a9c98197a3a664f16c3db46e2649bcd61eed96eba12d7e2b50b176bc8604",
+    "circleDxf": [
+      "e7f449070fa383f6d4d8912e94e81094127dda1a65a3fc7320c1cdadbc0ecefa",
+      "d8ea07be09c9cd9d1dc8f72dbf7729bf10f543443dde0f1ef57e7bf7f38bbede"
+    ]
+  },
+  "asme-mm-dual": {
+    "geometry": "d89903ee0f5522c77016122fa7a3ce5a7ba0b8a6f55207b0fb05ac38f5a673e1",
+    "textPayload": "01da5a288b069d5978780b1f9aba6441640cfd37bfee1ac6a444f104ae8425e0",
+    "circleMarks": "d0fd1e097dce553ea4dde4c8fe751c68850dfb7585d7efb713b43e1af0ac5c94",
+    "circleDxf": [
+      "90539afe41078349cd400a3c464a80ab6273180eaec49e89f048a8852702a8d0",
+      "7b5e963db602602c8c40a34cb125bedb919031bb26f8dbb89d831351819c2522"
+    ]
+  },
+  "asme-inch-single": {
+    "geometry": "d89903ee0f5522c77016122fa7a3ce5a7ba0b8a6f55207b0fb05ac38f5a673e1",
+    "textPayload": "d0ff224465ffa491cfa18d576b0e8124b6f88527957e416fad42515586fd9e2f",
+    "circleMarks": "517521845eefe5b38c7c5f69289cef4a552d81a9d24c3b92466439f9c20c1bfc",
+    "circleDxf": [
+      "af3a41a9a4f9c4677701facab6ba4a2b9be1791641b749baf269cf5989cb87da",
+      "c5627652b1fb296e3bedd796a3218aa98a4f46d377eb36a33b883a7d8b104b3c"
+    ]
+  },
+  "asme-inch-dual": {
+    "geometry": "d89903ee0f5522c77016122fa7a3ce5a7ba0b8a6f55207b0fb05ac38f5a673e1",
+    "textPayload": "aac18ace4601e1e74b99f5410250fdacf5bd535f7010a069b6d1430f7c9f5ed2",
+    "circleMarks": "b200e5cf0dfe06b9659ac1240510e7b99e98a7601e550ee0033114dd101cd8c6",
+    "circleDxf": [
+      "7474c7b50622ecbf26f8e47ff2181e024bba3787ca5486aa83461d1323ad1078",
+      "3582a726660c9b74032e787a67c89304cd3872367aaba3437ac7204862c47148"
+    ]
+  }
+}

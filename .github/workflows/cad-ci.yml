@@ -59,7 +59,7 @@ jobs:
             tsbuildinfo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
             tsbuildinfo-sdk-${{ runner.os }}-
       - run: pnpm check:deps
-      - name: Type-check all 11 MIT SDKs
+      - name: Type-check all 13 MIT SDKs
         run: pnpm type-check
 
   build:
@@ -93,11 +93,13 @@ jobs:
             packages/barocss-cad-projection/dist
             packages/barocss-viewer/dist
             packages/barocss-cad-react/dist
+            packages/barocss-cad-model/dist
+            packages/barocss-cad-cli/dist
           key: libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
           restore-keys: |
             libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-sdk-${{ runner.os }}-
-      - name: Build all 11 MIT SDK libraries
+      - name: Build all 13 MIT SDK libraries
         run: pnpm build:library
       - name: Audit public API surface & release manifests
         run: |
@@ -125,6 +127,8 @@ jobs:
           node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
+            "cad-cli::pnpm --filter @barocss/cad-cli test" \
+            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts" \
             "physics::pnpm --filter @barocss/physics test" \
             "starters::pnpm test:starters" \
             "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs"

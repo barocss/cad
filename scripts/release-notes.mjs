@@ -19,6 +19,8 @@ export const PUBLISHABLE_PACKAGES = Object.freeze([
   'packages/barocss-gpu',
   'packages/barocss-viewer',
   'packages/barocss-cad-react',
+  'packages/barocss-cad-model',
+  'packages/barocss-cad-cli',
 ]);
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;

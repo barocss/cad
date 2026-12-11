@@ -21,6 +21,8 @@ const EXPECTED_PUBLIC_SDK_NAMES = Object.freeze([
   '@barocss/gpu',
   '@barocss/viewer',
   '@barocss/cad-react',
+  '@barocss/cad-model',
+  '@barocss/cad-cli',
 ]);
 
 test('#1535 parseSemver and bumpSemver validate and increment semantic versions', () => {
@@ -31,9 +33,9 @@ test('#1535 parseSemver and bumpSemver validate and increment semantic versions'
   assert.equal(bumpSemver('0.4.2', 'major'), '1.0.0');
 });
 
-test('#1535 #3229 readPublishableManifests and validateReleaseManifests enforce lockstep non-0.0.0 SemVer across all 11 MIT SDKs', () => {
+test('#1535 #3229 readPublishableManifests and validateReleaseManifests enforce lockstep non-0.0.0 SemVer across all 13 MIT SDKs', () => {
   const manifests = readPublishableManifests();
-  assert.equal(manifests.length, 11);
+  assert.equal(manifests.length, 13);
   for (const name of EXPECTED_PUBLIC_SDK_NAMES) {
     assert.ok(manifests.some(m => m.name === name), `expected ${name} in PUBLISHABLE_PACKAGES`);
   }

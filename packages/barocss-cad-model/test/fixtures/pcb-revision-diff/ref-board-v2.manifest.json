@@ -1,0 +1,265 @@
+{
+  "version": 1,
+  "specimen": {
+    "id": "barocss-kicad-ref-board-v2",
+    "name": "BaroCSS KiCad STEP Reference Board v2",
+    "description": "Revision B specimen on identical [0,0,0] origin: MH4 moved (-2.5, -1.0) mm, J1 moved (+3.5, 0) mm, U1 height 7.5 -> 11.5 mm; MH1..MH3 and K1/K2/U2 unchanged.",
+    "kicadVersion": "10.0.8 (AP214 STEP profile)",
+    "exportSettings": {
+      "variant": "default",
+      "origin": "board-bottom-left (aux_axis_origin 100,85 -> STEP 0,0,0)",
+      "units": "mm",
+      "dnpFilter": "exclude-dnp",
+      "substModels": "exact-step-only (--subst-models=false)",
+      "includeBoardBody": true,
+      "includeComponents": true
+    },
+    "provenance": {
+      "sourceLicense": "MIT (clean-room synthetic BaroCSS B-rep fixtures, zero GPL/CC-BY-SA KiCad library assets)",
+      "syntheticModelsProvenance": [
+        "RefBoard_PCB v2: BaroCSS CAD kernel 50x35x1.6 mm chamfered substrate with MH4 moved to (40.5, 27)",
+        "USB_C_Receptacle: BaroCSS CAD kernel 9.0x7.6x3.2 mm moved to (28.5, 32, 1.6)",
+        "Tall_Module_8x6x11p5: BaroCSS CAD kernel 8.0x6.0x11.5 mm prism (+4.0 mm taller)",
+        "Key_Asym_4x2x3 & Sensor_3x3x1p8: unchanged from v1"
+      ]
+    }
+  },
+  "board": {
+    "id": "RefBoard_PCB",
+    "name": "RefBoard_PCB",
+    "productId": "RefBoard_PCB",
+    "thicknessMM": 1.6,
+    "boundsMM": {
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "max": [
+        50,
+        35,
+        1.6
+      ]
+    },
+    "expectedVolumeMM3": 2741.328146,
+    "toleranceMM": 0.02,
+    "mountingHoles": [
+      {
+        "id": "MH1",
+        "centerMM": [
+          4,
+          4
+        ],
+        "diameterMM": 3.2,
+        "toleranceMM": 0.02
+      },
+      {
+        "id": "MH2",
+        "centerMM": [
+          46,
+          4
+        ],
+        "diameterMM": 3.2,
+        "toleranceMM": 0.02
+      },
+      {
+        "id": "MH3",
+        "centerMM": [
+          4,
+          31
+        ],
+        "diameterMM": 3.2,
+        "toleranceMM": 0.02
+      },
+      {
+        "id": "MH4",
+        "centerMM": [
+          40.5,
+          27
+        ],
+        "diameterMM": 3.2,
+        "toleranceMM": 0.02
+      }
+    ]
+  },
+  "components": [
+    {
+      "refdes": "J1",
+      "role": "usb-connector",
+      "productId": "USB_C_Receptacle",
+      "side": "top",
+      "populated": true,
+      "dnp": false,
+      "positionBoardMM": [
+        28.5,
+        32,
+        1.6
+      ],
+      "yawDeg": 0,
+      "expectedSizeMM": [
+        9,
+        7.6,
+        3.2
+      ],
+      "expectedWorldBoundsMM": {
+        "min": [
+          24,
+          28.2,
+          1.6
+        ],
+        "max": [
+          33,
+          35.8,
+          4.8
+        ]
+      },
+      "expectedVolumeMM3": 211.92,
+      "toleranceMM": 0.02
+    },
+    {
+      "refdes": "U1",
+      "role": "tallest",
+      "productId": "Tall_Module_8x6x11p5",
+      "side": "top",
+      "populated": true,
+      "dnp": false,
+      "positionBoardMM": [
+        22,
+        16,
+        1.6
+      ],
+      "yawDeg": 0,
+      "expectedSizeMM": [
+        8,
+        6,
+        11.5
+      ],
+      "expectedWorldBoundsMM": {
+        "min": [
+          18,
+          13,
+          1.6
+        ],
+        "max": [
+          26,
+          19,
+          13.1
+        ]
+      },
+      "expectedVolumeMM3": 552,
+      "toleranceMM": 0.02
+    },
+    {
+      "refdes": "K1",
+      "role": "reused-pose-probe",
+      "productId": "Key_Asym_4x2x3",
+      "side": "top",
+      "populated": true,
+      "dnp": false,
+      "positionBoardMM": [
+        12,
+        8,
+        1.6
+      ],
+      "yawDeg": 0,
+      "expectedSizeMM": [
+        4,
+        2,
+        3
+      ],
+      "expectedWorldBoundsMM": {
+        "min": [
+          10,
+          7,
+          1.6
+        ],
+        "max": [
+          14,
+          9,
+          4.6
+        ]
+      },
+      "expectedVolumeMM3": 24,
+      "toleranceMM": 0.02
+    },
+    {
+      "refdes": "K2",
+      "role": "reused-pose-probe",
+      "productId": "Key_Asym_4x2x3",
+      "side": "top",
+      "populated": true,
+      "dnp": false,
+      "positionBoardMM": [
+        39,
+        24,
+        1.6
+      ],
+      "yawDeg": 90,
+      "expectedSizeMM": [
+        2,
+        4,
+        3
+      ],
+      "expectedWorldBoundsMM": {
+        "min": [
+          38,
+          22,
+          1.6
+        ],
+        "max": [
+          40,
+          26,
+          4.6
+        ]
+      },
+      "expectedVolumeMM3": 24,
+      "toleranceMM": 0.02
+    },
+    {
+      "refdes": "U2",
+      "role": "sensor",
+      "productId": "Sensor_3x3x1p8",
+      "side": "top",
+      "populated": true,
+      "dnp": false,
+      "positionBoardMM": [
+        14,
+        22,
+        1.6
+      ],
+      "yawDeg": 0,
+      "expectedSizeMM": [
+        3,
+        3,
+        1.8
+      ],
+      "expectedWorldBoundsMM": {
+        "min": [
+          12.5,
+          20.5,
+          1.6
+        ],
+        "max": [
+          15.5,
+          23.5,
+          3.4
+        ]
+      },
+      "expectedVolumeMM3": 16.2,
+      "toleranceMM": 0.02
+    },
+    {
+      "refdes": "J2",
+      "role": "dnp-control",
+      "side": "top",
+      "populated": false,
+      "dnp": true,
+      "positionBoardMM": [
+        34,
+        10,
+        1.6
+      ],
+      "yawDeg": 0
+    }
+  ]
+}

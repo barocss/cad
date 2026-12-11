@@ -1,0 +1,466 @@
+// Document feature-graph DAG, rollback bar, body keys, frame geometry, and pure document builders.
+import { BarocssError } from '@barocss/cad/api';
+import { rotationMatrix } from '../util/rotation';
+import { bodyKeyFor, featureId, nextSerial, nodeIndexOf as nodeIndexOfLocal, withIds } from './ids';
+import { renumber } from './renumber';
+import { splitOutputNodesProblem } from './splitOutput';
+import {
+  dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSketchNode, isSolidNode, STUDIO_DOC_FIELDS,
+  type BodyRef, type Dim, type FrameGeometryCode, type Made, type ModelFrameSegment,
+  type ModelNode, type PartInstance, type SketchNode, type StudioDoc,
+} from './types';
+
+const docRefusal = (code: 'BAD_REFERENCE' | 'VALUE', message: string): BarocssError =>
+  new BarocssError(code, `[${code}] ${message}`);
+
+/** The fields a command makes from the model (the rest are the document's own: looks, render, requirements …). */
+const MODEL_FIELDS: ReadonlySet<string> = new Set(['nodes', 'outputs']);
+
+/**
+ * A command's result `next`, built on the evaluated document `was`, with every field it left as it found there
+ * taken from the document `doc` as it is now (the evaluated one follows model edits only): nothing the document
+ * holds is dropped because a command rebuilt it from a copy.
+ */
+export function carryOver(next: StudioDoc, was: StudioDoc, doc: StudioDoc): StudioDoc {
+  // A change built on the document itself is its own newest: what it cleared stays cleared. (Told by its model
+  // being the document's very nodes, or by a field it holds that only the document has.)
+  if (next.nodes === doc.nodes || STUDIO_DOC_FIELDS.some(k => !MODEL_FIELDS.has(k) && doc[k] !== undefined && doc[k] !== was[k] && next[k] === doc[k])) return next;
+  const out: Record<string, unknown> = { ...next };
+  for (const k of STUDIO_DOC_FIELDS) if (!MODEL_FIELDS.has(k) && next[k] === was[k] && doc[k] !== was[k]) { if (doc[k] === undefined) delete out[k]; else out[k] = doc[k]; }
+  return out as unknown as StudioDoc;
+}
+
+/**
+ * What a node depends on: what it is built on (`parentsOf`), and what it only refers to — a meshing gear's other
+ * gear. Deleting and moving features keep to these; a body's own line (its look, its steps) follows `parentsOf`.
+ */
+export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] => node.kind === 'oring' ? [node.gland] : node.kind === 'connector-body' ? [node.opening] : node.kind === 'gusset' || node.kind === 'end-cap' ? [node.frame] : node.kind === 'weld-bead' ? [node.frame, ...('gusset' in node.on ? [node.on.gusset] : 'cap' in node.on ? [node.on.cap] : [])] : node.kind === 'belt' ? [...node.wheels] : node.kind === 'bearing' ? [node.shaft, ...(node.housing !== undefined ? [node.housing] : [])] : node.kind === 'key' ? [node.shaft, ...(node.hub !== undefined ? [node.hub] : [])] : node.kind === 'retaining-ring' || node.kind === 'pin' ? [node.shaft]
+  : (node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh ? [node.mesh.gear]
+  // (A frame refers to the bodies its members are trimmed to, FR3b: not built on them.)
+  : node.kind === 'frame' && node.trims?.some(t => 'body' in t) ? [...parentsOf(node), ...node.trims.flatMap(t => 'body' in t ? [t.body.node] : [])]
+  : node.kind === 'revolve' && node.axisRef
+    ? [node.sketch, ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])]
+  : node.kind === 'align' ? [node.parent.node, 'plane' in node.target ? node.target.plane : node.target.body.node]
+  : node.kind === 'hole' && node.planeRef !== undefined ? [node.parent.node, node.planeRef]
+  : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
+    ? [node.parent.node, node.source.node]
+  : node.kind === 'curve-body-pattern'
+    ? [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])]
+  : node.kind === 'face-end-extrude' ? [node.sketch, node.target.body.node]
+  : node.kind === 'sweep-curve' && node.pathNode !== undefined ? [node.sketch, node.pathNode]
+  : node.kind === 'split-face' && node.curveNode !== undefined ? [node.parent.node, node.curveNode]
+  : (node.kind === 'offset-face' || node.kind === 'replace-face') && node.target ? [node.parent.node, node.target.body.node]
+  : node.kind === 'trim-surface' && node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node]
+  : node.kind === 'thin-extrude' ? parentsOf(node)
+  : node.kind === 'extrude' && node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
+
+function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?: readonly ModelNode[]): number[] {
+  const sketch = nodes?.[node.sketch];
+  return sketch?.kind === 'sketch' && sketch.on ? [node.sketch, sketch.on.node] : [node.sketch];
+}
+
+export function parentsOf(node: ModelNode): number[] {
+  switch (node.kind) {
+    case 'plane-along-path':
+      return node.source.kind === 'sketch' ? [node.source.sketch]
+        : node.source.kind === 'skeleton' ? [node.source.skeleton]
+        : node.source.kind === 'edge' ? [node.source.parent.node]
+        : [];
+    case 'tangent-plane':
+    case 'plane-at-angle':
+    case 'three-point-plane':
+    case 'midplane':
+    case 'offset-plane': {
+      const refDep = (x: unknown): number[] => {
+        if (!x || typeof x !== 'object') return [];
+        const r = x as { parent?: { node: number }; sketch?: number; skeleton?: number; planeRef?: number };
+        if (r.parent) return [r.parent.node];
+        if (r.sketch !== undefined) return [r.sketch];
+        if (r.skeleton !== undefined) return [r.skeleton];
+        if (r.planeRef !== undefined) return [r.planeRef];
+        return [];
+      };
+      if (node.kind === 'tangent-plane') return [node.source.parent.node, ...refDep(node.referencePoint), ...refDep(node.parallelPlane)];
+      if (node.kind === 'plane-at-angle') return [...refDep(node.axis), ...refDep(node.referencePlane)];
+      if (node.kind === 'three-point-plane') return node.points.flatMap(pt => refDep(pt));
+      if (node.kind === 'offset-plane') return refDep(node.source);
+      return [...refDep(node.a), ...refDep(node.b)];
+    }
+    case 'driven-sketch': return [];
+    case 'rounded-rectangle-inset': return [node.sourceSketch];
+    case 'sketch': {
+      const planeDeps = node.planeRef !== undefined ? [node.planeRef] : [];
+      if (node.association === undefined) return node.pocketFloor && node.on ? [...planeDeps, node.on.node] : planeDeps;
+      const a = node.association;
+      if (!a || a.kind !== 'planar-face-outline-inset' || a.version !== 1 || !a.source || !Number.isInteger(a.source.node) || a.source.node < 0 || a.source.side !== 'solid' || Object.keys(a.source).some(k => k !== 'node' && k !== 'side') || typeof a.sourceFeature !== 'string' || !a.sourceFeature || typeof a.face !== 'string' || !a.face || a.face.includes('+') || !Number.isFinite(a.insetMM) || a.insetMM <= 0) throw docRefusal('BAD_REFERENCE', 'Associative sketch: the stored recipe is malformed.');
+      return [...planeDeps, a.source.node];
+    }
+    case 'extrude': case 'region-extrude': case 'face-end-extrude': case 'revolve': case 'sweep': case 'sheet-base': return [node.sketch];
+    case 'thin-extrude': return [
+      ...(node.sketch !== undefined ? [node.sketch] : []),
+      ...(node.planeRef !== undefined ? [node.planeRef] : []),
+      ...(node.toObject?.kind === 'body' ? [node.toObject.target.node] : node.toObject?.kind === 'plane' ? [node.toObject.planeRef] : []),
+      ...(node.op && node.op !== 'new' && node.target ? [node.target.node] : []),
+    ];
+    case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : [node.sketch];
+    case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : [node.parent.node];
+    case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
+    case 'library': return node.addTo ? [node.addTo.node] : [];
+    case 'thicken': return node.parent ? [node.parent.node] : [];
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sheet-contour': case 'skeleton': return [];
+    case 'profile-relief': return [node.parent.node, ...node.sketches];
+    case 'band-surface': case 'blend-surface': return node.a.parent.node === node.b.parent.node ? [node.a.parent.node] : [node.a.parent.node, node.b.parent.node];
+    case 'project-curve': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'surface-emboss': {
+      const deps: number[] = [node.parent.node];
+      if (node.sketch !== undefined) deps.push(node.sketch);
+      if (node.sketches?.length) deps.push(...node.sketches);
+      return deps;
+    }
+    case 'network-surface': return [...new Set([...(node.uSides ?? []), ...(node.vSides ?? [])].map(s => s.parent.node))];
+    case 'surface-patch': return [...new Set((node.sides ?? []).map(s => s.parent.node))];
+    case 'surface-extrude': case 'surface-revolve': return [node.sketch];
+    case 'surface-loft': return [...node.sections];
+    case 'surface-sweep': return [node.profile, node.path];
+    case 'ruled-surface': return node.parent ? [node.parent.node] : [];
+    case 'offset-surface': return [node.parent.node];
+    case 'trim-surface': case 'extend-surface': case 'cap-surface': case 'reverse-surface': case 'unstitch-surface': case 'untrim-surface': return [node.parent.node];
+    case 'boundary-fill': return [...new Set(node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target.node))];
+    case 'frame-member': return node.section.kind === 'sketch' ? [node.section.sketch] : [];
+    case 'frame': return [...(node.follows && followsIndex(node.follows) !== null ? [followsIndex(node.follows)!] : []), ...[node.section, ...(node.overrides ?? []).map(o => o.section)].flatMap(sec => sec?.kind === 'sketch' ? [sec.sketch] : [])];
+    case 'union': case 'intersect': return [node.left.node, node.right.node];
+    case 'difference': return [node.parent.node, node.tool.node];
+    case 'vent': case 'cell-grid': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'tab-and-slot': case 'finger-joint': return node.plateA.node === node.plateB.node ? [node.plateA.node] : [node.plateA.node, node.plateB.node];
+    case 'sheet-path-flange': return [...(node.parent ? [node.parent.node] : []), ...(node.sketch !== undefined ? [node.sketch] : [])];
+    case 'sheet-lofted-flange': return [node.sketchA, node.sketchB];
+    case 'sheet-bead': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'sheet-perforate': {
+      const sk = node.boundarySketch ?? node.sketch;
+      return sk !== undefined ? [node.parent.node, sk] : [node.parent.node];
+    }
+    case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
+    default: return [node.parent.node];
+  }
+}
+
+/** Solid nodes that no later solid node consumes: the visible bodies of a model prefix. */
+export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
+  const splitProblem = splitOutputNodesProblem(nodes);
+  if (splitProblem) throw docRefusal('BAD_REFERENCE', splitProblem);
+  const consumed = new Set<string>();
+  nodes.forEach(node => {
+    if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
+    if (node.kind === 'thin-extrude') {
+      if (node.op && node.op !== 'new' && node.target) {
+        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
+      }
+      return;
+    }
+    if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
+    if (node.kind === 'untrim-surface' && node.keepParent) return;
+    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'offset-plane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'point-cloud' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || (node.kind === 'boundary-fill' && !node.consume) || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame') return;
+    const refs = node.kind === 'union' ? [node.left, node.right]
+      : node.kind === 'intersect' ? (node.keepTool ? [node.left] : [node.left, node.right])
+      : node.kind === 'difference' ? (node.keepTool ? [node.parent] : [node.parent, node.tool])
+      : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
+      : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
+      : node.kind === 'sheet-path-flange' || node.kind === 'thicken' ? (node.parent ? [node.parent] : [])
+      : [node.parent];
+    refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));
+  });
+  const refs: BodyRef[] = [];
+  nodes.forEach((node, index) => {
+    if (!isSolidNode(node) || consumed.has(String(index))) return;
+    if (node.kind === 'split') (['negative', 'positive'] as const).forEach(side => { if ((!node.outputSide || node.outputSide === side) && !consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') (['part0', 'part1'] as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'import' && (node.solids ?? 1) > 1) Array.from({ length: node.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'frame') {
+      const indices = frameIndices(nodes, node);
+      if (node.bends !== undefined || indices.length > 1) indices.forEach(k => { const side = `part${k}` as const; if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+      else refs.push({ node: index, side: 'solid' });
+    }
+    else if (node.kind === 'mesh' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'unstitch-surface' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
+      const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
+      if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {
+        Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+      } else {
+        refs.push({ node: index, side: 'solid' });
+      }
+    }
+    else refs.push({ node: index, side: 'solid' });
+  });
+  return refs;
+}
+
+/** The document evaluated at a rollback marker: nodes before it, outputs = its leaf bodies. */
+export function prefixDoc(doc: StudioDoc, marker: number): StudioDoc {
+  doc = withIds(doc);
+  const nodes = doc.nodes.slice(0, marker);
+  if (nodes.length < doc.nodes.length && (Object.prototype.hasOwnProperty.call(doc, 'routeBundles') || doc.nodes.some(n => Object.prototype.hasOwnProperty.call(n, 'routeBundleMember')))) {
+    throw docRefusal('BAD_REFERENCE', 'Route bundle: rollback to a partial feature history is not supported. Detach the bundle first.');
+  }
+  const outputs: Record<string, BodyRef> = {};
+  leafBodies(nodes).forEach(ref => { outputs[bodyKey(ref, nodes)] = ref; });
+  if (doc.drivenDimensions && marker < doc.nodes.length) {
+    const entries = Object.entries(doc.drivenDimensions).filter(([, spec]) =>
+      spec.kind === 'edge-length'
+        ? spec.target.body.node < marker
+        : spec.a.body.node < marker && spec.b.body.node < marker);
+    if (entries.length !== Object.keys(doc.drivenDimensions).length) {
+      const next: StudioDoc = { ...doc, nodes, outputs };
+      if (entries.length) next.drivenDimensions = Object.fromEntries(entries);
+      else delete next.drivenDimensions;
+      return next;
+    }
+  }
+  return { ...doc, nodes, outputs };
+}
+
+/**
+ * Splices newly inserted rollback-prefix nodes (`insertedPrefix.nodes.slice(marker)`) in front of the
+ * rolled-back suffix (`original.nodes.slice(marker)`), renumbering all downstream node-index references
+ * and rebinding downstream modifiers that targeted a single prefix body replaced by the inserted step(s).
+ */
+export function spliceRolledBackSuffix(original: StudioDoc, insertedPrefix: StudioDoc, marker: number): StudioDoc | null {
+  if (marker <= 0 || marker >= original.nodes.length || insertedPrefix.nodes.length <= marker) return null;
+  const orig = withIds(original);
+  const inserted = insertedPrefix.nodes.slice(marker);
+  const delta = inserted.length;
+
+  // Ensure inserted nodes never reuse an existing feature ID from `orig`.
+  const usedIds = new Set<string>(orig.nodes.map(n => n.id).filter((id): id is string => typeof id === 'string'));
+  let serial = Math.max(nextSerial(orig), nextSerial(insertedPrefix));
+  const freshInserted = inserted.map(node => {
+    if (node.id && !usedIds.has(node.id)) {
+      usedIds.add(node.id);
+      return node;
+    }
+    const id = `n${serial++}`;
+    usedIds.add(id);
+    return { ...node, id };
+  });
+
+  // Detect whether the inserted step(s) modified one existing solid body before `marker` into a single new leaf solid.
+  const prefixNodes = insertedPrefix.nodes.slice(0, marker);
+  const beforeLeaf = leafBodies(prefixNodes);
+  const afterLeaf = leafBodies([...prefixNodes, ...freshInserted]);
+  const removed = beforeLeaf.filter(r => !afterLeaf.some(a => a.node === r.node && a.side === r.side));
+  const added = afterLeaf.filter(r => !beforeLeaf.some(b => b.node === r.node && b.side === r.side));
+  const reboundFrom = removed.length === 1 && added.length === 1 && removed[0].side === 'solid' && added[0].side === 'solid'
+    ? removed[0].node
+    : -1;
+  const reboundTo = reboundFrom >= 0 ? added[0].node : -1;
+
+  const mapIndex = (idx: number): number => (idx >= marker ? idx + delta : (idx === reboundFrom ? reboundTo : idx));
+  const remappedSuffix = orig.nodes.slice(marker).map(node => renumber(node, mapIndex));
+  const nodes = [...prefixNodes, ...freshInserted, ...remappedSuffix];
+
+  let drivenDimensions = orig.drivenDimensions;
+  if (drivenDimensions) {
+    drivenDimensions = Object.fromEntries(Object.entries(drivenDimensions).map(([key, spec]) => {
+      if (spec.kind === 'edge-length') {
+        return [key, { ...spec, target: { ...spec.target, body: { ...spec.target.body, node: mapIndex(spec.target.body.node) } } }];
+      }
+      return [key, {
+        ...spec,
+        a: { ...spec.a, body: { ...spec.a.body, node: mapIndex(spec.a.body.node) } },
+        b: { ...spec.b, body: { ...spec.b.body, node: mapIndex(spec.b.body.node) } },
+      }];
+    }));
+  }
+
+  const merged: StudioDoc = {
+    ...insertedPrefix,
+    nodes,
+    nextId: serial,
+    ...(drivenDimensions ? { drivenDimensions } : {}),
+  };
+  return prefixDoc(merged, merged.nodes.length);
+}
+
+/** A body's key: by the stable id of the node that makes it (doc/ids.ts); without the nodes, by its index. */
+export const bodyKey = (ref: BodyRef, nodes?: readonly ModelNode[]) => nodes ? bodyKeyFor(nodes, ref.node, ref.side) : ref.side === 'solid' ? `b${ref.node}` : `b${ref.node}_${ref.side}`;
+
+export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
+  const k = nextSerial(doc), fresh = node.id === undefined;
+  const next = { ...doc, nodes: [...doc.nodes, fresh ? { ...node, id: `n${k}` } : node], nextId: fresh ? k + 1 : doc.nextId };
+  return prefixDoc(next, next.nodes.length);
+}
+
+/**
+ * A loft's top section from a drawn (numeric) sketch: the same shape, a circle or a rectangle, sized
+ * `scale` times the sketch about the centre of its outline's box.
+ */
+export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectangle', scale: number): SketchNode {
+  if (sketch.profile === 'band' || sketch.profile === 'text') throw docRefusal('VALUE', 'A loft top needs a plain sketch: resolve or explode the sketch first.');
+  if (sketch.profile === 'equation-curve') throw docRefusal('VALUE', 'A loft top needs a plain rectangle, circle, polygon, or line/arc loop sketch.');
+  if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
+  const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])
+    : sketch.profile === 'circle' ? [[Number(sketch.center[0]) - Number(sketch.radius), Number(sketch.center[1]) - Number(sketch.radius)], [Number(sketch.center[0]) + Number(sketch.radius), Number(sketch.center[1]) + Number(sketch.radius)]]
+      : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number])
+        : sketch.profile === 'curve' ? sketch.curves.flatMap(cur => cur.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]))
+          : sketch.segments.map(g => g.start.map(Number) as [number, number]);
+  const lo = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1]))], hi = [Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
+  const c: [number, number] = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2], at = (p: readonly Dim[]): [number, number] => [c[0] + (Number(p[0]) - c[0]) * scale, c[1] + (Number(p[1]) - c[1]) * scale];
+  const on = sketch.plane ? { plane: sketch.plane } : {};
+  if (shape === 'circle') return { kind: 'sketch', profile: 'circle', center: c, radius: Math.min(hi[0] - lo[0], hi[1] - lo[1]) / 2 * scale, ...on };
+  if (shape === 'rectangle') return { kind: 'sketch', profile: 'rectangle', min: at(lo), max: at(hi), ...on };
+  switch (sketch.profile) {
+    case 'rectangle': return { ...sketch, min: at(sketch.min), max: at(sketch.max) };
+    case 'circle': return { ...sketch, center: at(sketch.center), radius: Number(sketch.radius) * scale };
+    case 'polygon': return { ...sketch, points: sketch.points.map(at) };
+    case 'loop': return {
+      ...sketch,
+      segments: sketch.segments.map(g => g.kind === 'line'
+        ? { ...g, start: at(g.start) }
+        : g.kind === 'arc'
+          ? { ...g, start: at(g.start), center: at(g.center) }
+          : { ...g, start: at(g.start), controlPoints: g.controlPoints.map(at) }),
+    };
+    case 'curve': return { ...sketch, curves: sketch.curves.map(cur => ({ ...cur, controlPoints: cur.controlPoints.map(([x, y, z]) => [...at([x, y]), Number(z)] as [number, number, number]) })) };
+  }
+}
+
+/** Keep a Cylinder command's height in step with its extrusion. */
+export function withExtrusionHeight(node: Extract<ModelNode, { kind: 'extrude' }>, sketch: ModelNode | undefined, height: number): typeof node {
+  const { made } = node;
+  if (sketch?.kind === 'sketch' && sketch.profile === 'circle' && made?.command === 'cylinder')
+    return { ...node, height, made: { ...made, values: { ...made.values, h: height } } };
+  return { ...node, height };
+}
+
+/**
+ * Nodes edited by hand (the feature editor, a feature's own fields): a shape's solid whose sketch or
+ * itself changed is no longer what its shape values make, so it stops remembering them.
+ */
+export function dropStaleMade(before: readonly ModelNode[], after: ModelNode[]): ModelNode[] {
+  const same = (i: number) => JSON.stringify(before[i]) === JSON.stringify(after[i]);
+  const stale = (n: ModelNode, i: number) => {
+    if (!('made' in n) || !n.made) return false;
+    const from = i - (n.made.nodes ?? 2) + 1;
+    for (let k = Math.max(0, from); k <= i; k++) if (!same(k)) return true;
+    return n.kind !== 'union' && 'sketch' in n && typeof n.sketch === 'number' && !same(n.sketch);
+  };
+  return after.map((n, i) => 'made' in n && stale(n, i) ? (({ made: _made, ...rest }) => rest as ModelNode)(n as ModelNode & { made?: Made }) : n);
+}
+
+/** The internal sketch and extrusion of an explicitly authored Offset History group. */
+export function offsetFaceGroup(nodes: readonly ModelNode[], index: number) {
+  const operation = nodes[index], sketch = nodes[index - 2], tool = nodes[index - 1];
+  if ((operation?.kind !== 'union' && operation?.kind !== 'difference') || operation.made?.command !== 'offset-face'
+    || operation.made.nodes !== 3 || sketch?.kind !== 'sketch' || sketch.profile !== 'loop' || !sketch.on
+    || tool?.kind !== 'extrude' || tool.sketch !== index - 2) return;
+  const { d, face } = operation.made.values ?? {};
+  if (typeof d !== 'number' || !Number.isFinite(d) || d === 0 || typeof face !== 'string' || !face || face.includes('+')
+    || (operation.kind === 'union') !== (d > 0) || tool.height !== Math.abs(d)
+    || (d > 0 ? tool.from !== undefined : tool.from !== d)) return;
+  const target = operation.kind === 'union' ? operation.left : operation.parent;
+  const operand = operation.kind === 'union' ? operation.right : operation.tool;
+  if (target?.side !== 'solid' || target.node < 0 || target.node >= index - 2 || sketch.on.node !== target.node
+    || sketch.on.side !== target.side || operand?.node !== index - 1 || operand.side !== 'solid') return;
+  return { d, face, target, operation, sketch, tool, start: index - 2 };
+}
+
+export function rectanglePart(width: number, depth: number, thickness: number): StudioDoc {
+  const doc = emptyDoc();
+  doc.nodes = [{ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [width, depth] }, { kind: 'extrude', sketch: 0, height: thickness }];
+  return prefixDoc(doc, 2);
+}
+
+export function cylinderPart(radius: number, height: number): StudioDoc {
+  const doc = emptyDoc();
+  doc.nodes = [{ kind: 'sketch', profile: 'circle', center: [0, 0], radius }, { kind: 'extrude', sketch: 0, height }];
+  return prefixDoc(doc, 2);
+}
+
+/** A starter part: a 64 × 32 × 8 mm plate with one hole — values the kernel admits today. */
+export function starterDoc(): StudioDoc {
+  const doc = rectanglePart(64, 32, 8);
+  return withNode(doc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [32, 16], radius: 4 });
+}
+
+/** A bevel gear's teeth and its mate's: its own, or — meshing — its driver's the other way round (R12b.3). */
+export function bevelTeeth(node: Extract<ModelNode, { kind: 'bevel-gear' }>, nodes?: readonly ModelNode[]): { teeth: number; mateTeeth: number } {
+  const d = node.mesh && nodes ? nodes[node.mesh.gear] : undefined;
+  return d?.kind === 'bevel-gear' && d !== node ? { teeth: d.mateTeeth, mateTeeth: d.teeth } : { teeth: node.teeth, mateTeeth: node.mateTeeth };
+}
+
+/** A worm's axial module, diameter and hand from its wheel (R12b.5): m_x = m_n / cos β, d1 = z1 m_x / tan β; null when the wheel is not a helical gear. */
+export function wormOf(node: Extract<ModelNode, { kind: 'worm' }>, nodes?: readonly ModelNode[]): { mx: number; d1: number; hand: 'right' | 'left' } | null {
+  const g = nodes?.[node.mesh.gear];
+  if (g?.kind === 'worm-wheel') return typeof g.module === 'number' && typeof g.diameter === 'number' ? { mx: g.module, d1: g.diameter, hand: g.hand } : null;
+  if (g?.kind !== 'gear' || !g.helixAngle || typeof g.module !== 'number') return null;
+  const b = g.helixAngle * Math.PI / 180, mx = g.module / Math.cos(b);
+  return { mx, d1: node.starts * mx / Math.tan(b), hand: g.hand ?? 'right' };
+}
+
+/** A bevel gear's spiral (R12b.4): its own, or — meshing — its driver's of the other hand. None: straight. */
+export function bevelSpiral(node: Extract<ModelNode, { kind: 'bevel-gear' }>, nodes?: readonly ModelNode[]): Extract<ModelNode, { kind: 'bevel-gear' }>['spiral'] {
+  const d = node.mesh && nodes ? nodes[node.mesh.gear] : undefined;
+  if (d?.kind === 'bevel-gear' && d !== node) return d.spiral ? { ...d.spiral, hand: d.spiral.hand === 'right' ? 'left' : 'right' } : undefined;
+  return node.spiral;
+}
+
+type FrameNode = Extract<ModelNode, { kind: 'frame' }>;
+
+/**
+ * FRf (O121): a frame's points and segments — its own, or those it follows: a skeleton's, or a sketch's straight edges
+ * (a rectangle's four, a polygon's, an outline of lines) lifted by the sketch's plane, its parameters' values read now.
+ */
+export function frameGeometry(nodes: readonly ModelNode[], node: FrameNode, parameters: Readonly<Record<string, number>> = {}, parts?: readonly PartInstance[] | null): { points: [Dim, Dim, Dim][]; segments: ModelFrameSegment[] } | { code: FrameGeometryCode; error: string } {
+  if (!node.follows) return { points: node.points, segments: node.segments };
+  if ('part' in node.follows) return partSketchGeometry(node.follows, parts);
+  const at = followsIndex(node.follows)!, src = nodes[at];
+  if ('skeleton' in node.follows) {
+    if (src?.kind !== 'skeleton') return { code: 'FRAME_SKELETON_UNKNOWN', error: `the frame follows feature ${at}, which is ${src ? `a ${src.kind}` : 'not there'}, not a skeleton` };
+    const bad = src.segments.findIndex(g => !(g[0] >= 0 && g[0] < src.points.length && g[1] >= 0 && g[1] < src.points.length));
+    if (bad >= 0) return { code: 'FRAME_SKELETON_POINT', error: `skeleton ${at}'s segment ${bad} names point ${src.segments[bad].find(p => !(p >= 0 && p < src.points.length))}, which it does not have (${src.points.length} points)` };
+    return { points: src.points, segments: src.segments };
+  }
+  if (src?.kind !== 'sketch') return { code: 'FRAME_SKETCH_UNKNOWN', error: `the frame follows feature ${at}, which is ${src ? `a ${src.kind}` : 'not there'}, not a sketch` };
+  return sketchEdges(src, at, parameters);
+}
+
+function partSketchGeometry(f: { part: string; sketch: string }, parts: readonly PartInstance[] | null | undefined): { points: [Dim, Dim, Dim][]; segments: [number, number][] } | { code: FrameGeometryCode; error: string } {
+  if (parts === null) return { code: 'FRAME_PART_SCOPE', error: `a placed part's frame follows only its own part's features, not ${f.part}'s sketch (that needs each part evaluated with its siblings)` };
+  const inst = (parts ?? []).find(i => i.id === f.part);
+  if (!inst) return { code: 'FRAME_PART_UNKNOWN', error: `the frame follows a sketch of part ${f.part}, which the assembly does not hold (parts: ${(parts ?? []).map(i => i.id).join(', ') || 'none'})` };
+  const k = nodeIndexOfLocal(inst.doc.nodes, f.sketch), src = inst.doc.nodes[k];
+  if (k < 0) return { code: 'FRAME_PART_FEATURE_GONE', error: `part ${f.part} has no feature ${f.sketch} now (the frame's sketch was deleted or renamed)` };
+  if (src.kind !== 'sketch') return { code: 'FRAME_SKETCH_UNKNOWN', error: `part ${f.part}'s feature ${f.sketch} is a ${src.kind}, not a sketch` };
+  const g = sketchEdges(src, k, inst.doc.parameters ?? {}); if ('code' in g) return g;
+  const R = rotationMatrix(inst.rotation), t = inst.position;
+  const points = g.points.map(p => { const q = p as [number, number, number]; return [0, 1, 2].map(r => R[3 * r] * q[0] + R[3 * r + 1] * q[1] + R[3 * r + 2] * q[2] + t[r]) as [number, number, number]; });
+  return { points, segments: g.segments };
+}
+
+function sketchEdges(src: Extract<ModelNode, { kind: 'sketch' }>, at: number, parameters: Readonly<Record<string, number>>): { points: [Dim, Dim, Dim][]; segments: [number, number][] } | { code: FrameGeometryCode; error: string } {
+  const v = (d: Dim) => dimNumber(d, parameters);
+  let uv: [number, number][];
+  if (src.profile === 'rectangle') { const [a, b] = [src.min.map(v), src.max.map(v)]; uv = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; }
+  else if (src.profile === 'polygon') uv = src.points.map(p => [v(p[0]), v(p[1])]);
+  else if (src.profile === 'loop' && src.segments.every(g => g.kind === 'line')) uv = src.segments.map(g => [v(g.start[0]), v(g.start[1])]);
+  else return { code: 'FRAME_SKETCH_CURVED', error: `sketch ${at} (${src.profile}) has curved edges: a frame follows straight ones only (a rectangle, a polygon, an outline of lines)` };
+  if (uv.some(p => !p.every(Number.isFinite))) return { code: 'FRAME_SKETCH_UNKNOWN', error: `sketch ${at} names a parameter that is not set` };
+  const pl = src.plane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  const n = pl.normal, x = pl.xAxis, y: [number, number, number] = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
+  const points = uv.map(([a, b]) => [0, 1, 2].map(k => pl.origin[k] + a * x[k] + b * y[k]) as [number, number, number]);
+  return { points, segments: points.map((_, k) => [k, (k + 1) % points.length] as [number, number]) };
+}
+
+/** How many members a frame has (its geometry's segments; refused, its own copy's). */
+export function frameMemberIndices(node: FrameNode, segments: readonly ModelFrameSegment[] = node.segments): number[] {
+  const used = new Set<number>(), retained = new Set(segments.map((_, i) => i));
+  for (const bend of node.bends ?? []) {
+    const incident = segments.flatMap((g, i) => frameSegmentEnds(g).includes(bend.point) ? [i] : []);
+    if (incident.length !== 2 || incident.some(i => used.has(i) || !Array.isArray(segments[i]))) return segments.map((_, i) => i);
+    incident.forEach(i => used.add(i)); retained.delete(incident[1]);
+  }
+  return [...retained].sort((a, b) => a - b);
+}
+
+function frameIndices(nodes: readonly ModelNode[], node: FrameNode): number[] { const g = frameGeometry(nodes, node); return frameMemberIndices(node, 'segments' in g ? g.segments : node.segments); }
+export function frameSegmentCount(nodes: readonly ModelNode[], node: FrameNode): number { return frameIndices(nodes, node).length; }

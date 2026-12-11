@@ -35,13 +35,18 @@ test('diffApiSurface detects removed/added symbols, subpaths, and packages deter
   assert.ok(diffs.some(d => d.includes('REMOVED subpath "./worker"')));
 });
 
-test('checked-in scripts/api-surface-snapshot.json covers all 11 MIT SDKs including @barocss/cad/worker and @barocss/cad-projection/{pdf,dxf}', () => {
+test('checked-in scripts/api-surface-snapshot.json covers all 13 MIT SDKs including @barocss/cad/worker, @barocss/cad-projection/{pdf,dxf}, @barocss/cad-model, and @barocss/cad-cli', () => {
   const snap = JSON.parse(readFileSync(join(ROOT, 'scripts/api-surface-snapshot.json'), 'utf8'));
   assert.equal(snap.version, API_SURFACE_SNAPSHOT_VERSION);
   const pkgNames = Object.keys(snap.packages);
-  assert.equal(pkgNames.length, 11);
+  assert.equal(pkgNames.length, 13);
   assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerClient'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerHandler'));
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderPdf'));
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./dxf'].values.includes('exportDrawingDxf'));
+  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./doc'].values.includes('emptyDoc'));
+  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./api'].values.includes('part'));
+  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./engine'].values.includes('evaluateDoc'));
+  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('runCli'));
+  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('createMcpDispatcher'));
 });

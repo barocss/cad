@@ -1,0 +1,1166 @@
+import { createInterface } from 'node:readline';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { withNode } from '@barocss/cad-model/doc/graph';
+import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
+import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
+import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
+import {
+  exportTimelineScript,
+  replayTimelineScript,
+  type TimelineScriptDocument,
+  type TimelineScriptFormat,
+} from '@barocss/cad-model/chat/timelineScript';
+import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
+import { digestOf } from '@barocss/cad-model/util/digest';
+import { revisionOf } from '@barocss/cad-model/util/revision';
+import { checkDocument } from './check.ts';
+import {
+  comparePictureAgainstModel,
+  type BinaryMaskInput,
+  type PictureAlignMode,
+  type SegmentationMode,
+} from './comparePicture.ts';
+import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
+import { normalizeMcpFeatures } from './mcpNormalize.ts';
+import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
+import { buildDocSnapshot } from './snapshot.ts';
+import {
+  defaultSelectionSidecarPath,
+  normalizeSelectionPayload,
+  readSidecarSelection,
+  type StudioSelectionSnapshot,
+} from './studioBridge.ts';
+import {
+  CliRefusalError,
+  loadBcadDocument,
+  saveBcadDocument,
+  saveBcadDocumentSafe,
+  toCliRefusal,
+  writeAtomicBytes,
+  type CliRefusal,
+} from './refusal.ts';
+
+export interface McpOptions {
+  structured?: boolean;
+  docPath?: string;
+  workspaceDir?: string;
+  bridgeUrl?: string;
+}
+
+export interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+interface McpSession {
+  doc: StudioDoc;
+  docPath: string | null;
+  workspaceDir: string | null;
+  bridgeUrl: string | null;
+  chatState: ChatState;
+}
+
+const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
+
+function makeChatState(doc: StudioDoc, bodies: readonly BodyResult[] = []): ChatState {
+  return {
+    doc,
+    bodies: [...bodies],
+    turns: [],
+    turnBase: doc,
+  };
+}
+
+interface CommitSessionOptions {
+  /**
+   * Target path behavior:
+   * - `undefined`: preserve `session.docPath` and persist to it if bound
+   * - `string`: bind to this path and persist to it (unless `persist === false`)
+   * - `null`: unbind `session.docPath` (in-memory only; no disk write)
+   */
+  docPath?: string | null;
+  /** Whether to write to disk when the resolved path is non-null (default: true). */
+  persist?: boolean;
+  /** Optional pre-evaluated bodies for `doc` to avoid duplicate evaluation. */
+  bodies?: readonly BodyResult[];
+}
+
+interface CommittedSession {
+  path: string | null;
+  bodies: readonly BodyResult[];
+  revision: string;
+  digest: string;
+  saved?: { path: string; bytes: number; sha256: string };
+}
+
+/**
+ * Transactionally prepares, validates, and (when applicable) persists a document
+ * before replacing the active session's document, bound path, and chat state.
+ */
+function commitSessionDoc(
+  session: McpSession,
+  doc: StudioDoc,
+  options: CommitSessionOptions = {},
+): CommittedSession {
+  const bodies = options.bodies ?? (() => {
+    const ev = evaluateDoc(doc, 0, 8, false);
+    return ev.ok ? ev.bodies : [];
+  })();
+  const nextChatState = makeChatState(doc, bodies);
+  const revision = revisionOf(doc);
+  const digest = digestOf(doc);
+  const targetPath = options.docPath !== undefined ? options.docPath : session.docPath;
+  const shouldPersist = options.persist !== false;
+  const saved = targetPath && shouldPersist ? saveBcadDocument(targetPath, doc) : undefined;
+  const nextPath = saved ? saved.path : targetPath;
+
+  session.doc = doc;
+  session.docPath = nextPath;
+  session.chatState = nextChatState;
+
+  return {
+    path: nextPath,
+    bodies,
+    revision,
+    digest,
+    ...(saved ? { saved } : {}),
+  };
+}
+
+/** Commits `doc` when modified or projects the unchanged session state for tool replies. */
+function finalizeSessionDoc(session: McpSession, doc: StudioDoc, changed: boolean): CommittedSession {
+  if (changed) {
+    return commitSessionDoc(session, doc);
+  }
+  const bodies = doc === session.doc
+    ? session.chatState.bodies
+    : (() => {
+        const ev = evaluateDoc(doc, 0, 8, false);
+        return ev.ok ? ev.bodies : [];
+      })();
+  return {
+    path: session.docPath,
+    bodies,
+    revision: revisionOf(doc),
+    digest: digestOf(doc),
+  };
+}
+
+function evalForSession(): (d: StudioDoc) => Promise<EvalResult | null> {
+  return async (d: StudioDoc) => evaluateDoc(d, 0, 8, false);
+}
+
+function makeSessionBaseState(session: McpSession): ChatState {
+  const currentEv = evaluateDoc(session.doc, 0, 8, false);
+  return makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
+}
+
+function toolOk(structured: Record<string, unknown>) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(structured) }],
+    structuredContent: structured,
+    isError: false,
+  };
+}
+
+function toolRefusal(refusal: CliRefusal) {
+  const structured = { ok: false, refusal };
+  return {
+    content: [{ type: 'text', text: JSON.stringify(structured) }],
+    structuredContent: structured,
+    isError: true,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const DIRECT_REVISION_COMMANDS = new Set(['direct-ruled', 'direct-guided-fill', 'direct-thicken']);
+const MODEL_REVISION_RE = /^[a-f0-9]{16}$/;
+
+function resolvePartScope(
+  doc: StudioDoc,
+  partArg: unknown,
+): { doc: StudioDoc; part?: string } | { refusal: CliRefusal } {
+  if (partArg === undefined || partArg === 'base') {
+    return { doc };
+  }
+  if (typeof partArg !== 'string') {
+    return {
+      refusal: {
+        code: 'VALUE',
+        message: '`part` must be a string instance id (or "base").',
+      },
+    };
+  }
+  const inst = doc.instances?.find(i => i.id === partArg);
+  if (!inst) {
+    const available = ['base', ...(doc.instances ?? []).map(i => i.id)].join(', ');
+    return {
+      refusal: {
+        code: 'NO_PART',
+        message: `No part "${partArg}"; parts: ${available}.`,
+        details: { part: partArg },
+      },
+    };
+  }
+  return {
+    doc: resolveShopTree(inst.doc, doc, inst.id),
+    part: inst.id,
+  };
+}
+
+function checkExpectedRevision(
+  targetDoc: StudioDoc,
+  expectedRevision: unknown,
+  action: 'COMMAND' | 'EDIT',
+  part?: string,
+): CliRefusal | null {
+  if (expectedRevision === undefined) return null;
+  const currentRevision = revisionOf(targetDoc);
+  if (typeof expectedRevision !== 'string' || !MODEL_REVISION_RE.test(expectedRevision)) {
+    return {
+      code: `${action}_INPUT`,
+      message: 'Set expectedRevision to the 16-digit revision from the current document or part.',
+      details: {
+        expectedRevision,
+        currentRevision,
+        ...(part ? { part } : {}),
+      },
+    };
+  }
+  if (expectedRevision !== currentRevision) {
+    return {
+      code: `${action}_STALE`,
+      message: action === 'COMMAND'
+        ? 'The part changed since the requested revision. Review the current part again before adding features.'
+        : 'The part changed since the requested revision. Review the current part again before editing.',
+      details: {
+        expectedRevision,
+        currentRevision,
+        ...(part ? { part } : {}),
+      },
+    };
+  }
+  return null;
+}
+
+function toOutcomeRefusal(
+  parsed: Record<string, unknown>,
+  fallbackCode: string,
+  fallbackMessage: string,
+  extraDetails?: Record<string, unknown>,
+): CliRefusal {
+  const msg = typeof parsed.error === 'string' ? parsed.error : fallbackMessage;
+  const code = typeof parsed.code === 'string' && parsed.code ? parsed.code : fallbackCode;
+  const base = toCliRefusal(new Error(msg), code);
+  const details: Record<string, unknown> = { ...(base.details ?? {}), ...(extraDetails ?? {}) };
+  if (Object.hasOwn(parsed, 'expectedRevision') && parsed.expectedRevision !== undefined) {
+    details.expectedRevision = parsed.expectedRevision;
+  }
+  if (typeof parsed.revision === 'string') {
+    details.currentRevision = parsed.revision;
+  }
+  if (typeof parsed.part === 'string') {
+    details.part = parsed.part;
+  }
+  if (typeof parsed.detail === 'string' && parsed.detail) {
+    details.detail = parsed.detail;
+  }
+  return Object.keys(details).length > 0 ? { ...base, details } : base;
+}
+
+async function resolveTargetDoc(session: McpSession, pathArg: unknown): Promise<{ doc: StudioDoc; path?: string }> {
+  if (typeof pathArg === 'string' && pathArg.length > 0) {
+    const loaded = await loadBcadDocument(pathArg);
+    if (!loaded.ok) throw new CliRefusalError(loaded.refusal);
+    return { doc: loaded.doc, path: loaded.path };
+  }
+  return { doc: session.doc, ...(session.docPath ? { path: session.docPath } : {}) };
+}
+
+async function handleToolCall(session: McpSession, name: string, rawArgs: unknown) {
+  const args = isRecord(rawArgs) ? rawArgs : {};
+  const evaluate = evalForSession();
+
+  try {
+    switch (name) {
+      case 'doc_create': {
+        if (args.units !== undefined && args.units !== 'mm') {
+          return toolRefusal({ code: 'VALUE', message: 'Studio native documents use "mm" model units.' });
+        }
+        if (args.path !== undefined && args.path !== null && typeof args.path !== 'string') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_create `path` must be a string.' });
+        }
+        const doc = emptyDoc();
+        const pathArg = typeof args.path === 'string' && args.path.trim() ? resolve(args.path) : null;
+        if (pathArg && existsSync(pathArg) && args.overwrite !== true) {
+          return toolRefusal({
+            code: 'FILE_EXISTS',
+            message: `Refusing to overwrite existing file without overwrite: true: ${pathArg}`,
+            details: { path: pathArg },
+          });
+        }
+        const committed = commitSessionDoc(session, doc, {
+          docPath: pathArg,
+          persist: Boolean(pathArg),
+          bodies: [],
+        });
+        return toolOk({
+          ok: true,
+          path: committed.path,
+          units: doc.units,
+          revision: committed.revision,
+          digest: committed.digest,
+          featureCount: doc.nodes.length,
+          ...(committed.saved ? { bytes: committed.saved.bytes, sha256: committed.saved.sha256 } : {}),
+        });
+      }
+
+      case 'doc_open': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'doc_open requires a non-empty file path.' });
+        }
+        const loaded = await loadBcadDocument(args.path);
+        if (!loaded.ok) return toolRefusal(loaded.refusal);
+        const units = loaded.doc.units ?? 'mm';
+        const featureCount = loaded.doc.nodes.length;
+        const parameterCount = Object.keys(loaded.doc.parameters ?? {}).length;
+        const instanceCount = loaded.doc.instances?.length ?? 0;
+        const committed = commitSessionDoc(session, loaded.doc, {
+          docPath: loaded.path,
+          persist: false,
+        });
+        return toolOk({
+          ok: true,
+          path: committed.path,
+          units,
+          revision: committed.revision,
+          digest: committed.digest,
+          featureCount,
+          parameterCount,
+          instanceCount,
+          notes: loaded.notes,
+        });
+      }
+
+      case 'doc_save': {
+        if (args.path !== undefined && args.path !== null && typeof args.path !== 'string') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_save `path` must be a string.' });
+        }
+        const dest = typeof args.path === 'string' && args.path.trim() ? args.path : session.docPath;
+        if (!dest) {
+          return toolRefusal({ code: 'NO_PATH', message: 'No destination path specified and no session document path is bound.' });
+        }
+        const revision = revisionOf(session.doc);
+        const digest = digestOf(session.doc);
+        const saved = await saveBcadDocumentSafe(dest, session.doc);
+        session.docPath = saved.path;
+        return toolOk({
+          ok: true,
+          path: saved.path,
+          bytes: saved.bytes,
+          sha256: saved.sha256,
+          revision,
+          digest,
+          safeSave: saved.safeSave,
+        });
+      }
+
+      case 'feature_add': {
+        const commandName = typeof args.command === 'string' ? args.command.trim() : '';
+        let outcome;
+        if (commandName) {
+          const scope = resolvePartScope(session.doc, args.part);
+          if ('refusal' in scope) return toolRefusal(scope.refusal);
+          if (!DIRECT_REVISION_COMMANDS.has(commandName)) {
+            const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+            if (revRefusal) return toolRefusal(revRefusal);
+          }
+          const baseState = makeSessionBaseState(session);
+          const sel = isRecord(args.selection) ? args.selection : {};
+          const faces = Array.isArray(args.faces) ? args.faces : Array.isArray(sel.faces) ? sel.faces : undefined;
+          const edges = Array.isArray(args.edges) ? args.edges : Array.isArray(sel.edges) ? sel.edges : undefined;
+          const bodies = Array.isArray(args.bodies) ? args.bodies : Array.isArray(sel.bodies) ? sel.bodies : undefined;
+          const sketches = Array.isArray(args.sketches) ? args.sketches : Array.isArray(sel.sketches) ? sel.sketches : undefined;
+          outcome = await dispatchTool(
+            baseState,
+            'run_command',
+            {
+              command: args.command,
+              values: isRecord(args.values) ? args.values : {},
+              ...(faces ? { faces } : {}),
+              ...(edges ? { edges } : {}),
+              ...(bodies ? { bodies } : {}),
+              ...(sketches ? { sketches } : {}),
+              ...(Array.isArray(args.point) ? { point: args.point } : {}),
+              ...(typeof args.part === 'string' ? { part: args.part } : {}),
+              ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+            },
+            evaluate,
+          );
+        } else {
+          const features = Array.isArray(args.features)
+            ? args.features
+            : isRecord(args.feature)
+              ? [args.feature]
+              : null;
+          if (!features || features.length === 0) {
+            return toolRefusal({ code: 'VALUE', message: 'Provide either `command` (+ optional `values`) or `feature`/`features`.' });
+          }
+          const scope = resolvePartScope(session.doc, args.part);
+          if ('refusal' in scope) return toolRefusal(scope.refusal);
+          const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+          if (revRefusal) return toolRefusal(revRefusal);
+          const baseState = makeSessionBaseState(session);
+          const normalizedFeatures = normalizeMcpFeatures(
+            features,
+            scope.doc.nodes,
+            scope.doc.parameters ?? {},
+          );
+          outcome = await dispatchTool(
+            baseState,
+            'add_features',
+            {
+              features: normalizedFeatures,
+              ...(typeof args.part === 'string' ? { part: args.part } : {}),
+            },
+            evaluate,
+          );
+        }
+
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(
+            toOutcomeRefusal(
+              parsed,
+              'FEATURE_REFUSED',
+              'Feature operation refused.',
+              args.expectedRevision !== undefined && typeof parsed.revision === 'string'
+                ? { expectedRevision: args.expectedRevision }
+                : undefined,
+            ),
+          );
+        }
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          featureCount: outcome.state.doc.nodes.length,
+          bodyKeys: finalized.bodies.map(b => b.key),
+          result: parsed,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'feature_modify': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'EDIT', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const ref = args.feature;
+        const resolvedIndex = typeof ref === 'number'
+          ? ref
+          : typeof ref === 'string'
+            ? nodeIndexOf(scope.doc.nodes, ref)
+            : -1;
+        if (!Number.isInteger(resolvedIndex) || resolvedIndex < 0 || resolvedIndex >= scope.doc.nodes.length) {
+          return toolRefusal({
+            code: 'NO_FEATURE',
+            message: `Feature "${String(ref)}" not found in document (node count: ${scope.doc.nodes.length}).`,
+          });
+        }
+        const baseState = makeSessionBaseState(session);
+        const outcome = await dispatchTool(
+          baseState,
+          'edit_feature',
+          {
+            index: resolvedIndex,
+            ...(isRecord(args.values) ? { values: args.values } : {}),
+            ...(isRecord(args.node) ? { feature: args.node } : {}),
+            ...(typeof args.retainBoxCommand === 'boolean' ? { retainBoxCommand: args.retainBoxCommand } : {}),
+            ...(typeof args.part === 'string' ? { part: args.part } : {}),
+            ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+          },
+          evaluate,
+        );
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(toOutcomeRefusal(parsed, 'EDIT_REFUSED', 'Feature modification refused.'));
+        }
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          result: parsed,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'parameter_set': {
+        const baseState = makeSessionBaseState(session);
+
+        const toolInput: Record<string, unknown> = {};
+        if (typeof args.name === 'string' && typeof args.value === 'number') {
+          const exists = Object.hasOwn(session.doc.parameters ?? {}, args.name);
+          if (exists) toolInput.set = { [args.name]: args.value };
+          else toolInput.add = { [args.name]: args.value };
+        }
+        if (args.add !== undefined) toolInput.add = args.add;
+        if (args.set !== undefined) toolInput.set = args.set;
+        if (args.rename !== undefined) toolInput.rename = args.rename;
+        if (args.bind !== undefined) toolInput.bind = args.bind;
+        if (args.remove !== undefined) toolInput.remove = args.remove;
+        if (typeof args.part === 'string') toolInput.part = args.part;
+
+        const outcome = await dispatchTool(baseState, 'set_parameters', toolInput, evaluate);
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(toOutcomeRefusal(parsed, 'PARAMETER_REFUSED', 'Parameter update refused.'));
+        }
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          parameters: { ...(outcome.state.doc.parameters ?? {}) },
+          result: parsed,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'check': {
+        const target = await resolveTargetDoc(session, args.path);
+        const report = await checkDocument(target.doc, target.path);
+        return toolOk({ ...report });
+      }
+
+      case 'export_snapshot': {
+        const target = await resolveTargetDoc(session, args.path);
+        const snapshot = buildDocSnapshot(target.doc, target.path);
+        if (!snapshot.ok && snapshot.bodies.length === 0 && snapshot.refusals.length > 0) {
+          return toolRefusal(snapshot.refusals[0]);
+        }
+        return toolOk({ ...snapshot });
+      }
+
+      case 'export_step': {
+        const target = await resolveTargetDoc(session, args.path);
+        const outPath = typeof args.out === 'string' && args.out.trim() ? args.out : null;
+        if (outPath) {
+          const res = exportDocument(target.doc, {
+            format: 'step',
+            out: outPath,
+            ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          });
+          const { readFileSync } = await import('node:fs');
+          return toolOk({
+            ok: true,
+            format: 'step',
+            out: res.out,
+            bytes: res.bytes,
+            sha256: res.sha256,
+            ...(args.includeContent === true ? { content: readFileSync(res.out, 'utf8') } : {}),
+            scope: res.metadata?.scope ?? {},
+          });
+        }
+        const evaluated = evaluateDoc(target.doc, 0, 8, false);
+        if (!evaluated.ok) return toolRefusal(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+        const { exportStudioStep } = await import('@barocss/cad-model/engine/evaluate');
+        const { sha256Text } = await import('@barocss/cad-model/util/digest');
+        const step = exportStudioStep(target.doc, {
+          name: typeof args.name === 'string' ? args.name : 'part',
+          timestamp: '1970-01-01T00:00:00Z',
+        });
+        return toolOk({
+          ok: true,
+          format: 'step',
+          out: null,
+          bytes: Buffer.byteLength(step.text, 'utf8'),
+          sha256: sha256Text(step.text),
+          content: step.text,
+          scope: step.scope,
+        });
+      }
+
+      case 'import_step': {
+        const { readFileSync } = await import('node:fs');
+        let stepText: string | null = typeof args.content === 'string' && args.content.trim() ? args.content : null;
+        if (!stepText && typeof args.path === 'string' && args.path.trim()) {
+          const abs = resolve(args.path);
+          if (!existsSync(abs)) {
+            return toolRefusal({ code: 'DOCUMENT_NOT_FOUND', message: `STEP file does not exist: ${args.path}` });
+          }
+          stepText = readFileSync(abs, 'utf8');
+        }
+        if (!stepText) {
+          return toolRefusal({ code: 'VALUE', message: 'import_step requires either `path` or `content`.' });
+        }
+        const importedName = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : 'step-import';
+        const importedDoc = withNode(emptyDoc(), { kind: 'import', name: importedName, step: stepText });
+        const ev = evaluateDoc(importedDoc, 0, 8, false);
+        if (!ev.ok) {
+          return toolRefusal(toCliRefusal(ev.error, 'STEP_IMPORT_FAILED'));
+        }
+        if (ev.bodies.length === 0) {
+          return toolRefusal({ code: 'STEP_EMPTY', message: 'Imported STEP produced zero solid bodies.' });
+        }
+        const committed = commitSessionDoc(session, importedDoc, { bodies: ev.bodies });
+        return toolOk({
+          ok: true,
+          revision: committed.revision,
+          digest: committed.digest,
+          bodyKeys: committed.bodies.map(b => b.key),
+          savedPath: committed.path,
+        });
+      }
+
+      case 'export_stl': {
+        const target = await resolveTargetDoc(session, args.path);
+        const outPath = typeof args.out === 'string' && args.out.trim() ? args.out : null;
+        if (outPath) {
+          const res = exportDocument(target.doc, {
+            format: 'stl',
+            out: outPath,
+            ...(typeof args.body === 'string' ? { body: args.body } : {}),
+          });
+          const { readFileSync } = await import('node:fs');
+          return toolOk({
+            ok: true,
+            format: 'stl',
+            out: res.out,
+            bytes: res.bytes,
+            sha256: res.sha256,
+            triangles: res.metadata?.triangles ?? 0,
+            ...(args.includeBase64 === true ? { base64: readFileSync(res.out).toString('base64') } : {}),
+          });
+        }
+        const evaluated = evaluateDoc(target.doc, 0, 8, false);
+        if (!evaluated.ok) return toolRefusal(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+        if (evaluated.bodies.length === 0) return toolRefusal({ code: 'NO_BODY', message: 'There is no body to export.' });
+        const { stlFor } = await import('@barocss/cad-model/engine/evaluate');
+        const { meshToStl } = await import('@barocss/cad-model/engine/stl');
+        const { sha256Hex } = await import('@barocss/cad-model/util/digest');
+        const targetBody = typeof args.body === 'string'
+          ? evaluated.bodies.find(b => b.key === args.body)
+          : evaluated.bodies[0];
+        if (!targetBody) return toolRefusal({ code: 'NO_BODY', message: `Body "${String(args.body)}" not found.` });
+        const bytes = stlFor(target.doc, targetBody.key) ?? meshToStl(targetBody.mesh, targetBody.key);
+        const triangles = bytes.byteLength >= 84 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) : 0;
+        return toolOk({
+          ok: true,
+          format: 'stl',
+          out: null,
+          bytes: bytes.byteLength,
+          sha256: sha256Hex(bytes),
+          triangles,
+          base64: Buffer.from(bytes).toString('base64'),
+        });
+      }
+
+      case 'export_asset': {
+        if (typeof args.format !== 'string' || !EXPORT_FORMATS.includes(args.format as ExportFormat)) {
+          return toolRefusal({ code: 'VALUE', message: `format must be one of: ${EXPORT_FORMATS.join(', ')}` });
+        }
+        if (typeof args.out !== 'string' || !args.out.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'export_asset requires non-empty `out` path.' });
+        }
+        const target = await resolveTargetDoc(session, args.path);
+        const res = exportDocument(target.doc, {
+          format: args.format as ExportFormat,
+          out: args.out,
+          ...(typeof args.body === 'string' ? { body: args.body } : {}),
+          ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+        });
+        return toolOk({ ...res });
+      }
+
+      case 'commands_schemas': {
+        const catalog = buildCommandsSchemas({
+          ...(typeof args.group === 'string' ? { group: args.group } : {}),
+          ...(typeof args.id === 'string' ? { id: args.id } : {}),
+        });
+        return toolOk({ ok: true, ...catalog });
+      }
+
+      case 'render_preview': {
+        const ev = evaluateDoc(session.doc, 0, 8, false);
+        if (!ev.ok) return toolRefusal(toCliRefusal(ev.error, 'EVALUATION_FAILED'));
+        if (ev.bodies.length === 0) return toolRefusal({ code: 'NO_BODY', message: 'There is no body to render.' });
+        const rendered = await renderViews(
+          session.doc,
+          ev.bodies,
+          evaluate,
+          {
+            ...(Array.isArray(args.highlight) ? { highlight: args.highlight.filter((x): x is string => typeof x === 'string') } : {}),
+            ...(typeof args.labels === 'string' && ['none', 'faces', 'edges', 'both'].includes(args.labels)
+              ? { labels: args.labels as 'none' | 'faces' | 'edges' | 'both' }
+              : {}),
+          },
+        );
+        if (typeof rendered === 'string') {
+          return toolRefusal({ code: 'RENDER_FAILED', message: rendered });
+        }
+        let savedPath: string | null = null;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          const pngBytes = Buffer.from(rendered.image, 'base64');
+          savedPath = writeAtomicBytes(args.out, pngBytes).path;
+        }
+        return toolOk({
+          ok: true,
+          imageSha256: rendered.imageSha256,
+          image: rendered.image,
+          out: savedPath,
+          views: rendered.views,
+          notes: rendered.notes,
+        });
+      }
+
+      case 'export_script': {
+        const target = await resolveTargetDoc(session, args.path);
+        const formatRaw = typeof args.format === 'string' ? args.format.toLowerCase() : 'json';
+        if (formatRaw !== 'json' && formatRaw !== 'js' && formatRaw !== 'cli') {
+          return toolRefusal({ code: 'VALUE', message: `Unsupported export format "${formatRaw}". Expected json, js, or cli.` });
+        }
+        const res = exportTimelineScript(target.doc, {
+          format: formatRaw as TimelineScriptFormat,
+          ...(typeof args.preferCommands === 'boolean' ? { preferCommands: args.preferCommands } : {}),
+          ...(typeof args.includeComments === 'boolean' ? { includeComments: args.includeComments } : {}),
+          ...(target.path ? { sourceFile: target.path } : {}),
+          ...(typeof args.outDocPath === 'string' && args.outDocPath.trim() ? { outDocPath: args.outDocPath.trim() } : {}),
+        });
+        let savedPath: string | null = null;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          savedPath = writeAtomicBytes(args.out, res.text).path;
+        }
+        return toolOk({
+          ok: true,
+          format: res.format,
+          sha256: res.sha256,
+          out: savedPath,
+          metadata: res.metadata,
+          script: res.script,
+          text: res.text,
+        });
+      }
+
+      case 'replay_script': {
+        let scriptInput: string | TimelineScriptDocument;
+        if (typeof args.source === 'string') {
+          scriptInput = args.source;
+        } else if (isRecord(args.source)) {
+          scriptInput = args.source as unknown as TimelineScriptDocument;
+        } else if (typeof args.path === 'string' && args.path.trim()) {
+          const absScript = resolve(args.path);
+          if (!existsSync(absScript)) {
+            return toolRefusal({ code: 'SCRIPT_NOT_FOUND', message: `Script file not found: ${absScript}` });
+          }
+          scriptInput = readFileSync(absScript, 'utf8');
+        } else {
+          return toolRefusal({ code: 'VALUE', message: 'Pass either `source` (string or timeline JSON object) or `path`.' });
+        }
+
+        let baseDoc: StudioDoc = emptyDoc();
+        if (typeof args.basePath === 'string' && args.basePath.trim()) {
+          const loadedBase = await loadBcadDocument(args.basePath);
+          if (!loadedBase.ok) return toolRefusal(loadedBase.refusal);
+          baseDoc = loadedBase.doc;
+        }
+
+        const formatOpt = typeof args.format === 'string'
+          ? (args.format === 'json' || args.format === 'js' ? args.format : null)
+          : undefined;
+        if (formatOpt === null) {
+          return toolRefusal({ code: 'VALUE', message: '`format` must be "json" or "js".' });
+        }
+
+        const dryRun = args.dryRun === true;
+        const replayed = await replayTimelineScript(scriptInput, evaluate, {
+          baseDoc,
+          ...(formatOpt ? { format: formatOpt } : {}),
+        });
+
+        let savedPath: string | null = null;
+        if (!dryRun) {
+          if (typeof args.savePath === 'string' && args.savePath.trim()) {
+            const saved = await saveBcadDocumentSafe(args.savePath, replayed.doc);
+            savedPath = saved.path;
+            commitSessionDoc(session, replayed.doc, { bodies: replayed.state.bodies, docPath: saved.path, persist: false });
+          } else {
+            const committed = commitSessionDoc(session, replayed.doc, { bodies: replayed.state.bodies });
+            savedPath = committed.saved?.path ?? null;
+          }
+        }
+
+        return toolOk({
+          ok: true,
+          dryRun,
+          stepsExecuted: replayed.stepsExecuted,
+          revision: replayed.revision,
+          digest: digestOf(replayed.doc),
+          featureCount: replayed.doc.nodes.length,
+          instanceCount: replayed.doc.instances?.length ?? 0,
+          mateCount: replayed.doc.mates?.length ?? 0,
+          parameterCount: Object.keys(replayed.doc.parameters ?? {}).length,
+          partIdMap: replayed.partIdMap,
+          featureIdMaps: replayed.featureIdMaps,
+          savedPath,
+        });
+      }
+
+      case 'compare_picture': {
+        const target = await resolveTargetDoc(session, args.path);
+        const ev = evaluateDoc(target.doc, 0, 8, false);
+        if (!ev.ok) return toolRefusal(toCliRefusal(ev.error, 'EVALUATION_FAILED'));
+        if (!ev.bodies.length) return toolRefusal({ code: 'NO_BODY', message: 'There is no body to render and compare.' });
+
+        let referenceBytes: Uint8Array;
+        if (typeof args.referencePath === 'string' && args.referencePath.trim()) {
+          const absRef = resolve(args.referencePath);
+          if (!existsSync(absRef)) {
+            return toolRefusal({ code: 'IMAGE_NOT_FOUND', message: `Reference image not found: ${absRef}`, details: { path: absRef } });
+          }
+          referenceBytes = new Uint8Array(readFileSync(absRef));
+        } else if (typeof args.referenceImage === 'string' && args.referenceImage.trim()) {
+          const rawStr = args.referenceImage.trim();
+          const dataMatch = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawStr);
+          const b64 = dataMatch ? dataMatch[1] : rawStr;
+          referenceBytes = new Uint8Array(Buffer.from(b64, 'base64'));
+        } else {
+          return toolRefusal({ code: 'NO_REFERENCE', message: 'Pass either `referencePath` or `referenceImage` (PNG/JPEG).' });
+        }
+
+        const allowedViews = new Set(['front', 'top', 'right', 'isometric', 'back', 'left', 'opposite-isometric', 'sheet']);
+        let view: PictureViewId | undefined;
+        if (args.view !== undefined) {
+          if (typeof args.view !== 'string' || !allowedViews.has(args.view)) {
+            return toolRefusal({ code: 'VALUE', message: `Invalid view "${String(args.view)}".` });
+          }
+          view = args.view as PictureViewId;
+        }
+
+        const isVec3Tuple = (v: unknown): v is [number, number, number] => (
+          Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n))
+        );
+        let camera: PictureCamera | undefined;
+        if (args.camera !== undefined) {
+          if (!isRecord(args.camera) || !isVec3Tuple(args.camera.position)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.position` must be a finite [x, y, z] triple.' });
+          }
+          if (args.camera.target !== undefined && !isVec3Tuple(args.camera.target)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.target` must be a finite [x, y, z] triple.' });
+          }
+          if (args.camera.up !== undefined && !isVec3Tuple(args.camera.up)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.up` must be a finite [x, y, z] triple.' });
+          }
+          camera = {
+            position: args.camera.position,
+            ...(args.camera.target ? { target: args.camera.target } : {}),
+            ...(args.camera.up ? { up: args.camera.up } : {}),
+          };
+        }
+
+        const alignMode = args.alignMode === undefined ? undefined
+          : args.alignMode === 'bbox-fit' || args.alignMode === 'pixel'
+            ? args.alignMode as PictureAlignMode
+            : null;
+        if (alignMode === null) {
+          return toolRefusal({ code: 'VALUE', message: '`alignMode` must be "bbox-fit" or "pixel".' });
+        }
+
+        const segmentationMode = args.segmentationMode === undefined ? undefined
+          : args.segmentationMode === 'auto' || args.segmentationMode === 'alpha' || args.segmentationMode === 'color' || args.segmentationMode === 'mask'
+            ? args.segmentationMode as SegmentationMode
+            : null;
+        if (segmentationMode === null) {
+          return toolRefusal({ code: 'VALUE', message: '`segmentationMode` must be "auto", "alpha", "color", or "mask".' });
+        }
+
+        let backgroundColor: [number, number, number] | undefined;
+        if (args.backgroundColor !== undefined) {
+          if (
+            !Array.isArray(args.backgroundColor) ||
+            args.backgroundColor.length !== 3 ||
+            args.backgroundColor.some(c => typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 255)
+          ) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: '`backgroundColor` must be an [r, g, b] triple of finite numbers between 0 and 255.',
+            });
+          }
+          backgroundColor = [args.backgroundColor[0], args.backgroundColor[1], args.backgroundColor[2]];
+        }
+
+        let mask: BinaryMaskInput | undefined;
+        if (args.mask !== undefined) {
+          if (!Array.isArray(args.mask) && !isRecord(args.mask)) {
+            return toolRefusal({
+              code: 'INVALID_MASK',
+              message: '`mask` must be a binary array or mask object ({ width, height, rle | data | rows | base64 }).',
+            });
+          }
+          mask = args.mask as BinaryMaskInput;
+        }
+
+        const report = await comparePictureAgainstModel(target.doc, ev.bodies, {
+          referenceBytes,
+          ...(view ? { view } : {}),
+          ...(camera ? { camera } : {}),
+          ...(typeof args.size === 'number' ? { size: args.size } : {}),
+          ...(typeof args.padding === 'number' ? { padding: args.padding } : {}),
+          ...(typeof args.hiddenLines === 'boolean' ? { hiddenLines: args.hiddenLines } : {}),
+          ...(alignMode ? { alignMode } : {}),
+          ...(typeof args.threshold === 'number' ? { threshold: args.threshold } : {}),
+          ...(segmentationMode ? { segmentationMode } : {}),
+          ...(backgroundColor ? { backgroundColor } : {}),
+          ...(mask !== undefined ? { mask } : {}),
+          ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: args.diffOut } : {}),
+          ...(typeof args.includeDiffImage === 'boolean' ? { includeDiffImage: args.includeDiffImage } : {}),
+        });
+        return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'workspace_list': {
+        const dirArg = typeof args.dir === 'string' && args.dir.trim() ? resolve(args.dir.trim()) : null;
+        const targetDir = dirArg ?? session.workspaceDir ?? (session.docPath ? dirname(session.docPath) : null);
+        const files: Array<{ name: string; path: string; sizeBytes: number; mtimeMs: number; active: boolean }> = [];
+        if (targetDir && existsSync(targetDir)) {
+          for (const entry of readdirSync(targetDir)) {
+            if (!entry.toLowerCase().endsWith('.bcad')) continue;
+            const full = join(targetDir, entry);
+            try {
+              const st = statSync(full);
+              if (!st.isFile()) continue;
+              files.push({
+                name: entry,
+                path: full,
+                sizeBytes: st.size,
+                mtimeMs: st.mtimeMs,
+                active: session.docPath === full,
+              });
+            } catch {
+              // Ignore unreadable entries.
+            }
+          }
+          files.sort((a, b) => a.name.localeCompare(b.name));
+        }
+        return toolOk({
+          ok: true,
+          workspaceDir: targetDir,
+          activeDocPath: session.docPath,
+          files,
+        });
+      }
+
+      case 'studio_selection': {
+        const bridgeBase =
+          (typeof args.bridgeUrl === 'string' && args.bridgeUrl.trim() ? args.bridgeUrl.trim() : null) ??
+          session.bridgeUrl ??
+          process.env.BAROCSS_STUDIO_BRIDGE_URL ??
+          null;
+        if (bridgeBase) {
+          try {
+            const url = `${bridgeBase.replace(/\/+$/, '')}/api/mcp-live-selection`;
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.ok) {
+              const data = (await res.json()) as { selection?: unknown };
+              const selection: StudioSelectionSnapshot | null = data.selection
+                ? normalizeSelectionPayload(data.selection)
+                : null;
+              return toolOk({ ok: true, source: 'bridge-http', selection });
+            }
+          } catch {
+            // Fall back to sidecar file if HTTP bridge is offline.
+          }
+        }
+        const sidecarPath = defaultSelectionSidecarPath(session.docPath, session.workspaceDir);
+        const sidecar = readSidecarSelection(sidecarPath);
+        if (sidecar) {
+          return toolOk({ ok: true, source: 'sidecar', selection: sidecar });
+        }
+        return toolOk({ ok: true, source: 'none', selection: null });
+      }
+
+      default:
+        return toolRefusal({ code: 'UNKNOWN_TOOL', message: `Unknown structured MCP tool "${name}".` });
+    }
+  } catch (error) {
+    return toolRefusal(toCliRefusal(error, 'MCP_TOOL_ERROR'));
+  }
+}
+
+export interface McpDispatcher {
+  handleMessage(req: JsonRpcRequest): Promise<JsonRpcResponse | null>;
+  getSessionState(): { docPath: string | null; workspaceDir: string | null; bridgeUrl: string | null; revision: string };
+}
+
+/**
+ * Creates a transport-agnostic JSON-RPC 2.0 MCP session dispatcher.
+ * Shared across stdio (`serveStructuredMcp`), desktop daemons, and HTTP MCP gateways.
+ */
+export async function createMcpDispatcher(options: McpOptions = {}): Promise<McpDispatcher> {
+  let doc: StudioDoc = emptyDoc();
+  let docPath: string | null = null;
+  const workspaceDir = options.workspaceDir
+    ? resolve(options.workspaceDir)
+    : options.docPath
+      ? dirname(resolve(options.docPath))
+      : null;
+  const bridgeUrl = options.bridgeUrl?.trim() || null;
+
+  if (options.docPath) {
+    const abs = resolve(options.docPath);
+    docPath = abs;
+    if (existsSync(abs)) {
+      const loaded = await loadBcadDocument(abs);
+      if (!loaded.ok) {
+        throw new CliRefusalError(loaded.refusal);
+      }
+      doc = loaded.doc;
+      docPath = loaded.path;
+    }
+  }
+
+  const ev = evaluateDoc(doc, 0, 8, false);
+  const session: McpSession = {
+    doc,
+    docPath,
+    workspaceDir,
+    bridgeUrl,
+    chatState: makeChatState(doc, ev.ok ? ev.bodies : []),
+  };
+
+  const handleMessage = async (req: JsonRpcRequest): Promise<JsonRpcResponse | null> => {
+    const id = req.id;
+    const isNotification = id === undefined || id === null;
+    if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
+      return isNotification
+        ? null
+        : { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
+    }
+
+    switch (req.method) {
+      case 'initialize': {
+        const reqVersion = typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion : '2025-03-26';
+        const protocolVersion = SUPPORTED_VERSIONS.has(reqVersion) ? reqVersion : '2025-03-26';
+        return {
+          jsonrpc: '2.0',
+          id: id ?? null,
+          result: {
+            protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'barocss-cad-mcp', version: '1.0.0' },
+          },
+        };
+      }
+
+      case 'notifications/initialized':
+      case 'initialized':
+        return null;
+
+      case 'ping':
+        return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
+
+      case 'tools/list': {
+        if (isNotification) return null;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools: STRUCTURED_MCP_TOOLS.map(t => ({
+              name: t.name,
+              title: t.title,
+              description: t.description,
+              inputSchema: t.inputSchema,
+              outputSchema: t.outputSchema,
+              annotations: t.annotations,
+            })),
+          },
+        };
+      }
+
+      case 'tools/call': {
+        if (isNotification) return null;
+        const toolName = req.params?.name;
+        if (typeof toolName !== 'string' || !toolName) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tools/call requires "name".' } };
+        }
+        const callResult = await handleToolCall(session, toolName, req.params?.arguments);
+        return { jsonrpc: '2.0', id, result: callResult };
+      }
+
+      default:
+        return isNotification
+          ? null
+          : { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${req.method}` } };
+    }
+  };
+
+  return {
+    handleMessage,
+    getSessionState: () => ({
+      docPath: session.docPath,
+      workspaceDir: session.workspaceDir,
+      bridgeUrl: session.bridgeUrl,
+      revision: revisionOf(session.doc),
+    }),
+  };
+}
+
+function sendJson(obj: Record<string, unknown> | JsonRpcResponse): void {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+/** Runs the stdio JSON-RPC 2.0 structured MCP server (`barocss-cad mcp [--structured]`). */
+export async function serveStructuredMcp(options: McpOptions = {}): Promise<number> {
+  let dispatcher: McpDispatcher;
+  try {
+    dispatcher = await createMcpDispatcher(options);
+  } catch (error) {
+    process.stderr.write(`${JSON.stringify({ ok: false, refusal: toCliRefusal(error, 'MCP_INIT_ERROR') })}\n`);
+    return 1;
+  }
+
+  let chain = Promise.resolve();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  await new Promise<void>(resolveDone => {
+    rl.on('line', line => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      chain = chain.then(async () => {
+        let req: JsonRpcRequest;
+        try {
+          req = JSON.parse(trimmed) as JsonRpcRequest;
+        } catch {
+          sendJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+          return;
+        }
+        const response = await dispatcher.handleMessage(req);
+        if (response) sendJson(response);
+      });
+    });
+    rl.on('close', () => {
+      void chain.then(() => resolveDone());
+    });
+  });
+
+  return 0;
+}

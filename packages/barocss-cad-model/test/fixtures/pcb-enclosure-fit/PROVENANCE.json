@@ -1,0 +1,22 @@
+{
+  "specimenId": "barocss-pcb-enclosure-fit-v1",
+  "upstreamBoardSpecimen": "barocss-kicad-ref-board-v1 (#757)",
+  "hashesSha256": {
+    "enclosure-ref-v1.bcad": "a2cb8712a1bb5e7d216f41ce618589013b15e046d2d2f88c533e1cd055875af5",
+    "enclosure-ref-v1-port-occluded.bcad": "d9cff862bdff75658284d14e38937ae16a9fb063c954ef791daa107c2c1b8710",
+    "enclosure-ref-v1-missing-u2.bcad": "94641c1a655b3c97e575c75578d9ddc53a35692ba1bcb77e6a2cf490f0701683",
+    "enclosure-fit-nominal.fit.json": "10051322f7f31cfdf4ff7d45d80879f4ba87ac7f45f11b5018d3bd317dd4d113",
+    "enclosure-fit-short-nose.fit.json": "cd0ec7d8f165fffae2b8f32159dced000abbe2ba682358ed3aa2151785755e00",
+    "enclosure-fit-no-plug.fit.json": "f2dcb6ba85dcc98f6a5b94dbe4b27ca0819c5046a54fe0a153ed7376c9d62329",
+    "enclosure-fit-passage.fit.json": "879e34d2ebb09a05fa22441b4b21e3916298765df345cb2423414b741aaabc6f"
+  },
+  "byteLengths": {
+    "enclosure-ref-v1.bcad": 79019,
+    "enclosure-ref-v1-port-occluded.bcad": 78337,
+    "enclosure-ref-v1-missing-u2.bcad": 71177,
+    "enclosure-fit-nominal.fit.json": 3180,
+    "enclosure-fit-short-nose.fit.json": 3189,
+    "enclosure-fit-no-plug.fit.json": 2781,
+    "enclosure-fit-passage.fit.json": 3886
+  }
+}
