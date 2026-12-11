@@ -14,8 +14,8 @@ const bits = (a, b) => a?.length === b.length && Array.from(a).every((value, ind
 export async function runSelectedUniformCurvePixi3DRuntimeCheckpoint(asset) {
   // The real peer initializer requires a browser. Merely importing this helper in Node must not execute it.
   const [loaderModule, nativeModule, legacyModule, cadModule, pixiModule, pixiJS] = await Promise.all([
-    import('@barocss/cad-interop/pixi3d-selected-uniform-curve'), import('@barocss/cad-interop/native-selected-uniform-curve'),
-    import('@barocss/cad-interop/native-uniform-curve'), import('@barocss/cad'), import('pixi3d/pixi7'), import('pixi.js'),
+    import('../dist/pixi3d-selected-uniform-curve.js'), import('../dist/native-selected-uniform-curve.js'),
+    import('../dist/native-uniform-curve.js'), import('@barocss/cad'), import('pixi3d/pixi7'), import('pixi.js'),
   ]);
   const { Container3D, Mesh3D, MeshGeometry3D, StandardMaterial } = pixiModule;
   const { DRAW_MODES } = pixiJS;

@@ -551,6 +551,19 @@ export function stepGeometryRecipeKey(source: string, normalize?: RecipeLengthUn
 const expand = (values: readonly number[], mults: readonly number[]) => values.flatMap((v, k) => Array(mults[k]).fill(v) as number[]);
 const TAU = 2 * Math.PI;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
+/** Deduplicate periodic angles in `[0, 2π)` with angular tolerance so sub-`1e-7` rad wrap-around seam slivers merge cleanly. */
+function dedupPeriodicAngles(rawAngles: readonly number[], tol = 1e-7): number[] {
+  const sorted = rawAngles.map(wrap).sort((a, b) => a - b);
+  const merged: number[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    if (merged.length === 0 || a - merged[merged.length - 1] > tol) merged.push(a);
+  }
+  if (merged.length > 1 && merged[0] + TAU - merged[merged.length - 1] <= tol) {
+    merged.pop();
+  }
+  return merged;
+}
 
 // ---- geometry ----------------------------------------------------------------------------------------
 type Frame = StepFrameLike;
@@ -2157,14 +2170,15 @@ export function importStepSolidsFromData(
     } else {
       // Angles: the smallest arc holding every boundary point (by the widest gap between them).
       const effective = f.effectiveFrame ?? sd.f;
-      const nat = pts.map(p => natural(sd, p, effective)), angles = [...new Set(nat.map(q => wrap(q[0])))].sort((a, b) => a - b);
+      const nat = pts.map(p => natural(sd, p, effective));
+      const angles = dedupPeriodicAngles(nat.map(q => q[0]));
       const gaps = angles.map((a, i) => ({ size: (i ? a - angles[i - 1] : a + TAU - angles[angles.length - 1]), start: a })).sort((x, y) => y.size - x.size);
       const an = (effective !== sd.f ? { ...sd, f: effective } : sd) as Analytic;
       const vs = nat.map(q => q[1]);
       let vlo: number, vhi: number, v0: number, v1: number;
       if (sd.kind === 'torus') {
         // Torus tube angle v is periodic mod 2pi; unwrap across the widest empty gap so ±pi seams never flip inside-out.
-        const vWrapped = [...new Set(vs.map(wrap))].sort((a, b) => a - b);
+        const vWrapped = dedupPeriodicAngles(vs);
         const vGaps = vWrapped.map((a, i) => ({ size: i ? a - vWrapped[i - 1] : a + TAU - vWrapped[vWrapped.length - 1], start: a })).sort((x, y) => y.size - x.size);
         let vPick = vGaps[0];
         if (vGaps.length > 1 && vGaps[0].size - vGaps[1].size < 1e-6) {

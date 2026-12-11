@@ -1,7 +1,7 @@
-import { BaroCADSelectedUniformCurvePixi3DLoader } from '@barocss/cad-interop/pixi3d-selected-uniform-curve';
-import type { BaroCadSelectedUniformCurvePixi3DResult, BaroCadLoadTransportOptions } from '@barocss/cad-interop/pixi3d-selected-uniform-curve';
-import { validateBaroCadSelectedUniformCurveSourceOptions } from '@barocss/cad-interop/native-selected-uniform-curve';
-import type { BaroCadSelectedUniformCurveSourceOptions } from '@barocss/cad-interop/native-selected-uniform-curve';
+import { BaroCADSelectedUniformCurvePixi3DLoader } from '../src/pixi3d-selected-uniform-curve.js';
+import type { BaroCadSelectedUniformCurvePixi3DResult, BaroCadLoadTransportOptions } from '../src/pixi3d-selected-uniform-curve.js';
+import { validateBaroCadSelectedUniformCurveSourceOptions } from '../src/native-selected-uniform-curve.js';
+import type { BaroCadSelectedUniformCurveSourceOptions } from '../src/native-selected-uniform-curve.js';
 import type { Curve, Model, Point } from '@barocss/cad';
 import type { Container3D, Mesh3D } from 'pixi3d/pixi7';
 

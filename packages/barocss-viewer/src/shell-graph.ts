@@ -1,6 +1,6 @@
 import { validateBooleanExtrusionFeatureGraph } from '@barocss/cad';
 import type { BooleanExtrusionFeatureGraphResult, CoplanarFaceBooleanExtrusionMeshOptions } from '@barocss/cad';
-import { deriveBaroCadBooleanExtrusionFeatureMesh } from '@barocss/cad-interop/boolean-extrusion-feature-mesh';
+import { deriveBaroCadBooleanExtrusionFeatureMesh } from '@barocss/cad-interop/native';
 import { prepareBooleanShellBuffers } from '@barocss/gpu';
 import type { BooleanShellLeafRef, BooleanShellSceneEntry, BooleanShellSceneInputV0 } from '@barocss/gpu';
 

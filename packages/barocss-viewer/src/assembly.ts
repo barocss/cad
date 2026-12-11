@@ -1,7 +1,7 @@
 import { resolveCadGeometryReference, validateCadAssemblyResult } from '@barocss/cad';
 import type { AdaptiveCurveSamplingResult, WideAdaptiveCurveSamplingResult,
   CadAssemblyResult, CadAssemblyMatrix, CadGeometryReferenceV0 } from '@barocss/cad';
-import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/document';
+import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
 import type { BaroCadNativeCapacityV1, BaroCadParseOptions } from '@barocss/cad-interop/native';
 import type { NativeLoadOptions, ViewerNativeCurveLoadOptions, ViewerNativeCurveLoadOptionsV1,
   ViewerGeometryRef, ViewerGeometryDisplayPose, ViewerGeometryMotionState, ViewerPacket } from './index.js';

@@ -86,6 +86,7 @@
             "CurveReversalDiagnosticCode",
             "CurveReversalError",
             "DEFAULT_CAD_SANDBOX_LIMITS",
+            "DEFAULT_MAX_EXPORT_STEM_BYTES",
             "DEFAULT_REPAIR",
             "DXF_IMPORTER_VERSION",
             "DXF_WRITER_VERSION",
@@ -942,6 +943,7 @@
             "sampleSignedScrewCenterline",
             "sampleSourceCurveAdaptive",
             "sampleSurface",
+            "sanitizeExportFileStem",
             "sanitizeStlSolidName",
             "saveCadPart",
             "scale3",
@@ -3386,6 +3388,7 @@
         },
         "./io": {
           "values": [
+            "DEFAULT_MAX_EXPORT_STEM_BYTES",
             "DXF_IMPORTER_VERSION",
             "DXF_WRITER_VERSION",
             "IGESImportDiagnosticCode",
@@ -3435,6 +3438,7 @@
             "parsePtsPointCloud",
             "parseXyzPointCloud",
             "readPointCloud",
+            "sanitizeExportFileStem",
             "sanitizeStlSolidName",
             "stepGeometryRecipeKey",
             "stepMeshes",
@@ -6569,43 +6573,22 @@
       "subpaths": {
         ".": {
           "values": [
+            "DRAWING_SHEET_SIZES",
+            "STANDARD_VIEW_DIRECTIONS",
+            "buildDrawingSheet",
             "copyCadPreviewPacket",
+            "drawingSheetToDxfDocument",
             "encodeCadPreviewGlb",
             "encodeKicadPcbGlb",
             "encodeOwnNativeFaceMeshGlb",
+            "exportDrawingSheetDxf",
+            "exportDrawingSheetSvg",
             "kicadPcbToPreviewPackets",
             "prepareCadPreviewMesh",
             "prepareOwnNativeFaceMesh"
           ],
           "types": [
             "CadPreviewPacket",
-            "KicadPcbPreviewOptions",
-            "NativeFaceBinding",
-            "PreparedCadMesh",
-            "PreparedNativeFaceMesh"
-          ]
-        },
-        "./assembly": {
-          "values": [
-            "loadBaroCadAssembly",
-            "parseBaroCadAssembly"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "CadAssemblyResult"
-          ]
-        },
-        "./associative-drawing": {
-          "values": [
-            "DRAWING_SHEET_SIZES",
-            "STANDARD_VIEW_DIRECTIONS",
-            "buildDrawingSheet",
-            "drawingSheetToDxfDocument",
-            "exportDrawingSheetDxf",
-            "exportDrawingSheetSvg"
-          ],
-          "types": [
             "DrawingBomEntry",
             "DrawingDatumSymbol",
             "DrawingDimensionSpec",
@@ -6621,10 +6604,25 @@
             "GdtFcfDatumRef",
             "GdtFcfModifier",
             "GdtFeatureControlFrame",
+            "KicadPcbPreviewOptions",
+            "NativeFaceBinding",
             "PlacedDrawingView",
             "PlacedSectionView",
+            "PreparedCadMesh",
+            "PreparedNativeFaceMesh",
             "ResolvedDrawingDimension",
             "ResolvedGdtFrame"
+          ]
+        },
+        "./assembly": {
+          "values": [
+            "loadBaroCadAssembly",
+            "parseBaroCadAssembly"
+          ],
+          "types": [
+            "BaroCadLoadProgress",
+            "BaroCadLoadTransportOptions",
+            "CadAssemblyResult"
           ]
         },
         "./babylon": {
@@ -6637,193 +6635,29 @@
             "BaroCadCurveDisplayPick"
           ]
         },
-        "./babylon-assembly": {
+        "./glb": {
           "values": [
-            "createBaroCadAssemblyBabylonDisplay"
-          ],
-          "types": [
-            "BaroCadAssemblyBabylonBinding",
-            "BaroCadAssemblyBabylonOptions",
-            "BaroCadAssemblyBabylonResult"
-          ]
-        },
-        "./babylon-boolean-extrusion-mesh": {
-          "values": [
-            "createBaroCadBooleanExtrusionBabylonMesh"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionBabylonEdgeBinding",
-            "BaroCadBooleanExtrusionBabylonFaceBinding",
-            "BaroCadBooleanExtrusionBabylonMeshOptions",
-            "BaroCadBooleanExtrusionBabylonMeshResult",
-            "BaroCadBooleanExtrusionBabylonShellBinding"
-          ]
-        },
-        "./babylon-boolean-mesh": {
-          "values": [
-            "createBaroCadBooleanBabylonMesh"
-          ],
-          "types": [
-            "BaroCadBooleanBabylonMeshBinding",
-            "BaroCadBooleanBabylonMeshOptions",
-            "BaroCadBooleanBabylonMeshResult"
-          ]
-        },
-        "./babylon-document": {
-          "values": [
-            "createBaroCadDocumentBabylonDisplay"
-          ],
-          "types": [
-            "BaroCadDocumentBabylonBindingV1",
-            "BaroCadDocumentBabylonResultV1"
-          ]
-        },
-        "./babylon-selected-uniform-curve": {
-          "values": [
-            "BaroCADSelectedUniformCurveBabylonLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "BaroCadSelectedUniformCurveBabylonResult",
-            "BaroCadSelectedUniformCurveSourceOptions"
-          ]
-        },
-        "./babylon-uniform-curve": {
-          "values": [
-            "BaroCADUniformCurveBabylonLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "BaroCadUniformCurveBabylonResult",
-            "BaroCadUniformCurveSourceOptions"
-          ]
-        },
-        "./boolean-extrusion-feature-graph": {
-          "values": [
-            "loadBaroCadBooleanExtrusionFeatureGraph",
-            "readBaroCadBooleanExtrusionFeatureGraph"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionFeatureGraphRead",
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions"
-          ]
-        },
-        "./boolean-extrusion-feature-mesh": {
-          "values": [
-            "deriveBaroCadBooleanExtrusionFeatureMesh"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionFeatureMesh",
-            "BaroCadBooleanExtrusionFeatureSelection"
-          ]
-        },
-        "./boolean-extrusion-feature-properties": {
-          "values": [
-            "deriveBaroCadBooleanExtrusionFeatureProperties"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionFeatureProperties"
-          ]
-        },
-        "./boolean-extrusion-glb": {
-          "values": [
-            "exportBaroCadBooleanExtrusionDisplayGlb"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionDisplayGlbEdgeMapping",
-            "BaroCadBooleanExtrusionDisplayGlbOptions",
-            "BaroCadBooleanExtrusionDisplayGlbReport",
-            "BaroCadBooleanExtrusionDisplayGlbResult",
-            "BaroCadBooleanExtrusionDisplayGlbShellMapping"
-          ]
-        },
-        "./boolean-mesh-glb": {
-          "values": [
-            "exportBaroCadBooleanDisplayGlb"
+            "encodeCadPreviewGlb",
+            "encodeNativePreviewGlb",
+            "encodeOwnNativeFaceMeshGlb",
+            "exportBaroCadBooleanDisplayGlb",
+            "exportBaroCadBooleanExtrusionDisplayGlb",
+            "exportBaroCadDocumentDisplayGlb"
           ],
           "types": [
             "BaroCadBooleanDisplayGlbMapping",
             "BaroCadBooleanDisplayGlbOptions",
             "BaroCadBooleanDisplayGlbReport",
-            "BaroCadBooleanDisplayGlbResult"
-          ]
-        },
-        "./document": {
-          "values": [
-            "loadBaroCadDocument",
-            "parseBaroCadDocument",
-            "prepareBaroCadDocumentPrimitiveNativeRefsV2"
-          ],
-          "types": [
-            "BaroCadDocumentPrimitiveBindingV2",
-            "BaroCadDocumentPrimitiveEntryV2",
-            "BaroCadDocumentPrimitiveOptionsV2",
-            "BaroCadDocumentPrimitiveRefV2",
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "CadDocumentResult"
-          ]
-        },
-        "./document-glb": {
-          "values": [
-            "exportBaroCadDocumentDisplayGlb"
-          ],
-          "types": [
+            "BaroCadBooleanDisplayGlbResult",
+            "BaroCadBooleanExtrusionDisplayGlbEdgeMapping",
+            "BaroCadBooleanExtrusionDisplayGlbOptions",
+            "BaroCadBooleanExtrusionDisplayGlbReport",
+            "BaroCadBooleanExtrusionDisplayGlbResult",
+            "BaroCadBooleanExtrusionDisplayGlbShellMapping",
             "BaroCadDocumentDisplayGlbReportV1",
             "BaroCadDocumentDisplayGlbResultV1",
-            "BaroCadDocumentGlbMappingV1"
-          ]
-        },
-        "./exact-paired-vlinear-surface-intersection-result": {
-          "values": [
-            "BaroCadExactPairedVLinearSurfaceIntersectionDiagnosticCode",
-            "BaroCadExactPairedVLinearSurfaceIntersectionReadError",
-            "parseBaroCadExactPairedVLinearSurfaceIntersectionResult",
-            "readBaroCadExactPairedVLinearSurfaceIntersectionResult"
-          ],
-          "types": [
-            "BaroCadExactPairedVLinearSurfaceIntersectionResultRead"
-          ]
-        },
-        "./hybrid-reverse-engineering": {
-          "values": [
-            "extractLoftSectionsFromMesh",
-            "reverseEngineerMeshToCad",
-            "runHybridReverseEngineeringSuite"
-          ],
-          "types": [
-            "HybridMeshSource",
-            "HybridReverseEngineeringOptions",
-            "HybridReverseEngineeringReport",
-            "HybridReverseEngineeringResult",
-            "HybridReverseEngineeringScenarioResult",
-            "HybridReverseEngineeringSuiteReport",
-            "MultiSliceSectionExtraction",
-            "PrecisionFeatureOp"
-          ]
-        },
-        "./interchange-report": {
-          "values": [
-            "INTERCHANGE_UNIT_SCALE",
-            "compareInterchangeReports",
-            "exportCadDocumentInterchange"
-          ],
-          "types": [
-            "CadDocumentInterchangeFormat",
-            "CadDocumentInterchangeOptions",
-            "CadDocumentInterchangeResult",
-            "InterchangeComparisonMatrix",
-            "InterchangeComparisonRow",
-            "InterchangeExportReport",
-            "InterchangeFidelity",
-            "InterchangeFormat",
-            "InterchangeIdentityMapping",
-            "InterchangeLengthUnit",
-            "InterchangeSourceIdentity",
-            "InterchangeTargetScope"
+            "BaroCadDocumentGlbMappingV1",
+            "NativeGlbCurve"
           ]
         },
         "./kicad-pcb": {
@@ -6868,14 +6702,39 @@
             "VrmlTriangleMesh"
           ]
         },
-        "./model-set": {
+        "./native": {
           "values": [
+            "BaroCadLoadAbortError",
+            "BaroCadSourceError",
+            "BaroCadUniformCurveSourceError",
+            "baroCadSourceToGLB",
+            "deriveBaroCadBooleanExtrusionFeatureMesh",
+            "loadBaroCadDocument",
             "loadBaroCadModelSet",
+            "loadBaroCadSource",
+            "parseBaroCadDocument",
+            "parseBaroCadSource",
+            "parseBaroCadUniformCurveSource",
+            "prepareBaroCadDocumentPrimitiveNativeRefsV2",
             "prepareBaroCadModelSetDisplay",
             "prepareBaroCadModelSetPrimitiveDisplayV1",
-            "prepareBaroCadModelSetPrimitiveNativeRefsV2"
+            "prepareBaroCadModelSetPrimitiveNativeRefsV2",
+            "validateBaroCadParseOptions",
+            "validateBaroCadUniformCurveSourceOptions"
           ],
           "types": [
+            "BaroCadBooleanExtrusionFeatureMesh",
+            "BaroCadBooleanExtrusionFeatureSelection",
+            "BaroCadCurveDisplayV0",
+            "BaroCadCurveDisplayV1",
+            "BaroCadCurvePreview",
+            "BaroCadDocumentPrimitiveBindingV2",
+            "BaroCadDocumentPrimitiveEntryV2",
+            "BaroCadDocumentPrimitiveOptionsV2",
+            "BaroCadDocumentPrimitiveRefV2",
+            "BaroCadGlbExportOptions",
+            "BaroCadLoadProgress",
+            "BaroCadLoadTransportOptions",
             "BaroCadModelSetDisplayBinding",
             "BaroCadModelSetDisplayEntry",
             "BaroCadModelSetEntry",
@@ -6886,135 +6745,16 @@
             "BaroCadModelSetPrimitiveNativeEntryV2",
             "BaroCadModelSetPrimitiveNativeRefV2",
             "BaroCadModelSetProgress",
-            "BaroCadModelSetResult"
-          ]
-        },
-        "./native": {
-          "values": [
-            "BaroCadLoadAbortError",
-            "BaroCadSourceError",
-            "baroCadSourceToGLB",
-            "loadBaroCadSource",
-            "parseBaroCadSource",
-            "validateBaroCadParseOptions"
-          ],
-          "types": [
-            "BaroCadCurveDisplayV0",
-            "BaroCadCurveDisplayV1",
-            "BaroCadCurvePreview",
-            "BaroCadGlbExportOptions",
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
+            "BaroCadModelSetResult",
             "BaroCadNativeCapacityV1",
             "BaroCadNativeResult",
             "BaroCadParseOptions",
-            "BaroCadSurfacePreview"
-          ]
-        },
-        "./native-selected-uniform-curve": {
-          "values": [
-            "BaroCadUniformCurveSourceError",
-            "parseBaroCadSelectedUniformCurveSource",
-            "validateBaroCadSelectedUniformCurveSourceOptions"
-          ],
-          "types": [
-            "BaroCadSelectedUniformCurveSourceOptions",
-            "BaroCadSelectedUniformCurveSourceResult",
-            "BaroCadUniformCurveDisplayV1",
-            "BaroCadUniformCurveSourceDiagnosticCode"
-          ]
-        },
-        "./native-uniform-curve": {
-          "values": [
-            "BaroCadUniformCurveSourceError",
-            "parseBaroCadUniformCurveSource",
-            "validateBaroCadUniformCurveSourceOptions"
-          ],
-          "types": [
+            "BaroCadSurfacePreview",
             "BaroCadUniformCurveDisplayV1",
             "BaroCadUniformCurveSourceDiagnosticCode",
             "BaroCadUniformCurveSourceOptions",
-            "BaroCadUniformCurveSourceResult"
-          ]
-        },
-        "./nurbs-source-loft-feature-graph": {
-          "values": [
-            "BaroCadNurbsSourceLoftDiagnosticCode",
-            "BaroCadNurbsSourceLoftReadError",
-            "parseBaroCadNurbsSourceLoftFeatureGraph",
-            "parseBaroCadNurbsSourceLoftFeatureGraphUpdate",
-            "readBaroCadNurbsSourceLoftFeatureGraph",
-            "readBaroCadNurbsSourceLoftFeatureGraphUpdate"
-          ],
-          "types": [
-            "BaroCadNurbsSourceLoftFeatureGraphRead",
-            "BaroCadNurbsSourceLoftFeatureGraphUpdateRead"
-          ]
-        },
-        "./paired-surface-b-uv-split-faces-result": {
-          "values": [
-            "BaroCadPairedSurfaceBUVSplitFacesDiagnosticCode",
-            "BaroCadPairedSurfaceBUVSplitFacesReadError",
-            "parseBaroCadPairedSurfaceBUVSplitFacesResult",
-            "readBaroCadPairedSurfaceBUVSplitFacesResult"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceBUVSplitFacesResultRead"
-          ]
-        },
-        "./paired-surface-intersection-branch": {
-          "values": [
-            "BaroCadPairedSurfaceIntersectionBranchDiagnosticCode",
-            "BaroCadPairedSurfaceIntersectionBranchReadError",
-            "parseBaroCadPairedSurfaceIntersectionBranch",
-            "readBaroCadPairedSurfaceIntersectionBranch"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceIntersectionBranchRead"
-          ]
-        },
-        "./paired-surface-material-body-result": {
-          "values": [
-            "BaroCadPairedSurfaceMaterialBodyDiagnosticCode",
-            "BaroCadPairedSurfaceMaterialBodyReadError",
-            "parseBaroCadPairedSurfaceMaterialBodyResult",
-            "readBaroCadPairedSurfaceMaterialBodyResult"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceMaterialBodyResultRead"
-          ]
-        },
-        "./paired-surface-material-body-world-points-result": {
-          "values": [
-            "BaroCadPairedSurfaceMaterialBodyWorldPointsDiagnosticCode",
-            "BaroCadPairedSurfaceMaterialBodyWorldPointsReadError",
-            "parseBaroCadPairedSurfaceMaterialBodyWorldPointsResult",
-            "readBaroCadPairedSurfaceMaterialBodyWorldPointsResult"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceMaterialBodyWorldPointsResultRead"
-          ]
-        },
-        "./paired-surface-uv-face-classification-result": {
-          "values": [
-            "BaroCadPairedSurfaceUVFaceClassificationDiagnosticCode",
-            "BaroCadPairedSurfaceUVFaceClassificationReadError",
-            "parseBaroCadPairedSurfaceUVFaceClassificationResult",
-            "readBaroCadPairedSurfaceUVFaceClassificationResult"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceUVFaceClassificationResultRead"
-          ]
-        },
-        "./paired-surface-uv-split-faces-result": {
-          "values": [
-            "BaroCadPairedSurfaceUVSplitFacesDiagnosticCode",
-            "BaroCadPairedSurfaceUVSplitFacesReadError",
-            "parseBaroCadPairedSurfaceUVSplitFacesResult",
-            "readBaroCadPairedSurfaceUVSplitFacesResult"
-          ],
-          "types": [
-            "BaroCadPairedSurfaceUVSplitFacesResultRead"
+            "BaroCadUniformCurveSourceResult",
+            "CadDocumentResult"
           ]
         },
         "./pixi3d": {
@@ -7023,69 +6763,6 @@
           ],
           "types": [
             "BaroCadPixi3DResult"
-          ]
-        },
-        "./pixi3d-assembly": {
-          "values": [
-            "createBaroCadAssemblyPixi3DDisplay"
-          ],
-          "types": [
-            "BaroCadAssemblyPixi3DBinding",
-            "BaroCadAssemblyPixi3DOptions",
-            "BaroCadAssemblyPixi3DResult"
-          ]
-        },
-        "./pixi3d-boolean-extrusion-mesh": {
-          "values": [
-            "createBaroCadBooleanExtrusionPixi3DMesh"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionPixi3DEdgeBinding",
-            "BaroCadBooleanExtrusionPixi3DFaceBinding",
-            "BaroCadBooleanExtrusionPixi3DMeshOptions",
-            "BaroCadBooleanExtrusionPixi3DMeshResult",
-            "BaroCadBooleanExtrusionPixi3DShellBinding"
-          ]
-        },
-        "./pixi3d-boolean-mesh": {
-          "values": [
-            "createBaroCadBooleanPixi3DMesh"
-          ],
-          "types": [
-            "BaroCadBooleanPixi3DMeshBinding",
-            "BaroCadBooleanPixi3DMeshOptions",
-            "BaroCadBooleanPixi3DMeshResult"
-          ]
-        },
-        "./pixi3d-document": {
-          "values": [
-            "createBaroCadDocumentPixi3DDisplay"
-          ],
-          "types": [
-            "BaroCadDocumentPixi3DBindingV1",
-            "BaroCadDocumentPixi3DResultV1"
-          ]
-        },
-        "./pixi3d-selected-uniform-curve": {
-          "values": [
-            "BaroCADSelectedUniformCurvePixi3DLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "BaroCadSelectedUniformCurvePixi3DResult",
-            "BaroCadSelectedUniformCurveSourceOptions"
-          ]
-        },
-        "./pixi3d-uniform-curve": {
-          "values": [
-            "BaroCADUniformCurvePixi3DLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "BaroCadUniformCurvePixi3DResult",
-            "BaroCadUniformCurveSourceOptions"
           ]
         },
         "./point-cloud": {
@@ -7133,146 +6810,6 @@
             "PointCloudUnit"
           ]
         },
-        "./qualified-body": {
-          "values": [
-            "BaroCadQualifiedBodyDiagnosticCode",
-            "BaroCadQualifiedBodyReadError",
-            "parseBaroCadQualifiedTranslatedStripBody",
-            "readBaroCadQualifiedTranslatedStripBody"
-          ],
-          "types": [
-            "BaroCadQualifiedBodyRead"
-          ]
-        },
-        "./qualified-body-boundary-mesh": {
-          "values": [
-            "BaroCadQualifiedBodyBoundaryMeshDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionError",
-            "BaroCadQualifiedBodyBoundaryMeshReadError",
-            "parseBaroCadQualifiedBodyBoundaryMesh",
-            "readBaroCadQualifiedBodyBoundaryMesh"
-          ],
-          "types": [
-            "BaroCadQualifiedBodyBoundaryMeshChunk",
-            "BaroCadQualifiedBodyBoundaryMeshConversionMeasurements",
-            "BaroCadQualifiedBodyBoundaryMeshOptions",
-            "BaroCadQualifiedBodyBoundaryMeshProjection",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshRead"
-          ]
-        },
-        "./qualified-body-boundary-mesh-babylon": {
-          "values": [
-            "BaroCADQualifiedBodyBoundaryMeshBabylonLoader",
-            "BaroCadQualifiedBodyBoundaryMeshDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionError",
-            "BaroCadQualifiedBodyBoundaryMeshReadError"
-          ],
-          "types": [
-            "BaroCadQualifiedBodyBoundaryMeshBabylonFaceBinding",
-            "BaroCadQualifiedBodyBoundaryMeshBabylonResult",
-            "BaroCadQualifiedBodyBoundaryMeshOptions",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshRead"
-          ]
-        },
-        "./qualified-body-boundary-mesh-pixi3d": {
-          "values": [
-            "BaroCADQualifiedBodyBoundaryMeshPixi3DLoader",
-            "BaroCadQualifiedBodyBoundaryMeshDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionError",
-            "BaroCadQualifiedBodyBoundaryMeshReadError"
-          ],
-          "types": [
-            "BaroCadQualifiedBodyBoundaryMeshOptions",
-            "BaroCadQualifiedBodyBoundaryMeshPixi3DContext",
-            "BaroCadQualifiedBodyBoundaryMeshPixi3DFaceBinding",
-            "BaroCadQualifiedBodyBoundaryMeshPixi3DResult",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshRead"
-          ]
-        },
-        "./qualified-body-boundary-mesh-three": {
-          "values": [
-            "BaroCADQualifiedBodyBoundaryMeshThreeLoader",
-            "BaroCadQualifiedBodyBoundaryMeshDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionError",
-            "BaroCadQualifiedBodyBoundaryMeshReadError"
-          ],
-          "types": [
-            "BaroCadQualifiedBodyBoundaryMeshOptions",
-            "BaroCadQualifiedBodyBoundaryMeshProjectionDiagnosticCode",
-            "BaroCadQualifiedBodyBoundaryMeshRead",
-            "BaroCadQualifiedBodyBoundaryMeshThreeFaceBinding",
-            "BaroCadQualifiedBodyBoundaryMeshThreeResult"
-          ]
-        },
-        "./source-curve-degree-elevation": {
-          "values": [
-            "BaroCadSourceCurveDegreeElevationDiagnosticCode",
-            "BaroCadSourceCurveDegreeElevationReadError",
-            "parseBaroCadSourceCurveDegreeElevation",
-            "readBaroCadSourceCurveDegreeElevation"
-          ],
-          "types": [
-            "BaroCadSourceCurveDegreeElevationRead"
-          ]
-        },
-        "./source-curve-interval-extraction": {
-          "values": [
-            "BaroCadSourceCurveIntervalExtractionDiagnosticCode",
-            "BaroCadSourceCurveIntervalExtractionReadError",
-            "parseBaroCadSourceCurveIntervalExtraction",
-            "readBaroCadSourceCurveIntervalExtraction"
-          ],
-          "types": [
-            "BaroCadSourceCurveIntervalExtractionRead"
-          ]
-        },
-        "./source-curve-knot-insertion": {
-          "values": [
-            "BaroCadSourceCurveKnotInsertionDiagnosticCode",
-            "BaroCadSourceCurveKnotInsertionReadError",
-            "parseBaroCadSourceCurveKnotInsertion",
-            "readBaroCadSourceCurveKnotInsertion"
-          ],
-          "types": [
-            "BaroCadSourceCurveKnotInsertionRead"
-          ]
-        },
-        "./source-knot-aligned-loft": {
-          "values": [
-            "BaroCadSourceKnotAlignedLoftDiagnosticCode",
-            "BaroCadSourceKnotAlignedLoftReadError",
-            "parseBaroCadSourceKnotAlignedLoft",
-            "readBaroCadSourceKnotAlignedLoft"
-          ],
-          "types": [
-            "BaroCadSourceKnotAlignedLoftRead"
-          ]
-        },
-        "./source-line-width-face": {
-          "values": [
-            "BaroCadSourceLineWidthFaceDiagnosticCode",
-            "BaroCadSourceLineWidthFaceReadError",
-            "parseBaroCadSourceLineWidthFace",
-            "readBaroCadSourceLineWidthFace"
-          ],
-          "types": [
-            "BaroCadSourceLineWidthFaceRead"
-          ]
-        },
-        "./source-surface-knot-insertion": {
-          "values": [
-            "BaroCadSourceSurfaceKnotInsertionDiagnosticCode",
-            "BaroCadSourceSurfaceKnotInsertionReadError",
-            "parseBaroCadSourceSurfaceKnotInsertion",
-            "readBaroCadSourceSurfaceKnotInsertion"
-          ],
-          "types": [
-            "BaroCadSourceSurfaceKnotInsertionRead"
-          ]
-        },
         "./step-healing": {
           "values": [
             "detectStepLengthUnit",
@@ -7295,119 +6832,14 @@
         "./three": {
           "values": [
             "BaroCADLoader",
+            "BaroCADUniformCurveLoader",
             "resolveBaroCadThreeCurvePick"
           ],
           "types": [
             "BaroCadCurveDisplayPick",
-            "BaroCadThreeResult"
-          ]
-        },
-        "./three-assembly": {
-          "values": [
-            "createBaroCadAssemblyThreeDisplay"
-          ],
-          "types": [
-            "BaroCadAssemblyThreeBinding",
-            "BaroCadAssemblyThreeOptions",
-            "BaroCadAssemblyThreeResult"
-          ]
-        },
-        "./three-boolean-contours": {
-          "values": [
-            "createBaroCadBooleanThreeContours"
-          ],
-          "types": [
-            "BaroCadBooleanThreeContourBinding",
-            "BaroCadBooleanThreeContourOptions",
-            "BaroCadBooleanThreeContourResult"
-          ]
-        },
-        "./three-boolean-extrusion-mesh": {
-          "values": [
-            "createBaroCadBooleanExtrusionThreeMesh"
-          ],
-          "types": [
-            "BaroCadBooleanExtrusionThreeEdgeBinding",
-            "BaroCadBooleanExtrusionThreeFaceBinding",
-            "BaroCadBooleanExtrusionThreeMeshOptions",
-            "BaroCadBooleanExtrusionThreeMeshResult",
-            "BaroCadBooleanExtrusionThreeShellBinding"
-          ]
-        },
-        "./three-boolean-mesh": {
-          "values": [
-            "createBaroCadBooleanThreeMesh"
-          ],
-          "types": [
-            "BaroCadBooleanThreeMeshBinding",
-            "BaroCadBooleanThreeMeshOptions",
-            "BaroCadBooleanThreeMeshResult"
-          ]
-        },
-        "./three-document": {
-          "values": [
-            "createBaroCadDocumentThreeDisplay",
-            "loadBaroCadDocumentThreeDisplay"
-          ],
-          "types": [
-            "BaroCadDocumentThreeBindingV1",
-            "BaroCadDocumentThreeResultV1"
-          ]
-        },
-        "./three-selected-uniform-curve": {
-          "values": [
-            "BaroCADSelectedUniformCurveLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
-            "BaroCadSelectedUniformCurveSourceOptions",
-            "BaroCadSelectedUniformCurveSourceResult",
-            "BaroCadSelectedUniformCurveThreeResult"
-          ]
-        },
-        "./three-uniform-curve": {
-          "values": [
-            "BaroCADUniformCurveLoader"
-          ],
-          "types": [
-            "BaroCadLoadProgress",
-            "BaroCadLoadTransportOptions",
+            "BaroCadThreeResult",
             "BaroCadUniformCurveSourceOptions",
             "BaroCadUniformCurveThreeResult"
-          ]
-        },
-        "./translated-strip-interval-boolean": {
-          "values": [
-            "BaroCadTranslatedStripIntervalBooleanDiagnosticCode",
-            "BaroCadTranslatedStripIntervalBooleanReadError",
-            "parseBaroCadTranslatedStripIntervalBoolean",
-            "readBaroCadTranslatedStripIntervalBoolean"
-          ],
-          "types": [
-            "BaroCadTranslatedStripIntervalBooleanRead"
-          ]
-        },
-        "./translated-strip-plane-split-result": {
-          "values": [
-            "BaroCadTranslatedStripPlaneSplitDiagnosticCode",
-            "BaroCadTranslatedStripPlaneSplitReadError",
-            "parseBaroCadTranslatedStripPlaneSplitResult",
-            "readBaroCadTranslatedStripPlaneSplitResult"
-          ],
-          "types": [
-            "BaroCadTranslatedStripPlaneSplitResultRead"
-          ]
-        },
-        "./translated-strip-world-points": {
-          "values": [
-            "BaroCadTranslatedStripWorldPointDiagnosticCode",
-            "BaroCadTranslatedStripWorldPointReadError",
-            "parseBaroCadTranslatedSurfaceStripWorldPointClassification",
-            "readBaroCadTranslatedSurfaceStripWorldPointClassification"
-          ],
-          "types": [
-            "BaroCadTranslatedStripWorldPointRead"
           ]
         }
       }

@@ -1,7 +1,7 @@
 import {createViewer,prepareViewerNativeSceneAppearance} from '@barocss/viewer';
-import {loadBaroCadDocument,parseBaroCadDocument,prepareBaroCadDocumentPrimitiveNativeRefsV2} from '@barocss/cad-interop/document';
+import {loadBaroCadDocument,parseBaroCadDocument,prepareBaroCadDocumentPrimitiveNativeRefsV2} from '@barocss/cad-interop/native';
 import {parseBaroCadSource} from '@barocss/cad-interop/native';
-import {loadBaroCadModelSet} from '@barocss/cad-interop/model-set';
+import {loadBaroCadModelSet} from '@barocss/cad-interop/native';
 import {parseBaroCadAssembly,loadBaroCadAssembly} from '@barocss/cad-interop/assembly';
 import {compileCadModel,evaluateCurve,evaluateSurface,evaluateCurveD1,evaluateSurfaceD1,evaluateCurveCurvature,evaluateCurveD2,evaluateSurfaceCurvature,evaluateSurfaceD2,curveDomain,surfaceDomain,parseBooleanExtrusionFeatureGraph,
   createCadDocument,createCadGeometryReference,queryCadDocumentCurveArcLength,validateCadDocumentCurveArcLength,queryCadDocumentSurfaceArea,validateCadDocumentSurfaceArea,queryCadDocumentPoint,importIGES,validateIGESImport} from '@barocss/cad';

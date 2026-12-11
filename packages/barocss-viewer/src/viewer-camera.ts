@@ -1,5 +1,5 @@
 import { createCadGeometryReference, queryCadDocumentBounds, validateCadDocumentBounds } from '@barocss/cad';
-import type { CadDocumentResult } from '@barocss/cad-interop/document';
+import type { CadDocumentResult } from '@barocss/cad-interop/native';
 import type { MeshCamera } from '@barocss/gpu';
 import {
   add,

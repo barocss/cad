@@ -329,6 +329,83 @@ export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch:
 }
 
 /**
+ * Checks whether a closed-loop circular concave boss-base fillet exceeds reach ONLY across
+ * outer-loop convex turn-away boundaries of its supporting planar face (SolidCraft #30516),
+ * while the boss wall face retains full reach and no concave wall or inner hole interferes.
+ * Returns the supporting planar face index (`0` or `1`) when eligible for outline trimming, else `-1`.
+ */
+export function concaveSupportTurnAwayIndex(
+  body: Brep,
+  e: Brep['edges'][number],
+  uses: readonly Use[],
+  ch: Chart,
+  sides: readonly SectionSide[],
+  X: XY,
+  contacts: readonly XY[],
+  scaleMM: number,
+): number {
+  if (ch.kind !== 'circle' || ch.sweep < TAU - 1e-12 || uses.length !== 2) return -1;
+  const g0 = uses[0].geometry.kind;
+  const g1 = uses[1].geometry.kind;
+  const flatIdx = g0 === 'plane' && (g1 === 'cylinder' || g1 === 'revolution')
+    ? 0
+    : g1 === 'plane' && (g0 === 'cylinder' || g0 === 'revolution')
+      ? 1
+      : -1;
+  if (flatIdx < 0) return -1;
+  const wallIdx = 1 - flatIdx;
+
+  // Boss wall face MUST still fit strictly within its own reach (preserve short-boss refusals).
+  const wallSide = sides[wallIdx];
+  const wallNeed = acrossOf(wallSide, X, contacts[wallIdx]);
+  const wallLim = { smooth: Infinity };
+  const wallReach = trueReach(body, uses[wallIdx].face.id, e, ch, wallSide, X, scaleMM, false, wallLim);
+  const wallSlack = wallSide.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9;
+  if (wallNeed > wallReach + wallSlack) return -1;
+
+  // Supporting planar face must actually exceed its normal reach across an outer convex turn-away edge.
+  const flatSide = sides[flatIdx];
+  const flatNeed = acrossOf(flatSide, X, contacts[flatIdx]);
+  const flatLim = { smooth: Infinity };
+  const flatReach = trueReach(body, uses[flatIdx].face.id, e, ch, flatSide, X, scaleMM, false, flatLim);
+  const flatSlack = flatSide.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9;
+  if (flatNeed <= flatReach + flatSlack) return -1;
+  if (flatLim.smooth <= flatNeed + flatSlack) return -1;
+
+  // Verify every boundary edge of the supporting planar face within `flatNeed` is an outer-loop convex turn-away edge.
+  const flatFace = uses[flatIdx].face;
+  const loopById = new Map<string, Brep['loops'][number]>();
+  for (let i = 0; i < body.loops.length; i++) loopById.set(body.loops[i].id, body.loops[i]);
+  const edgeById = new Map<string, Brep['edges'][number]>();
+  for (let i = 0; i < body.edges.length; i++) edgeById.set(body.edges[i].id, body.edges[i]);
+
+  const ownLoops = new Set<string>();
+  const flatEdges: { edge: Brep['edges'][number]; loopKind: 'outer' | 'inner'; loopId: string }[] = [];
+  for (let i = 0; i < body.coedges.length; i++) {
+    const c = body.coedges[i];
+    const lp = loopById.get(c.loop);
+    if (!lp || lp.face !== flatFace.id) continue;
+    if (c.edge === e.id) ownLoops.add(lp.id);
+    const ed = edgeById.get(c.edge);
+    if (ed) flatEdges.push({ edge: ed, loopKind: lp.kind, loopId: lp.id });
+  }
+
+  const eps = 1e-7 * scaleMM;
+  const tolAlong = 1e-12;
+  let sawOuterConvexCrossing = false;
+  for (let i = 0; i < flatEdges.length; i++) {
+    const item = flatEdges[i];
+    if (item.edge.id === e.id || ownLoops.has(item.loopId)) continue;
+    const dist = reachOnCurve(item.edge.curve, ch, flatSide, X, eps, tolAlong);
+    if (dist > flatNeed + flatSlack) continue;
+    const k = edgeKind(body, item.edge, scaleMM);
+    if (item.loopKind !== 'outer' || k !== 'convex') return -1;
+    sawOuterConvexCrossing = true;
+  }
+  return sawOuterConvexCrossing ? flatIdx : -1;
+}
+
+/**
  * The tool's profile in a section across the edge, in 2D coordinates where the edge passes through X
  * and its faces leave along w1, w2: the corner between them and the fillet arc (or chamfer line),
  * grown by g outside that corner. Returns the profile and whether the edge is convex (`material`).

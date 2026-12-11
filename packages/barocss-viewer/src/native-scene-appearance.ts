@@ -1,6 +1,6 @@
-import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/document';
+import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
 import type { CadDocumentResult, BaroCadDocumentPrimitiveOptionsV2,
-  BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveEntryV2 } from '@barocss/cad-interop/document';
+  BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveEntryV2 } from '@barocss/cad-interop/native';
 import type { BaroCadParseOptions } from '@barocss/cad-interop/native';
 import { preparePrimitiveSceneFrame } from '@barocss/gpu';
 import type { MeshCamera, MeshLighting, MeshMaterialBinding, PrimitiveSceneEntryV2,

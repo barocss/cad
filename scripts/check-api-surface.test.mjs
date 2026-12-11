@@ -44,7 +44,10 @@ test('checked-in scripts/api-surface-snapshot.json covers all 13 MIT SDKs includ
   assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerHandler'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('definePartOperation'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('PartOperationRegistry'));
+  assert.ok(snap.packages['@barocss/cad'].subpaths['./io'].values.includes('sanitizeExportFileStem'));
   assert.equal('./internal/part-kernel' in snap.packages['@barocss/cad'].subpaths, false);
+  const interopSubpaths = Object.keys(snap.packages['@barocss/cad-interop'].subpaths);
+  assert.ok(interopSubpaths.length <= 10, `expected <= 10 @barocss/cad-interop subpaths, got ${interopSubpaths.length}`);
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderPdf'));
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./dxf'].values.includes('exportDrawingDxf'));
   assert.ok(snap.packages['@barocss/cad-model'].subpaths['./doc'].values.includes('emptyDoc'));

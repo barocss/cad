@@ -2,11 +2,11 @@ import {
   BaroCADUniformCurveLoader,
   type BaroCadUniformCurveThreeResult,
   type BaroCadLoadTransportOptions,
-} from '@barocss/cad-interop/three-uniform-curve';
+} from '../src/three-uniform-curve.js';
 import {
   validateBaroCadUniformCurveSourceOptions,
   type BaroCadUniformCurveSourceOptions,
-} from '@barocss/cad-interop/native-uniform-curve';
+} from '../src/native-uniform-curve.js';
 import type { Group, Line, BufferGeometry, LineBasicMaterial } from 'three';
 import type { Model, Point } from '@barocss/cad';
 

@@ -5,6 +5,8 @@
  * checks, their order and their messages live here once.
  */
 
+import type { KernelDiagnostic } from './barocss-error.js';
+
 export const OWN_VALUE_BUDGET_EXCEEDED = 'Own value/depth budget exceeded';
 export const FINITE_OWN_NUMBERS_REQUIRED = 'Finite own numbers are required';
 export const FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED = 'Finite represented own numbers are required';
@@ -31,8 +33,8 @@ export const hasExactOwnFields = (data: Record<string, unknown>, fields: readonl
 export interface OwnSnapshotSpec<C> {
   /** Codes: bad input, bad data a caller owns (`owned`), and an input past the budgets. */
   readonly input: C; readonly owned: C; readonly budget: C;
-  /** Throw the module's refusal. */
-  readonly fail: (code: C, detail: string) => never;
+  /** Throw the module's refusal (optionally carrying a typed `KernelDiagnostic` for budget refusals). */
+  readonly fail: (code: C, detail: string, diagnostic?: KernelDiagnostic) => never;
   /** Throw the module's refusal for something else thrown while copying (its cause). */
   readonly wrap: (code: C, detail: string, cause: unknown) => never;
   /** Whether something thrown is already the module's refusal (passed on as it is). */
@@ -53,10 +55,29 @@ export function ownSnapshot<C>(input: unknown, owned: boolean, spec: OwnSnapshot
 }
 function copyOwn<C>(st: CopyState<C>, value: unknown, depth: number): unknown {
   const { spec, code } = st;
-  if (!(--st.remaining >= 0 && depth <= 64)) spec.fail(st.owned ? spec.owned : spec.budget, OWN_VALUE_BUDGET_EXCEEDED);
+  if (!(--st.remaining >= 0 && depth <= 64)) {
+    spec.fail(st.owned ? spec.owned : spec.budget, OWN_VALUE_BUDGET_EXCEEDED, {
+      diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
+      measured: st.remaining < 0 ? 1048577 : depth,
+      limit: st.remaining < 0 ? 1048576 : 64,
+      unit: 'count',
+      recoveryHint: 'Keep plain own data within 1,048,576 values and nesting depth <= 64.',
+    });
+  }
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') { if (!Number.isFinite(value)) spec.fail(code, spec.finite ?? FINITE_OWN_NUMBERS_REQUIRED); return value; }
-  if (typeof value === 'string') { if (!(value.length <= 262144)) spec.fail(st.owned ? spec.owned : spec.budget, OWN_STRING_BUDGET_EXCEEDED); return value; }
+  if (typeof value === 'string') {
+    if (!(value.length <= 262144)) {
+      spec.fail(st.owned ? spec.owned : spec.budget, OWN_STRING_BUDGET_EXCEEDED, {
+        diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
+        measured: value.length,
+        limit: 262144,
+        unit: 'count',
+        recoveryHint: 'Keep plain own string values within 262,144 characters.',
+      });
+    }
+    return value;
+  }
   if (!(typeof value === 'object' && !st.ancestors.has(value))) spec.fail(code, ACYCLIC_OWN_DATA_REQUIRED);
   const object = value as object, array = Array.isArray(object), prototype = Object.getPrototypeOf(object), keys = Reflect.ownKeys(object), descriptors = Object.getOwnPropertyDescriptors(object);
   if (!(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null)) spec.fail(code, PLAIN_OWN_DATA_PROTOTYPES_REQUIRED);

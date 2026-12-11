@@ -1,8 +1,8 @@
 import {
   parseBaroCadSelectedUniformCurveSource, validateBaroCadSelectedUniformCurveSourceOptions,
   type BaroCadSelectedUniformCurveSourceOptions, type BaroCadSelectedUniformCurveSourceResult,
-} from '@barocss/cad-interop/native-selected-uniform-curve';
-import { BaroCADSelectedUniformCurveLoader, type BaroCadSelectedUniformCurveThreeResult, type BaroCadLoadTransportOptions } from '@barocss/cad-interop/three-selected-uniform-curve';
+} from '../src/native-selected-uniform-curve.js';
+import { BaroCADSelectedUniformCurveLoader, type BaroCadSelectedUniformCurveThreeResult, type BaroCadLoadTransportOptions } from '../src/three-selected-uniform-curve.js';
 import type { Curve, Model, Point } from '@barocss/cad';
 import type { Group, Line, BufferGeometry, LineBasicMaterial } from 'three';
 

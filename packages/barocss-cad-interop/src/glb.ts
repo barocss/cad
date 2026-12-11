@@ -193,3 +193,27 @@ function encodeMeshes(
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   return output;
 }
+
+export {
+  exportBaroCadDocumentDisplayGlb,
+  type BaroCadDocumentGlbMappingV1,
+  type BaroCadDocumentDisplayGlbReportV1,
+  type BaroCadDocumentDisplayGlbResultV1,
+} from './document-glb.js';
+
+export {
+  exportBaroCadBooleanDisplayGlb,
+  type BaroCadBooleanDisplayGlbOptions,
+  type BaroCadBooleanDisplayGlbMapping,
+  type BaroCadBooleanDisplayGlbReport,
+  type BaroCadBooleanDisplayGlbResult,
+} from './boolean-mesh-glb.js';
+
+export {
+  exportBaroCadBooleanExtrusionDisplayGlb,
+  type BaroCadBooleanExtrusionDisplayGlbOptions,
+  type BaroCadBooleanExtrusionDisplayGlbShellMapping,
+  type BaroCadBooleanExtrusionDisplayGlbEdgeMapping,
+  type BaroCadBooleanExtrusionDisplayGlbReport,
+  type BaroCadBooleanExtrusionDisplayGlbResult,
+} from './boolean-extrusion-glb.js';
