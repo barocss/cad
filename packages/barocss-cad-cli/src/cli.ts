@@ -46,7 +46,7 @@ Usage:
   barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Evaluate a parametric build script or timeline script headlessly.
 
-  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>]
+  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>] [--step-log <file.jsonl>]
       Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
 
   barocss-cad mcp --print-config [--client claude|codex|cursor|all] [--command <bin>] [--doc <file.bcad>] [--workspace <dir>]
@@ -367,6 +367,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const docPath = getFlagValue(rest, ['--doc']);
     const workspaceDir = getFlagValue(rest, ['--workspace']);
     const bridgeUrl = getFlagValue(rest, ['--bridge-url']);
+    const stepLogPath = getFlagValue(rest, ['--step-log']);
     if (rest.includes('--print-config')) {
       const clientRaw = (getFlagValue(rest, ['--client']) ?? 'all').toLowerCase();
       if (clientRaw !== 'claude' && clientRaw !== 'codex' && clientRaw !== 'cursor' && clientRaw !== 'all') {
@@ -390,6 +391,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       ...(docPath ? { docPath } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
       ...(bridgeUrl ? { bridgeUrl } : {}),
+      ...(stepLogPath ? { stepLogPath } : {}),
     });
   }
 

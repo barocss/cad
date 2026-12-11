@@ -529,3 +529,26 @@ export {
   type DesignSweepEvaluation,
   type DesignSweepResult,
 } from './analysis/design-sweep.js';
+
+export {
+  analyzeMidsurface,
+  type MidsurfaceJointKind,
+  type MidsurfaceAnalysisOptions,
+  type MidsurfaceBounds2D,
+  type MidsurfaceWall,
+  type MidsurfaceJoint,
+  type MidsurfaceAnalysisSummary,
+  type MidsurfaceAnalysisResult,
+} from './analysis/midsurface.js';
+
+export {
+  solveStructuralModal,
+  solveLinearBuckling,
+  type ModalMassFormulation,
+  type StructuralModalInput,
+  type StructuralModalMode,
+  type StructuralModalResult,
+  type LinearBucklingInput,
+  type LinearBucklingMode,
+  type LinearBucklingResult,
+} from './analysis/modal-buckling-fea.js';
