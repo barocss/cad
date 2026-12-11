@@ -13,10 +13,29 @@ import {
   type CadPartSnapshot,
 } from '@barocss/cad';
 
-export type CadDocumentEvaluator = (
-  document: CadPartDocument,
-  options?: CadPartEvaluationOptions,
-) => Promise<CadPartSnapshot>;
+import {
+  useCadSelection,
+  useCadWorkerDocument,
+  type CadDocumentEvaluator,
+  type CadSelectionItem,
+  type CadSelectionKind,
+  type UseCadDocumentResult,
+  type UseCadSelectionOptions,
+  type UseCadSelectionResult,
+  type UseCadWorkerDocumentOptions,
+} from './sdk-worker-hooks.js';
+
+export {
+  useCadSelection,
+  useCadWorkerDocument,
+  type CadDocumentEvaluator,
+  type CadSelectionItem,
+  type CadSelectionKind,
+  type UseCadDocumentResult,
+  type UseCadSelectionOptions,
+  type UseCadSelectionResult,
+  type UseCadWorkerDocumentOptions,
+};
 
 export interface UseCadDocumentOptions {
   /** Maximum undo history entries retained. Default: 100. */
@@ -30,30 +49,6 @@ export interface UseCadDocumentOptions {
    * main UI thread. Out-of-order stale replies are discarded deterministically (#1702).
    */
   readonly evaluator?: CadDocumentEvaluator;
-}
-
-export interface UseCadDocumentResult {
-  readonly document: CadPartDocument;
-  readonly snapshot: CadPartSnapshot | null;
-  readonly outputs: readonly CadPartOutput[];
-  readonly error: Error | null;
-  /** True while an async `evaluator` request is in flight (always `false` in synchronous mode). */
-  readonly pending: boolean;
-  readonly canUndo: boolean;
-  readonly canRedo: boolean;
-  readonly historyLength: number;
-  readonly setDocument: (next: CadPartDocument | ((prev: CadPartDocument) => CadPartDocument)) => void;
-  readonly setParameter: (name: string, value: number) => void;
-  readonly setParameters: (patch: Readonly<Record<string, number>>) => void;
-  readonly addFeature: (feature: CadPartFeature) => void;
-  readonly updateFeature: (
-    id: string,
-    updater: Partial<CadPartFeature> | ((feature: CadPartFeature) => CadPartFeature),
-  ) => void;
-  readonly removeFeature: (id: string) => void;
-  readonly undo: () => void;
-  readonly redo: () => void;
-  readonly reset: (nextDoc?: CadPartDocument) => void;
 }
 
 interface HistoryState {
@@ -304,162 +299,5 @@ export function useCadDocument(
     undo,
     redo,
     reset,
-  };
-}
-
-export type CadSelectionKind = 'face' | 'edge' | 'body';
-
-export interface CadSelectionItem {
-  readonly kind: CadSelectionKind;
-  readonly id: string;
-  readonly bodyId?: string;
-  readonly label?: string;
-}
-
-export interface UseCadSelectionOptions {
-  /** 'single' replaces selection unless `{ additive: true }`; 'multiple' appends. Default: 'single'. */
-  readonly mode?: 'single' | 'multiple';
-  readonly initial?: readonly CadSelectionItem[];
-  readonly onChange?: (selection: readonly CadSelectionItem[]) => void;
-}
-
-export interface UseCadSelectionResult {
-  readonly selection: readonly CadSelectionItem[];
-  readonly selected: CadSelectionItem | null;
-  readonly hovered: CadSelectionItem | null;
-  readonly faces: readonly CadSelectionItem[];
-  readonly edges: readonly CadSelectionItem[];
-  readonly bodies: readonly CadSelectionItem[];
-  readonly select: (item: CadSelectionItem, options?: { readonly additive?: boolean }) => void;
-  readonly toggle: (item: CadSelectionItem) => void;
-  readonly deselect: (kind: CadSelectionKind, id: string, bodyId?: string) => void;
-  readonly clear: () => void;
-  readonly setHovered: (item: CadSelectionItem | null) => void;
-  readonly isSelected: (kind: CadSelectionKind, id: string, bodyId?: string) => boolean;
-  readonly replace: (items: readonly CadSelectionItem[]) => void;
-}
-
-function selectionKey(item: Pick<CadSelectionItem, 'kind' | 'id' | 'bodyId'>): string {
-  return `${item.kind}\0${item.bodyId ?? ''}\0${item.id}`;
-}
-
-function dedupeSelection(items: readonly CadSelectionItem[]): CadSelectionItem[] {
-  const seen = new Set<string>();
-  const out: CadSelectionItem[] = [];
-  for (const item of items) {
-    const key = selectionKey(item);
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-/**
- * Manages face, edge, and body selection and hover state for CAD UIs.
- */
-export function useCadSelection(options: UseCadSelectionOptions = {}): UseCadSelectionResult {
-  const mode = options.mode ?? 'single';
-  const onChangeRef = React.useRef(options.onChange);
-  onChangeRef.current = options.onChange;
-
-  const [selection, setSelection] = React.useState<readonly CadSelectionItem[]>(() =>
-    options.initial ? dedupeSelection(options.initial) : [],
-  );
-  const [hovered, setHovered] = React.useState<CadSelectionItem | null>(null);
-
-  const updateSelection = React.useCallback(
-    (updater: (prev: readonly CadSelectionItem[]) => readonly CadSelectionItem[]) => {
-      setSelection(prev => {
-        const next = updater(prev);
-        if (next !== prev) {
-          onChangeRef.current?.(next);
-        }
-        return next;
-      });
-    },
-    [],
-  );
-
-  const select = React.useCallback(
-    (item: CadSelectionItem, opts?: { readonly additive?: boolean }) => {
-      const additive = opts?.additive ?? (mode === 'multiple');
-      updateSelection(prev => {
-        const key = selectionKey(item);
-        if (!additive) {
-          if (prev.length === 1 && selectionKey(prev[0]) === key) return prev;
-          return [item];
-        }
-        if (prev.some(existing => selectionKey(existing) === key)) return prev;
-        return [...prev, item];
-      });
-    },
-    [mode, updateSelection],
-  );
-
-  const toggle = React.useCallback(
-    (item: CadSelectionItem) => {
-      updateSelection(prev => {
-        const key = selectionKey(item);
-        const exists = prev.some(existing => selectionKey(existing) === key);
-        if (exists) {
-          return prev.filter(existing => selectionKey(existing) !== key);
-        }
-        return mode === 'multiple' ? [...prev, item] : [item];
-      });
-    },
-    [mode, updateSelection],
-  );
-
-  const deselect = React.useCallback(
-    (kind: CadSelectionKind, id: string, bodyId?: string) => {
-      const key = selectionKey({ kind, id, bodyId });
-      updateSelection(prev => {
-        const next = prev.filter(existing => selectionKey(existing) !== key);
-        return next.length === prev.length ? prev : next;
-      });
-    },
-    [updateSelection],
-  );
-
-  const clear = React.useCallback(() => {
-    updateSelection(prev => (prev.length === 0 ? prev : []));
-  }, [updateSelection]);
-
-  const replace = React.useCallback(
-    (items: readonly CadSelectionItem[]) => {
-      const next = dedupeSelection(items);
-      updateSelection(() => next);
-    },
-    [updateSelection],
-  );
-
-  const keySet = React.useMemo(() => new Set(selection.map(selectionKey)), [selection]);
-
-  const isSelected = React.useCallback(
-    (kind: CadSelectionKind, id: string, bodyId?: string) =>
-      keySet.has(selectionKey({ kind, id, bodyId })),
-    [keySet],
-  );
-
-  const faces = React.useMemo(() => selection.filter(i => i.kind === 'face'), [selection]);
-  const edges = React.useMemo(() => selection.filter(i => i.kind === 'edge'), [selection]);
-  const bodies = React.useMemo(() => selection.filter(i => i.kind === 'body'), [selection]);
-
-  return {
-    selection,
-    selected: selection.length > 0 ? selection[selection.length - 1] : null,
-    hovered,
-    faces,
-    edges,
-    bodies,
-    select,
-    toggle,
-    deselect,
-    clear,
-    setHovered,
-    isSelected,
-    replace,
   };
 }

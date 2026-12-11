@@ -15,3 +15,15 @@ export { BodyQuery, EdgeQuery, FaceQuery, brepSelection, brepLines, type AxisNam
 export { BarocssError, bracketedCode, isKernelDiagnostic, kernelDiagnosticOf, refuse, type FacadeCode, type KernelDiagnostic, type KernelDiagnosticUnit, type KernelErrorDetails, type RefusalWhere } from './refusal.js';
 
 export { planCurveFeaturePatternPath, type CurveFeaturePatternPathPlan } from './curve-feature-pattern-plan.js';
+export {
+  createBoxBrep,
+  createCylinderBrep,
+  createExtrudedBrep,
+  tessellateBrepToMeshData,
+  exportBrepToStep,
+  exportBrepToStl,
+  type BoxBrepOptions,
+  type CylinderBrepOptions,
+  type BrepMeshDataOptions,
+  type BrepStlExportOptions,
+} from './primitives.js';

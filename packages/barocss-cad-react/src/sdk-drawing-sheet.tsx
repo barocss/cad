@@ -77,15 +77,15 @@ export interface DrawingSheetProps {
   readonly onItemClick?: (hit: CadDrawingItemHit, event: React.MouseEvent<HTMLDivElement>) => void;
 }
 
-const DEFAULT_EXPORT_FORMATS: readonly DrawingSheetExportFormat[] = Object.freeze(['svg', 'pdf', 'dxf']);
+const DEFAULT_EXPORT_FORMATS: readonly DrawingSheetExportFormat[] = /*#__PURE__*/ Object.freeze(['svg', 'pdf', 'dxf']);
 
-const FORMAT_LABELS: Readonly<Record<DrawingSheetExportFormat, string>> = Object.freeze({
+const FORMAT_LABELS: Readonly<Record<DrawingSheetExportFormat, string>> = /*#__PURE__*/ Object.freeze({
   svg: 'SVG',
   pdf: 'PDF',
   dxf: 'DXF',
 });
 
-const SHEET_FRAME_STYLE: React.CSSProperties = Object.freeze({
+const SHEET_FRAME_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   display: 'flex',
   flexDirection: 'column',
   background: '#ffffff',
@@ -97,7 +97,7 @@ const SHEET_FRAME_STYLE: React.CSSProperties = Object.freeze({
   boxSizing: 'border-box',
 });
 
-const TOOLBAR_STYLE: React.CSSProperties = Object.freeze({
+const TOOLBAR_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
@@ -108,7 +108,7 @@ const TOOLBAR_STYLE: React.CSSProperties = Object.freeze({
   fontSize: 12,
 });
 
-const TOOLBAR_BUTTON_STYLE: React.CSSProperties = Object.freeze({
+const TOOLBAR_BUTTON_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   padding: '4px 10px',
   borderRadius: 4,
   border: '1px solid #94a3b8',
@@ -119,7 +119,7 @@ const TOOLBAR_BUTTON_STYLE: React.CSSProperties = Object.freeze({
   cursor: 'pointer',
 });
 
-const DRAWING_AREA_STYLE: React.CSSProperties = Object.freeze({
+const DRAWING_AREA_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   position: 'relative',
   padding: 12,
   background: '#ffffff',
@@ -129,7 +129,7 @@ const DRAWING_AREA_STYLE: React.CSSProperties = Object.freeze({
   minHeight: 240,
 });
 
-const TITLE_BLOCK_STYLE: React.CSSProperties = Object.freeze({
+const TITLE_BLOCK_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   display: 'grid',
   gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
   borderTop: '2px solid #1e293b',
@@ -137,7 +137,7 @@ const TITLE_BLOCK_STYLE: React.CSSProperties = Object.freeze({
   fontSize: 11,
 });
 
-const TITLE_CELL_STYLE: React.CSSProperties = Object.freeze({
+const TITLE_CELL_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   padding: '6px 10px',
   borderRight: '1px solid #cbd5e1',
   borderBottom: '1px solid #cbd5e1',
@@ -146,7 +146,7 @@ const TITLE_CELL_STYLE: React.CSSProperties = Object.freeze({
   gap: 2,
 });
 
-const CELL_LABEL_STYLE: React.CSSProperties = Object.freeze({
+const CELL_LABEL_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   fontSize: 9,
   fontWeight: 700,
   letterSpacing: '0.06em',
@@ -154,7 +154,7 @@ const CELL_LABEL_STYLE: React.CSSProperties = Object.freeze({
   color: '#64748b',
 });
 
-const CELL_VALUE_STYLE: React.CSSProperties = Object.freeze({
+const CELL_VALUE_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   fontSize: 12,
   fontWeight: 600,
   color: '#0f172a',
@@ -163,7 +163,7 @@ const CELL_VALUE_STYLE: React.CSSProperties = Object.freeze({
   whiteSpace: 'nowrap',
 });
 
-const BOM_TABLE_STYLE: React.CSSProperties = Object.freeze({
+const BOM_TABLE_STYLE: React.CSSProperties = /*#__PURE__*/ Object.freeze({
   width: '100%',
   borderCollapse: 'collapse',
   borderTop: '1px solid #cbd5e1',
@@ -178,7 +178,7 @@ function sheetLabel(sheet: SheetSize): string {
  * Turnkey ISO/ANSI 2D engineering drawing sheet with HLR views, title block,
  * optional BOM table, and 1-click SVG/PDF/DXF download controls.
  */
-export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = React.memo(function DrawingSheet({
+export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__PURE__*/ React.memo(function DrawingSheet({
   snapshot,
   brep,
   breps,

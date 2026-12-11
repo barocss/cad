@@ -4,15 +4,15 @@
  * directly from a `@barocss/cad` snapshot, B-rep, or projection item list (#3362).
  */
 import * as React from 'react';
+import { tessellateBrep, type Brep } from '@barocss/cad/brep';
 import {
+  encodeBinaryStl,
+  encodeNamedFaceAsciiStl,
   exportStep,
-  exportStl,
   sanitizeExportFileStem,
-  type Brep,
-  type CadPartOutput,
-  type CadPartSnapshot,
   type StepExportOptions,
-} from '@barocss/cad';
+} from '@barocss/cad/io';
+import type { CadPartOutput, CadPartSnapshot } from '@barocss/cad';
 import {
   projectGeometry,
   projectGeometryFourViews,
@@ -40,7 +40,7 @@ import {
 
 export type CadExportFormat = 'step' | 'stl' | 'stl-ascii' | 'svg' | 'pdf' | 'dxf';
 
-export const CAD_EXPORT_FORMATS: readonly CadExportFormat[] = Object.freeze([
+export const CAD_EXPORT_FORMATS: readonly CadExportFormat[] = /*#__PURE__*/ Object.freeze([
   'step',
   'stl',
   'stl-ascii',
@@ -121,13 +121,13 @@ export interface UseCadExportResult {
   readonly clearError: () => void;
 }
 
-const FORMAT_META: Readonly<Record<CadExportFormat, { readonly ext: string; readonly mimeType: string }>> = Object.freeze({
-  step: Object.freeze({ ext: 'step', mimeType: 'application/step' }),
-  stl: Object.freeze({ ext: 'stl', mimeType: 'model/stl' }),
-  'stl-ascii': Object.freeze({ ext: 'stl', mimeType: 'model/stl' }),
-  svg: Object.freeze({ ext: 'svg', mimeType: 'image/svg+xml;charset=utf-8' }),
-  pdf: Object.freeze({ ext: 'pdf', mimeType: 'application/pdf' }),
-  dxf: Object.freeze({ ext: 'dxf', mimeType: 'application/dxf' }),
+const FORMAT_META: Readonly<Record<CadExportFormat, { readonly ext: string; readonly mimeType: string }>> = /*#__PURE__*/ Object.freeze({
+  step: /*#__PURE__*/ Object.freeze({ ext: 'step', mimeType: 'application/step' }),
+  stl: /*#__PURE__*/ Object.freeze({ ext: 'stl', mimeType: 'model/stl' }),
+  'stl-ascii': /*#__PURE__*/ Object.freeze({ ext: 'stl', mimeType: 'model/stl' }),
+  svg: /*#__PURE__*/ Object.freeze({ ext: 'svg', mimeType: 'image/svg+xml;charset=utf-8' }),
+  pdf: /*#__PURE__*/ Object.freeze({ ext: 'pdf', mimeType: 'application/pdf' }),
+  dxf: /*#__PURE__*/ Object.freeze({ ext: 'dxf', mimeType: 'application/dxf' }),
 });
 
 function utf8ByteLength(value: string): number {
@@ -257,10 +257,21 @@ export function buildCadExportArtifact(
     if (!output) {
       throw new Error('Cannot export STL: no B-rep geometry available.');
     }
-    const bytes = exportStl(output, {
-      format: format === 'stl-ascii' ? 'ascii-named-faces' : 'binary',
-      ...(options.segmentsPerQuarter !== undefined ? { segmentsPerQuarter: options.segmentsPerQuarter } : {}),
-    });
+    const mesh = tessellateBrep(
+      output.brep,
+      options.segmentsPerQuarter !== undefined ? { segmentsPerQuarter: options.segmentsPerQuarter } : undefined,
+    );
+    let bytes: Uint8Array;
+    if (format === 'stl-ascii') {
+      const faceNames = new Map(output.brep.faces.map(f => [f.id, f.name ?? f.id]));
+      const groups = mesh.faces.map(mf => ({
+        name: faceNames.get(mf.faceId) ?? mf.faceId,
+        indices: mesh.indices.subarray(mf.indexOffset, mf.indexOffset + mf.indexCount),
+      }));
+      bytes = encodeNamedFaceAsciiStl(mesh.positions, groups);
+    } else {
+      bytes = encodeBinaryStl(mesh.positions, mesh.indices, stem);
+    }
     return {
       format,
       filename,

@@ -5,12 +5,8 @@
  * fallback when WebGPU is unavailable, and deterministic unmount cleanup.
  */
 import * as React from 'react';
-import {
-  tessellateBrep,
-  type Brep,
-  type BrepTessellationOptions,
-  type CadPartSnapshot,
-} from '@barocss/cad';
+import { tessellateBrep, type Brep, type BrepTessellationOptions } from '@barocss/cad/brep';
+import type { CadPartSnapshot } from '@barocss/cad';
 import type { ViewId } from '@barocss/cad-projection';
 import {
   createViewer as defaultCreateViewer,
@@ -265,7 +261,7 @@ function toError(cause: unknown): Error {
  * container resize tracking, display-mesh updates, auto-fit, declarative picking,
  * graceful 2D HLR fallback when WebGPU is unavailable, and cleanup on unmount.
  */
-export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.memo(function CadViewport({
+export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PURE__*/ React.memo(function CadViewport({
   snapshot,
   meshes,
   tessellationOptions,

@@ -3162,9 +3162,14 @@
             "brepSelection",
             "chamferSpec",
             "circularPatternSpec",
+            "createBoxBrep",
+            "createCylinderBrep",
+            "createExtrudedBrep",
             "curveFeaturePatternSpec",
             "cylinderSpec",
             "cylindricalWrapSpec",
+            "exportBrepToStep",
+            "exportBrepToStl",
             "extrudeSpec",
             "fillFeaturePatternSpec",
             "filletSpec",
@@ -3189,6 +3194,7 @@
             "sketch",
             "splitSpec",
             "studioSpec",
+            "tessellateBrepToMeshData",
             "thickenSpec",
             "thinExtrudeSpec",
             "withParameters"
@@ -3197,12 +3203,16 @@
             "AxisName",
             "BooleanCommand",
             "Bound",
+            "BoxBrepOptions",
             "BoxOptions",
+            "BrepMeshDataOptions",
+            "BrepStlExportOptions",
             "ChamferOptions",
             "CircularPatternOptions",
             "CurveFeaturePatternOptions",
             "CurveFeaturePatternPath",
             "CurveFeaturePatternPathPlan",
+            "CylinderBrepOptions",
             "CylinderOptions",
             "CylindricalWrapOptions",
             "Density",
@@ -9871,7 +9881,8 @@
             "useCadMeasure",
             "useCadParameters",
             "useCadSection",
-            "useCadSelection"
+            "useCadSelection",
+            "useCadWorkerDocument"
           ],
           "types": [
             "BoundDslParametersResult",
@@ -9927,6 +9938,7 @@
             "UseCadSectionResult",
             "UseCadSelectionOptions",
             "UseCadSelectionResult",
+            "UseCadWorkerDocumentOptions",
             "ViewId",
             "ViewerFactory"
           ]
