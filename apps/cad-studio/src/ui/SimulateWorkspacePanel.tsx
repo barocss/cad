@@ -22,8 +22,11 @@ import {
   type StudioDigitalTwinSession,
 } from '../viewport/simulationDigitalTwin';
 import { Button } from '@/components/ui/button';
+import { PropertyRow } from '@/components/ui/fields';
 import { Input } from '@/components/ui/input';
+import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
+import { StatusBanner } from '@/components/ui/panel';
 import { CONTROL, FIELD, NUM, TICK } from './panelStyles';
 import {
   formatWorkspaceReportCsv,
@@ -257,30 +260,24 @@ export function SimulateWorkspacePanel({
         </span>
       </div>
 
-      <div role="tablist" aria-label="Simulate mode" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 6, marginBottom: 4 }}>
-        <Button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'fea'}
-          size="xs"
-          variant={mode === 'fea' ? 'secondary' : 'outline'}
+      <DockTabs aria-label="Simulate mode" className="mt-1.5 mb-1">
+        <DockTab
+          active={mode === 'fea'}
           data-simulate-mode="fea"
+          cadTabId="simulate-fea"
           onClick={() => onMode('fea')}
         >
           Structural FEA
-        </Button>
-        <Button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'twin'}
-          size="xs"
-          variant={mode === 'twin' ? 'secondary' : 'outline'}
+        </DockTab>
+        <DockTab
+          active={mode === 'twin'}
           data-simulate-mode="twin"
+          cadTabId="simulate-twin"
           onClick={() => onMode('twin')}
         >
           Digital Twin
-        </Button>
-      </div>
+        </DockTab>
+      </DockTabs>
 
       {mode === 'twin' && (
         <div data-simulate-twin-panel="true">
@@ -298,15 +295,10 @@ export function SimulateWorkspacePanel({
                 Auto-Bind &amp; Stream
               </Button>
             </div>
-            <div
-              className="muted small"
-              style={{
-                marginTop: 4,
-                padding: '6px 8px',
-                borderRadius: 6,
-                background: 'var(--studio-field)',
-                border: '1px solid var(--line-soft)',
-              }}
+            <StatusBanner
+              tone="info"
+              role={undefined}
+              className="mt-1 text-[11px]"
               data-simulate-picked-face={picked ? picked.target.face : ''}
             >
               {picked ? (
@@ -316,7 +308,7 @@ export function SimulateWorkspacePanel({
               ) : (
                 'Click any B-Rep face in the 3D viewport to bind an IoT telemetry sensor.'
               )}
-            </div>
+            </StatusBanner>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 96px', gap: 6, marginTop: 6 }}>
               <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -498,9 +490,9 @@ export function SimulateWorkspacePanel({
             value={String(study.meshDivisions ?? 10)}
             onChange={e => updateStudy({ meshDivisions: Number(e.target.value) }, !!outcome?.ok)}
           >
-            <option value="8">Coarse (8 div · Fast)</option>
-            <option value="10">Medium (10 div · Balanced)</option>
-            <option value="14">Fine (14 div · High detail)</option>
+            <option value="8">Coarse (8 div)</option>
+            <option value="10">Medium (10 div)</option>
+            <option value="14">Fine (14 div)</option>
           </NativeSelect>
         </label>
         <label className={FIELD}>
@@ -530,15 +522,10 @@ export function SimulateWorkspacePanel({
           </Button>
         </div>
 
-        <div
-          className="muted small"
-          style={{
-            marginTop: 4,
-            padding: '6px 8px',
-            borderRadius: 6,
-            background: 'var(--studio-field)',
-            border: '1px solid var(--line-soft)',
-          }}
+        <StatusBanner
+          tone="info"
+          role={undefined}
+          className="mt-1 text-[11px]"
           data-simulate-picked-face={picked ? picked.target.face : ''}
         >
           {picked ? (
@@ -548,7 +535,7 @@ export function SimulateWorkspacePanel({
           ) : (
             'Click any B-Rep face in the 3D viewport to assign a Fixed Support or Force Load.'
           )}
-        </div>
+        </StatusBanner>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
           <Button
@@ -690,15 +677,15 @@ export function SimulateWorkspacePanel({
         </div>
 
         {outcome && !outcome.ok && (
-          <div role="alert" className="diag" style={{ marginTop: 8 }}>{outcome.message}</div>
+          <StatusBanner tone="danger" className="mt-2">{outcome.message}</StatusBanner>
         )}
 
         {outcome?.ok && (
           <div style={{ marginTop: 8 }} data-simulate-results="true">
             {!outcome.fea.converged && (
-              <div role="status" className="diag" style={{ marginBottom: 6 }} data-simulate-unconverged="true">
+              <StatusBanner tone="warn" className="mb-1.5" data-simulate-unconverged="true">
                 PCG solver reached max iterations — try a finer Mesh Grid or assign larger planar faces for Fixed Support and Force Load.
-              </div>
+              </StatusBanner>
             )}
             <WorkspaceKpiGrid
               workspace="simulate"
@@ -727,29 +714,28 @@ export function SimulateWorkspacePanel({
                 },
               ]}
             />
-            <div className="kv" style={{ marginTop: 6 }}>
-              <span>Max Von Mises</span>
-              <span className="mono">{outcome.fea.maxVonMisesMPa.toFixed(2)} MPa / {outcome.material.yieldStrengthMPa} MPa</span>
-            </div>
-            <div className="kv">
-              <span>Min Safety Factor</span>
-              <span className="mono" style={{ color: outcome.passesTargetSf ? 'var(--ok)' : 'var(--studio-danger)' }}>
-                {outcome.fea.minSafetyFactor.toFixed(2)}× (target {outcome.targetSafetyFactor.toFixed(1)}×)
-              </span>
-            </div>
-            <div className="kv">
-              <span>Max Displacement</span>
-              <span className="mono">{outcome.fea.maxDisplacementMM.toFixed(4)} mm</span>
-            </div>
-            <div className="kv">
-              <span>Mesh &amp; PCG</span>
-              <span className="mono">{outcome.elementCount} H8 · {outcome.fea.dofCount.toLocaleString()} DOF · {outcome.fea.iterations} it ({outcome.solveTimeMs} ms)</span>
-            </div>
-            <div className="kv">
-              <span>Equilibrium</span>
-              <span className="mono">
-                {outcome.fea.converged ? 'CONVERGED' : 'MAX ITER'} · |ΣF| {outcome.reactionBalanceErrN} N · {outcome.fixedNodeCount} fix / {outcome.loadedNodeCount} load
-              </span>
+            <div className="mt-1.5 flex flex-col gap-0.5">
+              <PropertyRow
+                label="Max Von Mises"
+                value={`${outcome.fea.maxVonMisesMPa.toFixed(2)} MPa / ${outcome.material.yieldStrengthMPa} MPa`}
+              />
+              <PropertyRow
+                label="Min Safety Factor"
+                tone={outcome.passesTargetSf ? 'ok' : 'danger'}
+                value={`${outcome.fea.minSafetyFactor.toFixed(2)}× (target ${outcome.targetSafetyFactor.toFixed(1)}×)`}
+              />
+              <PropertyRow
+                label="Max Displacement"
+                value={`${outcome.fea.maxDisplacementMM.toFixed(4)} mm`}
+              />
+              <PropertyRow
+                label="Mesh & PCG"
+                value={`${outcome.elementCount} H8 · ${outcome.fea.dofCount.toLocaleString()} DOF · ${outcome.fea.iterations} it (${outcome.solveTimeMs} ms)`}
+              />
+              <PropertyRow
+                label="Equilibrium"
+                value={`${outcome.fea.converged ? 'CONVERGED' : 'MAX ITER'} · |ΣF| ${outcome.reactionBalanceErrN} N · ${outcome.fixedNodeCount} fix / ${outcome.loadedNodeCount} load`}
+              />
             </div>
             <WorkspaceReportExportBar
               workspace="simulate"

@@ -4,17 +4,27 @@ import { renderToStaticMarkup } from 'react-dom/server.edge';
 import {
   Badge,
   Button,
+  CheckboxField,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  ColorField,
   DockTab,
   DockTabs,
+  FieldRow,
   Input,
   InspectorAccordion,
   InspectorSection,
+  KpiGrid,
   MetricCard,
   MetricGrid,
   NativeSelect,
+  PanelCard,
+  PanelHeader,
+  PropertyRow,
+  ReportExportBar,
+  SliderField,
+  StatusBanner,
   Table,
   TableBody,
   TableCell,
@@ -28,6 +38,7 @@ import {
   ToolIconButton,
   UnitInput,
   cn,
+  formatReportCsv,
 } from '../src/index';
 
 test('cn merges Tailwind classes deterministically with last-win override', () => {
@@ -159,4 +170,49 @@ test('CAD Inspector primitives render semantic tabs, metric grids, toggle pills,
   assert.match(html, /data-slot="metric-card" data-wide="true"/);
   assert.match(html, /data-slot="toggle-pill" data-state="on"/);
   assert.match(html, /data-slot="inspector-accordion"/);
+});
+
+test('CAD Field, Panel, and KPI primitives render accessible controls, status roles, and CSV output', () => {
+  const html = renderToStaticMarkup(
+    <PanelCard variant="inset">
+      <PanelHeader title="Send to Slicer" badge={<Badge>3MF</Badge>} />
+      <FieldRow label="Package" htmlFor="pkg">
+        <NativeSelect id="pkg" defaultValue="3mf">
+          <option value="3mf">Component 3MF (.3mf)</option>
+        </NativeSelect>
+      </FieldRow>
+      <PropertyRow label="Min Safety Factor" value="2.45×" tone="ok" />
+      <CheckboxField label="Auto-launch URI" checked={false} onChange={() => {}} />
+      <SliderField label="Roughness" value={0.6} min={0} max={1} step={0.01} onValueChange={() => {}} />
+      <ColorField label="Colour" value="#3b82f6" showHex onValueChange={() => {}} />
+      <StatusBanner tone="danger">Solver failed to converge.</StatusBanner>
+      <KpiGrid
+        metrics={[
+          { id: 'sf', label: 'Safety', value: '2.45×', badge: 'PASS', tone: 'ok' },
+          { id: 'vm', label: 'Von Mises', value: '42.1 MPa', tone: 'neutral' },
+        ]}
+        columns={2}
+      />
+      <ReportExportBar
+        scopeLabel="simulate"
+        scopeId="simulate"
+        jsonFilename="fea.json"
+        csvFilename="fea.csv"
+        buildJson={() => ({ ok: true })}
+        buildCsv={() => 'a,b\n1,2\n'}
+      />
+    </PanelCard>,
+  );
+  assert.match(html, /data-slot="panel-card" data-variant="inset"/);
+  assert.match(html, /data-slot="panel-header"/);
+  assert.match(html, /data-slot="field-row"/);
+  assert.match(html, /data-slot="property-row" data-tone="ok"/);
+  assert.match(html, /data-slot="checkbox-field"/);
+  assert.match(html, /data-slot="slider-field"/);
+  assert.match(html, /data-slot="color-field"/);
+  assert.match(html, /role="alert" data-slot="status-banner" data-tone="danger"/);
+  assert.match(html, /data-slot="kpi-grid"/);
+  assert.match(html, /data-kpi-card="sf" data-kpi-tone="ok"/);
+  assert.match(html, /data-slot="report-export-bar" data-workspace-report-export="simulate"/);
+  assert.equal(formatReportCsv([{ metric: 'SF', value: '2.45,ok' }]), 'metric,value\nSF,"2.45,ok"\n');
 });

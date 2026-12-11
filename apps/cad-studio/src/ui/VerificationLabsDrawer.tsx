@@ -1,6 +1,8 @@
 import { Suspense, lazy, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
+import { DockTab, DockTabs } from '@/components/ui/inspector';
+import { PanelCard } from '@/components/ui/panel';
 
 // Domain & Plant Labs
 const AssemblyKinematicsLabPanel = lazy(() =>
@@ -392,37 +394,22 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
       {open && (
         <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
           {/* Category Rail (Exclusive 4-group filter so lab buttons never form a scroll wall) */}
-          <div
-            role="tablist"
-            aria-label="Verification Lab Categories"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-              gap: 3,
-              padding: 3,
-              borderRadius: 7,
-              background: 'var(--studio-field)',
-              border: '1px solid var(--line-soft)',
-            }}
-          >
+          <DockTabs aria-label="Verification Lab Categories">
             {VERIFICATION_LAB_CATEGORIES.map(cat => (
-              <Button
+              <DockTab
                 key={cat.id}
-                type="button"
-                role="tab"
-                aria-selected={category === cat.id}
-                size="xs"
-                className="min-w-0 px-1 text-[11px] truncate"
-                variant={category === cat.id ? 'secondary' : 'ghost'}
+                active={category === cat.id}
+                cadTabId={`lab-cat-${cat.id}`}
+                className="px-1 text-[11px]"
                 onClick={() => selectCategory(cat.id)}
               >
                 {cat.label}
-              </Button>
+              </DockTab>
             ))}
-          </div>
+          </DockTabs>
 
           {/* Active Category Lab Selector */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          <div className="flex flex-wrap gap-1">
             {visibleEntries.map(entry => (
               <Button
                 key={entry.id}
@@ -437,15 +424,10 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
           </div>
 
           {/* Single Active Lab Card with clean card boundary & wrap-safe status strings */}
-          <div
+          <PanelCard
+            variant="inset"
             data-active-verification-lab={activeLab}
-            style={{
-              padding: 10,
-              borderRadius: 8,
-              background: 'var(--studio-field)',
-              border: '1px solid var(--line-soft)',
-              overflowWrap: 'break-word',
-            }}
+            className="break-words"
           >
             <Suspense fallback={<div className="muted small">Loading lab…</div>}>
               {activeLab === 'assembly-kinematics' && <AssemblyKinematicsLabPanel doc={doc} onCommit={onCommit} />}
@@ -561,7 +543,7 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
               {activeLab === 'hinge-cable' && <HingeCablePanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'batch-fastener' && <BatchFastenerPanel doc={doc} onCommit={onCommit} />}
             </Suspense>
-          </div>
+          </PanelCard>
         </div>
       )}
     </div>

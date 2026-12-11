@@ -5,10 +5,13 @@ import { APPEARANCES, MATERIAL_TEMPLATE, SCENE_TEMPLATE, anglesOf, directionFrom
 import { pointShadowConflict, shadowRadiusHint } from './renderShadowHint';
 import { Icon } from './atoms';
 import type { RenderPathTraceSession } from '../viewport/renderer';
-import { CONTROL, FIELD, NUM, SLIDER, TICK } from './panelStyles';
+import { CONTROL, FIELD, NUM, TICK } from './panelStyles';
 import { Button } from '@/components/ui/button';
+import { CheckboxField, ColorField, SliderField } from '@/components/ui/fields';
 import { Input } from '@/components/ui/input';
+import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
+import { StatusBanner } from '@/components/ui/panel';
 
 /** Validate the complete candidate before the document's undoable render change. */
 export function changeRenderLights(render: RenderSettings, lights: readonly RenderLight[], onChange: (next: RenderSettings) => void): void {
@@ -499,12 +502,26 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
   );
 
   const slider = (label: string, value: number, set: (v: number) => void, min = 0, max = 1, step = 0.01, help?: { unit: string; text: string }) => (
-    <label className={FIELD} key={label}><span>{label}</span>
-      <span className={SLIDER}><input type="range" aria-label={label} data-tip={help ? `${label} (${help.unit})` : undefined} data-tip-desc={help?.text} data-tip-focus={help ? true : undefined} aria-valuetext={help ? `${value} ${help.unit}` : undefined} min={min} max={max} step={step} value={value} onChange={e => set(Number(e.target.value))} /><em>{Math.round(value * 100) / 100}{help ? ' ' + help.unit : ''}</em></span></label>);
+    <SliderField
+      key={label}
+      label={label}
+      value={value}
+      onValueChange={set}
+      min={min}
+      max={max}
+      step={step}
+      unit={help?.unit}
+      tooltip={help ? `${label} (${help.unit})` : undefined}
+      tooltipDesc={help?.text}
+      tooltipFocus={Boolean(help)}
+    />
+  );
   const color = (label: string, value: Hex, set: (v: Hex) => void) => (
-    <label className={FIELD} key={label}><span>{label}</span><input type="color" className="w-[62%]" aria-label={label} value={full(value)} onChange={e => set(e.target.value as Hex)} /></label>);
+    <ColorField key={label} label={label} value={full(value)} onValueChange={v => set(v as Hex)} />
+  );
   const check = (label: string, value: boolean, set: (v: boolean) => void, name = label) => (
-    <label className={FIELD} key={label}><span>{label}</span><input type="checkbox" className={TICK} aria-label={name} checked={value} onChange={e => set(e.target.checked)} /></label>);
+    <CheckboxField key={label} label={label} aria-label={name} checked={value} onChange={e => set(e.target.checked)} />
+  );
 
   return (
     <aside className="card props render-panel" aria-label="Render">
@@ -517,7 +534,7 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
           <button className="tool tiny" aria-label="Export image" title={`Export the view as ${imageName}`} aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void exportStill(); else { onExport(); showExportNotice(`Saved ${imageName}`); } }}><Icon name="photo_camera" small /></button>
         </span>
       </div>
-      {exportNotice && <div role="status" data-render-export-status className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-700 dark:text-emerald-300">{exportNotice}</div>}
+      {exportNotice && <StatusBanner tone="ok" data-render-export-status>{exportNotice}</StatusBanner>}
       {!available && <div id={unavailableId} tabIndex={0} role="status" className="empty">Rendering, image export and picking focus need WebGPU. The modelling viewport stays interactive. You can still edit and save render settings.</div>}
       <label className={FIELD}><span>Render method</span><NativeSelect className={CONTROL} aria-label="Render method" value={method} onChange={event => {
         disposeTrace(); setTraceRunning(false); setTraceBusy(false); setTraceSamples(0); setTracePreviewSamples(0); setTraceError(null); setMethod(event.target.value as typeof method);
@@ -545,9 +562,19 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
         {tracePreviewSamples > 0 && <div className="muted small">{trace.current?.width} × {trace.current?.height} px · preview {tracePreviewSamples} samples · {trace.current?.interactiveStats?.().temporalEnabled ? 'temporal WebGPU' : 'frozen still'}</div>}
         {traceError && <div role="alert" className="diag">{traceError}</div>}
       </div>}
-      <div className="tabs" role="tablist">
-        {(['look', 'lights', 'scene', 'source'] as const).map(t => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t === 'look' ? 'Appearance' : t === 'lights' ? 'Lights' : t === 'scene' ? 'Scene' : 'Source'}</button>)}
-      </div>
+      <DockTabs aria-label="Render settings sections" className="mb-2">
+        {(['look', 'lights', 'scene', 'source'] as const).map(t => (
+          <DockTab
+            key={t}
+            active={tab === t}
+            cadTabId={`render-${t}`}
+            className="px-1.5 text-[11.5px]"
+            onClick={() => setTab(t)}
+          >
+            {t === 'look' ? 'Appearance' : t === 'lights' ? 'Lights' : t === 'scene' ? 'Scene' : 'Source'}
+          </DockTab>
+        ))}
+      </DockTabs>
 
       {/* (A part inside a sub-assembly has no appearance of its own: with only such parts selected the controls are off, not editing the default.) */}
       {tab === 'look' && <fieldset disabled={lookDisabled} className="render-section m-0 min-w-0 border-0 p-0 [&>[data-slot=button]]:self-start">
