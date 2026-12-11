@@ -12,7 +12,15 @@ import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
-import { EXPORT_FORMATS, exportDocument, type ExportFormat } from './export.ts';
+import {
+  EXPORT_FORMATS,
+  exportDocument,
+  isValidDrawingView,
+  isValidSheetSizeName,
+  parseBreakViewOptions,
+  type ExportBreakViewOptions,
+  type ExportFormat,
+} from './export.ts';
 import { installCadSkillAndMcp, parseInitClients, type InitScope } from './init.ts';
 import { serveStructuredMcp } from './mcp.ts';
 import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
@@ -29,7 +37,9 @@ Usage:
       Exit codes: 0 passed, 1 refused/invalid/error, 2 usage, 3 hard requirement fail.
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
-      Export evaluated part/assembly/drawing to a deterministic artifact.
+                     [--view front|top|right|left|back|bottom|iso] [--four-views] [--sheet-size A4|A3|ANSI-B|...] [--orientation landscape|portrait] [--no-hidden-lines]
+                     [--break-start <mm> --break-end <mm> [--break-gap <mm>] [--break-orientation vertical|horizontal] [--break-style zigzag|curved|straight] [--break-view <id>]] [--break <json>]
+      Export evaluated part/assembly/drawing (with optional curved-edge ISO Break View) to a deterministic artifact.
 
   barocss-cad export-snapshot <file.bcad> [--out <path>]
       Emit deterministic typed JSON geometry snapshot per body (volume, area, bbox, topology, hashes, refusals).
@@ -230,13 +240,29 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   if (sub === 'export') {
-    const valueFlags = new Set(['--format', '-f', '--out', '-o', '--body', '--sheet', '--name']);
+    const valueFlags = new Set([
+      '--format', '-f', '--out', '-o', '--body', '--sheet', '--name',
+      '--view', '--sheet-size', '--orientation',
+      '--break', '--break-start', '--break-end', '--break-gap', '--break-orientation', '--break-style', '--break-view',
+    ]);
     const file = firstPositional(rest, valueFlags);
     const formatRaw = getFlagValue(rest, ['--format', '-f'])?.toLowerCase();
     const outPath = getFlagValue(rest, ['--out', '-o']);
     const body = getFlagValue(rest, ['--body']);
     const sheetRaw = getFlagValue(rest, ['--sheet']);
     const name = getFlagValue(rest, ['--name']);
+    const viewRaw = getFlagValue(rest, ['--view'])?.toLowerCase();
+    const fourViews = rest.includes('--four-views');
+    const sheetSizeRaw = getFlagValue(rest, ['--sheet-size'])?.toUpperCase();
+    const orientationRaw = getFlagValue(rest, ['--orientation'])?.toLowerCase();
+    const noHiddenLines = rest.includes('--no-hidden-lines');
+    const breakJsonRaw = getFlagValue(rest, ['--break']);
+    const breakStartRaw = getFlagValue(rest, ['--break-start']);
+    const breakEndRaw = getFlagValue(rest, ['--break-end']);
+    const breakGapRaw = getFlagValue(rest, ['--break-gap']);
+    const breakOrientRaw = getFlagValue(rest, ['--break-orientation'])?.toLowerCase();
+    const breakStyleRaw = getFlagValue(rest, ['--break-style'])?.toLowerCase();
+    const breakViewRaw = getFlagValue(rest, ['--break-view'])?.toLowerCase();
 
     if (!file || !formatRaw || !outPath) {
       writeErr('usage: barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path>');
@@ -254,6 +280,44 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 2;
       }
     }
+    if (viewRaw !== undefined && !isValidDrawingView(viewRaw)) {
+      writeErr(`Invalid --view "${viewRaw}". Expected front, back, top, bottom, right, left, or iso.`);
+      return 2;
+    }
+    if (sheetSizeRaw !== undefined && !isValidSheetSizeName(sheetSizeRaw)) {
+      writeErr(`Invalid --sheet-size "${sheetSizeRaw}". Expected A4..A0 or ANSI-A..ANSI-D.`);
+      return 2;
+    }
+    if (orientationRaw !== undefined && orientationRaw !== 'landscape' && orientationRaw !== 'portrait') {
+      writeErr(`Invalid --orientation "${orientationRaw}". Expected landscape or portrait.`);
+      return 2;
+    }
+
+    let breakView: ExportBreakViewOptions | undefined;
+    if (breakJsonRaw !== undefined || breakStartRaw !== undefined || breakEndRaw !== undefined) {
+      try {
+        if (breakJsonRaw !== undefined) {
+          breakView = parseBreakViewOptions(JSON.parse(breakJsonRaw));
+        } else {
+          if (breakStartRaw === undefined || breakEndRaw === undefined) {
+            writeErr('Both --break-start and --break-end are required when specifying a break view.');
+            return 2;
+          }
+          const rawObj: Record<string, unknown> = {
+            start: Number(breakStartRaw),
+            end: Number(breakEndRaw),
+            ...(breakGapRaw !== undefined ? { gap: Number(breakGapRaw) } : {}),
+            ...(breakOrientRaw !== undefined ? { orientation: breakOrientRaw } : {}),
+            ...(breakStyleRaw !== undefined ? { style: breakStyleRaw } : {}),
+            ...(breakViewRaw !== undefined ? { viewId: breakViewRaw } : {}),
+          };
+          breakView = parseBreakViewOptions(rawObj);
+        }
+      } catch (err) {
+        writeErr(err instanceof Error ? err.message : String(err));
+        return 2;
+      }
+    }
 
     const loaded = await loadBcadDocument(file);
     if (!loaded.ok) {
@@ -267,6 +331,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(body ? { body } : {}),
         ...(sheet !== undefined ? { sheet } : {}),
         ...(name ? { name } : {}),
+        ...(viewRaw && isValidDrawingView(viewRaw) ? { view: viewRaw } : {}),
+        ...(fourViews ? { fourViews: true } : {}),
+        ...(sheetSizeRaw && isValidSheetSizeName(sheetSizeRaw) ? { sheetSize: sheetSizeRaw } : {}),
+        ...(orientationRaw === 'landscape' || orientationRaw === 'portrait' ? { orientation: orientationRaw } : {}),
+        ...(noHiddenLines ? { hiddenLines: false } : {}),
+        ...(breakView ? { breakView } : {}),
       });
       writeOut(result);
       return 0;

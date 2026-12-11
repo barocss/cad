@@ -35,7 +35,19 @@ export {
   type SilhouetteComparisonFraming,
 } from './comparePicture.ts';
 export { decodeJpeg, decodePng, decodeReferenceImage, detectImageFormat, type DecodedRgbaImage } from './imageCodec.ts';
-export { exportDocument, EXPORT_FORMATS, type ExportFormat, type ExportOptions, type ExportResult } from './export.ts';
+export {
+  DRAWING_EXPORT_FORMATS,
+  EXPORT_FORMATS,
+  exportDocument,
+  isValidDrawingView,
+  isValidSheetSizeName,
+  parseBreakViewOptions,
+  type DrawingExportFormat,
+  type ExportBreakViewOptions,
+  type ExportFormat,
+  type ExportOptions,
+  type ExportResult,
+} from './export.ts';
 export { encodeBodiesGlb } from './glb.ts';
 export {
   createMcpDispatcher,

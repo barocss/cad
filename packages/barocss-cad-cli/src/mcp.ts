@@ -46,7 +46,16 @@ import {
   type PictureAlignMode,
   type SegmentationMode,
 } from './comparePicture.ts';
-import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
+import {
+  DRAWING_EXPORT_FORMATS,
+  exportDocument,
+  EXPORT_FORMATS,
+  isValidDrawingView,
+  isValidSheetSizeName,
+  parseBreakViewOptions,
+  type DrawingExportFormat,
+  type ExportFormat,
+} from './export.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { listDomainSkills, readDomainSkill, readMasterSkillIndex } from './skills.ts';
@@ -519,12 +528,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const edges = Array.isArray(args.edges) ? args.edges : Array.isArray(sel.edges) ? sel.edges : undefined;
           const bodies = Array.isArray(args.bodies) ? args.bodies : Array.isArray(sel.bodies) ? sel.bodies : undefined;
           const sketches = Array.isArray(args.sketches) ? args.sketches : Array.isArray(sel.sketches) ? sel.sketches : undefined;
+          const rawValues = isRecord(args.values) ? { ...args.values } : {};
+          if (rawValues.overflow === true) rawValues.overflow = 'auto';
+          else if (rawValues.overflow === false) rawValues.overflow = 'none';
           outcome = await dispatchTool(
             baseState,
             'run_command',
             {
               command: args.command,
-              values: isRecord(args.values) ? args.values : {},
+              values: rawValues,
               ...(faces ? { faces } : {}),
               ...(edges ? { edges } : {}),
               ...(bodies ? { bodies } : {}),
@@ -810,12 +822,48 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'VALUE', message: 'export_asset requires non-empty `out` path.' });
         }
         const target = await resolveTargetDoc(session, args.path);
+        const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
         const res = exportDocument(target.doc, {
           format: args.format as ExportFormat,
           out: args.out,
           ...(typeof args.body === 'string' ? { body: args.body } : {}),
           ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
           ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(breakView ? { breakView } : {}),
+        });
+        return toolOk({ ...res });
+      }
+
+      case 'export_drawing': {
+        if (typeof args.format !== 'string' || !DRAWING_EXPORT_FORMATS.includes(args.format as DrawingExportFormat)) {
+          return toolRefusal({ code: 'VALUE', message: `export_drawing format must be one of: ${DRAWING_EXPORT_FORMATS.join(', ')}` });
+        }
+        if (typeof args.out !== 'string' || !args.out.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'export_drawing requires non-empty `out` path.' });
+        }
+        if (args.view !== undefined && (typeof args.view !== 'string' || !isValidDrawingView(args.view))) {
+          return toolRefusal({ code: 'VALUE', message: 'export_drawing view must be one of: front, back, top, bottom, right, left, iso.' });
+        }
+        if (args.sheetSize !== undefined && (typeof args.sheetSize !== 'string' || !isValidSheetSizeName(args.sheetSize))) {
+          return toolRefusal({ code: 'VALUE', message: 'export_drawing sheetSize must be A4..A0 or ANSI-A..ANSI-D.' });
+        }
+        if (args.orientation !== undefined && args.orientation !== 'landscape' && args.orientation !== 'portrait') {
+          return toolRefusal({ code: 'VALUE', message: 'export_drawing orientation must be "landscape" or "portrait".' });
+        }
+        const target = await resolveTargetDoc(session, args.path);
+        const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
+        const res = exportDocument(target.doc, {
+          format: args.format as DrawingExportFormat,
+          out: args.out,
+          ...(typeof args.body === 'string' ? { body: args.body } : {}),
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(typeof args.view === 'string' && isValidDrawingView(args.view) ? { view: args.view } : {}),
+          ...(typeof args.fourViews === 'boolean' ? { fourViews: args.fourViews } : {}),
+          ...(typeof args.sheetSize === 'string' && isValidSheetSizeName(args.sheetSize) ? { sheetSize: args.sheetSize } : {}),
+          ...(args.orientation === 'landscape' || args.orientation === 'portrait' ? { orientation: args.orientation } : {}),
+          ...(typeof args.hiddenLines === 'boolean' ? { hiddenLines: args.hiddenLines } : {}),
+          ...(breakView ? { breakView } : {}),
+          ...(args.view === undefined && args.fourViews === undefined && !breakView ? { view: 'iso' } : {}),
         });
         return toolOk({ ...res });
       }

@@ -16,11 +16,11 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
 
 2. **Load Focused Domain Guidance On Demand (`skill_reference`)**
    - Call `skill_reference` with no arguments to list all modular domain skills, or pass `{ "topic": "<topic>" }` to load task-specific best practices:
-     - `modeling` — 3D solids, feature ordering, booleans, fillets, chamfers, shell, draft
-     - `sketching` — 2D profiles, closure rules, constraints, revolve axis safety
+     - `modeling` — 3D solids, feature ordering, booleans, fillets/chamfers (`overflow: 'auto'`), pipe manifold shell, draft
+     - `sketching` — 2D profiles, closure rules, selective 2D edge extrude (`edgeIndices`), constraints, revolve axis safety
      - `sheet-metal` — base/edge flanges, corner overlaps & miters, perforations, flat pattern DXF
      - `assemblies` — instances, part-scoped edits, mates, interference & clearance
-     - `drawings` — multi-view HLR projections, `mm`/`in` display units, custom title blocks, PDF/DXF
+     - `drawings` — multi-view HLR projections, curved-edge Break Views (`export_drawing`), `mm`/`in` units, PDF/DXF
      - `fea-cae` — `analyze_fea` & `analyze_thermal` closed-loop stress/thermal verification
      - `dfm-printing` — `analyze_dfm` for FDM/SLA/SLS 3D printing, CNC machining, injection molding
      - `tolerances` — `analyze_tolerance` worst-case & RSS stack-up, Cpk, datum chains
@@ -44,7 +44,7 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
 
 6. **Save & Export Manufacturing Deliverables**
    - Persist validated changes with `doc_save` — if CAD Studio is running (`barocss-cad studio`), the 3D viewport live-reloads over SSE in under 50 ms.
-   - Export verified deliverables using `export_step` (AP214/AP203 B-rep), `export_stl` (3D printing mesh), or `export_asset` (`glb`, `svg`, `dxf`, `pdf`).
+   - Export verified deliverables using `export_step` (AP214/AP203 B-rep), `export_stl` (3D printing mesh), `export_drawing` (`svg`, `pdf`, `dxf` with optional curved-edge `breakView`), or `export_asset` (`glb`, `svg`, `dxf`, `pdf`).
 
 ## 2. Live Studio Bi-Directional Workflow
 
@@ -63,7 +63,7 @@ barocss-cad mcp --print-config --client all
 
 | Refusal / Failure | Recommended Action |
 |---|---|
-| `FILLET_RADIUS_TOO_LARGE` / edge failure | Reduce fillet/chamfer radius or apply fillet after major Boolean cuts. |
+| `FILLET_RADIUS_TOO_LARGE` / edge failure | Reduce fillet/chamfer radius, pass `overflow: 'auto'` to consume narrow adjacent bevels/fillets, or apply fillet after major Boolean cuts. |
 | `NON_MANIFOLD` / open shell | Check sketch closure, avoid zero-thickness tangency, and re-run `check`. |
 | `REVISION_MISMATCH` / `COMMAND_STALE` | Re-read current document revision via `export_snapshot` or `doc_open` before retrying. |
 | `NO_PART` | Call `export_snapshot` to inspect valid instance IDs (`"base"` or assembly child IDs). |
