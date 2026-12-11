@@ -43,4 +43,4 @@ pnpm --filter @barocss/cad build:library
 pnpm --filter @barocss/cad test:api-smoke
 ```
 
-[Modeling API](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad/modeling.md) · [Object API](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/api.md) · [Exchange formats](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad/formats.md) · [License](LICENSE)
+[Modeling API](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad/modeling.md) · [Object API](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/api.md) · [Exchange formats](https://github.com/barocss/cad/blob/main/apps/library-docs/docs/packages/cad/formats.md) · [Benchmarks & Oracle Verification](BENCHMARKS.md) · [License](LICENSE)
