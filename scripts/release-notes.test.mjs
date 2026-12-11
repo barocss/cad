@@ -16,15 +16,24 @@ test('#1535 parseSemver and bumpSemver validate and increment semantic versions'
   assert.equal(bumpSemver('0.4.2', 'major'), '1.0.0');
 });
 
-test('#1535 readPublishableManifests verifies all core @barocss/* workspace packages', () => {
+test('#1535 readPublishableManifests verifies all 11 publishable MIT @barocss/* SDK packages', () => {
   const manifests = readPublishableManifests();
-  assert.equal(manifests.length, 6);
-  assert.ok(manifests.some(m => m.name === '@barocss/cad'));
-  assert.ok(manifests.some(m => m.name === '@barocss/cad-model'));
-  assert.ok(manifests.some(m => m.name === '@barocss/cad-projection'));
-  assert.ok(manifests.some(m => m.name === '@barocss/gpu'));
-  assert.ok(manifests.some(m => m.name === '@barocss/viewer'));
-  assert.ok(manifests.some(m => m.name === '@barocss/cad-react'));
+  assert.equal(manifests.length, 11);
+  for (const name of [
+    '@barocss/cad',
+    '@barocss/cad-frames',
+    '@barocss/cad-sheet',
+    '@barocss/cad-parts',
+    '@barocss/cad-cae',
+    '@barocss/cad-interop',
+    '@barocss/cad-projection',
+    '@barocss/physics',
+    '@barocss/gpu',
+    '@barocss/viewer',
+    '@barocss/cad-react',
+  ]) {
+    assert.ok(manifests.some(m => m.name === name), `expected ${name} in PUBLISHABLE_PACKAGES`);
+  }
 });
 
 test('#1535 buildReleaseNotes groups conventional commits cleanly', () => {

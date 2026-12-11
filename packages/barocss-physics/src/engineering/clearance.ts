@@ -17,7 +17,6 @@ import {
   normalizePose,
   pointInsideClosedMesh,
   transformPoint,
-  vec3Dist,
   vec3DistSq,
   vec3Midpoint,
   type Aabb3,

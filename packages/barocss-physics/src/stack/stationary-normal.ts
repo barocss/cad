@@ -94,7 +94,6 @@ class Exact {
  }
 }
 const ratio=(q:Q):Ratio=>({n:q.n.toString(),d:q.d.toString()});
-const same=(a:Q,b:Q)=>a.n===b.n&&a.d===b.d;
 function word(n:number){const d=new DataView(new ArrayBuffer(8));d.setFloat64(0,n,false);return d.getBigUint64(0,false).toString(16).padStart(16,'0');}
 function data(input:unknown,depth=0,meter={nodes:0}):unknown{
  need(++meter.nodes<=8192&&depth<=12,'INVALID_INPUT','input size or depth');

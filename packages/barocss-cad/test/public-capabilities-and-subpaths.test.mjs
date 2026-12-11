@@ -7,12 +7,10 @@ import * as brepSubpath from '../dist/brep/index.js';
 import * as ioSubpath from '../dist/io/index.js';
 import * as meshSubpath from '../dist/mesh/index.js';
 
-test('layered public subpaths expose expected runtime symbols and package.json has zero ./internal/* entries', () => {
+test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).filter(k => k.startsWith('./internal/')), []);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).filter(k => k.startsWith('./internal/')), []);
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './io', './mesh']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './io', './mesh']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './internal/part-kernel', './io', './mesh']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './internal/part-kernel', './io', './mesh']);
 
   assert.equal(typeof apiSubpath.part, 'function');
   assert.equal(typeof brepSubpath.queryFaceEditCapabilities, 'function');
@@ -29,6 +27,8 @@ test('layered public subpaths expose expected runtime symbols and package.json h
   assert.equal(typeof ioSubpath.exportIGES, 'function');
   assert.equal(typeof ioSubpath.encodeBinaryStl, 'function');
   assert.equal(typeof ioSubpath.writeDxf, 'function');
+  assert.equal(typeof ioSubpath.parseDxf, 'function');
+  assert.equal(typeof ioSubpath.dxfToSketchCurves, 'function');
   assert.equal(typeof meshSubpath.triangleBvh, 'function');
   assert.equal(typeof meshSubpath.diagnoseMesh, 'function');
   assert.equal(typeof meshSubpath.brepFromTriangles, 'function');

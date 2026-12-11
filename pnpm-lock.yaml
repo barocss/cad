@@ -386,19 +386,19 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
-      '@barocss/cad-model':
-        specifier: workspace:*
-        version: link:../barocss-cad-model
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
-      '@barocss/cad-worker':
-        specifier: workspace:*
-        version: link:../barocss-cad-worker
       '@barocss/viewer':
         specifier: workspace:*
         version: link:../barocss-viewer
     devDependencies:
+      '@barocss/cad-model':
+        specifier: workspace:*
+        version: link:../barocss-cad-model
+      '@barocss/cad-worker':
+        specifier: workspace:*
+        version: link:../barocss-cad-worker
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0

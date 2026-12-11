@@ -52,12 +52,8 @@ jobs:
       - name: Type-check, build libraries & audit packed tarballs
         run: |
           pnpm type-check
-          pnpm --filter @barocss/cad build:library
-          pnpm --filter @barocss/cad-projection build:library
+          node scripts/build-library.mjs
           pnpm --filter @barocss/cad-projection test:consumer:smoke
-          pnpm --filter @barocss/gpu build:library
-          pnpm --filter @barocss/viewer build:library
-          pnpm --filter @barocss/cad-react build:library
           pnpm check:release:pack
           pnpm --filter @barocss/cad-studio-app exec vite build
 
@@ -72,7 +68,7 @@ jobs:
       - name: Publish packages to npm (OIDC Trusted Publishing)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm == true }}
         run: |
-          for pkg in packages/barocss-cad packages/barocss-cad-model packages/barocss-cad-projection packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
             pnpm --dir "$pkg" publish --access public --provenance --no-git-checks
           done
 
