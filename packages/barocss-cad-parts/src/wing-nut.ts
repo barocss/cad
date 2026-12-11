@@ -15,7 +15,7 @@ import {
   type Point,
   type ProfileSegmentInput,
   type XY,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export interface WingNutParams {
   /** Coaxial bore diameter in mm (0 = solid thumb knob without bore). */

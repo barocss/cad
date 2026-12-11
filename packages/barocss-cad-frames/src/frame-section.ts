@@ -1,5 +1,5 @@
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 // FR1 structural sections (D122, D123). A section is a closed profile with holes in its own XY: its loops, a name for
 // each segment, its area and centroid in closed form and its box. Every dimension is given (no section sizes and no

@@ -2,16 +2,16 @@
 //
 // Builds an exact analytical rounded-rectangle plate with optional 4-bolt or 2-bolt anchor clearance holes
 // placed flush on any planar frame-member or column end face.
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
 import {
   frameAffine,
   type EnclosureFaceFrame,
   type EnclosureFail,
-} from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
 
 export type FrameBasePlateBoltPattern = '4-bolt' | '2-bolt' | 'none';
 

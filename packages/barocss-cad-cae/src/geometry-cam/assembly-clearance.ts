@@ -6,7 +6,7 @@ import type { Brep } from '@barocss/cad';
 import { tessellateBrep, type BrepMesh } from '@barocss/cad';
 import { meshClearance } from '@barocss/cad';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface RigidPlacement {
   /** 3x3 row-major rotation matrix (defaults to identity). */

@@ -3,8 +3,8 @@
 // 2. G0 / G1 / G2 Hermite/Quintic Blend Surface (BlendSrf — controllable bulge, exact boundary tangent & curvature continuity)
 import type { Curve, Point, Surface } from '@barocss/cad';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '@barocss/cad';
-import { basis } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { basis } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 import type { SurfaceBoundaryEdge } from '@barocss/cad';
 
 export type BlendContinuity = 'G0' | 'G1' | 'G2';

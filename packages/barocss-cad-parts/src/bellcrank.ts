@@ -12,7 +12,7 @@ import {
   type Brep,
   type ProfileSegmentInput,
   type XY,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export interface BellcrankSpec {
   /** Included angle between Arm 1 (+X) and Arm 2 in degrees (`60..180`, default 90° L-bellcrank). */

@@ -8,14 +8,14 @@
 //
 // The opening's frame on a flat face: z the face's outward normal, x its width — the face's own x, world X projected
 // on the face (world Y when the face is square to X), turned `rotation` degrees about z — and y = z × x.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { brepMassProperties } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry } from '@barocss/cad/plugin';
+import { brepMassProperties } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
 import { extrudeSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
-import { cross } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { cross } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type ConnectorCode = 'INVALID_INPUT' | 'CONNECTOR_PLACEMENT' | 'CONNECTOR_FIT';
 /** This module's refusal (R7.3a batch 2: the ConnectorError class folded, D279): a BarocssError, `details.source` 'connector'. */

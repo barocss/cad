@@ -17,15 +17,15 @@
 //   the shaft's step and groove (RING_FIT, naming both).
 // - A pin: { hole (its index), diameter (default the hole's), length (default the step's diameter) }, centred on the
 //   shaft's axis along the hole. A pin larger than its hole needs fit classes (PIN_FIT otherwise).
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
 import { extrudeSketchBrep, type MachineSketchSpec } from './machine-primitives.js';
 import { fitLimits, type FitLimits, type FitTable } from './fits.js';
 import type { ShaftReport } from './shaft.js';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, scale as scl, sub } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import { add, cross, dot, scale as scl, sub } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type ShaftPartCode = 'INVALID_INPUT' | 'KEY_FIT' | 'RING_FIT' | 'PIN_FIT';
 /** This module's refusal (R7.3a batch 2: the ShaftPartError class folded, D279): a BarocssError, `details.source` 'shaft-part'. */

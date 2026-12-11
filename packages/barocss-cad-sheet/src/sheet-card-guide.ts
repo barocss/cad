@@ -4,16 +4,16 @@
 // sheet skin face:
 // - `lanced`: stamped sheet-metal bridge-arch guide rails with punched-through relief slots underneath.
 // - `embossed`: sealed closed-bottom raised guide rails with sloped entry lead-in and rear stop.
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
 import {
   frameAffine,
   type EnclosureFaceFrame,
   type EnclosureFail,
-} from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 
 export type SheetCardGuideStyle = 'lanced' | 'embossed';
 

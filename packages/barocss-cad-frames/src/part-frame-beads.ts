@@ -1,20 +1,20 @@
-import { resolveCadPartDim } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
+import { resolveCadPartDim } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
 import { loopPerimeter, type BeadJointRef, type BeadReport, type BeadSharedComponent, type BeadSharedSeam } from './frame-weldment.js';
-import { BrepError, mergeBreps, nurbsOf, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import { type XY } from '@barocss/cad/internal/part-kernel';
+import { BrepError, mergeBreps, nurbsOf, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import { type XY } from '@barocss/cad/plugin';
 import { type FrameEndReport } from './frame-section.js';
-import { type Point } from '@barocss/cad/internal/part-kernel';
-import { type ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve } from '@barocss/cad/internal/part-kernel';
-import { draftedExtrusion } from '@barocss/cad/internal/part-kernel';
-import { planar } from '@barocss/cad/internal/part-kernel';
-import { brepMassProperties } from '@barocss/cad/internal/part-kernel';
-import { CadPartError, isRecord, CadPartLimits, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid, resolvedDefinition } from '@barocss/cad/internal/part-kernel';
-import type { Solid, Part, Result, CadPartFeature, Tools } from '@barocss/cad/internal/part-kernel';
+import { type Point } from '@barocss/cad/plugin';
+import { type ProfileSegmentInput } from '@barocss/cad/plugin';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { prismaticFromProfile } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve } from '@barocss/cad/plugin';
+import { draftedExtrusion } from '@barocss/cad/plugin';
+import { planar } from '@barocss/cad/plugin';
+import { brepMassProperties } from '@barocss/cad/plugin';
+import { CadPartError, isRecord, CadPartLimits, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid, resolvedDefinition } from '@barocss/cad/plugin';
+import type { Solid, Part, Result, CadPartFeature, Tools } from '@barocss/cad/plugin';
 import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, type MemberPlace } from './part-frame-geometry.js';
 
 /** A flat face another member offers an end, in the end's plane: its loops in the plane's (a, b) from E, and the member. */

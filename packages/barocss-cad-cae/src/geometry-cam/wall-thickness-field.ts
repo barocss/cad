@@ -7,7 +7,7 @@ import type { Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
 import { tessellateBrep } from '@barocss/cad';
 import { nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { cross, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { cross, len, scale, sub } from '@barocss/cad/plugin';
 
 export type WallThicknessMethod = 'ray' | 'rolling-sphere' | 'both';
 

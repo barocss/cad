@@ -5,7 +5,7 @@
 import type { Curve, Point, Surface } from '@barocss/cad';
 import type { Brep, BrepFace } from '@barocss/cad';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '@barocss/cad';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface ClassACurvatureCombSample {
   readonly t: number;

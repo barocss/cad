@@ -3,11 +3,11 @@
 // skin face via exact analytical B-rep topological surgery (`applyBrepSurgery`), supporting
 // `round` (exact rational cones/cylinders), `rectangle`, and `hex` footprints, configurable draft
 // angle (`0..60°`), and an optional central circular pilot/clearance through-hole.
-import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/internal/part-kernel';
-import type { AnalyticSurfaceDescriptor } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import { add, cross, scale, unit } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
+import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/plugin';
+import type { AnalyticSurfaceDescriptor } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import { add, cross, scale, unit } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,

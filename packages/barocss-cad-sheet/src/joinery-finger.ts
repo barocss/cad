@@ -1,8 +1,8 @@
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { tessellateBrep, type BrepMesh } from '@barocss/cad/internal/part-kernel';
-import { triangleBvh } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import type { Brep } from '@barocss/cad/plugin';
+import { faceGeometry } from '@barocss/cad/plugin';
+import { tessellateBrep, type BrepMesh } from '@barocss/cad/plugin';
+import { triangleBvh } from '@barocss/cad/plugin';
 import {
   JOINERY_OVERSHOOT,
   add,

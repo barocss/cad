@@ -6,13 +6,19 @@ import * as apiSubpath from '../dist/api/index.js';
 import * as brepSubpath from '../dist/brep/index.js';
 import * as ioSubpath from '../dist/io/index.js';
 import * as meshSubpath from '../dist/mesh/index.js';
+import * as pluginSubpath from '../dist/plugin/index.js';
+import * as workerSubpath from '../dist/worker/index.js';
 
 test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './internal/part-kernel', './io', './mesh']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './internal/part-kernel', './io', './mesh']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './io', './mesh', './plugin', './worker']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './io', './mesh', './plugin', './worker']);
 
   assert.equal(typeof apiSubpath.part, 'function');
+  assert.equal(typeof pluginSubpath.definePartOperation, 'function');
+  assert.equal(typeof pluginSubpath.PartOperationRegistry.register, 'function');
+  assert.equal(typeof pluginSubpath.kernelDiagnosticOf, 'function');
+  assert.equal(typeof workerSubpath.createCadWorkerClient, 'function');
   assert.equal(typeof brepSubpath.queryFaceEditCapabilities, 'function');
   assert.equal(typeof brepSubpath.applyExactSemicylinderFaceEdit, 'function');
   assert.equal(typeof brepSubpath.queryClosedLShellWallLimit, 'function');

@@ -1,28 +1,28 @@
 // R5.3 (D227): the part model's frame and weldment features — members, frames, gussets, end caps and weld beads —
 // moved out of part-model.ts's operation() as they were there. Since D361 the frame helpers live here too; they call part-model's
 // `boolean` and its other values through a function-level import (the Boolean stays in part-model.ts, where `frk-6-ordered-trim.test`'s coverage trap observes it).
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
 import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type WeldmentSeam } from './frame-weldment.js';
 import { buildFrameBasePlate, type FrameBasePlateBoltPattern } from './frame-base-plate.js';
 import { buildFrameLugSolids, type FrameLugStyle } from './frame-lug.js';
 import { buildFrameClampSolid, type FrameClampStyle } from './frame-clamp.js';
 import { buildFrameSplicePlate, type FrameSpliceBoltRows } from './frame-splice.js';
 import { buildFrameCornerBracket, type FrameCornerBracketGussetStyle } from './frame-corner-bracket.js';
-import { resolveEnclosureFaceFrame } from '@barocss/cad/internal/part-kernel';
-import { BrepError, checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
-import { curveTolerance, locateInRegion, type CurveSegment2, type XY } from '@barocss/cad/internal/part-kernel';
+import { resolveEnclosureFaceFrame } from '@barocss/cad/plugin';
+import { BrepError, checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
+import { curveTolerance, locateInRegion, type CurveSegment2, type XY } from '@barocss/cad/plugin';
 import { FRAME_ANCHORS, anchorPoint, frameSection, isFrameSectionError, loopBox, type FrameAnchor, type FrameEndReport, type FrameMemberReport, type FrameNotchReport, type FrameSectionSpec } from './frame-section.js';
-import { brepMassProperties, combineMassProperties, prismaticMassProperties, type MassProperties } from '@barocss/cad/internal/part-kernel';
-import { type Point } from '@barocss/cad/internal/part-kernel';
-import { buildProfileLoop, type ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { revolveMassProperties, revolveProfile, type RevolveInput } from '@barocss/cad/internal/part-kernel';
+import { brepMassProperties, combineMassProperties, prismaticMassProperties, type MassProperties } from '@barocss/cad/plugin';
+import { type Point } from '@barocss/cad/plugin';
+import { buildProfileLoop, type ProfileSegmentInput } from '@barocss/cad/plugin';
+import { revolveMassProperties, revolveProfile, type RevolveInput } from '@barocss/cad/plugin';
 import { lookupSection, sectionTableProblem, type SectionTable } from './section-table.js';
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { glueAtSharedFace } from '@barocss/cad/internal/part-kernel';
-import { CadPartError, isRecord, CadPartLimits, moveAll, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid } from '@barocss/cad/internal/part-kernel';
-import type { CadPartDim, Solid, CadPartPoint3, Part, Result, CadPartFeature, Tools } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { glueAtSharedFace } from '@barocss/cad/plugin';
+import { CadPartError, isRecord, CadPartLimits, moveAll, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid } from '@barocss/cad/plugin';
+import type { CadPartDim, Solid, CadPartPoint3, Part, Result, CadPartFeature, Tools } from '@barocss/cad/plugin';
 import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, sideContact, type GussetArm, type MemberPlace, type MemberShape } from './part-frame-geometry.js';
 import { endBead, endpointContext, gussetBead, isEndpointBead, planEndpointBeads, type EndpointBead } from './part-frame-beads.js';
 export { boxCorners, endName, endpointContext, gussetSide, isEndpointBead, MEMBER_MIN_MM, placedSolid, planEndpointBeads, sectionPoint, type EndpointBead, type MemberPlace };

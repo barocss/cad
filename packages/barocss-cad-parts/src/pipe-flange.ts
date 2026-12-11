@@ -2,13 +2,13 @@
 //
 // Builds an exact analytical revolved flange body (main disc, optional raised sealing face,
 // cylindrical slip-on hub or tapered conical weld-neck, and exact cylindrical PCD bolt holes).
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { revolveProfile } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { revolveProfile } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 
 export type PipeFlangeStyle = 'slip-on' | 'weld-neck' | 'blind';
 

@@ -43,7 +43,7 @@ export {
   type FlatPatternDxfOptions,
 } from './sheet-flat.js';
 
-export { flatPatternOf } from '@barocss/cad/internal/part-kernel';
+export { flatPatternOf } from '@barocss/cad/plugin';
 
 export type { DogboneStyle } from './joinery-dogbone.js';
 

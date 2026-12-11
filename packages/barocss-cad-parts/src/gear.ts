@@ -17,10 +17,10 @@
 // as it rolls on the pitch circle: its flat tip gives the root circle, its tip round (radius ρ, 0.38 m by default) the
 // fillet, the envelope of the round in closed form (D129), up to where it meets the involute — tangentially at the form
 // circle, or, when the gear is undercut, where it crosses it (the involute below is cut away).
-import { buildBrep, lineCurve, type Brep, type BrepFaceInput } from '@barocss/cad/internal/part-kernel';
-import { assignBrepEdgeNames } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput } from '@barocss/cad/plugin';
+import { assignBrepEdgeNames } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type GearDiagnosticCode = 'INVALID_INPUT' | 'UNSUPPORTED_PROFILE_SHIFT' | 'UNSUPPORTED_GEAR_KIND' | 'PROFILE_BUDGET_EXCEEDED' | 'SELF_INTERSECTION' | 'ROOT_TRANSITION_UNVALIDATED' | 'BORE_INTERSECTION' | 'MATE_INCOMPATIBLE' | 'UNDERCUT' | 'INVOLUTE_INTERFERENCE' | 'TROCHOID_INTERFERENCE' | 'TRIMMING_INTERFERENCE' | 'RIM_INTERSECTION' | 'IDEAL_MODEL';
 export interface GearDiagnostic { readonly code: GearDiagnosticCode; readonly severity: 'error' | 'warning'; readonly message: string }

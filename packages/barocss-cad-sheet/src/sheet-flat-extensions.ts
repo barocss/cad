@@ -2,10 +2,10 @@
 // - Swept curved path flange unfolding (toroidal bends + cylindrical/conical legs -> curved FlatBend + annular FlatLoop)
 // - Formed stiffening bead handling (suppress internal non-pierced hole loops, project centerlines/outlines -> FlatFormFeature)
 // - DXF layer/entity augmentation (ARC bends + FORM_UP / FORM_DOWN / FORM_NOTES when forms exist)
-import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2, type XY } from '@barocss/cad/internal/part-kernel';
-import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { add } from '@barocss/cad/internal/part-kernel';
+import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2, type XY } from '@barocss/cad/plugin';
+import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
+import { add } from '@barocss/cad/plugin';
 import {
   bendAllowance,
   bendTableProblem,

@@ -3,7 +3,7 @@
 import type { Curve, Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
 import { sweepSolid } from '@barocss/cad';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface LraBendRow {
   /** 1-based bend index. */

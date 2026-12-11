@@ -2,7 +2,7 @@
 // keyways, shafts, springs, drives, cams and threads — moved out of part-model.ts's operation() as they were there. The
 // dispatcher calls `machineOperation` for those kinds.
 import { type BearingCode, isBearingError, type BearingFitClasses, type BearingRow, bearingRowProblem, seatedBearing } from './bearing.js';
-import { type Brep } from '@barocss/cad/internal/part-kernel';
+import { type Brep } from '@barocss/cad/plugin';
 import { type CamCode, isCamError, type CamLaw, type CamReport, type CamSpec, discCam } from './cam.js';
 import { type ConnectorCode, isConnectorError, type ConnectorRow, connectorBody, connectorOpening } from './connector.js';
 import { type DriveCode, isDriveError, type DriveRow, beltBand, couplingEnvelope, pulley, sprocket } from './drive.js';
@@ -11,7 +11,7 @@ import { type GlandCode, isGlandError, type GlandRanges, type ORingRow, glandCut
 import { type HookedSpringReport, type HookedSpringSpec, type SpringDiagnosticCode, isSpringError, type SpringReport, type SpringSpec, compressionSpring, hookedSpring, springDimensions } from './spring.js';
 import { type KeyFitClasses, type KeywayReport, type ShaftPartCode, isShaftPartError, keySolid, keywayCut, pinSolid, ringSolid } from './shaft-parts.js';
 import { type ShaftDiagnosticCode, isShaftError, type ShaftSpec, shaftSolid } from './shaft.js';
-import { type XY } from '@barocss/cad/internal/part-kernel';
+import { type XY } from '@barocss/cad/plugin';
 import { buildLobedKnob, type KnobPocketSide } from './lobed-knob.js';
 import { buildPipeFlange, type PipeFlangeStyle } from './pipe-flange.js';
 import { buildRatchetWheel, type RatchetHand } from './ratchet-wheel.js';
@@ -27,8 +27,8 @@ import { buildJawCoupling } from './jaw-coupling.js';
 import { buildPillowBlock } from './pillow-block.js';
 import { buildWingNut } from './wing-nut.js';
 import { buildRodEnd, type RodEndShankStyle } from './rod-end.js';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/plugin';
 
 /** Shaft diagnostics as the part model's codes (the shaft's own code kept in the message). */
 const SHAFT_CODES: Record<ShaftDiagnosticCode, CadPartErrorCode> = { INVALID_INPUT: 'INPUT', SHAFT_STEPS: 'INPUT', KEYSEAT_DIMENSIONS: 'GEOMETRY', GROOVE_DIMENSIONS: 'GEOMETRY', HOLE_DIMENSIONS: 'GEOMETRY' };

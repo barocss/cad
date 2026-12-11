@@ -3,11 +3,11 @@
 // holes, shaft bushings, or wire pass-throughs) on any planar sheet-metal skin face via exact
 // analytical B-rep topological surgery (`applyBrepSurgery`), producing a strict watertight
 // 2-manifold solid (`checkBrep({ strict: true })`).
-import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/internal/part-kernel';
-import type { AnalyticSurfaceDescriptor } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import { add, scale, unit } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
+import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/plugin';
+import type { AnalyticSurfaceDescriptor } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import { add, scale, unit } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,

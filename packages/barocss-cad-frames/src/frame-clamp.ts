@@ -3,18 +3,18 @@
 // Builds exact watertight analytical B-rep DIN 3567-style bolted U-strap and P-clip clamps with
 // coaxial cylindrical tube arches, flat mounting ears, and perpendicular anchor bolt clearance holes
 // placed flush on any planar frame member face or base plate.
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
 import {
   frameAffine,
   type EnclosureFaceFrame,
   type EnclosureFail,
-} from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 
 export type FrameClampStyle = 'u-strap' | 'p-clip';
 

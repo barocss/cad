@@ -9,20 +9,20 @@ import {
   type BrepEdge,
   type BrepFace,
   type BrepVertex,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import {
   analyticCone,
   analyticCylinder,
   analyticPlane,
   analyticTorus,
   type AnalyticSurfaceDescriptor,
-} from '@barocss/cad/internal/part-kernel';
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
-import type { CurveSegment2, XY } from '@barocss/cad/internal/part-kernel';
-import { baseName } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import { faceGeometry } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
+import type { CurveSegment2, XY } from '@barocss/cad/plugin';
+import { baseName } from '@barocss/cad/plugin';
 
 export type PathSeg2D =
   | {
@@ -478,7 +478,7 @@ export interface BrepSurgery {
   readonly addedFaces: readonly {
     readonly id: string;
     readonly name?: string;
-    readonly surface: Surface | import('@barocss/cad/internal/part-kernel').FacetPatch;
+    readonly surface: Surface | import('@barocss/cad/plugin').FacetPatch;
     readonly sense: 'forward' | 'reversed';
     readonly analytic?: AnalyticSurfaceDescriptor;
     readonly loops: readonly { readonly kind: 'outer' | 'inner'; readonly uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed' }[] }[];
@@ -499,7 +499,7 @@ export function applyBrepSurgery(s: BrepSurgery): Brep {
   const faces: {
     readonly id: string;
     readonly name?: string;
-    readonly surface: Surface | import('@barocss/cad/internal/part-kernel').FacetPatch;
+    readonly surface: Surface | import('@barocss/cad/plugin').FacetPatch;
     readonly sense: 'forward' | 'reversed';
     readonly analytic?: AnalyticSurfaceDescriptor;
     readonly loops: readonly { readonly kind: 'outer' | 'inner'; readonly uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed' }[] }[];

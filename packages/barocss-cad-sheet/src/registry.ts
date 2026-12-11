@@ -2,7 +2,7 @@
 import {
   registerKernelPartOperation,
   registerSheetFlatPatternProvider,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import { flatPattern, isFlatPatternError } from './sheet-flat.js';
 import { joineryOperation } from './part-joinery.js';
 import { sheetOperation } from './part-sheet.js';

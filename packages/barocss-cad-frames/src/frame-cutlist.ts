@@ -1,9 +1,9 @@
-import type { Brep } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
 import type { FrameEndReport, FrameMemberReport } from './frame-section.js';
-import { curveDomain, evaluateCurve } from '@barocss/cad/internal/part-kernel';
-import { dot } from '@barocss/cad/internal/part-kernel';
-import { KernelError } from '@barocss/cad/internal/part-kernel';
-import { massPropertiesOf, type CadPartOutput } from '@barocss/cad/internal/part-kernel';
+import { curveDomain, evaluateCurve } from '@barocss/cad/plugin';
+import { dot } from '@barocss/cad/plugin';
+import { KernelError } from '@barocss/cad/plugin';
+import { massPropertiesOf, type CadPartOutput } from '@barocss/cad/plugin';
 
 // FR4a (D127): a frame's cut list. Each member as a piece to cut — its axis length (the centroidal line between its two
 // end planes, in closed form where both ends are planes; else its volume over its section's area), its long point (its

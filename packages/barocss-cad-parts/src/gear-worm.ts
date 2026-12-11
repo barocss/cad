@@ -19,8 +19,8 @@
 // crossed helical pair at 90° with a ZI worm (point contact), conjugate to a ZA worm in the mid-plane only. The pair is
 // checked by sections square to the wheel's axis: the wheel's transverse profile there, the worm's thread cut by the
 // same plane (each section point of the worm's transverse outline carried to where its helix crosses the plane).
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Curve, Point } from '@barocss/cad/plugin';
 import { gearError, inv, arcCurve, reversed, lineCurve, safeId, bezierKnots, flankPoles, flankDeviation, extrudedProfile, twistDeviation, exactProfile, spurGearDimensions, segmentsCross, pointSegment, type GearDiagnostic, type SpurGearSpec, type ProfileTwist } from './gear.js';
 
 /** Version 0 of a cylindrical worm's inputs (lengths in mm). */

@@ -3,10 +3,10 @@
 // Builds an exact watertight analytical B-rep ratchet wheel with configurable tooth count,
 // tooth depth, tip land, pawl-catching rake angle, CW/CCW hand, optional coaxial mounting hub,
 // and optional keyed shaft bore.
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
 
 export type RatchetHand = 'ccw' | 'cw';
 

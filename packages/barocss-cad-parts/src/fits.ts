@@ -17,12 +17,12 @@
 //   axes over that overlap and intersected by the analytic Boolean (D139 S0's construction). A clearance fit whose
 //   bodies overlap at MMC — the shaft off the hole's axis by more than the clearance — is contradicted by the geometry:
 //   an error (FIT_PAIR), with the overlap.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { brepMassProperties } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry } from '@barocss/cad/plugin';
+import { brepMassProperties } from '@barocss/cad/plugin';
 import { extrudeSketchBrep } from './machine-primitives.js';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { KernelError } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import { KernelError } from '@barocss/cad/plugin';
 
 export type FitErrorCode = 'FIT_TABLE' | 'FIT_TABLE_MISS' | 'FIT_FACE' | 'FIT_PAIR';
 export class FitError extends KernelError {

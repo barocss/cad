@@ -22,13 +22,13 @@
 //   offsets of the path at ±t/2, whose area between is L·t (each offset's length differs from L by πt).
 // - A coupling: the row's envelope, a sleeve of its outside Ø and length with its two bores (stepped at the row's depth),
 //   revolved; a bought item, its report carrying `bought` with the row's part number and supplier.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Curve, Point } from '@barocss/cad/plugin';
 import { arcCurve, extrudedProfile, lineCurve, reversed } from './gear.js';
-import { evaluateCurve } from '@barocss/cad/internal/part-kernel';
+import { evaluateCurve } from '@barocss/cad/plugin';
 import { revolveSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { transformBrep } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type DriveCode = 'INVALID_INPUT' | 'UNSUPPORTED_TOOTH_FORM' | 'TOOTH_FORM' | 'BELT_GEOMETRY';
 /** This module's refusal (R7.3a batch 2: the DriveError class folded, D279): a BarocssError, `details.source` 'drive'. */

@@ -8,7 +8,7 @@ import { tessellateBrep } from '@barocss/cad';
 import { sweepSolid } from '@barocss/cad';
 import { nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
 import { curveDomain, curveEvaluator } from '@barocss/cad';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface HarnessConductorSpec {
   readonly name?: string;

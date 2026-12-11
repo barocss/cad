@@ -11,8 +11,8 @@
 // the root, the hob crest's R_h = r1 + 1.25 m_x): rational, exact. The flanks and fillets are fitted bicubic Hermite
 // patches over (the section's parameter, z), their distance from the exact section measured in each plane (z is exact
 // along them); past the budget — never a looser tolerance — the wheel is refused, the measured deviation said.
-import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
+import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
 import { gearError, safeId, bezierKnots, arcCurve, pointSegment, type GearDiagnostic } from './gear.js';
 import { wormDimensions, wormOutline, wormSection, planeClearance, type WormSpec, type WormDimensions, type PlacedWorm } from './gear-worm.js';
 

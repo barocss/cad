@@ -7,7 +7,7 @@ import type { Brep } from '@barocss/cad';
 import { tessellateBrep } from '@barocss/cad';
 import { brepMassProperties } from '@barocss/cad';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface AssemblyBodyTransform {
   readonly rotation?: readonly number[];

@@ -2,8 +2,8 @@ import { type JoineryOps } from './joinery.js';
 import { executeTabAndSlot } from './joinery-tab-slot.js';
 import { executeFingerJoint } from './joinery-finger.js';
 import { executeDogbone, type DogboneStyle } from './joinery-dogbone.js';
-import type { CadPartDim, CadPartFeature, Part, Result, Tools } from '@barocss/cad/internal/part-kernel';
-import { affine, boolean, brepOf, empty, exactVolume } from '@barocss/cad/internal/part-kernel';
+import type { CadPartDim, CadPartFeature, Part, Result, Tools } from '@barocss/cad/plugin';
+import { affine, boolean, brepOf, empty, exactVolume } from '@barocss/cad/plugin';
 
 const JOINERY_OPS: JoineryOps = { boolean, brepOf, empty, exactVolume, affine };
 
