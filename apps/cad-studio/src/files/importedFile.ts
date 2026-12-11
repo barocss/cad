@@ -182,13 +182,28 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         }
         return;
       }
-      // An IGES file adds its curves and surfaces as direct geometry too, saying what came in and what IGES does not carry.
+      // An IGES file adds its curves, surfaces, trimmed faces, and MSBO solid shells as direct geometry (mm).
       if (/\.(igs|iges)$/i.test(file.name)) {
         const module = await loadDirect(); if (!ownership.isCurrent()) return;
         const source = await file.text(); if (!ownership.isCurrent()) return;
         const r = module.importIGESFile(doc.direct ?? emptyDirect(), source, file.name.replace(/\.(igs|iges)$/i, ''));
         if (!commitDirect(r.direct, r.direct.objects.slice((doc.direct?.objects.length ?? 0)).map(o => o.id))) return;
-        setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '', documentOpen: true });
+        const gen = r.generalReport;
+        let hint: string;
+        if (gen) {
+          const extras: string[] = [];
+          if (gen.trimmedFaces.length > 0) extras.push(`${gen.trimmedFaces.length} trimmed face${gen.trimmedFaces.length === 1 ? '' : 's'}`);
+          if (gen.solids.length > 0) extras.push(`${gen.solids.length} MSBO solid${gen.solids.length === 1 ? '' : 's'}`);
+          const skipped = Object.entries(gen.skippedEntities);
+          const skippedNote = skipped.length
+            ? ` Skipped unsupported types: ${skipped.map(([t, n]) => `Type ${t} (×${n})`).join(', ')}.`
+            : '';
+          const unitNote = gen.units !== 'mm' ? `scaled from ${gen.units} to mm` : 'in mm';
+          hint = `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'}${extras.length ? ` (${extras.join(', ')})` : ''} added as Direct geometry, ${unitNote}.${skippedNote}`;
+        } else {
+          hint = `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm.`;
+        }
+        setToast({ title: 'IGES opened', hint, detail: '', documentOpen: true });
         fitLater();
         return;
       }

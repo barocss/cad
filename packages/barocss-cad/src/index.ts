@@ -356,6 +356,8 @@ export type { SourceSurfaceDegreeReductionRequest, SourceSurfaceDegreeReductionR
 
 export { importIGES, validateIGESImport, IGESImportError, IGESImportDiagnosticCode } from './io/iges-import.js';
 export type { IGESImportOptions, IGESImportEntity, IGESImportReport, IGESImportResult } from './io/iges-import.js';
+export { importGeneralIGES, igesGeneralError, isIGESGeneralError, IGES_GENERAL_IMPORTER_VERSION } from './io/iges-general-import.js';
+export type { IGESGeneralErrorCode, IGESLengthUnit, IGESGeneralImportOptions, IGESGeneralWarning, IGESTrimLoopUv, IGESTrimmedFace, IGESTopologySolid, IGESGeneralImportResult } from './io/iges-general-import.js';
 
 export { buildSourceLineWidthFace, validateSourceLineWidthFace, SourceLineWidthFaceError, SourceLineWidthFaceDiagnosticCode } from './nurbs/source-wide/source-line-width-face.js';
 export type { SourceLineWidthFaceRequest, SourceLineWidthFaceOptions, SourceLineWidthFaceReport, SourceLineWidthFaceResult } from './nurbs/source-wide/source-line-width-face.js';

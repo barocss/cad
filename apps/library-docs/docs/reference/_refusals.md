@@ -542,7 +542,7 @@
 | `[HOLE_SIZE]` | `app` | The counterbore must be wider than the hole. |
 | `[ID_CLASH]` | `versions` | both branches added a different … item “…” |
 | `[IGES_EXPORT]` | `engine` | There are no visible curves or surfaces to export. |
-| `[IGES_READ]` | `engine` | This IGES file cannot be read (…): only untransformed NURBS curves and surfaces (entities 126 and 128) in mm, at most 16, are read so far. … |
+| `[IGES_READ]` | `engine` | This IGES file cannot be read: no supported curves, surfaces, trimmed faces, or MSBO solid faces were found. |
 | `[INPUT_CHOICE]` | `assembly` | …: … is not one of its choices |
 | `[INPUT_CONFLICT]` | `assembly` | … is driven by … and …: one input a target |
 | `[INPUT_DEFAULT]` | `assembly` | …: the master is the default variant |

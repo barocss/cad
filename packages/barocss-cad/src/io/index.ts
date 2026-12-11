@@ -67,6 +67,20 @@ export {
   type IGESImportResult,
 } from './iges-import.js';
 export {
+  importGeneralIGES,
+  igesGeneralError,
+  isIGESGeneralError,
+  IGES_GENERAL_IMPORTER_VERSION,
+  type IGESGeneralErrorCode,
+  type IGESLengthUnit,
+  type IGESGeneralImportOptions,
+  type IGESGeneralWarning,
+  type IGESTrimLoopUv,
+  type IGESTrimmedFace,
+  type IGESTopologySolid,
+  type IGESGeneralImportResult,
+} from './iges-general-import.js';
+export {
   encodeBinaryStl,
   encodeAsciiStl,
   encodeNamedFaceAsciiStl,

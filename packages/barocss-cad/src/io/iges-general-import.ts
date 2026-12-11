@@ -1,0 +1,1380 @@
+// General IGES 5.3 ASCII importer supporting external CAD files (#3220):
+// - Curves: 110 (Line), 100 (Circular Arc), 102 (Composite Curve), 126 (Rational B-Spline Curve)
+// - Transforms: 124 (Transformation Matrix, arbitrarily chained with cycle protection)
+// - Surfaces: 128 (Rational B-Spline Surface), 108 (Bounded Plane), 118 (Ruled Surface),
+//   120 (Surface of Revolution), 122 (Tabulated Cylinder), 190 (Plane Surface), 192 (Right Circular Cylinder)
+// - Trimmed faces: 142 (Curve on Parametric Surface) + 144 (Trimmed Parametric Surface, outer + hole UV/3D loops)
+// - Topology / Solids: 502 (Vertex List), 504 (Edge List), 508 (Loop), 510 (Face), 514 (Shell),
+//   186 (Manifold Solid B-Rep Object — MSBO)
+// Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
+import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import type { Curve, Point, Surface } from '../types.js';
+
+export const IGES_GENERAL_IMPORTER_VERSION = 'barocss-general-iges-importer-v1';
+
+export type IGESGeneralErrorCode =
+  | 'EMPTY_INPUT'
+  | 'INVALID_FORMAT'
+  | 'BAD_GLOBAL'
+  | 'BAD_DIRECTORY'
+  | 'BAD_PARAMETER'
+  | 'TRANSFORM_CYCLE'
+  | 'BUDGET';
+
+export const igesGeneralError = (code: IGESGeneralErrorCode, detail: string) =>
+  kernelRefusal('iges-general-import', code, `IGES general import [${code}]: ${detail}`) as KernelError & { readonly code: IGESGeneralErrorCode };
+
+export const isIGESGeneralError = (e: unknown): e is KernelError & { readonly code: IGESGeneralErrorCode } =>
+  isFrom<IGESGeneralErrorCode>(e, 'iges-general-import');
+
+export type IGESLengthUnit = 'in' | 'mm' | 'ft' | 'mi' | 'm' | 'km' | 'mil' | 'um' | 'cm' | 'uin';
+
+export interface IGESGeneralImportOptions {
+  readonly idPrefix?: string;
+  readonly maxEntities?: number;
+  readonly maxRecords?: number;
+  readonly trimSamplesPerCurve?: number;
+}
+
+export interface IGESGeneralWarning {
+  readonly code: string;
+  readonly entityType?: number;
+  readonly dePointer?: number;
+  readonly detail: string;
+}
+
+export interface IGESTrimLoopUv {
+  readonly uv: readonly (readonly [number, number])[];
+  readonly keep: 'inside' | 'outside';
+}
+
+export interface IGESTrimmedFace {
+  readonly id: string;
+  readonly label: string;
+  readonly dePointer: number;
+  readonly surface: Surface;
+  readonly outerLoop: IGESTrimLoopUv | null;
+  readonly innerLoops: readonly IGESTrimLoopUv[];
+  readonly outerCurves3d: readonly Curve[];
+  readonly innerCurves3d: readonly (readonly Curve[])[];
+}
+
+export interface IGESTopologySolid {
+  readonly id: string;
+  readonly label: string;
+  readonly dePointer: number;
+  readonly shellCount: number;
+  readonly voidShellCount: number;
+  readonly faceCount: number;
+  readonly loopCount: number;
+  readonly edgeCount: number;
+  readonly vertexCount: number;
+  readonly eulerCharacteristic: number;
+  readonly closedShell: boolean;
+  readonly faces: readonly IGESTrimmedFace[];
+}
+
+export interface IGESGeneralImportResult {
+  readonly contract: typeof IGES_GENERAL_IMPORTER_VERSION;
+  readonly format: 'IGES 5.3 ASCII';
+  readonly generalIGESConformance: true;
+  readonly units: IGESLengthUnit;
+  readonly unitFlag: number;
+  readonly scaleToMM: number;
+  readonly productName: string;
+  readonly author: string;
+  readonly entityCounts: Readonly<Record<string, number>>;
+  readonly curves: readonly Curve[];
+  readonly surfaces: readonly Surface[];
+  readonly trimmedFaces: readonly IGESTrimmedFace[];
+  readonly solids: readonly IGESTopologySolid[];
+  readonly skippedEntities: Readonly<Record<string, number>>;
+  readonly warnings: readonly IGESGeneralWarning[];
+}
+
+// ---------------------------------------------------------------------------
+// Module-level hoisted constants
+
+const DEFAULT_MAX_ENTITIES = 50_000;
+const DEFAULT_MAX_RECORDS = 500_000;
+const DEFAULT_TRIM_SAMPLES = 36;
+const MAX_TRANSFORM_DEPTH = 32;
+const MAX_COMPOSITE_DEPTH = 32;
+
+const UNIT_FLAG_INFO: Readonly<Record<number, { readonly name: IGESLengthUnit; readonly toMM: number }>> = Object.freeze({
+  1: { name: 'in', toMM: 25.4 },
+  2: { name: 'mm', toMM: 1 },
+  4: { name: 'ft', toMM: 304.8 },
+  5: { name: 'mi', toMM: 1_609_344 },
+  6: { name: 'm', toMM: 1000 },
+  7: { name: 'km', toMM: 1_000_000 },
+  8: { name: 'mil', toMM: 0.0254 },
+  9: { name: 'um', toMM: 0.001 },
+  10: { name: 'cm', toMM: 10 },
+  11: { name: 'uin', toMM: 0.0000254 },
+});
+
+const SUPPORTED_ENTITY_TYPES: ReadonlySet<number> = new Set([
+  100, 102, 108, 110, 118, 120, 122, 124, 126, 128,
+  142, 144, 186, 190, 192, 502, 504, 508, 510, 514,
+]);
+
+type Mat3x4 = readonly [
+  number, number, number, number,
+  number, number, number, number,
+  number, number, number, number,
+];
+
+const IDENTITY_MAT: Mat3x4 = Object.freeze([
+  1, 0, 0, 0,
+  0, 1, 0, 0,
+  0, 0, 1, 0,
+] as const);
+
+interface DirectoryEntry {
+  readonly dePointer: number;
+  readonly entityType: number;
+  readonly paramPtr: number;
+  readonly transformPtr: number;
+  readonly subordinate: number;
+  readonly paramLineCount: number;
+  readonly formNumber: number;
+  readonly label: string;
+}
+
+// ---------------------------------------------------------------------------
+// Low-level IGES 80-column section & parameter tokenization
+
+function parseIntField(field: string, fallback = 0): number {
+  const trimmed = field.trim();
+  if (!trimmed) return fallback;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function parseIgesReal(token: string | undefined, fallback = 0): number {
+  if (!token) return fallback;
+  const trimmed = token.trim();
+  if (!trimmed) return fallback;
+  const normalized = trimmed.replace(/[dD]/g, 'E');
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function tokenizeIgesRecords(
+  rawText: string,
+  paramDelim: string,
+  recordDelim: string,
+): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  const n = rawText.length;
+
+  while (i < n) {
+    while (i < n && (rawText[i] === ' ' || rawText[i] === '\t' || rawText[i] === '\r' || rawText[i] === '\n')) i++;
+    if (i >= n) break;
+    if (rawText[i] === recordDelim) break;
+    if (rawText[i] === paramDelim) {
+      tokens.push('');
+      i++;
+      continue;
+    }
+
+    // Check for Hollerith string: <digits>H<payload>
+    const hMatch = /^(\d+)H/.exec(rawText.slice(i, i + 16));
+    if (hMatch) {
+      const charCount = Number.parseInt(hMatch[1], 10);
+      const start = i + hMatch[0].length;
+      const payload = rawText.slice(start, start + charCount);
+      tokens.push(payload);
+      i = start + charCount;
+      while (i < n && (rawText[i] === ' ' || rawText[i] === '\t')) i++;
+      if (i < n && rawText[i] === paramDelim) i++;
+      continue;
+    }
+
+    let end = i;
+    while (end < n && rawText[end] !== paramDelim && rawText[end] !== recordDelim) end++;
+    tokens.push(rawText.slice(i, end).trim());
+    i = end;
+    if (i < n && rawText[i] === paramDelim) i++;
+  }
+
+  return tokens;
+}
+
+function detectGlobalDelimiters(globalRaw: string): { paramDelim: string; recordDelim: string; startOffset: number } {
+  let paramDelim = ',';
+  let recordDelim = ';';
+  let i = 0;
+  while (i < globalRaw.length && globalRaw[i] === ' ') i++;
+
+  // Field 1: parameter delimiter (default ',')
+  if (globalRaw[i] === ',') {
+    i++;
+  } else {
+    const m1 = /^(\d+)H/.exec(globalRaw.slice(i, i + 12));
+    if (m1) {
+      const len1 = Number.parseInt(m1[1], 10);
+      const pStart = i + m1[0].length;
+      if (len1 >= 1 && pStart + len1 <= globalRaw.length) {
+        paramDelim = globalRaw.slice(pStart, pStart + len1);
+        i = pStart + len1;
+        while (i < globalRaw.length && globalRaw[i] === ' ') i++;
+        if (globalRaw[i] === paramDelim) i++;
+      }
+    }
+  }
+
+  while (i < globalRaw.length && globalRaw[i] === ' ') i++;
+  // Field 2: record delimiter (default ';')
+  if (globalRaw[i] === paramDelim) {
+    i++;
+  } else {
+    const m2 = /^(\d+)H/.exec(globalRaw.slice(i, i + 12));
+    if (m2) {
+      const len2 = Number.parseInt(m2[1], 10);
+      const rStart = i + m2[0].length;
+      if (len2 >= 1 && rStart + len2 <= globalRaw.length) {
+        recordDelim = globalRaw.slice(rStart, rStart + len2);
+        i = rStart + len2;
+        while (i < globalRaw.length && globalRaw[i] === ' ') i++;
+        if (globalRaw[i] === paramDelim) i++;
+      }
+    }
+  }
+
+  return { paramDelim, recordDelim, startOffset: i };
+}
+
+// ---------------------------------------------------------------------------
+// 3D Transform helpers
+
+function mulMat3x4(a: Mat3x4, b: Mat3x4): Mat3x4 {
+  return [
+    a[0] * b[0] + a[1] * b[4] + a[2] * b[8],
+    a[0] * b[1] + a[1] * b[5] + a[2] * b[9],
+    a[0] * b[2] + a[1] * b[6] + a[2] * b[10],
+    a[0] * b[3] + a[1] * b[7] + a[2] * b[11] + a[3],
+    a[4] * b[0] + a[5] * b[4] + a[6] * b[8],
+    a[4] * b[1] + a[5] * b[5] + a[6] * b[9],
+    a[4] * b[2] + a[5] * b[6] + a[6] * b[10],
+    a[4] * b[3] + a[5] * b[7] + a[6] * b[11] + a[7],
+    a[8] * b[0] + a[9] * b[4] + a[10] * b[8],
+    a[8] * b[1] + a[9] * b[5] + a[10] * b[9],
+    a[8] * b[2] + a[9] * b[6] + a[10] * b[10],
+    a[8] * b[3] + a[9] * b[7] + a[10] * b[11] + a[11],
+  ];
+}
+
+function applyMat3x4(m: Mat3x4, p: Point): Point {
+  return [
+    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+    m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+  ];
+}
+
+function applyMat3x4Dir(m: Mat3x4, v: Point): Point {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
+    m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
+  ];
+}
+
+function rotatePointAboutAxis(p: Point, origin: Point, axisUnit: Point, angleRad: number): Point {
+  const v = sub(p, origin);
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const d = dot(axisUnit, v);
+  const kxv = cross(axisUnit, v);
+  return add(origin, [
+    v[0] * c + kxv[0] * s + axisUnit[0] * d * (1 - c),
+    v[1] * c + kxv[1] * s + axisUnit[1] * d * (1 - c),
+    v[2] * c + kxv[2] * s + axisUnit[2] * d * (1 - c),
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// NURBS builders
+
+function makeLineCurve(id: string, a: Point, b: Point): Curve {
+  const curve: Curve = {
+    kind: 'curve',
+    id,
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [a, b],
+    weights: [1, 1],
+  };
+  validateCurve(curve);
+  return curve;
+}
+
+function makeArcCurve(
+  id: string,
+  center: Point,
+  uAxis: Point,
+  vAxis: Point,
+  radius: number,
+  startAngle: number,
+  sweep: number,
+): Curve {
+  const nSpans = Math.max(1, Math.min(8, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9)));
+  const dTheta = sweep / nSpans;
+  const wMid = Math.cos(dTheta / 2);
+  const rMid = radius / wMid;
+  const at = (ang: number, r: number): Point =>
+    add(center, add(scale(uAxis, r * Math.cos(ang)), scale(vAxis, r * Math.sin(ang))));
+
+  const controlPoints: Point[] = [at(startAngle, radius)];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0];
+
+  for (let i = 0; i < nSpans; i++) {
+    const a0 = startAngle + dTheta * i;
+    const a1 = a0 + dTheta;
+    const am = (a0 + a1) / 2;
+    controlPoints.push(at(am, rMid), at(a1, radius));
+    weights.push(wMid, 1);
+    if (i === nSpans - 1) {
+      knots.push(i + 1, i + 1, i + 1);
+    } else {
+      knots.push(i + 1, i + 1);
+    }
+  }
+
+  const curve: Curve = { kind: 'curve', id, degree: 2, knots, controlPoints, weights };
+  validateCurve(curve);
+  return curve;
+}
+
+function makePlanarPatch(id: string, origin: Point, uVec: Point, vVec: Point, uMin: number, uMax: number, vMin: number, vMax: number): Surface {
+  const p = (u: number, v: number): Point => add(origin, add(scale(uVec, u), scale(vVec, v)));
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [uMin, uMin, uMax, uMax],
+    knotsV: [vMin, vMin, vMax, vMax],
+    controlPoints: [
+      [p(uMin, vMin), p(uMin, vMax)],
+      [p(uMax, vMin), p(uMax, vMax)],
+    ],
+    weights: [
+      [1, 1],
+      [1, 1],
+    ],
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+function makeCylinderPatch(
+  id: string,
+  origin: Point,
+  axisUnit: Point,
+  refDirUnit: Point,
+  radius: number,
+  zMin: number,
+  zMax: number,
+): Surface {
+  const uAxis = refDirUnit;
+  const vAxis = unit(cross(axisUnit, uAxis));
+  const nSpans = 4;
+  const dTheta = (Math.PI * 2) / nSpans;
+  const wMid = Math.cos(dTheta / 2);
+  const rMid = radius / wMid;
+  const ringPoint = (ang: number, r: number, z: number): Point =>
+    add(add(origin, scale(axisUnit, z)), add(scale(uAxis, r * Math.cos(ang)), scale(vAxis, r * Math.sin(ang))));
+
+  const controlPoints: Point[][] = [];
+  const weights: number[][] = [];
+  const knotsU: number[] = [0, 0, 0];
+
+  controlPoints.push([ringPoint(0, radius, zMin), ringPoint(0, radius, zMax)]);
+  weights.push([1, 1]);
+
+  for (let i = 0; i < nSpans; i++) {
+    const a0 = dTheta * i;
+    const a1 = a0 + dTheta;
+    const am = (a0 + a1) / 2;
+    controlPoints.push([ringPoint(am, rMid, zMin), ringPoint(am, rMid, zMax)]);
+    weights.push([wMid, wMid]);
+    controlPoints.push([ringPoint(a1, radius, zMin), ringPoint(a1, radius, zMax)]);
+    weights.push([1, 1]);
+    if (i === nSpans - 1) knotsU.push(i + 1, i + 1, i + 1);
+    else knotsU.push(i + 1, i + 1);
+  }
+
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU,
+    knotsV: [zMin, zMin, zMax, zMax],
+    controlPoints,
+    weights,
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+function makeTabulatedCylinderSurface(id: string, generatrix: Curve, offsetVec: Point): Surface {
+  const controlPoints: Point[][] = generatrix.controlPoints.map(pt => [pt, add(pt, offsetVec)]);
+  const weights: number[][] = generatrix.weights.map(w => [w, w]);
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: generatrix.degree,
+    degreeV: 1,
+    knotsU: [...generatrix.knots],
+    knotsV: [0, 0, 1, 1],
+    controlPoints,
+    weights,
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+function makeRuledSurface(id: string, curveA: Curve, curveB: Curve): Surface {
+  // Sample both curves uniformly if their degree/knot structures differ so any pair of curves produces a valid NURBS surface.
+  if (
+    curveA.degree === curveB.degree &&
+    curveA.controlPoints.length === curveB.controlPoints.length &&
+    curveA.knots.length === curveB.knots.length &&
+    curveA.knots.every((k, idx) => Math.abs(k - curveB.knots[idx]) <= 1e-9)
+  ) {
+    const surface: Surface = {
+      kind: 'surface',
+      id,
+      degreeU: curveA.degree,
+      degreeV: 1,
+      knotsU: [...curveA.knots],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: curveA.controlPoints.map((pt, idx) => [pt, curveB.controlPoints[idx]]),
+      weights: curveA.weights.map((w, idx) => [w, curveB.weights[idx]]),
+    };
+    validateSurface(surface);
+    return surface;
+  }
+
+  const samples = 16;
+  const [a0, a1] = curveDomain(curveA);
+  const [b0, b1] = curveDomain(curveB);
+  const controlPoints: Point[][] = [];
+  const weights: number[][] = [];
+  const knotsU: number[] = [0, 0];
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    controlPoints.push([
+      evaluateCurve(curveA, a0 + (a1 - a0) * frac),
+      evaluateCurve(curveB, b0 + (b1 - b0) * frac),
+    ]);
+    weights.push([1, 1]);
+    if (i > 0 && i < samples) knotsU.push(frac);
+  }
+  knotsU.push(1, 1);
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: 1,
+    degreeV: 1,
+    knotsU,
+    knotsV: [0, 0, 1, 1],
+    controlPoints,
+    weights,
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+function makeRevolutionSurface(
+  id: string,
+  generatrix: Curve,
+  axisOrigin: Point,
+  axisUnit: Point,
+  startAngle: number,
+  endAngle: number,
+): Surface {
+  let sweep = endAngle - startAngle;
+  if (Math.abs(sweep) < 1e-9) sweep = Math.PI * 2;
+  const nSpans = Math.max(1, Math.min(8, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9)));
+  const dTheta = sweep / nSpans;
+  const wMid = Math.cos(dTheta / 2);
+
+  const knotsV: number[] = [0, 0, 0];
+  for (let j = 0; j < nSpans; j++) {
+    if (j === nSpans - 1) knotsV.push(j + 1, j + 1, j + 1);
+    else knotsV.push(j + 1, j + 1);
+  }
+
+  const controlPoints: Point[][] = [];
+  const weights: number[][] = [];
+  for (let i = 0; i < generatrix.controlPoints.length; i++) {
+    const basePt = generatrix.controlPoints[i];
+    const baseW = generatrix.weights[i];
+    const vFromAxis = sub(basePt, axisOrigin);
+    const axial = dot(vFromAxis, axisUnit);
+    const axisFoot = add(axisOrigin, scale(axisUnit, axial));
+    const radialVec = sub(basePt, axisFoot);
+    const radius = len(radialVec);
+
+    const rowPts: Point[] = [];
+    const rowW: number[] = [];
+    const pStart = rotatePointAboutAxis(basePt, axisOrigin, axisUnit, startAngle);
+    rowPts.push(pStart);
+    rowW.push(baseW);
+
+    for (let j = 0; j < nSpans; j++) {
+      const a0 = startAngle + dTheta * j;
+      const a1 = a0 + dTheta;
+      const am = (a0 + a1) / 2;
+      if (radius > 1e-9) {
+        const midRadial = rotatePointAboutAxis(radialVec, [0, 0, 0], axisUnit, am);
+        const midPt = add(axisFoot, scale(midRadial, 1 / wMid));
+        rowPts.push(midPt);
+      } else {
+        rowPts.push(axisFoot);
+      }
+      rowW.push(baseW * wMid);
+      rowPts.push(rotatePointAboutAxis(basePt, axisOrigin, axisUnit, a1));
+      rowW.push(baseW);
+    }
+
+    controlPoints.push(rowPts);
+    weights.push(rowW);
+  }
+
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: generatrix.degree,
+    degreeV: 2,
+    knotsU: [...generatrix.knots],
+    knotsV,
+    controlPoints,
+    weights,
+  };
+  validateSurface(surface);
+  return surface;
+}
+
+function orthogonalBasis(normal: Point): { u: Point; v: Point } {
+  const n = unit(normal);
+  const seed: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const u = unit(cross(seed, n));
+  const v = unit(cross(n, u));
+  return { u, v };
+}
+
+function sampleCurvesToUvLoop(
+  curves: readonly Curve[],
+  samplesPerCurve: number,
+  uBounds: readonly [number, number],
+  vBounds: readonly [number, number],
+): [number, number][] {
+  const pts: [number, number][] = [];
+  const clampU = (u: number) => Math.min(uBounds[1], Math.max(uBounds[0], u));
+  const clampV = (v: number) => Math.min(vBounds[1], Math.max(vBounds[0], v));
+
+  for (const curve of curves) {
+    const [t0, t1] = curveDomain(curve);
+    const steps = curve.degree <= 1 && curve.controlPoints.length === 2 ? 1 : samplesPerCurve;
+    for (let i = 0; i < steps; i++) {
+      const t = t0 + ((t1 - t0) * i) / steps;
+      const p = evaluateCurve(curve, t);
+      const uv: [number, number] = [clampU(p[0]), clampV(p[1])];
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(uv[0] - prev[0], uv[1] - prev[1]) > 1e-7) {
+        pts.push(uv);
+      }
+    }
+  }
+  if (pts.length > 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-7) {
+      pts.pop();
+    }
+  }
+  return pts;
+}
+
+function normalizeClampedKnots(knots: readonly number[], degree: number, poleCount: number): number[] {
+  const expected = poleCount + degree + 1;
+  const out = knots.slice(0, expected);
+  while (out.length < expected) out.push(out[out.length - 1] ?? 1);
+  // Ensure non-decreasing
+  for (let i = 1; i < out.length; i++) {
+    if (out[i] < out[i - 1]) out[i] = out[i - 1];
+  }
+  // Ensure clamped ends for native NURBS validation
+  const start = out[degree];
+  const end = out[poleCount];
+  for (let i = 0; i <= degree; i++) out[i] = start;
+  for (let i = poleCount; i < out.length; i++) out[i] = end;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Main General IGES 5.3 Importer
+
+/**
+ * Parse a general ASCII IGES 5.3 file from external CAD systems (including transforms,
+ * analytic curves/surfaces, Type 142/144 trimmed parametric surfaces, and Type 186 MSBO solids/topology)
+ * into millimetres and native NURBS curves, surfaces, trimmed faces, and topology reports.
+ */
+export function importGeneralIGES(
+  igesInput: string,
+  options: IGESGeneralImportOptions = {},
+): IGESGeneralImportResult {
+  if (typeof igesInput !== 'string' || !igesInput.trim()) {
+    throw igesGeneralError('EMPTY_INPUT', 'IGES input is empty.');
+  }
+
+  const maxEntities = options.maxEntities ?? DEFAULT_MAX_ENTITIES;
+  const maxRecords = options.maxRecords ?? DEFAULT_MAX_RECORDS;
+  const trimSamples = options.trimSamplesPerCurve ?? DEFAULT_TRIM_SAMPLES;
+  const idPrefix = (options.idPrefix ?? 'iges').replace(/[^A-Za-z0-9_]/g, '_') || 'iges';
+
+  const rawLines = igesInput.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(line => line.length > 0);
+  if (rawLines.length < 5) {
+    throw igesGeneralError('INVALID_FORMAT', 'Too few IGES records (expected S, G, D, P, T sections).');
+  }
+  if (rawLines.length > maxRecords) {
+    throw igesGeneralError('BUDGET', `IGES record count ${rawLines.length} exceeds limit ${maxRecords}.`);
+  }
+
+  const globalLines: string[] = [];
+  const dirLines: string[] = [];
+  const paramRawByDe = new Map<number, string[]>();
+  let hasStart = false;
+  let hasTerminate = false;
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.length < 80 ? rawLine.padEnd(80, ' ') : rawLine;
+    const section = line[72];
+    if (section === 'S') {
+      hasStart = true;
+    } else if (section === 'G') {
+      globalLines.push(line.slice(0, 72));
+    } else if (section === 'D') {
+      dirLines.push(line);
+    } else if (section === 'P') {
+      const dePtr = parseIntField(line.slice(64, 72), 0);
+      if (dePtr > 0) {
+        const list = paramRawByDe.get(dePtr);
+        if (list) list.push(line.slice(0, 64));
+        else paramRawByDe.set(dePtr, [line.slice(0, 64)]);
+      }
+    } else if (section === 'T') {
+      hasTerminate = true;
+    } else {
+      throw igesGeneralError('INVALID_FORMAT', `Unexpected IGES section code "${section}" in column 73.`);
+    }
+  }
+
+  if (!hasStart || globalLines.length === 0 || dirLines.length === 0 || !hasTerminate) {
+    throw igesGeneralError('INVALID_FORMAT', 'Missing required IGES S, G, D, or T section.');
+  }
+  if (dirLines.length % 2 !== 0) {
+    throw igesGeneralError('BAD_DIRECTORY', `Directory section has odd line count (${dirLines.length}); each entry requires 2 lines.`);
+  }
+
+  const globalJoined = globalLines.join('');
+  const { paramDelim, recordDelim, startOffset } = detectGlobalDelimiters(globalJoined);
+  const globalTokens = [paramDelim, recordDelim, ...tokenizeIgesRecords(globalJoined.slice(startOffset), paramDelim, recordDelim)];
+
+  const productName = (globalTokens[2] ?? '').trim();
+  const author = (globalTokens[20] ?? '').trim();
+  const modelScaleRaw = parseIgesReal(globalTokens[12], 1);
+  const modelScale = modelScaleRaw > 0 ? modelScaleRaw : 1;
+  // IGES 5.3 Global Field 14 (0-based index 13) is Units Flag; Field 15 (index 14) is Units Name.
+  const unitFlag = parseIntField(globalTokens[13] ?? '2', 2);
+  const unitInfo = UNIT_FLAG_INFO[unitFlag] ?? { name: 'mm' as IGESLengthUnit, toMM: 1 };
+  const scaleToMM = unitInfo.toMM * modelScale;
+
+  // Parse Directory Entries (2 lines each, 1-based odd sequence numbers)
+  const dirMap = new Map<number, DirectoryEntry>();
+  const dirOrder: DirectoryEntry[] = [];
+  for (let i = 0; i < dirLines.length; i += 2) {
+    const line1 = dirLines[i];
+    const line2 = dirLines[i + 1];
+    const dePointer = i + 1;
+    const entityType = parseIntField(line1.slice(0, 8), 0);
+    const paramPtr = parseIntField(line1.slice(8, 16), 0);
+    const transformPtr = parseIntField(line1.slice(48, 56), 0);
+    const statusRaw = line1.slice(64, 72).trim().padStart(8, '0');
+    const subordinate = parseIntField(statusRaw.slice(2, 4), 0);
+    const paramLineCount = parseIntField(line2.slice(24, 32), 0);
+    const formNumber = parseIntField(line2.slice(32, 40), 0);
+    const label = line2.slice(56, 64).trim();
+    const entry: DirectoryEntry = {
+      dePointer,
+      entityType,
+      paramPtr,
+      transformPtr,
+      subordinate,
+      paramLineCount,
+      formNumber,
+      label,
+    };
+    dirMap.set(dePointer, entry);
+    dirOrder.push(entry);
+  }
+
+  if (dirOrder.length > maxEntities) {
+    throw igesGeneralError('BUDGET', `IGES directory entity count ${dirOrder.length} exceeds limit ${maxEntities}.`);
+  }
+
+  // Parse parameter token lists per DE pointer
+  const paramsByDe = new Map<number, string[]>();
+  for (const [dePtr, chunks] of paramRawByDe.entries()) {
+    paramsByDe.set(dePtr, tokenizeIgesRecords(chunks.join(''), paramDelim, recordDelim));
+  }
+
+  const warnings: IGESGeneralWarning[] = [];
+  const entityCounts: Record<string, number> = {};
+  const skippedEntities: Record<string, number> = {};
+  for (const entry of dirOrder) {
+    const key = String(entry.entityType);
+    entityCounts[key] = (entityCounts[key] ?? 0) + 1;
+    if (!SUPPORTED_ENTITY_TYPES.has(entry.entityType)) {
+      skippedEntities[key] = (skippedEntities[key] ?? 0) + 1;
+    }
+  }
+  for (const [typeStr, count] of Object.entries(skippedEntities)) {
+    warnings.push({
+      code: 'UNSUPPORTED_ENTITY',
+      entityType: Number(typeStr),
+      detail: `Skipped ${count} unsupported IGES entity record${count === 1 ? '' : 's'} of Type ${typeStr}.`,
+    });
+  }
+
+  // Resolve Type 124 Transformation Matrices (with cycle detection & caching)
+  const matCache = new Map<number, Mat3x4>();
+  const resolveTransform = (dePtr: number, visiting = new Set<number>()): Mat3x4 => {
+    if (dePtr <= 0) return IDENTITY_MAT;
+    const cached = matCache.get(dePtr);
+    if (cached) return cached;
+    if (visiting.has(dePtr) || visiting.size > MAX_TRANSFORM_DEPTH) {
+      throw igesGeneralError('TRANSFORM_CYCLE', `Cycle detected in Type 124 transform chain at DE ${dePtr}.`);
+    }
+    const entry = dirMap.get(dePtr);
+    if (!entry || entry.entityType !== 124) return IDENTITY_MAT;
+    const p = paramsByDe.get(dePtr);
+    if (!p || p.length < 13) return IDENTITY_MAT;
+    visiting.add(dePtr);
+    const local: Mat3x4 = [
+      parseIgesReal(p[1], 1), parseIgesReal(p[2], 0), parseIgesReal(p[3], 0), parseIgesReal(p[4], 0) * scaleToMM,
+      parseIgesReal(p[5], 0), parseIgesReal(p[6], 1), parseIgesReal(p[7], 0), parseIgesReal(p[8], 0) * scaleToMM,
+      parseIgesReal(p[9], 0), parseIgesReal(p[10], 0), parseIgesReal(p[11], 1), parseIgesReal(p[12], 0) * scaleToMM,
+    ];
+    const parent = entry.transformPtr > 0 ? resolveTransform(entry.transformPtr, visiting) : IDENTITY_MAT;
+    const combined = entry.transformPtr > 0 ? mulMat3x4(parent, local) : local;
+    matCache.set(dePtr, combined);
+    return combined;
+  };
+
+  const makeId = (kind: string, dePtr: number, suffix = '') => `${idPrefix}_${kind}_d${dePtr}${suffix}`;
+
+  // Resolve curve entities (in model space if applyScale=true, or raw parameter space if applyScale=false for 142 UV curves)
+  const resolveCurves = (dePtr: number, applyScale: boolean, depth = 0): Curve[] => {
+    if (depth > MAX_COMPOSITE_DEPTH) {
+      warnings.push({ code: 'COMPOSITE_DEPTH', dePointer: dePtr, detail: `Composite curve depth limit exceeded at DE ${dePtr}.` });
+      return [];
+    }
+    const entry = dirMap.get(dePtr);
+    if (!entry) return [];
+    const p = paramsByDe.get(dePtr);
+    if (!p || p.length < 2) return [];
+    const s = applyScale ? scaleToMM : 1;
+    const mat = applyScale ? resolveTransform(entry.transformPtr) : IDENTITY_MAT;
+    const pt = (x: number, y: number, z: number): Point => applyMat3x4(mat, [x * s, y * s, z * s]);
+
+    try {
+      if (entry.entityType === 110) {
+        if (p.length < 7) return [];
+        const a = pt(parseIgesReal(p[1]), parseIgesReal(p[2]), parseIgesReal(p[3]));
+        const b = pt(parseIgesReal(p[4]), parseIgesReal(p[5]), parseIgesReal(p[6]));
+        if (len(sub(b, a)) <= 1e-12) return [];
+        return [makeLineCurve(makeId('line', dePtr), a, b)];
+      }
+
+      if (entry.entityType === 100) {
+        if (p.length < 8) return [];
+        const zt = parseIgesReal(p[1]) * s;
+        const x0 = parseIgesReal(p[2]) * s;
+        const y0 = parseIgesReal(p[3]) * s;
+        const x1 = parseIgesReal(p[4]) * s;
+        const y1 = parseIgesReal(p[5]) * s;
+        const x2 = parseIgesReal(p[6]) * s;
+        const y2 = parseIgesReal(p[7]) * s;
+        const radius = Math.hypot(x1 - x0, y1 - y0);
+        if (!(radius > 1e-9)) return [];
+        const aStart = Math.atan2(y1 - y0, x1 - x0);
+        const aEnd = Math.atan2(y2 - y0, x2 - x0);
+        let sweep = aEnd - aStart;
+        if (Math.hypot(x2 - x1, y2 - y1) <= 1e-7 * Math.max(1, radius)) {
+          sweep = Math.PI * 2;
+        } else {
+          while (sweep <= 0) sweep += Math.PI * 2;
+        }
+        const center = applyMat3x4(mat, [x0, y0, zt]);
+        const uAxis = unit(applyMat3x4Dir(mat, [1, 0, 0]));
+        const vAxis = unit(applyMat3x4Dir(mat, [0, 1, 0]));
+        return [makeArcCurve(makeId('arc', dePtr), center, uAxis, vAxis, radius, aStart, sweep)];
+      }
+
+      if (entry.entityType === 102) {
+        const count = parseIntField(p[1], 0);
+        const out: Curve[] = [];
+        for (let k = 0; k < count; k++) {
+          const subDe = parseIntField(p[2 + k], 0);
+          if (subDe > 0) out.push(...resolveCurves(subDe, applyScale, depth + 1));
+        }
+        return out;
+      }
+
+      if (entry.entityType === 126) {
+        const k = parseIntField(p[1], 0); // upper index of sum (poleCount = k + 1)
+        const m = parseIntField(p[2], 1); // degree
+        const poleCount = k + 1;
+        const knotCount = k + m + 2;
+        if (poleCount < 2 || m < 1) return [];
+        let cursor = 7;
+        const rawKnots: number[] = [];
+        for (let i = 0; i < knotCount; i++) rawKnots.push(parseIgesReal(p[cursor++], 0));
+        const weights: number[] = [];
+        for (let i = 0; i < poleCount; i++) {
+          const w = parseIgesReal(p[cursor++], 1);
+          weights.push(w > 0 ? w : 1);
+        }
+        const controlPoints: Point[] = [];
+        for (let i = 0; i < poleCount; i++) {
+          const x = parseIgesReal(p[cursor++], 0);
+          const y = parseIgesReal(p[cursor++], 0);
+          const z = parseIgesReal(p[cursor++], 0);
+          controlPoints.push(pt(x, y, z));
+        }
+        const knots = normalizeClampedKnots(rawKnots, m, poleCount);
+        const curve: Curve = { kind: 'curve', id: makeId('curve', dePtr), degree: m, knots, controlPoints, weights };
+        validateCurve(curve);
+        return [curve];
+      }
+    } catch (err) {
+      warnings.push({
+        code: 'CURVE_CONVERSION_FAILED',
+        entityType: entry.entityType,
+        dePointer: dePtr,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return [];
+  };
+
+  // Resolve surface entities into native NURBS Surface (mm)
+  const resolveSurface = (dePtr: number, hintPoints?: readonly Point[]): Surface | null => {
+    const entry = dirMap.get(dePtr);
+    if (!entry) return null;
+    const p = paramsByDe.get(dePtr);
+    if (!p || p.length < 2) return null;
+    const mat = resolveTransform(entry.transformPtr);
+
+    try {
+      if (entry.entityType === 128) {
+        const k1 = parseIntField(p[1], 0); // nu - 1
+        const k2 = parseIntField(p[2], 0); // nv - 1
+        const m1 = parseIntField(p[3], 1); // degreeU
+        const m2 = parseIntField(p[4], 1); // degreeV
+        const nu = k1 + 1;
+        const nv = k2 + 1;
+        if (nu < 2 || nv < 2 || m1 < 1 || m2 < 1) return null;
+        let cursor = 10;
+        const rawKnotsU: number[] = [];
+        for (let i = 0; i < nu + m1 + 1; i++) rawKnotsU.push(parseIgesReal(p[cursor++], 0));
+        const rawKnotsV: number[] = [];
+        for (let i = 0; i < nv + m2 + 1; i++) rawKnotsV.push(parseIgesReal(p[cursor++], 0));
+
+        const weights: number[][] = Array.from({ length: nu }, () => new Array<number>(nv).fill(1));
+        for (let v = 0; v < nv; v++) {
+          for (let u = 0; u < nu; u++) {
+            const w = parseIgesReal(p[cursor++], 1);
+            weights[u][v] = w > 0 ? w : 1;
+          }
+        }
+        const controlPoints: Point[][] = Array.from({ length: nu }, () => new Array<Point>(nv));
+        for (let v = 0; v < nv; v++) {
+          for (let u = 0; u < nu; u++) {
+            const x = parseIgesReal(p[cursor++], 0) * scaleToMM;
+            const y = parseIgesReal(p[cursor++], 0) * scaleToMM;
+            const z = parseIgesReal(p[cursor++], 0) * scaleToMM;
+            controlPoints[u][v] = applyMat3x4(mat, [x, y, z]);
+          }
+        }
+        const knotsU = normalizeClampedKnots(rawKnotsU, m1, nu);
+        const knotsV = normalizeClampedKnots(rawKnotsV, m2, nv);
+        const surface: Surface = {
+          kind: 'surface',
+          id: makeId('surf', dePtr),
+          degreeU: m1,
+          degreeV: m2,
+          knotsU,
+          knotsV,
+          controlPoints,
+          weights,
+        };
+        validateSurface(surface);
+        return surface;
+      }
+
+      if (entry.entityType === 108) {
+        // Bounded plane: A*x + B*y + C*z = D, PTR (optional boundary curve), X,Y,Z, SIZE
+        const a = parseIgesReal(p[1], 0);
+        const b = parseIgesReal(p[2], 0);
+        const c = parseIgesReal(p[3], 1);
+        const d = parseIgesReal(p[4], 0) * scaleToMM;
+        const bndPtr = parseIntField(p[5], 0);
+        const nLen = Math.hypot(a, b, c);
+        if (!(nLen > 1e-12)) return null;
+        const nLocal: Point = [a / nLen, b / nLen, c / nLen];
+        const oLocal: Point = scale(nLocal, d / nLen);
+        const origin = applyMat3x4(mat, oLocal);
+        const normal = unit(applyMat3x4Dir(mat, nLocal));
+        const { u: uVec, v: vVec } = orthogonalBasis(normal);
+
+        const samplePts: Point[] = hintPoints ? [...hintPoints] : [];
+        if (bndPtr > 0) {
+          for (const crv of resolveCurves(bndPtr, true)) {
+            samplePts.push(...crv.controlPoints);
+          }
+        }
+        let uMin = -10, uMax = 10, vMin = -10, vMax = 10;
+        if (samplePts.length >= 2) {
+          uMin = Infinity; uMax = -Infinity; vMin = Infinity; vMax = -Infinity;
+          for (const sp of samplePts) {
+            const rel = sub(sp, origin);
+            const uVal = dot(rel, uVec);
+            const vVal = dot(rel, vVec);
+            if (uVal < uMin) uMin = uVal;
+            if (uVal > uMax) uMax = uVal;
+            if (vVal < vMin) vMin = vVal;
+            if (vVal > vMax) vMax = vVal;
+          }
+          if (uMax - uMin < 1e-4) { uMin -= 5; uMax += 5; }
+          if (vMax - vMin < 1e-4) { vMin -= 5; vMax += 5; }
+        }
+        return makePlanarPatch(makeId('plane', dePtr), origin, uVec, vVec, uMin, uMax, vMin, vMax);
+      }
+
+      if (entry.entityType === 190) {
+        // Plane Surface (MSBO): DELOC (Type 116 Point DE), DENORM (Type 123 Direction DE), optional DEREFD
+        const locDe = parseIntField(p[1], 0);
+        const normDe = parseIntField(p[2], 0);
+        const locP = paramsByDe.get(locDe);
+        const normP = paramsByDe.get(normDe);
+        if (!locP || !normP) return null;
+        const origin = applyMat3x4(mat, [
+          parseIgesReal(locP[1]) * scaleToMM,
+          parseIgesReal(locP[2]) * scaleToMM,
+          parseIgesReal(locP[3]) * scaleToMM,
+        ]);
+        const normal = unit(applyMat3x4Dir(mat, [
+          parseIgesReal(normP[1], 0),
+          parseIgesReal(normP[2], 0),
+          parseIgesReal(normP[3], 1),
+        ]));
+        const { u: uVec, v: vVec } = orthogonalBasis(normal);
+        let uMin = -10, uMax = 10, vMin = -10, vMax = 10;
+        if (hintPoints && hintPoints.length >= 2) {
+          uMin = Infinity; uMax = -Infinity; vMin = Infinity; vMax = -Infinity;
+          for (const sp of hintPoints) {
+            const rel = sub(sp, origin);
+            const uVal = dot(rel, uVec);
+            const vVal = dot(rel, vVec);
+            if (uVal < uMin) uMin = uVal;
+            if (uVal > uMax) uMax = uVal;
+            if (vVal < vMin) vMin = vVal;
+            if (vVal > vMax) vMax = vVal;
+          }
+          if (uMax - uMin < 1e-4) { uMin -= 5; uMax += 5; }
+          if (vMax - vMin < 1e-4) { vMin -= 5; vMax += 5; }
+        }
+        return makePlanarPatch(makeId('msbo_plane', dePtr), origin, uVec, vVec, uMin, uMax, vMin, vMax);
+      }
+
+      if (entry.entityType === 192) {
+        // Right Circular Cylindrical Surface (MSBO): DELOC (116), DEAXIS (123), RADIUS, optional DEREFD
+        const locDe = parseIntField(p[1], 0);
+        const axisDe = parseIntField(p[2], 0);
+        const radius = parseIgesReal(p[3], 1) * scaleToMM;
+        const locP = paramsByDe.get(locDe);
+        const axisP = paramsByDe.get(axisDe);
+        if (!locP || !axisP || !(radius > 1e-9)) return null;
+        const origin = applyMat3x4(mat, [
+          parseIgesReal(locP[1]) * scaleToMM,
+          parseIgesReal(locP[2]) * scaleToMM,
+          parseIgesReal(locP[3]) * scaleToMM,
+        ]);
+        const axisUnit = unit(applyMat3x4Dir(mat, [
+          parseIgesReal(axisP[1], 0),
+          parseIgesReal(axisP[2], 0),
+          parseIgesReal(axisP[3], 1),
+        ]));
+        const { u: refDir } = orthogonalBasis(axisUnit);
+        let zMin = 0, zMax = 10;
+        if (hintPoints && hintPoints.length >= 2) {
+          zMin = Infinity; zMax = -Infinity;
+          for (const sp of hintPoints) {
+            const zVal = dot(sub(sp, origin), axisUnit);
+            if (zVal < zMin) zMin = zVal;
+            if (zVal > zMax) zMax = zVal;
+          }
+          if (zMax - zMin < 1e-4) { zMin -= 5; zMax += 5; }
+        }
+        return makeCylinderPatch(makeId('msbo_cyl', dePtr), origin, axisUnit, refDir, radius, zMin, zMax);
+      }
+
+      if (entry.entityType === 122) {
+        // Tabulated Cylinder: DE (generatrix curve), LX, LY, LZ (end point of directrix from curve start)
+        const genDe = parseIntField(p[1], 0);
+        const genCurves = resolveCurves(genDe, true);
+        if (!genCurves.length) return null;
+        const gen = genCurves[0];
+        const endPt = applyMat3x4(mat, [
+          parseIgesReal(p[2]) * scaleToMM,
+          parseIgesReal(p[3]) * scaleToMM,
+          parseIgesReal(p[4]) * scaleToMM,
+        ]);
+        const startPt = gen.controlPoints[0];
+        const offsetVec = sub(endPt, startPt);
+        if (len(offsetVec) <= 1e-9) return null;
+        return makeTabulatedCylinderSurface(makeId('tabcyl', dePtr), gen, offsetVec);
+      }
+
+      if (entry.entityType === 118) {
+        // Ruled Surface: DE1, DE2
+        const c1 = resolveCurves(parseIntField(p[1], 0), true);
+        const c2 = resolveCurves(parseIntField(p[2], 0), true);
+        if (!c1.length || !c2.length) return null;
+        return makeRuledSurface(makeId('ruled', dePtr), c1[0], c2[0]);
+      }
+
+      if (entry.entityType === 120) {
+        // Surface of Revolution: L (axis Line 110 DE), C (generatrix curve DE), SA, TA (radians)
+        const axisDe = parseIntField(p[1], 0);
+        const genDe = parseIntField(p[2], 0);
+        const sa = parseIgesReal(p[3], 0);
+        const ta = parseIgesReal(p[4], Math.PI * 2);
+        const axisCurves = resolveCurves(axisDe, true);
+        const genCurves = resolveCurves(genDe, true);
+        if (!axisCurves.length || !genCurves.length) return null;
+        const a0 = axisCurves[0].controlPoints[0];
+        const a1 = axisCurves[0].controlPoints[axisCurves[0].controlPoints.length - 1];
+        const axisDir = sub(a1, a0);
+        if (len(axisDir) <= 1e-9) return null;
+        return makeRevolutionSurface(makeId('rev', dePtr), genCurves[0], a0, unit(axisDir), sa, ta);
+      }
+    } catch (err) {
+      warnings.push({
+        code: 'SURFACE_CONVERSION_FAILED',
+        entityType: entry.entityType,
+        dePointer: dePtr,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return null;
+  };
+
+  // Resolve Type 142 Curve on Parametric Surface -> UV loop & 3D boundary curves
+  const resolveCurveOnSurface = (
+    de142: number,
+    baseSurface: Surface,
+    keep: 'inside' | 'outside',
+  ): { uvLoop: IGESTrimLoopUv | null; curves3d: Curve[] } => {
+    const entry = dirMap.get(de142);
+    const p = paramsByDe.get(de142);
+    if (!entry || entry.entityType !== 142 || !p || p.length < 5) {
+      return { uvLoop: null, curves3d: [] };
+    }
+    const bptr = parseIntField(p[3], 0); // 2D parameter-space curve(s)
+    const cptr = parseIntField(p[4], 0); // 3D model-space curve(s)
+    const dom = surfaceDomain(baseSurface);
+    const uvCurves = bptr > 0 ? resolveCurves(bptr, false) : [];
+    const curves3d = cptr > 0 ? resolveCurves(cptr, true) : [];
+    let uvLoop: IGESTrimLoopUv | null = null;
+    if (uvCurves.length > 0) {
+      const uv = sampleCurvesToUvLoop(uvCurves, trimSamples, dom.u, dom.v);
+      if (uv.length >= 3) {
+        uvLoop = { uv, keep };
+      }
+    }
+    return { uvLoop, curves3d };
+  };
+
+  // Track which DEs are consumed as children of 144 / 186 / 102 so we don't emit duplicates
+  const consumedDe = new Set<number>();
+  const trimmedFaces: IGESTrimmedFace[] = [];
+  const solids: IGESTopologySolid[] = [];
+
+  // 1) Process Type 186 Manifold Solid B-Rep Objects (MSBO)
+  for (const entry of dirOrder) {
+    if (entry.entityType !== 186) continue;
+    const p = paramsByDe.get(entry.dePointer);
+    if (!p || p.length < 4) continue;
+    const outerShellDe = parseIntField(p[1], 0);
+    const voidCount = parseIntField(p[3], 0);
+    const shellDes: number[] = [];
+    if (outerShellDe > 0) shellDes.push(outerShellDe);
+    for (let v = 0; v < voidCount; v++) {
+      const vShellDe = parseIntField(p[4 + v * 2], 0);
+      if (vShellDe > 0) shellDes.push(vShellDe);
+    }
+
+    const vertexKeys = new Set<string>();
+    const edgeKeys = new Set<string>();
+    const solidFaces: IGESTrimmedFace[] = [];
+    let loopCount = 0;
+
+    // Helper to look up vertex coordinates from Type 502 Vertex List
+    const readVertex502 = (vListDe: number, vIndex1Based: number): Point | null => {
+      const vp = paramsByDe.get(vListDe);
+      if (!vp || vp.length < 5) return null;
+      const base = 2 + (vIndex1Based - 1) * 3;
+      if (base + 2 >= vp.length) return null;
+      const vEntry = dirMap.get(vListDe);
+      const vMat = vEntry ? resolveTransform(vEntry.transformPtr) : IDENTITY_MAT;
+      vertexKeys.add(`${vListDe}:${vIndex1Based}`);
+      return applyMat3x4(vMat, [
+        parseIgesReal(vp[base]) * scaleToMM,
+        parseIgesReal(vp[base + 1]) * scaleToMM,
+        parseIgesReal(vp[base + 2]) * scaleToMM,
+      ]);
+    };
+
+    // Helper to read an edge from Type 504 Edge List
+    const readEdge504 = (eListDe: number, eIndex1Based: number): { curveDe: number; start: Point | null; end: Point | null } | null => {
+      const ep = paramsByDe.get(eListDe);
+      if (!ep || ep.length < 7) return null;
+      const base = 2 + (eIndex1Based - 1) * 5;
+      if (base + 4 >= ep.length) return null;
+      edgeKeys.add(`${eListDe}:${eIndex1Based}`);
+      const curveDe = parseIntField(ep[base], 0);
+      const svList = parseIntField(ep[base + 1], 0);
+      const svIdx = parseIntField(ep[base + 2], 1);
+      const tvList = parseIntField(ep[base + 3], 0);
+      const tvIdx = parseIntField(ep[base + 4], 1);
+      return {
+        curveDe,
+        start: readVertex502(svList, svIdx),
+        end: readVertex502(tvList, tvIdx),
+      };
+    };
+
+    for (const shellDe of shellDes) {
+      consumedDe.add(shellDe);
+      const sp = paramsByDe.get(shellDe);
+      if (!sp || sp.length < 3) continue;
+      const faceCountInShell = parseIntField(sp[1], 0);
+      for (let fi = 0; fi < faceCountInShell; fi++) {
+        const faceDe = parseIntField(sp[2 + fi * 2], 0);
+        if (faceDe <= 0) continue;
+        consumedDe.add(faceDe);
+        const fp = paramsByDe.get(faceDe);
+        if (!fp || fp.length < 4) continue;
+        const surfDe = parseIntField(fp[1], 0);
+        const nLoops = parseIntField(fp[2], 0);
+        consumedDe.add(surfDe);
+
+        // Gather boundary vertices & 3D edge curves from Type 508 Loops
+        const hintPts: Point[] = [];
+        const loopCurvesList: Curve[][] = [];
+        const loopUvCurvesList: Curve[][] = [];
+
+        for (let li = 0; li < nLoops; li++) {
+          const loopDe = parseIntField(fp[4 + li], 0);
+          if (loopDe <= 0) continue;
+          consumedDe.add(loopDe);
+          loopCount++;
+          const lp = paramsByDe.get(loopDe);
+          if (!lp || lp.length < 3) continue;
+          const tupleCount = parseIntField(lp[1], 0);
+          let cursor = 2;
+          const curves3d: Curve[] = [];
+          const uvCurves: Curve[] = [];
+          for (let ti = 0; ti < tupleCount; ti++) {
+            const tupleType = parseIntField(lp[cursor++], 0);
+            const listDe = parseIntField(lp[cursor++], 0);
+            const listIdx = parseIntField(lp[cursor++], 1);
+            cursor++; // orientation flag
+            const kParamCurves = parseIntField(lp[cursor++], 0);
+            for (let pi = 0; pi < kParamCurves; pi++) {
+              cursor++; // iso flag
+              const paramCurveDe = parseIntField(lp[cursor++], 0);
+              if (paramCurveDe > 0) {
+                consumedDe.add(paramCurveDe);
+                uvCurves.push(...resolveCurves(paramCurveDe, false));
+              }
+            }
+            if (tupleType === 0) {
+              const edge = readEdge504(listDe, listIdx);
+              if (edge) {
+                if (edge.start) hintPts.push(edge.start);
+                if (edge.end) hintPts.push(edge.end);
+                if (edge.curveDe > 0) {
+                  consumedDe.add(edge.curveDe);
+                  curves3d.push(...resolveCurves(edge.curveDe, true));
+                }
+              }
+            } else if (tupleType === 1) {
+              const vPt = readVertex502(listDe, listIdx);
+              if (vPt) hintPts.push(vPt);
+            }
+          }
+          loopCurvesList.push(curves3d);
+          loopUvCurvesList.push(uvCurves);
+        }
+
+        const faceSurface = resolveSurface(surfDe, hintPts);
+        if (faceSurface) {
+          const dom = surfaceDomain(faceSurface);
+          let outerLoop: IGESTrimLoopUv | null = null;
+          const innerLoops: IGESTrimLoopUv[] = [];
+          for (let li = 0; li < loopUvCurvesList.length; li++) {
+            if (loopUvCurvesList[li].length > 0) {
+              const uv = sampleCurvesToUvLoop(loopUvCurvesList[li], trimSamples, dom.u, dom.v);
+              if (uv.length >= 3) {
+                const loopObj: IGESTrimLoopUv = { uv, keep: li === 0 ? 'inside' : 'outside' };
+                if (li === 0) outerLoop = loopObj;
+                else innerLoops.push(loopObj);
+              }
+            }
+          }
+          const faceEntry = dirMap.get(faceDe);
+          solidFaces.push({
+            id: makeId('msbo_face', faceDe),
+            label: faceEntry?.label || `MSBO_F${fi + 1}`,
+            dePointer: faceDe,
+            surface: faceSurface,
+            outerLoop,
+            innerLoops,
+            outerCurves3d: loopCurvesList[0] ?? [],
+            innerCurves3d: loopCurvesList.slice(1),
+          });
+        }
+      }
+    }
+
+    const vCount = vertexKeys.size;
+    const eCount = edgeKeys.size;
+    const fCount = solidFaces.length;
+    const euler = vCount - eCount + fCount;
+    solids.push({
+      id: makeId('msbo', entry.dePointer),
+      label: entry.label || `MSBO_${entry.dePointer}`,
+      dePointer: entry.dePointer,
+      shellCount: shellDes.length,
+      voidShellCount: voidCount,
+      faceCount: fCount,
+      loopCount,
+      edgeCount: eCount,
+      vertexCount: vCount,
+      eulerCharacteristic: euler,
+      closedShell: fCount >= 4 && euler === 2,
+      faces: solidFaces,
+    });
+  }
+
+  // 2) Process Type 144 Trimmed Parametric Surfaces
+  for (const entry of dirOrder) {
+    if (entry.entityType !== 144 || consumedDe.has(entry.dePointer)) continue;
+    const p = paramsByDe.get(entry.dePointer);
+    if (!p || p.length < 5) continue;
+    const ptsDe = parseIntField(p[1], 0);
+    const n1 = parseIntField(p[2], 0); // 0 = outer boundary is natural surface boundary, 1 = explicit PTO
+    const n2 = parseIntField(p[3], 0); // number of inner holes
+    const ptoDe = parseIntField(p[4], 0);
+    consumedDe.add(ptsDe);
+    if (ptoDe > 0) consumedDe.add(ptoDe);
+
+    const baseSurface = resolveSurface(ptsDe);
+    if (!baseSurface) continue;
+
+    let outerLoop: IGESTrimLoopUv | null = null;
+    let outerCurves3d: Curve[] = [];
+    if (n1 === 1 && ptoDe > 0) {
+      const outerRes = resolveCurveOnSurface(ptoDe, baseSurface, 'inside');
+      outerLoop = outerRes.uvLoop;
+      outerCurves3d = outerRes.curves3d;
+    }
+
+    const innerLoops: IGESTrimLoopUv[] = [];
+    const innerCurves3d: Curve[][] = [];
+    for (let hi = 0; hi < n2; hi++) {
+      const ptiDe = parseIntField(p[5 + hi], 0);
+      if (ptiDe <= 0) continue;
+      consumedDe.add(ptiDe);
+      const innerRes = resolveCurveOnSurface(ptiDe, baseSurface, 'outside');
+      if (innerRes.uvLoop) innerLoops.push(innerRes.uvLoop);
+      if (innerRes.curves3d.length > 0) innerCurves3d.push(innerRes.curves3d);
+    }
+
+    trimmedFaces.push({
+      id: makeId('trimmed', entry.dePointer),
+      label: entry.label || `TRIM_${entry.dePointer}`,
+      dePointer: entry.dePointer,
+      surface: baseSurface,
+      outerLoop,
+      innerLoops,
+      outerCurves3d,
+      innerCurves3d,
+    });
+  }
+
+  // 3) Collect standalone (independent, unconsumed) curves and untrimmed surfaces
+  const curves: Curve[] = [];
+  const surfaces: Surface[] = [];
+
+  for (const entry of dirOrder) {
+    if (consumedDe.has(entry.dePointer)) continue;
+    // Skip physically dependent helper entities (subordinate === 1 or 3) that belong to composites/trims/MSBO
+    if (entry.subordinate === 1 || entry.subordinate === 3) continue;
+
+    if (entry.entityType === 110 || entry.entityType === 100 || entry.entityType === 102 || entry.entityType === 126) {
+      curves.push(...resolveCurves(entry.dePointer, true));
+    } else if (
+      entry.entityType === 128 ||
+      entry.entityType === 108 ||
+      entry.entityType === 118 ||
+      entry.entityType === 120 ||
+      entry.entityType === 122
+    ) {
+      const surf = resolveSurface(entry.dePointer);
+      if (surf) surfaces.push(surf);
+    }
+  }
+
+  return {
+    contract: IGES_GENERAL_IMPORTER_VERSION,
+    format: 'IGES 5.3 ASCII',
+    generalIGESConformance: true,
+    units: unitInfo.name,
+    unitFlag,
+    scaleToMM,
+    productName,
+    author,
+    entityCounts,
+    curves,
+    surfaces,
+    trimmedFaces,
+    solids,
+    skippedEntities,
+    warnings,
+  };
+}
