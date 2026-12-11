@@ -1109,6 +1109,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | {
       kind: 'thin-extrude';
       sketch?: number;
+      edgeIndices?: number[];
       curves?: ThinExtrudeCurveInput[];
       path?: [Dim, Dim][];
       plane?: DocPlane;
@@ -1390,7 +1391,21 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'blend-surface'; version: 1; a: BandSide; b: BandSide; continuity?: 'g0' | 'g1' | 'g2'; bulge1?: number; bulge2?: number; flipA?: true; flipB?: true; reverse?: true }
   | { kind: 'network-surface'; version: 1; uCurves?: Curve[]; vCurves?: Curve[]; uSides?: BandSide[]; vSides?: BandSide[]; intersectionTolerance?: number; width?: Dim; depth?: Dim; uCrown?: Dim; vCrown?: Dim; centerHeight?: Dim; twist?: number; origin?: [number, number, number]; xAxis?: [number, number, number]; normal?: [number, number, number]; mode?: 'smooth' | 'ruled'; uSamples?: number; vSamples?: number; flip?: boolean }
   | { kind: 'surface-patch'; version: 1; sides?: SurfacePatchSide[]; curves?: Curve[]; continuity?: 'C0' | 'G1'; bulge?: number }
-  | { kind: 'surface-extrude'; version: 1; sketch: number; distance: Dim; direction?: 'one' | 'symmetric' | 'two'; distance2?: Dim; draftAngle?: number; flip?: boolean }
+  | {
+      kind: 'surface-extrude';
+      version: 1;
+      sketch?: number;
+      edgeIndices?: number[];
+      parent?: BodyRef;
+      edges?: string[];
+      directionAxis?: [number, number, number] | Axis;
+      referenceFace?: string;
+      distance: Dim;
+      direction?: 'one' | 'symmetric' | 'two';
+      distance2?: Dim;
+      draftAngle?: number;
+      flip?: boolean;
+    }
   | { kind: 'surface-revolve'; version: 1; sketch: number; axis?: { origin: [Dim, Dim]; direction: 'x' | 'y' | [number, number] }; angle?: number; direction?: 'one' | 'symmetric' | 'two'; angle2?: number; flip?: boolean }
   | { kind: 'surface-loft'; version: 1; sections: number[]; smooth?: boolean; closed?: boolean }
   | { kind: 'surface-sweep'; version: 1; profile: number; path: number; orientation?: 'perpendicular' | 'parallel'; twistAngle?: number; endScale?: number }

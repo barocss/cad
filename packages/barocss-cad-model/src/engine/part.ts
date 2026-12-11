@@ -30,6 +30,7 @@ import { registerCadFramesOperations } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
 import { registerCadPartsOperations } from '@barocss/cad-parts';
 import { registerDirectMoveEdgeOperation } from './directMoveEdgeOp';
+import { extractSketchEdgeChain, type SketchEdgeSource } from './sketchEdgeExtract';
 
 registerCadFramesOperations();
 registerCadSheetOperations();
@@ -397,16 +398,45 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
       ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),
     };
-    case 'surface-extrude': return {
-      ...at,
-      kind: 'surface-extrude',
-      sketch: id(node.sketch),
-      distance: node.distance,
-      ...(node.direction && node.direction !== 'one' ? { direction: node.direction } : {}),
-      ...(node.direction === 'two' && node.distance2 !== undefined ? { distance2: node.distance2 } : {}),
-      ...(node.draftAngle ? { draftAngle: node.draftAngle } : {}),
-      ...(node.flip ? { flip: true } : {}),
-    };
+    case 'surface-extrude': {
+      if (node.parent && node.edges?.length) {
+        const dirVec = node.directionAxis === 'x'
+          ? [1, 0, 0] as [number, number, number]
+          : node.directionAxis === 'y'
+            ? [0, 1, 0] as [number, number, number]
+            : node.directionAxis === 'z'
+              ? [0, 0, 1] as [number, number, number]
+              : Array.isArray(node.directionAxis)
+                ? [...node.directionAxis] as [number, number, number]
+                : undefined;
+        return {
+          ...at,
+          kind: 'ruled-surface',
+          target: ref(node.parent),
+          edges: [...node.edges],
+          ...(node.referenceFace ? { referenceFace: node.referenceFace } : {}),
+          directionMode: dirVec ? 'direction' : 'normal',
+          ...(dirVec ? { direction: dirVec } : {}),
+          length: node.distance,
+          ...(node.draftAngle ? { draftAngle: node.draftAngle } : {}),
+          ...(node.flip ? { flip: true } : {}),
+          ...expectOf(node, node.edges),
+        };
+      }
+      if (node.sketch === undefined) {
+        throw refusal('BAD_REFERENCE', 'Surface extrude requires a sketch or 3D body edges.');
+      }
+      return {
+        ...at,
+        kind: 'surface-extrude',
+        sketch: id(node.sketch),
+        distance: node.distance,
+        ...(node.direction && node.direction !== 'one' ? { direction: node.direction } : {}),
+        ...(node.direction === 'two' && node.distance2 !== undefined ? { distance2: node.distance2 } : {}),
+        ...(node.draftAngle ? { draftAngle: node.draftAngle } : {}),
+        ...(node.flip ? { flip: true } : {}),
+      };
+    }
     case 'surface-revolve': return {
       ...at,
       kind: 'surface-revolve',
@@ -2355,6 +2385,24 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         return;
       }
       if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+      if (node.sketch !== undefined && node.edgeIndices?.length) {
+        const src = (pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch]) as SketchEdgeSource | undefined;
+        if (!src || (src.kind !== 'sketch' && src.kind !== 'driven-sketch')) {
+          throw refusal('BAD_REFERENCE', 'Thin extrude edge selection requires a valid 2D sketch node.');
+        }
+        const extracted = extractSketchEdgeChain(src, node.edgeIndices, params);
+        if (extracted.kind === 'open-sketch') {
+          if (features.length + 2 > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Thin extrude: the native feature limit was reached.');
+          }
+          const feature = id(i);
+          const edgeSketchId = `${feature}_edges`;
+          const nativeSketch = resolveFeatureDims(featureOf(extracted.sketch, i));
+          const nativeThin = convert(node, i).map(f => ({ ...f, sketch: edgeSketchId }));
+          features.push({ ...nativeSketch, id: edgeSketchId }, ...nativeThin);
+          return;
+        }
+      }
       features.push(...convert(node, i));
       return;
     }
@@ -2384,7 +2432,63 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if ((node.kind === 'band-surface' || node.kind === 'blend-surface') && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
       if (node.kind === 'network-surface' && (node.suppressed || [...(node.uSides ?? []), ...(node.vSides ?? [])].some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
-      if (node.kind === 'surface-extrude' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }
+      if (node.kind === 'surface-extrude') {
+        const missing = node.sketch !== undefined ? gone.has(node.sketch) : node.parent ? gone.has(node.parent.node) : true;
+        if (node.suppressed || missing) { gone.add(i); return; }
+        if (node.sketch !== undefined && node.edgeIndices?.length) {
+          const src = (pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch]) as SketchEdgeSource | undefined;
+          if (!src || (src.kind !== 'sketch' && src.kind !== 'driven-sketch')) {
+            throw refusal('BAD_REFERENCE', 'Surface extrude edge selection requires a valid 2D sketch node.');
+          }
+          const extracted = extractSketchEdgeChain(src, node.edgeIndices, params);
+          if (extracted.kind === 'open-sketch') {
+            if (features.length + 2 > CadPartLimits.features) {
+              throw refusal('LIMIT', 'Surface extrude: the native feature limit was reached.');
+            }
+            const feature = id(i);
+            const edgeSketchId = `${feature}_edges`;
+            const nativeSketch = resolveFeatureDims(featureOf(extracted.sketch, i));
+            const nativeSurf = convert(node, i).map(f => ({ ...f, sketch: edgeSketchId }));
+            features.push({ ...nativeSketch, id: edgeSketchId }, ...nativeSurf);
+            return;
+          }
+        }
+        if (node.parent && node.edges?.length && (node.direction === 'symmetric' || node.direction === 'two')) {
+          if (features.length + 2 > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Surface extrude: the native feature limit was reached.');
+          }
+          const feature = id(i);
+          const rawId = `${feature}_raw`;
+          const dist1 = dimNumber(node.distance, params);
+          const dist2 = node.direction === 'symmetric' ? dist1 / 2 : dimNumber(node.distance2 ?? node.distance, params);
+          const totalLen = node.direction === 'symmetric' ? dist1 : dist1 + dist2;
+          const dirVec = node.directionAxis === 'x'
+            ? [1, 0, 0] as [number, number, number]
+            : node.directionAxis === 'y'
+              ? [0, 1, 0] as [number, number, number]
+              : node.directionAxis === 'z'
+                ? [0, 0, 1] as [number, number, number]
+                : Array.isArray(node.directionAxis)
+                  ? [...node.directionAxis] as [number, number, number]
+                  : [0, 0, 1] as [number, number, number];
+          const uDir = unit(dirVec);
+          const shift: [number, number, number] = [-uDir[0] * dist2, -uDir[1] * dist2, -uDir[2] * dist2];
+          const rawRuled = resolveFeatureDims(featureOf({
+            ...node,
+            direction: 'one',
+            directionAxis: uDir,
+            distance: totalLen,
+            flip: false,
+          }, i));
+          features.push(
+            { ...rawRuled, id: rawId },
+            { id: feature, kind: 'translate', target: rawId, offset: shift } as unknown as CadPartFeature,
+          );
+          return;
+        }
+        features.push(...convert(node, i));
+        return;
+      }
       if (node.kind === 'surface-revolve' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }
       if (node.kind === 'surface-loft' && (node.suppressed || node.sections.some(s => gone.has(s)))) { gone.add(i); return; }
       if (node.kind === 'surface-sweep' && (node.suppressed || gone.has(node.profile) || gone.has(node.path))) { gone.add(i); return; }

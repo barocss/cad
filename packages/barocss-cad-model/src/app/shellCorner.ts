@@ -12,8 +12,14 @@ export const shellCornerOptions = [
 
 export function shellOpenFaces(ctx: Ctx, body: BodyResult): string[] {
   const index = ctx.bodies.indexOf(body);
-  return [...new Set(ctx.selection.faces.filter(face => face.body === index)
-    .flatMap(face => body.mesh.faces[face.face].name.split('+')))];
+  return [...new Set(ctx.selection.faces.filter(face => face.body === index).flatMap(face => {
+    const meshFace = body.mesh.faces[face.face];
+    if (!meshFace) return [];
+    if (meshFace.nativeFaces?.length) {
+      return meshFace.nativeFaces.map(nf => nf.name);
+    }
+    return meshFace.name.split('+');
+  }))];
 }
 
 function isOriginalShellCap(nodes: readonly ModelNode[], parent: BodyRef, name: string): boolean {
