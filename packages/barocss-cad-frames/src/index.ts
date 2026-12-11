@@ -19,11 +19,18 @@ export {
   cutPiece,
   cutList,
   cutListCsv,
+  cutListToReport,
+  exportCutListCsv,
+  exportCutListJson,
   CutListError,
   type CutPiece,
   type CutRow,
   type CutList,
   type CutEnd,
+  type CutListMemberEntry,
+  type CutListBomEntry,
+  type CutListJsonReport,
+  type CutListExportOptions,
 } from './frame-cutlist.js';
 
 export {
@@ -45,6 +52,22 @@ export {
   type SectionTableRow,
   type SectionTableKind,
 } from './section-table.js';
+
+export {
+  EN_IPE_SECTIONS,
+  EN_HEA_SECTIONS,
+  EN_SHS_SECTIONS,
+  EN_RHS_SECTIONS,
+  EN_CHS_SECTIONS,
+  AISC_W_SECTIONS,
+  AISC_HSS_RECT_SECTIONS,
+  AISC_HSS_ROUND_SECTIONS,
+  STANDARD_SECTION_TABLES,
+  lookupStandardSection,
+  listStandardSectionCodes,
+  type StandardSectionCatalogId,
+  type StandardSectionLookupHit,
+} from './standard-sections.js';
 
 export {
   buildFrameBasePlate,

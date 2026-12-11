@@ -46,6 +46,10 @@
       "types": "./src/fits.ts",
       "import": "./src/fits.ts"
     },
+    "./anchors": {
+      "types": "./src/anchored-parts.ts",
+      "import": "./src/anchored-parts.ts"
+    },
     "./registry": {
       "types": "./src/registry.ts",
       "import": "./src/registry.ts"
@@ -83,6 +87,10 @@
       "./fits": {
         "types": "./dist/fits.d.ts",
         "import": "./dist/fits.js"
+      },
+      "./anchors": {
+        "types": "./dist/anchored-parts.d.ts",
+        "import": "./dist/anchored-parts.js"
       },
       "./registry": {
         "types": "./dist/registry.d.ts",

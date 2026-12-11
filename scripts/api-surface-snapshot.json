@@ -3886,9 +3886,18 @@
       "subpaths": {
         ".": {
           "values": [
+            "AISC_HSS_RECT_SECTIONS",
+            "AISC_HSS_ROUND_SECTIONS",
+            "AISC_W_SECTIONS",
             "CAD_FRAMES_OPERATION_KINDS",
             "CutListError",
+            "EN_CHS_SECTIONS",
+            "EN_HEA_SECTIONS",
+            "EN_IPE_SECTIONS",
+            "EN_RHS_SECTIONS",
+            "EN_SHS_SECTIONS",
             "FRAME_ANCHORS",
+            "STANDARD_SECTION_TABLES",
             "anchorPoint",
             "buildFrameBasePlate",
             "buildFrameClampSolid",
@@ -3898,11 +3907,16 @@
             "computeFrameSpliceBoltCenters",
             "cutList",
             "cutListCsv",
+            "cutListToReport",
             "cutPiece",
+            "exportCutListCsv",
+            "exportCutListJson",
             "frameSection",
             "frameSectionError",
             "isFrameSectionError",
+            "listStandardSectionCodes",
             "lookupSection",
+            "lookupStandardSection",
             "loopArea",
             "loopBox",
             "loopPerimeter",
@@ -3916,6 +3930,10 @@
             "BeadSharedSeam",
             "CutEnd",
             "CutList",
+            "CutListBomEntry",
+            "CutListExportOptions",
+            "CutListJsonReport",
+            "CutListMemberEntry",
             "CutPiece",
             "CutRow",
             "EndCapReport",
@@ -3940,6 +3958,8 @@
             "SectionTable",
             "SectionTableKind",
             "SectionTableRow",
+            "StandardSectionCatalogId",
+            "StandardSectionLookupHit",
             "WeldmentSeam"
           ]
         },
@@ -3948,11 +3968,18 @@
             "CutListError",
             "cutList",
             "cutListCsv",
-            "cutPiece"
+            "cutListToReport",
+            "cutPiece",
+            "exportCutListCsv",
+            "exportCutListJson"
           ],
           "types": [
             "CutEnd",
             "CutList",
+            "CutListBomEntry",
+            "CutListExportOptions",
+            "CutListJsonReport",
+            "CutListMemberEntry",
             "CutPiece",
             "CutRow"
           ]
@@ -4191,7 +4218,9 @@
             "CAD_PARTS_REGISTERED_KINDS",
             "CAM_LAWS",
             "FitError",
+            "ISO_METRIC_HEX_FASTENERS",
             "O2_RANGES",
+            "STANDARD_RADIAL_BALL_BEARINGS",
             "bearingEnvelope",
             "bearingError",
             "bearingRowProblem",
@@ -4242,6 +4271,14 @@
             "connectorRowProblem",
             "connectorSectionArea",
             "couplingEnvelope",
+            "createAnchoredBearing",
+            "createAnchoredCompressionSpring",
+            "createAnchoredHexBolt",
+            "createAnchoredHexNut",
+            "createAnchoredHexStandoff",
+            "createAnchoredShaft",
+            "createAnchoredShaftCollar",
+            "createAnchoredSpurGear",
             "discCam",
             "driveError",
             "driveRowProblem",
@@ -4312,6 +4349,34 @@
             "wormWheelSpec"
           ],
           "types": []
+        },
+        "./anchors": {
+          "values": [
+            "ISO_METRIC_HEX_FASTENERS",
+            "STANDARD_RADIAL_BALL_BEARINGS",
+            "createAnchoredBearing",
+            "createAnchoredCompressionSpring",
+            "createAnchoredHexBolt",
+            "createAnchoredHexNut",
+            "createAnchoredHexStandoff",
+            "createAnchoredShaft",
+            "createAnchoredShaftCollar",
+            "createAnchoredSpurGear"
+          ],
+          "types": [
+            "AnchoredBearingPart",
+            "AnchoredCompressionSpringPart",
+            "AnchoredGearPart",
+            "AnchoredHexBoltPart",
+            "AnchoredHexNutPart",
+            "AnchoredHexStandoffPart",
+            "AnchoredShaftOptions",
+            "AnchoredShaftPart",
+            "HexBoltSpec",
+            "HexNutSpec",
+            "IsoHexFastenerRow",
+            "ShaftAxialEndBoreSpec"
+          ]
         },
         "./drives": {
           "values": [

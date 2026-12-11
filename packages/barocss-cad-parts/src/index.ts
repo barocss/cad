@@ -5,4 +5,5 @@ export * from './shafts.js';
 export * from './hardware.js';
 export * from './mechanisms.js';
 export * from './fits.js';
+export * from './anchored-parts.js';
 export * from './registry.js';
