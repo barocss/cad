@@ -7101,6 +7101,7 @@
         ".": {
           "values": [
             "AXONOMETRIC_VIEW_IDS",
+            "BREAK_LINE_EDGE_PREFIX",
             "DEFAULT_SHEET_VIEW_LABELS",
             "DRAWING_DXF_LAYERS",
             "DRAWING_DXF_LAYER_NAMES",
@@ -7119,10 +7120,14 @@
             "VIEWS",
             "VIEW_IDS",
             "allViewsFor",
+            "applyBreakView",
+            "applyBreakViewToDocument",
             "buildDrawingDxfDocument",
             "cameraToView",
+            "clipCurveToAxisSlab",
             "clipCurveToRegion",
             "clipProjectionToRegion",
+            "clipRingToAxisSlab",
             "clipRingToRect",
             "clipSegmentToDisk",
             "clipSegmentToRect",
@@ -7147,6 +7152,7 @@
             "formatScaleLabel",
             "inspectBreps",
             "inspectionMeshesFromBreps",
+            "isBreakLineEdge",
             "isExtendedViewId",
             "isRectDetailRegion",
             "partitionTitleBlockCustomFields",
@@ -7181,9 +7187,16 @@
             "viewsFor"
           ],
           "types": [
+            "AppliedBreakBand",
             "AxonometricViewId",
+            "BreakGap",
+            "BreakLineStyle",
+            "BreakOrientation",
+            "BreakProjectionResult",
+            "BreakViewOptions",
             "Brep",
             "BrepProjection",
+            "BrokenProjectionView",
             "CameraViewInput",
             "CustomSheetSize",
             "DetailCircleRegion",
@@ -7269,6 +7282,26 @@
             "VisualDiffOptions",
             "VisualDiffResult",
             "VisualDiffViewSummary"
+          ]
+        },
+        "./break-view": {
+          "values": [
+            "BREAK_LINE_EDGE_PREFIX",
+            "applyBreakView",
+            "applyBreakViewToDocument",
+            "clipCurveToAxisSlab",
+            "clipRingToAxisSlab",
+            "isBreakLineEdge"
+          ],
+          "types": [
+            "AppliedBreakBand",
+            "BreakGap",
+            "BreakLineStyle",
+            "BreakOrientation",
+            "BreakProjectionResult",
+            "BreakViewOptions",
+            "BrokenProjectionView",
+            "XY2"
           ]
         },
         "./compression": {

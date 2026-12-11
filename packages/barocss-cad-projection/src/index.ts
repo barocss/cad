@@ -26,6 +26,21 @@ export {
   type ViewProjectionMatrix,
 } from './views.js';
 export {
+  BREAK_LINE_EDGE_PREFIX,
+  isBreakLineEdge,
+  clipCurveToAxisSlab,
+  clipRingToAxisSlab,
+  applyBreakView,
+  applyBreakViewToDocument,
+  type BreakOrientation,
+  type BreakLineStyle,
+  type BreakGap,
+  type BreakViewOptions,
+  type AppliedBreakBand,
+  type BreakProjectionResult,
+  type BrokenProjectionView,
+} from './break-view.js';
+export {
   clipSegmentToDisk,
   clipSegmentToRect,
   clipCurveToRegion,

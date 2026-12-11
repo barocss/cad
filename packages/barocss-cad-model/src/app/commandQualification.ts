@@ -3,8 +3,9 @@
 // - Exact B-rep face-name expansion & straight-wall qualification for `shell`
 // - Hole-loop rejection & tangent-chain expansion for `draft`
 import { evaluateSurfaceD1, surfaceDomain, type Brep, type BrepFace, type Point } from '@barocss/cad';
+import { resolveDim } from '../doc/dim';
 import { nodeIndexOf } from '../doc/ids';
-import type { StudioDoc } from '../doc/types';
+import type { BodyRef, StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import type { DisplayFace, DisplayMesh } from '../engine/mesh';
 
@@ -472,4 +473,60 @@ export function qualifyDraftFaces(
   }
 
   return { ok: true, faces: baseNames };
+}
+
+/**
+ * Walks the active `parent` feature chain of `ref` looking for the nearest unsuppressed
+ * `shell`, `shell-corner`, or `shell-walls` ancestor, returning its minimum positive wall
+ * thickness (mm), or `null` if the body is not a shelled thin-wall solid.
+ */
+export function thinWallThicknessOf(doc: StudioDoc, ref: BodyRef): number | null {
+  const params = doc.parameters ?? {};
+  const visited = new Set<number>();
+  let curIdx: number | null = ref.node;
+  while (curIdx !== null && Number.isInteger(curIdx) && curIdx >= 0 && curIdx < doc.nodes.length && !visited.has(curIdx)) {
+    visited.add(curIdx);
+    const node: StudioDoc['nodes'][number] | undefined = doc.nodes[curIdx];
+    if (!node) break;
+    if (!node.suppressed) {
+      if (node.kind === 'shell' || node.kind === 'shell-corner') {
+        const candidates: number[] = [];
+        const mainT = resolveDim(node.thickness, params);
+        if (mainT !== null && Number.isFinite(mainT) && mainT > 0) candidates.push(mainT);
+        if (typeof node.floorThickness === 'number' && Number.isFinite(node.floorThickness) && node.floorThickness > 0) {
+          candidates.push(node.floorThickness);
+        }
+        if (typeof node.ceilingThickness === 'number' && Number.isFinite(node.ceilingThickness) && node.ceilingThickness > 0) {
+          candidates.push(node.ceilingThickness);
+        }
+        if (candidates.length > 0) return Math.min(...candidates);
+      } else if (node.kind === 'shell-walls') {
+        const candidates = Object.values(node.walls).filter(
+          (w): w is number => typeof w === 'number' && Number.isFinite(w) && w > 0,
+        );
+        if (candidates.length > 0) return Math.min(...candidates);
+      }
+    }
+    const parentRef: BodyRef | undefined = (node as { parent?: BodyRef }).parent;
+    curIdx = parentRef && typeof parentRef.node === 'number' ? parentRef.node : null;
+  }
+  return null;
+}
+
+/**
+ * Clamps a default fillet radius or chamfer distance safely below `wallThickness / 2` when
+ * `2 * defaultSize >= wallThickness` on thin-walled shelled bodies, so initial preview succeeds
+ * cleanly instead of immediately refusing with `2*R > t`.
+ */
+export function clampThinWallEdgeSize(defaultSize: number, wallThickness: number | null): number {
+  if (wallThickness === null || !(Number.isFinite(wallThickness) && wallThickness > 0)) return defaultSize;
+  if (2 * defaultSize < wallThickness) return defaultSize;
+  const raw = wallThickness * 0.35;
+  const rounded = raw >= 0.25
+    ? Math.max(0.25, Math.round(raw * 10) / 10)
+    : Math.max(0.05, Math.round(raw * 100) / 100);
+  const safe = 2 * rounded >= wallThickness
+    ? Math.max(0.05, Math.floor(wallThickness * 0.4 * 100) / 100)
+    : rounded;
+  return Math.min(defaultSize, safe);
 }
