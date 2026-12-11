@@ -8,6 +8,7 @@ import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 import { linearToleranceMM } from '../numeric-policy.js';
+import { twoDiff, twoSum } from '../exact-proof/certified-predicates.js';
 import {
   basisFuns,
   evaluateNurbs2,
@@ -529,6 +530,32 @@ function finishTangentBoundary(
   const chosen: { pa: XY; pb: XY; x: Point; dist: number } = best;
   return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan: tangentAtEndpoint(A, B, chosen.pa, chosen.pb, t, scratch) };
 }
+/** Outward-rounded upper bound on `a + b` using exact Knuth `twoSum` (#28458). */
+function outwardSumUp(a: number, b: number): number {
+  const [s, e] = twoSum(a, b);
+  return e > 0 ? s + Math.max(2 * e, Math.abs(s) * Number.EPSILON) : s;
+}
+
+/** Outward-rounded lower bound on `a - b` using exact Knuth `twoDiff` (#28458). */
+function outwardDiffDown(a: number, b: number): number {
+  const [s, e] = twoDiff(a, b);
+  return e < 0 ? s - Math.max(-2 * e, Math.abs(s) * Number.EPSILON) : s;
+}
+
+/** Outward-rounded upper bound on the Euclidean distance between two 3D points using `twoDiff`/`twoSum` (#28458). */
+function certifiedDistanceUpperBound(
+  a0: number, a1: number, a2: number,
+  b0: number, b1: number, b2: number,
+): number {
+  const [d0, e0] = twoDiff(a0, b0);
+  const [d1, e1] = twoDiff(a1, b1);
+  const [d2, e2] = twoDiff(a2, b2);
+  const h0 = outwardSumUp(Math.abs(d0), Math.abs(e0));
+  const h1 = outwardSumUp(Math.abs(d1), Math.abs(e1));
+  const h2 = outwardSumUp(Math.abs(d2), Math.abs(e2));
+  return Math.hypot(h0, h1, h2) * (1 + 4 * Number.EPSILON);
+}
+
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
   /** Seeds to leave out (points of an intersection the caller already has). */
@@ -555,7 +582,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   if (!Number.isFinite(n) || !Number.isInteger(n) || !(n > 0)) throw new SurfaceIntersectionError('grid must be a finite positive integer');
   const scratch = acquireMarchScratch();
   try {
-  // A chain point and both parameter tracks must describe the same finite intersection.
+  // A chain point and both parameter tracks must describe the same finite intersection within outward error bounds (#28458).
   const withinTolerance = (r: NonNullable<ReturnType<typeof onBoth>>): boolean => {
     if (!Number.isFinite(r.pa[0]) || !Number.isFinite(r.pa[1]) || !Number.isFinite(r.pb[0]) || !Number.isFinite(r.pb[1])
       || !Number.isFinite(r.x[0]) || !Number.isFinite(r.x[1]) || !Number.isFinite(r.x[2])) return false;
@@ -563,9 +590,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     const a0 = a[0], a1 = a[1], a2 = a[2], b0 = b[0], b1 = b[1], b2 = b[2], x0 = r.x[0], x1 = r.x[1], x2 = r.x[2];
     return Number.isFinite(a0) && Number.isFinite(a1) && Number.isFinite(a2)
       && Number.isFinite(b0) && Number.isFinite(b1) && Number.isFinite(b2)
-      && Math.hypot(a0 - b0, a1 - b1, a2 - b2) <= tol
-      && Math.hypot(a0 - x0, a1 - x1, a2 - x2) <= tol
-      && Math.hypot(b0 - x0, b1 - x1, b2 - x2) <= tol;
+      && certifiedDistanceUpperBound(a0, a1, a2, b0, b1, b2) <= tol
+      && certifiedDistanceUpperBound(a0, a1, a2, x0, x1, x2) <= tol
+      && certifiedDistanceUpperBound(b0, b1, b2, x0, x1, x2) <= tol;
   };
   let budget = options.budget ?? 200000;
   if (!Number.isFinite(budget) || !(budget >= 0)) throw new SurfaceIntersectionError('budget must be a finite nonnegative number');
@@ -658,11 +685,13 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     ];
     const fitsBox = (r: Hit, sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number): boolean => {
       const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
-      if (r.pa[0] < au0 - sAu0 || r.pa[0] > au1 + sAu1 || r.pa[1] < av0 - sAv0 || r.pa[1] > av1 + sAv1) return false;
-      if (r.pb[0] < bu0 - sBu0 || r.pb[0] > bu1 + sBu1 || r.pb[1] < bv0 - sBv0 || r.pb[1] > bv1 + sBv1) return false;
+      if (r.pa[0] < outwardDiffDown(au0, sAu0) || r.pa[0] > outwardSumUp(au1, sAu1)
+        || r.pa[1] < outwardDiffDown(av0, sAv0) || r.pa[1] > outwardSumUp(av1, sAv1)) return false;
+      if (r.pb[0] < outwardDiffDown(bu0, sBu0) || r.pb[0] > outwardSumUp(bu1, sBu1)
+        || r.pb[1] < outwardDiffDown(bv0, sBv0) || r.pb[1] > outwardSumUp(bv1, sBv1)) return false;
       const ca = clampUV(A, r.pa), cb = clampUV(B, r.pb);
       const ax = A.at(ca), bx = B.at(cb);
-      return Math.hypot(ax[0] - bx[0], ax[1] - bx[1], ax[2] - bx[2]) <= grazeTol;
+      return certifiedDistanceUpperBound(ax[0], ax[1], ax[2], bx[0], bx[1], bx[2]) <= grazeTol;
     };
     const withinAllGraze = (r: Hit) => fitsBox(r, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol);
     // If the overshot sample itself barely grazed without leaving the corner/wall, probe ahead along tDir.
@@ -1100,7 +1129,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       const pts: Point[] = [seed.x], tans: Point[] = [], uvA: XY[] = [seed.pa], uvB: XY[] = [seed.pb], touched: Point[] = [];
       const trail = new SpatialHash3(h);
       let indexed = 1;
-      let closed = false, k = 0;
+      let closed = false, k = 0, stalled = false;
       let curStep = h;
       const minAdaptStep = 0.2 * h, maxAdaptStep = 2.5 * h;
       const finishAtBoundary = (pa: XY, pb: XY, x: Point, tDir: Point): boolean => {
@@ -1155,6 +1184,10 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         if (len(c) < 5e-3 && (!next || (strictlyInside(next) && len(sub(next.x, x)) < 0.25 * h && dot(sub(next.x, x), t) < 0.7 * len(sub(next.x, x))))) {
           if (finishAtBoundary(pa, pb, x, t)) break;
         }
+        // (A clearly transversal start, strictly inside both patches, where no corrected step at all lands on the curve:
+        // the march gave up on a real crossing. Recorded so that a seed lost both ways stops the Boolean rather than
+        // dropping that piece of the intersection unseen. SolidCraft #30691.)
+        if (!next && k === 0 && len(c) >= 5e-3) stalled = true;
         if (!next) break;
         // Leaving a box: cut the step at the box edge (bisection on the fraction of the step).
         if (!strictlyInside(next)) {
@@ -1204,12 +1237,15 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         throw new SurfaceIntersectionError('chain point does not satisfy the intersection tolerance');
       }
       if (tans.length < pts.length) tans.push(tans[tans.length - 1] ?? [1, 0, 0]);
-      return { pts, tans, closed, uvA, uvB, touched };
+      return { pts, tans, closed, uvA, uvB, touched, stalled };
     };
     const fwd = march(1);
     if (fwd.closed) { addChain({ points: fwd.pts, tangents: fwd.tans, closed: true, uvA: fwd.uvA, uvB: fwd.uvB, ...(fwd.touched.length ? { touches: fwd.touched } : {}) }); continue; }
     const back = march(-1), touches = [...back.touched, ...fwd.touched];
     const points = [...back.pts.slice(1).reverse(), ...fwd.pts], tangents = [...back.tans.slice(1).reverse().map(t => scale(t, -1)), ...fwd.tans];
+    if (points.length < 2 && fwd.stalled && back.stalled && strictlyInside(seed)) {
+      throw new SurfaceIntersectionError('a transversal crossing could not be traced in either direction');
+    }
     if (points.length >= 2) addChain({ points, tangents, closed: false, uvA: [...back.uvA.slice(1).reverse(), ...fwd.uvA], uvB: [...back.uvB.slice(1).reverse(), ...fwd.uvB], ...(touches.length ? { touches } : {}) });
   }
   return chains;

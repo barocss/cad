@@ -1619,6 +1619,10 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         return fail('PARAMETER', 'Offset face needs a nonzero signed distance within the modeling range.');
       // Register authored dependencies before the evaluator captures cache inputs.
       const hole = ref(f.target, 'target').author;
+      // (A helical thread flank is one turn of a continuous helicoid: moving that piece alone would step the flank.
+      // Said so, instead of falling through to an unrelated planar-cap refusal. SolidCraft #30690.)
+      if (hole?.kind === 'thread' && face.startsWith(`${hole.id}.thread`))
+        return fail('CAPABILITY', `[OFFSET_FACE_THREAD_FLANK] Offset face cannot move one piece of a helical thread flank (${face}). Change the thread's clearance to move every flank, or offset a planar or cylindrical face.`);
       let baseCursor = hole;
       const baseSeen = new Set<string>();
       while (baseCursor?.kind === 'offset-face' && !baseSeen.has(baseCursor.id)) {

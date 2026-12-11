@@ -55,7 +55,7 @@ import { buildNurbsOffsetSurface, checkNurbsOffsetBoundary, type NurbsOffsetSurf
 import { periodicCoords, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
 import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepFrameLike } from './step-assembly-graph-internal.js';
-import { chooseSplitParameter, rankSplitCandidates, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
+import { chooseSplitParameter, rankSplitCandidates, splitClosedBipolarSurface, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
 
 // ---- Part 21 -----------------------------------------------------------------------------------------
 const DERIVED = Object.freeze({ derived: true } as const);
@@ -934,7 +934,7 @@ function assertConeIdentityRepresentation(surface: Surface): void {
 interface IEdge { id: string; geo: Geo; v: [string, string]; name?: string }
 interface IUse { edge: string; fwd: boolean }
 interface ILoop { outer: boolean; uses: IUse[] }
-interface IFace { color?: string; id: string; sd: SurfDef; same: boolean; loops: ILoop[]; vertexPoles?: string[]; effectiveFrame?: Frame; name?: string }
+interface IFace { color?: string; id: string; sd: SurfDef; same: boolean; loops: ILoop[]; vertexPoles?: string[]; bsplinePoles?: string[]; effectiveFrame?: Frame; name?: string }
 
 /** Read an AXIS2_PLACEMENT_3D reference into a right-handed orthonormal frame. */
 export function stepFrameOf(data: ReadonlyMap<number, Entity>, v: unknown): Frame {
@@ -1691,9 +1691,11 @@ export function importStepSolidsFromData(
       if (!flag(b.args[2])) uses = [...uses].reverse().map(u => ({ edge: u.edge, fwd: !u.fwd }));
       loops.push({ outer: b.type === 'FACE_OUTER_BOUND', uses });
     }
-    const vertexPoles: string[] = [];
+    const vertexPoles: string[] = [], bsplinePoles: string[] = [];
     for (const info of vertexLoopInfos) {
-      if (info.outer) refuse('VERTEX_LOOP cannot be an outer face bound');
+      // A VERTEX_LOOP may carry the FACE_OUTER_BOUND role (OCCT writes one for closed bi-polar B-spline
+      // ellipsoids): on a singular carrier the outer/inner label of a point bound is not meaningful, and the
+      // validator below still refuses a VERTEX_LOOP that is not a true surface singularity.
       const { keepPole } = validateVertexLoopOnSurface(
         sd,
         points.get(info.vid)!,
@@ -1704,6 +1706,7 @@ export function importStepSolidsFromData(
         (e.args[0] as string) || `face_${k}`,
       );
       if (keepPole && !vertexPoles.includes(info.vid)) vertexPoles.push(info.vid);
+      if (sd.kind === 'bspline' && !bsplinePoles.includes(info.vid)) bsplinePoles.push(info.vid);
     }
     if (coneIdentity) coneFrustumLoop(loops, edges);
     if (loops.length && !loops.some(l => l.outer)) loops[0].outer = true;
@@ -1716,6 +1719,7 @@ export function importStepSolidsFromData(
       same: flag(e.args[3]),
       loops,
       ...(vertexPoles.length ? { vertexPoles } : {}),
+      ...(bsplinePoles.length && !loops.length ? { bsplinePoles } : {}),
       ...(e.args[0] ? { name: e.args[0] as string } : {}),
     };
   };
@@ -1879,6 +1883,54 @@ export function importStepSolidsFromData(
       }
     }
   };
+
+  // Closed bi-polar B-spline faces bounded only by VERTEX_LOOPs (OCCT ellipsoids, ovoids, spheroids): two exact
+  // seam-free halves joined along two meridians, the poles as shared vertices.
+  {
+    const bipolarReplacements = new Map<IFace, IFace[]>();
+    for (const f of faces) {
+      if (f.sd.kind !== 'bspline' || f.loops.length || !f.bsplinePoles?.length) continue;
+      const S = f.sd.s;
+      let size = 1;
+      for (const row of S.controlPoints) for (const p of row) size = Math.max(size, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+      const tol = Math.max(accuracy > 1e-6 ? accuracy : 1e-6, 1e-7 * size);
+      const split = splitClosedBipolarSurface(S, tol, `${f.id}_bp`);
+      if (!split) { refuse(`B_SPLINE_SURFACE face ${f.name ?? f.id} bounded only by VERTEX_LOOPs must close in one direction and collapse to a pole at both ends of the other`); continue; }
+      const poleVertex = (p: Point, k: number): string => {
+        const hit = f.bsplinePoles!.find(vid => len(sub(points.get(vid)!, p)) <= tol * 10);
+        if (hit) return hit;
+        const vid = `${f.id}_pole${k}`;
+        points.set(vid, p);
+        return vid;
+      };
+      const v0 = poleVertex(split.poles[0], 0), v1 = poleVertex(split.poles[1], 1);
+      if (v0 === v1) refuse(`B_SPLINE_SURFACE face ${f.name ?? f.id} has coincident poles`);
+      const e0 = `${f.id}_bpm0`, e1 = `${f.id}_bpm1`;
+      edges.set(e0, { id: e0, geo: { kind: 'curve', c: split.meridians[0] }, v: [v0, v1] });
+      edges.set(e1, { id: e1, geo: { kind: 'curve', c: split.meridians[1] }, v: [v0, v1] });
+      if (trackOffsets) { generatedEdges.add(e0); generatedEdges.add(e1); }
+      // Counter-clockwise in (u, v) about Su × Sv: half A runs up its um meridian and down u0; half B up u1 (≡ u0) and
+      // down um. A transposed patch reverses Su × Sv, and same_sense .F. reverses the face against it.
+      const same = split.transposed ? !f.same : f.same;
+      const halfFace = (k: 0 | 1, uses: IUse[]): IFace => {
+        const res: IFace = {
+          ...f,
+          id: `${f.id}_${k ? 'b' : 'a'}`,
+          sd: { kind: 'bspline', s: split.halves[k] },
+          same,
+          loops: [{ outer: true, uses }],
+          ...(f.name ? { name: `${f.name}#${k + 1}` } : {}),
+        };
+        delete res.bsplinePoles;
+        return res;
+      };
+      const A = halfFace(0, same ? [{ edge: e1, fwd: true }, { edge: e0, fwd: false }] : [{ edge: e0, fwd: true }, { edge: e1, fwd: false }]);
+      const B = halfFace(1, same ? [{ edge: e0, fwd: true }, { edge: e1, fwd: false }] : [{ edge: e1, fwd: true }, { edge: e0, fwd: false }]);
+      for (const l of [...A.loops, ...B.loops]) indexLoop(l);
+      bipolarReplacements.set(f, [A, B]);
+    }
+    replaceFaces(bipolarReplacements);
+  }
 
   // Seams and periodic closed carriers (seamed faces, seam holes, two-pole/cap faces, multi-seam toruses).
   const periodicCtx = {
