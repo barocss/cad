@@ -8,12 +8,12 @@
 // body that body is meant. The choice is the facade's view of the document, never written into it: `.doc` is the same
 // with or without it. It follows the body through the verbs that replace it (a fillet's result is the filleted body).
 import {
-  sewSpec, thickenSpec, booleanSpec, cylindricalWrapSpec, boxSpec, chamferSpec, circularPatternSpec, fillFeaturePatternSpec, curveFeaturePatternSpec, cylinderSpec, extrudeSpec, thinExtrudeSpec, filletSpec, holeSpec, linearFeaturePatternSpec, rectangularFeaturePatternSpec, linearPatternSpec, mirrorSpec, moveSpec, revolveSpec, rotateSpec, scaleSpec, shellSpec, splitSpec,
-  type BooleanCommand, type CylindricalWrapOptions, type BoxOptions, type ChamferOptions, type CircularPatternOptions, type CylinderOptions, type ExtrudeOptions, type ThinExtrudeOptions, type FeatureSpec, type FilletOptions,
-  type HoleOptions, type RectangularFeaturePatternOptions, type FillFeaturePatternOptions, type CurveFeaturePatternOptions, type LinearPatternOptions, type MirrorOptions, type RevolveOptions, type ScaleOptions, type ShellOptions, type SplitOptions,
+  sewSpec, thickenSpec, booleanSpec, cylindricalWrapSpec, boxSpec, chamferSpec, circularPatternSpec, draftSpec, fillFeaturePatternSpec, curveFeaturePatternSpec, cylinderSpec, extrudeSpec, thinExtrudeSpec, filletSpec, holeSpec, linearFeaturePatternSpec, offsetFaceSpec, rectangularFeaturePatternSpec, linearPatternSpec, mirrorSpec, moveSpec, revolveSpec, rotateSpec, scaleSpec, shellSpec, splitSpec,
+  type BooleanCommand, type CylindricalWrapOptions, type BoxOptions, type ChamferOptions, type CircularPatternOptions, type CylinderOptions, type DraftOptions, type ExtrudeOptions, type ThinExtrudeOptions, type FeatureSpec, type FilletOptions,
+  type HoleOptions, type OffsetFaceOptions, type RectangularFeaturePatternOptions, type FillFeaturePatternOptions, type CurveFeaturePatternOptions, type LinearPatternOptions, type MirrorOptions, type RevolveOptions, type ScaleOptions, type ShellOptions, type SplitOptions,
   type RawNurbsSurface, type SewOptions, type ThickenOptions, type Bound, type Resolved, isParam,
 } from './spec.js';
-import type { BodyQuery, EdgeInfo, EdgeQuery, FaceQuery } from './select.js';
+import { EdgeQuery, FaceQuery, type BodyQuery, type EdgeInfo } from './select.js';
 import { Location, type Sketch } from './sketch.js';
 import type { MassResult, MeshData } from './core.js';
 import { refuse } from './refusal.js';
@@ -75,6 +75,15 @@ export interface Density { density: number }
 
 /** A Boolean's tool: a body of the part by name, or a callback that adds the tool body to the part (`p => p.cylinder(…)`). */
 export type Tool<P> = string | ((part: P) => P);
+/** A declarative edge selector: either a callback `(body) => body.edges()...` or a pre-built `EdgeQuery`. */
+export type EdgeSelector = EdgeQuery | ((body: BodyQuery) => EdgeQuery);
+/** A declarative face selector: either a callback `(body) => body.faces()...` or a pre-built `FaceQuery`. */
+export type FaceSelector = FaceQuery | ((body: BodyQuery) => FaceQuery);
+
+const resolveEdges = (selector: EdgeSelector, body: BodyQuery): EdgeQuery =>
+  selector instanceof EdgeQuery ? selector : selector(body);
+const resolveFaces = (selector: FaceSelector, body: BodyQuery): FaceQuery =>
+  selector instanceof FaceQuery ? selector : selector(body);
 
 const AXES = ['x', 'y', 'z'] as const;
 // (A Boolean's tool callback builds in the part's own document: there, the body a verb makes is chosen, so the verbs
@@ -165,8 +174,8 @@ export class Part<D> {
   thicken(surface: RawNurbsSurface, options: ThickenOptions): this { return this.#make(this.#spec(options, o => thickenSpec(surface, o))); }
 
   /** `hole`: a round hole into the one flat face a selector picks, at (x, y) on that face's plane; through unless blind. */
-  hole(face: (body: BodyQuery) => FaceQuery, options: HoleOptions): this {
-    const picked = face(this.select());
+  hole(face: FaceSelector, options: HoleOptions): this {
+    const picked = resolveFaces(face, this.select());
     if (picked.count !== 1) throw refuse('SELECTION_ONE', `a hole goes into one face; the selector picked ${picked.count}`);
     const [f] = picked.list();
     if (f.kind !== 'plane') throw refuse('FACE_NOT_FLAT', `a hole goes into a flat face; ${f.name} is curved`);
@@ -174,9 +183,9 @@ export class Part<D> {
   }
 
   /** `fillet`: rounds the edges a selector picks. */
-  fillet(edges: (body: BodyQuery) => EdgeQuery, options: FilletOptions): this {
+  fillet(edges: EdgeSelector, options: FilletOptions): this {
     return this.#act(this.#spec(options, o => {
-      const picked = edges(this.select());
+      const picked = resolveEdges(edges, this.select());
       const spec = filletSpec(picked.names(), o, picked.list(), edge => this.backend.supportsCircularFillet?.(this.#doc, this.target(), edge) ?? false);
       if (o.endRadius !== undefined && (isParam(options.radius) || (o.endRadius === o.radius && isParam(options.endRadius)))) throw refuse('PARAMETER_UNBINDABLE', 'an explicit fillet endRadius can bind only while varying; its start radius must be numeric');
       return spec;
@@ -184,23 +193,43 @@ export class Part<D> {
   }
 
   /** Add a tolerance-qualified closed-reference pad over one strict original-UV rectangle. */
-  cylindricalWrap(faces: (body: BodyQuery) => FaceQuery, options: CylindricalWrapOptions): this {
+  cylindricalWrap(faces: FaceSelector, options: CylindricalWrapOptions): this {
     return this.#act(this.#spec(options, o => {
-      const picked = faces(this.select());
+      const picked = resolveFaces(faces, this.select());
       if (picked.count !== 1) throw refuse('SELECTION_ONE', 'cylindrical wrap needs exactly one original positive-Y cylinder wall');
       return cylindricalWrapSpec(picked.names()[0], o);
     }));
   }
 
   /** `chamfer`: cuts the edges a selector picks at 45°. */
-  chamfer(edges: (body: BodyQuery) => EdgeQuery, options: ChamferOptions): this { return this.#act(this.#spec(options, o => chamferSpec(edges(this.select()).names(), o))); }
+  chamfer(edges: EdgeSelector, options: ChamferOptions): this {
+    return this.#act(this.#spec(options, o => chamferSpec(resolveEdges(edges, this.select()).names(), o)));
+  }
+
+  /** `draft`: tapers the selected side faces by `angle` degrees along `pull` (default `'z'`). */
+  draft(faces: FaceSelector, options: DraftOptions): this {
+    return this.#act(this.#spec(options, o => {
+      const picked = resolveFaces(faces, this.select());
+      if (!picked.count) throw refuse('SELECTION_EMPTY', 'the selector picked no face to draft');
+      return draftSpec(picked.names(), o);
+    }));
+  }
+
+  /** `offsetFace`: moves one selected planar face along its outward normal by `distance` mm. */
+  offsetFace(face: FaceSelector, options: OffsetFaceOptions): this {
+    return this.#act(this.#spec(options, o => {
+      const picked = resolveFaces(face, this.select());
+      if (picked.count !== 1) throw refuse('SELECTION_ONE', `offsetFace acts on one face; the selector picked ${picked.count}`);
+      return offsetFaceSpec(picked.names()[0], o);
+    }));
+  }
 
   /** `shell`: hollows the body to walls t thick, leaving the faces a selector picks open — or, given no selector, closed. */
   shell(options: ShellOptions): this;
-  shell(open: (body: BodyQuery) => FaceQuery, options: ShellOptions): this;
-  shell(a: ShellOptions | ((body: BodyQuery) => FaceQuery), b?: ShellOptions): this {
-    if (typeof a !== 'function') return this.#act(this.#spec(a, o => shellSpec([], o)));
-    const open = a(this.select());
+  shell(open: FaceSelector, options: ShellOptions): this;
+  shell(a: ShellOptions | FaceSelector, b?: ShellOptions): this {
+    if (typeof a !== 'function' && !(a instanceof FaceQuery)) return this.#act(this.#spec(a, o => shellSpec([], o)));
+    const open = resolveFaces(a, this.select());
     if (!open.count) throw refuse('SELECTION_EMPTY', 'the selector picked no face to leave open (a closed hollow takes no selector)');
     return this.#act(this.#spec(b!, o => shellSpec(open.names(), o)));
   }
@@ -247,6 +276,12 @@ export class Part<D> {
 
   /** The body's edges and faces, to look at or to select from. */
   select(): BodyQuery { return this.backend.select(this.#doc, this.target()); }
+
+  /** Shorthand for `this.select().faces()`. */
+  faces(): FaceQuery { return this.select().faces(); }
+
+  /** Shorthand for `this.select().edges()`. */
+  edges(): EdgeQuery { return this.select().edges(); }
 
   /** The body's mass properties at a density, in MMGS. */
   mass(density: Density): MassResult { return this.backend.mass(this.#doc, this.target(), density.density); }

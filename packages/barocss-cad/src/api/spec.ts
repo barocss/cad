@@ -63,6 +63,8 @@ type BaseSpec =
   | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number; readonly distance2?: number; readonly angle?: number; readonly flip?: boolean; readonly overflow?: 'auto' | 'none' } }
   | { readonly command: 'cylindrical-wrap'; readonly face: string; readonly values: { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly height: number } }
   | { readonly command: 'shell'; readonly faces: readonly string[]; readonly values: { readonly t: number } }
+  | { readonly command: 'draft'; readonly faces: readonly string[]; readonly values: { readonly angle: number; readonly angle2?: number; readonly pull?: AxisName | '-x' | '-y' | '-z'; readonly pullX?: number; readonly pullY?: number; readonly pullZ?: number; readonly neutral?: number; readonly hingeEdge?: string } }
+  | { readonly command: 'offset-face'; readonly face: string; readonly values: { readonly distance: number } }
   | { readonly command: BooleanCommand; readonly tool: string; readonly values: Record<string, never> }
   | { readonly command: 'linear-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number } }
   | { readonly command: 'linear-feature-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number } }
@@ -125,6 +127,16 @@ export interface ThickenOptions { t: Dim; side?: 'normal' | 'reverse' | 'both'; 
 export interface SewOptions { tol?: number }
 /** `shell`: walls t thick, the faces a selector picks left open (none: a closed hollow). */
 export interface ShellOptions { t: Dim }
+/** `draft`: taper selected side walls by `angle` degrees along `pull` (default `'z'`). */
+export interface DraftOptions {
+  angle: Dim;
+  angle2?: Dim;
+  pull?: AxisName | '-x' | '-y' | '-z' | readonly [number, number, number];
+  neutral?: Dim;
+  hingeEdge?: string;
+}
+/** `offsetFace`: move a selected planar face along its outward normal by `distance` mm. */
+export interface OffsetFaceOptions { distance: Dim }
 /** `linear-pattern`: `count` copies (the original among them) `spacing` apart along an axis, joined into one body. */
 export interface LinearPatternOptions { axis: AxisName; spacing: Dim; count: Dim }
 /** Repeat a difference tool on two distinct global axes; each count includes the original cut. */
@@ -271,6 +283,38 @@ export function cylindricalWrapSpec(face: string, o: Resolved<CylindricalWrapOpt
 
 export function shellSpec(open: readonly string[], o: Resolved<ShellOptions>): FeatureSpec {
   return { command: 'shell', faces: open, values: { t: positive('t', o.t) } };
+}
+
+export function draftSpec(faces: readonly string[], o: Resolved<DraftOptions>): FeatureSpec {
+  if (!faces.length) throw refuse('SELECTION_EMPTY', 'the selector picked no face to draft');
+  const angle = degrees('angle', o.angle);
+  if (angle === 0 || Math.abs(angle) >= 90) throw refuse('VALUE', `draft angle must be nonzero and within (-90, 90)°, not ${String(o.angle)}`);
+  const angle2 = o.angle2 !== undefined ? degrees('angle2', o.angle2) : undefined;
+  const pullTuple = Array.isArray(o.pull) ? tuple3('pull', o.pull) : undefined;
+  const pullAxis = o.pull === undefined || Array.isArray(o.pull)
+    ? undefined
+    : (o.pull === 'x' || o.pull === 'y' || o.pull === 'z' || o.pull === '-x' || o.pull === '-y' || o.pull === '-z')
+      ? o.pull
+      : (() => { throw refuse('VALUE', `draft pull must be x, y, z, -x, -y, -z or [x, y, z], not ${String(o.pull)}`); })();
+  const neutral = o.neutral !== undefined ? finite('neutral', o.neutral) : undefined;
+  return {
+    command: 'draft',
+    faces: [...faces],
+    values: {
+      angle,
+      ...(angle2 !== undefined ? { angle2 } : {}),
+      ...(pullAxis !== undefined ? { pull: pullAxis } : {}),
+      ...(pullTuple !== undefined ? { pullX: pullTuple[0], pullY: pullTuple[1], pullZ: pullTuple[2] } : {}),
+      ...(neutral !== undefined ? { neutral } : {}),
+      ...(o.hingeEdge !== undefined ? { hingeEdge: o.hingeEdge } : {}),
+    },
+  };
+}
+
+export function offsetFaceSpec(face: string, o: Resolved<OffsetFaceOptions>): FeatureSpec {
+  const distance = finite('distance', o.distance);
+  if (distance === 0) throw refuse('VALUE', 'offsetFace distance must be nonzero');
+  return { command: 'offset-face', face, values: { distance } };
 }
 
 /** Capture a whole-surface recipe with its selected geometry mode. */
