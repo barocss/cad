@@ -1179,7 +1179,8 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
     const trimReach = cornerPlan.ends.length ? Math.min(1, Math.max(0.1, cornerPlan.effectiveGap ?? 0.2)) : 1;
     const loop: ProfileSegmentInput[] = [{ kind: 'line', start: [trimReach, ya] }, { kind: 'line', start: [trimReach, yb] }];
     if (at1) tail(z1, loop, true);
-    loop.push({ kind: 'line', start: [-trim, z1] }, { kind: 'line', start: [-trim, z0] });
+    // Keep inner base trim flush with `yb`/`ya` at closed corners so no angled wedge or corner horn remains (#30546).
+    loop.push({ kind: 'line', start: [-trim, at1 ? z1 : yb] }, { kind: 'line', start: [-trim, at0 ? z0 : ya] });
     if (at0) tail(z0, loop, false);
     loops.push(loop);
   } else {

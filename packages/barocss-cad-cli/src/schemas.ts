@@ -15,6 +15,17 @@ export interface StructuredMcpToolSpec {
   annotations: ToolAnnotations;
 }
 
+const DISK_META_SCHEMA: JsonSchema = Object.freeze({
+  type: 'object',
+  properties: {
+    path: { type: 'string' },
+    sizeBytes: { type: 'integer', minimum: 0 },
+    mtimeMs: { type: 'number' },
+  },
+  required: ['path', 'sizeBytes', 'mtimeMs'],
+  additionalProperties: false,
+});
+
 const REFUSAL_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
@@ -85,6 +96,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       parameterCount: { type: 'integer' },
       instanceCount: { type: 'integer' },
       notes: { type: 'array', items: { type: 'string' } },
+      sdkVersion: { type: 'string' },
+      disk: DISK_META_SCHEMA,
     }, ['path', 'units', 'revision', 'digest', 'featureCount']),
     annotations: { title: 'Open CAD Document', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -254,6 +267,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       bodies: { type: 'array', items: { type: 'object' } },
       refusals: { type: 'array', items: REFUSAL_SCHEMA },
       snapshotSha256: { type: 'string' },
+      sdkVersion: { type: 'string' },
+      disk: DISK_META_SCHEMA,
     }, ['document', 'totals', 'bodies', 'snapshotSha256']),
     annotations: { title: 'Export Deterministic Geometry Snapshot', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
