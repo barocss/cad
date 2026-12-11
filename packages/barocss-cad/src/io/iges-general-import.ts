@@ -34,6 +34,8 @@ export type IGESLengthUnit = 'in' | 'mm' | 'ft' | 'mi' | 'm' | 'km' | 'mil' | 'u
 export interface IGESGeneralImportOptions {
   readonly idPrefix?: string;
   readonly maxEntities?: number;
+  /** Alias for `maxEntities` limiting total IGES directory entries accepted. */
+  readonly entityBudget?: number;
   readonly maxRecords?: number;
   readonly trimSamplesPerCurve?: number;
 }
@@ -88,6 +90,10 @@ export interface IGESGeneralImportResult {
   readonly entityCounts: Readonly<Record<string, number>>;
   readonly curves: readonly Curve[];
   readonly surfaces: readonly Surface[];
+  /** Preserved IGES Directory Entry labels (columns 57–64) keyed by imported curve id. */
+  readonly curveLabels: Readonly<Record<string, string>>;
+  /** Preserved IGES Directory Entry labels (columns 57–64) keyed by imported surface id. */
+  readonly surfaceLabels: Readonly<Record<string, string>>;
   readonly trimmedFaces: readonly IGESTrimmedFace[];
   readonly solids: readonly IGESTopologySolid[];
   readonly skippedEntities: Readonly<Record<string, number>>;
@@ -606,20 +612,135 @@ function sampleCurvesToUvLoop(
   return pts;
 }
 
-function normalizeClampedKnots(knots: readonly number[], degree: number, poleCount: number): number[] {
-  const expected = poleCount + degree + 1;
-  const out = knots.slice(0, expected);
-  while (out.length < expected) out.push(out[out.length - 1] ?? 1);
-  // Ensure non-decreasing
-  for (let i = 1; i < out.length; i++) {
-    if (out[i] < out[i - 1]) out[i] = out[i - 1];
+type HPoint4 = [number, number, number, number];
+
+function boehmInsertKnot1D(
+  knots: readonly number[],
+  poles: readonly HPoint4[],
+  degree: number,
+  t: number,
+  spanIndex: number,
+): { knots: number[]; poles: HPoint4[] } {
+  const n = poles.length;
+  const newKnots = [...knots.slice(0, spanIndex + 1), t, ...knots.slice(spanIndex + 1)];
+  const newPoles: HPoint4[] = new Array(n + 1);
+  for (let i = 0; i <= spanIndex - degree; i++) {
+    newPoles[i] = [poles[i][0], poles[i][1], poles[i][2], poles[i][3]];
   }
-  // Ensure clamped ends for native NURBS validation
-  const start = out[degree];
-  const end = out[poleCount];
-  for (let i = 0; i <= degree; i++) out[i] = start;
-  for (let i = poleCount; i < out.length; i++) out[i] = end;
-  return out;
+  for (let i = spanIndex - degree + 1; i <= spanIndex; i++) {
+    const denom = knots[i + degree] - knots[i];
+    const alpha = denom > 1e-15 ? (t - knots[i]) / denom : 0;
+    const prev = poles[i - 1];
+    const curr = i < n ? poles[i] : poles[n - 1];
+    const oneMinus = 1 - alpha;
+    newPoles[i] = [
+      oneMinus * prev[0] + alpha * curr[0],
+      oneMinus * prev[1] + alpha * curr[1],
+      oneMinus * prev[2] + alpha * curr[2],
+      oneMinus * prev[3] + alpha * curr[3],
+    ];
+  }
+  for (let i = spanIndex + 1; i <= n; i++) {
+    const src = poles[i - 1];
+    newPoles[i] = [src[0], src[1], src[2], src[3]];
+  }
+  return { knots: newKnots, poles: newPoles };
+}
+
+/**
+ * Exactly clamp an unclamped/periodic B-spline along 1D using Boehm knot insertion in homogeneous
+ * coordinates (preserving identical geometry on `[U[p], U[n]]`) and prune any interior knot
+ * over-multiplicity `> degree` so native NURBS validation succeeds without geometry distortion.
+ */
+function clampAndPruneBspline1D(
+  rawKnots: readonly number[],
+  rawPoles: readonly HPoint4[],
+  degree: number,
+): { knots: number[]; poles: HPoint4[] } {
+  const expected = rawPoles.length + degree + 1;
+  let knots = rawKnots.slice(0, expected);
+  while (knots.length < expected) knots.push(knots[knots.length - 1] ?? 1);
+  for (let i = 1; i < knots.length; i++) {
+    if (knots[i] < knots[i - 1]) knots[i] = knots[i - 1];
+  }
+  let poles: HPoint4[] = rawPoles.map(q => [q[0], q[1], q[2], q[3]]);
+
+  const spanRange = Math.max(1, Math.abs(knots[poles.length] - knots[degree]), Math.abs(knots[degree]), Math.abs(knots[poles.length]));
+  const tol = 1e-12 * spanRange;
+
+  // 1. Clamp start at uStart = knots[degree] via exact Boehm knot insertion
+  const uStart = knots[degree];
+  if (knots[0] < uStart - tol) {
+    let k = degree;
+    while (k + 1 < poles.length && knots[k + 1] <= uStart + tol) k++;
+    let sStart = 0;
+    for (let i = 0; i <= k; i++) {
+      if (Math.abs(knots[i] - uStart) <= tol) sStart++;
+    }
+    const needStart = Math.max(0, degree - sStart);
+    for (let ins = 0; ins < needStart; ins++) {
+      const next = boehmInsertKnot1D(knots, poles, degree, uStart, k);
+      knots = next.knots;
+      poles = next.poles;
+      k++;
+    }
+    // After insertion, knots[k - degree + 1 .. k] are `degree` copies of uStart; knots[k - degree] is the single dead outer knot.
+    const dropStart = Math.max(0, k - degree);
+    if (dropStart > 0) {
+      knots = knots.slice(dropStart);
+      poles = poles.slice(dropStart);
+    }
+    for (let i = 0; i <= degree; i++) knots[i] = uStart;
+  } else {
+    for (let i = 0; i <= degree; i++) knots[i] = uStart;
+  }
+
+  // 2. Clamp end at uEnd = knots[poles.length] via exact Boehm knot insertion
+  const uEnd = knots[poles.length];
+  if (knots[knots.length - 1] > uEnd + tol) {
+    let firstEnd = poles.length;
+    while (firstEnd > degree && Math.abs(knots[firstEnd - 1] - uEnd) <= tol) firstEnd--;
+    let lastEnd = poles.length;
+    while (lastEnd + 1 < knots.length && Math.abs(knots[lastEnd + 1] - uEnd) <= tol) lastEnd++;
+    const sEnd = lastEnd - firstEnd + 1;
+    const needEnd = Math.max(0, degree - sEnd);
+    const spanIdx = Math.max(degree, firstEnd - 1);
+    for (let ins = 0; ins < needEnd; ins++) {
+      const next = boehmInsertKnot1D(knots, poles, degree, uEnd, spanIdx);
+      knots = next.knots;
+      poles = next.poles;
+    }
+    // Active poles on [uStart, uEnd] are indices [0 .. firstEnd - 1]; single dead outer knot sits at firstEnd + degree.
+    poles = poles.slice(0, firstEnd);
+    knots = knots.slice(0, firstEnd + degree + 1);
+    for (let i = poles.length; i < knots.length; i++) knots[i] = uEnd;
+  } else {
+    for (let i = poles.length; i < knots.length; i++) knots[i] = uEnd;
+  }
+
+  // 3. Prune any interior knot with multiplicity > degree
+  let idx = degree + 1;
+  while (idx < poles.length) {
+    const val = knots[idx];
+    let runEnd = idx;
+    while (runEnd + 1 < poles.length && Math.abs(knots[runEnd + 1] - val) <= tol) runEnd++;
+    const mult = runEnd - idx + 1;
+    if (mult > degree) {
+      const excess = mult - degree;
+      knots.splice(idx + degree, excess);
+      poles.splice(idx, excess);
+      idx += degree;
+    } else {
+      idx = runEnd + 1;
+    }
+  }
+
+  return { knots, poles };
+}
+
+function fromHomogeneous(q: HPoint4): { readonly point: Point; readonly weight: number } {
+  const w = q[3] > 1e-15 ? q[3] : 1;
+  return { point: [q[0] / w, q[1] / w, q[2] / w], weight: w };
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +759,7 @@ export function importGeneralIGES(
     throw igesGeneralError('EMPTY_INPUT', 'IGES input is empty.');
   }
 
-  const maxEntities = options.maxEntities ?? DEFAULT_MAX_ENTITIES;
+  const maxEntities = options.entityBudget ?? options.maxEntities ?? DEFAULT_MAX_ENTITIES;
   const maxRecords = options.maxRecords ?? DEFAULT_MAX_RECORDS;
   const trimSamples = options.trimSamplesPerCurve ?? DEFAULT_TRIM_SAMPLES;
   const idPrefix = (options.idPrefix ?? 'iges').replace(/[^A-Za-z0-9_]/g, '_') || 'iges';
@@ -863,8 +984,26 @@ export function importGeneralIGES(
           const z = parseIgesReal(p[cursor++], 0);
           controlPoints.push(pt(x, y, z));
         }
-        const knots = normalizeClampedKnots(rawKnots, m, poleCount);
-        const curve: Curve = { kind: 'curve', id: makeId('curve', dePtr), degree: m, knots, controlPoints, weights };
+        const rawHomog: HPoint4[] = controlPoints.map((p3, i) => {
+          const w = weights[i];
+          return [p3[0] * w, p3[1] * w, p3[2] * w, w];
+        });
+        const clamped = clampAndPruneBspline1D(rawKnots, rawHomog, m);
+        const clampedPts: Point[] = [];
+        const clampedWeights: number[] = [];
+        for (const q of clamped.poles) {
+          const { point, weight } = fromHomogeneous(q);
+          clampedPts.push(point);
+          clampedWeights.push(weight);
+        }
+        const curve: Curve = {
+          kind: 'curve',
+          id: makeId('curve', dePtr),
+          degree: m,
+          knots: clamped.knots,
+          controlPoints: clampedPts,
+          weights: clampedWeights,
+        };
         validateCurve(curve);
         return [curve];
       }
@@ -918,8 +1057,39 @@ export function importGeneralIGES(
             controlPoints[u][v] = applyMat3x4(mat, [x, y, z]);
           }
         }
-        const knotsU = normalizeClampedKnots(rawKnotsU, m1, nu);
-        const knotsV = normalizeClampedKnots(rawKnotsV, m2, nv);
+        // Exact Boehm clamping + over-multiplicity pruning along U for every V column, then along V for every U row.
+        let knotsU: number[] = rawKnotsU;
+        const gridU: HPoint4[][] = [];
+        for (let v = 0; v < nv; v++) {
+          const col: HPoint4[] = [];
+          for (let u = 0; u < nu; u++) {
+            const p3 = controlPoints[u][v];
+            const w = weights[u][v];
+            col.push([p3[0] * w, p3[1] * w, p3[2] * w, w]);
+          }
+          const clampedU = clampAndPruneBspline1D(rawKnotsU, col, m1);
+          if (v === 0) knotsU = clampedU.knots;
+          gridU.push(clampedU.poles);
+        }
+        const nuClamped = gridU[0].length;
+        let knotsV: number[] = rawKnotsV;
+        const finalPoints: Point[][] = [];
+        const finalWeights: number[][] = [];
+        for (let u = 0; u < nuClamped; u++) {
+          const row: HPoint4[] = [];
+          for (let v = 0; v < nv; v++) row.push(gridU[v][u]);
+          const clampedV = clampAndPruneBspline1D(rawKnotsV, row, m2);
+          if (u === 0) knotsV = clampedV.knots;
+          const rowPts: Point[] = [];
+          const rowW: number[] = [];
+          for (const q of clampedV.poles) {
+            const { point, weight } = fromHomogeneous(q);
+            rowPts.push(point);
+            rowW.push(weight);
+          }
+          finalPoints.push(rowPts);
+          finalWeights.push(rowW);
+        }
         const surface: Surface = {
           kind: 'surface',
           id: makeId('surf', dePtr),
@@ -927,8 +1097,8 @@ export function importGeneralIGES(
           degreeV: m2,
           knotsU,
           knotsV,
-          controlPoints,
-          weights,
+          controlPoints: finalPoints,
+          weights: finalWeights,
         };
         validateSurface(surface);
         return surface;
@@ -1340,6 +1510,8 @@ export function importGeneralIGES(
   // 3) Collect standalone (independent, unconsumed) curves and untrimmed surfaces
   const curves: Curve[] = [];
   const surfaces: Surface[] = [];
+  const curveLabels: Record<string, string> = {};
+  const surfaceLabels: Record<string, string> = {};
 
   for (const entry of dirOrder) {
     if (consumedDe.has(entry.dePointer)) continue;
@@ -1347,7 +1519,11 @@ export function importGeneralIGES(
     if (entry.subordinate === 1 || entry.subordinate === 3) continue;
 
     if (entry.entityType === 110 || entry.entityType === 100 || entry.entityType === 102 || entry.entityType === 126) {
-      curves.push(...resolveCurves(entry.dePointer, true));
+      const resolved = resolveCurves(entry.dePointer, true);
+      for (const crv of resolved) {
+        curves.push(crv);
+        if (entry.label) curveLabels[crv.id] = entry.label;
+      }
     } else if (
       entry.entityType === 128 ||
       entry.entityType === 108 ||
@@ -1356,7 +1532,10 @@ export function importGeneralIGES(
       entry.entityType === 122
     ) {
       const surf = resolveSurface(entry.dePointer);
-      if (surf) surfaces.push(surf);
+      if (surf) {
+        surfaces.push(surf);
+        if (entry.label) surfaceLabels[surf.id] = entry.label;
+      }
     }
   }
 
@@ -1372,6 +1551,8 @@ export function importGeneralIGES(
     entityCounts,
     curves,
     surfaces,
+    curveLabels,
+    surfaceLabels,
     trimmedFaces,
     solids,
     skippedEntities,

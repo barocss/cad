@@ -1574,7 +1574,16 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
   }
   const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
-  const N = 24, maxSeeds = (N + 1) ** 2, poles = polesOf(S);
+  // Adapt UV seed density per direction so ruled/extruded linear directions skip unnecessary 25x25 evaluations.
+  const dirSeeds = (degree: number, poleCount: number, knots: readonly number[]): number => {
+    if (degree <= 1 && poleCount <= 2) return 4;
+    let spans = 0;
+    for (let i = degree; i < poleCount; i++) if (knots[i + 1] > knots[i]) spans++;
+    return Math.max(12, Math.min(24, degree * 4 + spans * 4));
+  };
+  const Nu = dirSeeds(S.degreeU, S.controlPoints.length, S.knotsU);
+  const Nv = dirSeeds(S.degreeV, S.controlPoints[0].length, S.knotsV);
+  const maxSeeds = (Nu + 1) * (Nv + 1), poles = polesOf(S);
   capacity?.check('seed-records', face.id, maxSeeds);
   // Compute exact Sterbenz-safe local frame before building the seed grid so off-origin faces evaluate seeds once.
   const localOrigin = localOriginOf(S, rings);
@@ -1595,11 +1604,11 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   }
   const seedU = new Float64Array(maxSeeds), seedV = new Float64Array(maxSeeds), seedP = new Float64Array(maxSeeds * 3);
   let seedCount = 0;
-  for (let i = 0; i <= N; i++) {
-    const a = spaced(U, i, N);
+  for (let i = 0; i <= Nu; i++) {
+    const a = spaced(U, i, Nu);
     if (poles.length && poles.some(q => q.along === 1 && a === q.at)) continue;
-    for (let j = 0; j <= N; j++) {
-      const b = spaced(V, j, N);
+    for (let j = 0; j <= Nv; j++) {
+      const b = spaced(V, j, Nv);
       if (poles.length && poles.some(q => q.along === 0 && b === q.at)) continue;
       invAtInto(a, b, _p0);
       const o = seedCount * 3;
