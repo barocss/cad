@@ -54,8 +54,14 @@ test('R10.2a a pipe tee and crossing rods (no closed form): valid, the fillet\'s
   }
 });
 
-test('R10.2a refusals: general chamfers not yet (an open chain of general edges and a fillet running off its faces — a short branch, CONTACT_LEAVES_FACE — refused here at first, are R10.2b\'s and R10.4b\'s: r10-2b, r10-4b)', () => {
-  assert.throws(() => out([...tee(), { id: 'f', kind: 'chamfer', target: 'u', edges: [junction(tee())], distance: 1 }]), e => e.code === 'CAPABILITY' && /chamfers between general faces/.test(e.message));
+test('R10.2a general curved-face chamfer on a pipe tee: valid, strictly manifold, monotone volume increase, and report within bounds', () => {
+  const body = tee(), o0 = out(body), edge = junction(body);
+  const o = out([...body, { id: 'f', kind: 'chamfer', target: 'u', edges: [edge], distance: 1 }]);
+  assert.equal(checkOutput(o).valid, true);
+  assert.equal(checkBrep(o.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(o).volume > massPropertiesOf(o0).volume);
+  const [rep] = o.fillet;
+  assert.ok(rep.contact <= 2.5e-7 && rep.ball < 1e-8 && rep.section < 1e-6, JSON.stringify(rep));
 });
 
 test('R10.2a names: every face but the fillet\'s keeps its name as the radius changes; the fillet\'s faces are f.face#k, one a patch', () => {

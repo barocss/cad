@@ -220,8 +220,21 @@ test('issue #1170: chamfer refuses smooth cylinder-plane and fillet tangent boun
   assert.equal(checkBrep(boxSharp.brep, { strict: true }).valid, true);
   assert.ok(watertight(boxSharp.brep));
 
-  // 4. Transverse equal-radius crossing pipes (single-point grazing saddle) are NOT misclassified as TANGENT_FACES
+  // 4. Transverse crossing pipes: unequal radii chamfer cleanly; equal-radius grazing saddle refuses with TANGENT_FACES (same as fillet)
   const yz = { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  const uneqTee = [
+    { id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yz },
+    { id: 'a', kind: 'extrude', sketch: 'as', height: 60 },
+    { id: 'bs', kind: 'sketch', profile: 'circle', center: [30, 0], radius: 5 },
+    { id: 'b', kind: 'extrude', sketch: 'bs', height: 25 },
+    { id: 'u', kind: 'union', target: 'a', tool: 'b' },
+  ];
+  const uneqJunc = evaluateCadPart(doc(uneqTee)).outputs[0].brep.edges.find(e => /a\.side0/.test(e.name) && /b\.side0/.test(e.name));
+  assert.ok(uneqJunc);
+  const uneqChamfer = evaluateCadPart(doc([...uneqTee, { id: 'c', kind: 'chamfer', target: 'u', edges: [uneqJunc.name], distance: 1 }])).outputs[0];
+  assert.equal(checkBrep(uneqChamfer.brep, { strict: true }).valid, true);
+  assert.ok(watertight(uneqChamfer.brep));
+
   const eqTee = [
     { id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yz },
     { id: 'a', kind: 'extrude', sketch: 'as', height: 60 },
@@ -233,7 +246,7 @@ test('issue #1170: chamfer refuses smooth cylinder-plane and fillet tangent boun
   assert.ok(eqJunc);
   assert.throws(
     () => evaluateCadPart(doc([...eqTee, { id: 'c', kind: 'chamfer', target: 'u', edges: [eqJunc.name], distance: 1 }])),
-    e => e instanceof CadPartError && e.code === 'CAPABILITY' && /chamfers between general faces/.test(e.message),
+    e => e instanceof CadPartError && e.code === 'TANGENT_FACES',
   );
 
   // 5. Fluent part().chamfer API on sharp box edges remains intact
