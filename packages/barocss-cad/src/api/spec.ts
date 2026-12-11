@@ -59,8 +59,8 @@ type BaseSpec =
     }
   | { readonly command: 'revolve'; readonly sketch: SketchData; readonly values: { readonly axis: 'x' | 'y'; readonly deg: number } }
   | { readonly command: 'hole'; readonly face: string; readonly values: { readonly type: 'through' | 'blind'; readonly d: number; readonly x: number; readonly y: number; readonly depth?: number } }
-  | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number; readonly keepTopEdge?: boolean; readonly rollOver?: boolean } }
-  | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number; readonly distance2?: number; readonly angle?: number; readonly flip?: boolean } }
+  | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number; readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none' } }
+  | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number; readonly distance2?: number; readonly angle?: number; readonly flip?: boolean; readonly overflow?: 'auto' | 'none' } }
   | { readonly command: 'cylindrical-wrap'; readonly face: string; readonly values: { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly height: number } }
   | { readonly command: 'shell'; readonly faces: readonly string[]; readonly values: { readonly t: number } }
   | { readonly command: BooleanCommand; readonly tool: string; readonly values: Record<string, never> }
@@ -116,9 +116,9 @@ export interface HoleOptions { d: Dim; x: Dim; y: Dim; type?: 'through' | 'blind
  * Near-equal distinct radii are refused at the existing Studio 1e-9 boundary. Equal numeric radii use the constant path;
  * only a varying endRadius can bind. `keepTopEdge` / `rollOver` opt into cliff rollover past an opposite edge.
  */
-export interface FilletOptions { radius: Dim; endRadius?: Dim; keepTopEdge?: boolean; rollOver?: boolean }
-/** `chamfer`: on the edges a selector picks — equal 45° (`distance`), two distances (`distance2`), or distance + bevel angle (`angle` in (0, 90)°). */
-export interface ChamferOptions { distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
+export interface FilletOptions { radius: Dim; endRadius?: Dim; keepTopEdge?: boolean; rollOver?: boolean; overflow?: 'auto' | 'none' }
+/** `chamfer`: on the edges a selector picks — equal 45° (`distance`), two distances (`distance2`), or distance + bevel angle (`angle` in (0, 90)°). `overflow: 'auto'` consumes narrow adjacent strips/bevels cleanly. */
+export interface ChamferOptions { distance: Dim; distance2?: Dim; angle?: number; flip?: boolean; overflow?: 'auto' | 'none' }
 /** Total thickness t along du × dv by default. Exact modes accept whole planar quadrilaterals, certified upright single-span circular sectors and two-quarter semicylinders. */
 export interface ThickenOptions { t: Dim; side?: 'normal' | 'reverse' | 'both'; mode?: ThickenMode }
 /** `sew`: tolerance in mm; omitted or 0 uses the native automatic tolerance. */
@@ -223,7 +223,8 @@ export function filletSpec(edges: readonly string[], o: Resolved<FilletOptions>,
   const names = edgesOf(edges, 'fillet'), radius = positive('radius', o.radius);
   if (o.keepTopEdge !== undefined && typeof o.keepTopEdge !== 'boolean') throw refuse('VALUE', 'fillet keepTopEdge must be a boolean');
   if (o.rollOver !== undefined && typeof o.rollOver !== 'boolean') throw refuse('VALUE', 'fillet rollOver must be a boolean');
-  const cliff = { ...(o.keepTopEdge ? { keepTopEdge: true } : {}), ...(o.rollOver ? { rollOver: true } : {}) };
+  if (o.overflow !== undefined && o.overflow !== 'auto' && o.overflow !== 'none') throw refuse('VALUE', 'fillet overflow must be "auto" or "none"');
+  const cliff = { ...(o.keepTopEdge ? { keepTopEdge: true } : {}), ...(o.rollOver ? { rollOver: true } : {}), ...(o.overflow === 'auto' ? { overflow: 'auto' as const } : {}) };
   if (o.endRadius === undefined) return { command: 'fillet', edges: names, values: { radius, ...cliff } };
   const endRadius = finite('endRadius', o.endRadius);
   if (radius < 0.1 || endRadius < 0.1) throw refuse('VALUE', 'explicit fillet endpoint radii must be at least 0.1 mm');
@@ -248,6 +249,7 @@ export function chamferSpec(edges: readonly string[], o: Resolved<ChamferOptions
     angle = finite('angle', o.angle);
     if (!(angle > 0 && angle < 90)) throw refuse('VALUE', 'chamfer angle must be strictly between 0 and 90 degrees');
   }
+  if (o.overflow !== undefined && o.overflow !== 'auto' && o.overflow !== 'none') throw refuse('VALUE', 'chamfer overflow must be "auto" or "none"');
   return {
     command: 'chamfer',
     edges: edgesOf(edges, 'chamfer'),
@@ -256,6 +258,7 @@ export function chamferSpec(edges: readonly string[], o: Resolved<ChamferOptions
       ...(distance2 !== undefined ? { distance2 } : {}),
       ...(angle !== undefined ? { angle } : {}),
       ...(o.flip ? { flip: true } : {}),
+      ...(o.overflow === 'auto' ? { overflow: 'auto' as const } : {}),
     },
   };
 }
