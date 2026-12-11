@@ -1311,7 +1311,24 @@ export function importStepSolidsFromData(
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
   const get = (v: Value | undefined): Entity => { if (!v || typeof v !== 'object' || !('ref' in v)) refuse('expected a reference'); const e = data.get((v as { ref: number }).ref); if (!e) refuse(`#${(v as { ref: number }).ref} is missing`); return e!; };
-  const refNo = (v: Value) => (v as { ref: number }).ref, num = (v: Value) => v as number, list = (v: Value) => v as Value[], flag = (v: Value) => (v as { enum: string }).enum === 'T';
+  const refNo = (v: Value | undefined): number => {
+    if (!v || typeof v !== 'object' || !('ref' in v) || typeof (v as { ref: unknown }).ref !== 'number') return refuse('expected an entity reference');
+    return (v as { ref: number }).ref;
+  };
+  const num = (v: Value | undefined): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return refuse('expected a finite numeric attribute');
+    return v;
+  };
+  const list = (v: Value | undefined): Value[] => {
+    if (!Array.isArray(v)) return refuse('expected a list attribute');
+    return v;
+  };
+  const flag = (v: Value | undefined): boolean => {
+    if (!v || typeof v !== 'object' || !('enum' in v) || ((v as { enum: unknown }).enum !== 'T' && (v as { enum: unknown }).enum !== 'F')) {
+      return refuse('expected a STEP boolean (.T. or .F.)');
+    }
+    return (v as { enum: string }).enum === 'T';
+  };
   const splineParts = (e: Entity, kind: 'CURVE' | 'SURFACE') => {
     if (!e.parts) return null;
     const baseType = `B_SPLINE_${kind}`, explicitType = `${baseType}_WITH_KNOTS`, rationalType = `RATIONAL_${baseType}`;
@@ -1339,11 +1356,17 @@ export function importStepSolidsFromData(
     const e = get(v);
     if (e.type !== 'CARTESIAN_POINT') refuse(`expected a point, found ${e.type}`);
     const p = list(e.args[1]);
-    return p.length === 3 ? [p[0] as number, p[1] as number, p[2] as number] : p.map(num) as Point;
+    if (p.length !== 3) refuse(`CARTESIAN_POINT requires 3 coordinates, found ${p.length}`);
+    return [num(p[0]), num(p[1]), num(p[2])];
   };
   const dirOf = (v: Value): Point => {
-    const p = list(get(v).args[1]);
-    return unit(p.length === 3 ? [p[0] as number, p[1] as number, p[2] as number] : p.map(num) as Point);
+    const e = get(v);
+    if (e.type !== 'DIRECTION') refuse(`expected a direction, found ${e.type}`);
+    const p = list(e.args[1]);
+    if (p.length !== 3) refuse(`DIRECTION requires 3 components, found ${p.length}`);
+    const q: Point = [num(p[0]), num(p[1]), num(p[2])];
+    if (!(len(q) > 0)) refuse('DIRECTION vector must be nonzero');
+    return unit(q);
   };
   const frameOf = (v: Value): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(sub(x, scale(z, dot(x, z)))); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
   const offsetPoint = (v: Value, direction = false): Point => {
