@@ -523,6 +523,11 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .measure-item + .measure-item { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 
 .topbar { position: absolute; top: 0; left: var(--chat-col-w, 0px); right: 0; height: 38px; overflow-x: clip; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--panel-solid); border-bottom: 1px solid var(--line-soft); z-index: 8; }
+.topbar.is-sketching { gap: 6px; padding: 0 8px; }
+.topbar.is-sketching .doc-tab { min-width: 72px; padding: 0 5px 0 7px; }
+.topbar.is-sketching .doc-tab input { width: 9ch; }
+.topbar.is-sketching .mode button { padding: 0 7px; font-size: 11px; }
+.topbar.is-sketching .ai-nav-btn kbd { display: none; }
 /* (Above the panels under it, z 2–5: its menus — More shapes, More tools, Templates — drop over them; the palette's backdrop, z 10, still covers it.) */
 .brand { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; letter-spacing: -0.01em; color: var(--text); }
 /* (The file name gives way first when the bar is tight: the centre column is the window less the chat column, G12a.) */
@@ -557,7 +562,8 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .mode button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .mode button.on.sketching { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .finish { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 5px; border: 0; background: var(--ok); color: #fff; font-weight: 600; cursor: pointer; }
-.sketch-focus-pill .finish .kbd { height: 16px; padding: 0 4px; border-color: rgba(255, 255, 255, 0.28); background: rgba(255, 255, 255, 0.18); color: #ffffff; font-size: 10px; }
+.sketch-focus-pill .finish .kbd,
+.sketch-focus-pill .finish kbd { height: 16px; padding: 0 4px; border-color: rgba(255, 255, 255, 0.34); background: rgba(255, 255, 255, 0.22); color: #ffffff; font-size: 10px; }
 
 .tool { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
 .tool:hover:not(:disabled) { background: var(--ui-hover); color: var(--text); }

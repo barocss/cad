@@ -1,4 +1,5 @@
 import { commandFieldLabel } from '../app/commandFieldLabel';
+import { formatHudNumberValue } from './hudNumberFormat';
 import type { FilletEndpoints } from '../app/filletEndpoints';
 import { FilletEndpointNotice } from './FilletEndpointNotice';
 import { extrudeDraftFeedback } from '../app/extrudeDraftFailure';
@@ -266,7 +267,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
       };
       const onNumberKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        const rawCur = String(value ?? '');
+        const rawCur = formatHudNumberValue(value);
         if (isFeatureExpressionTriggerKey(event.key, rawCur, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)) {
           event.preventDefault();
           const base = event.key === '=' || /^[A-Za-z_]$/.test(event.key) ? '' : rawCur;
@@ -286,7 +287,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
             onUpdateDraft={next => updateExprDraft(field.key, next)}
             onCommit={(raw, promos) => commitExpression(raw, promos)}
           />
-        : <Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={String(value ?? '')} onChange={changeValue} onKeyDown={onNumberKeyDown}
+        : <Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={formatHudNumberValue(value)} onChange={changeValue} onKeyDown={onNumberKeyDown}
             onPaste={e => {
               const pasted = e.clipboardData.getData('text');
               if (!isExpressionText(pasted)) return;

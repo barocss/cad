@@ -309,10 +309,10 @@ export function SketchOutlineTools({
                 if (canLinkInset && !event.repeat) linkInset();
               }}
               onChange={e => { setOffsetBy(e.target.value); setInsetRefusal(null); setOffsetRefusal(null); }} /><em>mm</em></span>
-            {activeTarget && <Button variant="ghost" aria-label="Offset outward" data-tip="Offset out" data-tip-focus data-tip-desc={`A copy of Outline ${activeTarget.index + 1} this far outside it (the ring between them is the profile)`} disabled={invalidMagnitude || invalidInstances} onClick={() => applyOffset('out')}>Out</Button>}
-            {activeTarget && <Button variant="ghost" aria-label="Offset inward" data-tip="Offset in" data-tip-focus data-tip-desc={`A copy of Outline ${activeTarget.index + 1} this far inside it (a wall)`} disabled={invalidMagnitude || invalidInstances} onClick={() => applyOffset('in')}>In</Button>}
+            {activeTarget && <Button variant="outline" size="xs" aria-label="Offset outward" data-tip="Offset out" data-tip-focus data-tip-desc={`A copy of Outline ${activeTarget.index + 1} this far outside it (the ring between them is the profile)`} disabled={invalidMagnitude || invalidInstances} onClick={() => applyOffset('out')}>Out</Button>}
+            {activeTarget && <Button variant="outline" size="xs" aria-label="Offset inward" data-tip="Offset in" data-tip-focus data-tip-desc={`A copy of Outline ${activeTarget.index + 1} this far inside it (a wall)`} disabled={invalidMagnitude || invalidInstances} onClick={() => applyOffset('in')}>In</Button>}
           </div>
-          {activeTarget && <div className="sk-offset" style={{ marginTop: 4, gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {activeTarget && <div className="sk-offset mt-1 gap-1.5 flex-wrap items-center">
             <span className="num">
               <Input
                 aria-label="Offset instances"
