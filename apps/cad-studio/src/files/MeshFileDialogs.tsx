@@ -7,6 +7,7 @@ import type { MeshImportController } from './useMeshImport';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 /** Existing unit and repair questions for an imported mesh. */
 export function MeshFileDialogs({ controller, children }: { controller: MeshImportController; children?: ReactNode }) {
   const { meshAsk, setMeshAsk, meshInUnit, openMesh, repairAsk, setRepairAsk, stage,
@@ -20,8 +21,8 @@ export function MeshFileDialogs({ controller, children }: { controller: MeshImpo
             <NativeSelect aria-label="Mesh unit" value={meshAsk.unit} onChange={e => setMeshAsk(m => m && { ...m, unit: e.target.value as MeshUnit })}>
               {MESH_UNITS.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
             </NativeSelect>
-            <button className="primary" onClick={() => void openMesh()}>Open</button>
-            <button className="ghost" onClick={() => setMeshAsk(null)}>Cancel</button>
+            <Button variant="default" size="sm" className="primary" onClick={() => void openMesh()}>Open</Button>
+            <Button variant="outline" size="sm" onClick={() => setMeshAsk(null)}>Cancel</Button>
           </div></div>
       </div>}
       {children}

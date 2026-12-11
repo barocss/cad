@@ -4,6 +4,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { translateOutline } from '../sketch/translateOutline';
 
+import { Button } from '@/components/ui/button';
 type Draft = { owner: SketchState; doc: StudioDoc; x: string; y: string };
 
 /** Translation replaces the active outline; this is deliberately not a copy/pattern. */
@@ -15,9 +16,9 @@ export function SketchOutlineTranslation({ sketch, doc, onApply }: {
   const shape = sketch.shape;
   if (shape?.kind !== 'polygon' || !shape.closed || shape.pending || (sketch.tool !== 'select' && sketch.tool !== 'dimension')) return null;
   const draft = stored?.owner === sketch && stored.doc === doc ? stored : null;
-  if (!draft) return <button type="button" className="ghost" data-sketch-action
+  if (!draft) return <Button type="button" variant="outline" size="sm" data-sketch-action
     onClick={() => setStored({ owner: sketch, doc, x: '0', y: '0' })}
-    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Move outline…</button>;
+    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Move outline…</Button>;
   const update = (patch: Partial<Draft>) => setStored({ ...draft, ...patch });
   const result = draft.x.trim() === '' || !Number.isFinite(Number(draft.x)) || draft.y.trim() === '' || !Number.isFinite(Number(draft.y))
     ? { error: 'Enter finite X and Y offsets.' }

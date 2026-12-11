@@ -156,10 +156,10 @@ export function SelectionInspector({ model, selection, materialSettings, display
         {selection.vertices?.length ? (<>
           <div className="card-title">SELECTION · {selection.vertices.length === 1 ? 'POINT' : `${selection.vertices.length} POINTS`}</div>
           {selection.vertices.map((v, k) => <div key={k} className="kv">{selection.vertices!.length > 1 ? `Point ${k + 1}` : 'X Y Z'} <b>{v.at.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ')}</b></div>)}
-          {vertexExtrude && <button className="ghost small" disabled={vertexExtrude.disabled} onClick={vertexExtrude.open}>Edit Extrude</button>}
-          {matchBoxDimensions?.width && <button className="ghost small" onClick={matchBoxDimensions.width}>Match Box Width</button>}
-          {matchBoxDimensions?.depth && <button className="ghost small" onClick={matchBoxDimensions.depth}>Match Box Depth</button>}
-          {matchBoxDimensions?.height && <button className="ghost small" onClick={matchBoxDimensions.height}>Match Box Height</button>}
+          {vertexExtrude && <Button variant="outline" size="xs" disabled={vertexExtrude.disabled} onClick={vertexExtrude.open}>Edit Extrude</Button>}
+          {matchBoxDimensions?.width && <Button variant="outline" size="xs" onClick={matchBoxDimensions.width}>Match Box Width</Button>}
+          {matchBoxDimensions?.depth && <Button variant="outline" size="xs" onClick={matchBoxDimensions.depth}>Match Box Depth</Button>}
+          {matchBoxDimensions?.height && <Button variant="outline" size="xs" onClick={matchBoxDimensions.height}>Match Box Height</Button>}
           {selection.vertices.length === 2 && (() => { const [a, b] = selection.vertices!.map(v => v.at), d = [0, 1, 2].map(k => b[k] - a[k]); return <><div className="kv">Distance <b>{fmt(Math.round(Math.hypot(d[0], d[1], d[2]) * 1000) / 1000)} mm</b></div><div className="kv">ΔX ΔY ΔZ <b>{d.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ')}</b></div></>; })()}
           {scanCloudBody && !selBodies.length && <PointCloudInspector doc={doc} body={scanCloudBody} commit={commit} onFit={fitBounds} />}
         </>) : sel1?.kind === 'face' && sel1.face ? (<>
@@ -189,9 +189,9 @@ export function SelectionInspector({ model, selection, materialSettings, display
                 <div className="kv">
                   <span>Print Face {pfStatus && <b className={pfStatus.seated ? 'accent' : 'warn'}>{pfStatus.badgeText}</b>}</span>
                   <span style={{ display: 'inline-flex', gap: 4 }}>
-                    <button
+                    <Button
                       type="button"
-                      className="ghost small"
+                      variant="outline" size="xs"
                       aria-label="Set face as Print Face"
                       disabled={!planar || !fresh || busy}
                       data-tip="Print Face (Ctrl+B)"
@@ -199,17 +199,17 @@ export function SelectionInspector({ model, selection, materialSettings, display
                       onClick={() => changes.printFace!.apply(sel1.body!, selection.faces[0].face)}
                     >
                       {pfStatus ? pfStatus.buttonText : 'Set Z=0 (Ctrl+B)'}
-                    </button>
+                    </Button>
                     {activePf && (
-                      <button
+                      <Button
                         type="button"
-                        className="ghost small"
+                        variant="outline" size="xs"
                         aria-label="Reset body Print Face"
                         disabled={!fresh || busy}
                         onClick={() => changes.printFace!.reset(sel1.body!)}
                       >
                         Reset
-                      </button>
+                      </Button>
                     )}
                   </span>
                 </div>
@@ -230,7 +230,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
           {sel1.edge.axis && <div className="kv">Direction <b>{sel1.edge.axis.toUpperCase()}</b></div>}
           <div className="kv">
             <span className="cad-scope-row">
-              <button className="ghost small" aria-label="Edge as a curve" disabled={!fresh || busy || (!sel1.edge.nativeJoint && !sel1.edge.straight && !sel1.edge.nativeCircle)} data-tip="As a curve" data-tip-desc="Copy selected edge as an independent curve" onClick={() => edgesToCurves()}>As a curve</button>
+              <Button variant="outline" size="xs" aria-label="Edge as a curve" disabled={!fresh || busy || (!sel1.edge.nativeJoint && !sel1.edge.straight && !sel1.edge.nativeCircle)} data-tip="As a curve" data-tip-desc="Copy selected edge as an independent curve" onClick={() => edgesToCurves()}>As a curve</Button>
               <InfoTip
                 title="Edge copy scope"
                 desc={!fresh || busy

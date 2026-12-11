@@ -22,6 +22,7 @@ import type { PcbRevisionCandidate } from '../app/controllers/usePcbRevisionCont
 import type { StudioNotice } from '../app/studioNotice';
 import { PcbRevisionDiffSection } from './PcbRevisionDiffSection';
 
+import { Button } from '@/components/ui/button';
 interface Props {
   doc: StudioDoc;
   rootBodies: readonly BodyResult[];
@@ -247,23 +248,23 @@ export function StepAssemblyCheckPanel({
       )}
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           data-testid="pcb-step-load-manifest"
           onClick={() => fileInput.current?.click()}
         >
           {manifest ? 'Replace manifest…' : 'Load manifest…'}
-        </button>
+        </Button>
         {manifest && (
-          <button
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             data-testid="pcb-step-clear-manifest"
             onClick={() => onManifestChange(null)}
           >
             Clear manifest
-          </button>
+          </Button>
         )}
         <input
           ref={fileInput}
@@ -276,23 +277,23 @@ export function StepAssemblyCheckPanel({
         />
         {onFitSpecChange && (
           <>
-            <button
+            <Button
               type="button"
-              className="ghost small"
+              variant="outline" size="xs"
               data-testid="pcb-fit-load-spec"
               onClick={() => fitFileInput.current?.click()}
             >
               {fitSpec ? 'Replace fit spec…' : 'Load fit spec…'}
-            </button>
+            </Button>
             {fitSpec && (
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 data-testid="pcb-fit-clear-spec"
                 onClick={() => onFitSpecChange(null)}
               >
                 Clear fit spec
-              </button>
+              </Button>
             )}
             <input
               ref={fitFileInput}
@@ -307,15 +308,15 @@ export function StepAssemblyCheckPanel({
         )}
         {onLoadRevisionFile && (
           <>
-            <button
+            <Button
               type="button"
-              className="ghost small"
+              variant="outline" size="xs"
               data-testid="pcb-rev-load"
               disabled={revisionBusy}
               onClick={() => revFileInput.current?.click()}
             >
               {revisionBusy ? 'Comparing…' : revisionCandidate ? 'Load other rev…' : 'Compare revision…'}
-            </button>
+            </Button>
             <input
               ref={revFileInput}
               type="file"
@@ -529,15 +530,15 @@ export function StepAssemblyCheckPanel({
               </div>
               {onRerunFitCheck && (
                 <div>
-                  <button
+                  <Button
                     type="button"
-                    className="primary"
+                    variant="default" size="sm" className="primary"
                     data-testid="pcb-fit-rerun"
                     disabled={placedBusy}
                     onClick={onRerunFitCheck}
                   >
                     {placedBusy ? 'Evaluating board…' : 'Re-run fit check'}
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>

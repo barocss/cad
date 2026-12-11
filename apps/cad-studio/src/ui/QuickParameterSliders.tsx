@@ -13,6 +13,8 @@ import {
 } from './quickParamHelpers';
 import './quickstart.css';
 
+import { Button } from '@/components/ui/button';
+import { ToolIconButton } from '@/components/ui/tool-button';
 export { parameterUnit };
 
 export interface QuickParameterSlidersProps {
@@ -234,15 +236,15 @@ export function QuickParameterSliders({
         </button>
         <div className="quick-params-actions">
           {modifiedNames.length > 0 && (
-            <button
+            <Button
               type="button"
-              className="ghost tiny"
+              variant="outline" size="xs"
               aria-label="Reset all parameters"
               title="Reset all surfaced parameters to their initial values"
               onClick={resetAll}
             >
               Reset
-            </button>
+            </Button>
           )}
           <button
             type="button"
@@ -257,34 +259,34 @@ export function QuickParameterSliders({
             Live
           </button>
           {onOpenQuickFit && (
-            <button
+            <Button
               type="button"
-              className="ghost tiny"
+              variant="outline" size="xs"
               aria-label="Open Quick-Fit Configure view"
               title="Open Quick-Fit Configure view"
               onClick={onOpenQuickFit}
             >
               Quick-Fit
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
-            className="ghost tiny"
+            variant="outline" size="xs"
             aria-label="Open full parameters panel"
             title="Open Parameters panel"
             onClick={onOpenAllParameters}
           >
             All
-          </button>
-          <button
+          </Button>
+          <ToolIconButton
             type="button"
-            className="tool tiny"
+            size="tiny"
             aria-label="Hide floating parameter sliders"
             title="Hide sliders"
             onClick={onDismiss}
           >
             <Icon name="close" small />
-          </button>
+          </ToolIconButton>
         </div>
       </div>
 

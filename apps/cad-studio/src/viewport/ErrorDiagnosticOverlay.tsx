@@ -12,6 +12,7 @@ import {
 } from '../app/featureDiagnostic';
 import { Icon } from '../ui/atoms';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface ErrorDiagnosticActions {
   onApplySafeRepair?(repair: SafeLimitRepair, resolved: ResolvedFeatureDiagnostic): void;
   onAskAi?(resolved: ResolvedFeatureDiagnostic): void;
@@ -207,15 +208,15 @@ export function ErrorDiagnosticCallout({
         )}
         <span className="grow" />
         {onDismiss && (
-          <button
+          <ToolIconButton
             type="button"
-            className="tool tiny"
+            size="tiny"
             aria-label="Dismiss 3D diagnostic callout"
             title="Dismiss (Esc)"
             onClick={onDismiss}
           >
             <Icon name="close" small />
-          </button>
+          </ToolIconButton>
         )}
       </div>
 

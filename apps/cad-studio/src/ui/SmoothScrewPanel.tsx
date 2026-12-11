@@ -8,6 +8,7 @@ import {
   type StudioSmoothScrewConfig,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface SmoothScrewPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -29,9 +30,9 @@ export function SmoothScrewPanel({ doc, onCommit }: SmoothScrewPanelProps) {
         <div className="card-title"><span>SMOOTH SCREW QUALIFICATION</span></div>
         <div className="muted small">Load the variable-pitch Smooth Screw fixture to inspect analytic pitch-law integrals and Cavalieri volume oracles.</div>
         <div style={{ marginTop: 6 }}>
-          <button
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             onClick={() => onCommit(buildVariablePitchScrewDoc({
               profileKind: 'asymmetric-pentagon',
               turns: 2,
@@ -43,7 +44,7 @@ export function SmoothScrewPanel({ doc, onCommit }: SmoothScrewPanelProps) {
             }))}
           >
             Load Smooth Screw demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -83,18 +84,18 @@ export function SmoothScrewPanel({ doc, onCommit }: SmoothScrewPanelProps) {
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button type="button" className="ghost small" onClick={() => update({ startPitchMM: 12, endPitchMM: 28 })}>Ramp 12→28</button>
-        <button type="button" className="ghost small" onClick={() => update({ startPitchMM: 28, endPitchMM: 12 })}>Reverse 28→12</button>
-        <button type="button" className="ghost small" onClick={() => update({ startPitchMM: 20, endPitchMM: 20 })}>Const 20</button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ startPitchMM: 12, endPitchMM: 28 })}>Ramp 12→28</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ startPitchMM: 28, endPitchMM: 12 })}>Reverse 28→12</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ startPitchMM: 20, endPitchMM: 20 })}>Const 20</Button>
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button type="button" className="ghost small" onClick={() => update({ turns: Math.sign(config.turns) * 1.25 })}>1.25 Turns</button>
-        <button type="button" className="ghost small" onClick={() => update({ turns: Math.sign(config.turns) * 2 })}>2 Turns</button>
-        <button type="button" className="ghost small" onClick={() => update({ turns: -config.turns })}>Flip Hand</button>
-        <button type="button" className="ghost small" onClick={() => update({ tilted: !config.tilted })}>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ turns: Math.sign(config.turns) * 1.25 })}>1.25 Turns</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ turns: Math.sign(config.turns) * 2 })}>2 Turns</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ turns: -config.turns })}>Flip Hand</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => update({ tilted: !config.tilted })}>
           {config.tilted ? 'Vertical Axis' : 'Tilt Axis'}
-        </button>
+        </Button>
       </div>
     </div>
   );

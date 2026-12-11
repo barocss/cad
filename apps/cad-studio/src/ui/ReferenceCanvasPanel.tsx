@@ -4,6 +4,7 @@ import { Icon } from './atoms';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 function traceChannelLabel(channel: 'alpha' | 'luminance'): string {
   return channel === 'alpha' ? 'Transparency' : 'Brightness';
 }
@@ -54,17 +55,17 @@ export function ReferenceCanvasPanel({
               if (file) void addFromFile(file);
             }}
           />
-          <button type="button" className="ghost" aria-label="Add reference image" onClick={() => fileInput.current?.click()}>
+          <Button type="button" variant="outline" size="sm" aria-label="Add reference image" onClick={() => fileInput.current?.click()}>
             Add image
-          </button>
+          </Button>
           {!inSketch && (
-            <button type="button" className="ghost" aria-label="Close reference canvas inspector" onClick={() => {
+            <Button type="button" variant="outline" size="sm" aria-label="Close reference canvas inspector" onClick={() => {
               cancelCalibration();
               closeTrace();
               setSelectedId(null);
             }}>
               <Icon name="close" small />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -108,14 +109,14 @@ export function ReferenceCanvasPanel({
             )}
           </NativeSelect>
           {activeCanvas.planeRef !== undefined && (
-            <button
+            <Button
               type="button"
-              className="ghost"
+              variant="outline" size="sm"
               aria-label="Detach reference canvas from construction plane"
               onClick={() => detachPlane(activeCanvas.id)}
             >
               Detach Plane
-            </button>
+            </Button>
           )}
         </label>
       )}
@@ -219,23 +220,23 @@ export function ReferenceCanvasPanel({
         >
           Flip V
         </button>
-        <button
+        <Button
           type="button"
-          className="ghost"
+          variant="outline" size="sm"
           aria-label={activeCanvas.hidden ? 'Show canvas' : 'Hide canvas'}
           onClick={() => setHidden(activeCanvas.id, !activeCanvas.hidden)}
         >
           {activeCanvas.hidden ? 'Show' : 'Hide'}
-        </button>
+        </Button>
         {!inSketch && (
-          <button
+          <Button
             type="button"
-            className="ghost"
+            variant="outline" size="sm"
             aria-label="Remove reference canvas"
             onClick={() => remove(activeCanvas.id)}
           >
             Delete
-          </button>
+          </Button>
         )}
       </div>
 
@@ -515,35 +516,35 @@ export function ReferenceCanvasPanel({
 
           <div className="row-actions mt-2 flex-wrap">
             {inSketch ? (
-              <button
+              <Button
                 type="button"
-                className="primary"
+                variant="default" size="sm" className="primary"
                 aria-label="Insert traced shapes into active sketch"
                 disabled={!traceSession.preview?.shapes.length}
                 onClick={() => commitTraceToSketch('active')}
               >
                 Insert into Active Sketch
-              </button>
+              </Button>
             ) : (
               <>
-                <button
+                <Button
                   type="button"
-                  className="primary"
+                  variant="default" size="sm" className="primary"
                   aria-label="Create sketch from canvas trace"
                   disabled={!traceSession.preview?.shapes.length}
                   onClick={() => commitTraceToSketch('new')}
                 >
                   Create Sketch
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="ghost"
+                  variant="outline" size="sm"
                   aria-label="Create and edit sketch from canvas trace"
                   disabled={!traceSession.preview?.shapes.length}
                   onClick={() => commitTraceToSketch('new-and-edit')}
                 >
                   Create &amp; Edit
-                </button>
+                </Button>
               </>
             )}
           </div>

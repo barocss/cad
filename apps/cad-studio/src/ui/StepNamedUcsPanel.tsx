@@ -8,6 +8,7 @@ import {
   type StepNamedUcsRoundTripResult,
 } from '@barocss/cad-model/assembly';
 
+import { Button } from '@/components/ui/button';
 interface StepNamedUcsPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function StepNamedUcsPanel({ doc, onCommit }: StepNamedUcsPanelProps) {
         <div className="card-title"><span>STEP NAMED UCS</span></div>
         <div className="muted small">Load the STEP Named Coordinate Systems fixture to test selective export, readback, and additive datum adoption.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(makeStepNamedUcsFixtureDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(makeStepNamedUcsFixtureDoc())}>
             Load STEP Named UCS demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -93,22 +94,22 @@ export function StepNamedUcsPanel({ doc, onCommit }: StepNamedUcsPanelProps) {
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-        <button type="button" className="ghost small" onClick={handleExportCheck}>
+        <Button type="button" variant="outline" size="xs" onClick={handleExportCheck}>
           {selectedIds.length === 0 ? 'Check STEP (Off)' : `Export & Readback (${selectedIds.length})`}
-        </button>
+        </Button>
         {result && result.data.readback.coordinateSystems.length > 0 && (
-          <button type="button" className="ghost small" onClick={handleAdopt}>
+          <Button type="button" variant="outline" size="xs" onClick={handleAdopt}>
             Adopt Readback ({result.data.readback.coordinateSystems.length})
-          </button>
+          </Button>
         )}
         {(selectedIds.length > 0 || result) && (
-          <button
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             onClick={() => { setSelectedIds([]); setResult(null); setStatus('Reset selection (document unchanged).'); }}
           >
             Cancel
-          </button>
+          </Button>
         )}
       </div>
 

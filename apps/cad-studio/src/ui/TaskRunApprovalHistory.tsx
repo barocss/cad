@@ -5,6 +5,7 @@ import { hasWorkingRepairFailure, type WorkingApprovalChecks } from '../files/wo
 import type { CheckpointReview } from '../files/taskCheckpoint';
 import { CheckpointApprovalChecks } from '../storage/ApprovedRequirementChecks';
 
+import { Button } from '@/components/ui/button';
 type ApprovalView = { pin: TaskRunCheckpointPin; review?: CheckpointReview; error?: string };
 
 interface WorkingReviewProps {
@@ -67,12 +68,12 @@ function ApprovalChecks({ review, workingVersion, checkWorking, prepareRepair, r
 
   return <>
     <CheckpointApprovalChecks review={review} historical working={evidence} />
-    <button className="ghost" type="button" disabled={!!selected && !result} onClick={() => void inspectWorking()}>
+    <Button variant="outline" size="sm" type="button" disabled={!!selected && !result} onClick={() => void inspectWorking()}>
       Check working model
-    </button>
-    {canPrepare && <button className="ghost" type="button" disabled={repairBlocked || repairStatus?.busy} onClick={() => void prepare()}>
+    </Button>
+    {canPrepare && <Button variant="outline" size="sm" type="button" disabled={repairBlocked || repairStatus?.busy} onClick={() => void prepare()}>
       {repairStatus?.busy ? 'Preparing repair…' : 'Prepare repair'}
-    </button>}
+    </Button>}
     {repairStatus?.error && <div role="status">{repairStatus.error}</div>}
     {check && <div role="status">{!selected ? 'Working model changed. Check again.'
       : !result ? 'Checking working model…' : 'error' in result ? result.error : null}</div>}
@@ -106,10 +107,10 @@ export function TaskRunApprovalHistory({ run, read, ...working }: WorkingReviewP
     <summary>Approval history</summary>
     <ol aria-label="Approved tasks">
       {run.approvals?.map(pin => <li key={pin.operationId}>
-        <button className="ghost" type="button" aria-label={'Inspect approval ' + pin.taskId}
+        <Button variant="outline" size="sm" type="button" aria-label={'Inspect approval ' + pin.taskId}
           aria-pressed={!!shown && sameTaskRunCheckpoint(pin, shown.pin)} onClick={() => void inspect(pin)}>
           {pin.taskId}
-        </button>
+        </Button>
       </li>)}
     </ol>
     {shown?.review ? <ApprovalChecks key={shown.pin.operationId} review={shown.review} {...working} />

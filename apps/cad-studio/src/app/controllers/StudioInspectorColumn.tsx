@@ -24,6 +24,7 @@ import { NO_INSTANCES } from '../studioConstants';
 import { resolveInspectorSurface } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
+import { Button } from '@/components/ui/button';
 const RobotInspector = lazy(() => import('../../robot/RobotInspector').then(m => ({ default: m.RobotInspector })));
 const AssemblyCutHud = lazy(() => import('../../ui/AssemblyCutHud').then(m => ({ default: m.AssemblyCutHud })));
 const AssemblyStepsPanel = lazy(() => import('../../ui/AssemblyStepsPanel').then(m => ({ default: m.AssemblyStepsPanel })));
@@ -680,11 +681,11 @@ export function StudioInspectorColumn({ c, showSecondaryTools = true }: { c: Stu
                     <div className="kv">Bounds <b>{[0, 1, 2].map(k => fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100)).join(' × ')} mm</b></div>
                   )}
                   <div className="kv">
-                    <button type="button" className="ghost small" onClick={() => viewport.current?.fit(box ?? undefined)}>Fit</button>
+                    <Button type="button" variant="outline" size="xs" onClick={() => viewport.current?.fit(box ?? undefined)}>Fit</Button>
                     {single && (
                       <span style={{ display: 'inline-flex', gap: 6 }}>
-                        <button type="button" className="ghost small" onClick={() => toggleSkeletonHidden(single.key)}>{single.hidden ? 'Show' : 'Hide'}</button>
-                        <button type="button" className="ghost small" onClick={() => openSkeletonEditor(single.index)}>Edit 3D Sketch</button>
+                        <Button type="button" variant="outline" size="xs" onClick={() => toggleSkeletonHidden(single.key)}>{single.hidden ? 'Show' : 'Hide'}</Button>
+                        <Button type="button" variant="outline" size="xs" onClick={() => openSkeletonEditor(single.index)}>Edit 3D Sketch</Button>
                       </span>
                     )}
                   </div>

@@ -17,6 +17,7 @@ import { buildFitCouponDemoDoc } from '../app/kernelLabDemos';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 export interface FitCouponPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -39,9 +40,9 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
         <div className="card-title"><span>FIT COUPON CALIBRATION</span></div>
         <div className="muted small">Load the revolved sleeve housing fixture to extract standalone tolerance test coupons and calibrate bore fit.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildFitCouponDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildFitCouponDemoDoc())}>
             Load Fit Coupon demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -119,10 +120,10 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
               </div>
               <div style={{ display: 'flex', gap: 4 }}>
                 {(['tight', 'fit', 'loose'] as const satisfies readonly PhysicalFitOutcome[]).map(outcome => (
-                  <button
+                  <Button
                     key={outcome}
                     type="button"
-                    className="ghost small"
+                    variant="outline" size="xs"
                     aria-label={`Record ${variant.boreDiameterMM.toFixed(2)} ${outcome}`}
                     onClick={() => {
                       const next = recordPhysicalFitTest({
@@ -137,7 +138,7 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
                     }}
                   >
                     {outcome}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -159,9 +160,9 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
                 />
                 Confirm applying Ø{proposal.proposedDiameterMM.toFixed(2)} mm to sleeve bore
               </label>
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 disabled={!proposal.canApply || !confirmed}
                 onClick={() => {
                   const applied = applyFitDiameterProposalToDoc(doc, proposal, confirmed);
@@ -175,7 +176,7 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
                 }}
               >
                 Apply Confirmed Diameter
-              </button>
+              </Button>
             </div>
           )}
 

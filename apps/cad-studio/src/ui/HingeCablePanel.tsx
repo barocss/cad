@@ -7,6 +7,7 @@ import {
 } from '@barocss/cad-model/assembly';
 import { buildHingeCableDemoDoc } from '../app/kernelLabDemos';
 
+import { Button } from '@/components/ui/button';
 export interface HingeCablePanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -26,9 +27,9 @@ export function HingeCablePanel({ doc, onCommit }: HingeCablePanelProps) {
         <div className="card-title"><span>HINGE CABLE QUALIFICATION</span></div>
         <div className="muted small">Load the hinged enclosure cable-routing fixture to sweep lid poses and check pinch clearance and bend radius.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildHingeCableDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildHingeCableDemoDoc())}>
             Load Hinge Cable demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -67,8 +68,8 @@ export function HingeCablePanel({ doc, onCommit }: HingeCablePanelProps) {
         </div>
       )}
       <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-        <button type="button" className="ghost small" onClick={() => setGuideRadiusMM(8)}>Guide R=8mm</button>
-        <button type="button" className="ghost small" onClick={() => setGuideRadiusMM(12)}>Guide R=12mm</button>
+        <Button type="button" variant="outline" size="xs" onClick={() => setGuideRadiusMM(8)}>Guide R=8mm</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => setGuideRadiusMM(12)}>Guide R=12mm</Button>
       </div>
 
       {report.limitingWitness && (
@@ -107,14 +108,14 @@ export function HingeCablePanel({ doc, onCommit }: HingeCablePanelProps) {
 
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
         {[-90, 0, 90].map(angle => (
-          <button
+          <Button
             key={angle}
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             onClick={() => onCommit(setDocHingePoseAngle(doc, angle))}
           >
             Pose {angle > 0 ? `+${angle}°` : `${angle}°`}
-          </button>
+          </Button>
         ))}
       </div>
     </div>

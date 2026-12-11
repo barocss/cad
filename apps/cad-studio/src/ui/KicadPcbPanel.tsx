@@ -10,6 +10,7 @@ import {
 import type { KicadPcbDocState, StudioDoc } from '@barocss/cad-model/doc';
 import type { StudioNotice } from '../app/studioNotice';
 
+import { Button } from '@/components/ui/button';
 interface Props {
   doc: StudioDoc;
   selectedInstanceIds?: readonly string[];
@@ -144,15 +145,15 @@ export function KicadPcbPanel({ doc, selectedInstanceIds, onVisualChange, onMode
         >
           {pcb.xRaySubstrate ? 'X-Ray Inner Cu: On' : 'X-Ray Inner Cu'}
         </button>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           data-testid="pcb-reload-button"
           disabled={busy}
           onClick={() => fileInput.current?.click()}
         >
           {busy ? 'Reloading…' : 'Reload .kicad_pcb…'}
-        </button>
+        </Button>
         <input
           ref={fileInput}
           data-testid="pcb-reload-input"

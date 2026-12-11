@@ -9,6 +9,7 @@ import {
   type StudioDirectManipConfig,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface DirectManipulationPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function DirectManipulationPanel({ doc, onCommit }: DirectManipulationPan
         <div className="card-title"><span>DIRECT MANIPULATION</span></div>
         <div className="muted small">Load the B-Rep Direct Manipulation fixture to test oblique-prism face offsets, adjacent-face re-extension, and pcurve/lineage audits.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildDirectManipDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildDirectManipDemoDoc())}>
             Load Direct Manipulation demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -106,13 +107,13 @@ export function DirectManipulationPanel({ doc, onCommit }: DirectManipulationPan
         >
           Block Rigid
         </button>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setAudit(runStudioDirectManipAudit(doc))}
         >
           Test Collapse &amp; Holds
-        </button>
+        </Button>
       </div>
 
       {audit && (

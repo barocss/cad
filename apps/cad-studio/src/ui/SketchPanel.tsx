@@ -553,8 +553,8 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
             <div className="field" style={{ marginBottom: 4 }}>
               <span>Regions ({detected.length})</span>
               <span className="row-actions" style={{ gap: 4 }}>
-                <button type="button" className="ghost small" data-action="select-all-regions" onClick={() => onUi?.({ selectedRegionIds: detected.map(r => r.id) })}>All</button>
-                {activeIds.size > 0 && <button type="button" className="ghost small" data-action="clear-selected-regions" onClick={() => onUi?.({ selectedRegionIds: undefined })}>Clear</button>}
+                <Button type="button" variant="outline" size="xs" data-action="select-all-regions" onClick={() => onUi?.({ selectedRegionIds: detected.map(r => r.id) })}>All</Button>
+                {activeIds.size > 0 && <Button type="button" variant="outline" size="xs" data-action="clear-selected-regions" onClick={() => onUi?.({ selectedRegionIds: undefined })}>Clear</Button>}
               </span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -608,21 +608,21 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 <div className="mono">{formatted.detail}</div>
               </details>
             )}
-            {!finishError && error && ell && onEditEllipseAxes && <button type="button" className="ghost" data-sketch-action
+            {!finishError && error && ell && onEditEllipseAxes && <Button type="button" variant="outline" size="sm" data-sketch-action
               onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
               onClick={event => {
                 if (!onEditEllipseAxes()) return;
                 const input = event.currentTarget.closest('aside')?.querySelector<HTMLInputElement>('[aria-label="Ellipse"] input[aria-label="Rx"]');
                 input?.focus(); input?.select();
-              }}>Edit ellipse axes</button>}
+              }}>Edit ellipse axes</Button>}
           </div>
         );
       })()}
       {!sketch.band && onFinishOpenPath && s && ((s.kind === 'polygon' && !s.closed && !s.pending && s.points.length >= 2) || (s.kind === 'bezier' && wellFormedBezier(s))) && (
         <div className="cad-scope-row">
-          <button type="button" className="ghost" data-sketch-action
+          <Button type="button" variant="outline" size="sm" data-sketch-action
             onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-            onClick={onFinishOpenPath}>Finish open path (Thin extrude)</button>
+            onClick={onFinishOpenPath}>Finish open path (Thin extrude)</Button>
         </div>
       )}
       {!finishError && !splineError && error && errorClassification && <SketchRefusalDiagnostic refusal={{

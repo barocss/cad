@@ -7,6 +7,7 @@ import type { ModelExportController } from './useModelExports';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 /** Export options presented by the model export controller. */
 export function ModelExportDialogs({ controller }: { controller: ModelExportController }) {
   const {
@@ -98,7 +99,7 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
               Native boundary counts are not STL mesh edge counts.{hasOpen && ' Open surfaces may produce open STL mesh boundaries. Check the downloaded mesh before use.'}
             </div>
           </AuditDisclosure>
-          <div className="row-actions"><button className="primary" disabled={stlBusy || stlTargets.length === 0} onClick={() => void exportStl()}>{stlBusy ? 'Preparing…' : 'Export'}</button><button ref={stlCancelButton} className="ghost" onClick={cancelStlExport}>Cancel</button></div>
+          <div className="row-actions"><Button variant="default" size="sm" className="primary" disabled={stlBusy || stlTargets.length === 0} onClick={() => void exportStl()}>{stlBusy ? 'Preparing…' : 'Export'}</Button><Button ref={stlCancelButton} variant="outline" size="sm" onClick={cancelStlExport}>Cancel</Button></div>
         </div>
       </div>}
   </>;

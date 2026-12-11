@@ -7,6 +7,7 @@ import { clearConstraintInspection, inspectConstraint, keepsDimensionDraft, type
 import { activeCircleDistanceRow, constraintInvolves, constraintListRows, filterConstraintList } from '../sketch/constraintList';
 import { CONTROL, FIELD } from './panelStyles';
 
+import { Button } from '@/components/ui/button';
 interface FilterState {
   document: object;
   plane: SketchState['plane'];
@@ -89,17 +90,17 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
   };
 
   return <>
-    {autoResolveCount > 0 && autoResolvePreview?.ok && <button type="button" data-sketch-action className="ghost"
+    {autoResolveCount > 0 && autoResolvePreview?.ok && <Button type="button" data-sketch-action variant="outline" size="sm"
       aria-label={`Auto-resolve redundant constraints (removes ${autoResolveCount})`}
       data-auto-resolve-count={autoResolveCount}
       onClick={() => {
         onShape(autoResolvePreview.shape);
-      }}>Auto-resolve ({autoResolveCount} to remove)</button>}
-    {conflictRows.map(row => <button key={row.id} type="button" data-sketch-action className="ghost"
+      }}>Auto-resolve ({autoResolveCount} to remove)</Button>}
+    {conflictRows.map(row => <Button key={row.id} type="button" data-sketch-action variant="outline" size="sm"
       onClick={() => {
         focusTarget.current = row.id;
         setFilters({ ...filters, kind: row.label, pickedOnly: false });
-      }}>{conflictActionLabel(row)}</button>)}
+      }}>{conflictActionLabel(row)}</Button>)}
     <div className="card-title" style={{ marginTop: 10 }} role="status" aria-label="Constraint count">
       CONSTRAINTS · {visible.length}/{rows.length}
     </div>

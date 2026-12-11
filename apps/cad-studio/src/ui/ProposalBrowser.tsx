@@ -6,6 +6,7 @@ import type { useProposalPreview } from '../state/useProposalPreview';
 import { Icon } from './atoms';
 import { cadContractAttrs } from './cadContract';
 import { ProposalDrawingCallouts } from './ProposalDrawingCallouts';
+import { Button } from '@/components/ui/button';
 interface ProposalBrowserProps {
   controller: ReturnType<typeof useProposalPreview>;
   reviewRecovery?: string;
@@ -55,17 +56,17 @@ export function ProposalBrowser({ controller, reviewRecovery = 'Finish or cancel
               <span className="mono">{q.id}</span> {q.kind === 'added' ? '+' : q.kind === 'changed' ? '~' : '−'} {q.label}</label>)}</div>}
             {p.status === 'open' ? <div className="proposal-actions">
               <button className={'ghost small' + (shown ? ' on' : '')} disabled={proposalBusy || stale || (!shown && reviewBlocked)} aria-describedby={!shown ? blockedDescription : undefined} onClick={() => void showProposal(p)}>{shown ? 'Hide' : 'Preview'}</button>
-              {shown && <button className="ghost small" aria-label={screwChangesAvailable ? (ghost.after ? 'Show before' : 'Show after') : undefined} onClick={flipGhost}>
+              {shown && <Button variant="outline" size="xs" aria-label={screwChangesAvailable ? (ghost.after ? 'Show before' : 'Show after') : undefined} onClick={flipGhost}>
                 {screwChangesAvailable ? (ghost.after ? 'Before' : 'After') : (ghost.after ? 'Show before' : 'Show after')}
-              </button>}
-              {shown && screwChangesAvailable && <button className="ghost small" aria-label={ghost.changesShown ? 'Show shape' : 'Show changes'} onClick={toggleScrewChanges}>
+              </Button>}
+              {shown && screwChangesAvailable && <Button variant="outline" size="xs" aria-label={ghost.changesShown ? 'Show shape' : 'Show changes'} onClick={toggleScrewChanges}>
                 {ghost.changesShown ? 'Shape' : 'Changes'}
-              </button>}
+              </Button>}
               <span className="grow" />
-              <button className="ghost small" disabled={proposalBusy} onClick={() => rejectIt(p)}>Reject</button>
+              <Button variant="outline" size="xs" disabled={proposalBusy} onClick={() => rejectIt(p)}>Reject</Button>
               {stale && p.follow_up_repair ? <span className="muted">Attach the saved follow-up again to recheck.</span>
-                : stale ? <button className="primary small" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} title="Recheck proposal against current model" onClick={() => void rebaseIt(p)}>Rebase &amp; preview</button>
-                : <button className="primary small" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} onClick={() => void acceptIt(p)}>{shown && ghost.leaveOut.length ? `Accept ${ghost.parts.length - ghost.leaveOut.length} of ${ghost.parts.length}` : 'Accept'}</button>}
+                : stale ? <Button variant="default" size="xs" className="primary" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} title="Recheck proposal against current model" onClick={() => void rebaseIt(p)}>Rebase &amp; preview</Button>
+                : <Button variant="default" size="xs" className="primary" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} onClick={() => void acceptIt(p)}>{shown && ghost.leaveOut.length ? `Accept ${ghost.parts.length - ghost.leaveOut.length} of ${ghost.parts.length}` : 'Accept'}</Button>}
               {reviewBlocked && <span id={blockedDescription} className="muted" role="status">{reviewRecovery}</span>}
             </div> : <div className="muted">{partial ? 'partially accepted' : p.status} by {p.decided?.by}{partial && <span role="group" aria-label={`${p.id} accepted scope`}> · accepted the proposal except {leftOut.join(', ')}</span>}{decisionNote ? ` · ${decisionNote}` : ''}</div>}
           </div>;

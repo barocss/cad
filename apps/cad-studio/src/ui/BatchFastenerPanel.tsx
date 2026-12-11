@@ -9,6 +9,7 @@ import {
 } from '@barocss/cad-model/assembly';
 import { buildBatchFastenerDemoDoc } from '../app/kernelLabDemos';
 
+import { Button } from '@/components/ui/button';
 export interface BatchFastenerPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -27,9 +28,9 @@ export function BatchFastenerPanel({ doc, onCommit }: BatchFastenerPanelProps) {
         <div className="card-title"><span>BATCH FASTENER POPULATE</span></div>
         <div className="muted small">Load the 5-hole two-plate assembly fixture to preview coaxial hole matching, occupied/misaligned triage, and batch BOM updates.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildBatchFastenerDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildBatchFastenerDemoDoc())}>
             Load Batch Fastener demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -65,21 +66,21 @@ export function BatchFastenerPanel({ doc, onCommit }: BatchFastenerPanelProps) {
       ))}
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-        <button type="button" className="ghost small" onClick={openPreview}>
+        <Button type="button" variant="outline" size="xs" onClick={openPreview}>
           Preview Fasteners
-        </button>
+        </Button>
         {preview && (
           <>
-            <button
+            <Button
               type="button"
-              className="ghost small"
+              variant="outline" size="xs"
               onClick={() => { setPreview(null); setApprovedIds([]); setStatusMsg('Preview cancelled (document unchanged).'); }}
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="ghost small"
+              variant="outline" size="xs"
               disabled={approvedIds.length === 0}
               onClick={() => {
                 const applied = applyDocBatchFasteners(doc, preview, approvedIds);
@@ -94,7 +95,7 @@ export function BatchFastenerPanel({ doc, onCommit }: BatchFastenerPanelProps) {
               }}
             >
               Apply Approved ({approvedIds.length})
-            </button>
+            </Button>
           </>
         )}
       </div>

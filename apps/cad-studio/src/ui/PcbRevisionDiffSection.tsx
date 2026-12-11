@@ -3,6 +3,7 @@ import type { PcbRevisionBoardDiff, PcbRevisionDiffReport, PcbRevisionResolution
 import { fmt } from '@barocss/cad-model/doc';
 import type { PcbRevisionCandidate } from '../app/controllers/usePcbRevisionController';
 
+import { Button } from '@/components/ui/button';
 interface Props {
   readonly candidate: PcbRevisionCandidate | null;
   readonly busy: boolean;
@@ -124,9 +125,9 @@ export function PcbRevisionDiffSection({
 
       {candidate && onLoadManifest && (
         <div className="small">
-          <button type="button" className="ghost small" disabled={busy} onClick={() => manifestInput.current?.click()}>
+          <Button type="button" variant="outline" size="xs" disabled={busy} onClick={() => manifestInput.current?.click()}>
             {candidate.candidateManifest ? 'Replace candidate manifest…' : 'Load candidate manifest…'}
-          </button>
+          </Button>
           <input ref={manifestInput} hidden type="file" accept=".json,application/json"
             aria-label={`Load Rev ${candidate.revisionLabel} population manifest`} data-testid="pcb-rev-manifest-input"
             onChange={e => {
@@ -137,7 +138,7 @@ export function PcbRevisionDiffSection({
           <div data-testid="pcb-rev-population">
             Rev {candidate.revisionLabel} · {candidate.candidateManifest?.specimen.id ?? 'Component completeness unknown'}
             {(candidate.candidateManifest || error) && (
-              <button type="button" className="ghost small" onClick={() => onLoadManifest(null)}>Clear</button>
+              <Button type="button" variant="outline" size="xs" onClick={() => onLoadManifest(null)}>Clear</Button>
             )}
           </div>
         </div>
@@ -175,29 +176,29 @@ export function PcbRevisionDiffSection({
               {amb.code === 'target_pcb_ambiguous' && amb.candidateIds && onSelectTarget && (
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                   {amb.candidateIds.map(id => (
-                    <button
+                    <Button
                       key={id}
                       type="button"
-                      className="ghost small"
+                      variant="outline" size="xs"
                       data-testid={`pcb-rev-select-target-${id}`}
                       onClick={() => onSelectTarget(id)}
                     >
                       Target {id}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               )}
 
               {amb.code === 'board_origin_mismatch' && amb.canResolveWithOriginOffset && amb.suggestedOffsetMM && onConfirmOriginOffset && (
                 <div>
-                  <button
+                  <Button
                     type="button"
-                    className="ghost small"
+                    variant="outline" size="xs"
                     data-testid="pcb-rev-confirm-origin-offset"
                     onClick={() => onConfirmOriginOffset(amb.suggestedOffsetMM!)}
                   >
                     Align origin [{r2Signed(amb.suggestedOffsetMM[0])}, {r2Signed(amb.suggestedOffsetMM[1])}, {r2Signed(amb.suggestedOffsetMM[2])} mm]
-                  </button>
+                  </Button>
                 </div>
               )}
 
@@ -231,14 +232,14 @@ export function PcbRevisionDiffSection({
 
       {hasResolutionOverrides && onClearResolution && (
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             data-testid="pcb-rev-clear-resolution"
             onClick={onClearResolution}
           >
             Reset resolution
-          </button>
+          </Button>
         </div>
       )}
 
@@ -335,25 +336,25 @@ export function PcbRevisionDiffSection({
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
         {onApply && (
-          <button
+          <Button
             type="button"
-            className="primary"
+            variant="default" size="sm" className="primary"
             data-testid="pcb-rev-apply"
             disabled={placedBusy || busy || Boolean(error) || !diff || diff.blocked || !diff.canApply}
             onClick={onApply}
           >
             Replace board
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           data-testid="pcb-rev-cancel"
           disabled={busy}
           onClick={onClear}
         >
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );

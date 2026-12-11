@@ -244,15 +244,15 @@ export function NavigationPreferencesPanel({
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </NativeSelect>
-                <button
+                <Button
                   type="button"
-                  className="ghost tiny"
+                  variant="outline" size="xs"
                   disabled={!overridden}
                   onClick={() => navigation.clearButtonOverride(rule)}
                   title="Revert to preset action"
                 >
                   Reset
-                </button>
+                </Button>
               </div>
             );
           })}

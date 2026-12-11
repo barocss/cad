@@ -9,6 +9,7 @@ import {
   type StudioTangentRefusalCheck,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface BooleanContactPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function BooleanContactPanel({ doc, onCommit }: BooleanContactPanelProps)
         <div className="card-title"><span>BOOLEAN CONTACT</span></div>
         <div className="muted small">Load the Boolean Contact qualification fixture to inspect tangent/coplanar contact scenes and refusal probes.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildBooleanContactDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildBooleanContactDemoDoc())}>
             Load Boolean Contact demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -95,13 +96,13 @@ export function BooleanContactPanel({ doc, onCommit }: BooleanContactPanelProps)
             {config.swapped ? 'Order: B op A' : 'Swap A ↔ B'}
           </button>
         )}
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setRefusalProbe(runShellTangentRefusalProbe(doc))}
         >
           Test Tangent Refusal (r=1.0)
-        </button>
+        </Button>
       </div>
 
       {refusalProbe && (

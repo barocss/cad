@@ -8,6 +8,7 @@ import { useExclusivePopover } from '../app/popoverBus';
 import { Icon } from './atoms';
 import './variantExplorer.css';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface VariantExplorerOverlayProps {
   controller: Pick<
     VariantExplorerController,
@@ -250,25 +251,25 @@ export function VariantExplorerOverlay({ controller, showLauncher = true }: Vari
             {error && <span className="variant-explorer-chip tone-fail">{error}</span>}
           </div>
           <div className="variant-explorer-head-actions">
-            <button
+            <ToolIconButton
               type="button"
-              className="tool tiny"
+              size="tiny"
               aria-label="Regenerate variants"
               title="Re-evaluate variants"
               disabled={evaluating || committing}
               onClick={regenerate}
             >
               <Icon name="refresh" small />
-            </button>
-            <button
+            </ToolIconButton>
+            <ToolIconButton
               type="button"
-              className="tool tiny"
+              size="tiny"
               aria-label="Close Variant Explorer"
               title="Close (Alt+V)"
               onClick={closeExplorer}
             >
               <Icon name="close" small />
-            </button>
+            </ToolIconButton>
           </div>
         </div>
 

@@ -15,6 +15,7 @@ import {
 } from '../app/assemblySteps';
 import { stepExplodeOptions, stepExplodeValue } from '../app/stepExplodeDraft';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 // Roadmap 10 ⑥: the Steps panel — an ordered explanation of the assembly, part by part. The primary controls are the step list, Prev and
 // Next, the shown step's parts and its explode scale, the view; the note, the faded-waiting-parts toggle and the notes about missing
 // parts are under Details, closed. Presentation only: the parts are never moved (the viewer hides, highlights and explodes them for display).
@@ -288,7 +289,7 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
                 aria-pressed={selectedParts.includes(id)} disabled={selectionDisabled || !canSelectStepPart(doc, index, step.id, id)}
                 title="Select this exact occurrence without changing its visibility or camera"
                 onClick={() => { if (!selectionDisabled && canSelectStepPart(doc, index, step.id, id)) onSelectPart(step.id, id); }}>Select</Button>}
-              <button className="tool tiny" aria-label={`Take ${nameOf(id)} out of this step`} onClick={() => onTakeOut(step.id, id)}><Icon name="close" small /></button></span>)
+              <ToolIconButton size="tiny" aria-label={`Take ${nameOf(id)} out of this step`} onClick={() => onTakeOut(step.id, id)}><Icon name="close" small /></ToolIconButton></span>)
               : <span className="text-[11px] text-muted-foreground">None: select a part, then Add selected.</span>}
           </div>
         </div>
