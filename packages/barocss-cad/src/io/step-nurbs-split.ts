@@ -301,6 +301,66 @@ export function splitSurfaceAtParameterExact(
   return [build(leftStrips, leftKnots, leftId), build(rightStrips, rightKnots, rightId)];
 }
 
+/** A closed, bi-polar NURBS patch cut into two seam-free halves along its periodic direction. */
+export interface ClosedBipolarSplit {
+  /** Halves over [u0, um] and [um, u1] of the (possibly transposed) patch whose periodic direction is `u`. */
+  readonly halves: readonly [Surface, Surface];
+  /** Exact meridians at u0 (≡ u1, the original closing column) and um, each running from `poles[0]` to `poles[1]`. */
+  readonly meridians: readonly [Curve, Curve];
+  /** Collapsed `v`-start and `v`-end sides. */
+  readonly poles: readonly [Point, Point];
+  /** The patch was transposed (periodic in `v` originally): its normal Su × Sv is reversed. */
+  readonly transposed: boolean;
+}
+
+function transposeSurface(s: Surface): Surface {
+  const nu = s.controlPoints.length, nv = s.controlPoints[0].length;
+  const controlPoints: Point[][] = Array.from({ length: nv }, (_, j) => Array.from({ length: nu }, (_, i) => s.controlPoints[i][j]));
+  const weights: number[][] = Array.from({ length: nv }, (_, j) => Array.from({ length: nu }, (_, i) => s.weights[i][j]));
+  return { ...s, degreeU: s.degreeV, degreeV: s.degreeU, knotsU: [...s.knotsV], knotsV: [...s.knotsU], controlPoints, weights };
+}
+
+/**
+ * Split a NURBS patch that closes on itself in one parameter direction and collapses to a point at both ends of the
+ * other (an exported ellipsoid, ovoid or spheroid face bounded only by VERTEX_LOOPs) into two seam-free halves by
+ * exact knot insertion. Returns null when the patch is not closed and bi-polar within `tolerance`.
+ */
+export function splitClosedBipolarSurface(surface: Surface, tolerance: number, idPrefix: string): ClosedBipolarSplit | null {
+  const dist = (p: Point, q: Point) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  const closedAlongU = (s: Surface): boolean => {
+    const first = s.controlPoints[0], last = s.controlPoints[s.controlPoints.length - 1];
+    const w0 = s.weights[0], w1 = s.weights[s.weights.length - 1];
+    return first.every((p, j) => dist(p, last[j]) <= tolerance && Math.abs(w0[j] - w1[j]) <= 1e-9 * Math.max(1, Math.abs(w0[j])));
+  };
+  const collapsedV = (s: Surface, j: number): Point | null => {
+    const p0 = s.controlPoints[0][j];
+    return s.controlPoints.every(row => dist(row[j], p0) <= tolerance) ? p0 : null;
+  };
+  const bipolar = (s: Surface): readonly [Point, Point] | null => {
+    if (s.controlPoints.length < 3 || s.controlPoints[0].length < 2 || !closedAlongU(s)) return null;
+    const a = collapsedV(s, 0), b = collapsedV(s, s.controlPoints[0].length - 1);
+    return a && b && dist(a, b) > tolerance ? [a, b] : null;
+  };
+  let s = surface, transposed = false, poles = bipolar(s);
+  if (!poles) {
+    const t = transposeSurface(surface), tp = bipolar(t);
+    if (!tp) return null;
+    s = t; transposed = true; poles = tp;
+  }
+  const [u0, u1] = surfaceDomain(s).u;
+  const um = 0.5 * (u0 + u1);
+  const halves = splitSurfaceAtParameterExact(s, 'u', um, `${idPrefix}_a`, `${idPrefix}_b`);
+  const snap = (c: Curve): Curve => {
+    const controlPoints = c.controlPoints.map(p => [p[0], p[1], p[2]] as Point);
+    controlPoints[0] = [poles![0][0], poles![0][1], poles![0][2]];
+    controlPoints[controlPoints.length - 1] = [poles![1][0], poles![1][1], poles![1][2]];
+    return { ...c, controlPoints };
+  };
+  const m0 = snap(surfaceIsoCurveExact(s, 'u', u0, `${idPrefix}_m0`));
+  const mM = snap(surfaceIsoCurveExact(s, 'u', um, `${idPrefix}_m1`));
+  return { halves, meridians: [m0, mM], poles, transposed };
+}
+
 /** Exact isoparametric NURBS curve on `surface` at fixed `axis === 'u'` or `'v'` value `parameter`. */
 export function surfaceIsoCurveExact(surface: Surface, axis: 'u' | 'v', parameter: number, id: string): Curve {
   const nu = surface.controlPoints.length;
