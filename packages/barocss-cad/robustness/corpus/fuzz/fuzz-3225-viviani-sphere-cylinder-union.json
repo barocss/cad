@@ -1,0 +1,102 @@
+{
+  "id": "fuzz-3225-viviani-sphere-cylinder-union",
+  "about": "Issue #3225 RB corpus: Viviani figure-8 sphere (R=10) union internally tangent cylinder (r=5 at x=5).",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "loop",
+          "segments": [
+            {
+              "kind": "arc",
+              "start": [
+                0,
+                -10
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "direction": "ccw"
+            },
+            {
+              "kind": "line",
+              "start": [
+                0,
+                10
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ar",
+          "kind": "revolve",
+          "sketch": "as",
+          "axis": {
+            "origin": [
+              0,
+              0
+            ],
+            "direction": "y"
+          },
+          "angle": 360
+        },
+        {
+          "id": "a",
+          "kind": "translate",
+          "target": "ar",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              5,
+              0,
+              -15
+            ],
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 5
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 30
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  }
+}

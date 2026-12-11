@@ -1,0 +1,86 @@
+{
+  "id": "fuzz-3225-internal-tangent-cylinders-union",
+  "about": "Issue #3225 RB corpus: internally tangent crossing cylinders (r1=10, r2=6, dy=4) branching union.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              -20
+            ],
+            "normal": [
+              0,
+              0,
+              1
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 10
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 40
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "circle",
+          "plane": {
+            "origin": [
+              -20,
+              4,
+              0
+            ],
+            "normal": [
+              1,
+              0,
+              0
+            ],
+            "xAxis": [
+              0,
+              1,
+              0
+            ]
+          },
+          "center": [
+            0,
+            0
+          ],
+          "radius": 6
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 40
+        },
+        {
+          "id": "u",
+          "kind": "union",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  }
+}

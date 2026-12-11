@@ -96,3 +96,61 @@ export function shrinkTree(tree) {
 }
 /** Leaves in a tree. */
 export const leavesOf = tree => tree.leaf ? 1 : tree.pattern ? leavesOf(tree.child) : leavesOf(tree.a) + leavesOf(tree.b);
+
+/**
+ * Targeted coplanar / tangent / branching CSG pair generator (#3225): emits deterministic
+ * flush-coplanar boxes, equal-radius crossing cylinders, partial-penetration offset cylinders,
+ * and internally tangent crossing cylinders for RB fuzzing.
+ */
+export function degenerateBooleanCaseOf(rnd) {
+  const family = pick(rnd, ['coplanar-box', 'equal-radius-cross', 'partial-cross', 'internal-tangent']);
+  const op = pick(rnd, ['union', 'difference', 'intersect']);
+  if (family === 'coplanar-box') {
+    const w = num(rnd, 2, 6, true), d = num(rnd, 2, 6, true), h = num(rnd, 2, 6, true);
+    const shift = rnd() < 0.5 ? w : Math.max(1, Math.floor(w / 2));
+    const tilt = rnd() < 0.5 ? [] : [{ axis: 'x', deg: pick(rnd, [30, 45, 60]) }];
+    return {
+      snap: true,
+      tree: {
+        op: shift === w ? 'union' : op,
+        a: { leaf: { kind: 'box', w, d, h, rot: tilt, move: [0, 0, 0] } },
+        b: { leaf: { kind: 'box', w, d, h, rot: tilt, move: [shift, 0, 0] } },
+      },
+    };
+  }
+  const r1 = num(rnd, 2, 5, true);
+  const h = 4 * r1;
+  if (family === 'equal-radius-cross') {
+    const deg = pick(rnd, [30, 45, 60, 90]);
+    return {
+      snap: true,
+      tree: {
+        op,
+        a: { leaf: { kind: 'cyl', r: r1, h, rot: [], move: [0, 0, -h / 2] } },
+        b: { leaf: { kind: 'cyl', r: r1, h, rot: [{ axis: 'y', deg }], move: [0, 0, -h / 2] } },
+      },
+    };
+  }
+  if (family === 'partial-cross') {
+    const r2 = num(rnd, 1, r1, true);
+    const dy = Math.round((Math.abs(r1 - r2) + 0.5 * (r1 + r2 - Math.abs(r1 - r2))) * 100) / 100;
+    return {
+      snap: false,
+      tree: {
+        op,
+        a: { leaf: { kind: 'cyl', r: r1, h, rot: [], move: [0, 0, -h / 2] } },
+        b: { leaf: { kind: 'cyl', r: r2, h, rot: [{ axis: 'y', deg: 90 }], move: [-h / 2, dy, 0] } },
+      },
+    };
+  }
+  const r2 = Math.max(1, r1 - num(rnd, 1, Math.max(1, r1 - 1), true));
+  const dy = r1 - r2;
+  return {
+    snap: true,
+    tree: {
+      op: op === 'difference' ? 'union' : op,
+      a: { leaf: { kind: 'cyl', r: r1, h, rot: [], move: [0, 0, -h / 2] } },
+      b: { leaf: { kind: 'cyl', r: r2, h, rot: [{ axis: 'y', deg: 90 }], move: [-h / 2, dy, 0] } },
+    },
+  };
+}

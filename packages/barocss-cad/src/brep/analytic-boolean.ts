@@ -6,11 +6,13 @@
 //   plane × cylinder       lines along the axis (plane parallel to it) or a circle (plane across it)
 //   cylinder × cylinder    lines along the axes (parallel axes); one cylinder: boundaries cut each other
 //   plane at an angle      an ellipse (a sinusoid in the cylinder's domain), as a parametric curve
-//   crossing cylinders     when the smaller passes through the larger: two closed quartic branches,
-//                          parametrised by the angle on the smaller cylinder
+//   crossing cylinders     full penetration (two closed quartics), equal-radius crossing ellipses,
+//                          partial penetration (smooth closed loops via ψ-reparameterization), and
+//                          internally tangent crossing branches (split at double zeros)
+//   surfaces of revolution spheres, cones, tori vs planes/cylinders/coaxial/general NURBS patches
 //
-// Crossing cylinders that only partly pass through each other (branch points: equal radii, grazing)
-// are refused with the reason. Edges along parametric curves are stored as C¹ cubic Bézier chains
+// Genuinely non-manifold results (pinched shells or self-touching boundaries on tangent subtractions)
+// are refused cleanly with the contact location. Edges along parametric curves are stored as C¹ cubic Bézier chains
 // fitted to within the tolerance. Each face is split in its own 2D domain: a plane in an
 // orthonormal frame (lines and arcs), a cylinder in (U, V) = (±r·θ, height) where its boundaries are
 // straight; both use the line + arc arrangement. Pieces are classified at an interior point (on a face
@@ -954,21 +956,39 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         lo[0] = Math.max(lo[0], Math.min(u0, u1)); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = Math.max(lo[1], Math.min(v0, v1)); hi[1] = Math.min(hi[1], Math.max(v0, v1)); }
       const made: [XY, XY] = [lo, hi]; marchBoxes.set(f, made); return made; };
     const diag = Math.min(len(sub(fa.max, fa.min)), len(sub(fb.max, fb.min)));
-    // Two general faces on one surface (a torus and its copy turned about its axis) meet everywhere they
-    // overlap: each face's boundary, where it runs inside the other face, cuts that face; nothing is marched.
+    // Two general faces on one surface (a torus and its copy turned about its axis, or a sub-patch sitting
+    // inside a larger coincident NURBS face) meet everywhere they overlap: each face's boundary, where it
+    // runs inside the other face, cuts that face; nothing is marched.
     if (A.kind === 'nurbs' && B.kind === 'nurbs') {
-      const onOther = (f: GFace, g: Nurbs) => {
-        const [lo, hi] = box(f); let hits = 0;
+      // Returns -1 if any interior projection onto g disagrees (> tol); otherwise count of interior hits
+      // (with a 2D non-collinearity check when >= 3 hits are found so a 1D tangent line is never treated as 2D overlap).
+      const overlapOn = (f: GFace, g: Nurbs): { status: number; spread2d: boolean } => {
+        const [lo, hi] = box(f);
+        const hits: P3[] = [];
         for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
           const x = to3(f, [lo[0] + (hi[0] - lo[0]) * (i + 0.5) / 5, lo[1] + (hi[1] - lo[1]) * (j + 0.5) / 5]), q = nurbsParam(g, x);
           const inner = q[0] > g.U[0] + 1e-9 * (g.U[1] - g.U[0]) && q[0] < g.U[1] - 1e-9 * (g.U[1] - g.U[0]) && q[1] > g.V[0] + 1e-9 * (g.V[1] - g.V[0]) && q[1] < g.V[1] - 1e-9 * (g.V[1] - g.V[0]);
           if (!inner) continue;
-          if (len(sub(g.ev(q[0], q[1]), x)) > tol) return false;
-          hits++;
+          if (len(sub(g.ev(q[0], q[1]), x)) > tol) return { status: -1, spread2d: false };
+          hits.push(x);
         }
-        return hits > 0;
+        let spread2d = false;
+        if (hits.length >= 3) {
+          const p0 = hits[0], minArea2 = Math.max(1e-12, 100 * tol * tol);
+          for (let i = 1; i < hits.length - 1 && !spread2d; i++) {
+            const e1 = sub(hits[i], p0);
+            for (let j = i + 1; j < hits.length; j++) {
+              const a2 = cross(e1, sub(hits[j], p0));
+              if (dot(a2, a2) > minArea2) { spread2d = true; break; }
+            }
+          }
+        }
+        return { status: hits.length, spread2d };
       };
-      if (onOther(fa, B) && onOther(fb, A)) {
+      const oAB = overlapOn(fa, B), oBA = overlapOn(fb, A);
+      const coincident = (oAB.status > 0 && oBA.status > 0)
+        || (oAB.status >= 0 && oBA.status >= 0 && (oAB.spread2d || oBA.spread2d));
+      if (coincident) {
         for (const [g, into] of [[fb, fa], [fa, fb]] as const) for (const ring of regionRings(g.region)) for (const seg of ring) {
           // (A boundary only partly on it, or along that face's own boundary, adds nothing.)
           const k = curve3Of(g, seg);

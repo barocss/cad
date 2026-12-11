@@ -1,0 +1,125 @@
+{
+  "id": "rb5-boolean-tilted-coplanar-boxes-difference",
+  "step": "RB5-BOOLEAN",
+  "decisions": [
+    "D25",
+    "#3225"
+  ],
+  "about": "Non-axis-aligned tilted boxes with coplanar top, bottom, and side planes under analytic Boolean difference.",
+  "input": {
+    "partDocument": {
+      "format": "barocss-cad-part",
+      "version": 1,
+      "units": "mm",
+      "parameters": {},
+      "features": [
+        {
+          "id": "as",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "normal": [
+              0,
+              0.6,
+              0.8
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "min": [
+            0,
+            0
+          ],
+          "max": [
+            20,
+            20
+          ]
+        },
+        {
+          "id": "a",
+          "kind": "extrude",
+          "sketch": "as",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "bs",
+          "kind": "sketch",
+          "profile": "rectangle",
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "normal": [
+              0,
+              0.6,
+              0.8
+            ],
+            "xAxis": [
+              1,
+              0,
+              0
+            ]
+          },
+          "min": [
+            10,
+            0
+          ],
+          "max": [
+            30,
+            20
+          ]
+        },
+        {
+          "id": "b",
+          "kind": "extrude",
+          "sketch": "bs",
+          "height": 10,
+          "from": 0
+        },
+        {
+          "id": "u",
+          "kind": "difference",
+          "target": "a",
+          "tool": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outputs": [
+      {
+        "volume": {
+          "value": 2000,
+          "relTol": 0.000001,
+          "absTol": 1e-9
+        },
+        "centroid": {
+          "value": [
+            5,
+            11,
+            -2
+          ],
+          "absTol": 0.0001
+        },
+        "bodies": 1,
+        "topology": [
+          {
+            "shells": 1,
+            "genus": 0
+          }
+        ]
+      }
+    ]
+  }
+}
