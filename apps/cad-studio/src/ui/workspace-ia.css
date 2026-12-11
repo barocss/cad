@@ -115,22 +115,6 @@
   flex: none;
 }
 
-.studio.ia-3panel .toolbar.command-ribbon .workspace-ribbon-viewport {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  position: relative;
-  overflow: hidden;
-}
-.studio.ia-3panel .toolbar.command-ribbon .workspace-ribbon-viewport[data-overflow-right="1"] .model-commands {
-  padding-right: 32px;
-}
-.studio.ia-3panel .toolbar.command-ribbon .workspace-ribbon-viewport[data-overflow-left="1"] .model-commands {
-  padding-left: 32px;
-}
-
 /* Keep the 14-item Assemble ribbon inside narrow viewports without clipping Variants or All tools */
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] {
   gap: 6px;
@@ -391,6 +375,19 @@
   height: 94px;
   min-width: 0;
   overflow: hidden;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-command-viewport.workspace-ribbon-viewport {
+  height: 100%;
+  align-items: center;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .workspace-ribbon-viewport[data-overflow-right="1"] .model-commands {
+  padding-right: 32px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .workspace-ribbon-viewport[data-overflow-left="1"] .model-commands {
+  padding-left: 32px;
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-command-row {
