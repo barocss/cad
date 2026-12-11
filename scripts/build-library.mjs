@@ -41,7 +41,7 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-viewer'] },
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', deps: ['barocss-cad', 'barocss-cad-model'] },
+  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model'] },
 ]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));

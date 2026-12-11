@@ -49,10 +49,12 @@ test('checked-in scripts/api-surface-snapshot.json covers all 13 MIT SDKs includ
   const interopSubpaths = Object.keys(snap.packages['@barocss/cad-interop'].subpaths);
   assert.ok(interopSubpaths.length <= 10, `expected <= 10 @barocss/cad-interop subpaths, got ${interopSubpaths.length}`);
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderPdf'));
+  assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderEngineeringReportPdf'));
   assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./dxf'].values.includes('exportDrawingDxf'));
   assert.ok(snap.packages['@barocss/cad-model'].subpaths['./doc'].values.includes('emptyDoc'));
   assert.ok(snap.packages['@barocss/cad-model'].subpaths['./api'].values.includes('part'));
   assert.ok(snap.packages['@barocss/cad-model'].subpaths['./engine'].values.includes('evaluateDoc'));
   assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('runCli'));
   assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('createMcpDispatcher'));
+  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('analyzeFeaForDoc'));
 });

@@ -5,10 +5,13 @@ import { resolve } from 'node:path';
 import { evaluateCadPart, parseDxf } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectSixViews } from '../src/index.js';
 import {
+  ENGINEERING_REPORT_PDF_VERSION,
   PDF_WRITER_VERSION,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
   formatScaleLabel,
+  renderEngineeringReportPdf,
+  renderEngineeringReportPdfBytes,
   renderPdf,
   renderPdfBytes,
   type DrawingSheetInput,
@@ -355,4 +358,89 @@ test('Issue #3360: pdf.ts, dxf.ts, and sheet-layout.ts contain zero node:* impor
       `${file} must not import node:*`,
     );
   }
+});
+
+test('Issue #3371: renderEngineeringReportPdf produces deterministic single-page and 2-page verification PDF 1.4 reports', () => {
+  const breps = makeBracketPart();
+  const four = projectFourViews(breps);
+
+  const reportInput = {
+    title: 'Bracket Verification Report',
+    part: {
+      partName: 'Mounting Bracket',
+      partNumber: 'BRK-204',
+      revision: 'C',
+      material: 'Aluminum 6061-T6',
+      massGrams: 112.4,
+      volumeMm3: 41629.6,
+      boundingBoxMm: [80, 50, 10] as const,
+      date: '2026-12-11',
+      digest: 'sha256:abcdef0123456789',
+    },
+    boundaryConditions: [
+      { kind: 'constraint' as const, label: 'Base Bolt Face', detail: 'Fixed Ux=Uy=Uz=0 on -X face' },
+      { kind: 'load' as const, label: 'Tip Shear', detail: 'Fz = -250 N distributed on +X face' },
+    ],
+    fea: {
+      maxVonMisesMPa: 64.2,
+      yieldStrengthMPa: 276,
+      minSafetyFactor: 4.3,
+      maxDisplacementMM: 0.0412,
+      converged: true,
+      iterations: 48,
+    },
+    thermal: {
+      minTempC: 25.0,
+      maxTempC: 48.6,
+      meanTempC: 36.2,
+      maxHeatFluxWPerM2: 5000,
+      converged: true,
+      mode: 'steady' as const,
+    },
+    dfm: {
+      process: '3-Axis CNC',
+      manufacturable: true,
+      minWallMM: 3.5,
+      draftIssues: 0,
+      undercuts: 0,
+      estimatedUnitCostUsd: 18.4,
+      recommendations: ['Standard 3-axis machining with 2 setups.'],
+    },
+    notes: ['Verified deterministically via @barocss/cad-projection/pdf.'],
+  };
+
+  // 1-page report (without orthographic views)
+  const r1a = renderEngineeringReportPdf(reportInput);
+  const r1b = renderEngineeringReportPdf(reportInput);
+  assert.equal(r1a.contract, ENGINEERING_REPORT_PDF_VERSION);
+  assert.equal(r1a.pageCount, 1);
+  assert.equal(r1a.overallStatus, 'PASS');
+  assert.ok(r1a.passCount >= 4);
+  assert.equal(r1a.failCount, 0);
+  assertValidPdf14(r1a.bytes, r1a.text);
+  assert.deepEqual(r1a.bytes, r1b.bytes, 'engineering report PDF must be byte-deterministic');
+  assert.deepEqual(renderEngineeringReportPdfBytes(reportInput), r1a.bytes);
+  assert.match(r1a.text, /\/Count 1/);
+  assert.match(r1a.text, /\(Part No\.: BRK-204\)/);
+  assert.match(r1a.text, /\(PASS\)/);
+
+  // 2-page report (Page 1 verification scorecard + Page 2 vector HLR 4-view drawing)
+  const r2 = renderEngineeringReportPdf({
+    ...reportInput,
+    views: four,
+  });
+  assert.equal(r2.pageCount, 2);
+  assertValidPdf14(r2.bytes, r2.text);
+  assert.match(r2.text, /\/Count 2/);
+  assert.ok(r2.byteLength > r1a.byteLength + 500, '2-page report with HLR views should be substantially larger');
+
+  // FAIL status propagation when FoS < 1.0
+  const rFail = renderEngineeringReportPdf({
+    ...reportInput,
+    fea: { ...reportInput.fea, maxVonMisesMPa: 310, minSafetyFactor: 0.89 },
+  });
+  assert.equal(rFail.overallStatus, 'FAIL');
+  assert.ok(rFail.failCount >= 1);
+  assertValidPdf14(rFail.bytes, rFail.text);
+  assert.match(rFail.text, /\(FAIL\)/);
 });

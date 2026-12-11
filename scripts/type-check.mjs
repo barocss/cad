@@ -61,7 +61,7 @@ const LIBRARIES = Object.freeze([
  * Default leaf type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
 const CHECKS = Object.freeze([
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
+  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model'] },
 ]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));
