@@ -1,0 +1,194 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { bracketedCode } from '@barocss/cad/api';
+import { readStudioFile, validateSafeSave, validateSafeSaveSync, type SafeSaveReport } from '@barocss/cad-model/engine/container';
+import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { isRefusal } from '@barocss/cad-model/engine/refusal';
+import { sha256Hex } from '@barocss/cad-model/util/digest';
+
+/** Typed deterministic refusal emitted by barocss-cad CLI and structured MCP tools. */
+export interface CliRefusal {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+  hint?: string;
+}
+
+/** Deterministic CLI/MCP result error wrapper carrying a typed refusal. */
+export class CliRefusalError extends Error {
+  readonly refusal: CliRefusal;
+
+  constructor(refusal: CliRefusal) {
+    super(`[${refusal.code}] ${refusal.message}`);
+    this.name = 'CliRefusalError';
+    this.refusal = refusal;
+  }
+}
+
+/** Rounds a floating-point number deterministically and normalizes `-0` to `0`. */
+export function roundNum(value: number, digits = 6): number {
+  const factor = 10 ** digits;
+  const rounded = Math.round(value * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/** Rounds a 3D numeric tuple deterministically. */
+export function roundVec3(vec: readonly number[], digits = 6): [number, number, number] {
+  return [roundNum(vec[0] ?? 0, digits), roundNum(vec[1] ?? 0, digits), roundNum(vec[2] ?? 0, digits)];
+}
+
+/** Strips an optional leading `[CODE] ` prefix from a refusal message. */
+export function stripCodePrefix(message: string): string {
+  return message.replace(/^\[[A-Z0-9_]+\]\s*/, '').trim();
+}
+
+/** Normalizes any thrown value or friendly error into a typed `CliRefusal`. */
+export function toCliRefusal(error: unknown, fallbackCode = 'CLI_ERROR'): CliRefusal {
+  if (error instanceof CliRefusalError) return error.refusal;
+  if (isRefusal(error)) {
+    return {
+      code: error.code,
+      message: stripCodePrefix(error.message),
+      ...(error.details ? { details: error.details } : {}),
+    };
+  }
+  if (error && typeof error === 'object' && 'code' in error && 'title' in error) {
+    const f = error as { code?: string; title?: string; detail?: string; hint?: string; feature?: string };
+    const title = typeof f.title === 'string' ? f.title : fallbackCode;
+    return {
+      code: typeof f.code === 'string' && f.code ? f.code : fallbackCode,
+      message: typeof f.detail === 'string' && f.detail ? `${title}: ${f.detail}` : title,
+      ...(typeof f.hint === 'string' && f.hint ? { hint: f.hint } : {}),
+      ...(typeof f.feature === 'string' && f.feature ? { details: { feature: f.feature } } : {}),
+    };
+  }
+  if (error instanceof Error) {
+    const code = bracketedCode(error.message) ?? fallbackCode;
+    return {
+      code,
+      message: stripCodePrefix(error.message),
+    };
+  }
+  const text = String(error);
+  const code = bracketedCode(text) ?? fallbackCode;
+  return {
+    code,
+    message: stripCodePrefix(text),
+  };
+}
+
+/** Loads and validates a `.bcad` or JSON Studio document from disk. */
+export async function loadBcadDocument(
+  filePath: string,
+): Promise<{ ok: true; path: string; doc: StudioDoc; notes: string[] } | { ok: false; refusal: CliRefusal }> {
+  const abs = resolve(filePath);
+  if (!existsSync(abs)) {
+    return {
+      ok: false,
+      refusal: {
+        code: 'DOCUMENT_NOT_FOUND',
+        message: `Document file does not exist: ${filePath}`,
+        details: { path: abs },
+      },
+    };
+  }
+  try {
+    const bytes = readFileSync(abs);
+    const loaded = await readStudioFile(bytes);
+    if ('error' in loaded) {
+      return {
+        ok: false,
+        refusal: {
+          code: 'INVALID_DOCUMENT',
+          message: loaded.error,
+          details: { path: abs },
+        },
+      };
+    }
+    return {
+      ok: true,
+      path: abs,
+      doc: loaded.doc,
+      notes: loaded.notes ?? [],
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      refusal: toCliRefusal(error, 'INVALID_DOCUMENT'),
+    };
+  }
+}
+
+/** Atomically writes bytes or UTF-8 text to disk via a temporary file in the destination folder. */
+export function writeAtomicBytes(filePath: string, data: Uint8Array | string): { path: string; bytes: number; sha256: string } {
+  const abs = resolve(filePath);
+  const dir = dirname(abs);
+  mkdirSync(dir, { recursive: true });
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const tmp = join(dir, `.barocss-cad-${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, abs);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* ignore cleanup errors */ }
+    throw error;
+  }
+  return {
+    path: abs,
+    bytes: bytes.byteLength,
+    sha256: sha256Hex(bytes),
+  };
+}
+
+export interface SavedBcadDocument {
+  path: string;
+  bytes: number;
+  sha256: string;
+  safeSave: SafeSaveReport;
+}
+
+function buildSafeSaveRefusalError(
+  filePath: string,
+  failure: Extract<Awaited<ReturnType<typeof validateSafeSave>>, { ok: false }>,
+): CliRefusalError {
+  return new CliRefusalError({
+    code: 'SAFE_SAVE_FAILED',
+    message: failure.reason,
+    hint: 'Fix or roll back the invalid document state before saving; no bytes were written and any existing file on disk is unchanged.',
+    details: {
+      safeSave: true,
+      stage: failure.stage,
+      format: failure.format,
+      reason: failure.reason,
+      sourceCode: failure.code,
+      ...(failure.details ?? {}),
+      filePath: resolve(filePath),
+    },
+  });
+}
+
+/** Validates round-trip integrity synchronously and atomically writes a `StudioDoc` to `.bcad` format. */
+export function saveBcadDocument(filePath: string, doc: StudioDoc): SavedBcadDocument {
+  const checked = validateSafeSaveSync(doc);
+  if (!checked.ok) throw buildSafeSaveRefusalError(filePath, checked);
+  const written = writeAtomicBytes(filePath, checked.bytes);
+  return { ...written, safeSave: checked.report };
+}
+
+/** Validates full async round-trip integrity (including SHA-256 blob hashes) before atomically writing `.bcad`. */
+export async function saveBcadDocumentSafe(filePath: string, doc: StudioDoc): Promise<SavedBcadDocument> {
+  const checked = await validateSafeSave(doc);
+  if (!checked.ok) throw buildSafeSaveRefusalError(filePath, checked);
+  const written = writeAtomicBytes(filePath, checked.bytes);
+  return {
+    ...written,
+    safeSave: {
+      ok: true,
+      format: checked.format,
+      byteLength: checked.byteLength,
+      chunks: checked.chunks,
+      blobs: checked.blobs,
+      notes: checked.notes,
+    },
+  };
+}

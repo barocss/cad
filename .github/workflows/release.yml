@@ -73,14 +73,14 @@ jobs:
       - name: Publish packages to npm (OIDC Trusted Publishing)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm == true }}
         run: |
-          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react packages/barocss-cad-model packages/barocss-cad-cli; do
             pnpm --dir "$pkg" publish --access public --provenance --no-git-checks
           done
 
-      - name: Pack 11 MIT SDK release tarballs for GitHub Release attachment
+      - name: Pack 13 MIT SDK release tarballs for GitHub Release attachment
         run: |
           mkdir -p release-tarballs
-          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react packages/barocss-cad-model packages/barocss-cad-cli; do
             pnpm --dir "$pkg" pack --pack-destination "$PWD/release-tarballs"
           done
           ls -lh release-tarballs/*.tgz

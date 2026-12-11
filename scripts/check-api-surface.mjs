@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Deterministic Public API Surface & `.d.ts` Diff Guard for all 11 publishable MIT SDKs (#3361).
+ * Deterministic Public API Surface & `.d.ts` Diff Guard for all 13 publishable MIT SDKs (#3361).
  *
  * Audits:
  *   1. Exact subpath parity between `exports` and `publishConfig.exports` in every SDK `package.json`.
- *   2. Every `publishConfig.exports` `.js` and `.d.ts` target exists in `dist/`.
+ *   2. Every `publishConfig.exports` `.js` and `.d.ts` target exists in `dist/` (including wildcard patterns).
  *   3. Exact sorted exported value & type symbol lists per `(package, subpath)` parsed via TypeScript AST
  *      (recursively following local `export * from` and `export { ... }` re-exports).
  *   4. Compares against the checked-in baseline `scripts/api-surface-snapshot.json` so accidental
@@ -14,9 +14,9 @@
  *   node scripts/check-api-surface.mjs --check   # fail on any drift vs scripts/api-surface-snapshot.json
  *   node scripts/check-api-surface.mjs --write   # regenerate scripts/api-surface-snapshot.json
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUBLIC_SDKS } from './check-release-pack.mjs';
 
@@ -103,8 +103,33 @@ export function extractDtsExports(entryDtsPath, visited = new Set()) {
   return { values, types };
 }
 
+function hasMatchingWildcardFile(pkgDir, relPattern) {
+  const normPattern = relPattern.replace(/^\.\//, '');
+  const starIdx = normPattern.indexOf('*');
+  const prefix = normPattern.slice(0, starIdx);
+  const searchRoot = resolve(pkgDir, prefix.endsWith('/') ? prefix.slice(0, -1) : dirname(prefix));
+  if (!existsSync(searchRoot)) return false;
+  const escaped = normPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.+');
+  const re = new RegExp(`^${escaped}$`);
+
+  const stack = [searchRoot];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    for (const entry of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const rel = relative(pkgDir, full).split(sep).join('/');
+        if (re.test(rel)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Collect the canonical public API surface snapshot across all 11 publishable MIT SDKs.
+ * Collect the canonical public API surface snapshot across all 13 publishable MIT SDKs.
  */
 export function collectApiSurface(rootDir = ROOT, targets = PUBLIC_SDKS) {
   const packages = {};
@@ -130,6 +155,25 @@ export function collectApiSurface(rootDir = ROOT, targets = PUBLIC_SDKS) {
       const entry = pubExports[subpath];
       const importRel = typeof entry === 'string' ? entry : entry?.import;
       const typesRel = typeof entry === 'string' ? null : entry?.types;
+      if (subpath.includes('*')) {
+        if (!importRel || !hasMatchingWildcardFile(pkgDir, importRel)) {
+          structuralErrors.push(`${pkgName} wildcard subpath "${subpath}": no built file matches ${importRel}`);
+        }
+        if (typesRel && !hasMatchingWildcardFile(pkgDir, typesRel)) {
+          structuralErrors.push(`${pkgName} wildcard subpath "${subpath}": no built declaration matches ${typesRel}`);
+        }
+        subpaths[subpath] = {
+          values: [],
+          types: [],
+          wildcard: typeof entry === 'string'
+            ? entry
+            : {
+                ...(importRel ? { import: importRel } : {}),
+                ...(typesRel ? { types: typesRel } : {}),
+              },
+        };
+        continue;
+      }
       if (!importRel || !existsSync(resolve(pkgDir, importRel))) {
         structuralErrors.push(`${pkgName} subpath "${subpath}": missing built import file ${importRel}`);
       }
@@ -193,6 +237,11 @@ export function diffApiSurface(expected, actual) {
       if (!(sub in expSubs)) {
         diffs.push(`${pkgName}: ADDED subpath "${sub}"`);
         continue;
+      }
+      if (JSON.stringify(expSubs[sub].wildcard ?? null) !== JSON.stringify(actSubs[sub].wildcard ?? null)) {
+        diffs.push(
+          `${pkgName} "${sub}" (wildcard): changed from ${JSON.stringify(expSubs[sub].wildcard ?? null)} to ${JSON.stringify(actSubs[sub].wildcard ?? null)}`,
+        );
       }
       for (const kind of ['values', 'types']) {
         const expSet = new Set(expSubs[sub][kind] ?? []);

@@ -14,7 +14,7 @@ npm install @barocss/cad@0.1.0
 | **Exact B-Rep / NURBS** | Yes (C++ OCCT) | No (faceted approximation) | **Yes** — exact analytic + NURBS B-Rep, strict manifold topology checks |
 | **CAD Exchange** | STEP / IGES | STL / GLB only | **STEP AP214/242, General IGES 5.3, ASCII DXF R12/2000+, STL, GLB** |
 | **2D Technical Drawings** | External / custom | No exact hidden-line projection | **Built-in headless HLR SVG & CPU PNG** (`@barocss/cad-projection`) |
-| **License** | LGPL-2.1 | MIT / Apache | **MIT** across all 11 publishable SDK packages |
+| **License** | LGPL-2.1 | MIT / Apache | **MIT** across all 13 publishable SDK packages |
 
 ## Empirical Kernel Benchmarks (`BENCHMARKS.md`)
 
@@ -64,11 +64,11 @@ node examples/starters/verify-starters.mjs
 
 ## Publishable MIT SDK Packages (`v0.1.0`)
 
-All **11 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private dependencies, zero `node:*` browser-runtime imports, and verified npm tarball exports (`pnpm check:release:pack`):
+All **13 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private dependencies, browser-safe universal builds (with Node.js builtins confined to `@barocss/cad-cli`), and verified npm tarball exports (`pnpm check:release:pack`):
 
 ```text
 @barocss/cad (Core B-Rep / NURBS / Boolean / Fillet / Shell / STEP·IGES·DXF kernel + PartOperationRegistry)
- ├── @barocss/cad-projection   Deterministic headless 2D HLR vector SVG & CPU PNG technical drawings (Tier 1)
+ ├── @barocss/cad-projection   Deterministic headless 2D HLR vector SVG, PDF, DXF & CPU PNG technical drawings (Tier 1)
  ├── @barocss/cad-interop      Three.js / Babylon.js / Pixi3D adapters, GLB codecs, KiCad PCB & STEP healing (Tier 1)
  ├── @barocss/gpu + viewer     WebGPU PBR renderer, MatCap shading, picking & DFM compute passes (Tier 2)
  ├── @barocss/cad-react        Headless JSX CAD compiler (/dsl) + embeddable <CadEmbed /> & <CadDrawing /> (/sdk) (Tier 2)
@@ -76,13 +76,15 @@ All **11 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private de
  ├── @barocss/cad-sheet        Sheet metal (flanges, hems, jogs, forming), K-factor flat DXF & nesting (Tier 2)
  ├── @barocss/cad-parts        Gears, drives, shafts, bearings, springs, cams, O-rings & ISO 286 fits (Tier 2)
  ├── @barocss/cad-cae          FEA, thermal/CFD, 3/5-axis CAM, DFM, mold, tolerance & robotics solvers (Tier 2)
- └── @barocss/physics          Bounded fixed-step engineering physics checks (Tier 2)
+ ├── @barocss/physics          Bounded fixed-step engineering physics checks (Tier 2)
+ ├── @barocss/cad-model        Editable `.bcad` documents, assemblies, drawings, engineering checks & agent tools (Tier 2)
+ └── @barocss/cad-cli          Headless `barocss-cad` CLI & structured stdio JSON-RPC 2.0 MCP server (Tier 2, Node.js)
 ```
 
 | Package | Tier | License | Use it to |
 | --- | :---: | :---: | --- |
 | [`@barocss/cad`](packages/barocss-cad) | Tier 1 | MIT | Build and inspect exact B-Rep & NURBS solids, surfaces, mass properties, and STEP/IGES/STL/DXF files. |
-| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Tier 1 | MIT | Project solids, curves, trimmed surfaces, and meshes into deterministic 2D HLR SVG vectors & CPU PNGs. |
+| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Tier 1 | MIT | Project solids, curves, trimmed surfaces, and meshes into deterministic 2D HLR SVG, vector PDF, DXF & CPU PNGs. |
 | [`@barocss/cad-interop`](packages/barocss-cad-interop) | Tier 1 | MIT | Adapt CAD geometry to Three.js, Babylon.js, or Pixi3D, export GLB/packets, import KiCad PCBs & heal STEP. |
 | [`@barocss/cad-react`](packages/barocss-cad-react) | Tier 2 | MIT | Author parametric CAD in headless JSX (`/dsl`) and embed `<CadEmbed />`, `<CadViewport />`, `<CadDrawing />` (`/sdk`). |
 | [`@barocss/viewer`](packages/barocss-viewer) | Tier 2 | MIT | Embed a framework-agnostic CAD review viewport with selection, inspection, and review snapshots. |
@@ -92,13 +94,15 @@ All **11 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private de
 | [`@barocss/cad-parts`](packages/barocss-cad-parts) | Tier 2 | MIT | Generate standard mechanical parts (gears, drives, shafts, bearings, springs, cams) and ISO 286 fits. |
 | [`@barocss/cad-cae`](packages/barocss-cad-cae) | Tier 2 | MIT | Run FEA, thermal/CFD, 3/5-axis CAM, DFM/cost, mold, tolerance stack-up, robotics IK, and multiphysics. |
 | [`@barocss/physics`](packages/barocss-physics) | Tier 2 | MIT | Run bounded fixed-step engineering physics checks. |
+| [`@barocss/cad-model`](packages/barocss-cad-model) | Tier 2 | MIT | Author editable `.bcad` parametric documents, assemblies, drawings, engineering checks, and AI agent tools. |
+| [`@barocss/cad-cli`](packages/barocss-cad-cli) | Tier 2 | MIT | Run the headless `barocss-cad` CLI (`check`, `export`, `export-snapshot`, `run`) and stdio JSON-RPC 2.0 MCP server. |
 
 ## Ecosystem Repositories (4-Repo Federation)
 
-This repository (`barocss/cad`) hosts **strictly the 11 publishable MIT SDKs** and starter kits (`examples/starters/`). Product applications, documentation, and commercial cloud services live in dedicated sibling repositories consuming `@barocss/*` releases:
+This repository (`barocss/cad`) hosts **strictly the 13 publishable MIT SDKs** and starter kits (`examples/starters/`). Product applications, documentation, and commercial cloud services live in dedicated sibling repositories consuming `@barocss/*` releases:
 
 - **Documentation & Showcase (`MIT`)**: [`barocss/cad-docs`](https://github.com/barocss/cad-docs) — VitePress guides, 77 interactive kernel visualizers, `/llms*.txt`, and starter kits.
-- **Studio Applications & Desktop**: [`barocss/cad-studio`](https://github.com/barocss/cad-studio) — CAD Studio, BaroCSS Review (`cad-viewer`), Casual Studio, Tauri v2 Desktop app, `@barocss/cad-model`, `@barocss/cad-worker`, `@barocss/cad-cli`, and `@barocss/studio-ui`.
+- **Studio Applications & Desktop**: [`barocss/cad-studio`](https://github.com/barocss/cad-studio) — CAD Studio, BaroCSS Review (`cad-viewer`), Casual Studio, Tauri v2 Desktop app, `@barocss/cad-worker`, and `@barocss/studio-ui`.
 - **Cloud API (`Private Commercial`)**: `barocss/cad-cloud` — Serverless Headless CAD API (`/v1/evaluate`, `/v1/drawing`, `/v1/dxf-to-step`, `/v1/dfm-quote`).
 
 ## Run from Source

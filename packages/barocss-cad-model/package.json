@@ -1,0 +1,121 @@
+{
+  "name": "@barocss/cad-model",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Editable CAD documents, assemblies, drawings, engineering checks, and agent tools",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-model"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-model#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "exports": {
+    "./api": "./src/api.ts",
+    "./doc": "./src/doc.ts",
+    "./engine": "./src/engine.ts",
+    "./sketch": "./src/sketch.ts",
+    "./assembly": "./src/assembly.ts",
+    "./drawing": "./src/drawing.ts",
+    "./chat": "./src/chat.ts",
+    "./versions": "./src/versions/index.ts",
+    "./app": "./src/app.ts",
+    "./mfg": "./src/mfg.ts",
+    "./robot": "./src/robot.ts",
+    "./samples/*": "./samples/*",
+    "./*.json": "./src/*.json",
+    "./*": "./src/*.ts"
+  },
+  "files": [
+    "dist",
+    "samples",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./api": {
+        "types": "./dist/api.d.ts",
+        "import": "./dist/api.js"
+      },
+      "./doc": {
+        "types": "./dist/doc.d.ts",
+        "import": "./dist/doc.js"
+      },
+      "./engine": {
+        "types": "./dist/engine.d.ts",
+        "import": "./dist/engine.js"
+      },
+      "./sketch": {
+        "types": "./dist/sketch.d.ts",
+        "import": "./dist/sketch.js"
+      },
+      "./assembly": {
+        "types": "./dist/assembly.d.ts",
+        "import": "./dist/assembly.js"
+      },
+      "./drawing": {
+        "types": "./dist/drawing.d.ts",
+        "import": "./dist/drawing.js"
+      },
+      "./chat": {
+        "types": "./dist/chat.d.ts",
+        "import": "./dist/chat.js"
+      },
+      "./versions": {
+        "types": "./dist/versions/index.d.ts",
+        "import": "./dist/versions/index.js"
+      },
+      "./app": {
+        "types": "./dist/app.d.ts",
+        "import": "./dist/app.js"
+      },
+      "./mfg": {
+        "types": "./dist/mfg.d.ts",
+        "import": "./dist/mfg.js"
+      },
+      "./robot": {
+        "types": "./dist/robot.d.ts",
+        "import": "./dist/robot.js"
+      },
+      "./samples/*": "./samples/*",
+      "./*.json": "./dist/*.json",
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "import": "./dist/*.js"
+      }
+    }
+  },
+  "scripts": {
+    "build:library": "node scripts/build.mjs",
+    "lint": "eslint src test bench && node ../../scripts/check-deps.mjs --check --pkg @barocss/cad-model",
+    "check:imports": "node scripts/cad-model-imports-guard.mjs --check",
+    "check:deps": "node ../../scripts/check-deps.mjs --check --pkg @barocss/cad-model",
+    "type-check": "pnpm run type-check:src",
+    "type-check:tests-bench": "node ../../scripts/type-check.mjs --model-tests-bench",
+    "type-check:src": "tsc --noEmit -p tsconfig.src.json",
+    "test": "node scripts/test.mjs",
+    "test:affected": "node scripts/test.mjs --affected"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*",
+    "@barocss/cad-cae": "workspace:*",
+    "@barocss/cad-frames": "workspace:*",
+    "@barocss/cad-interop": "workspace:*",
+    "@barocss/cad-projection": "workspace:*",
+    "@barocss/cad-parts": "workspace:*",
+    "@barocss/cad-sheet": "workspace:*",
+    "@barocss/physics": "workspace:*",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

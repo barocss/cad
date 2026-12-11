@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** All 11 publishable MIT SDK packages in topological publish order. */
+/** All 13 publishable MIT SDK packages in topological publish order. */
 export const PUBLIC_SDKS = Object.freeze([
   'packages/barocss-cad',
   'packages/barocss-cad-frames',
@@ -27,6 +27,8 @@ export const PUBLIC_SDKS = Object.freeze([
   'packages/barocss-gpu',
   'packages/barocss-viewer',
   'packages/barocss-cad-react',
+  'packages/barocss-cad-model',
+  'packages/barocss-cad-cli',
 ]);
 
 /** Browser-facing UI/viewer/projection SDKs (subset of PUBLIC_SDKS). */
@@ -37,8 +39,16 @@ export const PUBLIC_BROWSER_SDKS = Object.freeze([
   'packages/barocss-viewer',
 ]);
 
+/** Node.js-only publishable CLI/MCP packages permitted to import `node:*` builtins. */
+export const NODE_ONLY_SDKS = Object.freeze([
+  'packages/barocss-cad-cli',
+]);
+
+const NODE_ONLY_SDK_SET = new Set(NODE_ONLY_SDKS);
 const NODE_BUILTIN_IMPORT_RE = /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/;
-const PRIVATE_STUDIO_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-model|cad-worker|cad-cli|studio-ui)|import\s*\(\s*['"]@barocss\/(?:cad-model|cad-worker|cad-cli|studio-ui))/;
+const PRIVATE_STUDIO_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-worker|studio-ui)|import\s*\(\s*['"]@barocss\/(?:cad-worker|studio-ui))/;
+const UPPER_LAYER_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-model|cad-cli)|import\s*\(\s*['"]@barocss\/(?:cad-model|cad-cli))/;
+const CLI_IMPORT_RE = /(?:from\s+['"]@barocss\/cad-cli|import\s*\(\s*['"]@barocss\/cad-cli)/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies']);
 const PACKED_DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies', 'optionalDependencies']);
@@ -130,13 +140,21 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
 
     const nodeImportFiles = [];
     const studioImportFiles = [];
+    const upwardLayerImportFiles = [];
+    const allowNodeBuiltins = NODE_ONLY_SDK_SET.has(relPath);
+    const isLowerSdk = relPath !== 'packages/barocss-cad-model' && relPath !== 'packages/barocss-cad-cli';
+    const isModelSdk = relPath === 'packages/barocss-cad-model';
+
     for (const file of walkRuntimeSourceFiles(join(pkgDir, 'src'))) {
       const content = readFileSync(file, 'utf8');
-      if (NODE_BUILTIN_IMPORT_RE.test(content)) {
+      if (!allowNodeBuiltins && NODE_BUILTIN_IMPORT_RE.test(content)) {
         nodeImportFiles.push(file.slice(pkgDir.length + 1));
       }
       if (PRIVATE_STUDIO_IMPORT_RE.test(content)) {
         studioImportFiles.push(file.slice(pkgDir.length + 1));
+      }
+      if ((isLowerSdk && UPPER_LAYER_IMPORT_RE.test(content)) || (isModelSdk && CLI_IMPORT_RE.test(content))) {
+        upwardLayerImportFiles.push(file.slice(pkgDir.length + 1));
       }
     }
     if (nodeImportFiles.length > 0) {
@@ -144,6 +162,9 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     }
     if (studioImportFiles.length > 0) {
       pkgErrors.push(`runtime src/ imports private Studio packages: ${studioImportFiles.join(', ')}`);
+    }
+    if (upwardLayerImportFiles.length > 0) {
+      pkgErrors.push(`runtime src/ violates one-way DAG firewall (imports higher layer): ${upwardLayerImportFiles.join(', ')}`);
     }
 
     results.push({
@@ -208,7 +229,24 @@ export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
         for (const value of values) {
           if (typeof value !== 'string') continue;
           const norm = `package/${value.replace(/^\.\//, '')}`;
-          if (!entrySet.has(norm)) pkgErrors.push(`missing packed export target ${subpath} -> ${value}`);
+          if (norm.includes('*')) {
+            const escaped = norm.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.+');
+            const wildcardRe = new RegExp(`^${escaped}$`);
+            if (!entries.some(e => wildcardRe.test(e))) {
+              pkgErrors.push(`missing packed wildcard export target ${subpath} -> ${value}`);
+            }
+          } else if (!entrySet.has(norm)) {
+            pkgErrors.push(`missing packed export target ${subpath} -> ${value}`);
+          }
+        }
+      }
+
+      if (pkgJson.bin) {
+        const binTargets = typeof pkgJson.bin === 'string' ? [pkgJson.bin] : Object.values(pkgJson.bin);
+        for (const binRel of binTargets) {
+          if (typeof binRel !== 'string') continue;
+          const norm = `package/${binRel.replace(/^\.\//, '')}`;
+          if (!entrySet.has(norm)) pkgErrors.push(`missing packed bin target -> ${binRel}`);
         }
       }
 
