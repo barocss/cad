@@ -92,6 +92,7 @@ const sourceText = [
   'apps/cad-viewer/src',
   'apps/library-docs/docs/.vitepress/theme',
   'packages/barocss-cad-model/src',
+  'packages/barocss-studio-ui/src',
 ].flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.(?:tsx?|vue)$/.test(n)))
   .map(f => readFileSync(f, 'utf8')).join('\n').replace(/&amp;/g, '&').replace(/\\u2019/g, '’').toLowerCase();
 // (Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
