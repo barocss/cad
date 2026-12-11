@@ -8,7 +8,7 @@
 | Property | Value |
 | --- | --- |
 | Package | `@barocss/cad` (100% pure TypeScript / ESM, zero native/WASM dependencies) |
-| Commit | `04c1e04f1` |
+| Commit | `b7ea71e5f` |
 | Measured Date | 2026-12-11 |
 | CPU | Apple M3 Max (14 logical cores) |
 | Memory / OS | 36 GB RAM · darwin arm64 (24.6.0) |
@@ -23,35 +23,35 @@ Targets defined in [`src/part/throughput-benchmark.ts`](./src/part/throughput-be
 
 | Workload | Target | Measured | Faces | Strict `checkBrep` | Status |
 | --- | --- | ---: | ---: | :---: | :---: |
-| **100-face Analytic Boolean Union** (`boolean-100face-pair`) | ≤ 100 ms | **27.2 ms** | 214 | VALID | PASS |
-| **2,000-hole Patterned Plate** (`patterned-plate-holes-2000`) | ≤ 10000 ms, ≤ 1024 MB | **507.8 ms**, 206 MB heap | 4006 | VALID | PASS |
-| **Boolean-Chain Scaling Slope** (12 / 24 / 48 bosses) | slope ≤ 1.2 | **1.09** | 43 / 79 / 151 | VALID | PASS |
-| **12-Edge Box Fillet + 8 Setback Corners** (`box-fillet-12-edges`) | ≤ 300 ms | **935.5 ms** | 34 | VALID | OPEN (optimization target) |
+| **100-face Analytic Boolean Union** (`boolean-100face-pair`) | ≤ 100 ms | **27.8 ms** | 214 | VALID | PASS |
+| **2,000-hole Patterned Plate** (`patterned-plate-holes-2000`) | ≤ 10000 ms, ≤ 1024 MB | **489.1 ms**, 214 MB heap | 4006 | VALID | PASS |
+| **Boolean-Chain Scaling Slope** (12 / 24 / 48 bosses) | slope ≤ 1.2 | **1.14** | 43 / 79 / 151 | VALID | PASS |
+| **12-Edge Box Fillet + 8 Setback Corners** (`box-fillet-12-edges`) | ≤ 300 ms | **272.5 ms** | 34 | VALID | PASS |
 
 ### Scaling Rows (Hole Plates, Boolean Chains & Ellipse Extrusions)
 
 | Case | Size N | Faces | Edges | Measured (ms) | Volume Rel. Error | Valid |
 | --- | ---: | ---: | ---: | ---: | ---: | :---: |
-| `patterned-plate-holes-100` | 100 | 206 | 612 | 38.1 | 7.11e-14 | PASS |
-| `patterned-plate-holes-500` | 500 | 1006 | 3012 | 115.3 | 1.35e-13 | PASS |
-| `patterned-plate-holes-1000` | 1000 | 2006 | 6012 | 212.6 | 2.97e-13 | PASS |
-| `patterned-plate-holes-2000` | 2000 | 4006 | 12012 | 507.8 | 2.24e-14 | PASS |
-| `rounded-plate-bosses-12` | 12 | 43 | 87 | 71.8 | — | PASS |
-| `rounded-plate-bosses-24` | 24 | 79 | 159 | 132.3 | — | PASS |
-| `rounded-plate-bosses-48` | 48 | 151 | 303 | 324.3 | — | PASS |
-| `ellipse-extrude-24` | 24 | 26 | 72 | 1.93 | — | PASS |
-| `ellipse-extrude-48` | 48 | 50 | 144 | 3.11 | — | PASS |
-| `ellipse-extrude-96` | 96 | 98 | 288 | 5.69 | — | PASS |
+| `patterned-plate-holes-100` | 100 | 206 | 612 | 38.7 | 7.11e-14 | PASS |
+| `patterned-plate-holes-500` | 500 | 1006 | 3012 | 110.4 | 1.35e-13 | PASS |
+| `patterned-plate-holes-1000` | 1000 | 2006 | 6012 | 211.8 | 2.97e-13 | PASS |
+| `patterned-plate-holes-2000` | 2000 | 4006 | 12012 | 489.1 | 2.24e-14 | PASS |
+| `rounded-plate-bosses-12` | 12 | 43 | 87 | 61.8 | — | PASS |
+| `rounded-plate-bosses-24` | 24 | 79 | 159 | 118.6 | — | PASS |
+| `rounded-plate-bosses-48` | 48 | 151 | 303 | 301.1 | — | PASS |
+| `ellipse-extrude-24` | 24 | 26 | 72 | 2.07 | — | PASS |
+| `ellipse-extrude-48` | 48 | 50 | 144 | 3.01 | — | PASS |
+| `ellipse-extrude-96` | 96 | 98 | 288 | 5.64 | — | PASS |
 
 ### Additional Engineering Operations (Median of 3 Runs)
 
 | Case | Description | Median (ms) | Faces / Edges | Strict Valid |
 | --- | --- | ---: | ---: | :---: |
-| `tee90-edge-fillet` | 90° cylinder tee + rolling-ball edge fillet (R=2) | 531.1 | 27 | PASS |
-| `tee60-face-fillet` | 60° oblique cylinder tee + face fillet (R=2) | 671.1 | 40 | PASS |
-| `hidden-lines-tee60` | Exact curved HLR projection on 60° filleted tee | 44.9 | 21 | PASS |
-| `shaft-thread-m6` | Helical external M6×1 thread (12 mm) | 284.4 | 102 | PASS |
-| `dxf-import-extrude` | DXF AC1015 parse → sketch loops → 3D B-Rep extrude (6 holes) | 20.2 | 20 | PASS |
+| `tee90-edge-fillet` | 90° cylinder tee + rolling-ball edge fillet (R=2) | 502.6 | 27 | PASS |
+| `tee60-face-fillet` | 60° oblique cylinder tee + face fillet (R=2) | 668.3 | 40 | PASS |
+| `hidden-lines-tee60` | Exact curved HLR projection on 60° filleted tee | 42.8 | 21 | PASS |
+| `shaft-thread-m6` | Helical external M6×1 thread (12 mm) | 265.7 | 102 | PASS |
+| `dxf-import-extrude` | DXF AC1015 parse → sketch loops → 3D B-Rep extrude (6 holes) | 13.5 | 20 | PASS |
 
 ---
 
@@ -87,13 +87,13 @@ _*Excludes 1 plugin-only gear fixture(s) registered via `@barocss/cad-parts`._
 
 | Case | Faces | Eval (ms) | BaroCSS Volume (mm³) | Oracle Volume (mm³) | Rel. Vol. Error | Centroid Error (mm) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `rb4-oracle-crossed-cylinders-45` | 4 | 22.7 | 49.660133 | 49.660133 | `5.84e-11` | `1.04e-14` | PASS |
-| `rb4-oracle-cylinder-box-near-90` | 6 | 10.3 | 77.421519 | 77.421519 | `2.48e-11` | `2.51e-11` | PASS |
-| `rb4-oracle-cylinder-turned-box-difference` | 7 | 6.87 | 229.905017 | 229.905017 | `9.64e-15` | `4.94e-12` | PASS |
-| `rb4-oracle-cylinder-turned-box-intersect` | 5 | 5.81 | 5.652210 | 5.652210 | `4.90e-14` | `3.27e-11` | PASS |
-| `rb4-oracle-graze-sliver-orientation` | 3 | 16.2 | 0.000000 | 0.000000 | `1.64e-9` | `8.74e-11` | PASS |
-| `rb4-oracle-graze-sliver-quadrature` | 3 | 6.57 | 0.000030 | 0.000030 | `4.06e-10` | `6.69e-12` | PASS |
-| `rb4-oracle-steinmetz` | 4 | 17.4 | 36.581333 | 36.581333 | `4.05e-13` | `3.33e-16` | PASS |
+| `rb4-oracle-crossed-cylinders-45` | 4 | 21.9 | 49.660133 | 49.660133 | `5.84e-11` | `1.04e-14` | PASS |
+| `rb4-oracle-cylinder-box-near-90` | 6 | 9.40 | 77.421519 | 77.421519 | `2.48e-11` | `2.51e-11` | PASS |
+| `rb4-oracle-cylinder-turned-box-difference` | 7 | 6.63 | 229.905017 | 229.905017 | `9.64e-15` | `4.94e-12` | PASS |
+| `rb4-oracle-cylinder-turned-box-intersect` | 5 | 6.91 | 5.652210 | 5.652210 | `4.90e-14` | `3.27e-11` | PASS |
+| `rb4-oracle-graze-sliver-orientation` | 3 | 16.3 | 0.000000 | 0.000000 | `1.64e-9` | `8.74e-11` | PASS |
+| `rb4-oracle-graze-sliver-quadrature` | 3 | 6.36 | 0.000030 | 0.000030 | `4.06e-10` | `6.69e-12` | PASS |
+| `rb4-oracle-steinmetz` | 4 | 16.5 | 36.581333 | 36.581333 | `4.05e-13` | `3.33e-16` | PASS |
 
 ---
 
@@ -103,13 +103,13 @@ Every STEP corpus solid is imported via `importStep`, checked with `checkBrep({ 
 
 | STEP File | Faces | Import (ms) | Export (ms) | Volume (mm³) | Roundtrip Rel. Vol. Drift | Strict Valid |
 | --- | ---: | ---: | ---: | ---: | ---: | :---: |
-| `box-fillet-all.step` | 34 | 12.9 | 262.4 | 11736.0235 | `1.55e-16` | PASS |
-| `cylinder-block-union.step` | 9 | 1.91 | 0.94 | 849.3982 | `2.68e-16` | PASS |
-| `cylinder-through-block.step` | 8 | 0.82 | 0.37 | 3497.3452 | `0` | PASS |
-| `helical-bolt-m8x30.step` | 207 | 20.6 | 10.8 | 2016.8361 | `2.25e-16` | PASS |
-| `helical-nut-m8.step` | 58 | 3.55 | 8.48 | 707.6906 | `0` | PASS |
-| `plate-countersinks.step` | 14 | 1.18 | 3.35 | 6163.5952 | `1.48e-16` | PASS |
-| `plate-two-branches.step` | 16 | 1.07 | 0.37 | 12598.9381 | `1.44e-16` | PASS |
+| `box-fillet-all.step` | 34 | 12.1 | 259.4 | 11736.0235 | `1.55e-16` | PASS |
+| `cylinder-block-union.step` | 9 | 0.96 | 0.43 | 849.3982 | `2.68e-16` | PASS |
+| `cylinder-through-block.step` | 8 | 0.74 | 0.36 | 3497.3452 | `0` | PASS |
+| `helical-bolt-m8x30.step` | 207 | 16.7 | 10.6 | 2016.8361 | `2.25e-16` | PASS |
+| `helical-nut-m8.step` | 58 | 3.65 | 9.80 | 707.6906 | `0` | PASS |
+| `plate-countersinks.step` | 14 | 1.04 | 3.04 | 6163.5952 | `1.48e-16` | PASS |
+| `plate-two-branches.step` | 16 | 1.06 | 0.91 | 12598.9381 | `1.44e-16` | PASS |
 
 ---
 
@@ -124,9 +124,9 @@ Every STEP corpus solid is imported via `importStep`, checked with `checkBrep({ 
 | **Browser Bundle / Cold Start** | **3.4 MB** full tarball (tree-shakeable subpaths `/api`, `/brep`, `/io`, `/mesh`); **< 50 ms** cold start | ~15–25 MB compressed WASM binary; ~1.5–3 s WASM compile + init |
 | **Memory Model** | Standard JS GC (no manual `delete()` leaks) | Manual C++ heap (`.delete()` required in WASM to prevent OOM) |
 | **Analytical Curved Boolean Accuracy** | **94/94 (100%)** passing vs. analytical integrals; max rel. volume error **`2.65e-8`** | Industry gold-standard reference (OCCT `BRepAlgoAPI` verified via `read-*-ocp.py`) |
-| **100-Face Analytic Boolean** | **27.2 ms** (live measured) | Fast native C++ (~5–30 ms); ~2–4× overhead in WASM |
-| **2,000-Hole Patterned Plate** | **507.8 ms**, 206 MB heap (live measured) | Comparable on single prismatic compound; higher memory pressure in 32-bit WASM heap |
-| **12-Edge Box Fillet + Setbacks** | **935.5 ms** (strict valid; active optimization target vs. 300 ms goal) | Mature C++ `BRepFilletAPI_MakeFillet` (~20–80 ms native) |
+| **100-Face Analytic Boolean** | **27.8 ms** (live measured) | Fast native C++ (~5–30 ms); ~2–4× overhead in WASM |
+| **2,000-Hole Patterned Plate** | **489.1 ms**, 214 MB heap (live measured) | Comparable on single prismatic compound; higher memory pressure in 32-bit WASM heap |
+| **12-Edge Box Fillet + Setbacks** | **272.5 ms** (strict valid; active optimization target vs. 300 ms goal) | Mature C++ `BRepFilletAPI_MakeFillet` (~20–80 ms native) |
 | **STEP / IGES / DXF / STL Coverage** | STEP AP214/AP242 (assemblies + PMI + GVP), DXF R12/2000+ read/write, STL read/write, IGES 126/128 (general trimmed IGES tracked in [#3220](https://github.com/barocss/cad/issues/3220)) | Full STEP AP203/214/242, IGES trimmed solids, BREP |
 | **General Freeform Booleans & Fillets** | Analytic + NURBS Booleans with explicit typed refusals on coplanar/tangent/branching edge cases (tracked in [#3225](https://github.com/barocss/cad/issues/3225), [#3227](https://github.com/barocss/cad/issues/3227)) | Broadest general NURBS/freeform coverage from 30+ years of C++ kernel history |
 

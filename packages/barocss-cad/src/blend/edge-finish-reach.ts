@@ -158,6 +158,29 @@ function besideAt(ch: Chart, q: Point, tolAlong: number): boolean {
 function acrossAt(curve: Curve, t: number, ch: Chart, side: SectionSide, X: XY): number { return acrossOf(side, X, sectionOf(ch, evaluateCurve(curve, t))); }
 /** Least `across` (above eps) of the curve's points beside the edge. */
 function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: number, tolAlong: number): number {
+  // Exact O(1) closed form for a straight line segment measured linearly against a straight edge:
+  // both `along` and `across` are affine in t, so the minimum over the clipped interval occurs at its endpoints.
+  if (ch.kind === 'straight' && side.curve.kind === 'line' && curve.degree === 1 && curve.controlPoints.length === 2) {
+    const a = curve.controlPoints[0], b = curve.controlPoints[1];
+    const a0 = alongOf(ch, a), a1 = alongOf(ch, b), da = a1 - a0;
+    const loLim = -tolAlong, hiLim = ch.L + tolAlong;
+    let u0 = 0, u1 = 1;
+    if (Math.abs(da) <= 1e-15) {
+      if (a0 < loLim || a0 > hiLim) return Infinity;
+    } else {
+      const tLo = (loLim - a0) / da, tHi = (hiLim - a0) / da;
+      u0 = Math.max(0, Math.min(tLo, tHi));
+      u1 = Math.min(1, Math.max(tLo, tHi));
+      if (u0 > u1) return Infinity;
+    }
+    const p0: Point = [a[0] + (b[0] - a[0]) * u0, a[1] + (b[1] - a[1]) * u0, a[2] + (b[2] - a[2]) * u0];
+    const p1: Point = [a[0] + (b[0] - a[0]) * u1, a[1] + (b[1] - a[1]) * u1, a[2] + (b[2] - a[2]) * u1];
+    const v0 = acrossOf(side, X, sectionOf(ch, p0)), v1 = acrossOf(side, X, sectionOf(ch, p1));
+    let best = Infinity;
+    if (v0 > eps) best = Math.min(best, v0);
+    if (v1 > eps) best = Math.min(best, v1);
+    return best;
+  }
   const [t0, t1] = curveDomain(curve), N = 64, ts: number[] = [], inside: boolean[] = [], vals: number[] = [];
   for (let i = 0; i <= N; i++) { const t = t0 + (t1 - t0) * i / N, q = evaluateCurve(curve, t); ts.push(t); inside.push(besideAt(ch, q, tolAlong)); vals.push(acrossOf(side, X, sectionOf(ch, q))); }
   let best = Infinity;
@@ -169,8 +192,8 @@ function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: nu
     const t = inside[i] ? lo : hi, v = acrossAt(curve, t, ch, side, X);
     if (v > eps) best = Math.min(best, v);
   }
-  // A dip between samples: golden section about each sampled local minimum.
-  for (let i = 1; i < N; i++) if (inside[i] && vals[i] <= vals[i - 1] && vals[i] <= vals[i + 1]) {
+  // A dip between samples: golden section about each sampled local minimum (skip strictly flat plateaus).
+  for (let i = 1; i < N; i++) if (inside[i] && vals[i] <= vals[i - 1] && vals[i] <= vals[i + 1] && (vals[i] < vals[i - 1] || vals[i] < vals[i + 1])) {
     let lo = ts[i - 1], hi = ts[i + 1];
     const phi = (Math.sqrt(5) - 1) / 2;
     let x1 = hi - phi * (hi - lo), x2 = lo + phi * (hi - lo), f1 = acrossAt(curve, x1, ch, side, X), f2 = acrossAt(curve, x2, ch, side, X);

@@ -473,92 +473,125 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
 
 /** The slab route's refusals of a face's kind or trim, which the offset route may take instead (other refusals stand). */
 const OFFSET_ROUTE = /freeform faces joined to others|trimmed by a curve other than its rulings and circles|bounded by a curve that is not a line or an arc/;
+/** General B-Rep shell pipeline: slab-based generalShell, then smooth offsetShell/offsetCavity, then regionShell. */
+function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } {
+  const body = brepOf(part, 'target'), names = new Set(body.faces.map(f => f.name ?? ''));
+  for (const n of open) if (!names.has(n)) fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`);
+  const openings = new Set(open);
+  const limit = openings.size === 1 ? boxShellWallLimit(body, open[0]) : undefined;
+  if (limit !== undefined && t >= limit)
+    fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${open[0]}; use a wall less than ${limit} mm`, {
+      diagnosticCode: 'SHELL_OPENING_WALL_LIMIT',
+      entityIds: [open[0]],
+      measured: t,
+      limit,
+      unit: 'mm',
+      recoveryHint: `Enter Wall less than ${limit} mm to keep the selected face open.`,
+    });
+  try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
+  catch (cause) {
+    // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
+    // faces trimmed planes and cylinders too, offset exactly, where the opening leaves no sharp edge (R11.2c-1, D112).
+    if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message) && smoothOffsetBody(body, new Set(open))) {
+      // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
+      try {
+        if (open.length) {
+          const built = offsetShell(body, t, new Set(open), at, at);
+          return { solid: { kind: 'brep', brep: built.shell }, shellOffset: built.report };
+        }
+        const built = offsetCavity(body, t, `${at}_in`, at);
+        return { solid: { kind: 'brep', brep: withCavities(body, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
+      }
+      catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
+    }
+    // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
+    if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
+      try {
+        const built = regionShellWithReport(body, t, new Set(open), at);
+        return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
+      }
+      catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
+    }
+    const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
+    if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
+    if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
+    throw cause;
+  }
+}
+
+/** Try the general B-Rep shell pipeline as a fallback when a specialized fast-path refuses with CAPABILITY. */
+function tryShellGeneral(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } | null {
+  try {
+    const res = shellGeneralBrep(part, t, open, at, fail);
+    if (res.solid.kind === 'brep' && !checkBrep(res.solid.brep, { strict: true }).valid) return null;
+    return res;
+  } catch (cause) {
+    if (cause instanceof CadPartError && cause.code === 'CAPABILITY') return null;
+    throw cause;
+  }
+}
+
 function shellPart(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } {
-  if (part.solid.kind === 'upright') { const h = hollowOf(part.solid.solid, t, open, at, fail); return { solid: { kind: 'upright', solid: booleanPrismatic(part.solid.solid, h.hollow, 'difference') } }; }
-  if (!part.history) {
-    // Any other body of planes and cylinders: its wall as the union of a slab per face.
-    const body = brepOf(part, 'target'), names = new Set(body.faces.map(f => f.name ?? ''));
-    for (const n of open) if (!names.has(n)) fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`);
-    const openings = new Set(open);
-    const limit = openings.size === 1 ? boxShellWallLimit(body, open[0]) : undefined;
-    if (limit !== undefined && t >= limit)
-      fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${open[0]}; use a wall less than ${limit} mm`, {
-        diagnosticCode: 'SHELL_OPENING_WALL_LIMIT',
-        entityIds: [open[0]],
-        measured: t,
-        limit,
-        unit: 'mm',
-        recoveryHint: `Enter Wall less than ${limit} mm to keep the selected face open.`,
-      });
-    try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
-    catch (cause) {
-      // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
-      // faces trimmed planes and cylinders too, offset exactly, where the opening leaves no sharp edge (R11.2c-1, D112).
-      if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message) && smoothOffsetBody(body, new Set(open))) {
-        // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
-        try {
-          if (open.length) {
-            const built = offsetShell(body, t, new Set(open), at, at);
-            return { solid: { kind: 'brep', brep: built.shell }, shellOffset: built.report };
-          }
-          const built = offsetCavity(body, t, `${at}_in`, at);
-          return { solid: { kind: 'brep', brep: withCavities(body, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
-        }
-        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
+  if (part.solid.kind === 'upright') {
+    try {
+      const h = hollowOf(part.solid.solid, t, open, at, fail);
+      return { solid: { kind: 'upright', solid: booleanPrismatic(part.solid.solid, h.hollow, 'difference') } };
+    } catch (cause) {
+      if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) {
+        const fallback = tryShellGeneral(part, t, open, at, fail);
+        if (fallback) return fallback;
       }
-      // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
-      if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
-        try {
-          const built = regionShellWithReport(body, t, new Set(open), at);
-          return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
-        }
-        catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
-      }
-      const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
-      if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
-      if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
       throw cause;
     }
   }
+  if (!part.history) return shellGeneralBrep(part, t, open, at, fail);
   // A finished body: its hollow is the base's hollow with the same finishes, offset by the wall — a
   // rolling ball of radius r less the wall rounds the offset of a convex edge rounded r (sharp when r
   // is not more than the wall); an equal chamfer d on a corner of angle α becomes d + t(1 − 1/sin(α/2))/cos(α/2).
-  const { base, finishes } = part.history!;
-  if (base.slabs.length !== 1) fail('CAPABILITY', 'shell after finishing edges works on bodies extruded from one section yet');
-  const h = hollowOf(base, t, open, at, fail);
-  // Walls split in parts (a full circle's halves) keep their `#k` inside.
-  const face = (n: string) => { const w = n.replace(/#\d+$/, ''); return h.sides.has(w) ? `${at}.in.${n}` : h.tops.has(n) ? `${at}.ceiling` : h.bottoms.has(n) ? `${at}.floor` : null; };
-  const outer = brepOf(part, 'target'), faces = new Map(outer.faces.map(f => [f.name, f]));
-  let hollow: Part = { solid: { kind: 'upright', solid: h.hollow } };
-  for (const fin of finishes) {
-    if (fin.radii) { hollow = varyingHollow(hollow, fin, base, face, t, open, at, fail); continue; }
-    // Edges by their offset size (a chamfer's depends on each corner's angle).
-    const jobs = new Map<number, string[]>();
-    for (const name of fin.edges) {
-      let size = fin.size - t;
-      const parts = name.split('|');
-      if (parts.some(n => open.includes(n))) fail('CAPABILITY', `${name} borders an open face: finish the opening's edges after the shell`);
-      const mapped = parts.map(face);
-      if (mapped.some(n => n === null)) fail('CAPABILITY', `${fin.id} finishes ${name}, an edge made by an earlier finish: shell before that finish`);
-      if (fin.kind === 'chamfer') {
-        // The corner's angle from the faces' normals there (a cap meets a wall square).
-        const g = parts.map(n => { try { return faces.has(n) ? faceGeometry(faces.get(n)!) : { kind: 'other' as const }; } catch { return { kind: 'other' as const }; } });
-        const alpha = g[0].kind === 'plane' && g[1].kind === 'plane' ? Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(g[0].n, g[1].n)))) : Math.PI / 2;
-        size = fin.size + t * (1 - 1 / Math.sin(alpha / 2)) / Math.cos(alpha / 2);
+  try {
+    const { base, finishes } = part.history!;
+    if (base.slabs.length !== 1) fail('CAPABILITY', 'shell after finishing edges works on bodies extruded from one section yet');
+    const h = hollowOf(base, t, open, at, fail);
+    // Walls split in parts (a full circle's halves) keep their `#k` inside.
+    const face = (n: string) => { const w = n.replace(/#\d+$/, ''); return h.sides.has(w) ? `${at}.in.${n}` : h.tops.has(n) ? `${at}.ceiling` : h.bottoms.has(n) ? `${at}.floor` : null; };
+    const outer = brepOf(part, 'target'), faces = new Map(outer.faces.map(f => [f.name, f]));
+    let hollow: Part = { solid: { kind: 'upright', solid: h.hollow } };
+    for (const fin of finishes) {
+      if (fin.radii) { hollow = varyingHollow(hollow, fin, base, face, t, open, at, fail); continue; }
+      // Edges by their offset size (a chamfer's depends on each corner's angle).
+      const jobs = new Map<number, string[]>();
+      for (const name of fin.edges) {
+        let size = fin.size - t;
+        const parts = name.split('|');
+        if (parts.some(n => open.includes(n))) fail('CAPABILITY', `${name} borders an open face: finish the opening's edges after the shell`);
+        const mapped = parts.map(face);
+        if (mapped.some(n => n === null)) fail('CAPABILITY', `${fin.id} finishes ${name}, an edge made by an earlier finish: shell before that finish`);
+        if (fin.kind === 'chamfer') {
+          // The corner's angle from the faces' normals there (a cap meets a wall square).
+          const g = parts.map(n => { try { return faces.has(n) ? faceGeometry(faces.get(n)!) : { kind: 'other' as const }; } catch { return { kind: 'other' as const }; } });
+          const alpha = g[0].kind === 'plane' && g[1].kind === 'plane' ? Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(g[0].n, g[1].n)))) : Math.PI / 2;
+          size = fin.size + t * (1 - 1 / Math.sin(alpha / 2)) / Math.cos(alpha / 2);
+        }
+        if (!(size > 1e-9)) continue;
+        const key = Math.round(size * 1e9) / 1e9;
+        jobs.set(key, [...(jobs.get(key) ?? []), (mapped as string[]).sort().join('|')]);
       }
-      if (!(size > 1e-9)) continue;
-      const key = Math.round(size * 1e9) / 1e9;
-      jobs.set(key, [...(jobs.get(key) ?? []), (mapped as string[]).sort().join('|')]);
+      [...jobs].forEach(([size, edges], k) => {
+        const known = new Set(brepOf(hollow, `${at}_hollow`).edges.map(e => e.name)), missing = edges.find(e => !known.has(e));
+        if (missing) fail('CAPABILITY', `the wall rounds the inside corner of ${missing} already: shell inside corners finished by ${fin.id} is not supported yet`);
+        hollow = { solid: finishEdges(hollow, edges, size, fin.kind, `${at}_in_${fin.id}${k ? `_${k}` : ''}`, fail) };
+      });
     }
-    [...jobs].forEach(([size, edges], k) => {
-      const known = new Set(brepOf(hollow, `${at}_hollow`).edges.map(e => e.name)), missing = edges.find(e => !known.has(e));
-      if (missing) fail('CAPABILITY', `the wall rounds the inside corner of ${missing} already: shell inside corners finished by ${fin.id} is not supported yet`);
-      hollow = { solid: finishEdges(hollow, edges, size, fin.kind, `${at}_in_${fin.id}${k ? `_${k}` : ''}`, fail) };
-    });
+    // (Ids are identifiers; the hollow's finished faces are named `${at}.in.${finish}.…`.)
+    const inner = hollow.solid.kind === 'brep' ? { kind: 'brep' as const, brep: transformBrep(hollow.solid.brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(`${at}_in_`).join(`${at}.in.`)) } : hollow.solid;
+    return { solid: boolean(part.solid, inner, 'difference', at) };
+  } catch (cause) {
+    if (cause instanceof CadPartError && cause.code === 'CAPABILITY') {
+      const fallback = tryShellGeneral(part, t, open, at, fail);
+      if (fallback) return fallback;
+    }
+    throw cause;
   }
-  // (Ids are identifiers; the hollow's finished faces are named `${at}.in.${finish}.…`.)
-  const inner = hollow.solid.kind === 'brep' ? { kind: 'brep' as const, brep: transformBrep(hollow.solid.brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(`${at}_in_`).join(`${at}.in.`)) } : hollow.solid;
-  return { solid: boolean(part.solid, inner, 'difference', at) };
 }
 
 /**
@@ -638,7 +671,13 @@ const renamed = (b: Brep, from: string, to: string) => transformBrep(b, { matrix
  * its mass the body's less the hollow's part inside it (also turned: closed form).
  */
 function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[], at: string, fail: Tools['fail']): Part {
-  if (input.angle !== 360) fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
+  if (input.angle !== 360) {
+    if (input.profile.every(seg => seg.kind === 'line')) {
+      const fallback = tryShellGeneral(part, t, open, at, fail);
+      if (fallback) return { solid: fallback.solid, ...(fallback.shellOffset ? { shellOffset: fallback.shellOffset } : {}) };
+    }
+    fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
+  }
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
   const id = input.id!, ring = sectionRing(input.profile, input.sideTags), tags = new Set(ring.map(g => g.tag!)), tol = curveTolerance([ring]);
@@ -682,10 +721,25 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
  * started a wall's thickness into a closed one (on a straight run); exact, mass included.
  */
 function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, open: string[], at: string, fail: Tools['fail']): Part {
-  if (swept.holes?.length) fail('CAPABILITY', 'shell of a swept body with holes is not supported yet');
+  const tryFallback = () => {
+    const fb = tryShellGeneral(part, t, open, at, fail);
+    return fb ? { solid: fb.solid, ...(fb.shellOffset ? { shellOffset: fb.shellOffset } : {}) } : null;
+  };
+  if (swept.holes?.length) {
+    const fb = tryFallback();
+    if (fb) return fb;
+    fail('CAPABILITY', 'shell of a swept body with holes is not supported yet');
+  }
   const steps = [...swept.steps], last = steps.length - 1, brep = brepOf(part, 'target');
   const names = new Set(brep.faces.map(f => f.name ?? '')), startName = [`${at}`].length ? [...names].find(n => /\.s0\.(bottom|start)$/.test(n)) : undefined, endName = [...names].find(n => new RegExp(`\\.s${last}\\.(top|end)$`).test(n));
-  for (const n of open) if (n !== startName && n !== endName) fail(names.has(n) ? 'CAPABILITY' : 'SELECTION', names.has(n) ? `only a swept body's end faces can be opened yet (${startName}, ${endName})` : `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`);
+  for (const n of open) if (n !== startName && n !== endName) {
+    if (names.has(n)) {
+      const fb = tryFallback();
+      if (fb) return fb;
+      fail('CAPABILITY', `only a swept body's end faces can be opened yet (${startName}, ${endName})`);
+    }
+    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`);
+  }
   const openStart = !!startName && open.includes(startName), openEnd = !!endName && open.includes(endName);
   const ring = sectionRing(swept.profile, swept.sideTags), tol = curveTolerance([ring]), centre = buildProfileLoop(swept.profile, { maximumSegments: 1024 }).centroid;
   const inner = erodeSection([{ outer: ring, holes: [] }], t, () => false, () => 'wall', tol);

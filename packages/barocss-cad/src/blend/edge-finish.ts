@@ -39,7 +39,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { isCliffEndConcave, solveCliffSection, type CliffSectionResult } from './cliff-fillet.js';
-import { acrossOf, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
+import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
@@ -739,7 +739,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
     const cliffPlan = cliffPlans.get(e.id);
     const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer, cliffPlan)
-      : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, runs, size, id, scaleMM)
+      : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, runs, size, kind, id, scaleMM, options.chamfer)
       : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom)
       : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer);
     for (const [i, pl] of clipAt.entries()) if (pl && !(trim && trim[i])) {
@@ -1299,11 +1299,29 @@ function solve3(rows: Point[], b: number[]): Point | null {
   return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
 }
 
-/**
- * The corner tool of three fillets meeting at V: the cone from the ball's centre C bounded by the planes
- * through C square to the three edges (leaving V along `outs`), capped well beyond V, less the ball.
- */
-function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: string): Brep {
+const UNIT_ORTHO_CORNER_ID = '__ortho_corner_unit__';
+const UNIT_ORTHO_V_RH: Point = [-1, -1, -1];
+const UNIT_ORTHO_V_LH: Point = [-1, -1, 1];
+const UNIT_ORTHO_C: Point = [0, 0, 0];
+const UNIT_ORTHO_OUTS_RH: readonly Point[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+const UNIT_ORTHO_OUTS_LH: readonly Point[] = [[1, 0, 0], [0, 1, 0], [0, 0, -1]];
+let cachedUnitOrthoCornerRH: Brep | null = null;
+let cachedUnitOrthoCornerLH: Brep | null = null;
+let cachedUnitBall: Brep | null = null;
+
+function unitCornerBall(): Brep {
+  if (!cachedUnitBall) {
+    cachedUnitBall = revolveProfile({
+      id: '__corner_unit_ball__',
+      profile: [{ kind: 'arc', start: [0, -1], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, 1] }],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+  }
+  return cachedUnitBall;
+}
+
+function buildCornerTool(V: Point, C: Point, outs: readonly Point[], r: number, id: string): Brep {
   const rays = [[0, 1, 2], [1, 2, 0], [2, 0, 1]].map(([i, j, k]) => { const u = unit(cross(outs[i], outs[j])); return dot(u, outs[k]) < 0 ? u : scale(u, -1); });
   const reach = 4 * (len(sub(V, C)) + r), pts: Point[] = [C, ...rays.map(u => add(C, scale(u, reach)))];
   const cone = tetrahedron(pts, `${id}.tool`);
@@ -1313,9 +1331,50 @@ function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: string): B
   // D93, the Boolean then failed on some boxes; since R10.B it does not (D99).
   const toward = unit(sub(V, C)), any = unit(add(outs[0], scale(outs[1], 0.37))), side = unit(sub(any, scale(toward, dot(any, toward))));
   const axis = unit(cross(toward, side)), e1 = scale(toward, -1), e3 = cross(e1, axis);
-  const ball = revolveProfile({ id: `${id}_b`, profile: [{ kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, r] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-  const placed = transformBrep(ball, { matrix: [e1[0], axis[0], e3[0], e1[1], axis[1], e3[1], e1[2], axis[2], e3[2]], offset: [C[0], C[1], C[2]] });
+  const placed = transformBrep(unitCornerBall(), {
+    matrix: [r * e1[0], r * axis[0], r * e3[0], r * e1[1], r * axis[1], r * e3[1], r * e1[2], r * axis[2], r * e3[2]],
+    offset: [C[0], C[1], C[2]],
+  });
   return booleanAnalytic(cone, { ...placed, faces: placed.faces.map(f => ({ ...f, name: `${id}.face` })) }, 'difference', { id: `${id}_c` });
+}
+
+/**
+ * The corner tool of three fillets meeting at V: the cone from the ball's centre C bounded by the planes
+ * through C square to the three edges (leaving V along `outs`), capped well beyond V, less the ball.
+ * Mutually orthogonal trihedral corners share cached unit right/left-handed corner templates scaled and
+ * rotated into place with positive determinant so orientation, seam alignment, descriptors, and patches match.
+ */
+function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: string): Brep {
+  if (
+    outs.length === 3
+    && Math.abs(len(outs[0]) - 1) <= 1e-12
+    && Math.abs(len(outs[1]) - 1) <= 1e-12
+    && Math.abs(len(outs[2]) - 1) <= 1e-12
+    && Math.abs(dot(outs[0], outs[1])) <= 1e-12
+    && Math.abs(dot(outs[1], outs[2])) <= 1e-12
+    && Math.abs(dot(outs[2], outs[0])) <= 1e-12
+  ) {
+    const expectedVC = scale(add(add(outs[0], outs[1]), outs[2]), -r);
+    if (len(sub(sub(V, C), expectedVC)) <= 1e-9 * Math.max(1, r)) {
+      const rh = dot(cross(outs[0], outs[1]), outs[2]) >= 0;
+      const u0 = outs[0];
+      const u1 = outs[1];
+      const u2 = rh ? outs[2] : scale(outs[2], -1);
+      const template = rh
+        ? (cachedUnitOrthoCornerRH ??= buildCornerTool(UNIT_ORTHO_V_RH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_RH, 1, UNIT_ORTHO_CORNER_ID))
+        : (cachedUnitOrthoCornerLH ??= buildCornerTool(UNIT_ORTHO_V_LH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_LH, 1, UNIT_ORTHO_CORNER_ID));
+      const renamed = transformBrep(
+        template,
+        {
+          matrix: [r * u0[0], r * u1[0], r * u2[0], r * u0[1], r * u1[1], r * u2[1], r * u0[2], r * u1[2], r * u2[2]],
+          offset: [C[0], C[1], C[2]],
+        },
+        name => name.startsWith(`${UNIT_ORTHO_CORNER_ID}.`) ? `${id}${name.slice(UNIT_ORTHO_CORNER_ID.length)}` : name,
+      );
+      return { ...renamed, source: { ...renamed.source, id: `${id}_c` } };
+    }
+  }
+  return buildCornerTool(V, C, outs, r, id);
 }
 
 /** A tetrahedron as a planar B-rep, faces pointing out. */
@@ -1395,7 +1454,6 @@ function pairOf(e: Brep['edges'][number], uses: Use[], straight: boolean, kind: 
     if (gs.every(g => g.kind === 'plane')) return 'planes';
     const p = e.curve.controlPoints, d = unit(sub(p[p.length - 1] as Point, p[0] as Point));
     if (!gs.every(g => g.kind === 'plane' ? Math.abs(dot(g.n, d)) < 1e-9 : g.kind === 'cylinder' && len(cross(g.a, d)) < 1e-9)) return none(`edge ${e.name}: its faces do not both run along it (planes along the edge, cylinders with their axis along it), and its chain is not closed; open general chains arrive with R10.2b`);
-    if (kind === 'chamfer') refuse('CAPABILITY', `edge ${e.name}: chamfers along a straight edge of a curved face are not supported yet`);
     return 'translational';
   }
   const k = circleOf(e.curve);
@@ -1414,7 +1472,7 @@ function byTag(tool: Brep, id: string): Brep {
 }
 
 /** R10.1 (a): a straight edge between planes along it and cylinders with their axis along it — the section across, extruded. */
-function translationalTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, id: string, scaleMM: number): { brep: Brep; convex: boolean } {
+function translationalTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, scaleMM: number, chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
   const along = unit(sub(Q, P)), L = len(sub(Q, P)), sides = intoFaces(e, uses, P, along);
   const u = sides[0].w, across = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
   if (len(across) < 1e-12) refuseFillet('TANGENT_FACES', `edge ${e.name}: its faces meet tangentially; there is no corner to finish`);
@@ -1423,8 +1481,18 @@ function translationalTool(body: Brep, e: Brep['edges'][number], uses: Use[], P:
     const g = us.geometry, w = to2v(sides[k].w), n = to2v(sides[k].n);
     return { curve: g.kind === 'cylinder' ? { kind: 'circle', c: to2v(sub(g.c, P)), r: g.r } : { kind: 'line', p: [0, 0], d: w }, w, n };
   });
-  const fs = filletSection([0, 0], sec[0], sec[1], size, size * 0.5, e.name ?? e.id, scaleMM);
-  fitsFaces(body, e, uses, { kind: 'straight', P, d: along, u, v, L }, sec, [0, 0], fs.contacts, `a fillet of ${size} mm`, scaleMM, fs.convex);
+  let fs: ReturnType<typeof filletSection>;
+  let label: string;
+  if (kind === 'chamfer') {
+    const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+    const [d1, d2] = chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id);
+    fs = chamferSection([0, 0], sec[0], sec[1], d1, d2, Math.max(d1, d2) * 0.5, e.name ?? e.id, scaleMM);
+    label = `a chamfer of ${Math.max(d1, d2)} mm`;
+  } else {
+    fs = filletSection([0, 0], sec[0], sec[1], size, size * 0.5, e.name ?? e.id, scaleMM);
+    label = `a fillet of ${size} mm`;
+  }
+  fitsFaces(body, e, uses, { kind: 'straight', P, d: along, u, v, L }, sec, [0, 0], fs.contacts, label, scaleMM, fs.convex);
   // Past each end, as a straight edge's tool.
   const t = Math.max(...fs.contacts.map(c => Math.hypot(c[0], c[1]))), extent = (t + 2 * fs.g) * 2, zq = dot(sub(Q, P), z);
   const [z0, z1] = zq > 0 ? [-reach[0] * extent, L + reach[1] * extent] : [-L - reach[1] * extent, reach[0] * extent];
