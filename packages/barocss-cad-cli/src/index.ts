@@ -69,6 +69,21 @@ export {
   type StudioSelectionSnapshot,
 } from './studioBridge.ts';
 export { buildCommandsSchemas, STRUCTURED_MCP_TOOLS, type CommandSchemasCatalog, type StructuredMcpToolSpec } from './schemas.ts';
+export {
+  DOMAIN_SKILL_CATALOG,
+  DOMAIN_SKILL_TOPICS,
+  buildMcpPrintConfig,
+  listDomainSkills,
+  readDomainSkill,
+  readMasterSkillIndex,
+  resolveSkillFilePath,
+  type DomainSkillMeta,
+  type DomainSkillTopic,
+  type McpConfigClient,
+  type McpPrintConfigOptions,
+  type McpPrintConfigReport,
+  type ReadDomainSkillResult,
+} from './skills.ts';
 export { buildDocSnapshot, type BodySnapshot, type DocSnapshot } from './snapshot.ts';
 export {
   CliRefusalError,

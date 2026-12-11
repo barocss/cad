@@ -21,6 +21,52 @@ export interface CustomSheetSize {
 export type SheetSize = SheetSizeName | CustomSheetSize;
 export type SheetOrientation = 'landscape' | 'portrait';
 export type DrawingProjectionAngle = 'third-angle' | 'first-angle';
+export type DrawingDisplayUnit = 'mm' | 'in';
+
+export const MM_PER_INCH = 25.4;
+export const GRAMS_PER_POUND = 453.59237;
+
+export interface DrawingTitleBlockCustomField {
+  readonly label: string;
+  readonly value: string;
+}
+
+/** Convert canonical kernel length (mm) to presentation-layer display unit (`mm` or `in`). */
+export function convertLengthFromMm(mm: number, unit: DrawingDisplayUnit): number {
+  return unit === 'in' ? mm / MM_PER_INCH : mm;
+}
+
+/** Format canonical kernel length (mm) into clean presentation-layer dimension text (`mm` or `in`). */
+export function formatDisplayLength(mm: number, unit: DrawingDisplayUnit, decimals?: number): string {
+  const value = convertLengthFromMm(mm, unit);
+  const precision = decimals ?? (unit === 'in' ? 3 : 2);
+  const clean = Math.abs(value) < 1e-9 ? 0 : value;
+  const formatted = clean.toFixed(precision).replace(/\.?0+$/, '');
+  return formatted === '-0' ? '0' : formatted;
+}
+
+/** Format canonical mass (grams) for title blocks & reports (`g` in metric, `lb` in imperial). */
+export function formatDisplayMass(massGrams: number, unit: DrawingDisplayUnit): string {
+  if (unit === 'in') {
+    return `${(massGrams / GRAMS_PER_POUND).toFixed(3)} lb`;
+  }
+  return `${massGrams.toFixed(1)} g`;
+}
+
+/** Normalize optional custom title-block fields into up to 2 rows (max 4 fields per row). */
+export function partitionTitleBlockCustomFields(
+  customFields?: readonly DrawingTitleBlockCustomField[],
+): readonly (readonly DrawingTitleBlockCustomField[])[] {
+  if (!customFields || customFields.length === 0) return [];
+  const valid = customFields
+    .map(f => ({ label: f.label.trim(), value: f.value.trim() }))
+    .filter(f => f.label.length > 0 || f.value.length > 0)
+    .slice(0, 8);
+  if (valid.length === 0) return [];
+  if (valid.length <= 4) return [valid];
+  const split = Math.ceil(valid.length / 2);
+  return [valid.slice(0, split), valid.slice(split)];
+}
 
 export interface SheetDimensionsMm {
   readonly widthMm: number;
@@ -96,6 +142,8 @@ export interface DrawingTitleBlock {
   readonly projectionAngle?: DrawingProjectionAngle;
   /** Toggle individual metadata cells on/off (all default to `true`). */
   readonly fields?: DrawingTitleBlockFieldToggles;
+  /** Additional user-defined title-block metadata cells (up to 8 fields arranged in 1-2 rows). */
+  readonly customFields?: readonly DrawingTitleBlockCustomField[];
 }
 
 export type DrawingDimension =
@@ -151,6 +199,8 @@ export interface DrawingSheetInput {
   readonly centerlines?: readonly DrawingCenterline[];
   readonly sectionHatches?: readonly DrawingSectionHatch[];
   readonly bom?: readonly DrawingBomRow[];
+  /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
+  readonly displayUnit?: DrawingDisplayUnit;
 }
 
 export interface SheetLayoutOptions {
@@ -164,10 +214,14 @@ export interface SheetLayoutOptions {
   readonly scale?: number | 'auto';
   /** Projection convention for view ordering and ISO 128 symbol. Default: `'third-angle'`. */
   readonly projectionAngle?: DrawingProjectionAngle;
+  /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial formatting). */
+  readonly displayUnit?: DrawingDisplayUnit;
   /** Draw sheet border frame. Default: `true`. */
   readonly border?: boolean;
   /** Draw ISO/ANSI title block in bottom-right corner. Default: `true`. */
   readonly titleBlock?: DrawingTitleBlock | boolean;
+  /** Optional custom title-block metadata rows merged into the title block. */
+  readonly customFields?: readonly DrawingTitleBlockCustomField[];
   /** Optional BOM rows rendered above the title block. */
   readonly bom?: readonly DrawingBomRow[];
   /** Draw view title captions under each view cell. Default: `true`. */
@@ -207,6 +261,7 @@ export interface SheetLayout {
   readonly scale: number;
   readonly scaleLabel: string;
   readonly projectionAngle: DrawingProjectionAngle;
+  readonly displayUnit: DrawingDisplayUnit;
   readonly views: readonly SheetViewPlacement[];
 }
 
@@ -217,6 +272,7 @@ export interface ResolvedSheetInput {
   readonly centerlines: readonly DrawingCenterline[];
   readonly sectionHatches: readonly DrawingSectionHatch[];
   readonly bom: readonly DrawingBomRow[];
+  readonly displayUnit: DrawingDisplayUnit;
 }
 
 export function isDrawingSheetInput(
@@ -229,6 +285,8 @@ export function resolveSheetInput(
   input: ProjectionDocument | DrawingSheetInput,
   options?: {
     readonly titleBlock?: DrawingTitleBlock | boolean;
+    readonly customFields?: readonly DrawingTitleBlockCustomField[];
+    readonly displayUnit?: DrawingDisplayUnit;
     readonly dimensions?: readonly DrawingDimension[];
     readonly centerlines?: readonly DrawingCenterline[];
     readonly sectionHatches?: readonly DrawingSectionHatch[];
@@ -237,16 +295,25 @@ export function resolveSheetInput(
   },
 ): ResolvedSheetInput {
   const baseDoc = isDrawingSheetInput(input) ? input.projection : input;
+  const displayUnit: DrawingDisplayUnit =
+    options?.displayUnit ?? (isDrawingSheetInput(input) ? input.displayUnit : undefined) ?? 'mm';
   const inputTb = isDrawingSheetInput(input) ? input.titleBlock : undefined;
   const optTb = options?.titleBlock;
   let titleBlock: DrawingTitleBlock | null;
   if (optTb === false) {
     titleBlock = null;
   } else {
+    const optTbObj = typeof optTb === 'object' && optTb !== null ? optTb : undefined;
+    const mergedCustomFields = [
+      ...(inputTb?.customFields ?? []),
+      ...(optTbObj?.customFields ?? []),
+      ...(options?.customFields ?? []),
+    ];
     const merged: DrawingTitleBlock = {
       ...(inputTb ?? {}),
-      ...(typeof optTb === 'object' && optTb !== null ? optTb : {}),
+      ...(optTbObj ?? {}),
       ...(options?.projectionAngle !== undefined ? { projectionAngle: options.projectionAngle } : {}),
+      ...(mergedCustomFields.length > 0 ? { customFields: mergedCustomFields } : {}),
     };
     titleBlock = merged;
   }
@@ -266,7 +333,7 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.bom ? input.bom : []),
     ...(options?.bom ?? []),
   ];
-  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom };
+  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, displayUnit };
 }
 
 export function resolveSheetSizeMm(
@@ -351,8 +418,13 @@ export function computeSheetLayout(
   };
 
   const hasTitleBlock = options.titleBlock !== false;
+  const customFieldList = [
+    ...(typeof options.titleBlock === 'object' && options.titleBlock !== null ? (options.titleBlock.customFields ?? []) : []),
+    ...(options.customFields ?? []),
+  ];
+  const customRowCount = hasTitleBlock ? partitionTitleBlockCustomFields(customFieldList).length : 0;
   const tbWidth = Math.min(140, borderRect.width * 0.55);
-  const tbHeight = Math.min(34, borderRect.height * 0.22);
+  const tbHeight = Math.min(34 + customRowCount * 8.5, borderRect.height * (customRowCount > 0 ? 0.36 : 0.22));
   const titleBlockRect: SheetRect | null = hasTitleBlock
     ? {
         x: borderRect.x + borderRect.width - tbWidth,
@@ -376,7 +448,8 @@ export function computeSheetLayout(
         }
       : null;
 
-  const bottomReserve = titleBlockRect ? titleBlockRect.height + 4 : 4;
+  const bottomReserve =
+    (titleBlockRect ? titleBlockRect.height + 4 : 4) + (bomRect ? bomRect.height + 4 : 0);
   const drawingRect: SheetRect = {
     x: borderRect.x + 6,
     y: borderRect.y + bottomReserve,
@@ -455,6 +528,8 @@ export function computeSheetLayout(
       ? options.titleBlock.scaleLabel
       : undefined;
 
+  const displayUnit: DrawingDisplayUnit = options.displayUnit ?? 'mm';
+
   return {
     sheetWidthMm,
     sheetHeightMm,
@@ -466,6 +541,7 @@ export function computeSheetLayout(
     scale,
     scaleLabel: explicitLabel ?? formatScaleLabel(scale),
     projectionAngle,
+    displayUnit,
     views,
   };
 }

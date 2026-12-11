@@ -444,3 +444,134 @@ test('Issue #3371: renderEngineeringReportPdf produces deterministic single-page
   assertValidPdf14(rFail.bytes, rFail.text);
   assert.match(rFail.text, /\(FAIL\)/);
 });
+
+test('Issue #3382: displayUnit="in" and customFields format imperial dimensions, DXF $INSUNITS, title blocks, and engineering reports cleanly', () => {
+  // Build an exact 2.000 in x 1.000 in x 0.500 in block (50.8 x 25.4 x 12.7 mm) with a Ø0.500 in bore (r = 6.35 mm):
+  const part = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'outline', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50.8, 25.4] },
+      { id: 'plate', kind: 'extrude', sketch: 'outline', height: 12.7 },
+      { id: 'bore', kind: 'hole', target: 'plate', center: [25.4, 12.7], radius: 6.35 },
+    ],
+  });
+  const breps = part.outputs.map(o => o.brep);
+  const four = projectFourViews(breps);
+  const customFields = [
+    { label: 'Finish', value: 'Anodize Clear' },
+    { label: 'Tolerance', value: '+/-0.005 in' },
+    { label: 'Project', value: 'PRISM-A1' },
+    { label: 'Checked By', value: 'QA-BOT' },
+    { label: 'Heat Treat', value: 'T6' },
+  ] as const;
+
+  const sheetInput: DrawingSheetInput = {
+    projection: four,
+    displayUnit: 'in',
+    titleBlock: {
+      title: 'Imperial Mounting Block',
+      partNumber: 'IMP-200',
+      revision: 'C',
+      author: 'SDK Team',
+      date: '2026-12-11',
+      material: 'AL 6061-T6',
+      massGrams: 453.59237, // exact 1.000 lb
+      customFields,
+    },
+    dimensions: [
+      { kind: 'linear', viewId: 'top', p1: [0, 0], p2: [50.8, 0], axis: 'horizontal', offset: -8 },
+      { kind: 'linear', viewId: 'top', p1: [0, 0], p2: [0, 25.4], axis: 'vertical', offset: -8 },
+      { kind: 'diameter', viewId: 'top', center: [25.4, 12.7], radius: 6.35, angleDeg: 45 },
+      { kind: 'radius', viewId: 'top', center: [25.4, 12.7], radius: 6.35, angleDeg: 135 },
+    ],
+    bom: [
+      { item: 1, partNumber: 'IMP-200', description: 'Imperial Block', material: '6061-T6', quantity: 1, massGrams: 453.6 },
+    ],
+  };
+
+  // 1. Imperial PDF drawing sheet with 2-row custom title block + BOM non-overlap check:
+  const pdf = renderPdf(sheetInput, { sheet: 'ANSI-B', orientation: 'landscape' });
+  assertValidPdf14(pdf.bytes, pdf.text);
+  assert.equal(pdf.layout.displayUnit, 'in');
+  assert.ok(pdf.layout.titleBlockRect && pdf.layout.bomRect);
+  assert.ok(
+    pdf.layout.titleBlockRect.height > 34,
+    `custom fields should expand title block height (got ${pdf.layout.titleBlockRect.height})`,
+  );
+  assert.ok(
+    pdf.layout.bomRect.y >= pdf.layout.titleBlockRect.y + pdf.layout.titleBlockRect.height,
+    'BOM table must stay cleanly above expanded title block',
+  );
+  assert.ok(
+    pdf.layout.drawingRect.y >= pdf.layout.bomRect.y + pdf.layout.bomRect.height,
+    'Drawing view region must stay cleanly above BOTH expanded title block and BOM table',
+  );
+  assert.match(pdf.text, /\(MASS \\\(lb\\\)\)/, 'Imperial BOM header must report MASS (lb)');
+  assert.match(pdf.text, /\(in\)/, 'Title block UNITS must default to "in"');
+  assert.match(pdf.text, /\(1\.000 lb\)/, 'Title block mass must format in pounds');
+  assert.match(pdf.text, /\(2\)/, '50.8 mm linear dimension must render as 2 in');
+  assert.match(pdf.text, /\(\\3300\.5\)/, '12.7 mm diameter must render as Ø0.5 in');
+  assert.match(pdf.text, /\(R0\.25\)/, '6.35 mm radius must render as R0.25 in');
+  assert.match(pdf.text, /\(FINISH\)/);
+  assert.match(pdf.text, /\(Anodize Clear\)/);
+  assert.match(pdf.text, /\(PROJECT\)/);
+  assert.match(pdf.text, /\(PRISM-A1\)/);
+  assert.match(pdf.text, /\(HEAT TREAT\)/);
+
+  // 2. Imperial DXF sheet & model export: $INSUNITS=1 (in) + scaled inch coordinates + inch dimension text:
+  const dxfSheet = exportDrawingDxf(sheetInput, { sheet: 'ANSI-B', orientation: 'landscape' });
+  assert.equal(dxfSheet.dxfDocument.units, 'in');
+  assert.match(dxfSheet.text, /\$INSUNITS\n 70\n1\n/);
+  const parsedSheet = parseDxf(dxfSheet.text, { strict: true });
+  assert.equal(parsedSheet.warnings.length, 0);
+  assert.equal(parsedSheet.report.units, 'in');
+  assert.ok(dxfSheet.text.includes('Anodize Clear'));
+  assert.ok(dxfSheet.text.includes('PRISM-A1'));
+  assert.ok(dxfSheet.text.includes('1.000 lb'));
+
+  const topView = four.views.find(v => v.id === 'top')!;
+  const topOnly = { ...four, views: [topView] };
+  const dxfModel = exportDrawingDxf(topOnly, { mode: 'model', displayUnit: 'in', autoCenterlines: false });
+  assert.equal(dxfModel.dxfDocument.units, 'in');
+  const xs: number[] = [];
+  for (const e of dxfModel.dxfDocument.entities) {
+    if (e.layer !== 'VISIBLE') continue;
+    if (e.type === 'line') xs.push(e.a[0], e.b[0]);
+    if (e.type === 'lwpolyline') for (const p of e.points) xs.push(p[0]);
+  }
+  const widthIn = Math.max(...xs) - Math.min(...xs);
+  assert.ok(Math.abs(widthIn - 2.0) < 1e-4, `imperial DXF model width must be 2.000 in (got ${widthIn})`);
+
+  // 3. Imperial 2-page Engineering Report PDF with custom fields forwarded to Page 2:
+  const report = renderEngineeringReportPdf(
+    {
+      part: {
+        partName: 'Imperial Mounting Block',
+        partNumber: 'IMP-200',
+        revision: 'C',
+        material: 'AL 6061-T6',
+        massGrams: 453.59237,
+        volumeMm3: 16387.064, // exact 1.000 in^3
+        boundingBoxMm: [50.8, 25.4, 12.7],
+        customFields: [{ label: 'Project', value: 'PRISM-A1' }, { label: 'Finish', value: 'Anodize Clear' }],
+      },
+      fea: { maxVonMisesMPa: 62.5, yieldStrengthMPa: 276, minSafetyFactor: 4.42, maxDisplacementMM: 0.254, converged: true },
+      dfm: { process: 'CNC Milling', manufacturable: true, minWallMM: 3.175, undercuts: 0 },
+      views: four,
+    },
+    { sheetSize: 'ANSI-A', displayUnit: 'in' },
+  );
+  assertValidPdf14(report.bytes, report.text);
+  assert.equal(report.pageCount, 2);
+  assert.match(report.text, /\(1\. PART METADATA & MASS PROPERTIES \\\(IN\\\)\)/);
+  assert.match(report.text, /\(Mass: 1\.000 lb\)/);
+  assert.match(report.text, /\(Volume: 1\.000 in3\)/);
+  assert.match(report.text, /\(Envelope: 2\.000 x 1\.000 x 0\.500 in\)/);
+  assert.match(report.text, /\(0\.01000 in\)/);
+  assert.match(report.text, /\(Min wall 0\.125 in\)/);
+  assert.match(report.text, /\(Project: PRISM-A1\)/);
+  assert.match(report.text, /\(PROJECT\)/, 'Page 2 title block must receive forwarded customFields');
+});
