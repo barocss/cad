@@ -1692,9 +1692,13 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
         : hit.kind === 'move-along' ? `Δ${g.gizmo?.moveAlong?.label ?? ''} ${fmtLen(g.value ?? 0)} mm`
         : hit.kind === 'turn-along' ? `${g.gizmo?.turnAlong?.label ?? ''} ${fmtLen(g.degrees ?? 0)}°`
         : hit.kind === 'plane' ? hit.axes.map(a => `Δ${'XYZ'[a]} ${fmtLen(g.delta?.[a] ?? 0)}`).join('  ') + ' mm'
-        : hit.kind === 'scale' ? `relative × ${String(Math.round((g.factor ?? 1) * 100) / 100)}` : `${'XYZ'[hit.axis]} ${fmtLen(g.degrees ?? 0)}°` };
+        : hit.kind === 'scale'
+          ? (props.gizmo?.scaleMode === 'non-uniform' && hit.axis !== null
+              ? `${'XYZ'[hit.axis]} × ${String(Math.round((g.factor ?? 1) * 100) / 100)}`
+              : `relative × ${String(Math.round((g.factor ?? 1) * 100) / 100)}`)
+          : `${'XYZ'[hit.axis]} ${fmtLen(g.degrees ?? 0)}°` };
       // (The readout chip stays inside the part of the canvas not under the docked panel.)
-      const shows = !!readout || gizmoHot.current?.kind === 'handle';
+      const shows = !!readout || !!gizmoHot.current;
       items.push(...gizmoMarks(props.gizmo, props.handles ?? [], projector(), g ? hit ?? null : gizmoHot.current, readout, g?.hit ? { hit: g.hit, degrees: g.degrees } : null, shows ? stageVisibleBox(c) : null));
     }
     // The last handle let go, while its command runs and no drag is on: its value in a box beside its tip (roadmap 20 ④ ⑥).

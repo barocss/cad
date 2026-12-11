@@ -1,6 +1,6 @@
 import { ownedHistoryFilletHandle, historyFilletCanPatch, type HistoryFilletReceipt } from '../state/historyFilletRadiusReceipt';
 import { commandFieldLabel } from '../app/commandFieldLabel';
-import { draggedScaleFactor } from './draggedScaleFactor';
+import { computeScaleGizmoDrag } from './scaleGizmoTransform';
 import { captureScalarDraft as captureCommandScalarDraft } from './filletScalarDraft';
 import { useMemo, useRef, type Dispatch, type SetStateAction, type RefObject } from 'react';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -66,10 +66,21 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
       setActive(a => a && { ...a, values: patchValues(a.cmd, a.ctx, a.values, next), preview: 'busy' });
       if (done) dragFrom.current = null;
     };
+    const cancelTransformDrag = () => {
+      const from = dragFrom.current;
+      dragFrom.current = null;
+      setBodyDrag(null);
+      contactStop?.clearFeedback();
+      if (from) {
+        setActive(a => a && { ...a, values: from, preview: 'busy' });
+      }
+    };
     if (active.cmd.id === 'move') {
       const v: Vec3 = [Number(values.x), Number(values.y), Number(values.z)];
       const point = moveVertexPair(active.ctx)?.[0].at ?? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
       return { origin: [point[0] + v[0], point[1] + v[1], point[2] + v[2]], move: ALL_GIZMO_AXES,
+        cancelOnEscape: true,
+        onCancel: cancelTransformDrag,
         onMove: (delta, done) => {
           const from = begin();
           const startOffset: Vec3 = [Number(from.x), Number(from.y), Number(from.z)];
@@ -87,18 +98,29 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
         } };
     }
     if (active.cmd.id === 'scale') {
-      // Scale: the cubes grow or shrink the body about the pivot (its centre by default).
+      // Scale: cubes grow or shrink the body about the pivot (uniformly or per axis X/Y/Z in non-uniform mode).
       const pivot: Vec3 = [Number(values.px), Number(values.py), Number(values.pz)];
-      return { origin: pivot, scale: true,
-        onScale: (factor, done) => {
-          const from = begin(), k = draggedScaleFactor(Number(from.factor), factor), m = new Float64Array(16);
-          m[0] = m[5] = m[10] = k; m[15] = 1; m[12] = pivot[0] * (1 - k); m[13] = pivot[1] * (1 - k); m[14] = pivot[2] * (1 - k);
-          show({ factor: k }, m, done);
+      const scaleMode = values.mode === 'non-uniform' ? 'non-uniform' : 'uniform';
+      return { origin: pivot, scale: true, scaleMode,
+        cancelOnEscape: true,
+        onCancel: cancelTransformDrag,
+        onScale: (factor, done, _pointerId, axis = null) => {
+          const from = begin();
+          const { patch, matrix } = computeScaleGizmoDrag({
+            mode: scaleMode,
+            from,
+            relativeFactor: factor,
+            axis,
+            pivot,
+          });
+          show(patch, matrix, done);
         } };
     }
     // Rotate: about the pivot, in 15° steps (Shift: 1°).
     const pivot: Vec3 = [Number(values.px), Number(values.py), Number(values.pz)];
     return { origin: pivot, turn: ALL_GIZMO_AXES,
+      cancelOnEscape: true,
+      onCancel: cancelTransformDrag,
       onTurn: (axis, degrees, done) => {
         const from = begin(), name = 'xyz'[axis], angle = from.axis === name ? Number(from.angle) + degrees : degrees;
         show({ axis: name, angle }, previewMatrix({ kind: 'turn', axis, degrees: angle, centre: pivot }), done);
@@ -118,8 +140,8 @@ export function useCommandGizmos({ model, command, context, drag, splitSource, h
   const evidence = handleCtx.splitSourceBounds;
   const canUseHandle = () => evidence ? evidence.isCurrent() && !!splitSource?.canStart(evidence)
     : active ? active.ownsSource?.() !== false : true;
-  // (None while a new shape is still being placed: the click that places it must not grab one.)
-  const handles: FeatureHandle[] = handleCmd?.handles && canUseHandle() && !sketch && !active?.placing ? handleCmd.handles(handleCtx, handleValues).flatMap(h => {
+  // (None while a new shape is still being placed, or when the 3D Scale cube gizmo already owns X/Y/Z axis scaling.)
+  const handles: FeatureHandle[] = handleCmd?.handles && canUseHandle() && !sketch && !active?.placing && !(active?.cmd.id === 'scale' && gizmo?.scale) ? handleCmd.handles(handleCtx, handleValues).flatMap(h => {
     const fields = handleCmd.fields?.(handleCtx, handleValues) ?? EMPTY_FIELDS, field = fields.find(f => f.key === h.key), value = Number(handleValues[h.key]);
     if (!field || !Number.isFinite(value)) return EMPTY_HANDLES;
     // (Lengths follow the grid step: half of it for half-step arrows; angles and counts keep their own.)
