@@ -1255,6 +1255,8 @@ export interface TnpV3ResolveOptions {
   readonly scaleMM?: number;
   readonly minConfidence?: number;
   readonly margin?: number;
+  /** Optional owning body ID to scope candidate entity lookups in O(1) (#30749). */
+  readonly bodyId?: string;
 }
 
 function newellNormalOfFace(fp: FaceFingerprint): Point | undefined {
@@ -1342,25 +1344,127 @@ function jaccardOverlap(expected: ReadonlySet<string>, actual: readonly string[]
   return union > 0 ? hits / union : 0;
 }
 
-/** Captures a serializable geometric + topological signature for a face, edge, or vertex in `brep`. */
+interface CachedLineageLookupIndex {
+  readonly fp: ReturnType<typeof fingerprintBrep>;
+  readonly box: BrepBox3;
+  readonly fpFaceByKey: Map<string, FaceFingerprint>;
+  readonly fpFaceById: Map<string, FaceFingerprint>;
+  readonly rawFaceById: Map<string, Brep['faces'][number]>;
+  readonly fpEdgeByKey: Map<string, EdgeFingerprint>;
+  readonly fpEdgeById: Map<string, EdgeFingerprint>;
+  readonly adjacentFacesByFaceKey: Map<string, readonly string[]>;
+  readonly vertexById: Map<string, Brep['vertices'][number]>;
+  readonly incidentByVertexId: Map<string, { readonly edges: readonly string[]; readonly faces: readonly string[] }>;
+  readonly faceKeys: Set<string>;
+  readonly edgeKeys: Set<string>;
+  readonly faceKeysByBodyId: Map<string, readonly string[]>;
+  readonly edgeKeysByBodyId: Map<string, readonly string[]>;
+}
+
+const brepLineageIndexCache = new WeakMap<Brep, CachedLineageLookupIndex>();
+
+function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
+  const cached = brepLineageIndexCache.get(brep);
+  if (cached) return cached;
+  const fp = fingerprintBrep(brep);
+  const box = brepBoundingBox(brep);
+  const fpFaceByKey = new Map<string, FaceFingerprint>();
+  const fpFaceById = new Map<string, FaceFingerprint>();
+  const faceKeys = new Set<string>();
+  for (let i = 0; i < fp.faces.length; i++) {
+    const f = fp.faces[i];
+    if (!fpFaceByKey.has(f.key)) fpFaceByKey.set(f.key, f);
+    if (!fpFaceById.has(f.id)) fpFaceById.set(f.id, f);
+    faceKeys.add(f.key);
+  }
+  const rawFaceById = new Map<string, Brep['faces'][number]>();
+  const shellToBody = new Map<string, string>();
+  for (let bi = 0; bi < brep.bodies.length; bi++) {
+    const b = brep.bodies[bi];
+    for (let si = 0; si < b.shells.length; si++) shellToBody.set(b.shells[si], b.id);
+  }
+  const faceKeysByBodyId = new Map<string, string[]>();
+  const faceKeyToBodyId = new Map<string, string>();
+  for (let i = 0; i < brep.faces.length; i++) {
+    const rf = brep.faces[i];
+    rawFaceById.set(rf.id, rf);
+    const bodyId = shellToBody.get(rf.shell);
+    const ffp = fpFaceById.get(rf.id);
+    if (bodyId && ffp) {
+      faceKeyToBodyId.set(ffp.key, bodyId);
+      const list = faceKeysByBodyId.get(bodyId);
+      if (list) list.push(ffp.key); else faceKeysByBodyId.set(bodyId, [ffp.key]);
+    }
+  }
+  const fpEdgeByKey = new Map<string, EdgeFingerprint>();
+  const fpEdgeById = new Map<string, EdgeFingerprint>();
+  const edgeKeys = new Set<string>();
+  const adjSets = new Map<string, Set<string>>();
+  const edgeKeysByBodyId = new Map<string, string[]>();
+  for (let i = 0; i < fp.edges.length; i++) {
+    const e = fp.edges[i];
+    if (!fpEdgeByKey.has(e.key)) fpEdgeByKey.set(e.key, e);
+    if (!fpEdgeById.has(e.id)) fpEdgeById.set(e.id, e);
+    edgeKeys.add(e.key);
+    const ef = e.faces;
+    for (let j = 0; j < ef.length; j++) {
+      let s = adjSets.get(ef[j]);
+      if (!s) { s = new Set(); adjSets.set(ef[j], s); }
+      for (let k = 0; k < ef.length; k++) if (k !== j) s.add(ef[k]);
+    }
+    const bodyId = ef.length > 0 ? faceKeyToBodyId.get(ef[0]) : undefined;
+    if (bodyId) {
+      const list = edgeKeysByBodyId.get(bodyId);
+      if (list) list.push(e.key); else edgeKeysByBodyId.set(bodyId, [e.key]);
+    }
+  }
+  const adjacentFacesByFaceKey = new Map<string, readonly string[]>();
+  for (const [fk, set] of adjSets) adjacentFacesByFaceKey.set(fk, [...set].sort());
+  const vertexById = new Map<string, Brep['vertices'][number]>();
+  for (let i = 0; i < brep.vertices.length; i++) vertexById.set(brep.vertices[i].id, brep.vertices[i]);
+  const vEdges = new Map<string, string[]>();
+  const vFaces = new Map<string, Set<string>>();
+  for (let i = 0; i < brep.edges.length; i++) {
+    const e = brep.edges[i];
+    const efp = fp.edges[i];
+    if (!efp) continue;
+    for (let vi = 0; vi < 2; vi++) {
+      const vid = e.vertices[vi];
+      if (vi === 1 && vid === e.vertices[0]) continue;
+      const el = vEdges.get(vid);
+      if (el) el.push(efp.key); else vEdges.set(vid, [efp.key]);
+      let fs = vFaces.get(vid);
+      if (!fs) { fs = new Set(); vFaces.set(vid, fs); }
+      for (let j = 0; j < efp.faces.length; j++) fs.add(efp.faces[j]);
+    }
+  }
+  const incidentByVertexId = new Map<string, { readonly edges: readonly string[]; readonly faces: readonly string[] }>();
+  for (const [vid, el] of vEdges) {
+    el.sort();
+    incidentByVertexId.set(vid, { edges: el, faces: [...(vFaces.get(vid) ?? [])].sort() });
+  }
+  const index: CachedLineageLookupIndex = {
+    fp, box, fpFaceByKey, fpFaceById, rawFaceById, fpEdgeByKey, fpEdgeById,
+    adjacentFacesByFaceKey, vertexById, incidentByVertexId, faceKeys, edgeKeys,
+    faceKeysByBodyId, edgeKeysByBodyId,
+  };
+  brepLineageIndexCache.set(brep, index);
+  return index;
+}
+
+/** Captures a serializable geometric + topological signature for a face, edge, or vertex in `brep` (O(1) via WeakMap index). */
 export function captureEntitySignature(
   brep: Brep,
   entityId: string,
   kind: 'face' | 'edge' | 'vertex',
 ): BrepEntitySignature | null {
-  const fp = fingerprintBrep(brep);
-  const box = brepBoundingBox(brep);
+  const idx = getBrepLineageIndex(brep);
+  const { box } = idx;
   if (kind === 'face') {
-    const face = fp.faces.find(f => f.key === entityId || f.id === entityId);
+    const face = idx.fpFaceByKey.get(entityId) ?? idx.fpFaceById.get(entityId);
     if (!face) return null;
-    const rawFace = brep.faces.find(f => f.id === face.id);
+    const rawFace = idx.rawFaceById.get(face.id);
     const surfaceKind = rawFace?.analytic?.kind ?? (rawFace?.surface && 'kind' in rawFace.surface ? String(rawFace.surface.kind) : undefined);
-    const adj = new Set<string>();
-    for (let i = 0; i < fp.edges.length; i++) {
-      const ef = fp.edges[i].faces;
-      if (!ef.includes(face.key)) continue;
-      for (let j = 0; j < ef.length; j++) if (ef[j] !== face.key) adj.add(ef[j]);
-    }
     const normal = newellNormalOfFace(face);
     const centroid: Point = [face.centroid[0], face.centroid[1], face.centroid[2]];
     return {
@@ -1372,11 +1476,11 @@ export function captureEntitySignature(
       ...(surfaceKind ? { surfaceKind } : {}),
       loopCount: face.loopCount,
       edgeCount: face.edgeCount,
-      adjacentFaces: [...adj].sort(),
+      adjacentFaces: [...(idx.adjacentFacesByFaceKey.get(face.key) ?? [])],
     };
   }
   if (kind === 'edge') {
-    const edge = fp.edges.find(e => e.key === entityId || e.id === entityId);
+    const edge = idx.fpEdgeByKey.get(entityId) ?? idx.fpEdgeById.get(entityId);
     if (!edge) return null;
     const dx = edge.p1[0] - edge.p0[0], dy = edge.p1[1] - edge.p0[1], dz = edge.p1[2] - edge.p0[2];
     const length = Math.hypot(dx, dy, dz);
@@ -1392,24 +1496,15 @@ export function captureEntitySignature(
       adjacentFaces: [...edge.faces],
     };
   }
-  const vertex = brep.vertices.find(v => v.id === entityId);
+  const vertex = idx.vertexById.get(entityId);
   if (!vertex) return null;
-  const incidentEdges: string[] = [];
-  const incidentFaces = new Set<string>();
-  for (let i = 0; i < brep.edges.length; i++) {
-    const e = brep.edges[i];
-    if (e.vertices[0] !== vertex.id && e.vertices[1] !== vertex.id) continue;
-    const efp = fp.edges[i];
-    incidentEdges.push(efp.key);
-    for (let j = 0; j < efp.faces.length; j++) incidentFaces.add(efp.faces[j]);
-  }
-  incidentEdges.sort();
+  const inc = idx.incidentByVertexId.get(vertex.id);
   return {
     kind: 'vertex',
     entityId: vertex.id,
     point: [vertex.point[0], vertex.point[1], vertex.point[2]],
-    incidentFaces: [...incidentFaces].sort(),
-    incidentEdges,
+    incidentFaces: inc ? [...inc.faces] : [],
+    incidentEdges: inc ? [...inc.edges] : [],
   };
 }
 
@@ -1470,8 +1565,12 @@ export function resolveEntityV3(
     return { status: 'ambiguous', target: null, targets: candidates.slice(0, 5).map(c => c.entityId), confidence: best.score, method: 'vertex-topology', roots: [entityId], candidates: candidates.slice(0, 5) };
   }
 
-  const afterFp = fingerprintBrep(afterBrep);
-  const afterKeys = new Set<string>(kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key));
+  const afterIdx = getBrepLineageIndex(afterBrep);
+  const afterFp = afterIdx.fp;
+  const scopedList = options.bodyId !== undefined
+    ? (kind === 'face' ? afterIdx.faceKeysByBodyId.get(options.bodyId) : afterIdx.edgeKeysByBodyId.get(options.bodyId)) ?? []
+    : null;
+  const afterKeys = scopedList !== null ? new Set<string>(scopedList) : (kind === 'face' ? afterIdx.faceKeys : afterIdx.edgeKeys);
   const lineageRes = resolveEntityAcrossLineage(beforeBrep.lineage, afterBrep.lineage, entityId, kind);
   const existingTargets = lineageRes.targets.filter(t => afterKeys.has(t));
 
@@ -1586,7 +1685,7 @@ export function resolveEntityV3(
 
   // Fallback: lineage broken/untracked or deleted — try strict geometric+topological recovery.
   if (sig) {
-    const allPool = kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key);
+    const allPool = scopedList !== null ? scopedList : (kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key));
     const candidates = scorePool(allPool);
     const best = candidates[0], second = candidates[1];
     const recoveryMin = Math.max(0.75, minConfidence);

@@ -1522,6 +1522,52 @@ function invert(x: Inversion, px: number, py: number, pz: number): XY {
  * the ear-clipping then stacks zero-area triangles on both sides of it, which in space are chords across the face's
  * opening (D91). (For the triangulation only: the points stay where they are, and their (u, v) are put back after.)
  */
+function unwrapPeriodicSeamRuns(ring: XY[], U: readonly number[], V: readonly number[], closedU: boolean, closedV: boolean): XY[] {
+  if (!closedU && !closedV) return ring;
+  const out = ring.map(q => [q[0], q[1]] as [number, number]);
+  const n = out.length;
+  for (const k of [0, 1] as const) {
+    if (k === 0 ? !closedU : !closedV) continue;
+    const D = k === 0 ? U : V;
+    const span = D[1] - D[0];
+    const mid = 0.5 * (D[0] + D[1]);
+    const eps = 1e-4 * span;
+    const onSeam = new Uint8Array(n);
+    let anyInterior = false;
+    for (let i = 0; i < n; i++) {
+      const v = out[i][k];
+      if (Math.abs(v - D[0]) <= eps || Math.abs(v - D[1]) <= eps) onSeam[i] = 1;
+      else anyInterior = true;
+    }
+    if (!anyInterior) continue;
+    // Start scanning from a non-seam vertex so every contiguous seam run wraps cleanly.
+    let start = 0;
+    while (start < n && onSeam[start]) start++;
+    let i = 0;
+    while (i < n) {
+      const idx = (start + i) % n;
+      if (!onSeam[idx]) { i++; continue; }
+      let j = i;
+      while (j < n && onSeam[(start + j) % n]) j++;
+      const prevCoord = out[(start + i - 1 + n) % n][k];
+      const nextCoord = out[(start + j) % n][k];
+      const prevHigh = prevCoord > mid;
+      const nextHigh = nextCoord > mid;
+      if (prevHigh === nextHigh) {
+        const target = prevHigh ? D[1] : D[0];
+        for (let q = i; q < j; q++) out[(start + q) % n][k] = target;
+      } else {
+        // Rare single-point seam crossing: align with whichever neighbor is closer to a seam end.
+        const distPrev = Math.min(Math.abs(prevCoord - D[0]), Math.abs(prevCoord - D[1]));
+        const distNext = Math.min(Math.abs(nextCoord - D[0]), Math.abs(nextCoord - D[1]));
+        const target = (distPrev <= distNext ? prevHigh : nextHigh) ? D[1] : D[0];
+        for (let q = i; q < j; q++) out[(start + q) % n][k] = target;
+      }
+      i = j;
+    }
+  }
+  return out;
+}
 function snapIsoRuns(ring: XY[], U: readonly number[], V: readonly number[]): XY[] {
   const out = ring.map(q => [q[0], q[1]] as [number, number]), n = out.length;
   for (const k of [0, 1] as const) {
@@ -1564,16 +1610,41 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
   let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
   const getWorldD1Into = () => (worldD1Into ??= surfaceD1Into(S));
-  // Arc-length scale of each direction.
+  // Arc-length scale of each direction (4-segment polyline so closed/periodic surfaces do not collapse to 0).
   let Lu = 0, Lv = 0;
   for (let i = 0; i < 8; i++) {
     const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
-    atInto(U[1], b, _pa); atInto(U[0], b, _p0);
-    Lu += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
-    atInto(a, V[1], _pa); atInto(a, V[0], _p0);
-    Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+    let segU = 0, segV = 0;
+    atInto(U[0], b, _p0);
+    for (let s = 1; s <= 4; s++) {
+      atInto(U[0] + (U[1] - U[0]) * s / 4, b, _pa);
+      segU += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+      _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
+    }
+    atInto(a, V[0], _p0);
+    for (let s = 1; s <= 4; s++) {
+      atInto(a, V[0] + (V[1] - V[0]) * s / 4, _pa);
+      segV += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+      _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
+    }
+    Lu += segU / 8;
+    Lv += segV / 8;
   }
   const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
+  // Detect periodic seam closure along U or V so seam edges visited twice in a loop unwrap to opposite sides of [D0, D1].
+  const seamCloseTol = Math.max(1e-6 * (Lu + Lv + 1), near);
+  let closedU = true;
+  for (let i = 0; i <= 4; i++) {
+    const b = V[0] + (V[1] - V[0]) * i / 4;
+    atInto(U[0], b, _p0); atInto(U[1], b, _pa);
+    if (Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) > seamCloseTol) { closedU = false; break; }
+  }
+  let closedV = true;
+  for (let i = 0; i <= 4; i++) {
+    const a = U[0] + (U[1] - U[0]) * i / 4;
+    atInto(a, V[0], _p0); atInto(a, V[1], _pa);
+    if (Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) > seamCloseTol) { closedV = false; break; }
+  }
   // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
   // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
   const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
@@ -1626,7 +1697,9 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const pts: Point[] = [], uv: XY[] = [], ringSizes: number[] = [], inverted: (XY | null)[] = [], polar3 = new Set<Point>();
   const ox = localOrigin ? localOrigin[0] : 0, oy = localOrigin ? localOrigin[1] : 0, oz = localOrigin ? localOrigin[2] : 0;
   for (const r of rings) {
-    const exact = r.map(p => invert(inv, p[0] - ox, p[1] - oy, p[2] - oz)), base = snapIsoRuns(exact, U, V), before = pts.length;
+    const rawExact = r.map(p => invert(inv, p[0] - ox, p[1] - oy, p[2] - oz));
+    const exact = closedU || closedV ? unwrapPeriodicSeamRuns(rawExact, U, V, closedU, closedV) : rawExact;
+    const base = snapIsoRuns(exact, U, V), before = pts.length;
     r.forEach((p, i) => {
       const q = atPole(p);
       if (!q) { capacity?.check('face-points', face.id, pts.length + 1); pts.push(p); uv.push(base[i]); inverted.push(exact[i]); return; }

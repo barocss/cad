@@ -17,6 +17,8 @@ export interface LoftSurfaceSheetOptions {
   readonly id?: string;
   /** 2 or more ordered sections; each section is a connected open chain or closed loop of 3D curves. */
   readonly sections: readonly (readonly Curve[])[];
+  /** Optional 1..N guide rail 3D curves (e.g. 3–4 guide rails) for smooth Gordon-blended single-wall skinning (#27846). */
+  readonly guides?: readonly Curve[];
   /** Smooth cubic B-spline interpolation across sections (true) or ruled linear transitions (false). */
   readonly smooth?: boolean;
   /** Connect the last section smoothly back to the first section (requires >= 3 sections). */
@@ -292,15 +294,134 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const totalUSamples = uStripCount * (ptsPerStrip - 1) + 1;
   const alignedSections = alignSectionSamples(samplers, closedSections, totalUSamples, options.preserveAlignment === true);
 
+  // Optional multi-rail Gordon guide blending (supports 1..N guide curves, including 3–4+ guide rails, #27846).
+  let effectiveSections = alignedSections;
+  let effectiveSmooth = smooth;
+  if (options.guides && options.guides.length > 0) {
+    if (closedLoft) {
+      throw new SurfaceLoftError('PARAMETER', 'guide rails are not supported on closed-loop surface lofts');
+    }
+    const guides = options.guides;
+    for (const g of guides) {
+      try { validateCurve(g); } catch (e) { throw new SurfaceLoftError('INPUT', `invalid guide curve: ${(e as Error).message}`); }
+    }
+    const K = guides.length;
+    const sec0 = alignedSections[0];
+    const railIndices: number[] = [];
+    const railU: number[] = [];
+    for (let r = 0; r < K; r++) {
+      const [gt0] = curveDomain(guides[r]);
+      const pStart = evaluateCurve(guides[r], gt0);
+      let bestI = 0, bestD = Infinity;
+      const limitI = closedSections ? totalUSamples - 1 : totalUSamples;
+      for (let i = 0; i < limitI; i++) {
+        const d = len(sub(sec0[i], pStart));
+        if (d < bestD) { bestD = d; bestI = i; }
+      }
+      railIndices.push(bestI);
+      railU.push(bestI / (totalUSamples - 1));
+    }
+    // Positive-definite cardinal kernel (periodic on closed sections, Gaussian on open sections).
+    const alpha = Math.max(2.0, 0.5 * K);
+    const kernel = (du: number): number => {
+      if (closedSections) {
+        const s = Math.sin(Math.PI * du);
+        return Math.exp(-alpha * s * s);
+      }
+      return Math.exp(-alpha * du * du);
+    };
+    const solveScalar = (A: number[][], b: number[]): number[] => {
+      const n = b.length;
+      const M = A.map((row, i) => [...row, b[i]]);
+      for (let col = 0; col < n; col++) {
+        let piv = col, best = Math.abs(M[col][col]);
+        for (let row = col + 1; row < n; row++) if (Math.abs(M[row][col]) > best) { best = Math.abs(M[row][col]); piv = row; }
+        if (best < 1e-14) throw new SurfaceLoftError('GEOMETRY', 'coincident guide rail stations on surface loft section 0');
+        if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
+        const diag = M[col][col];
+        for (let c = col; c <= n; c++) M[col][c] /= diag;
+        for (let row = 0; row < n; row++) {
+          if (row === col) continue;
+          const f = M[row][col];
+          for (let c = col; c <= n; c++) M[row][c] -= f * M[col][c];
+        }
+      }
+      return M.map(row => row[n]);
+    };
+    const gram = Array.from({ length: K }, (_, r) => Array.from({ length: K }, (_, s) => kernel(railU[r] - railU[s])));
+    const invCols = Array.from({ length: K }, (_, col) => {
+      const e = new Array<number>(K).fill(0);
+      e[col] = 1;
+      return solveScalar(gram, e);
+    });
+    const weightsAtU = (u: number): number[] => {
+      const kv = railU.map(ur => kernel(u - ur));
+      const w = new Array<number>(K).fill(0);
+      for (let r = 0; r < K; r++) {
+        let sum = 0;
+        for (let s = 0; s < K; s++) sum += invCols[s][r] * kv[s];
+        w[r] = sum;
+      }
+      return w;
+    };
+
+    // Build baseline chord-length V curve for each U sample, then add smooth Gordon rail residuals.
+    const nOrig = alignedSections.length;
+    const baseV: number[] = [0];
+    let totV = 0;
+    for (let k = 1; k < nOrig; k++) {
+      let avg = 0;
+      for (let i = 0; i < totalUSamples; i++) avg += len(sub(alignedSections[k][i], alignedSections[k - 1][i]));
+      totV += avg / totalUSamples;
+      baseV.push(totV);
+    }
+    const baseNormV = baseV.map(x => (totV > 1e-12 ? x / totV : 0));
+    const baseCols: Curve[] = Array.from({ length: totalUSamples }, (_, i) => {
+      const colPts = alignedSections.map(row => row[i]);
+      const fitted = fitSplinePoles(colPts, baseNormV, smooth ? 3 : 1);
+      return { kind: 'curve', id: `bc_${i}`, degree: fitted.degree, knots: fitted.knots, controlPoints: fitted.poles, weights: fitted.poles.map(() => 1) };
+    });
+
+    const guideSamplers = guides.map(g => buildChainSampler([g], tol));
+    const nBlendedV = Math.max(9, 4 * nOrig + 1);
+    const uWeightRows = Array.from({ length: totalUSamples }, (_, i) => weightsAtU(i / (totalUSamples - 1)));
+    const blended: Point[][] = [];
+    for (let j = 0; j < nBlendedV; j++) {
+      const v = j / (nBlendedV - 1);
+      const deltas: Point[] = [];
+      for (let r = 0; r < K; r++) {
+        const pGuide = guideSamplers[r].evalAt(v);
+        const pBase = evaluateCurve(baseCols[railIndices[r]], v);
+        deltas.push(sub(pGuide, pBase));
+      }
+      const row: Point[] = [];
+      for (let i = 0; i < totalUSamples; i++) {
+        const pBase = evaluateCurve(baseCols[i], v);
+        const w = uWeightRows[i];
+        let dx = 0, dy = 0, dz = 0;
+        for (let r = 0; r < K; r++) {
+          dx += w[r] * deltas[r][0];
+          dy += w[r] * deltas[r][1];
+          dz += w[r] * deltas[r][2];
+        }
+        row.push([pBase[0] + dx, pBase[1] + dy, pBase[2] + dz]);
+      }
+      if (closedSections) row[totalUSamples - 1] = [row[0][0], row[0][1], row[0][2]];
+      blended.push(row);
+    }
+    effectiveSections = blended;
+    effectiveSmooth = true;
+  }
+
   // Build V-sectors: 1 sector for open loft, 2 sectors for closed periodic loft (avoiding V self-seam)
   const vSections: Point[][][] = [];
   if (closedLoft) {
-    const wrapped = [...alignedSections, alignedSections[0]];
-    const split = Math.floor(alignedSections.length / 2);
+    const wrapped = [...effectiveSections, effectiveSections[0]];
+    const split = Math.floor(effectiveSections.length / 2);
     vSections.push(wrapped.slice(0, split + 1));
     vSections.push(wrapped.slice(split));
   } else {
-    vSections.push(alignedSections);
+    vSections.push(effectiveSections);
   }
 
   const vSectorCount = vSections.length;
@@ -325,7 +446,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       paramsV.push(totalV);
     }
     const normV = paramsV.map(v => v / totalV);
-    const degV = smooth ? Math.min(3, nV - 1) : 1;
+    const degV = effectiveSmooth ? Math.min(3, nV - 1) : 1;
     return { secList, normV, degV };
   });
 

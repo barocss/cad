@@ -19,6 +19,7 @@ import { orientedLoftSolid } from './oriented-loft.js';
 import { inlineEllipseToNurbsSegments } from './framed-nurbs-loft.js';
 import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
+import { multiGuideLoftSolid, type LoftMultiGuideCurve } from './loft-multi-guides.js';
 import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
 
 type Piece =
@@ -62,8 +63,8 @@ export interface LoftInput {
     readonly kind: 'cubic-bezier';
     readonly controlPoints: readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
   } | LoftNurbsGuideInput;
-  /** Two quadratic guides for two axis-aligned rectangular height sections, ordered min X to max X along min Y. */
-  readonly guides?: readonly [LoftQuadraticGuide, LoftQuadraticGuide];
+  /** Two quadratic guides (legacy ruled two-guide loft) or 3+ guide rails for single-wall continuous multi-rail loft (#27846). */
+  readonly guides?: readonly LoftMultiGuideCurve[];
   /**
    * The first section's segment tags (R10a, D86): each side named `side[t]` by the segment of the first section it
    * runs from (several from one segment numbered `#k`), instead of by position.
@@ -406,7 +407,10 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
     }
     return legacyLoft(input);
   }
-  if (Object.hasOwn(input, 'guides')) return twoGuideLoftSolid(input);
+  if (Object.hasOwn(input, 'guides')) {
+    if (Array.isArray(input.guides) && input.guides.length >= 3) return multiGuideLoftSolid(input);
+    return twoGuideLoftSolid(input);
+  }
   if (allZ && !zPath) {
     const expanded: LoftSectionInput[] = input.sections.map(s => (
       Array.isArray(s.profile)

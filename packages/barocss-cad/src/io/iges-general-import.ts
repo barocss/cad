@@ -1274,6 +1274,25 @@ export function importGeneralIGES(
     return null;
   };
 
+  // Track which DEs are consumed as children of 144 / 186 / 102 so we don't emit duplicates
+  const consumedDe = new Set<number>();
+
+  // Recursively mark a curve (and any Type 102 composite curve children) as consumed by a trim/loop.
+  const markCurveConsumed = (dePtr: number, depth = 0): void => {
+    if (dePtr <= 0 || depth > MAX_COMPOSITE_DEPTH || consumedDe.has(dePtr)) return;
+    consumedDe.add(dePtr);
+    const ent = dirMap.get(dePtr);
+    if (ent?.entityType === 102) {
+      const cp = paramsByDe.get(dePtr);
+      if (cp && cp.length >= 2) {
+        const count = parseIntField(cp[1], 0);
+        for (let i = 0; i < count; i++) {
+          markCurveConsumed(parseIntField(cp[2 + i], 0), depth + 1);
+        }
+      }
+    }
+  };
+
   // Resolve Type 142 Curve on Parametric Surface -> UV loop & 3D boundary curves
   const resolveCurveOnSurface = (
     de142: number,
@@ -1287,6 +1306,8 @@ export function importGeneralIGES(
     }
     const bptr = parseIntField(p[3], 0); // 2D parameter-space curve(s)
     const cptr = parseIntField(p[4], 0); // 3D model-space curve(s)
+    markCurveConsumed(bptr);
+    markCurveConsumed(cptr);
     const dom = surfaceDomain(baseSurface);
     const uvCurves = bptr > 0 ? resolveCurves(bptr, false) : [];
     const curves3d = cptr > 0 ? resolveCurves(cptr, true) : [];
@@ -1300,8 +1321,6 @@ export function importGeneralIGES(
     return { uvLoop, curves3d };
   };
 
-  // Track which DEs are consumed as children of 144 / 186 / 102 so we don't emit duplicates
-  const consumedDe = new Set<number>();
   const trimmedFaces: IGESTrimmedFace[] = [];
   const solids: IGESTopologySolid[] = [];
 
@@ -1541,7 +1560,9 @@ export function importGeneralIGES(
       entry.entityType === 108 ||
       entry.entityType === 118 ||
       entry.entityType === 120 ||
-      entry.entityType === 122
+      entry.entityType === 122 ||
+      entry.entityType === 190 ||
+      entry.entityType === 192
     ) {
       const surf = resolveSurface(entry.dePointer);
       if (surf) {

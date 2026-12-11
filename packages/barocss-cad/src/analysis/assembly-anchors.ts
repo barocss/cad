@@ -349,10 +349,78 @@ export function definePartAnchor(input: DefinePartAnchorInput): PartAnchor3D {
   };
 }
 
+interface BrepFaceLookupIndex {
+  readonly faceByName: Map<string, BrepFace>;
+  readonly faceById: Map<string, BrepFace>;
+  readonly faceByBaseName: Map<string, BrepFace>;
+  readonly facesByBodyId: Map<string, Map<string, BrepFace>>;
+  readonly loopsByFace: Map<string, Brep['loops'][number][]>;
+  readonly coedgeById: Map<string, Brep['coedges'][number]>;
+  readonly edgeById: Map<string, Brep['edges'][number]>;
+}
+
+const brepFaceIndexCache = new WeakMap<Brep, BrepFaceLookupIndex>();
+
+function getBrepFaceIndex(brep: Brep): BrepFaceLookupIndex {
+  const cached = brepFaceIndexCache.get(brep);
+  if (cached) return cached;
+  const faceByName = new Map<string, BrepFace>();
+  const faceById = new Map<string, BrepFace>();
+  const faceByBaseName = new Map<string, BrepFace>();
+  const shellToBody = new Map<string, string>();
+  for (let bi = 0; bi < brep.bodies.length; bi++) {
+    const body = brep.bodies[bi];
+    for (let si = 0; si < body.shells.length; si++) shellToBody.set(body.shells[si], body.id);
+  }
+  const facesByBodyId = new Map<string, Map<string, BrepFace>>();
+  for (let i = 0; i < brep.faces.length; i++) {
+    const f = brep.faces[i];
+    if (!faceById.has(f.id)) faceById.set(f.id, f);
+    if (f.name) {
+      if (!faceByName.has(f.name)) faceByName.set(f.name, f);
+      const hashIdx = f.name.indexOf('#');
+      const base = hashIdx > 0 ? f.name.slice(0, hashIdx) : f.name;
+      if (!faceByBaseName.has(base)) faceByBaseName.set(base, f);
+    }
+    const bodyId = shellToBody.get(f.shell);
+    if (bodyId) {
+      let bMap = facesByBodyId.get(bodyId);
+      if (!bMap) { bMap = new Map(); facesByBodyId.set(bodyId, bMap); }
+      if (!bMap.has(f.id)) bMap.set(f.id, f);
+      if (f.name) {
+        if (!bMap.has(f.name)) bMap.set(f.name, f);
+        const hashIdx = f.name.indexOf('#');
+        const base = hashIdx > 0 ? f.name.slice(0, hashIdx) : f.name;
+        if (!bMap.has(base)) bMap.set(base, f);
+      }
+    }
+  }
+  const loopsByFace = new Map<string, Brep['loops'][number][]>();
+  for (let i = 0; i < brep.loops.length; i++) {
+    const l = brep.loops[i];
+    const list = loopsByFace.get(l.face);
+    if (list) list.push(l); else loopsByFace.set(l.face, [l]);
+  }
+  const coedgeById = new Map<string, Brep['coedges'][number]>();
+  for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
+  const edgeById = new Map<string, Brep['edges'][number]>();
+  for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
+  const index: BrepFaceLookupIndex = { faceByName, faceById, faceByBaseName, facesByBodyId, loopsByFace, coedgeById, edgeById };
+  brepFaceIndexCache.set(brep, index);
+  return index;
+}
+
+function findFaceFast(brep: Brep, faceSelector: string, bodyId?: string): BrepFace | undefined {
+  const idx = getBrepFaceIndex(brep);
+  if (bodyId !== undefined) {
+    return idx.facesByBodyId.get(bodyId)?.get(faceSelector);
+  }
+  return idx.faceByName.get(faceSelector) ?? idx.faceById.get(faceSelector) ?? idx.faceByBaseName.get(faceSelector);
+}
+
 function faceLoopVertices(brep: Brep, face: BrepFace): Point[] {
-  const loops = brep.loops.filter(l => l.face === face.id);
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const { loopsByFace, coedgeById, edgeById } = getBrepFaceIndex(brep);
+  const loops = loopsByFace.get(face.id) ?? [];
   const pts: Point[] = [];
   for (const loop of loops) {
     for (const ceId of loop.coedges) {
@@ -367,9 +435,8 @@ function faceLoopVertices(brep: Brep, face: BrepFace): Point[] {
 }
 
 function longestEdgeDirection(brep: Brep, face: BrepFace, normal: Point): Point | undefined {
-  const loops = brep.loops.filter(l => l.face === face.id);
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const { loopsByFace, coedgeById, edgeById } = getBrepFaceIndex(brep);
+  const loops = loopsByFace.get(face.id) ?? [];
   let bestDir: Point | undefined;
   let bestLen = 1e-6;
   for (const loop of loops) {
@@ -405,10 +472,7 @@ export function deriveFaceAnchor(
   anchorName?: string,
   options: DeriveFaceAnchorOptions = {},
 ): PartAnchor3D {
-  const face =
-    brep.faces.find(f => f.name === faceSelector) ??
-    brep.faces.find(f => f.id === faceSelector) ??
-    brep.faces.find(f => f.name?.startsWith(`${faceSelector}#`));
+  const face = findFaceFast(brep, faceSelector);
   if (!face) {
     throw new CadAssemblyError(
       CadAssemblyDiagnosticCode.REFERENCE,
@@ -1226,4 +1290,65 @@ export function solveAnchoredAssembly(spec: AnchoredAssemblySpec): SolvedAnchore
     instances: solvedInstances,
     interference,
   };
+}
+
+/** O(1) scoped index of solved assembly instances, anchors, and faces keyed by owning occurrence/instance ID (#30749). */
+export interface ScopedAssemblyAnchorIndex {
+  readonly instanceCount: number;
+  getInstance(instanceId: string): SolvedAnchoredInstance | undefined;
+  getAnchor(instanceId: string, anchorName: string): PartAnchor3D | undefined;
+  getFace(instanceId: string, faceSelector: string, bodyId?: string): BrepFace | undefined;
+}
+
+const solvedAssemblyIndexCache = new WeakMap<SolvedAnchoredAssembly, ScopedAssemblyAnchorIndex>();
+
+/**
+ * Build (or retrieve cached) O(1) lookup index for a solved anchored assembly keyed by owning instance ID.
+ * Eliminates O(N) instance scans and O(F) face scans on 1,000+ instance assemblies (#30749, #3363).
+ */
+export function createScopedAnchorIndex(assembly: SolvedAnchoredAssembly): ScopedAssemblyAnchorIndex {
+  const cached = solvedAssemblyIndexCache.get(assembly);
+  if (cached) return cached;
+  const byInstanceId = new Map<string, SolvedAnchoredInstance>();
+  for (let i = 0; i < assembly.instances.length; i++) {
+    const inst = assembly.instances[i];
+    byInstanceId.set(inst.id, inst);
+  }
+  const index: ScopedAssemblyAnchorIndex = Object.freeze({
+    instanceCount: byInstanceId.size,
+    getInstance: (instanceId: string) => byInstanceId.get(instanceId),
+    getAnchor: (instanceId: string, anchorName: string) => {
+      const inst = byInstanceId.get(instanceId);
+      if (!inst) return undefined;
+      return Object.prototype.hasOwnProperty.call(inst.worldAnchors, anchorName)
+        ? inst.worldAnchors[anchorName]
+        : undefined;
+    },
+    getFace: (instanceId: string, faceSelector: string, bodyId?: string) => {
+      const inst = byInstanceId.get(instanceId);
+      if (!inst) return undefined;
+      return findFaceFast(inst.brep, faceSelector, bodyId);
+    },
+  });
+  solvedAssemblyIndexCache.set(assembly, index);
+  return index;
+}
+
+/** O(1) lookup of a world anchor scoped to a specific assembly occurrence/instance ID (#30749). */
+export function lookupScopedAnchor(
+  assembly: SolvedAnchoredAssembly,
+  instanceId: string,
+  anchorName: string,
+): PartAnchor3D | undefined {
+  return createScopedAnchorIndex(assembly).getAnchor(instanceId, anchorName);
+}
+
+/** O(1) lookup of a B-Rep face scoped to a specific assembly occurrence/instance ID (and optional body ID, #30749). */
+export function lookupScopedFace(
+  assembly: SolvedAnchoredAssembly,
+  instanceId: string,
+  faceSelector: string,
+  bodyId?: string,
+): BrepFace | undefined {
+  return createScopedAnchorIndex(assembly).getFace(instanceId, faceSelector, bodyId);
 }
