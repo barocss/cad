@@ -3,12 +3,16 @@
  */
 export {
   useCadDocument,
-  useCadSelection,
 } from './sdk-hooks.js';
+export {
+  useCadWorkerDocument,
+  useCadSelection,
+} from './sdk-worker-hooks.js';
 export type {
   CadDocumentEvaluator,
   UseCadDocumentOptions,
   UseCadDocumentResult,
+  UseCadWorkerDocumentOptions,
   CadSelectionKind,
   CadSelectionItem,
   UseCadSelectionOptions,
@@ -88,10 +92,14 @@ export type {
 } from './sdk-error-boundary.js';
 export {
   CadParameterPanel,
+} from './sdk-parameter-panel.js';
+export {
   CadEmbed,
 } from './sdk-embed.js';
 export type {
   CadParameterPanelProps,
+} from './sdk-parameter-panel.js';
+export type {
   CadEmbedMode,
   CadEmbedDrawingView,
   CadEmbedProps,
