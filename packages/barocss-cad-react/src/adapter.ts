@@ -1,9 +1,8 @@
 /** Declaration and native request ownership over an injected existing engine. */
-import type {StudioDoc} from '@barocss/cad-model/engine/doc';
-import type {BodyResult,EvalResult} from '@barocss/cad-model/engine/evaluate';
-import type {EnginePort,MassPatch} from './ports.js';
-type MassPatches=MassPatch[];
-export type Success = Extract<EvalResult, { ok: true }>;
+import type { HostBodyResult, HostEvalResult, HostStudioDoc } from './host-types.js';
+import type { EnginePort, MassPatch } from './ports.js';
+type MassPatches = MassPatch[];
+export type Success = Extract<HostEvalResult, { ok: true }>;
 export interface Owner {
   readonly hostEpoch: number;
   readonly declaration: number;
@@ -11,7 +10,7 @@ export interface Owner {
   readonly fingerprint: string;
 }
 export interface CompleteModel {
-  readonly doc: StudioDoc;
+  readonly doc: HostStudioDoc;
   readonly fingerprint: string;
   /** Reviewed frontend policy, not automatic internal-Suspense detection. */
   readonly admission: 'supported-synchronous-model' | 'explicit-readiness-barrier';
@@ -27,12 +26,12 @@ export interface PreparedFrame {
   discard(): void;
 }
 export interface PresentationPort {
-  prepare(bodies: readonly BodyResult[], owner: Owner): Promise<PreparedFrame>;
+  prepare(bodies: readonly HostBodyResult[], owner: Owner): Promise<PreparedFrame>;
   dispose(): void;
 }
 /** Inject existing provenance-aware withMasses equivalent; no merge-by-ref fallback. */
 export interface MassPolicy {
-  merge(bodies: BodyResult[], patches: MassPatches): BodyResult[];
+  merge(bodies: HostBodyResult[], patches: MassPatches): HostBodyResult[];
 }
 export type Phase = 'idle' | 'pending' | 'invalid' | 'evaluating' | 'evaluated' | 'staging' | 'displayed' | 'failed' | 'disposed';
 export interface State {
@@ -47,7 +46,7 @@ export interface State {
 export type Outcome = { kind: 'accepted'; owner: Owner; result: Success; presentation: 'absent' | 'committed' }
   | { kind: 'stale' } | { kind: 'failed'; error: unknown };
 interface Ticket { owner: Owner; retired: Promise<void>; retire(): void }
-interface Evaluation { owner: Owner; doc: StudioDoc; result: Success }
+interface Evaluation { owner: Owner; doc: HostStudioDoc; result: Success }
 interface Options {
   engine: EnginePort;
   ownership: 'owned' | 'borrowed';
@@ -184,7 +183,7 @@ export class EngineAdapter {
     // Existing EngineClient authenticates native epoch/request/signature. Injected
     // merge must STILL use matchesNativeMassPatch + placedMassFields, not ref alone.
     const before = evaluation.result.bodies;
-    let bodies: BodyResult[];
+    let bodies: HostBodyResult[];
     try { bodies = this.options.massPolicy.merge(before, candidates); }
     catch (error) { this.phase = 'failed'; this.error = error; this.notify(); return; }
     if (bodies.length !== before.length || bodies.some((b, i) => b.key !== before[i].key || b.mesh !== before[i].mesh)) {

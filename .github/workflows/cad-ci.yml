@@ -169,7 +169,7 @@ jobs:
             "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
             "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
             "physics::pnpm --filter @barocss/physics test" \
-            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/release-notes.test.mjs scripts/export-docs-repo.test.mjs"
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/release-notes.test.mjs scripts/export-docs-repo.test.mjs scripts/export-sdk-repo.test.mjs scripts/export-cloud-repo.test.mjs"
 
   test-projection:
     needs: changes

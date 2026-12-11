@@ -38,6 +38,7 @@ export const PUBLIC_BROWSER_SDKS = Object.freeze([
 ]);
 
 const NODE_BUILTIN_IMPORT_RE = /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/;
+const PRIVATE_STUDIO_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-model|cad-worker|cad-cli|studio-ui)|import\s*\(\s*['"]@barocss\/(?:cad-model|cad-worker|cad-cli|studio-ui))/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies']);
 const PACKED_DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies', 'optionalDependencies']);
@@ -128,14 +129,21 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     }
 
     const nodeImportFiles = [];
+    const studioImportFiles = [];
     for (const file of walkRuntimeSourceFiles(join(pkgDir, 'src'))) {
       const content = readFileSync(file, 'utf8');
       if (NODE_BUILTIN_IMPORT_RE.test(content)) {
         nodeImportFiles.push(file.slice(pkgDir.length + 1));
       }
+      if (PRIVATE_STUDIO_IMPORT_RE.test(content)) {
+        studioImportFiles.push(file.slice(pkgDir.length + 1));
+      }
     }
     if (nodeImportFiles.length > 0) {
       pkgErrors.push(`runtime src/ imports node:* builtins: ${nodeImportFiles.join(', ')}`);
+    }
+    if (studioImportFiles.length > 0) {
+      pkgErrors.push(`runtime src/ imports private Studio packages: ${studioImportFiles.join(', ')}`);
     }
 
     results.push({

@@ -21,9 +21,6 @@
       "@barocss/cad/api": [
         "../barocss-cad/src/api/index.ts"
       ],
-      "@barocss/cad-model/*": [
-        "../barocss-cad-model/src/*"
-      ],
       "@barocss/cad-projection": [
         "../barocss-cad-projection/src/index.ts"
       ],
