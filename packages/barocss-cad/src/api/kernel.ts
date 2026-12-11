@@ -113,6 +113,24 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
     }
     case 'shell':
       return [{ id: nextId(doc, 'shell'), kind: 'shell', target: target(), thickness: spec.values.t, ...(spec.faces.length ? { open: [...spec.faces] } : {}) }];
+    case 'draft': {
+      const pull = spec.values.pullX !== undefined && spec.values.pullY !== undefined && spec.values.pullZ !== undefined
+        ? [spec.values.pullX, spec.values.pullY, spec.values.pullZ] as [number, number, number]
+        : spec.values.pull;
+      return [{
+        id: nextId(doc, 'draft'),
+        kind: 'draft',
+        target: target(),
+        faces: [...spec.faces],
+        angle: spec.values.angle,
+        ...(spec.values.angle2 !== undefined ? { angle2: spec.values.angle2 } : {}),
+        ...(pull !== undefined ? { pull } : {}),
+        ...(spec.values.neutral !== undefined ? { neutral: spec.values.neutral } : {}),
+        ...(spec.values.hingeEdge !== undefined ? { hingeEdge: spec.values.hingeEdge } : {}),
+      }];
+    }
+    case 'offset-face':
+      return [{ id: nextId(doc, 'offset-face'), kind: 'offset-face', target: target(), face: spec.face, distance: spec.values.distance }];
     case 'union': case 'difference': case 'intersect':
       return [{ id: nextId(doc, spec.command), kind: spec.command, target: target(), tool: output(doc, spec.tool).id }];
     case 'linear-pattern': {
@@ -182,6 +200,7 @@ const BINDS: Record<string, Record<string, readonly [feature: number, path: read
   fillet: { radius: [0, ['radius']] },
   chamfer: { distance: [0, ['distance']], distance2: [0, ['distance2']] },
   shell: { t: [0, ['thickness']] },
+  draft: { neutral: [0, ['neutral']] },
   thicken: { t: [0, ['thickness']] },
   'cylindrical-wrap': { height: [0, ['height']] },
   'linear-pattern': { spacing: [0, ['spacing']] },
