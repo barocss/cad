@@ -1,11 +1,12 @@
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
+import { analyticCone, analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -27,7 +28,63 @@ export type TransformFaceSpec =
 type Matrix3 = readonly [number, number, number, number, number, number, number, number, number];
 type PlaneEq = { readonly o: Point; readonly n: Point; readonly selected: boolean };
 type CylEq = { readonly c: Point; readonly a: Point; readonly r: number; readonly out: 1 | -1; readonly selected: boolean };
+type ConeEq = {
+  readonly apex: Point;
+  readonly a: Point;
+  readonly slope: number;
+  readonly halfAngle: number;
+  readonly out: 1 | -1;
+  readonly selected: boolean;
+};
 type XY = readonly [number, number];
+
+const _coneD1Buf = new Float64Array(9);
+
+function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 'selected'> | null {
+  if (face.analytic?.kind === 'cone') {
+    const d = face.analytic;
+    const slope = Math.tan(d.halfAngle);
+    if (slope > 1e-9 && Number.isFinite(slope)) {
+      const a = unit(d.axis);
+      const apex = sub(d.origin, scale(a, d.radius / slope));
+      return { apex, a, slope, halfAngle: d.halfAngle, out: d.outward };
+    }
+  }
+  if (face.surface.kind !== 'surface') return null;
+  const rev = revolutionOf(face.surface, scaleMM);
+  if (!rev || rev.profile.kind !== 'line') return null;
+  const { p: pA, q: pB } = rev.profile;
+  const dr = pB[0] - pA[0];
+  const dh = pB[1] - pA[1];
+  if (Math.abs(dr) <= 1e-9 * scaleMM || Math.abs(dh) <= 1e-9 * scaleMM) return null;
+  const rawSlope = dr / dh;
+  const sign = rawSlope > 0 ? 1 : -1;
+  const a = scale(unit(rev.a), sign);
+  const slope = Math.abs(rawSlope);
+  const halfAngle = Math.atan(slope);
+  const hApex = pA[1] - pA[0] / rawSlope;
+  const apex = add(rev.c, scale(unit(rev.a), hApex));
+  const dom = surfaceDomain(face.surface);
+  const d1 = surfaceD1Into(face.surface);
+  let out: 1 | -1 = 1;
+  if (d1(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _coneD1Buf)) {
+    const pt: Point = [_coneD1Buf[0], _coneD1Buf[1], _coneD1Buf[2]];
+    const su: Point = [_coneD1Buf[3], _coneD1Buf[4], _coneD1Buf[5]];
+    const sv: Point = [_coneD1Buf[6], _coneD1Buf[7], _coneD1Buf[8]];
+    const rawN = cross(su, sv);
+    const nLen = len(rawN);
+    if (nLen > 1e-12) {
+      const sgn = face.sense === 'forward' ? 1 : -1;
+      const n = scale(rawN, sgn / nLen);
+      const d = sub(pt, apex);
+      const rad = sub(d, scale(a, dot(d, a)));
+      if (len(rad) > 1e-12) {
+        out = dot(n, rad) >= 0 ? 1 : -1;
+      }
+    }
+  }
+  return { apex, a, slope, halfAngle, out };
+}
 
 const DEFAULT_EPS = 1e-12;
 
@@ -105,6 +162,20 @@ function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
       && len(cross(sub(q.c, cy.c), cy.a)) <= 10 * tol,
     );
     if (!dup) out.push(cy);
+  }
+  return out;
+}
+
+function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
+  const out: ConeEq[] = [];
+  for (const cn of list) {
+    const dup = out.some(q =>
+      len(cross(q.a, cn.a)) < 1e-9
+      && dot(q.a, cn.a) > 0
+      && Math.abs(q.slope - cn.slope) < 1e-7
+      && len(sub(q.apex, cn.apex)) <= 10 * tol,
+    );
+    if (!dup) out.push(cn);
   }
   return out;
 }
@@ -231,6 +302,157 @@ function projectCurveAlongCylinderToPlane(curve: Curve, cyl: CylEq, plane: Plane
     return add(pt, scale(cyl.a, t));
   });
   return { ...curve, controlPoints };
+}
+
+function solveMixedPlaneConeVertex(
+  planes: readonly PlaneEq[],
+  cone: ConeEq,
+  mappedRefPoint: Point,
+  tol: number,
+  vertexId: string,
+): Point {
+  const uniqPlanes = dedupePlanes(planes, tol, mappedRefPoint);
+  if (uniqPlanes.length === 1) {
+    const p = uniqPlanes[0];
+    const rDir = sub(mappedRefPoint, cone.apex);
+    const rLen = len(rDir);
+    if (!(rLen > Math.max(1e-9, tol))) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `vertex ${vertexId} coincides with cone apex`);
+    }
+    const denom = dot(p.n, rDir);
+    if (Math.abs(denom) < 1e-9 * rLen) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed plane is parallel to adjacent cone ruling at vertex ${vertexId}`);
+    }
+    const t = dot(p.n, sub(p.o, cone.apex)) / denom;
+    if (!(t > 1e-6)) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `transformed plane crosses cone apex at vertex ${vertexId}`);
+    }
+    return add(cone.apex, scale(rDir, t));
+  }
+  if (uniqPlanes.length >= 2) {
+    let pA = uniqPlanes[0];
+    let pB = uniqPlanes[1];
+    let bestCross = len(cross(pA.n, pB.n));
+    for (let i = 0; i < uniqPlanes.length; i++) {
+      for (let j = i + 1; j < uniqPlanes.length; j++) {
+        const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
+        if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
+      }
+    }
+    if (bestCross < 1e-8) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `adjacent planes are parallel at cone vertex ${vertexId}`);
+    }
+    const lineDir = unit(cross(pA.n, pB.n));
+    const dx0 = solve3(
+      [pA.n, pB.n, lineDir],
+      [dot(pA.n, sub(pA.o, mappedRefPoint)), dot(pB.n, sub(pB.o, mappedRefPoint)), 0],
+    );
+    if (!dx0) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at cone vertex ${vertexId}`);
+    }
+    const x0 = add(mappedRefPoint, dx0);
+    const q0 = sub(x0, cone.apex);
+    const z0 = dot(q0, cone.a);
+    const zd = dot(lineDir, cone.a);
+    const p0 = sub(q0, scale(cone.a, z0));
+    const pd = sub(lineDir, scale(cone.a, zd));
+    const s2 = cone.slope * cone.slope;
+    const aCoef = dot(pd, pd) - s2 * zd * zd;
+    const bCoef = 2 * (dot(p0, pd) - s2 * z0 * zd);
+    const cCoef = dot(p0, p0) - s2 * z0 * z0;
+
+    const candidates: Point[] = [];
+    if (Math.abs(aCoef) < 1e-12) {
+      if (Math.abs(bCoef) > 1e-12) {
+        candidates.push(add(x0, scale(lineDir, -cCoef / bCoef)));
+      }
+    } else {
+      const disc = bCoef * bCoef - 4 * aCoef * cCoef;
+      const slack = Math.max(1e-6, 4 * tol) * Math.abs(aCoef);
+      if (disc < -slack) {
+        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed planes miss adjacent cone at vertex ${vertexId}`);
+      }
+      const sq = Math.sqrt(Math.max(0, disc));
+      candidates.push(add(x0, scale(lineDir, (-bCoef + sq) / (2 * aCoef))));
+      candidates.push(add(x0, scale(lineDir, (-bCoef - sq) / (2 * aCoef))));
+    }
+    const valid = candidates.filter(pt => dot(sub(pt, cone.apex), cone.a) > Math.max(1e-6, 10 * tol));
+    if (!valid.length) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `transformed planes miss active half-cone at vertex ${vertexId}`);
+    }
+    valid.sort((u, v) => len(sub(u, mappedRefPoint)) - len(sub(v, mappedRefPoint)));
+    const chosen = valid[0];
+    const residualTol = Math.max(1e-5, 1e3 * tol);
+    for (const p of uniqPlanes) {
+      if (Math.abs(dot(p.n, sub(chosen, p.o))) > residualTol) {
+        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at cone vertex ${vertexId}`);
+      }
+    }
+    return chosen;
+  }
+  refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `invalid plane-cone incidence at vertex ${vertexId}`);
+}
+
+/** Exact projective rational projection of a curve on a cone along its rulings onto a plane. */
+function projectCurveAlongConeToPlane(curve: Curve, cone: ConeEq, plane: PlaneEq, tol: number): Curve {
+  const d0 = dot(plane.n, sub(plane.o, cone.apex));
+  if (Math.abs(d0) < Math.max(1e-8, 10 * tol)) {
+    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transformed plane passes through adjacent cone apex');
+  }
+  const controlPoints: Point[] = [];
+  const rawWeights: number[] = [];
+  for (let i = 0; i < curve.controlPoints.length; i++) {
+    const dir = sub(curve.controlPoints[i], cone.apex);
+    const s = dot(plane.n, dir) / d0;
+    if (!(s > 1e-6) || !Number.isFinite(s)) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transformed plane produces unbounded or inverted section on adjacent cone');
+    }
+    controlPoints.push(add(cone.apex, scale(dir, 1 / s)));
+    rawWeights.push(curve.weights[i] * s);
+  }
+  const wScale = rawWeights[0] / curve.weights[0];
+  const weights = rawWeights.map(w => w / wScale);
+  return { ...curve, controlPoints, weights };
+}
+
+function extendConeSurface(surface: Surface, cone: ConeEq, zMin: number, zMax: number): Surface {
+  const pad = Math.max(0.5, 0.25 * Math.max(zMax - zMin, 1));
+  const loZ = Math.max(Math.min(0.5 * zMin, 1e-2), Math.max(0.25 * zMin, zMin - pad));
+  const hiZ = zMax + pad;
+  if (!(loZ > 1e-6 && hiZ > loZ)) return surface;
+  const cp = surface.controlPoints.map(row => row.map(pt => [...pt] as Point));
+  const axial = (pt: Point): number => dot(sub(pt, cone.apex), cone.a);
+  const scaleFromApex = (pt: Point, k: number): Point => add(cone.apex, scale(sub(pt, cone.apex), k));
+
+  if (surface.degreeU === 1 && cp.length === 2) {
+    const z0 = axial(cp[0][0]);
+    const z1 = axial(cp[1][0]);
+    if (z0 > 1e-6 && z1 > 1e-6) {
+      const loRow = z0 <= z1 ? 0 : 1;
+      const hiRow = 1 - loRow;
+      const kLo = loZ / axial(cp[loRow][0]);
+      const kHi = hiZ / axial(cp[hiRow][0]);
+      cp[loRow] = cp[loRow].map(p => scaleFromApex(p, kLo));
+      cp[hiRow] = cp[hiRow].map(p => scaleFromApex(p, kHi));
+      return { ...surface, controlPoints: cp };
+    }
+  }
+  if (surface.degreeV === 1 && cp[0].length === 2) {
+    const z0 = axial(cp[0][0]);
+    const z1 = axial(cp[0][1]);
+    if (z0 > 1e-6 && z1 > 1e-6) {
+      const loCol = z0 <= z1 ? 0 : 1;
+      const hiCol = 1 - loCol;
+      const kLo = loZ / axial(cp[0][loCol]);
+      const kHi = hiZ / axial(cp[0][hiCol]);
+      for (let i = 0; i < cp.length; i++) {
+        cp[i][loCol] = scaleFromApex(cp[i][loCol], kLo);
+        cp[i][hiCol] = scaleFromApex(cp[i][hiCol], kHi);
+      }
+      return { ...surface, controlPoints: cp };
+    }
+  }
+  return surface;
 }
 
 function rebuildBilinearPlaneSurface(
@@ -528,6 +750,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   const faceGeo = new Map<string, FaceGeometry>();
   const updatedPlane = new Map<string, PlaneEq>();
   const updatedCyl = new Map<string, CylEq>();
+  const updatedCone = new Map<string, ConeEq>();
   for (const f of brep.faces) {
     const g = faceGeometry(f, inputScaleMM);
     faceGeo.set(f.id, g);
@@ -540,6 +763,13 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
       const c = selected ? mapPoint(g.c) : g.c;
       const a = selected ? mapDir(g.a) : g.a;
       updatedCyl.set(f.id, { c, a, r: g.r, out: g.out, selected });
+    } else {
+      const cone = readConeGeometry(f, inputScaleMM);
+      if (cone) {
+        const apex = selected ? mapPoint(cone.apex) : cone.apex;
+        const a = selected ? mapDir(cone.a) : cone.a;
+        updatedCone.set(f.id, { ...cone, apex, a, selected });
+      }
     }
   }
 
@@ -572,7 +802,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   for (const f of brep.faces) {
     if (!selectedIds.has(f.id)) continue;
     const g = faceGeo.get(f.id)!;
-    if (g.kind !== 'plane' && g.kind !== 'cylinder') {
+    if (g.kind !== 'plane' && g.kind !== 'cylinder' && !updatedCone.has(f.id)) {
       refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `face ${f.name ?? f.id} has unsupported geometry kind ${g.kind} for transform-face`);
     }
   }
@@ -596,24 +826,31 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
 
     const planes: PlaneEq[] = [];
     const cyls: CylEq[] = [];
+    const cones: ConeEq[] = [];
     for (const f of incFaces) {
       const g = faceGeo.get(f.id)!;
       if (g.kind === 'plane') planes.push(updatedPlane.get(f.id)!);
       else if (g.kind === 'cylinder') cyls.push(updatedCyl.get(f.id)!);
+      else if (updatedCone.has(f.id)) cones.push(updatedCone.get(f.id)!);
       else {
         refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `adjacent face ${f.name ?? f.id} (${g.kind}) cannot be re-intersected by transform-face`);
       }
     }
 
     const uniqCyls = dedupeCylinders(cyls, tol);
-    if (uniqCyls.length === 0) {
+    const uniqCones = dedupeCones(cones, tol);
+    if (uniqCyls.length === 0 && uniqCones.length === 0) {
       newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, v.point));
-    } else if (uniqCyls.length === 1) {
+    } else if (uniqCyls.length === 1 && uniqCones.length === 0) {
       const cy = uniqCyls[0];
       const refPt = cy.selected ? mapPoint(v.point) : v.point;
       newVertexPoint.set(v.id, solveMixedPlaneCylinderVertex(planes, cy, refPt, tol, v.id));
+    } else if (uniqCyls.length === 0 && uniqCones.length === 1) {
+      const cn = uniqCones[0];
+      const refPt = cn.selected ? mapPoint(v.point) : v.point;
+      newVertexPoint.set(v.id, solveMixedPlaneConeVertex(planes, cn, refPt, tol, v.id));
     } else {
-      refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `re-intersecting multiple distinct cylinders at vertex ${v.id} is not supported`);
+      refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `re-intersecting multiple distinct curved surfaces at vertex ${v.id} is not supported`);
     }
   }
 
@@ -667,6 +904,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
 
     const planeFace = inc.find(f => faceGeo.get(f.id)?.kind === 'plane');
     const cylFace = inc.find(f => faceGeo.get(f.id)?.kind === 'cylinder');
+    const coneFace = inc.find(f => updatedCone.has(f.id));
     if (planeFace && cylFace && inc.length === 2) {
       const pe = updatedPlane.get(planeFace.id)!;
       const cy = updatedCyl.get(cylFace.id)!;
@@ -676,6 +914,22 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
       const epTol = Math.max(1e-5, 1e3 * tol);
       if (len(sub(evaluateCurve(projCurve, t0), p0)) > epTol || len(sub(evaluateCurve(projCurve, t1), p1)) > epTol) {
         refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `edge ${e.name ?? e.id} curve endpoints changed on cylinder trimming`);
+      }
+      const updated = { ...e, curve: projCurve };
+      newEdges.push(updated);
+      newEdgeMap.set(e.id, updated);
+      continue;
+    }
+
+    if (planeFace && coneFace && inc.length === 2) {
+      const pe = updatedPlane.get(planeFace.id)!;
+      const cn = updatedCone.get(coneFace.id)!;
+      const baseCurve = cn.selected ? { ...e.curve, controlPoints: e.curve.controlPoints.map(mapPoint) } : e.curve;
+      const projCurve = projectCurveAlongConeToPlane(baseCurve, cn, pe, tol);
+      const [t0, t1] = curveDomain(projCurve);
+      const epTol = Math.max(1e-5, 1e3 * tol);
+      if (len(sub(evaluateCurve(projCurve, t0), p0)) > epTol || len(sub(evaluateCurve(projCurve, t1), p1)) > epTol) {
+        refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `edge ${e.name ?? e.id} curve endpoints changed on cone trimming`);
       }
       const updated = { ...e, curve: projCurve };
       newEdges.push(updated);
@@ -770,6 +1024,44 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
         ...f,
         surface,
         analytic: analyticCylinder(cy.c, cy.a, cy.r, cy.out),
+      };
+      newFaces.push(updatedFace);
+      facesWithModifiedCyl.add(f.id);
+      continue;
+    }
+
+    if (updatedCone.has(f.id)) {
+      const cn = updatedCone.get(f.id)!;
+      const rawSurf = f.surface as Surface;
+      const baseSurf = cn.selected
+        ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(mapPoint)) }
+        : rawSurf;
+      let zMin = Infinity, zMax = -Infinity;
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid)!;
+          const ed = newEdgeMap.get(co.edge)!;
+          const [t0, t1] = curveDomain(ed.curve);
+          const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 8;
+          for (let s = 0; s <= steps; s++) {
+            const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
+            const z = dot(sub(pt, cn.apex), cn.a);
+            if (z < zMin) zMin = z;
+            if (z > zMax) zMax = z;
+          }
+        }
+      }
+      if (!Number.isFinite(zMin) || !(zMin > 1e-6)) {
+        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `cone face ${f.name ?? f.id} collapsed past its apex`);
+      }
+      const surface = extendConeSurface(baseSurf, cn, zMin, zMax);
+      const zRef = 0.5 * (zMin + zMax);
+      const refOrigin = add(cn.apex, scale(cn.a, zRef));
+      const updatedFace: BrepFace = {
+        ...f,
+        surface,
+        analytic: analyticCone(refOrigin, cn.a, cn.slope * zRef, cn.halfAngle, cn.out),
       };
       newFaces.push(updatedFace);
       facesWithModifiedCyl.add(f.id);

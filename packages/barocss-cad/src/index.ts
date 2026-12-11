@@ -1105,6 +1105,8 @@ export {
   resizeCylindricalFeature,
   directMoveFaces,
   directMoveFacesWithAutoReblend,
+  classifyEdgeDrag,
+  directMoveEdges,
   type DirectFeatureKind,
   type RecognizedDirectFeature,
   type DirectFeatureRecognitionResult,
@@ -1114,6 +1116,12 @@ export {
   type ReblendBlendRecord,
   type DirectAutoReblendOptions,
   type DirectAutoReblendResult,
+  type EdgeDragIntent,
+  type ClassifyEdgeDragOptions,
+  type EdgeDragClassification,
+  type EdgeSelectionPropagation,
+  type DirectMoveEdgeSpec,
+  type DirectMoveEdgeResult,
 } from './features/direct-modeling.js';
 
 export {

@@ -143,6 +143,112 @@ export interface DirectAutoReblendResult {
   readonly check: BrepCheckReport;
 }
 
+export type EdgeDragIntent = 'fillet' | 'chamfer' | 'slide-face' | 'tilt-face';
+
+export interface ClassifyEdgeDragOptions {
+  /** When dragging along the inward bisector, classify as 'chamfer' instead of 'fillet' (e.g. Shift-drag toggle). */
+  readonly preferChamfer?: boolean;
+  /** Normalized curve sample fraction in (0, 1) along the edge (default: 0.5). */
+  readonly sampleFraction?: number;
+}
+
+export interface EdgeDragClassification {
+  readonly intent: EdgeDragIntent;
+  /** Adjacent face directly translated/tilted for 'slide-face' or 'tilt-face'; null for 'fillet' or 'chamfer'. */
+  readonly targetFace: string | null;
+  /** Stationary host face along which the edge slides for 'slide-face'; null otherwise. */
+  readonly hostFace: string | null;
+  /** Both incident face names on the classified edge. */
+  readonly adjacentFaces: readonly [string, string];
+  /** Unit world axis of the classified action (slide axis, bisector, or tilt normal). */
+  readonly slideAxis: Point;
+  /** Conservative positive distance bound in mm before face collapse, hole encroachment, or cone apex pinch. */
+  readonly maxSafeDistance: number;
+  /** Interior dihedral angle in degrees: (0, 180) convex, 180 smooth, (180, 360) concave. */
+  readonly dihedralDeg: number;
+  /** Local convexity at the sampled edge point. */
+  readonly convexity: 'convex' | 'concave' | 'smooth';
+  /** Sampled point on the edge in world mm. */
+  readonly midpoint: Point;
+  /** Unit tangent along the edge at the sampled point. */
+  readonly edgeTangent: Point;
+}
+
+export type EdgeSelectionPropagation = 'none' | 'tangent-chain' | 'face-loop';
+
+export type DirectMoveEdgeSpec =
+  | {
+      readonly edges: readonly string[];
+      readonly mode: 'translate';
+      /** World-space displacement vector [dx, dy, dz] in mm. */
+      readonly offset: Point;
+      /** Optional explicit adjacent face name to translate; when omitted, affected faces are inferred from offset. */
+      readonly targetFace?: string;
+      /** Optional seed propagation: 'none' (default), 'tangent-chain', or 'face-loop'. */
+      readonly propagation?: EdgeSelectionPropagation;
+      /** Automatically unblend and reblend adjacent G1/G2 fillets & chamfers touching moved faces (default: false). */
+      readonly autoReblend?: boolean;
+      readonly autoReblendOptions?: DirectAutoReblendOptions;
+    }
+  | {
+      readonly edges: readonly string[];
+      readonly mode: 'slide';
+      /** Signed slide distance along the resolved host face in mm. */
+      readonly distanceMM: number;
+      /** Optional explicit adjacent face to move; inferred from `along` or first movable adjacent face if omitted. */
+      readonly targetFace?: string;
+      /** Optional world direction hint selecting the host face and slide orientation. */
+      readonly along?: Point;
+      readonly propagation?: EdgeSelectionPropagation;
+      readonly autoReblend?: boolean;
+      readonly autoReblendOptions?: DirectAutoReblendOptions;
+    }
+  | {
+      readonly edges: readonly string[];
+      readonly mode: 'tilt';
+      /** Signed tilt angle in degrees around the hinge axis. */
+      readonly angleDeg: number;
+      /** Optional explicit adjacent planar face to tilt; defaults to the first planar incident face. */
+      readonly targetFace?: string;
+      /** Optional explicit pivot point; defaults to the opposing boundary of `targetFace` farthest from the edge(s). */
+      readonly pivot?: Point;
+      /** Optional explicit rotation axis; defaults to the edge tangent oriented by right-hand rule. */
+      readonly axis?: Point;
+      readonly propagation?: EdgeSelectionPropagation;
+      readonly autoReblend?: boolean;
+      readonly autoReblendOptions?: DirectAutoReblendOptions;
+    }
+  | {
+      readonly edges: readonly string[];
+      readonly mode: 'fillet';
+      /** Fillet radius in mm. */
+      readonly radiusMM: number;
+      readonly propagation?: EdgeSelectionPropagation;
+      readonly shape?: { readonly kind: 'g2'; readonly tension?: number };
+    }
+  | {
+      readonly edges: readonly string[];
+      readonly mode: 'chamfer';
+      /** Chamfer leg distance in mm. */
+      readonly distanceMM: number;
+      readonly distance2MM?: number;
+      readonly propagation?: EdgeSelectionPropagation;
+    };
+
+export interface DirectMoveEdgeResult {
+  readonly brep: Brep;
+  readonly operation: 'move-edge' | 'move-edge-auto-reblend' | 'edge-fillet' | 'edge-chamfer';
+  readonly resolvedEdgeNames: readonly string[];
+  readonly movedFaceNames: readonly string[];
+  readonly volumeBeforeMM3: number;
+  readonly volumeAfterMM3: number;
+  readonly volumeDeltaMM3: number;
+  readonly check: BrepCheckReport;
+  readonly unblendedBlends?: readonly ReblendBlendRecord[];
+  readonly reblendedEdgeNames?: readonly string[];
+  readonly restoredContinuities?: readonly ('G1' | 'G2' | 'chamfer')[];
+}
+
 // ---- Geometry & Topology Helpers ----
 
 function bodyScaleMM(brep: Brep): number {
@@ -1832,24 +1938,70 @@ export function resizeCylindricalFeature(
       return updated;
     });
 
+    const rebuiltAdjPlanes = new Map<string, Surface>();
     const newFaces = brep.faces.map(f => {
-      if (!cylFaceIds.has(f.id)) return f;
-      const raw = f.surface as Surface;
-      const scaledSurf: Surface = {
-        ...raw,
-        controlPoints: raw.controlPoints.map(row => row.map(scalePt)),
-      };
-      return {
-        ...f,
-        surface: scaledSurf,
-        analytic: analyticCylinder(firstGeo.c, firstGeo.a, newRadiusMM, firstGeo.out),
-      };
+      if (cylFaceIds.has(f.id)) {
+        const raw = f.surface as Surface;
+        const scaledSurf: Surface = {
+          ...raw,
+          controlPoints: raw.controlPoints.map(row => row.map(scalePt)),
+        };
+        return {
+          ...f,
+          surface: scaledSurf,
+          analytic: analyticCylinder(firstGeo.c, firstGeo.a, newRadiusMM, firstGeo.out),
+        };
+      }
+      if (adjPlanarFaceIds.has(f.id)) {
+        const pg = idx.faceGeo.get(f.id);
+        if (pg?.kind === 'plane') {
+          const raw = f.surface as Surface;
+          const pts: Point[] = [];
+          let needsExpand = false;
+          for (const lid of f.loops) {
+            const lp = idx.loopById.get(lid)!;
+            for (const cid of lp.coedges) {
+              const co = idx.coedgeById.get(cid)!;
+              const ed = newEdgeMap.get(co.edge)!;
+              for (const cp of ed.curve.controlPoints) pts.push(cp);
+              if (!needsExpand && cylEdgeIds.has(co.edge) && raw.degreeU === 1 && raw.degreeV === 1) {
+                const pc = affinePcurveOnBilinearPlane(ed.curve, raw, 'tmp');
+                for (const uv of pc.controlPoints) {
+                  if (uv[0] < 1e-4 || uv[0] > 1 - 1e-4 || uv[1] < 1e-4 || uv[1] > 1 - 1e-4) {
+                    needsExpand = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (needsExpand) {
+            const xHint = f.analytic?.kind === 'plane' ? f.analytic.xAxis : undefined;
+            const expandedSurf = rebuildBilinearPlaneSurface(raw.id, pts, pg.o, pg.n, xHint);
+            rebuiltAdjPlanes.set(f.id, expandedSurf);
+            return {
+              ...f,
+              surface: expandedSurf,
+              sense: 'forward' as const,
+              analytic: planeDescriptorFromBilinear(expandedSurf, 'forward'),
+            };
+          }
+        }
+      }
+      return f;
     });
 
     const newCoedges = brep.coedges.map(co => {
       const lp = idx.loopById.get(co.loop)!;
       if (cylFaceIds.has(lp.face)) {
         return co.pcurve ? { ...co, pcurve: null } : co;
+      }
+      const rebuiltSurf = rebuiltAdjPlanes.get(lp.face);
+      if (rebuiltSurf) {
+        const ed = newEdgeMap.get(co.edge)!;
+        return co.pcurve
+          ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, rebuiltSurf, co.pcurve.id) }
+          : co;
       }
       if (adjPlanarFaceIds.has(lp.face) && cylEdgeIds.has(co.edge)) {
         const face = idx.faceById.get(lp.face)!;
@@ -2341,4 +2493,1129 @@ export function directMoveFacesWithAutoReblend(
     volumeDeltaMM3: volAfter - volBefore,
     check: finalCheck,
   };
+}
+
+// ---- 6. Direct Edge Drag Classification & Direct Edge Manipulation ----
+
+interface DirectConeGeometry {
+  readonly apex: Point;
+  readonly a: Point;
+  readonly slope: number;
+  readonly halfAngle: number;
+  readonly out: 1 | -1;
+}
+
+const SLIDE_CONE_MAX_RAD = (18 * Math.PI) / 180;
+const TANGENT_CHAIN_COS_MIN = Math.cos((2 * Math.PI) / 180);
+const REACH_SAMPLE_FRACTIONS: readonly number[] = Object.freeze([0.1, 0.5, 0.9]);
+const _directConeD1 = new Float64Array(9);
+
+function readDirectConeGeometry(face: BrepFace, scaleMM: number): DirectConeGeometry | null {
+  if (face.analytic?.kind === 'cone') {
+    const d = face.analytic;
+    const slope = Math.tan(d.halfAngle);
+    if (slope > 1e-9 && Number.isFinite(slope)) {
+      const a = unit(d.axis);
+      const apex = sub(d.origin, scale(a, d.radius / slope));
+      return { apex, a, slope, halfAngle: d.halfAngle, out: d.outward };
+    }
+  }
+  if (face.surface.kind !== 'surface') return null;
+  const rev = revolutionOf(face.surface, scaleMM);
+  if (!rev || rev.profile.kind !== 'line') return null;
+  const { p: pA, q: pB } = rev.profile;
+  const dr = pB[0] - pA[0];
+  const dh = pB[1] - pA[1];
+  if (Math.abs(dr) <= 1e-9 * scaleMM || Math.abs(dh) <= 1e-9 * scaleMM) return null;
+  const rawSlope = dr / dh;
+  const sign = rawSlope > 0 ? 1 : -1;
+  const a = scale(unit(rev.a), sign);
+  const slope = Math.abs(rawSlope);
+  const halfAngle = Math.atan(slope);
+  const hApex = pA[1] - pA[0] / rawSlope;
+  const apex = add(rev.c, scale(unit(rev.a), hApex));
+  const dom = surfaceDomain(face.surface);
+  const d1 = surfaceD1Into(face.surface);
+  let out: 1 | -1 = 1;
+  if (d1(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _directConeD1)) {
+    const pt: Point = [_directConeD1[0], _directConeD1[1], _directConeD1[2]];
+    const su: Point = [_directConeD1[3], _directConeD1[4], _directConeD1[5]];
+    const sv: Point = [_directConeD1[6], _directConeD1[7], _directConeD1[8]];
+    const rawN = cross(su, sv);
+    const nLen = len(rawN);
+    if (nLen > 1e-12) {
+      const sgn = face.sense === 'forward' ? 1 : -1;
+      const n = scale(rawN, sgn / nLen);
+      const d = sub(pt, apex);
+      const rad = sub(d, scale(a, dot(d, a)));
+      if (len(rad) > 1e-12) out = dot(n, rad) >= 0 ? 1 : -1;
+    }
+  }
+  return { apex, a, slope, halfAngle, out };
+}
+
+function sameConeCarrier(a: DirectConeGeometry, b: DirectConeGeometry, tol: number): boolean {
+  return a.out === b.out
+    && len(cross(a.a, b.a)) < 1e-5
+    && dot(a.a, b.a) > 0
+    && Math.abs(a.slope - b.slope) < 1e-5
+    && len(sub(a.apex, b.apex)) <= Math.max(1e-4, 10 * tol);
+}
+
+function faceOutwardNormalEx(face: BrepFace, g: FaceGeometry, cone: DirectConeGeometry | null, pt: Point): Point | null {
+  const analytic = faceOutwardNormalAt(g, pt);
+  if (analytic) return analytic;
+  if (cone) {
+    const d = sub(pt, cone.apex);
+    const rad = sub(d, scale(cone.a, dot(d, cone.a)));
+    const rl = len(rad);
+    if (rl > 1e-12) {
+      const er = scale(rad, 1 / rl);
+      const n = sub(scale(er, Math.cos(cone.halfAngle)), scale(cone.a, Math.sin(cone.halfAngle)));
+      return scale(unit(n), cone.out);
+    }
+  }
+  return surfaceNormalNearPoint(face, pt);
+}
+
+function stableEdgeName(e: BrepEdge): string {
+  return e.name ?? (e.id.split('/').pop() ?? e.id);
+}
+
+function resolveEdgeByName(brep: Brep, edgeName: string): BrepEdge {
+  if (typeof edgeName !== 'string' || !edgeName.trim()) {
+    throw new BrepError('INPUT', 'SELECTION: [DIRECT_EDGE_INPUT] edgeName must be a non-empty string');
+  }
+  const exact = brep.edges.filter(e => e.name === edgeName || e.id === edgeName);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) {
+    throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_AMBIGUOUS] edge name "${edgeName}" matched ${exact.length} edges`);
+  }
+  const bySuffix = brep.edges.filter(e => (e.id.split('/').pop() ?? e.id) === edgeName);
+  if (bySuffix.length === 1) return bySuffix[0];
+  const byBase = brep.edges.filter(e => (e.name ?? '').split('#')[0] === edgeName);
+  if (byBase.length === 1) return byBase[0];
+  throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_NOT_FOUND] no unique edge named "${edgeName}"`);
+}
+
+function sampleEdgePointAndTangent(edge: BrepEdge, frac = 0.5): { readonly point: Point; readonly tangent: Point } {
+  const [t0, t1] = curveDomain(edge.curve);
+  const clamped = Math.min(0.99, Math.max(0.01, frac));
+  const t = t0 + (t1 - t0) * clamped;
+  const point = evaluateCurve(edge.curve, t);
+  if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
+    const chord = sub(edge.curve.controlPoints[1], edge.curve.controlPoints[0]);
+    const l = len(chord);
+    if (l > 1e-12) return { point, tangent: scale(chord, 1 / l) };
+  }
+  const h = Math.max(1e-6 * (t1 - t0), 1e-7);
+  const ta = Math.max(t0, t - h);
+  const tb = Math.min(t1, t + h);
+  const diff = sub(evaluateCurve(edge.curve, tb), evaluateCurve(edge.curve, ta));
+  const dLen = len(diff);
+  if (!(dLen > 1e-12)) {
+    throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(edge)}" has zero tangent length`);
+  }
+  return { point, tangent: scale(diff, 1 / dLen) };
+}
+
+function edgeEndpointTangentOutward(edge: BrepEdge, vertexId: string): Point | null {
+  const [t0, t1] = curveDomain(edge.curve);
+  const h = Math.max(1e-5 * (t1 - t0), 1e-6);
+  if (edge.vertices[0] === vertexId) {
+    const d = sub(evaluateCurve(edge.curve, Math.min(t1, t0 + h)), evaluateCurve(edge.curve, t0));
+    return len(d) > 1e-12 ? unit(d) : null;
+  }
+  if (edge.vertices[1] === vertexId) {
+    const d = sub(evaluateCurve(edge.curve, Math.max(t0, t1 - h)), evaluateCurve(edge.curve, t1));
+    return len(d) > 1e-12 ? unit(d) : null;
+  }
+  return null;
+}
+
+interface IncidentEdgeFaceInfo {
+  readonly face: BrepFace;
+  readonly name: string;
+  readonly geo: FaceGeometry;
+  readonly cone: DirectConeGeometry | null;
+  readonly normal: Point;
+  /** Unit tangent lying in `face`, perpendicular to edge tangent, pointing into the interior of `face`. */
+  readonly inward: Point;
+  readonly coedge: BrepCoedge;
+}
+
+function incidentFacesOnEdge(
+  edge: BrepEdge,
+  point: Point,
+  tangent: Point,
+  idx: BrepAdjacencyIndex,
+): readonly [IncidentEdgeFaceInfo, IncidentEdgeFaceInfo] {
+  const coedges = idx.edgeCoedges.get(edge.id) ?? [];
+  const infos: IncidentEdgeFaceInfo[] = [];
+  const seenFaceIds = new Set<string>();
+  for (const co of coedges) {
+    const lp = idx.loopById.get(co.loop);
+    if (!lp || seenFaceIds.has(lp.face)) continue;
+    const face = idx.faceById.get(lp.face);
+    if (!face) continue;
+    seenFaceIds.add(face.id);
+    const geo = idx.faceGeo.get(face.id) ?? { kind: 'other' };
+    const cone = geo.kind === 'other' ? readDirectConeGeometry(face, idx.scaleMM) : null;
+    const normal = faceOutwardNormalEx(face, geo, cone, point);
+    if (!normal) {
+      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_NORMAL] unable to evaluate outward normal on face "${stableFaceName(face)}"`);
+    }
+    const tCo = co.sense === 'forward' ? tangent : scale(tangent, -1);
+    const rawW = cross(normal, tCo);
+    const wLen = len(rawW);
+    if (!(wLen > 1e-9)) {
+      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] degenerate coedge frame on face "${stableFaceName(face)}"`);
+    }
+    infos.push({
+      face,
+      name: stableFaceName(face),
+      geo,
+      cone,
+      normal,
+      inward: scale(rawW, 1 / wLen),
+      coedge: co,
+    });
+  }
+  if (infos.length !== 2) {
+    throw new BrepError(
+      'GEOMETRY',
+      `SELECTION: [DIRECT_EDGE_NONMANIFOLD] edge "${stableEdgeName(edge)}" has ${infos.length} distinct incident faces (expected 2)`,
+    );
+  }
+  return [infos[0], infos[1]];
+}
+
+/**
+ * Estimate how far `edge` can advance across `face` along unit direction `dir` (pointing into `face`)
+ * before colliding with an opposing boundary edge, inner hole loop, or curved surface limit.
+ */
+function estimateEdgeFaceReach(
+  face: BrepFace,
+  geo: FaceGeometry,
+  cone: DirectConeGeometry | null,
+  edge: BrepEdge,
+  midpoint: Point,
+  edgeTangent: Point,
+  dir: Point,
+  idx: BrepAdjacencyIndex,
+): number {
+  const ownVerts = new Set(edge.vertices);
+  const tol = Math.max(1e-5, 10 * idx.tol);
+
+  if (geo.kind === 'cylinder') {
+    if (Math.abs(dot(dir, geo.a)) > 0.7) {
+      let maxAxial = 0;
+      for (const ed of idx.faceEdges.get(face.id) ?? []) {
+        if (ed.id === edge.id) continue;
+        const [t0, t1] = curveDomain(ed.curve);
+        for (const f of REACH_SAMPLE_FRACTIONS) {
+          const d = dot(sub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint), dir);
+          if (d > maxAxial) maxAxial = d;
+        }
+      }
+      return maxAxial > tol ? maxAxial : geo.r;
+    }
+    return geo.r;
+  }
+
+  if (cone) {
+    let minReach = Infinity;
+    const axialDir = dot(dir, cone.a);
+    const curZ = dot(sub(midpoint, cone.apex), cone.a);
+    if (axialDir < -1e-6 && curZ > tol) {
+      // Moving toward the cone apex along the ruling: distance until apex pinch.
+      minReach = Math.min(minReach, curZ / (-axialDir));
+    }
+    for (const ed of idx.faceEdges.get(face.id) ?? []) {
+      if (ed.id === edge.id || ed.vertices.some(v => ownVerts.has(v))) continue;
+      const [t0, t1] = curveDomain(ed.curve);
+      for (const f of REACH_SAMPLE_FRACTIONS) {
+        const d = dot(sub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint), dir);
+        if (d > tol) minReach = Math.min(minReach, d);
+      }
+    }
+    return Number.isFinite(minReach) ? minReach : Math.max(1, curZ);
+  }
+
+  // Planar or general face: measure minimum positive distance along `dir` to opposing outer & inner loop edges.
+  const straight = isStraightLineCurve(edge.curve, Math.max(1e-3, 10 * idx.tol));
+  const tMin = straight ? Math.min(dot(sub(straight.p0, midpoint), edgeTangent), dot(sub(straight.p1, midpoint), edgeTangent)) : -Infinity;
+  const tMax = straight ? Math.max(dot(sub(straight.p0, midpoint), edgeTangent), dot(sub(straight.p1, midpoint), edgeTangent)) : Infinity;
+
+  let minDist = Infinity;
+  let maxDist = 0;
+  for (const lid of face.loops) {
+    const lp = idx.loopById.get(lid);
+    if (!lp) continue;
+    const isInner = lp.kind === 'inner';
+    for (const cid of lp.coedges) {
+      const co = idx.coedgeById.get(cid);
+      if (!co) continue;
+      const other = idx.edgeById.get(co.edge);
+      if (!other || other.id === edge.id) continue;
+      const sharesEndpoint = !isInner && other.vertices.some(v => ownVerts.has(v));
+      const [t0, t1] = curveDomain(other.curve);
+      const steps = other.curve.degree === 1 && other.curve.controlPoints.length === 2 ? 4 : 16;
+      for (let s = 0; s <= steps; s++) {
+        const pt = evaluateCurve(other.curve, t0 + ((t1 - t0) * s) / steps);
+        const rel = sub(pt, midpoint);
+        const along = dot(rel, dir);
+        if (along <= tol) continue;
+        if (along > maxDist) maxDist = along;
+        if (sharesEndpoint) continue;
+        if (straight) {
+          const lateral = dot(rel, edgeTangent);
+          if (lateral < tMin - tol || lateral > tMax + tol) continue;
+        }
+        if (along < minDist) minDist = along;
+      }
+    }
+  }
+  if (Number.isFinite(minDist)) return minDist;
+  if (maxDist > tol) return maxDist;
+  return Math.max(1, idx.scaleMM);
+}
+
+/** Check whether sliding `targetFace` in direction `slideAxis` converges onto an adjacent cone's apex. */
+function coneApexPinchLimit(
+  targetFaceId: string,
+  slideAxis: Point,
+  midpoint: Point,
+  idx: BrepAdjacencyIndex,
+): number {
+  let limit = Infinity;
+  const tol = Math.max(1e-5, 10 * idx.tol);
+  const candidates = new Set<string>([targetFaceId, ...(idx.faceNeighbors.get(targetFaceId) ?? [])]);
+  for (const fid of candidates) {
+    const face = idx.faceById.get(fid);
+    if (!face) continue;
+    const g = idx.faceGeo.get(fid);
+    if (g && g.kind !== 'other') continue;
+    const cone = readDirectConeGeometry(face, idx.scaleMM);
+    if (!cone) continue;
+    const axialStep = dot(slideAxis, cone.a);
+    const curZ = dot(sub(midpoint, cone.apex), cone.a);
+    if (axialStep < -1e-6 && curZ > tol) {
+      limit = Math.min(limit, curZ / (-axialStep));
+    }
+  }
+  return limit;
+}
+
+/**
+ * Pure geometric classifier for interactive 3D edge dragging:
+ * maps `(brep, edgeName, dragVec)` to `'fillet'` (inward bisector), `'chamfer'` (outward/bevel bisector),
+ * `'slide-face'` (parallel translation of opposing adjacent face along host face), or `'tilt-face'`
+ * (pivoted planar/angled face move), returning `{ intent, targetFace, slideAxis, maxSafeDistance, dihedralDeg }`
+ * plus local frame metadata.
+ */
+export function classifyEdgeDrag(
+  brep: Brep,
+  edgeName: string,
+  dragVec: Point,
+  options: ClassifyEdgeDragOptions = {},
+): EdgeDragClassification {
+  if (!Array.isArray(dragVec) || dragVec.length !== 3 || dragVec.some(v => !Number.isFinite(v))) {
+    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be a finite 3D vector [dx, dy, dz]');
+  }
+  const dragLen = len(dragVec);
+  if (!(dragLen > 1e-12)) {
+    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be nonzero');
+  }
+
+  const idx = buildAdjacencyIndex(brep);
+  const edge = resolveEdgeByName(brep, edgeName);
+  const { point: midpoint, tangent: edgeTangent } = sampleEdgePointAndTangent(edge, options.sampleFraction ?? 0.5);
+  const [infoA, infoB] = incidentFacesOnEdge(edge, midpoint, edgeTangent, idx);
+  const adjacentFaces: readonly [string, string] = [infoA.name, infoB.name];
+
+  // Interior dihedral angle & convexity
+  const cosNormal = Math.max(-1, Math.min(1, dot(infoA.normal, infoB.normal)));
+  const normalAngleDeg = (Math.acos(cosNormal) * 180) / Math.PI;
+  const convexityScore = 0.5 * (dot(infoA.inward, infoB.normal) + dot(infoB.inward, infoA.normal));
+  let convexity: 'convex' | 'concave' | 'smooth';
+  let dihedralDeg: number;
+  if (normalAngleDeg < 0.5 || Math.abs(convexityScore) < 1e-4) {
+    convexity = 'smooth';
+    dihedralDeg = 180;
+  } else if (convexityScore < 0) {
+    convexity = 'convex';
+    dihedralDeg = 180 - normalAngleDeg;
+  } else {
+    convexity = 'concave';
+    dihedralDeg = 180 + normalAngleDeg;
+  }
+
+  // Project drag vector into the plane perpendicular to the edge tangent.
+  const dPerp = sub(dragVec, scale(edgeTangent, dot(dragVec, edgeTangent)));
+  const perpLen = len(dPerp);
+  const reachA = estimateEdgeFaceReach(infoA.face, infoA.geo, infoA.cone, edge, midpoint, edgeTangent, infoA.inward, idx);
+  const reachB = estimateEdgeFaceReach(infoB.face, infoB.geo, infoB.cone, edge, midpoint, edgeTangent, infoB.inward, idx);
+  const outwardBound = Math.max(100, 10 * idx.scaleMM);
+
+  // Degenerate drag nearly parallel to edge tangent -> fall back to sliding along the first host face.
+  if (perpLen <= 1e-6 * dragLen) {
+    const slideAxis = infoA.inward;
+    const maxSafe = Math.min(reachA, coneApexPinchLimit(infoB.face.id, slideAxis, midpoint, idx));
+    return {
+      intent: 'slide-face',
+      targetFace: infoB.name,
+      hostFace: infoA.name,
+      adjacentFaces,
+      slideAxis,
+      maxSafeDistance: Math.max(1e-4, maxSafe),
+      dihedralDeg,
+      convexity,
+      midpoint,
+      edgeTangent,
+    };
+  }
+
+  const uDrag = scale(dPerp, 1 / perpLen);
+
+  // Smooth tangent edge: cannot fillet/chamfer; classify into slide-face vs tilt-face.
+  if (convexity === 'smooth') {
+    const alignW = Math.abs(dot(uDrag, infoA.inward));
+    if (alignW >= Math.cos((30 * Math.PI) / 180)) {
+      const sign = dot(uDrag, infoA.inward) >= 0 ? 1 : -1;
+      const slideAxis = scale(infoA.inward, sign);
+      const target = infoB;
+      const host = infoA;
+      const baseMax = sign > 0 ? reachA : outwardBound;
+      const maxSafe = Math.min(baseMax, coneApexPinchLimit(target.face.id, slideAxis, midpoint, idx));
+      return {
+        intent: 'slide-face',
+        targetFace: target.name,
+        hostFace: host.name,
+        adjacentFaces,
+        slideAxis,
+        maxSafeDistance: Math.max(1e-4, maxSafe),
+        dihedralDeg,
+        convexity,
+        midpoint,
+        edgeTangent,
+      };
+    }
+    const target = infoA.geo.kind === 'plane' ? infoA : infoB;
+    const other = target === infoA ? infoB : infoA;
+    const maxSafe = Math.min(
+      target === infoA ? reachA : reachB,
+      other === infoA ? reachA : reachB,
+    );
+    return {
+      intent: 'tilt-face',
+      targetFace: target.name,
+      hostFace: null,
+      adjacentFaces,
+      slideAxis: uDrag,
+      maxSafeDistance: Math.max(1e-4, maxSafe),
+      dihedralDeg,
+      convexity,
+      midpoint,
+      edgeTangent,
+    };
+  }
+
+  // Non-smooth edge: wA and wB span the 2D cross-section plane perpendicular to edgeTangent.
+  const wA = infoA.inward;
+  const wB = infoB.inward;
+  const wedgeAngleRad = Math.acos(Math.max(-1, Math.min(1, dot(wA, wB))));
+  const slideConeRad = Math.min(SLIDE_CONE_MAX_RAD, 0.35 * Math.min(wedgeAngleRad, Math.PI - wedgeAngleRad));
+  const cosSlideCone = Math.cos(slideConeRad);
+
+  const absDotA = Math.abs(dot(uDrag, wA));
+  const absDotB = Math.abs(dot(uDrag, wB));
+  if (absDotA >= cosSlideCone || absDotB >= cosSlideCone) {
+    const alongA = absDotA >= absDotB;
+    const host = alongA ? infoA : infoB;
+    const target = alongA ? infoB : infoA;
+    const hostW = host.inward;
+    const sign = dot(uDrag, hostW) >= 0 ? 1 : -1;
+    const slideAxis = scale(hostW, sign);
+    const hostReach = alongA ? reachA : reachB;
+    let maxSafe = sign > 0 ? hostReach : outwardBound;
+    // If target is a cylinder and we slide radially inward toward its axis, cap by its radius.
+    if (target.geo.kind === 'cylinder' && Math.abs(dot(slideAxis, target.geo.a)) < 0.3) {
+      const radialToAxis = sub(target.geo.c, midpoint);
+      const radialPerp = sub(radialToAxis, scale(target.geo.a, dot(radialToAxis, target.geo.a)));
+      if (len(radialPerp) > 1e-9 && dot(slideAxis, unit(radialPerp)) > 0.5) {
+        maxSafe = Math.min(maxSafe, target.geo.r * 0.95);
+      }
+    }
+    maxSafe = Math.min(maxSafe, coneApexPinchLimit(target.face.id, slideAxis, midpoint, idx));
+    return {
+      intent: 'slide-face',
+      targetFace: target.name,
+      hostFace: host.name,
+      adjacentFaces,
+      slideAxis,
+      maxSafeDistance: Math.max(1e-4, maxSafe),
+      dihedralDeg,
+      convexity,
+      midpoint,
+      edgeTangent,
+    };
+  }
+
+  const bSum = add(wA, wB);
+  const inwardBisector = len(bSum) > 1e-9 ? unit(bSum) : unit(add(infoA.normal, infoB.normal));
+
+  // On non-orthogonal edges (e.g. conical frustum rim or drafted prism), dragging straight along a planar face's
+  // outward normal slides that planar face axially along the adjacent sloped/conical wall.
+  if (Math.abs(dot(infoA.normal, infoB.normal)) > 0.05) {
+    const cosNormalCone = Math.cos((12 * Math.PI) / 180);
+    const bisectorAlign = Math.abs(dot(uDrag, inwardBisector));
+    const planarCandidates = ([
+      { target: infoA, host: infoB, hostReach: reachB },
+      { target: infoB, host: infoA, hostReach: reachA },
+    ] as const).filter(c => c.target.geo.kind === 'plane');
+    let bestNormalMatch: (typeof planarCandidates)[number] | null = null;
+    let bestNormalDot = cosNormalCone;
+    for (const cand of planarCandidates) {
+      const nd = Math.abs(dot(uDrag, cand.target.normal));
+      if (nd >= bestNormalDot && nd > bisectorAlign + 1e-3) {
+        bestNormalDot = nd;
+        bestNormalMatch = cand;
+      }
+    }
+    if (bestNormalMatch) {
+      const sign = dot(uDrag, bestNormalMatch.target.normal) >= 0 ? 1 : -1;
+      const slideAxis = scale(bestNormalMatch.target.normal, sign);
+      const inwardAlongHost = dot(slideAxis, bestNormalMatch.host.inward) > 0;
+      let maxSafe = inwardAlongHost
+        ? bestNormalMatch.hostReach / Math.max(0.1, dot(slideAxis, bestNormalMatch.host.inward))
+        : outwardBound;
+      maxSafe = Math.min(maxSafe, coneApexPinchLimit(bestNormalMatch.target.face.id, slideAxis, midpoint, idx));
+      return {
+        intent: 'slide-face',
+        targetFace: bestNormalMatch.target.name,
+        hostFace: bestNormalMatch.host.name,
+        adjacentFaces,
+        slideAxis,
+        maxSafeDistance: Math.max(1e-4, maxSafe),
+        dihedralDeg,
+        convexity,
+        midpoint,
+        edgeTangent,
+      };
+    }
+  }
+
+  // Solve uDrag = alpha * wA + beta * wB in the cross-section plane.
+  const gAB = dot(wA, wB);
+  const det = 1 - gAB * gAB;
+  const rA = dot(uDrag, wA);
+  const rB = dot(uDrag, wB);
+  const alpha = det > 1e-12 ? (rA - gAB * rB) / det : rA;
+  const beta = det > 1e-12 ? (rB - gAB * rA) / det : rB;
+
+  const minLeg = Math.min(reachA, reachB);
+
+  // Inward bisector quadrant (alpha > 0 && beta > 0) -> fillet (or chamfer when preferChamfer is set).
+  if (alpha > 0 && beta > 0) {
+    const intent: EdgeDragIntent = options.preferChamfer ? 'chamfer' : 'fillet';
+    const halfInteriorRad = (Math.min(dihedralDeg, 360 - dihedralDeg) * Math.PI) / 360;
+    let maxSafe = intent === 'fillet' ? minLeg * Math.tan(halfInteriorRad) : minLeg;
+    for (const info of [infoA, infoB]) {
+      if (info.geo.kind === 'cylinder') {
+        maxSafe = Math.min(maxSafe, info.geo.r * 0.95);
+      } else if (info.cone) {
+        const rHere = info.cone.slope * Math.max(0, dot(sub(midpoint, info.cone.apex), info.cone.a));
+        if (rHere > 1e-4) maxSafe = Math.min(maxSafe, rHere * 0.95);
+      }
+    }
+    return {
+      intent,
+      targetFace: null,
+      hostFace: null,
+      adjacentFaces,
+      slideAxis: inwardBisector,
+      maxSafeDistance: Math.max(1e-4, maxSafe),
+      dihedralDeg,
+      convexity,
+      midpoint,
+      edgeTangent,
+    };
+  }
+
+  // Outward/bevel bisector quadrant (alpha < 0 && beta < 0) -> chamfer.
+  if (alpha < 0 && beta < 0) {
+    return {
+      intent: 'chamfer',
+      targetFace: null,
+      hostFace: null,
+      adjacentFaces,
+      slideAxis: scale(inwardBisector, -1),
+      maxSafeDistance: Math.max(1e-4, minLeg),
+      dihedralDeg,
+      convexity,
+      midpoint,
+      edgeTangent,
+    };
+  }
+
+  // Cross-quadrants (alpha * beta < 0): oblique drag pivoting/tilting one adjacent face.
+  const aPlanar = infoA.geo.kind === 'plane';
+  const bPlanar = infoB.geo.kind === 'plane';
+  let target: IncidentEdgeFaceInfo;
+  if (aPlanar !== bPlanar) {
+    target = aPlanar ? infoA : infoB;
+  } else {
+    const nScoreA = Math.abs(dot(uDrag, infoA.normal));
+    const nScoreB = Math.abs(dot(uDrag, infoB.normal));
+    if (Math.abs(nScoreA - nScoreB) > 1e-6) {
+      target = nScoreA >= nScoreB ? infoA : infoB;
+    } else {
+      target = infoA.name <= infoB.name ? infoA : infoB;
+    }
+  }
+  const maxSafe = Math.min(reachA, reachB, coneApexPinchLimit(target.face.id, uDrag, midpoint, idx));
+  return {
+    intent: 'tilt-face',
+    targetFace: target.name,
+    hostFace: null,
+    adjacentFaces,
+    slideAxis: uDrag,
+    maxSafeDistance: Math.max(1e-4, maxSafe),
+    dihedralDeg,
+    convexity,
+    midpoint,
+    edgeTangent,
+  };
+}
+
+function expandEdgeSelection(
+  brep: Brep,
+  seedEdges: readonly BrepEdge[],
+  propagation: EdgeSelectionPropagation,
+  idx: BrepAdjacencyIndex,
+  hints: { readonly targetFace?: string; readonly directionHint?: Point },
+): readonly BrepEdge[] {
+  if (propagation === 'none') return seedEdges;
+
+  if (propagation === 'face-loop') {
+    const seedIds = new Set(seedEdges.map(e => e.id));
+    // Collect loops containing at least one seed edge.
+    interface CandidateLoop {
+      readonly face: BrepFace;
+      readonly loop: BrepLoop;
+      readonly matchCount: number;
+      readonly normalAlign: number;
+      readonly perimeter: number;
+    }
+    const candidates: CandidateLoop[] = [];
+    const targetFaceIds = hints.targetFace ? resolveFaceSelection(brep, [hints.targetFace], false, idx) : null;
+    const hintUnit = hints.directionHint && len(hints.directionHint) > 1e-12 ? unit(hints.directionHint) : null;
+
+    for (const f of brep.faces) {
+      if (targetFaceIds && !targetFaceIds.has(f.id)) continue;
+      const g = idx.faceGeo.get(f.id);
+      const normalAlign = hintUnit && g?.kind === 'plane' ? Math.abs(dot(hintUnit, g.n)) : 0;
+      for (const lid of f.loops) {
+        const lp = idx.loopById.get(lid);
+        if (!lp) continue;
+        let matchCount = 0;
+        let perimeter = 0;
+        for (const cid of lp.coedges) {
+          const co = idx.coedgeById.get(cid);
+          if (!co) continue;
+          const ed = idx.edgeById.get(co.edge);
+          if (!ed) continue;
+          if (seedIds.has(ed.id)) matchCount++;
+          const [t0, t1] = curveDomain(ed.curve);
+          perimeter += len(sub(evaluateCurve(ed.curve, t1), evaluateCurve(ed.curve, t0)));
+        }
+        if (matchCount > 0) {
+          candidates.push({ face: f, loop: lp, matchCount, normalAlign, perimeter });
+        }
+      }
+    }
+    if (!candidates.length) return seedEdges;
+    candidates.sort((a, b) => {
+      if (b.matchCount !== a.matchCount) return b.matchCount - a.matchCount;
+      if (Math.abs(b.normalAlign - a.normalAlign) > 1e-4) return b.normalAlign - a.normalAlign;
+      const aPlanar = idx.faceGeo.get(a.face.id)?.kind === 'plane' ? 1 : 0;
+      const bPlanar = idx.faceGeo.get(b.face.id)?.kind === 'plane' ? 1 : 0;
+      if (bPlanar !== aPlanar) return bPlanar - aPlanar;
+      return a.perimeter - b.perimeter;
+    });
+    const bestLoop = candidates[0].loop;
+    const result: BrepEdge[] = [];
+    const seen = new Set<string>();
+    for (const cid of bestLoop.coedges) {
+      const co = idx.coedgeById.get(cid);
+      if (!co) continue;
+      const ed = idx.edgeById.get(co.edge);
+      if (ed && !seen.has(ed.id)) {
+        seen.add(ed.id);
+        result.push(ed);
+      }
+    }
+    return result.length > 0 ? result : seedEdges;
+  }
+
+  // propagation === 'tangent-chain'
+  const vertexEdges = new Map<string, BrepEdge[]>();
+  const edgeFaceSet = new Map<string, Set<string>>();
+  for (const e of brep.edges) {
+    for (const vid of e.vertices) {
+      let list = vertexEdges.get(vid);
+      if (!list) { list = []; vertexEdges.set(vid, list); }
+      if (!list.includes(e)) list.push(e);
+    }
+    const fSet = new Set<string>();
+    for (const co of idx.edgeCoedges.get(e.id) ?? []) {
+      const lp = idx.loopById.get(co.loop);
+      if (lp) fSet.add(lp.face);
+    }
+    edgeFaceSet.set(e.id, fSet);
+  }
+
+  const visited = new Set<string>(seedEdges.map(e => e.id));
+  const ordered: BrepEdge[] = [...seedEdges];
+  const queue: BrepEdge[] = [...seedEdges];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curFaces = edgeFaceSet.get(cur.id) ?? new Set<string>();
+    for (const vid of cur.vertices) {
+      const tCurOut = edgeEndpointTangentOutward(cur, vid);
+      if (!tCurOut) continue;
+      // Incoming tangent into `vid` along `cur` is `-tCurOut`.
+      const tCurIn = scale(tCurOut, -1);
+      for (const nb of vertexEdges.get(vid) ?? []) {
+        if (visited.has(nb.id)) continue;
+        const nbFaces = edgeFaceSet.get(nb.id) ?? new Set<string>();
+        let sharesFace = false;
+        for (const fid of curFaces) {
+          if (nbFaces.has(fid)) { sharesFace = true; break; }
+        }
+        if (!sharesFace) continue;
+        const tNbOut = edgeEndpointTangentOutward(nb, vid);
+        if (!tNbOut) continue;
+        if (dot(tCurIn, tNbOut) >= TANGENT_CHAIN_COS_MIN) {
+          visited.add(nb.id);
+          ordered.push(nb);
+          queue.push(nb);
+        }
+      }
+    }
+  }
+  return ordered;
+}
+
+function expandCoplanarAndCoaxialSiblings(brep: Brep, faceIds: ReadonlySet<string>, idx: BrepAdjacencyIndex): Set<string> {
+  const expanded = new Set<string>(faceIds);
+  const planeTol = Math.max(1e-4, 10 * idx.tol);
+  const queue = [...faceIds];
+  while (queue.length > 0) {
+    const fid = queue.shift()!;
+    const f = idx.faceById.get(fid);
+    if (!f) continue;
+    const g = idx.faceGeo.get(fid);
+    if (g?.kind === 'plane') {
+      for (const nbId of idx.faceNeighbors.get(fid) ?? []) {
+        if (expanded.has(nbId)) continue;
+        const ng = idx.faceGeo.get(nbId);
+        if (ng?.kind === 'plane' && dot(g.n, ng.n) > 0.99999 && Math.abs(dot(g.n, sub(ng.o, g.o))) <= planeTol) {
+          expanded.add(nbId);
+          queue.push(nbId);
+        }
+      }
+    } else if (g?.kind === 'cylinder') {
+      for (const other of brep.faces) {
+        if (expanded.has(other.id)) continue;
+        const og = idx.faceGeo.get(other.id);
+        if (og?.kind === 'cylinder' && sameCylinderCarrier(g, og, idx.tol)) {
+          expanded.add(other.id);
+          queue.push(other.id);
+        }
+      }
+    } else if (g?.kind === 'other') {
+      const cn = readDirectConeGeometry(f, idx.scaleMM);
+      if (cn) {
+        for (const other of brep.faces) {
+          if (expanded.has(other.id)) continue;
+          const og = idx.faceGeo.get(other.id);
+          if (og?.kind === 'other') {
+            const ocn = readDirectConeGeometry(other, idx.scaleMM);
+            if (ocn && sameConeCarrier(cn, ocn, idx.tol)) {
+              expanded.add(other.id);
+              queue.push(other.id);
+            }
+          }
+        }
+      }
+    }
+  }
+  return expanded;
+}
+
+function executeFaceMoveForEdges(
+  brep: Brep,
+  faceSpec: DirectMoveFaceSpec,
+  resolvedEdgeNames: readonly string[],
+  autoReblend: boolean,
+  autoReblendOptions: DirectAutoReblendOptions | undefined,
+  id: string,
+): DirectMoveEdgeResult {
+  if (autoReblend) {
+    const res = directMoveFacesWithAutoReblend(brep, faceSpec, { ...autoReblendOptions, id });
+    return {
+      brep: res.brep,
+      operation: 'move-edge-auto-reblend',
+      resolvedEdgeNames,
+      movedFaceNames: [...faceSpec.faces],
+      volumeBeforeMM3: res.volumeBeforeMM3,
+      volumeAfterMM3: res.volumeAfterMM3,
+      volumeDeltaMM3: res.volumeDeltaMM3,
+      check: res.check,
+      unblendedBlends: res.unblendedBlends,
+      reblendedEdgeNames: res.reblendedEdgeNames,
+      restoredContinuities: res.restoredContinuities,
+    };
+  }
+
+  const moved = directMoveFaces(brep, faceSpec, id);
+  const tagged = attachOperationLineage(moved.brep, [brep], id, 'move-edge');
+  return {
+    brep: tagged,
+    operation: 'move-edge',
+    resolvedEdgeNames,
+    movedFaceNames: moved.modifiedFaceNames,
+    volumeBeforeMM3: moved.volumeBeforeMM3,
+    volumeAfterMM3: moved.volumeAfterMM3,
+    volumeDeltaMM3: moved.volumeDeltaMM3,
+    check: moved.check,
+  };
+}
+
+/**
+ * Exact B-Rep direct edge manipulation translating, sliding, tilting, filleting, or chamfering
+ * single edges, tangent chains, or multi-edge loops via `directMoveFaces` / `transformFaceBrep`
+ * (supporting planar, cylindrical, and conical adjacent faces plus optional auto-reblend).
+ */
+export function directMoveEdges(
+  brep: Brep,
+  spec: DirectMoveEdgeSpec,
+  id = 'direct_move_edge',
+): DirectMoveEdgeResult {
+  if (!Array.isArray(spec.edges) || spec.edges.length === 0) {
+    throw new BrepError('INPUT', 'SELECTION: [DIRECT_EDGE_INPUT] directMoveEdges requires at least one edge name');
+  }
+  const working = ensureNamedFacesAndEdges(brep);
+  const idx = buildAdjacencyIndex(working);
+  const volBefore = safeVolume(working);
+
+  // Resolve unique seed edges preserving caller order.
+  const seedEdges: BrepEdge[] = [];
+  const seenSeed = new Set<string>();
+  for (const name of spec.edges) {
+    const ed = resolveEdgeByName(working, name);
+    if (!seenSeed.has(ed.id)) {
+      seenSeed.add(ed.id);
+      seedEdges.push(ed);
+    }
+  }
+
+  const propagation: EdgeSelectionPropagation = spec.propagation ?? 'none';
+  const directionHint: Point | undefined = spec.mode === 'translate'
+    ? spec.offset
+    : spec.mode === 'slide'
+      ? spec.along
+      : undefined;
+  const targetFaceHint = spec.mode === 'translate' || spec.mode === 'slide' || spec.mode === 'tilt'
+    ? spec.targetFace
+    : undefined;
+
+  const resolvedEdges = expandEdgeSelection(working, seedEdges, propagation, idx, {
+    targetFace: targetFaceHint,
+    directionHint,
+  });
+  const resolvedEdgeNames = resolvedEdges.map(stableEdgeName);
+
+  // Modes 'fillet' and 'chamfer': delegate cleanly to exact B-Rep edge finisher.
+  if (spec.mode === 'fillet' || spec.mode === 'chamfer') {
+    const size = spec.mode === 'fillet' ? spec.radiusMM : spec.distanceMM;
+    if (!Number.isFinite(size) || !(size > 0)) {
+      throw new BrepError('INPUT', `PARAMETER: [DIRECT_EDGE_INPUT] ${spec.mode} size must be a finite positive number`);
+    }
+    const opts = spec.mode === 'fillet'
+      ? (spec.shape ? { shape: { kind: 'g2' as const, tension: spec.shape.tension ?? 0.5 } } : {})
+      : (spec.distance2MM !== undefined ? { distance2: spec.distance2MM } : {});
+    const out = attachOperationLineage(
+      finishBrepEdges(working, resolvedEdgeNames, size, spec.mode, id, opts),
+      [brep],
+      id,
+      spec.mode === 'fillet' ? 'edge-fillet' : 'edge-chamfer',
+    );
+    const check = checkDirectPlanarTrim(out);
+    const volAfter = safeVolume(out);
+    const affectedFaces = new Set<string>();
+    for (const ed of resolvedEdges) {
+      for (const co of idx.edgeCoedges.get(ed.id) ?? []) {
+        const lp = idx.loopById.get(co.loop);
+        if (lp) affectedFaces.add(stableFaceName(idx.faceById.get(lp.face)!));
+      }
+    }
+    return {
+      brep: out,
+      operation: spec.mode === 'fillet' ? 'edge-fillet' : 'edge-chamfer',
+      resolvedEdgeNames,
+      movedFaceNames: [...affectedFaces],
+      volumeBeforeMM3: volBefore,
+      volumeAfterMM3: volAfter,
+      volumeDeltaMM3: volAfter - volBefore,
+      check,
+    };
+  }
+
+  // Mode 'slide': resolve host face & opposing target face and translate target face (or radially resize cylinder).
+  if (spec.mode === 'slide') {
+    if (!Number.isFinite(spec.distanceMM) || spec.distanceMM === 0) {
+      throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] slide distanceMM must be a finite nonzero number');
+    }
+    const primary = resolvedEdges[0];
+    const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
+    const [infoA, infoB] = incidentFacesOnEdge(primary, mid, tang, idx);
+
+    let host: IncidentEdgeFaceInfo;
+    let target: IncidentEdgeFaceInfo;
+    let slideAxis: Point;
+
+    if (spec.targetFace) {
+      const targetIds = resolveFaceSelection(working, [spec.targetFace], true, idx);
+      if (targetIds.has(infoA.face.id) && !targetIds.has(infoB.face.id)) {
+        target = infoA;
+        host = infoB;
+      } else if (targetIds.has(infoB.face.id) && !targetIds.has(infoA.face.id)) {
+        target = infoB;
+        host = infoA;
+      } else {
+        throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
+      }
+      const sign = spec.along && len(spec.along) > 1e-12 && dot(spec.along, host.inward) < 0 ? -1 : 1;
+      slideAxis = scale(host.inward, sign);
+    } else if (spec.along && len(spec.along) > 1e-12) {
+      const alongUnit = unit(spec.along);
+      const aScore = Math.abs(dot(alongUnit, infoA.inward));
+      const bScore = Math.abs(dot(alongUnit, infoB.inward));
+      host = aScore >= bScore ? infoA : infoB;
+      target = aScore >= bScore ? infoB : infoA;
+      const sign = dot(alongUnit, host.inward) >= 0 ? 1 : -1;
+      slideAxis = scale(host.inward, sign);
+    } else {
+      // Default: slide the first movable adjacent face along the other host face's inward direction.
+      host = infoA.geo.kind === 'plane' ? infoA : infoB;
+      target = host === infoA ? infoB : infoA;
+      slideAxis = host.inward;
+    }
+
+    const offset = scale(slideAxis, spec.distanceMM);
+    // If sliding a cylindrical wall radially along its planar cap, route to exact radial resize.
+    if (target.geo.kind === 'cylinder' && Math.abs(dot(slideAxis, target.geo.a)) < 0.3 && resolvedEdges.length === 1) {
+      const radVec = sub(mid, target.geo.c);
+      const radPerp = sub(radVec, scale(target.geo.a, dot(radVec, target.geo.a)));
+      if (len(radPerp) > 1e-9) {
+        const dr = dot(offset, unit(radPerp));
+        const newR = target.geo.r + dr;
+        const resized = resizeCylindricalFeature(working, [target.name], newR, id);
+        return {
+          brep: attachOperationLineage(resized.brep, [brep], id, 'move-edge'),
+          operation: 'move-edge',
+          resolvedEdgeNames,
+          movedFaceNames: resized.modifiedFaceNames,
+          volumeBeforeMM3: resized.volumeBeforeMM3,
+          volumeAfterMM3: resized.volumeAfterMM3,
+          volumeDeltaMM3: resized.volumeDeltaMM3,
+          check: resized.check,
+        };
+      }
+    }
+
+    // Collect all faces across the resolved edge chain that move with `target` (e.g. tangent chain walls).
+    const faceIdsToMove = new Set<string>([target.face.id]);
+    const hostPlane = host.geo.kind === 'plane' ? host.geo : null;
+    for (const ed of resolvedEdges) {
+      for (const co of idx.edgeCoedges.get(ed.id) ?? []) {
+        const lp = idx.loopById.get(co.loop);
+        if (!lp || lp.face === host.face.id) continue;
+        const g = idx.faceGeo.get(lp.face);
+        if (hostPlane && g?.kind === 'plane' && Math.abs(dot(offset, g.n)) <= 1e-7 * len(offset)) continue;
+        if (g?.kind === 'cylinder' && len(cross(offset, g.a)) <= 1e-7 * len(offset)) continue;
+        faceIdsToMove.add(lp.face);
+      }
+    }
+    const expanded = expandCoplanarAndCoaxialSiblings(working, faceIdsToMove, idx);
+    const movedFaceNames = [...expanded].map(fid => stableFaceName(idx.faceById.get(fid)!));
+    return executeFaceMoveForEdges(
+      working,
+      { faces: movedFaceNames, mode: 'translate', offset, expandCoaxial: true },
+      resolvedEdgeNames,
+      spec.autoReblend ?? false,
+      spec.autoReblendOptions,
+      id,
+    );
+  }
+
+  // Mode 'tilt': rotate the target planar face about the hinge axis (defaulting to its far opposing boundary).
+  if (spec.mode === 'tilt') {
+    if (!Number.isFinite(spec.angleDeg) || spec.angleDeg === 0) {
+      throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] tilt angleDeg must be a finite nonzero number');
+    }
+    const primary = resolvedEdges[0];
+    const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
+    const [infoA, infoB] = incidentFacesOnEdge(primary, mid, tang, idx);
+
+    let target: IncidentEdgeFaceInfo;
+    if (spec.targetFace) {
+      const targetIds = resolveFaceSelection(working, [spec.targetFace], false, idx);
+      if (targetIds.has(infoA.face.id)) target = infoA;
+      else if (targetIds.has(infoB.face.id)) target = infoB;
+      else {
+        throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not incident to edge "${resolvedEdgeNames[0]}"`);
+      }
+    } else if (infoA.geo.kind === 'plane') {
+      target = infoA;
+    } else if (infoB.geo.kind === 'plane') {
+      target = infoB;
+    } else {
+      throw new BrepError('GEOMETRY', 'CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt requires an incident planar face');
+    }
+
+    if (target.geo.kind !== 'plane') {
+      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt targetFace "${target.name}" must be planar`);
+    }
+
+    // Hinge axis: oriented so positive angleDeg raises the dragged edge along target.normal.
+    const defaultAxisRaw = cross(target.normal, target.inward);
+    const axis = spec.axis
+      ? unit(spec.axis)
+      : (len(defaultAxisRaw) > 1e-9 ? unit(defaultAxisRaw) : tang);
+
+    // Hinge pivot: farthest point on targetFace in direction `target.inward` from `mid` (opposite edge).
+    let pivot: Point;
+    if (spec.pivot) {
+      pivot = spec.pivot;
+    } else {
+      let bestPt: Point = mid;
+      let bestProj = -Infinity;
+      for (const ed of idx.faceEdges.get(target.face.id) ?? []) {
+        const [t0, t1] = curveDomain(ed.curve);
+        const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 2 : 8;
+        for (let s = 0; s <= steps; s++) {
+          const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
+          const proj = dot(sub(pt, mid), target.inward);
+          if (proj > bestProj) {
+            bestProj = proj;
+            bestPt = pt;
+          }
+        }
+      }
+      // If `target` is a circular cap (closed rim edge), pivot across the cap center along axis.
+      if (resolvedEdges.length === 1 && primary.vertices[0] === primary.vertices[1]) {
+        pivot = add(mid, scale(target.inward, 0.5 * Math.max(0, bestProj)));
+      } else {
+        pivot = bestPt;
+      }
+    }
+
+    const tiltExpanded = expandCoplanarAndCoaxialSiblings(working, new Set([target.face.id]), idx);
+    const tiltFaceNames = [...tiltExpanded].map(fid => stableFaceName(idx.faceById.get(fid)!));
+    return executeFaceMoveForEdges(
+      working,
+      {
+        faces: tiltFaceNames,
+        mode: 'rotate',
+        pivot,
+        axis,
+        angleDeg: spec.angleDeg,
+        expandCoaxial: false,
+      },
+      resolvedEdgeNames,
+      spec.autoReblend ?? false,
+      spec.autoReblendOptions,
+      id,
+    );
+  }
+
+  // Mode 'translate': infer all incident faces with nonzero motion along `offset` (or use explicit `targetFace`).
+  const offset = spec.offset;
+  if (!Array.isArray(offset) || offset.length !== 3 || offset.some(v => !Number.isFinite(v))) {
+    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be a finite 3D vector [dx, dy, dz]');
+  }
+  const offsetLen = len(offset);
+  if (!(offsetLen > 1e-12)) {
+    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be nonzero');
+  }
+
+  let faceIdsToMove: Set<string>;
+  if (spec.targetFace) {
+    faceIdsToMove = resolveFaceSelection(working, [spec.targetFace], true, idx);
+  } else {
+    const incidentIds = new Set<string>();
+    for (const ed of resolvedEdges) {
+      for (const co of idx.edgeCoedges.get(ed.id) ?? []) {
+        const lp = idx.loopById.get(co.loop);
+        if (lp) incidentIds.add(lp.face);
+      }
+    }
+
+    const movingPlanes = new Set<string>();
+    const movingCyls = new Set<string>();
+    const axialCones = new Set<string>();
+    const transverseCones = new Set<string>();
+
+    for (const fid of incidentIds) {
+      const face = idx.faceById.get(fid)!;
+      const g = idx.faceGeo.get(fid) ?? { kind: 'other' };
+      if (g.kind === 'plane') {
+        if (Math.abs(dot(offset, g.n)) > 1e-7 * offsetLen) {
+          movingPlanes.add(fid);
+        }
+      } else if (g.kind === 'cylinder') {
+        if (len(cross(offset, g.a)) > 1e-7 * offsetLen) {
+          movingCyls.add(fid);
+        }
+      } else {
+        const cn = readDirectConeGeometry(face, idx.scaleMM);
+        if (cn) {
+          if (len(cross(offset, cn.a)) > 1e-7 * offsetLen) {
+            transverseCones.add(fid);
+          } else {
+            axialCones.add(fid);
+          }
+        }
+      }
+    }
+
+    faceIdsToMove = new Set<string>([...movingPlanes, ...movingCyls, ...transverseCones]);
+    if (faceIdsToMove.size === 0 && axialCones.size > 0) {
+      for (const fid of axialCones) faceIdsToMove.add(fid);
+    }
+  }
+
+  if (faceIdsToMove.size === 0) {
+    throw new BrepError(
+      'INPUT',
+      'PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
+    );
+  }
+
+  const expandedIds = expandCoplanarAndCoaxialSiblings(working, faceIdsToMove, idx);
+  const movedFaceNames = [...expandedIds].map(fid => stableFaceName(idx.faceById.get(fid)!));
+
+  return executeFaceMoveForEdges(
+    working,
+    { faces: movedFaceNames, mode: 'translate', offset, expandCoaxial: true },
+    resolvedEdgeNames,
+    spec.autoReblend ?? false,
+    spec.autoReblendOptions,
+    id,
+  );
 }
