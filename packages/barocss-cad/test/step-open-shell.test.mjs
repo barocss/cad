@@ -91,7 +91,7 @@ function assertBoundsClose(a, b, tol = 1e-4) {
 }
 
 test('open SubD sheet (fender & open box & d1339 fixture) exports OPEN_SHELL + SHELL_BASED_SURFACE_MODEL and round-trips strictly', () => {
-  const d1339Raw = JSON.parse(readFileSync(resolve(repoRoot, 'apps/cad-studio/test/fixtures/d1339-open-subd.bcad'), 'utf8'));
+  const d1339Raw = JSON.parse(readFileSync(resolve(repoRoot, 'packages/barocss-cad/test/fixtures/d1339-open-subd.bcad'), 'utf8'));
   const d1339Cage = d1339Raw.nodes.find(n => n.kind === 'subd').cage;
 
   for (const [label, cage, steps] of [

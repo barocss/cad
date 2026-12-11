@@ -23,6 +23,7 @@ import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution }
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
+import { transformBrep } from './brep-transform.js';
 import { coincidentShellVertexIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
@@ -750,6 +751,11 @@ function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly 
       if (!inBox(pa, boxA, tol) || !inBox(pb, boxB, tol)) continue;
       if (k !== i) { const [s0, s1] = end ? [0, k + 1] : [k, points.length]; points = points.slice(s0, s1); tangents = tangents.slice(s0, s1); uvA = uvA.slice(s0, s1); uvB = uvB.slice(s0, s1); }
       const y = points[end ? points.length - 1 : 0], t = unit(end ? sub(pole.point, y) : sub(y, pole.point));
+      if (points.length >= 2) {
+        const adj = points[end ? points.length - 2 : 1];
+        const prevDir = unit(end ? sub(y, adj) : sub(adj, y));
+        if (dot(prevDir, t) < -0.5) continue;
+      }
       if (end) { points = [...points, pole.point]; tangents = [...tangents, t]; uvA = [...uvA, pa]; uvB = [...uvB, pb]; }
       else { points = [pole.point, ...points]; tangents = [t, ...tangents]; uvA = [pa, ...uvA]; uvB = [pb, ...uvB]; }
       break;
@@ -1272,6 +1278,93 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
           circle(add(sphC, scale(cylSurf.a, -dh)), cylSurf.a, cylSurf.r);
           return true;
         }
+      } else {
+        // Non-coaxial sphere × cylinder: exact closed-form parameterization (including near-tangent Viviani band).
+        const ca = cylSurf.a, cr = cylSurf.r;
+        const proj = add(cylSurf.c, scale(ca, dot(sub(sphC, cylSurf.c), ca)));
+        const off = sub(sphC, proj), d = len(off);
+        const e1 = scale(off, 1 / d), e2 = cross(ca, e1);
+        const dMin = Math.abs(d - cr), dMax = d + cr;
+        const epsTang = 1e-10 * sphR;
+        if (dMin > sphR + tol) return true;
+        if (Math.abs(dMin - sphR) <= epsTang) return true; // external single-point tangency
+        const emitCurve = (at: (t: number) => P3, lo: number, hi: number) =>
+          piece(at, lo, hi, (a, b) => ({ kind: 'param', at, t0: a, t1: b }));
+        // Octave splits near a tight bend (at 0) and/or near a sphere pole approach (at T) keep speed ratio <= 8 per piece.
+        const octaveStops = (T: number, alphaStart: number, alphaEnd: number): number[] => {
+          const pts = new Set<number>([0, T]);
+          if (alphaStart > 0 && alphaStart < 0.05 * T) {
+            for (let w = 8 * alphaStart; w < 0.25 * T; w *= 8) pts.add(w);
+          }
+          if (alphaEnd > 0 && alphaEnd < 0.05 * T) {
+            for (let w = 8 * alphaEnd; w < 0.25 * T; w *= 8) pts.add(T - w);
+          }
+          return [...pts].sort((a, b) => a - b);
+        };
+        const twoSqrtDR = 2 * Math.sqrt(d * cr);
+        // Check whether the curve approaches a sphere pole at θ = 0 (dist from pole <= 0.05 * sphR).
+        const poleNear0 = sphFace.surf.kind === 'nurbs'
+          ? Math.min(...sphFace.surf.poles.map(o => len(sub(o.point, add(proj, add(scale(e1, cr), scale(ca, Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin)))))))))
+          : Infinity;
+        const poleNear0Neg = sphFace.surf.kind === 'nurbs'
+          ? Math.min(...sphFace.surf.poles.map(o => len(sub(o.point, add(proj, add(scale(e1, cr), scale(ca, -Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin)))))))))
+          : Infinity;
+        const poleAlpha = Math.min(poleNear0, poleNear0Neg) < 0.05 * sphR
+          ? Math.max(1e-7, Math.min(poleNear0, poleNear0Neg) / Math.max(cr, 1e-6))
+          : 0;
+        if (dMax < sphR - epsTang) {
+          // Cylinder strictly inside sphere: two smooth closed loops z = ±h(θ).
+          const eps = (sphR - dMax) * (sphR + dMax);
+          const alpha = Math.sqrt(eps / (d * cr));
+          const stops = octaveStops(Math.PI, alpha, poleAlpha);
+          for (const sgnZ of [-1, 1] as const) {
+            for (const sgnY of [-1, 1] as const) {
+              const at = (delta: number): P3 => {
+                const th = sgnY * (Math.PI - delta);
+                const sHalf = Math.sin(delta / 2);
+                const z = sgnZ * Math.sqrt(Math.max(0, eps + 4 * d * cr * sHalf * sHalf));
+                return add(proj, add(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), scale(ca, z)));
+              };
+              for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
+            }
+          }
+          return true;
+        }
+        if (Math.abs(dMax - sphR) <= epsTang) {
+          // Exact Viviani figure-8 tangency at T = proj − r·e1 (θ = π, z = 0).
+          const touchPt = sub(proj, scale(e1, cr));
+          if (touched) touched.push(touchPt);
+          const vivAt = (phi: number): P3 => {
+            const th = 2 * phi;
+            const z = twoSqrtDR * Math.cos(phi);
+            return add(proj, add(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), scale(ca, z)));
+          };
+          emitCurve(vivAt, -Math.PI / 2, 0);
+          emitCurve(vivAt, 0, Math.PI / 2);
+          emitCurve(vivAt, Math.PI / 2, Math.PI);
+          emitCurve(vivAt, Math.PI, 1.5 * Math.PI);
+          return true;
+        }
+        // Cylinder penetrates sphere equator: one smooth closed loop via singularity-free elliptic-angle φ ∈ [−π, π].
+        const kp2 = Math.max(0, (dMax - sphR) * (dMax + sphR) / (4 * d * cr));
+        const k2 = Math.max(0, (sphR - dMin) * (sphR + dMin) / (4 * d * cr));
+        const k = Math.sqrt(k2), kp = Math.sqrt(kp2);
+        const halfPi = Math.PI / 2;
+        const stops = octaveStops(halfPi, kp, poleAlpha);
+        const ptPhi = (phi: number): P3 => {
+          const sp = Math.sin(phi), cp = Math.cos(phi);
+          const sHalf = k * sp;
+          const cHalf = Math.sqrt(Math.max(0, kp2 + k2 * cp * cp));
+          const cosTh = 1 - 2 * sHalf * sHalf;
+          const sinTh = 2 * sHalf * cHalf;
+          const z = twoSqrtDR * k * cp;
+          return add(proj, add(add(scale(e1, cr * cosTh), scale(e2, cr * sinTh)), scale(ca, z)));
+        };
+        for (const [phiCenter, dir] of [[-halfPi, -1], [-halfPi, 1], [halfPi, -1], [halfPi, 1]] as const) {
+          const at = (delta: number): P3 => ptPhi(phiCenter + dir * delta);
+          for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
+        }
+        return true;
       }
     }
     return false;
@@ -2057,6 +2150,62 @@ export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBoole
   for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
   return { brep, faceSources, edgeSources: new Map(), complete: false };
 }
+/**
+ * A closed sphere is SO(3)-invariant, so when one of its NURBS chart poles lies in the near-grazing band
+ * (0 < dist(pole, cylinder) <= 2e-3 * R) of a cutting cylinder in the other operand, rotating the sphere in place
+ * around its own center moves its poles onto the transverse axis e2 = cylAxis × offsetDir (maximally clear of the
+ * cylinder and the Viviani tangent point) while preserving the exact sphere geometry, face IDs, and face names.
+ */
+function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM: number, tol: number): Brep {
+  if (candidate.bodies.length !== 1 || candidate.shells.length !== 1 || !candidate.shells[0].closed || candidate.faces.length < 2 || candidate.faces.length > 4) return candidate;
+  let sphC: P3 | null = null, sphR = 0, sphAxis: P3 | null = null;
+  for (const f of candidate.faces) {
+    if (f.surface.kind !== 'surface') return candidate;
+    const rev = revolutionOf(f.surface, scaleMM + 1);
+    if (!rev || rev.profile.kind !== 'arc' || Math.abs(rev.profile.c[0]) > tol) return candidate;
+    const c = add(rev.c, scale(rev.a, rev.profile.c[1])), r = rev.profile.r;
+    if (!sphC) { sphC = c; sphR = r; sphAxis = unit(rev.a); }
+    else if (len(sub(c, sphC)) > 10 * tol || Math.abs(r - sphR) > 10 * tol) return candidate;
+  }
+  if (!sphC || !sphAxis || !(sphR > tol)) return candidate;
+  const poles: [P3, P3] = [add(sphC, scale(sphAxis, sphR)), sub(sphC, scale(sphAxis, sphR))];
+  const nearBand = 2e-3 * sphR;
+  for (const oface of other.faces) {
+    const g = readFaceGeometry(oface, scaleMM);
+    if (g.kind !== 'cylinder') continue;
+    const ca = unit(g.a);
+    const proj = add(g.c, scale(ca, dot(sub(sphC, g.c), ca)));
+    const off = sub(sphC, proj), d = len(off);
+    if (!(d > tol)) continue;
+    const minPoleDist = Math.min(...poles.map(p => Math.abs(len(cross(sub(p, g.c), ca)) - g.r)));
+    if (!(minPoleDist > 1e-10 * sphR && minPoleDist <= nearBand)) continue;
+    const e1 = scale(off, 1 / d), targetAxis = unit(cross(ca, e1));
+    if (Math.abs(dot(sphAxis, targetAxis)) > 0.99) continue;
+    const u0 = unit(Math.abs(sphAxis[0]) < 0.9 ? cross([1, 0, 0], sphAxis) : cross([0, 1, 0], sphAxis));
+    const v0 = cross(sphAxis, u0);
+    const u1 = unit(Math.abs(targetAxis[0]) < 0.9 ? cross([1, 0, 0], targetAxis) : cross([0, 1, 0], targetAxis));
+    const v1 = cross(targetAxis, u1);
+    // R = [u1, v1, targetAxis] * [u0, v0, sphAxis]^T (proper orthogonal, det = +1, R * sphAxis = targetAxis).
+    const m = (i: number, j: number) => u1[i] * u0[j] + v1[i] * v0[j] + targetAxis[i] * sphAxis![j];
+    const matrix: [number, number, number, number, number, number, number, number, number] = [
+      m(0, 0), m(0, 1), m(0, 2),
+      m(1, 0), m(1, 1), m(1, 2),
+      m(2, 0), m(2, 1), m(2, 2),
+    ];
+    const rotC: P3 = [
+      matrix[0] * sphC[0] + matrix[1] * sphC[1] + matrix[2] * sphC[2],
+      matrix[3] * sphC[0] + matrix[4] * sphC[1] + matrix[5] * sphC[2],
+      matrix[6] * sphC[0] + matrix[7] * sphC[1] + matrix[8] * sphC[2],
+    ];
+    const rotated = transformBrep(candidate, { matrix, offset: sub(sphC, rotC) });
+    return {
+      ...rotated,
+      faces: rotated.faces.map((rf, i) => ({ ...rf, id: candidate.faces[i].id, name: candidate.faces[i].name })),
+    };
+  }
+  return candidate;
+}
+
 function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false): Brep {
   throwIfCancelled();
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
@@ -2081,7 +2230,9 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     }
     return shortcut.brep;
   }
-  const A = facesOf(a, 0, tol, exactDomainMap), B = facesOf(b, 1, tol, exactDomainMap);
+  const aWork = rechartSphereAwayFromCylinderPole(a, b, scale, tol);
+  const bWork = rechartSphereAwayFromCylinderPole(b, aWork, scale, tol);
+  const A = facesOf(aWork, 0, tol, exactDomainMap), B = facesOf(bWork, 1, tol, exactDomainMap);
   if (trace) { registerFaceSources(A, trace); registerFaceSources(B, trace); }
   // 1. Cuts (BVH broad-phase over A × B, sorted back into (ia, ib) order for deterministic cuts).
   const contact = new Set(options.contactFaces ?? []), rounded = new Set((options.contactWith ?? []).map(baseName));
