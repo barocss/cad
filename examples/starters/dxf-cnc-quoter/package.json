@@ -1,6 +1,6 @@
 {
   "name": "@barocss/starter-dxf-cnc-quoter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Demo 2: Headless DXF-to-3D CNC Sheet/Plate Quoter with B-Rep extrusion, DFM checks, STEP export, and 4-view HLR SVG",
