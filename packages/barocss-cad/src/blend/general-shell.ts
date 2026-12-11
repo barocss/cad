@@ -41,6 +41,10 @@ const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
 const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
 /** Below this angle (rad) between two faces' normals their edge is smooth (tangent). */
 const SMOOTH = 1e-6;
+/** Maximum analytic wall slabs joined in generalShell before failing closed to avoid O(N²) hangs on fine biarc/faceted solids. */
+const MAX_GENERAL_SHELL_SLABS = 64;
+/** Hard wall-clock budget (ms) for joining slabs inside generalShell so pathological curved solids fail closed instead of hanging. */
+const SHELL_UNION_BUDGET_MS = 10_000;
 /**
  * How far a concave face's slab reaches out (towards its centre), in walls: unlike the 1.37 of other
  * faces, so it never meets a plane's slab tangentially (a concave round's slab beside its plane's, D106).
@@ -413,6 +417,10 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if (!sh.rev) return refuse(`face ${name} is not a plane, a cylinder or a surface of revolution (shell of bodies with freeform faces joined to others is not supported yet)`);
     revolutions.push({ R: sh.rev.R, face: f, name, sh });
   });
+  const estimatedSlabs = planes.length + cylinders.reduce((acc, c) => acc + c.rects.length, 0) + revolutions.length;
+  if (estimatedSlabs > MAX_GENERAL_SHELL_SLABS) {
+    refuse(`[SHELL_WALL_UNION] shelling a solid with ${estimatedSlabs} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
+  }
   const trimmedSpheres: { c: Point; r: number; faces: BrepFace[]; names: string[] }[] = [];
   const revSlabs: Brep[] = [];
   revolutions.forEach((x, k) => {
@@ -564,23 +572,39 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if ([...concaveAt.values()].some(n => n >= 2)) refuse('an arc join at a vertex where concave edges meet is not supported yet');
   }
   if (!slabs.length) refuse('every face is opened');
+  if (slabs.length > MAX_GENERAL_SHELL_SLABS) {
+    refuse(`[SHELL_WALL_UNION] shelling a solid with ${slabs.length} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
+  }
   const shelled = booleanAnalytic(body, joined(slabs, `${id}_wall`), 'intersection', { id, exactEdges: true });
   return attachOperationLineage(shelled, [body], id, 'shell');
 }
 
 /**
- * The slabs' union: in their order; where the analytic Boolean cannot close a step, the same union by halves, then in
- * the reverse order — one solid however it is grouped, only the pieces' meeting in between differs (a box's notched
- * corner at t 3, D108: one wall's slab added last to the end's, the top's and the floor's) — refused typed if none does.
+ * The slabs' union: balanced divide-and-conquer for larger slab sets (or in-order for small sets), with fallback
+ * orders and a wall-clock guard so pathological curved solids fail closed instead of hanging.
  */
 export function joined(slabs: readonly Brep[], id: string): Brep {
-  const union = (a: Brep, b: Brep) => booleanAnalytic(a, b, 'union', { id, exactEdges: true });
+  const deadline = Date.now() + SHELL_UNION_BUDGET_MS;
+  const union = (a: Brep, b: Brep) => {
+    throwIfCancelled();
+    if (Date.now() > deadline) {
+      refuse(`[SHELL_WALL_UNION] joining ${slabs.length} wall slabs exceeded the ${SHELL_UNION_BUDGET_MS} ms analytic Boolean budget`);
+    }
+    return booleanAnalytic(a, b, 'union', { id, exactEdges: true });
+  };
   const inOrder = (xs: readonly Brep[]) => xs.slice(1).reduce(union, xs[0]);
   const byHalves = (xs: readonly Brep[]): Brep => xs.length === 1 ? xs[0] : union(byHalves(xs.slice(0, xs.length >> 1)), byHalves(xs.slice(xs.length >> 1)));
+  const ways = slabs.length > 8
+    ? [byHalves, inOrder, (xs: readonly Brep[]) => inOrder([...xs].reverse())]
+    : [inOrder, byHalves, (xs: readonly Brep[]) => inOrder([...xs].reverse())];
   let first: unknown;
-  for (const way of [inOrder, byHalves, (xs: readonly Brep[]) => inOrder([...xs].reverse())]) {
+  for (const way of ways) {
     try { return way(slabs); }
-    catch (cause) { if (!(cause instanceof BrepError)) throw cause; first ??= cause; }
+    catch (cause) {
+      if (!(cause instanceof BrepError)) throw cause;
+      if (/exceeded the \d+ ms analytic Boolean budget/.test(cause.message)) throw cause;
+      first ??= cause;
+    }
   }
   return refuse(`[SHELL_WALL_UNION] the wall's ${slabs.length} slabs do not join in any order tried: ${(first as Error).message.replace(/^B-rep: /, '')}`);
 }
@@ -620,6 +644,25 @@ function stripBeyond(g: CurveSegment2, G: number): CurveSegment2[][] {
 }
 
 /**
+ * Strip beyond a stopped segment `ring[i]` (`g === 0`): for a straight line that meets a growing neighbor at a
+ * convex corner (`turnsLeft`), extend past that corner along the line by `G` so the corner's quarter-circle growth
+ * ear is sheared off flush with the tangent/smooth joint instead of pinching against an adjacent cylindrical wall.
+ */
+function stripBeyondFlush(ring: readonly CurveSegment2[], i: number, G: number, g: (tag: string | undefined) => number): CurveSegment2[][] {
+  const s = ring[i];
+  if (s.kind !== 'line') return stripBeyond(s, G);
+  const d = [s.b[0] - s.a[0], s.b[1] - s.a[1]], l = Math.hypot(d[0], d[1]);
+  if (!(l > 1e-12)) return stripBeyond(s, G);
+  const u: XY = [d[0] / l, d[1] / l], o: XY = [u[1] * G, -u[0] * G];
+  const prev = ring[(i - 1 + ring.length) % ring.length], next = ring[(i + 1) % ring.length];
+  const extStart = g(prev.tag) > 0 && turnsLeft(prev, s) ? G : 0;
+  const extEnd = g(next.tag) > 0 && turnsLeft(s, next) ? G : 0;
+  const a: XY = [s.a[0] - u[0] * extStart, s.a[1] - u[1] * extStart];
+  const b: XY = [s.b[0] + u[0] * extEnd, s.b[1] + u[1] * extEnd];
+  return [polygon([a, b, [b[0] + o[0], b[1] + o[1]], [a[0] + o[0], a[1] + o[1]]])];
+}
+
+/**
  * A plane face's region (its sides tagged by their edges) grown in its plane by `g(tag)` across each side: a band
  * beyond each side that grows; at a corner where two growing sides turn away from each other, a mitre where a concave
  * edge is one of two lines (the offsets meeting there), else a round; the strip beyond each side that does not grow
@@ -633,13 +676,13 @@ export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | 
     return (gs === 0 || gs === t) && !(gs > 0 && gn > 0 && s.kind === 'line' && n.kind === 'line' && (mitre(s.tag) || mitre(n.tag)) && turnsLeft(s, n));
   }));
   if (simple) {
-    const cut = rings.flatMap(ring => ring.filter(s => g(s.tag) === 0).flatMap(s => stripBeyond(s, 1.5 * t))), grown = growSection(regions, t, tol);
+    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? stripBeyondFlush(ring, i, 1.5 * t, g) : [])), grown = growSection(regions, t, tol);
     return cut.length ? booleanCurveRegions(ringsOf(booleanCurveRegions(ringsOf(grown), cut, 'difference', tol)), rings, 'union', tol) : grown;
   }
   const add: CurveSegment2[][] = [], cut: CurveSegment2[][] = [];
   for (const ring of ringsOf(regions)) ring.forEach((s, i) => {
     const gs = g(s.tag);
-    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...stripBeyond(s, 1.5 * Math.max(t, gs)));
+    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...stripBeyondFlush(ring, i, 1.5 * Math.max(t, gs), g));
     const n = ring[(i + 1) % ring.length], gn = g(n.tag);
     if (!(gs > 0 || gn > 0)) return;
     const d1 = tangentAt(s, 1), d2 = tangentAt(n, 0), v = endOf(s, 1);

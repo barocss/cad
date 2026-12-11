@@ -588,7 +588,7 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
     const inner = hollow.solid.kind === 'brep' ? { kind: 'brep' as const, brep: transformBrep(hollow.solid.brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(`${at}_in_`).join(`${at}.in.`)) } : hollow.solid;
     return { solid: boolean(part.solid, inner, 'difference', at) };
   } catch (cause) {
-    if (cause instanceof CadPartError && cause.code === 'CAPABILITY') {
+    if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) {
       const fallback = tryShellGeneral(part, t, open, at, fail);
       if (fallback) return fallback;
     }

@@ -457,8 +457,35 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       };
       const runWaves = (waves: string[][]): Brep => {
         const pairOfNames = (n: string) => n.split('|').map(x => x.replace(/#\d+$/, '')).sort().join('|');
-        const unscheduled = Array.from(chain.values()).filter(e => !inDag.has(e.id)).map(e => e.id);
-        const allWaves = waves.map((w, idx) => idx === waves.length - 1 ? w.concat(unscheduled) : w);
+        const allWaves = waves.map(w => [...w]);
+        const waveIndexOf = new Map<string, number>();
+        allWaves.forEach((w, idx) => { for (const eid of w) waveIndexOf.set(eid, idx); });
+        // Keep unscheduled edges glued to the same wave as any same-convexity neighbor sharing a vertex,
+        // so pocket/loop U-chains (e.g. two concave verticals + concave floor) never tear apart across waves.
+        const remaining = new Set(Array.from(chain.values()).filter(e => !inDag.has(e.id)).map(e => e.id));
+        let changed = true;
+        while (changed && remaining.size) {
+          changed = false;
+          for (const eid of [...remaining]) {
+            const e = chain.get(eid)!;
+            const c = convex(e);
+            let bestWave = Infinity;
+            for (const v of e.vertices) {
+              for (const nb of atVertex.get(v) ?? []) {
+                if (nb.id === eid || !chain.has(nb.id)) continue;
+                const wi = waveIndexOf.get(nb.id);
+                if (wi !== undefined && convex(nb) === c && wi < bestWave) bestWave = wi;
+              }
+            }
+            if (bestWave < allWaves.length) {
+              allWaves[bestWave].push(eid);
+              waveIndexOf.set(eid, bestWave);
+              remaining.delete(eid);
+              changed = true;
+            }
+          }
+        }
+        for (const eid of remaining) allWaves[allWaves.length - 1].push(eid);
         const phasedOptions = { ...options, phased: true };
         let cur = body;
         for (let wi = 0; wi < allWaves.length; wi++) {

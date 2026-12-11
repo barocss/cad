@@ -3,7 +3,7 @@
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { equationCurveParameters } from '../sketch/equation-curve.js';
-import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -349,7 +349,38 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
   if (empty(a)) return op === 'union' ? b : a;
   if (a.kind === 'upright' && b.kind === 'upright') {
     // (Lumps that touch along an edge or at a point stay separate bodies, as lumps apart are: D204.)
-    return { kind: 'upright', solid: booleanPrismatic(a.solid, b.solid, op) };
+    const solid = booleanPrismatic(a.solid, b.solid, op);
+    const segCount = (p: PrismaticSolid) => p.slabs.reduce((n, sl) => n + sl.regions.reduce((m, r) => m + r.outer.length + r.holes.reduce((k, h) => k + h.length, 0), 0), 0);
+    // Validate single-body multi-slab or curved upright results so binary64 rounding pinches / self-touching tangent
+    // holes fall through to the exact 3D analytic Boolean instead of returning a corrupt B-rep (preserving D204
+    // multi-body touching lumps and skipping >128-seg biarcs).
+    if ((solid.slabs.length > 1 || !lineOnly(solid)) && segCount(solid) <= 128) {
+      let strictValid = false;
+      try {
+        const probe = brepFromPrismatic(solid, { id: at });
+        strictValid = probe.bodies.length > 1 || checkBrep(probe, { strict: true }).valid;
+      } catch {
+        strictValid = false;
+      }
+      if (strictValid) return { kind: 'upright', solid };
+      try {
+        return {
+          kind: 'brep',
+          brep: booleanAnalytic(
+            brepFromPrismatic(a.solid, { id: at + '_a' }),
+            brepFromPrismatic(b.solid, { id: at + '_b' }),
+            op,
+            { id: at, ...(edgeFitTolerance === undefined ? {} : { edgeFitTolerance }) },
+          ),
+        };
+      } catch (cause) {
+        if (cause instanceof BrepError && /not supported yet/.test(cause.message)) {
+          throw new CadPartError('CAPABILITY', at, cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''));
+        }
+        throw cause;
+      }
+    }
+    return { kind: 'upright', solid };
   }
   // F2 (R6, D52): a mesh body with an exact one — the mesh near the tool through the exact Boolean, any size; union
   // and intersection either way round. (Mesh with mesh, F3, still through F0's planar path, D3.)
@@ -381,12 +412,26 @@ export function boolean(a: Solid, b: Solid, op: 'union' | 'difference' | 'inters
 
 /**
  * Two bodies of planes only: the exact rational polyhedral Boolean, falling back to the analytic Boolean when
- * oblique planes fail exact coplanarity within binary64.
+ * oblique planes fail exact coplanarity within binary64 (either throwing or emitting a zero-width sliver).
  */
 export function planarBoolean(a: Brep, b: Brep, op: 'union' | 'difference' | 'intersection', at: string): Brep {
   if (profiling) profiling.planarBooleans++;
-  try { return booleanPolyhedra(a, b, op, { id: at }); }
-  catch (cause) { if (!(cause instanceof BrepError && cause.reason === 'NOT_PLANAR_WITHIN_FLOAT')) throw cause; }
+  let polyCause: unknown = null;
+  try {
+    const poly = booleanPolyhedra(a, b, op, { id: at });
+    if (checkBrep(poly, { strict: true }).valid) return poly;
+  } catch (cause) {
+    if (!(cause instanceof BrepError && (cause.reason === 'NOT_PLANAR_WITHIN_FLOAT' || cause.code === 'TOPOLOGY' || /is not planar/.test(cause.message)))) throw cause;
+    polyCause = cause;
+  }
+  try {
+    const analytic = booleanAnalytic(a, b, op, { id: at });
+    if (checkBrep(analytic, { strict: true }).valid) return analytic;
+  } catch (analyticCause) {
+    if (polyCause) throw polyCause;
+    throw analyticCause;
+  }
+  if (polyCause) throw polyCause;
   return booleanAnalytic(a, b, op, { id: at });
 }
 
