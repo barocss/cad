@@ -47,6 +47,10 @@
       "types": "./src/dropdown-menu.tsx",
       "import": "./src/dropdown-menu.tsx"
     },
+    "./empty-state": {
+      "types": "./src/empty-state.tsx",
+      "import": "./src/empty-state.tsx"
+    },
     "./fields": {
       "types": "./src/fields.tsx",
       "import": "./src/fields.tsx"
@@ -58,6 +62,10 @@
     "./inspector": {
       "types": "./src/inspector.tsx",
       "import": "./src/inspector.tsx"
+    },
+    "./kbd": {
+      "types": "./src/kbd.tsx",
+      "import": "./src/kbd.tsx"
     },
     "./kpi": {
       "types": "./src/kpi.tsx",
@@ -71,17 +79,33 @@
       "types": "./src/panel.tsx",
       "import": "./src/panel.tsx"
     },
+    "./popover": {
+      "types": "./src/popover.tsx",
+      "import": "./src/popover.tsx"
+    },
     "./scroll-area": {
       "types": "./src/scroll-area.tsx",
       "import": "./src/scroll-area.tsx"
+    },
+    "./search-input": {
+      "types": "./src/search-input.tsx",
+      "import": "./src/search-input.tsx"
     },
     "./select": {
       "types": "./src/select.tsx",
       "import": "./src/select.tsx"
     },
+    "./status-pill": {
+      "types": "./src/status-pill.tsx",
+      "import": "./src/status-pill.tsx"
+    },
     "./table": {
       "types": "./src/table.tsx",
       "import": "./src/table.tsx"
+    },
+    "./textarea": {
+      "types": "./src/textarea.tsx",
+      "import": "./src/textarea.tsx"
     },
     "./toggle-group": {
       "types": "./src/toggle-group.tsx",
@@ -118,6 +142,7 @@
     "@radix-ui/react-collapsible": "1.1.21",
     "@radix-ui/react-dialog": "1.2.0",
     "@radix-ui/react-dropdown-menu": "2.1.25",
+    "@radix-ui/react-popover": "^1.1.14",
     "@radix-ui/react-scroll-area": "1.3.0",
     "@radix-ui/react-select": "^2.2.5",
     "@radix-ui/react-slot": "1.4.0",

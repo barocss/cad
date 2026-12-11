@@ -22,6 +22,7 @@ import { fastenerName, fastenerThread } from '@barocss/cad-model/app/fasteners';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { emptySel } from '../app/studioConstants';
 import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { PointCloudInspector } from './PointCloudInspector';
@@ -580,9 +581,10 @@ export function SelectionInspector({ model, selection, materialSettings, display
                   )}
                 </>
               )}
-              <div className="insp-empty-hint">
-                Select a body, face, or edge in the viewport or tree to inspect appearance, material, and geometry.
-              </div>
+              <EmptyState
+                compact
+                description="Select a body, face, or edge in the viewport or tree to inspect appearance, material, and geometry."
+              />
             </div>
           );
         })()}

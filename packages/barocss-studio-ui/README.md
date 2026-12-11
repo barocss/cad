@@ -10,8 +10,14 @@ Shared accessible React + Radix + Tailwind v4 UI primitives for BaroCSS CAD Stud
 | `@barocss/studio-ui/tokens.css` | Precision Graphite & Cobalt dark/light design tokens (single source of truth) |
 | `@barocss/studio-ui/fields` | `FieldRow`, `PropertyRow`, `CheckboxField`, `SliderField`, `ColorField` |
 | `@barocss/studio-ui/panel` | `PanelCard`, `PanelHeader`, `StatusBanner` |
+| `@barocss/studio-ui/popover` | `Popover`, `PopoverTrigger`, `PopoverAnchor`, `PopoverContent`, `PopoverClose` |
 | `@barocss/studio-ui/kpi` | `KpiGrid`, `ReportExportBar`, `formatReportCsv`, `downloadTextReport` |
 | `@barocss/studio-ui/inspector` | `DockTabs`, `DockTab`, `InspectorSection`, `MetricGrid`, `MetricCard`, `TogglePillBar`, `TogglePill`, `InspectorAccordion` |
+| `@barocss/studio-ui/empty-state` | `EmptyState` (dashed CAD guidance card with optional icon, title, and CTA) |
+| `@barocss/studio-ui/status-pill` | `StatusPill` (`neutral`/`accent`/`ok`/`warn`/`danger` + live dot) |
+| `@barocss/studio-ui/search-input` | `SearchInput` (28px search input with inline clear button and shortcut hint) |
+| `@barocss/studio-ui/textarea` | `Textarea` (`default` and monospace `code` variants) |
+| `@barocss/studio-ui/kbd` | `Kbd` (compact keyboard shortcut keycap chip) |
 | `@barocss/studio-ui/button` | `Button`, `buttonVariants` |
 | `@barocss/studio-ui/tool-button` | `ToolIconButton`, `toolButtonVariants` |
 | `@barocss/studio-ui/unit-input` | `UnitInput` (tabular-nums CAD dimension input with accessible inline unit badge) |

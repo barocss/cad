@@ -1,3 +1,4 @@
+import { Kbd as StudioKbd } from '@/components/ui/kbd';
 import { CAD_ICONS, CadIcon } from './cadIcons';
 import { commandIconName } from './commandIcons';
 import { UI_ICONS } from './uiIcons';
@@ -14,5 +15,5 @@ export function Icon({ name, small, className }: { name: string; small?: boolean
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="kbd">{children}</kbd>;
+  return <StudioKbd className="kbd">{children}</StudioKbd>;
 }

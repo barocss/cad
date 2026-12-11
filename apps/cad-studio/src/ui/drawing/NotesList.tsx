@@ -3,6 +3,7 @@ import { useRef, type Dispatch, type RefObject, type SetStateAction } from 'reac
 import type { DrawingNote, DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { Icon } from '../atoms';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
 
 export function NotesList({ settings, selected, selNote, noteDraft, setNoteDraft, noteBox, onSelect, remove, onRemoveLeader, onDuplicate, onChange, onAttach, attachReady, attachmentStatus }: {
   settings: DrawingSettings; selected: string | null; selNote: DrawingNote | undefined; noteDraft: string | null; setNoteDraft: Dispatch<SetStateAction<string | null>>;
@@ -22,7 +23,7 @@ export function NotesList({ settings, selected, selNote, noteDraft, setNoteDraft
             <Button variant="ghost" size="xs" aria-label={`Remove note ${n.id}`} onClick={e => { e.stopPropagation(); remove(n.id); }}><Icon name="close" small /></Button>
           </div>)}
           {selNote && <>
-            <textarea ref={noteBox} className="dw-note-edit" aria-label="Note text" rows={3} value={noteDraft ?? selNote.text}
+            <Textarea ref={noteBox} className="dw-note-edit" aria-label="Note text" rows={3} value={noteDraft ?? selNote.text}
               onChange={e => setNoteDraft(e.target.value)}
               onBlur={() => {
                 if (!cancelBlur.current) {
