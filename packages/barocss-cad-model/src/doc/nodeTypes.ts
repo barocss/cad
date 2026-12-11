@@ -157,6 +157,26 @@ export interface SplitLineNode {
 }
 export type TransformFaceNode = Extract<ModelNode, { kind: 'transform-face' }>;
 
+/** First-class `.bcad` history node wrapping `@barocss/cad`'s `directMoveEdges` (#113). */
+export interface DirectMoveEdgeNode {
+  kind: 'direct-move-edge';
+  parent: BodyRef;
+  edges: string[];
+  mode: 'translate' | 'slide' | 'tilt' | 'fillet' | 'chamfer';
+  offset?: [Dim, Dim, Dim];
+  distance?: Dim;
+  distance2?: Dim;
+  angle?: Dim;
+  radius?: Dim;
+  targetFace?: string;
+  along?: [Dim, Dim, Dim];
+  pivot?: [Dim, Dim, Dim];
+  axis?: [Dim, Dim, Dim];
+  propagation?: 'none' | 'tangent-chain' | 'face-loop';
+  autoReblend?: boolean;
+  shape?: { kind: 'g2'; tension?: number };
+}
+
 /** Injection-molded enclosure DFM feature nodes (#1195). */
 export interface MountingBossNode {
   kind: 'mounting-boss';
@@ -1073,7 +1093,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode | SplitLineNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode | SplitLineNode | DirectMoveEdgeNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | CableGrommetNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {

@@ -4,7 +4,19 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
-import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
+import { featureId, nodeIndexOf } from '@barocss/cad-model/doc/ids';
+import type { Vec3 } from '@barocss/cad-model/doc/refTypes';
+import type { BodyRef } from '@barocss/cad-model/doc/types';
+import {
+  applyInstant3dEdit,
+  classifyDocEdgeDrag,
+  directMoveEdge,
+  directMoveFace,
+  directResizeCylinder,
+  resolveEntityProvenance,
+  type DirectMoveEdgeInput,
+  type Instant3dParameter,
+} from '@barocss/cad-model/engine/directManipulation';
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
@@ -257,6 +269,43 @@ function toolRefusal(refusal: CliRefusal) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readOptionalVec3(value: unknown, name: string): Vec3 | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value)
+    || value.length !== 3
+    || value.some(v => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
+    throw new CliRefusalError({ code: 'VALUE', message: `${name} must be a finite [x, y, z] array.` });
+  }
+  return [value[0] as number, value[1] as number, value[2] as number];
+}
+
+function readOptionalBodyRef(value: unknown): BodyRef | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || typeof value.node !== 'number' || !Number.isInteger(value.node) || value.node < 0) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'body must be { node: <non-negative integer>, side?: string }.' });
+  }
+  const side = value.side === undefined ? 'solid' : value.side;
+  if (typeof side !== 'string' || !side.trim()) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'body.side must be a non-empty string (e.g. "solid").' });
+  }
+  return { node: value.node, side: side.trim() as BodyRef['side'] };
+}
+
+function applyScopedPartDoc(rootDoc: StudioDoc, partId: string | undefined, nextPartDoc: StudioDoc): StudioDoc {
+  if (!partId) return nextPartDoc;
+  return {
+    ...rootDoc,
+    instances: (rootDoc.instances ?? []).map(inst => (inst.id === partId ? { ...inst, doc: nextPartDoc } : inst)),
+  };
+}
+
+function firstBodyVolume(bodies: readonly BodyResult[]): number | null {
+  const solid = bodies.find(b => typeof b.volume === 'number' && Number.isFinite(b.volume));
+  return solid?.volume ?? null;
 }
 
 const DIRECT_REVISION_COMMANDS = new Set(['direct-ruled', 'direct-guided-fill', 'direct-thicken']);
@@ -1098,6 +1147,288 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       case 'analyze_tolerance': {
         const report = analyzeToleranceStackUp(args as unknown as AnalyzeToleranceInput);
         return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'move_edge': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const rawEdge = typeof args.edge === 'string' && args.edge.trim() ? args.edge.trim() : undefined;
+        const rawEdges = Array.isArray(args.edges)
+          ? args.edges.filter((e): e is string => typeof e === 'string' && e.trim().length > 0).map(e => e.trim())
+          : undefined;
+        if (!rawEdge && (!rawEdges || rawEdges.length === 0)) {
+          return toolRefusal({ code: 'VALUE', message: 'move_edge requires "edge" or a non-empty "edges" array.' });
+        }
+
+        const dragVector = readOptionalVec3(args.dragVector, 'dragVector');
+        const offset = readOptionalVec3(args.offset, 'offset');
+        const along = readOptionalVec3(args.along, 'along');
+        const pivot = readOptionalVec3(args.pivot, 'pivot');
+        const axis = readOptionalVec3(args.axis, 'axis');
+        const body = readOptionalBodyRef(args.body);
+        const rawShape = isRecord(args.shape) && args.shape.kind === 'g2'
+          ? { kind: 'g2' as const, ...(typeof args.shape.tension === 'number' ? { tension: args.shape.tension } : {}) }
+          : undefined;
+
+        const input: DirectMoveEdgeInput = {
+          ...(rawEdge ? { edge: rawEdge } : {}),
+          ...(rawEdges ? { edges: rawEdges } : {}),
+          ...(body ? { body } : {}),
+          ...(dragVector ? { dragVector } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as DirectMoveEdgeInput['mode'] } : {}),
+          ...(typeof args.intent === 'string' ? { intent: args.intent as DirectMoveEdgeInput['intent'] } : {}),
+          ...(typeof args.amount === 'number' ? { amount: args.amount } : {}),
+          ...(offset ? { offset } : {}),
+          ...(typeof args.distance === 'number' ? { distance: args.distance } : {}),
+          ...(typeof args.distanceMM === 'number' ? { distanceMM: args.distanceMM } : {}),
+          ...(typeof args.distance2 === 'number' ? { distance2: args.distance2 } : {}),
+          ...(typeof args.distance2MM === 'number' ? { distance2MM: args.distance2MM } : {}),
+          ...(typeof args.angle === 'number' ? { angle: args.angle } : {}),
+          ...(typeof args.angleDeg === 'number' ? { angleDeg: args.angleDeg } : {}),
+          ...(typeof args.radius === 'number' ? { radius: args.radius } : {}),
+          ...(typeof args.radiusMM === 'number' ? { radiusMM: args.radiusMM } : {}),
+          ...(typeof args.targetFace === 'string' && args.targetFace.trim() ? { targetFace: args.targetFace.trim() } : {}),
+          ...(along ? { along } : {}),
+          ...(pivot ? { pivot } : {}),
+          ...(axis ? { axis } : {}),
+          ...(typeof args.propagation === 'string' ? { propagation: args.propagation as DirectMoveEdgeInput['propagation'] } : {}),
+          ...(args.autoReblend === true ? { autoReblend: true } : {}),
+          ...(rawShape ? { shape: rawShape } : {}),
+          ...(args.preferChamfer === true ? { preferChamfer: true } : {}),
+          ...(args.clamp === true ? { clamp: true } : {}),
+        };
+
+        const edited = directMoveEdge(scope.doc, input);
+        const candidateEv = evaluateDoc(edited.doc, 0, 8, false);
+        if (!candidateEv.ok) {
+          return toolRefusal(toCliRefusal(candidateEv.error, 'DIRECT_EDGE_FAILED'));
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, edited.doc);
+        const finalized = commitSessionDoc(session, nextRoot, scope.part ? {} : { bodies: candidateEv.bodies });
+        const nodeMode = edited.node.kind === 'direct-move-edge' ? edited.node.mode : edited.intent;
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          nodeIndex: edited.nodeIndex,
+          featureId: featureId(edited.doc.nodes, edited.nodeIndex),
+          mode: nodeMode,
+          intent: edited.intent,
+          amount: edited.amount,
+          ...(edited.classification ? { classification: edited.classification } : {}),
+          bodyCount: candidateEv.bodies.length,
+          volume: firstBodyVolume(candidateEv.bodies),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'move_face': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const faces = Array.isArray(args.faces)
+          ? args.faces.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map(f => f.trim())
+          : [];
+        if (faces.length === 0) {
+          return toolRefusal({ code: 'VALUE', message: 'move_face requires a non-empty "faces" array.' });
+        }
+        const offset = readOptionalVec3(args.offset, 'offset');
+        const body = readOptionalBodyRef(args.body);
+        const edited = directMoveFace(scope.doc, {
+          faces,
+          ...(typeof args.distance === 'number' ? { distance: args.distance } : {}),
+          ...(offset ? { offset } : {}),
+          ...(body ? { body } : {}),
+        });
+        const candidateEv = evaluateDoc(edited.doc, 0, 8, false);
+        if (!candidateEv.ok) {
+          return toolRefusal(toCliRefusal(candidateEv.error, 'DIRECT_FACE_FAILED'));
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, edited.doc);
+        const finalized = commitSessionDoc(session, nextRoot, scope.part ? {} : { bodies: candidateEv.bodies });
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          nodeIndex: edited.nodeIndex,
+          featureId: featureId(edited.doc.nodes, edited.nodeIndex),
+          nodeKind: edited.node.kind,
+          amount: edited.amount,
+          bodyCount: candidateEv.bodies.length,
+          volume: firstBodyVolume(candidateEv.bodies),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'resize_cylinder': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const faces = Array.isArray(args.faces)
+          ? args.faces.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map(f => f.trim())
+          : [];
+        if (faces.length === 0) {
+          return toolRefusal({ code: 'VALUE', message: 'resize_cylinder requires a non-empty "faces" array.' });
+        }
+        if (typeof args.radius !== 'number' || !Number.isFinite(args.radius) || args.radius <= 0) {
+          return toolRefusal({ code: 'VALUE', message: 'resize_cylinder requires a positive numeric "radius" in mm.' });
+        }
+        const body = readOptionalBodyRef(args.body);
+        const edited = directResizeCylinder(scope.doc, {
+          faces,
+          radius: args.radius,
+          ...(body ? { body } : {}),
+        });
+        const candidateEv = evaluateDoc(edited.doc, 0, 8, false);
+        if (!candidateEv.ok) {
+          return toolRefusal(toCliRefusal(candidateEv.error, 'RESIZE_CYLINDER_FAILED'));
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, edited.doc);
+        const finalized = commitSessionDoc(session, nextRoot, scope.part ? {} : { bodies: candidateEv.bodies });
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          nodeIndex: edited.nodeIndex,
+          featureId: featureId(edited.doc.nodes, edited.nodeIndex),
+          radius: edited.amount,
+          bodyCount: candidateEv.bodies.length,
+          volume: firstBodyVolume(candidateEv.bodies),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'inspect_entity_provenance': {
+        const target = await resolveTargetDoc(session, args.path);
+        const scope = resolvePartScope(target.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+
+        const face = typeof args.face === 'string' && args.face.trim() ? args.face.trim() : undefined;
+        const edge = typeof args.edge === 'string' && args.edge.trim() ? args.edge.trim() : undefined;
+        if (!face && !edge) {
+          return toolRefusal({ code: 'VALUE', message: 'inspect_entity_provenance requires "face" or "edge".' });
+        }
+        const evaluated = evaluateDoc(scope.doc, 0, 8, false);
+        const provenance = resolveEntityProvenance(
+          scope.doc,
+          evaluated.ok ? evaluated : undefined,
+          face ? { face } : { edge: edge! },
+        );
+        const dragVector = readOptionalVec3(args.dragVector, 'dragVector');
+        let dragClassification: Record<string, unknown> | undefined;
+        if (edge && dragVector) {
+          const classified = classifyDocEdgeDrag(scope.doc, {
+            edge,
+            dragVector,
+            ...(args.preferChamfer === true ? { preferChamfer: true } : {}),
+          });
+          dragClassification = classified.classification as unknown as Record<string, unknown>;
+        }
+        return toolOk({
+          ok: true,
+          revision: revisionOf(scope.doc),
+          entity: {
+            ...(provenance.face ? { face: provenance.face } : {}),
+            ...(provenance.edge ? { edge: provenance.edge } : {}),
+          },
+          sources: provenance.sources,
+          parameters: provenance.parameters,
+          editable: provenance.editable,
+          ...(provenance.reason ? { reason: provenance.reason } : {}),
+          ...(dragClassification ? { dragClassification } : {}),
+        });
+      }
+
+      case 'edit_upstream_feature': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'EDIT', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const hasValue = typeof args.value === 'number' && Number.isFinite(args.value);
+        const hasDelta = typeof args.delta === 'number' && Number.isFinite(args.delta);
+        if (hasValue === hasDelta) {
+          return toolRefusal({ code: 'VALUE', message: 'edit_upstream_feature requires exactly one of "value" or "delta".' });
+        }
+
+        let targetParam: Instant3dParameter | { readonly nodeIndex: number; readonly path: readonly (string | number)[] };
+        const face = typeof args.face === 'string' && args.face.trim() ? args.face.trim() : undefined;
+        const edge = typeof args.edge === 'string' && args.edge.trim() ? args.edge.trim() : undefined;
+
+        if (typeof args.nodeIndex === 'number' && Array.isArray(args.path) && args.path.length > 0) {
+          if (!Number.isInteger(args.nodeIndex) || args.nodeIndex < 0) {
+            return toolRefusal({ code: 'VALUE', message: 'nodeIndex must be a non-negative integer.' });
+          }
+          const path = args.path.filter((p): p is string | number => typeof p === 'string' || typeof p === 'number');
+          if (path.length !== args.path.length) {
+            return toolRefusal({ code: 'VALUE', message: 'path entries must be strings or integers.' });
+          }
+          targetParam = { nodeIndex: args.nodeIndex, path };
+        } else if (face || edge) {
+          const evaluated = evaluateDoc(scope.doc, 0, 8, false);
+          const prov = resolveEntityProvenance(
+            scope.doc,
+            evaluated.ok ? evaluated : undefined,
+            face ? { face } : { edge: edge! },
+          );
+          if (!prov.editable || prov.parameters.length === 0) {
+            return toolRefusal({
+              code: 'NOT_EDITABLE',
+              message: prov.reason ?? `No editable upstream parameter found for ${face ?? edge}.`,
+            });
+          }
+          const wantedKey = typeof args.parameterKey === 'string' && args.parameterKey.trim()
+            ? args.parameterKey.trim()
+            : undefined;
+          const chosen = wantedKey
+            ? prov.parameters.find(p => p.key === wantedKey)
+            : prov.parameters[0];
+          if (!chosen) {
+            return toolRefusal({
+              code: 'UNKNOWN_PARAMETER',
+              message: `Parameter "${wantedKey}" not found on ${face ?? edge}. Available: ${prov.parameters.map(p => p.key).join(', ')}.`,
+            });
+          }
+          targetParam = chosen;
+        } else {
+          return toolRefusal({
+            code: 'VALUE',
+            message: 'edit_upstream_feature requires either "face"/"edge" or explicit "nodeIndex" + "path".',
+          });
+        }
+
+        const edited = applyInstant3dEdit(
+          scope.doc,
+          targetParam,
+          hasValue ? { value: args.value as number } : { delta: args.delta as number },
+        );
+        const candidateEv = evaluateDoc(edited.doc, 0, 8, false);
+        if (!candidateEv.ok) {
+          return toolRefusal(toCliRefusal(candidateEv.error, 'INSTANT3D_EDIT_FAILED'));
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, edited.doc);
+        const finalized = commitSessionDoc(session, nextRoot, scope.part ? {} : { bodies: candidateEv.bodies });
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          nodeCount: edited.doc.nodes.length,
+          target: edited.target,
+          ...(edited.parameterName ? { parameterName: edited.parameterName } : {}),
+          parameter: edited.parameter,
+          previous: edited.previous,
+          next: edited.next,
+          bodyCount: candidateEv.bodies.length,
+          volume: firstBodyVolume(candidateEv.bodies),
+          savedPath: finalized.path,
+        });
       }
 
       case 'skill_reference': {

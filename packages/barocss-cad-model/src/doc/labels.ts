@@ -197,6 +197,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       ? `Resize cylinder R${n(node.radius ?? 0)} mm` : node.mode === 'translate'
       ? `Move face × ${node.faces.length}`
       : `Rotate face ${node.angle !== undefined ? n(node.angle) + '° ' : ''}× ${node.faces.length}`;
+    case 'direct-move-edge': return node.mode === 'fillet'
+      ? `Direct edge fillet R${n(node.radius ?? 0)} mm` : node.mode === 'chamfer'
+      ? `Direct edge chamfer ${n(node.distance ?? 0)} mm` : node.mode === 'slide'
+      ? `Slide edge ${n(node.distance ?? 0)} mm` : node.mode === 'tilt'
+      ? `Tilt edge ${n(node.angle ?? 0)}°`
+      : `Move edge × ${node.edges.length}`;
     case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}${node.pointAngle !== undefined && node.pointAngle !== 118 ? ` · ${node.pointAngle}°` : ''}`;
     case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;

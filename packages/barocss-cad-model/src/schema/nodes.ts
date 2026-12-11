@@ -589,6 +589,25 @@ export const TransformFaceNodeSchema = NodeExtrasSchema.extend({
   { message: 'Transform face needs a translation vector, a rotation axis and angle, two faces and a normal distance, or a positive cylinder radius.' },
 );
 
+export const DirectMoveEdgeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('direct-move-edge'),
+  parent: BodyRefSchema,
+  edges: z.array(z.string().min(1)).min(1),
+  mode: z.enum(['translate', 'slide', 'tilt', 'fillet', 'chamfer']),
+  offset: Dim3Schema.optional(),
+  distance: DimSchema.optional(),
+  distance2: DimSchema.optional(),
+  angle: DimSchema.optional(),
+  radius: DimSchema.optional(),
+  targetFace: z.string().min(1).optional(),
+  along: Dim3Schema.optional(),
+  pivot: Dim3Schema.optional(),
+  axis: Dim3Schema.optional(),
+  propagation: z.enum(['none', 'tangent-chain', 'face-loop']).optional(),
+  autoReblend: z.boolean().optional(),
+  shape: z.object({ kind: z.literal('g2'), tension: z.number().optional() }).optional(),
+});
+
 export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-base'),
   sketch: NonNegativeIntSchema,
@@ -1616,6 +1635,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   DefeatureNodeSchema,
   SplitLineNodeSchema,
   TransformFaceNodeSchema,
+  DirectMoveEdgeNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
   SheetHemNodeSchema,
