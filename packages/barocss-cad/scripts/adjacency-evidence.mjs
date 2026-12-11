@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 
 const root=resolve(import.meta.dirname,'../../..'),json=v=>JSON.stringify(v,null,2)+'\n',hash=v=>createHash('sha256').update(v).digest('hex');
-export const adjacencyEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_ADJACENCY_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-515/adjacency');
+export const adjacencyEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_ADJACENCY_EVIDENCE','evidence-515','adjacency');
 const side=(origin,a,b,id)=>({kind:'surface',id,degreeU:1,degreeV:1,knotsU:[0,0,1,1],knotsV:[0,0,1,1],controlPoints:[[origin.map(x=>x),origin.map((x,k)=>x+b[k])],[origin.map((x,k)=>x+a[k]),origin.map((x,k)=>x+a[k]+b[k])]],weights:[[1,1],[1,1]]});
 const localIds=p=>({faceId:p+'_face',loopId:p+'_loop',vertexIds:[0,1,2,3].map(i=>p+'_v'+i),edgeIds:[0,1,2,3].map(i=>p+'_e'+i),curveIds:[0,1,2,3].map(i=>p+'_c'+i)});
 const globalIds=p=>({adjacencyId:p+'_adjacency',faceIds:[p+'_left',p+'_right'],vertexIds:[0,1,2,3,4,5].map(i=>p+'_global_v'+i),edgeIds:[0,1,2,3,4,5,6].map(i=>p+'_global_e'+i)});

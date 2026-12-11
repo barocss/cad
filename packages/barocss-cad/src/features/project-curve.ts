@@ -4,7 +4,6 @@ import { KernelError } from '../core/barocss-error.js';
 import {
   curveDomain,
   curveEvaluator,
-  evaluateCurve,
   evaluateSurface,
   surfaceDomain,
   surfaceEvaluator,
@@ -15,7 +14,7 @@ import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { closestPointOnSurface, surfaceD1Near, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
-import { normalOut, to2, type GFace, type P3 } from '../brep/analytic-surface.js';
+import { normalOut, to2, type GFace } from '../brep/analytic-surface.js';
 import { buildAnalyticFaces } from '../brep/analytic-boolean.js';
 import { locateInRegion } from '../brep/curved-arrangement.js';
 import { interpolateCurvePlain, type PlainPoint } from './fit-plain.js';

@@ -3,9 +3,10 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {resolveEvidenceRoot} from './evidence-path.mjs';
 const root=resolve(import.meta.dirname,'../../..'),json=value=>JSON.stringify(value,null,2)+'\n';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const xyProfileEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_XY_PROFILE_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-553/xy-profile');
+export const xyProfileEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_XY_PROFILE_EVIDENCE','evidence-553','xy-profile');
 const close=(actual,expected,derivative=false)=>assert.ok(Math.hypot(...actual.map((x,i)=>x-expected[i]))<=1e-9*(derivative?Math.max(1,Math.hypot(...expected)):1));
 export function writeXYProfileEvidence(api){
   const output=xyProfileEvidenceRoot();mkdirSync(output,{recursive:true});

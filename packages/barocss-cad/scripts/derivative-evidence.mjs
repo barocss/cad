@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-export const derivativeEvidenceRoot = () => resolve(process.env.BAROCSS_CAD_DERIVATIVE_EVIDENCE ?? '/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-507/derivatives');
+export const derivativeEvidenceRoot = () => resolveEvidenceRoot('BAROCSS_CAD_DERIVATIVE_EVIDENCE', 'evidence-507', 'derivatives');
 
 // Independent closed-form rational quadratic quotient, not the native basis API.
 function circleD1(u) {

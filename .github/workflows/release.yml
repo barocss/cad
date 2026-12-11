@@ -56,6 +56,7 @@ jobs:
           pnpm type-check
           node scripts/build-library.mjs
           pnpm --filter @barocss/cad test:api-smoke
+          pnpm --filter @barocss/cad test:consumer
           node examples/starters/verify-starters.mjs
           pnpm --filter @barocss/cad-projection test:consumer:smoke
           pnpm check:release:pack

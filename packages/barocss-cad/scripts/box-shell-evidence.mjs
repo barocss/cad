@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 const codeRoot=resolve(import.meta.dirname,'../../..'),hash=b=>createHash('sha256').update(b).digest('hex'),json=v=>JSON.stringify(v,null,2)+'\n';
-export const boxShellEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_BOX_SHELL_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-523/box-shell');
+export const boxShellEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_BOX_SHELL_EVIDENCE','evidence-523','box-shell');
 function runProductControls(descriptor,api) {
  const changedFace=(d,kind)=>{const b=d.faces[0].bundle,s=structuredClone(b.geometry.objects[0]);if(kind==='inward'){s.controlPoints.reverse();s.weights.reverse();}if(kind==='near')s.controlPoints=s.controlPoints.map(row=>row.map(p=>p.map((x,k)=>x+(k===0?1e-10:0))));if(kind==='partial')for(let u=0;u<2;u++)s.controlPoints[u][1]=s.controlPoints[u][0].map((x,k)=>(x+s.controlPoints[u][1][k])/2);const ids={faceId:b.topology.face.id,loopId:b.topology.loop.id,vertexIds:b.topology.vertices.map(v=>v.id),edgeIds:b.topology.edges.map(e=>e.id),curveIds:b.geometry.objects.slice(1).map(c=>c.id)};d.faces[0].bundle=api.buildParametricFace(s,ids);assert.equal(api.validateFaceBundle(d.faces[0].bundle).incidenceValid,true);};
  const mutations={'missing-face':d=>d.faces.pop(),'duplicate-face':d=>d.faces[1].bundle=structuredClone(d.faces[0].bundle),'inward-face':d=>changedFace(d,'inward'),'reversed-edge-use':d=>d.edges[0].uses[1].sense='forward','missing-use':d=>d.edges[0].uses.pop(),'duplicate-use':d=>d.edges[0].uses.push({...d.edges[0].uses[0]}),'wrong-owner':d=>d.edges[0].canonical.faceId=d.faces[0].id,'wrong-vertex':d=>d.edges[0].vertexIds.reverse(),'minute-point':d=>d.vertices[0].point[0]+=1e-10,'near-face':d=>changedFace(d,'near'),'partial-face':d=>changedFace(d,'partial'),'zero-side':d=>d.sides[0]=0};

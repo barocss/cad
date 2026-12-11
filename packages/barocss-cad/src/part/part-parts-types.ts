@@ -3,10 +3,8 @@
 
 import type { Brep } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
-import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
 import type { SideTags } from '../document/side-names.js';
-import type { CadPartDim, CadPartPoint2 } from './part-types.js';
 
 
 // ---- bearing.ts ----

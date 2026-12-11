@@ -1196,7 +1196,7 @@ export function applySubdSculptBrush(
     vNorm[3 * i + 2] /= l;
   }
 
-  let nextWeightedCreases = cage.weightedCreases ? [...cage.weightedCreases] : [];
+  const nextWeightedCreases = cage.weightedCreases ? [...cage.weightedCreases] : [];
   let maxDisp = 0;
 
   const applyStrokeAt = (center: Point, deltaVec: Point | undefined, targetList: number[]) => {

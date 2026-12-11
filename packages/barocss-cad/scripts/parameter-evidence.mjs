@@ -3,9 +3,10 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {resolveEvidenceRoot} from './evidence-path.mjs';
 const root=resolve(import.meta.dirname,'../../..'),json=value=>JSON.stringify(value,null,2)+'\n';
 const hash=value=>createHash('sha256').update(value).digest('hex');
-export const parameterEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_PARAMETER_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-545/parameters');
+export const parameterEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_PARAMETER_EVIDENCE','evidence-545','parameters');
 const literal=def=>{const curved=def.radius!==undefined,r=def.radius;return`@model oracle {version:1;length-unit:mm;@curve #profile {type:nurbs;degree:${curved?2:1};knots:${curved?'[0,0,0,1,1,1]':'[0,0,1,1]'};control-points:${JSON.stringify(curved?[[r,0,0],[r,r,0],[0,r,0]]:[[0,0,0],[def.width,0,0]])};weights:${curved?'[1,0.7071067811865476,1]':'[1,1]'};}@extrude #wall {curve:#profile;vector:[0,0,${def.height}];}}`;};
 export function parameterAnalytic(def,u,v){if(def.radius===undefined)return{point:[def.width*u,0,def.height*v],du:[def.width,0,0],dv:[0,0,def.height]};const r=def.radius,w=Math.SQRT1_2,a=1-u,d=a*a+2*w*a*u+u*u,dd=-2*a+2*w*(1-2*u)+2*u,nx=r*(a*a+2*w*a*u),ny=r*(2*w*a*u+u*u),dx=r*(-2*a+2*w*(1-2*u)),dy=r*(2*w*(1-2*u)+2*u);return{point:[nx/d,ny/d,def.height*v],du:[(dx*d-nx*dd)/(d*d),(dy*d-ny*dd)/(d*d),0],dv:[0,0,def.height]};}
 const close=(actual,expected,derivative=false)=>assert.ok(Math.hypot(...actual.map((x,i)=>x-expected[i]))<=1e-9*(derivative?Math.max(1,Math.hypot(...expected)):1));

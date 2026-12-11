@@ -22,9 +22,13 @@ test('R7.3a batch 1: a kernel error keeps its name, code, message and cause as w
   const k = new KernelError('text', { cause: inner });
   assert.equal(k.cause, inner); assert.equal(k.name, 'Error'); assert.equal(k.message, 'text');
   assert.equal(Object.hasOwn(new KernelError('text'), 'cause'), false);
-  // (A class that had no code takes one named for it; a cut list's code is its message's own.)
-  assert.equal(new cad.CutListError('[NO_MEMBERS] nothing to cut').code, 'NO_MEMBERS');
-  assert.equal(new cad.CutListError('nothing to cut').code, 'CUT_LIST');
+  // (A class that had no code takes one named for it; ComputeJobCancelledError carries ABORT_ERR.)
+  const cancelled = new cad.ComputeJobCancelledError(42);
+  assert.ok(cancelled instanceof cad.BarocssError && cancelled instanceof KernelError);
+  assert.equal(cancelled.name, 'ComputeJobCancelledError');
+  assert.equal(cancelled.code, 'ABORT_ERR');
+  assert.equal(cancelled.jobId, 42);
+  assert.equal(cancelled.message, 'Compute job #42 was cancelled');
   // (A refusal thrown by the part model is caught as one.)
   assert.throws(() => cad.evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 'a', kind: 'extrude', sketch: 'nope', height: 1 }] }),
     x => x instanceof cad.BarocssError && x.name === 'CadPartError' && x.code === 'REFERENCE' && x.message === 'a: sketch: no earlier feature nope');

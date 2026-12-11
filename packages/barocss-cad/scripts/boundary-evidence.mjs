@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 
 const root=resolve(import.meta.dirname,'../../..');
 const json=value=>JSON.stringify(value,null,2)+'\n';
 const hash=value=>createHash('sha256').update(value).digest('hex');
-export const boundaryEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_BOUNDARY_EVIDENCE ?? '/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-509/boundaries');
+export const boundaryEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_BOUNDARY_EVIDENCE','evidence-509','boundaries');
 const choose=(n,k)=>k<0||k>n?0:k===0||k===n?1:n===2?2:NaN;
 function closedBasis(knots,p,count,t) {
   const a=knots[p], b=knots[count], f=(t-a)/(b-a);

@@ -4,11 +4,10 @@
 // strict sheet B-rep with clean corner mitering and exact base boundary reproduction.
 import { KernelError } from '../core/barocss-error.js';
 import {
-  curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
+  curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { nurbsParam, surfaceOf } from '../brep/analytic-surface.js';
 import {
   buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
   type Brep, type BrepFace, type BrepFaceInput,
