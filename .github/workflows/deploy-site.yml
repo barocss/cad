@@ -5,11 +5,19 @@ on:
     branches: [main]
     paths:
       - 'apps/library-docs/**'
-      - 'apps/cad-studio/**'
-      - 'apps/cad-viewer/**'
-      - 'packages/**'
+      - 'apps/cad-studio/src/**'
+      - 'apps/cad-studio/index.html'
+      - 'apps/cad-studio/package.json'
+      - 'apps/cad-studio/vite.config.*'
+      - 'apps/cad-viewer/src/**'
+      - 'apps/cad-viewer/index.html'
+      - 'apps/cad-viewer/package.json'
+      - 'apps/cad-viewer/vite.config.*'
+      - 'packages/*/src/**'
       - 'scripts/build-static-site.mjs'
       - '.github/workflows/deploy-site.yml'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:

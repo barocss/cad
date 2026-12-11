@@ -14,7 +14,32 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_type_check: ${{ steps.affected.outputs.run_type_check }}
+      run_libs_build: ${{ steps.affected.outputs.run_libs_build }}
+      run_apps_build: ${{ steps.affected.outputs.run_apps_build }}
+      run_docs: ${{ steps.affected.outputs.run_docs }}
+      run_tests: ${{ steps.affected.outputs.run_tests }}
+      run_projection: ${{ steps.affected.outputs.run_projection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Classify affected CI lanes
+        id: affected
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: node scripts/ci-affected.mjs --github-output "$GITHUB_OUTPUT"
+
   type-check:
+    needs: changes
+    if: needs.changes.outputs.run_type_check == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,6 +73,8 @@ jobs:
           fi
 
   build:
+    needs: changes
+    if: needs.changes.outputs.run_libs_build == 'true' || needs.changes.outputs.run_apps_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -80,8 +107,11 @@ jobs:
           restore-keys: |
             libbuild-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-${{ runner.os }}-
-      - run: pnpm build:library
+      - name: Build libraries
+        if: needs.changes.outputs.run_libs_build == 'true'
+        run: pnpm build:library
       - name: Build apps in parallel
+        if: needs.changes.outputs.run_apps_build == 'true'
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
             "cad-studio::pnpm --filter @barocss/cad-studio-app exec vite build" \
@@ -89,6 +119,8 @@ jobs:
             "cad-viewer::pnpm build:viewer"
 
   docs:
+    needs: changes
+    if: needs.changes.outputs.run_docs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -108,49 +140,12 @@ jobs:
           node scripts/ci-parallel.mjs --concurrency=2 \
             "library-docs-samples::pnpm --filter @barocss/library-docs test:samples" \
             "check-docs::pnpm --filter @barocss/library-docs check:docs"
-      - name: Detect library-docs changes
-        id: docs_changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          PUSH_SHA: ${{ github.sha }}
-        run: |
-          changed=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            changed=true
-          elif [ "$EVENT_NAME" = "pull_request" ]; then
-            if [ -n "$PR_BASE_SHA" ] && ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" 2>/dev/null || true
-            fi
-            if [ -n "$PR_BASE_SHA" ] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-              if git merge-base "$PR_BASE_SHA" HEAD >/dev/null 2>&1; then
-                DIFF_RANGE="${PR_BASE_SHA}...HEAD"
-              else
-                DIFF_RANGE="${PR_BASE_SHA}..HEAD"
-              fi
-              if [ -n "$(git diff --name-only "$DIFF_RANGE" -- apps/library-docs)" ]; then
-                changed=true
-              fi
-            else
-              changed=true
-            fi
-          elif [ "$EVENT_NAME" = "push" ]; then
-            if [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE_SHA" 2>/dev/null || true
-            fi
-            if [ -z "$PUSH_BEFORE_SHA" ] || [ "$PUSH_BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-              changed=true
-            elif [ -n "$(git diff --name-only "$PUSH_BEFORE_SHA" "$PUSH_SHA" -- apps/library-docs)" ]; then
-              changed=true
-            fi
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - name: Build library-docs site
-        if: steps.docs_changes.outputs.changed == 'true'
         run: pnpm build:docs
 
   test:
+    needs: changes
+    if: needs.changes.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -174,9 +169,11 @@ jobs:
             "casual-studio::pnpm --filter @barocss/casual-studio-app test" \
             "cad-studio::pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open placed-bore-picking" \
             "physics::pnpm --filter @barocss/physics test" \
-            "ci-parallel::node --test scripts/ci-parallel.test.mjs"
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs"
 
   test-projection:
+    needs: changes
+    if: needs.changes.outputs.run_projection == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
