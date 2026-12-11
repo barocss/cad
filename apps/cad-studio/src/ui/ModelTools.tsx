@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type SetStateAction, type WheelEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
+import { Button } from '@/components/ui/button';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { classifyCommandPrereq, formatSelectionContext } from '../app/commandPrereq';
 import { studioCommandAvailability } from '../app/starterCatalogs';
@@ -357,19 +358,101 @@ const SIMULATE_RAIL_CMD_IDS = ['measure', 'interference'] as const;
 const ASSEMBLE_RAIL_CMD_IDS = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'center-between-faces', 'snap-move', 'place-on-face'] as const;
 const MANUFACTURE_RAIL_CMD_IDS = ['hollow', 'lattice', 'split-bed', 'sheet-plate', 'draft', 'measure'] as const;
 
+function WorkspaceCommandScrollStrip({
+  label,
+  children,
+}: {
+  readonly label: string;
+  readonly children: ReactNode;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [scrollState, setScrollState] = useState<{ readonly canLeft: boolean; readonly canRight: boolean }>(INITIAL_RIBBON_SCROLL_STATE);
+  const syncScroll = useCallback(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const canLeft = el.scrollLeft > 4;
+    const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState(prev => (prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }));
+  }, []);
+  useEffect(() => {
+    syncScroll();
+    const el = rowRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScroll) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', syncScroll);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncScroll);
+    };
+  }, [syncScroll]);
+  const scrollByStep = (delta: number) => {
+    rowRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+  return (
+    <div
+      className="ribbon-command-viewport workspace-ribbon-viewport"
+      data-overflow-left={scrollState.canLeft ? '1' : '0'}
+      data-overflow-right={scrollState.canRight ? '1' : '0'}
+    >
+      {scrollState.canLeft && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="ribbon-scroll-btn ribbon-scroll-left h-full rounded-none"
+          aria-label={`Scroll ${label.toLowerCase()} left`}
+          data-tip="Scroll tools left"
+          onClick={() => scrollByStep(-RIBBON_SCROLL_STEP_PX)}
+        >
+          <Icon name="chevron_left" small />
+        </Button>
+      )}
+      <div
+        ref={rowRef}
+        className="model-commands"
+        role="group"
+        aria-label={label}
+        onScroll={syncScroll}
+        onWheel={e => {
+          const el = rowRef.current;
+          if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+          if (el.scrollWidth <= el.clientWidth + 2) return;
+          el.scrollLeft += e.deltaY;
+        }}
+      >
+        {children}
+      </div>
+      {scrollState.canRight && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="ribbon-scroll-btn ribbon-scroll-right h-full rounded-none"
+          aria-label={`Scroll ${label.toLowerCase()} right`}
+          data-tip="Scroll tools right"
+          onClick={() => scrollByStep(RIBBON_SCROLL_STEP_PX)}
+        >
+          <Icon name="chevron_right" small />
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function SimulateCommandRail({ command, openPalette, variantsLauncher }: Pick<ModelToolsProps, 'command' | 'openPalette' | 'variantsLauncher'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
   const railCommands = SIMULATE_RAIL_CMD_IDS.map(findCmd).filter((c): c is Command => !!c);
   return (
     <div className="model-command-rail" data-rail-workspace="Simulate">
-      <div className="model-commands" role="group" aria-label="Simulate commands">
+      <WorkspaceCommandScrollStrip label="Simulate commands">
         {railCommands.map(c => {
           const available = c.available(ctx);
           return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
             on={activeId === c.id} showLabel {...handlers} />;
         })}
-      </div>
+      </WorkspaceCommandScrollStrip>
       <div className="ribbon-spacer" />
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
@@ -397,7 +480,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
   const jointsActive = !!domainPacks?.active.has('robotics');
   return (
     <div className="model-command-rail" data-rail-workspace="Assemble">
-      <div className="model-commands" role="group" aria-label="Assemble commands">
+      <WorkspaceCommandScrollStrip label="Assemble commands">
         {railCommands.map(c => {
           const available = c.available(ctx);
           return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
@@ -456,7 +539,7 @@ function AssembleCommandRail({ command, panels, assembleActions, domainPacks, op
             <Icon name="settings" small /><span>Joints</span>
           </ToolIconButton>
         )}
-      </div>
+      </WorkspaceCommandScrollStrip>
       <div className="ribbon-spacer" />
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />
@@ -483,13 +566,13 @@ function ManufactureCommandRail({ command, openPalette, variantsLauncher }: Pick
   const railCommands = MANUFACTURE_RAIL_CMD_IDS.map(findCmd).filter((c): c is Command => !!c);
   return (
     <div className="model-command-rail" data-rail-workspace="Manufacture">
-      <div className="model-commands" role="group" aria-label="Manufacture commands">
+      <WorkspaceCommandScrollStrip label="Manufacture commands">
         {railCommands.map(c => {
           const available = c.available(ctx);
           return <ToolButton key={c.id} c={c} ok={available.ok} reason={available.ok ? '' : available.reason}
             on={activeId === c.id} showLabel {...handlers} />;
         })}
-      </div>
+      </WorkspaceCommandScrollStrip>
       <div className="ribbon-spacer" />
       <div className="model-command-groups">
         <RibbonVariantsButton variantsLauncher={variantsLauncher} />

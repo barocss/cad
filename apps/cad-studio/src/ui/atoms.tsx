@@ -14,6 +14,6 @@ export function Icon({ name, small, className }: { name: string; small?: boolean
   return <Glyph className={classes} data-ui-icon={resolved} size={size} style={{ width: size, height: size }} strokeWidth={1.75} aria-hidden="true" focusable="false" />;
 }
 
-export function Kbd({ children }: { children: ReactNode }) {
-  return <StudioKbd className="kbd">{children}</StudioKbd>;
+export function Kbd({ children, className }: { children: ReactNode; className?: string }) {
+  return <StudioKbd className={className ? `kbd ${className}` : 'kbd'}>{children}</StudioKbd>;
 }

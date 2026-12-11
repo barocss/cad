@@ -371,7 +371,7 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" aria-label="Printed up to layer" checked={options.printed} onChange={e => onOptions({ printed: e.target.checked })} /> Printed up to layer</label>
       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" aria-label="Print supports" checked={options.supports} onChange={e => onOptions({ supports: e.target.checked })} /> Supports</label>
     </div>
-    {d && <div style={{ marginTop: 6, fontSize: 11.5, lineHeight: 1.45 }}>Top {d.top.toFixed(3)} mm · {d.summary.supportColumns.length} support columns · {d.summary.supportVolume.toFixed(3)} mm³
+    {d && <div className="mt-1.5 text-[11.5px] leading-[1.45]">Top <span className="whitespace-nowrap">{d.top.toFixed(3)} mm</span> · <span className="whitespace-nowrap">{d.summary.supportColumns.length} support columns</span> · <span className="whitespace-nowrap">{d.summary.supportVolume.toFixed(3)} mm³</span>
       <details style={{ marginTop: 4 }}><summary>Model → bed (mm)</summary><code>{[0, 1, 2, 3].map(row => [0, 1, 2, 3].map(col => d.summary.modelToBed[col * 4 + row].toFixed(3)).join(' ')).join('\n')}</code></details>
     </div>}
     {/* (G12c / #63: state the layer position, auto height, and production limit once; keep non-redundant caveats in Details.) */}
