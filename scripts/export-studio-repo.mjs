@@ -94,7 +94,15 @@ function sdkTarballPrefix(pkgName) {
   return pkgName.replace(/^@/, '').replace(/\//g, '-') + '-';
 }
 
-function resolveSdkTarballs(sdkTarballsDir) {
+function resolveSdkTarballs(sdkTarballsDir, sdkTarballsBaseUrl, sdkVersion) {
+  if (sdkTarballsBaseUrl) {
+    const cleanBase = sdkTarballsBaseUrl.replace(/\/+$/, '');
+    const map = new Map();
+    for (const pkgName of MIT_SDK_PACKAGES) {
+      map.set(pkgName, `${cleanBase}/${sdkTarballPrefix(pkgName)}${sdkVersion}.tgz`);
+    }
+    return map;
+  }
   if (!sdkTarballsDir) return null;
   const absDir = resolve(sdkTarballsDir);
   if (!existsSync(absDir)) {
@@ -207,9 +215,11 @@ jobs:
       - name: Check Precision Graphite & Cobalt UI guardrails
         run: pnpm check:ui
       - name: Type-check Studio apps & packages
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm type-check
       - name: Build CAD Studio production bundle
-        run: pnpm build
+        run: pnpm --filter @barocss/cad-studio-app exec vite build
       - name: Build CAD Viewer & Casual Studio
         run: pnpm build:viewer && pnpm build:casual
 `;
@@ -245,7 +255,7 @@ Automatically notified via \`repository_dispatch\` (\`event_type: sdk-released\`
 `;
 }
 
-export function exportStudioRepo({ rootDir = ROOT, outDir, sdkVersion, sdkTarballsDir } = {}) {
+export function exportStudioRepo({ rootDir = ROOT, outDir, sdkVersion, sdkTarballsDir, sdkTarballsBaseUrl } = {}) {
   if (!outDir) throw new Error('exportStudioRepo requires an explicit outDir');
   const absOut = resolve(outDir);
   const cadPkg = JSON.parse(readFileSync(join(rootDir, 'packages/barocss-cad/package.json'), 'utf8'));
@@ -255,7 +265,7 @@ export function exportStudioRepo({ rootDir = ROOT, outDir, sdkVersion, sdkTarbal
     throw new Error(`Refusing to export standalone Studio repo against invalid SDK version "${resolvedVersion}"`);
   }
 
-  const tarballMap = resolveSdkTarballs(sdkTarballsDir);
+  const tarballMap = resolveSdkTarballs(sdkTarballsDir, sdkTarballsBaseUrl, resolvedVersion);
 
   rmSync(absOut, { recursive: true, force: true });
   mkdirSync(absOut, { recursive: true });
@@ -325,13 +335,14 @@ function main() {
   const outDir = readFlag('--out');
   const sdkVersion = readFlag('--sdk-version');
   const sdkTarballsDir = readFlag('--sdk-tarballs-dir');
+  const sdkTarballsBaseUrl = readFlag('--sdk-tarballs-base-url');
 
   if (!outDir) {
-    console.error('Usage: node scripts/export-studio-repo.mjs --out <dir> [--sdk-version 0.1.0] [--sdk-tarballs-dir <dir>]');
+    console.error('Usage: node scripts/export-studio-repo.mjs --out <dir> [--sdk-version 0.1.0] [--sdk-tarballs-dir <dir> | --sdk-tarballs-base-url <url>]');
     process.exit(1);
   }
 
-  const receipt = exportStudioRepo({ rootDir: ROOT, outDir, sdkVersion, sdkTarballsDir });
+  const receipt = exportStudioRepo({ rootDir: ROOT, outDir, sdkVersion, sdkTarballsDir, sdkTarballsBaseUrl });
   console.log(JSON.stringify({ status: 'OK', ...receipt }, null, 2));
 }
 

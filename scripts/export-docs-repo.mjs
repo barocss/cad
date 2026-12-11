@@ -41,7 +41,38 @@ function shouldCopyDocEntry(srcPath) {
   return !IGNORED_DOC_SEGMENTS.some(seg => norm.includes(`/${seg}`) || norm.endsWith(seg));
 }
 
-function buildStandalonePackageJson(docsPkg, sdkVersion) {
+const MIT_SDK_PACKAGES = Object.freeze([
+  '@barocss/cad',
+  '@barocss/cad-frames',
+  '@barocss/cad-sheet',
+  '@barocss/cad-parts',
+  '@barocss/cad-cae',
+  '@barocss/cad-interop',
+  '@barocss/cad-projection',
+  '@barocss/physics',
+  '@barocss/gpu',
+  '@barocss/viewer',
+  '@barocss/cad-react',
+]);
+
+function sdkTarballUrl(baseUrl, pkgName, sdkVersion) {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const file = `${pkgName.replace(/^@/, '').replace(/\//g, '-')}-${sdkVersion}.tgz`;
+  return `${cleanBase}/${file}`;
+}
+
+function buildSdkTarballOverrides(baseUrl, sdkVersion) {
+  if (!baseUrl) return null;
+  const overrides = {};
+  for (const name of MIT_SDK_PACKAGES) {
+    overrides[name] = sdkTarballUrl(baseUrl, name, sdkVersion);
+  }
+  return overrides;
+}
+
+function buildStandalonePackageJson(docsPkg, sdkVersion, sdkTarballsBaseUrl) {
+  const overrides = buildSdkTarballOverrides(sdkTarballsBaseUrl, sdkVersion);
+  const depSpec = name => (overrides ? overrides[name] : `^${sdkVersion}`);
   return {
     name: '@barocss/cad-docs',
     version: sdkVersion,
@@ -58,13 +89,14 @@ function buildStandalonePackageJson(docsPkg, sdkVersion) {
       'generate:llms': 'node scripts/generate-llms.mjs',
     },
     dependencies: {
-      '@barocss/cad': `^${sdkVersion}`,
-      '@barocss/cad-projection': `^${sdkVersion}`,
-      '@barocss/cad-react': `^${sdkVersion}`,
+      '@barocss/cad': depSpec('@barocss/cad'),
+      '@barocss/cad-projection': depSpec('@barocss/cad-projection'),
+      '@barocss/cad-react': depSpec('@barocss/cad-react'),
     },
     devDependencies: {
       ...(docsPkg.devDependencies ?? {}),
     },
+    ...(overrides ? { pnpm: { overrides } } : {}),
   };
 }
 
@@ -135,7 +167,7 @@ Automatically triggered via \`repository_dispatch\` (\`event_type: sdk-released\
 `;
 }
 
-export function exportDocsRepo({ rootDir = ROOT, outDir, sdkVersion } = {}) {
+export function exportDocsRepo({ rootDir = ROOT, outDir, sdkVersion, sdkTarballsBaseUrl } = {}) {
   if (!outDir) throw new Error('exportDocsRepo requires an explicit outDir');
   const absOut = resolve(outDir);
   const cadPkg = JSON.parse(readFileSync(join(rootDir, 'packages/barocss-cad/package.json'), 'utf8'));
@@ -166,7 +198,11 @@ export function exportDocsRepo({ rootDir = ROOT, outDir, sdkVersion } = {}) {
   }
 
   const pkgJsonPath = join(absOut, 'package.json');
-  writeFileSync(pkgJsonPath, JSON.stringify(buildStandalonePackageJson(docsPkg, resolvedVersion), null, 2) + '\n', 'utf8');
+  writeFileSync(
+    pkgJsonPath,
+    JSON.stringify(buildStandalonePackageJson(docsPkg, resolvedVersion, sdkTarballsBaseUrl), null, 2) + '\n',
+    'utf8',
+  );
   writeFileSync(join(absOut, '.gitignore'), STANDALONE_GITIGNORE, 'utf8');
   writeFileSync(join(absOut, 'README.md'), buildStandaloneReadme(resolvedVersion), 'utf8');
 
@@ -187,15 +223,17 @@ function main() {
   const args = process.argv.slice(2);
   const outIdx = args.indexOf('--out');
   const verIdx = args.indexOf('--sdk-version');
+  const urlIdx = args.indexOf('--sdk-tarballs-base-url');
   const outDir = outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : '';
   const sdkVersion = verIdx >= 0 && args[verIdx + 1] ? args[verIdx + 1] : undefined;
+  const sdkTarballsBaseUrl = urlIdx >= 0 && args[urlIdx + 1] ? args[urlIdx + 1] : undefined;
 
   if (!outDir) {
-    console.error('Usage: node scripts/export-docs-repo.mjs --out <dir> [--sdk-version 0.1.0]');
+    console.error('Usage: node scripts/export-docs-repo.mjs --out <dir> [--sdk-version 0.1.0] [--sdk-tarballs-base-url <url>]');
     process.exit(1);
   }
 
-  const receipt = exportDocsRepo({ rootDir: ROOT, outDir, sdkVersion });
+  const receipt = exportDocsRepo({ rootDir: ROOT, outDir, sdkVersion, sdkTarballsBaseUrl });
   console.log(JSON.stringify({ status: 'OK', ...receipt }, null, 2));
 }
 
