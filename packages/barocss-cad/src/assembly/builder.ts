@@ -1,0 +1,408 @@
+// Ergonomic Parametric Assembly Builder (`createAssembly` / `Assembly`) supporting nested subassemblies,
+// named part anchors, and all 6 core mechanical mates (`@barocss/cad/assembly`, M4.1).
+import type { Brep } from '../brep/brep-core.js';
+import type { PartAnchor3D } from '../analysis/assembly-anchors.js';
+import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
+import type { Quat4, RigidPose3D } from '../document/assembly-mate-solver.js';
+import { poseToMatrix4, rotateVecByQuat } from '../document/assembly-mate-solver.js';
+import type { Point } from '../types.js';
+import type {
+  AssemblyLike,
+  AssemblyMate,
+  AssemblyMateTarget,
+  AssemblyPartOptions,
+  AssemblyPartRecord,
+  AssemblySubassemblyOptions,
+  AssemblySubassemblyRecord,
+  Matrix4,
+  RigidTransformInput,
+} from './types.js';
+
+const IDENTITY_QUAT: Quat4 = Object.freeze([0, 0, 0, 1] as const);
+const ZERO_POINT: Point = Object.freeze([0, 0, 0]) as Point;
+const DEFAULT_STEEL_DENSITY = 7850;
+const DEFAULT_ALUMINUM_DENSITY = 2700;
+const DEG2RAD = Math.PI / 180;
+
+function normalizeQuat(q: Quat4): Quat4 {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (!(l > 1e-12)) return IDENTITY_QUAT;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+export function multiplyQuat(a: Quat4, b: Quat4): Quat4 {
+  const [ax, ay, az, aw] = a;
+  const [bx, by, bz, bw] = b;
+  return normalizeQuat([
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ]);
+}
+
+export function composePoses(parent: RigidPose3D, child: RigidPose3D): RigidPose3D {
+  const rotPos = rotateVecByQuat(parent.rotation, child.position);
+  return {
+    position: [
+      parent.position[0] + rotPos[0],
+      parent.position[1] + rotPos[1],
+      parent.position[2] + rotPos[2],
+    ],
+    rotation: multiplyQuat(parent.rotation, child.rotation),
+  };
+}
+
+export function eulerDegToQuat(deg: Point): Quat4 {
+  const hx = 0.5 * deg[0] * DEG2RAD;
+  const hy = 0.5 * deg[1] * DEG2RAD;
+  const hz = 0.5 * deg[2] * DEG2RAD;
+  const cx = Math.cos(hx), sx = Math.sin(hx);
+  const cy = Math.cos(hy), sy = Math.sin(hy);
+  const cz = Math.cos(hz), sz = Math.sin(hz);
+  // ZYX intrinsic / XYZ extrinsic composition matching standard CAD Rx -> Ry -> Rz
+  return normalizeQuat([
+    sx * cy * cz - cx * sy * sz,
+    cx * sy * cz + sx * cy * sz,
+    cx * cy * sz - sx * sy * cz,
+    cx * cy * cz + sx * sy * sz,
+  ]);
+}
+
+export function mat3ToQuat(
+  m00: number, m01: number, m02: number,
+  m10: number, m11: number, m12: number,
+  m20: number, m21: number, m22: number,
+): Quat4 {
+  const tr = m00 + m11 + m22;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    return normalizeQuat([(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]);
+  }
+  if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    return normalizeQuat([0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]);
+  }
+  if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    return normalizeQuat([(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]);
+  }
+  const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+  return normalizeQuat([(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]);
+}
+
+export function quatToMat3(q: Quat4): readonly [number, number, number, number, number, number, number, number, number] {
+  const [x, y, z, w] = normalizeQuat(q);
+  const xx = x * x, yy = y * y, zz = z * z;
+  const xy = x * y, xz = x * z, yz = y * z;
+  const wx = w * x, wy = w * y, wz = w * z;
+  return [
+    1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy),
+    2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx),
+    2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy),
+  ];
+}
+
+export function poseToMatrix4Tuple(pose: RigidPose3D): Matrix4 {
+  const m = poseToMatrix4(pose);
+  return [
+    m[0], m[1], m[2], m[3],
+    m[4], m[5], m[6], m[7],
+    m[8], m[9], m[10], m[11],
+    m[12], m[13], m[14], m[15],
+  ];
+}
+
+export function normalizeRigidTransform(input?: RigidTransformInput): RigidPose3D {
+  if (!input) return { position: ZERO_POINT, rotation: IDENTITY_QUAT };
+  if (Array.isArray(input)) {
+    if (input.length !== 16 || !input.every(Number.isFinite)) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.INPUT,
+        'assembly transform Matrix4 must have 16 finite numbers',
+      );
+    }
+    return {
+      position: [input[3], input[7], input[11]],
+      rotation: mat3ToQuat(
+        input[0], input[1], input[2],
+        input[4], input[5], input[6],
+        input[8], input[9], input[10],
+      ),
+    };
+  }
+  const obj = input as { readonly position?: Point; readonly rotationDeg?: Point; readonly rotation?: Quat4 };
+  const position: Point = obj.position ? [obj.position[0], obj.position[1], obj.position[2]] : ZERO_POINT;
+  const rotation: Quat4 = obj.rotation
+    ? normalizeQuat(obj.rotation)
+    : obj.rotationDeg
+      ? eulerDegToQuat(obj.rotationDeg)
+      : IDENTITY_QUAT;
+  return { position, rotation };
+}
+
+function defaultDensityForMaterial(material: string): number {
+  const lower = material.toLowerCase();
+  if (lower.includes('alum') || lower.includes('6061') || lower.includes('7075')) return DEFAULT_ALUMINUM_DENSITY;
+  if (lower.includes('brass') || lower.includes('bronze')) return 8500;
+  if (lower.includes('titan')) return 4430;
+  if (lower.includes('abs') || lower.includes('pla') || lower.includes('nylon') || lower.includes('delrin') || lower.includes('pom')) return 1200;
+  return DEFAULT_STEEL_DENSITY;
+}
+
+function prefixMateTarget(prefix: string, target: AssemblyMateTarget): AssemblyMateTarget {
+  return { ...target, part: `${prefix}/${target.part}` };
+}
+
+function prefixMate(prefix: string, mate: AssemblyMate): AssemblyMate {
+  return {
+    ...mate,
+    id: `${prefix}/${mate.id}`,
+    targetA: prefixMateTarget(prefix, mate.targetA),
+    targetB: prefixMateTarget(prefix, mate.targetB),
+  };
+}
+
+export interface FlattenedAssemblyLeaf {
+  readonly id: string;
+  readonly name: string;
+  readonly partNumber: string;
+  readonly parentPath: string | null;
+  readonly level: number;
+  readonly brep: Brep;
+  readonly material: string;
+  readonly density: number;
+  readonly initialPose: RigidPose3D;
+  readonly fixed: boolean;
+  readonly anchors: Readonly<Record<string, PartAnchor3D>>;
+  readonly metadata: Readonly<Record<string, unknown>>;
+}
+
+export interface FlattenedAssemblyGraph {
+  readonly leaves: readonly FlattenedAssemblyLeaf[];
+  readonly mates: readonly AssemblyMate[];
+  /** Maps any subassembly path (e.g. `'fasteners'`) to its first leaf path for subassembly-level mating. */
+  readonly subassemblyRepresentative: ReadonlyMap<string, string>;
+}
+
+/** Flatten a hierarchical `AssemblyLike` tree into scoped leaf parts + scoped mates (preserving rigid subassembly clusters). */
+export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
+  const leaves: FlattenedAssemblyLeaf[] = [];
+  const mates: AssemblyMate[] = [];
+  const subassemblyRepresentative = new Map<string, string>();
+  const seenLeafIds = new Set<string>();
+
+  const visit = (
+    asm: AssemblyLike,
+    prefix: string | null,
+    parentPose: RigidPose3D,
+    parentFixed: boolean,
+    level: number,
+  ): readonly string[] => {
+    const myLeaves: string[] = [];
+
+    for (const part of asm.parts) {
+      const fullId = prefix ? `${prefix}/${part.id}` : part.id;
+      if (seenLeafIds.has(fullId)) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate flattened part id "${fullId}"`);
+      }
+      seenLeafIds.add(fullId);
+      const worldInitial = composePoses(parentPose, part.initialPose);
+      leaves.push({
+        id: fullId,
+        name: part.name,
+        partNumber: part.partNumber,
+        parentPath: prefix,
+        level,
+        brep: part.brep,
+        material: part.material,
+        density: part.density,
+        initialPose: worldInitial,
+        fixed: parentFixed || part.fixed,
+        anchors: part.anchors,
+        metadata: part.metadata,
+      });
+      myLeaves.push(fullId);
+    }
+
+    for (const sub of asm.subassemblies) {
+      const subPath = prefix ? `${prefix}/${sub.id}` : sub.id;
+      const subPose = composePoses(parentPose, sub.initialPose);
+      const subLeaves = visit(sub.assembly, subPath, subPose, parentFixed || sub.fixed, level + 1);
+      if (subLeaves.length > 0) {
+        subassemblyRepresentative.set(subPath, subLeaves[0]);
+        for (const sl of subLeaves) myLeaves.push(sl);
+      }
+    }
+
+    for (const m of asm.mates) {
+      mates.push(prefix ? prefixMate(prefix, m) : m);
+    }
+
+    // If a non-root subassembly has multiple leaves and NO internal mates of its own, bind its children
+    // rigidly relative to its first leaf so moving the subassembly as one unit preserves internal layout.
+    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
+      const anchorLeafId = myLeaves[0];
+      const anchorLeaf = leaves.find(l => l.id === anchorLeafId)!;
+      const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
+      for (let i = 1; i < myLeaves.length; i++) {
+        const childLeaf = leaves.find(l => l.id === myLeaves[i])!;
+        const dp: Point = [
+          childLeaf.initialPose.position[0] - anchorLeaf.initialPose.position[0],
+          childLeaf.initialPose.position[1] - anchorLeaf.initialPose.position[1],
+          childLeaf.initialPose.position[2] - anchorLeaf.initialPose.position[2],
+        ];
+        const relPos = rotateVecByQuat(invAnchorRot, dp);
+        const relRot = multiplyQuat(invAnchorRot, childLeaf.initialPose.rotation);
+        const relZ = rotateVecByQuat(relRot, [0, 0, 1]);
+        const relX = rotateVecByQuat(relRot, [1, 0, 0]);
+        mates.push({
+          id: `${prefix}/__rigid_${i}`,
+          kind: 'rigid',
+          orientation: 'aligned',
+          targetA: { part: anchorLeafId, origin: relPos, axis: relZ, xAxis: relX },
+          targetB: { part: childLeaf.id, origin: [0, 0, 0], axis: [0, 0, 1], xAxis: [1, 0, 0] },
+        });
+      }
+    }
+
+    return myLeaves;
+  };
+
+  visit(root, null, { position: ZERO_POINT, rotation: IDENTITY_QUAT }, false, 0);
+  return { leaves, mates, subassemblyRepresentative };
+}
+
+/**
+ * Fluent parametric CAD assembly builder supporting multi-level subassemblies, named anchors,
+ * material/BOM metadata, and all 6 core mechanical mate types.
+ */
+export class Assembly implements AssemblyLike {
+  readonly name: string;
+  private readonly _parts: AssemblyPartRecord[] = [];
+  private readonly _subassemblies: AssemblySubassemblyRecord[] = [];
+  private readonly _mates: AssemblyMate[] = [];
+  private readonly _childIds = new Set<string>();
+  private readonly _mateIds = new Set<string>();
+
+  constructor(name = 'Assembly') {
+    this.name = name.trim() || 'Assembly';
+  }
+
+  get parts(): readonly AssemblyPartRecord[] {
+    return this._parts;
+  }
+
+  get subassemblies(): readonly AssemblySubassemblyRecord[] {
+    return this._subassemblies;
+  }
+
+  get mates(): readonly AssemblyMate[] {
+    return this._mates;
+  }
+
+  /** Add a B-Rep part instance to this assembly. */
+  addPart(id: string, brep: Brep, options: AssemblyPartOptions = {}): this {
+    const cleanId = id.trim();
+    if (!cleanId || cleanId.includes('/')) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `invalid part id "${id}" (must be non-empty without "/")`);
+    }
+    if (this._childIds.has(cleanId)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate part/subassembly id "${cleanId}" in "${this.name}"`);
+    }
+    const anchors: Record<string, PartAnchor3D> = {};
+    for (const a of options.anchors ?? []) {
+      anchors[a.name] = a;
+    }
+    const material = options.material?.trim() || 'Steel';
+    const density = options.density ?? defaultDensityForMaterial(material);
+    if (!(Number.isFinite(density) && density > 0)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `part "${cleanId}" density must be a positive number`);
+    }
+    this._childIds.add(cleanId);
+    this._parts.push({
+      id: cleanId,
+      name: options.name?.trim() || cleanId,
+      partNumber: options.partNumber?.trim() || options.name?.trim() || cleanId,
+      brep,
+      material,
+      density,
+      initialPose: normalizeRigidTransform(options.transform),
+      fixed: options.fixed === true,
+      anchors,
+      metadata: options.metadata ? { ...options.metadata } : {},
+    });
+    return this;
+  }
+
+  /** Attach a named 3D anchor to an existing direct child part of this assembly. */
+  addAnchor(partId: string, anchor: PartAnchor3D): this {
+    const idx = this._parts.findIndex(p => p.id === partId);
+    if (idx < 0) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.REFERENCE, `part "${partId}" not found in "${this.name}"`);
+    }
+    const prev = this._parts[idx];
+    this._parts[idx] = {
+      ...prev,
+      anchors: { ...prev.anchors, [anchor.name]: anchor },
+    };
+    return this;
+  }
+
+  /** Nest a child `Assembly` as a reusable subassembly occurrence. */
+  addSubassembly(id: string, child: AssemblyLike, options: AssemblySubassemblyOptions = {}): this {
+    const cleanId = id.trim();
+    if (!cleanId || cleanId.includes('/')) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `invalid subassembly id "${id}" (must be non-empty without "/")`);
+    }
+    if (this._childIds.has(cleanId)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate part/subassembly id "${cleanId}" in "${this.name}"`);
+    }
+    if (child === this) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `subassembly "${cleanId}" cannot reference itself`);
+    }
+    this._childIds.add(cleanId);
+    this._subassemblies.push({
+      id: cleanId,
+      name: options.name?.trim() || child.name || cleanId,
+      partNumber: options.partNumber?.trim() || options.name?.trim() || child.name || cleanId,
+      assembly: child,
+      initialPose: normalizeRigidTransform(options.transform),
+      fixed: options.fixed === true,
+      metadata: options.metadata ? { ...options.metadata } : {},
+    });
+    return this;
+  }
+
+  /** Add a mechanical mate constraint (`rigid`, `coincident`, `concentric`, `distance`, `revolute`, `slider`). */
+  addMate(mate: AssemblyMate): this {
+    const cleanId = mate.id.trim();
+    if (!cleanId) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, 'mate id must be non-empty');
+    }
+    if (this._mateIds.has(cleanId)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate mate id "${cleanId}" in "${this.name}"`);
+    }
+    this._mateIds.add(cleanId);
+    this._mates.push({ ...mate, id: cleanId });
+    return this;
+  }
+
+  getPart(id: string): AssemblyPartRecord | undefined {
+    return this._parts.find(p => p.id === id);
+  }
+
+  getSubassembly(id: string): AssemblySubassemblyRecord | undefined {
+    return this._subassemblies.find(s => s.id === id);
+  }
+
+  /** Flatten this assembly hierarchy into scoped leaf parts and mates. */
+  flatten(): FlattenedAssemblyGraph {
+    return flattenAssembly(this);
+  }
+}
+
+/** Create a new empty parametric `Assembly` builder. */
+export function createAssembly(name = 'Assembly'): Assembly {
+  return new Assembly(name);
+}

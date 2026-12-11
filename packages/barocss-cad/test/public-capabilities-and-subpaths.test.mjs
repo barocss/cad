@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { evaluateCadPart, outputOf } from '../dist/index.js';
 import * as apiSubpath from '../dist/api/index.js';
+import * as assemblySubpath from '../dist/assembly/index.js';
 import * as brepSubpath from '../dist/brep/index.js';
 import * as ioSubpath from '../dist/io/index.js';
 import * as meshSubpath from '../dist/mesh/index.js';
@@ -11,10 +12,18 @@ import * as workerSubpath from '../dist/worker/index.js';
 
 test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './io', './mesh', './plugin', './worker']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './io', './mesh', './plugin', './worker']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './worker']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './worker']);
 
   assert.equal(typeof apiSubpath.part, 'function');
+  assert.equal(typeof assemblySubpath.createAssembly, 'function');
+  assert.equal(typeof assemblySubpath.solveAssembly, 'function');
+  assert.equal(typeof assemblySubpath.checkAssemblyInterference, 'function');
+  assert.equal(typeof assemblySubpath.measureMinClearance, 'function');
+  assert.equal(typeof assemblySubpath.generateAssemblyBom, 'function');
+  assert.equal(typeof assemblySubpath.computeExplodedTransforms, 'function');
+  assert.equal(typeof assemblySubpath.exportSolvedAssemblyStep, 'function');
+  assert.equal(typeof assemblySubpath.importAssemblyFromStep, 'function');
   assert.equal(typeof pluginSubpath.definePartOperation, 'function');
   assert.equal(typeof pluginSubpath.PartOperationRegistry.register, 'function');
   assert.equal(typeof pluginSubpath.kernelDiagnosticOf, 'function');
