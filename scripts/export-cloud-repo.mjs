@@ -27,7 +27,24 @@ dist/
 .DS_Store
 `;
 
-function buildCloudPackageJson(sdkVersion) {
+const CLOUD_SDK_PACKAGES = Object.freeze([
+  '@barocss/cad',
+  '@barocss/cad-projection',
+]);
+
+function buildCloudOverrides(baseUrl, sdkVersion) {
+  if (!baseUrl) return null;
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const overrides = {};
+  for (const name of CLOUD_SDK_PACKAGES) {
+    overrides[name] = `${cleanBase}/${name.replace(/^@/, '').replace(/\//g, '-')}-${sdkVersion}.tgz`;
+  }
+  return overrides;
+}
+
+function buildCloudPackageJson(sdkVersion, sdkTarballsBaseUrl) {
+  const overrides = buildCloudOverrides(sdkTarballsBaseUrl, sdkVersion);
+  const depSpec = name => (overrides ? overrides[name] : `^${sdkVersion}`);
   return {
     name: '@barocss/cad-cloud',
     version: sdkVersion,
@@ -40,9 +57,10 @@ function buildCloudPackageJson(sdkVersion) {
       test: 'node --test tests/handler.test.mjs',
     },
     dependencies: {
-      '@barocss/cad': `^${sdkVersion}`,
-      '@barocss/cad-projection': `^${sdkVersion}`,
+      '@barocss/cad': depSpec('@barocss/cad'),
+      '@barocss/cad-projection': depSpec('@barocss/cad-projection'),
     },
+    ...(overrides ? { pnpm: { overrides } } : {}),
   };
 }
 
@@ -255,7 +273,7 @@ export default {
 function buildCloudServerMjs() {
   return `#!/usr/bin/env node
 import { createServer } from 'node:http';
-import { createCloudCadHandler } from './handler.js';
+import { createCloudCadHandler } from './handler.ts';
 
 const port = Number(process.env.PORT ?? 8787);
 const apiKeys = process.env.CAD_CLOUD_API_KEYS
@@ -339,7 +357,98 @@ pnpm start
 `;
 }
 
-export function exportCloudRepo({ rootDir = ROOT, outDir, sdkVersion } = {}) {
+function buildCloudHandlerTestMjs() {
+  return `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCloudCadHandler } from '../src/handler.ts';
+
+const SAMPLE_DOC = Object.freeze({
+  format: 'barocss-cad-part',
+  version: 1,
+  units: 'mm',
+  parameters: {},
+  features: [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 10 },
+  ],
+});
+
+const SAMPLE_DXF = [
+  '0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1015', '9', '$INSUNITS', '70', '4', '0', 'ENDSEC',
+  '0', 'SECTION', '2', 'ENTITIES',
+  '0', 'LWPOLYLINE', '8', 'OUTER', '90', '4', '70', '1',
+  '10', '0', '20', '0', '10', '80', '20', '0', '10', '80', '20', '50', '10', '0', '20', '50',
+  '0', 'CIRCLE', '8', 'HOLES', '10', '40', '20', '25', '40', '10',
+  '0', 'ENDSEC', '0', 'EOF',
+].join('\\n');
+
+test('barocss/cad-cloud serves /health, auth guard, /v1/evaluate, /v1/drawing, /v1/dxf-to-step, and /v1/dfm-quote', async () => {
+  const handler = createCloudCadHandler({ apiKeys: new Set(['ci-key']) });
+  const headers = { authorization: 'Bearer ci-key', 'content-type': 'application/json' };
+
+  const health = await handler(new Request('https://api.barocss.com/health'));
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).ok, true);
+
+  const denied = await handler(
+    new Request('https://api.barocss.com/v1/evaluate', { method: 'POST', body: JSON.stringify({ document: SAMPLE_DOC }) }),
+  );
+  assert.equal(denied.status, 401);
+
+  const evalRes = await handler(
+    new Request('https://api.barocss.com/v1/evaluate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ document: SAMPLE_DOC, density: 2.7, name: 'CiPlate' }),
+    }),
+  );
+  assert.equal(evalRes.status, 200);
+  const evalJson = await evalRes.json();
+  assert.equal(evalJson.valid, true);
+  assert.equal(evalJson.volumeMm3, 24000);
+  assert.match(evalJson.step, /^ISO-10303-21;/);
+
+  const drawRes = await handler(
+    new Request('https://api.barocss.com/v1/drawing', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ document: SAMPLE_DOC }),
+    }),
+  );
+  assert.equal(drawRes.status, 200);
+  const drawJson = await drawRes.json();
+  assert.equal(drawJson.valid, true);
+  assert.match(drawJson.svg, /<svg[\\s>]/);
+
+  const dxfStepRes = await handler(
+    new Request('https://api.barocss.com/v1/dxf-to-step', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dxf: SAMPLE_DXF, thicknessMm: 6, name: 'CiBracket' }),
+    }),
+  );
+  assert.equal(dxfStepRes.status, 200);
+  const dxfStepJson = await dxfStepRes.json();
+  assert.equal(dxfStepJson.valid, true);
+  assert.equal(dxfStepJson.holeCount, 1);
+  assert.match(dxfStepJson.step, /^ISO-10303-21;/);
+
+  const quoteRes = await handler(
+    new Request('https://api.barocss.com/v1/dfm-quote', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dxf: SAMPLE_DXF, thicknessMm: 6, material: 'al6061', quantity: 5 }),
+    }),
+  );
+  assert.equal(quoteRes.status, 200);
+  const quoteJson = await quoteRes.json();
+  assert.equal(quoteJson.valid, true);
+  assert.ok(quoteJson.unitPriceUsd > 1);
+});
+`;
+}
+
+export function exportCloudRepo({ rootDir = ROOT, outDir, sdkVersion, sdkTarballsBaseUrl } = {}) {
   if (!outDir) throw new Error('exportCloudRepo requires an explicit outDir');
   const absOut = resolve(outDir);
   const cadPkg = JSON.parse(readFileSync(join(rootDir, 'packages/barocss-cad/package.json'), 'utf8'));
@@ -350,11 +459,17 @@ export function exportCloudRepo({ rootDir = ROOT, outDir, sdkVersion } = {}) {
 
   rmSync(absOut, { recursive: true, force: true });
   mkdirSync(join(absOut, 'src'), { recursive: true });
+  mkdirSync(join(absOut, 'tests'), { recursive: true });
   mkdirSync(join(absOut, '.github/workflows'), { recursive: true });
 
-  writeFileSync(join(absOut, 'package.json'), JSON.stringify(buildCloudPackageJson(resolvedVersion), null, 2) + '\n', 'utf8');
+  writeFileSync(
+    join(absOut, 'package.json'),
+    JSON.stringify(buildCloudPackageJson(resolvedVersion, sdkTarballsBaseUrl), null, 2) + '\n',
+    'utf8',
+  );
   writeFileSync(join(absOut, 'src/handler.ts'), buildCloudHandlerTs(), 'utf8');
   writeFileSync(join(absOut, 'src/server.mjs'), buildCloudServerMjs(), 'utf8');
+  writeFileSync(join(absOut, 'tests/handler.test.mjs'), buildCloudHandlerTestMjs(), 'utf8');
   writeFileSync(join(absOut, 'wrangler.toml'), buildWranglerToml(), 'utf8');
   writeFileSync(join(absOut, '.gitignore'), CLOUD_GITIGNORE, 'utf8');
   writeFileSync(join(absOut, 'README.md'), buildCloudReadme(resolvedVersion), 'utf8');
@@ -371,15 +486,17 @@ function main() {
   const args = process.argv.slice(2);
   const outIdx = args.indexOf('--out');
   const verIdx = args.indexOf('--sdk-version');
+  const urlIdx = args.indexOf('--sdk-tarballs-base-url');
   const outDir = outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : '';
   const sdkVersion = verIdx >= 0 && args[verIdx + 1] ? args[verIdx + 1] : undefined;
+  const sdkTarballsBaseUrl = urlIdx >= 0 && args[urlIdx + 1] ? args[urlIdx + 1] : undefined;
 
   if (!outDir) {
-    console.error('Usage: node scripts/export-cloud-repo.mjs --out <dir> [--sdk-version 0.1.0]');
+    console.error('Usage: node scripts/export-cloud-repo.mjs --out <dir> [--sdk-version 0.1.0] [--sdk-tarballs-base-url <url>]');
     process.exit(1);
   }
 
-  const receipt = exportCloudRepo({ rootDir: ROOT, outDir, sdkVersion });
+  const receipt = exportCloudRepo({ rootDir: ROOT, outDir, sdkVersion, sdkTarballsBaseUrl });
   console.log(JSON.stringify({ status: 'OK', ...receipt }, null, 2));
 }
 

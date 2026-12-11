@@ -75,12 +75,21 @@ jobs:
             pnpm --dir "$pkg" publish --access public --provenance --no-git-checks
           done
 
+      - name: Pack 11 MIT SDK release tarballs for GitHub Release attachment
+        run: |
+          mkdir -p release-tarballs
+          for pkg in packages/barocss-cad packages/barocss-cad-frames packages/barocss-cad-sheet packages/barocss-cad-parts packages/barocss-cad-cae packages/barocss-cad-interop packages/barocss-cad-projection packages/barocss-physics packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+            pnpm --dir "$pkg" pack --pack-destination "$PWD/release-tarballs"
+          done
+          ls -lh release-tarballs/*.tgz
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.notes.outputs.tag }}
           name: barocss/cad ${{ steps.notes.outputs.tag }}
           body_path: RELEASE_NOTES.md
+          files: release-tarballs/*.tgz
           generate_release_notes: false
 
       - name: Notify downstream repositories (repository_dispatch)
