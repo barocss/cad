@@ -674,6 +674,9 @@ export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackC
 /** R11b (O1): an ASCII DXF writer (AC1015, with an R12 option) for drawings, sketches and sections. */
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
 export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock, DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY, DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode } from './io/dxf-writer.js';
+/** ASCII DXF reader (R12 AC1009 and DXF 2000+ AC1015+) and 2D sketch/loop importer (#3224). */
+export { parseDxf, dxfToSketchCurves, decodeDxfText, dxfImportError, isDxfImportError, DXF_IMPORTER_VERSION } from './io/dxf-import.js';
+export type { DxfImportOptions, DxfImportWarning, DxfImportReport, DxfImportResult, DxfImportErrorCode, DxfSketchSegment, DxfSketchCurve, DxfSketchBounds, DxfSketchLoop, DxfSketchPath, DxfSketchProfile, DxfToSketchOptions, DxfSketchResult } from './io/dxf-import.js';
 // Sheet-metal & joinery runtime modules moved to `@barocss/cad-sheet` (#2821 Phase 2); pure type contracts remain exported here.
 export type {
   CornerOverlapMode, SheetPerforationPattern, SheetPerforationReport, SheetReport, SheetBendReport, SheetCurvedBendReport,
