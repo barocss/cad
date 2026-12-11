@@ -4,17 +4,17 @@
 // partially sheared out of a planar sheet-metal face, with an optional matching blind stamped
 // recess on the opposite sheet skin face (true volume-conserving half-shear) and an optional
 // lead-in chamfer on the protruding round dowel tip.
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
 import {
   frameAffine,
   type EnclosureFaceFrame,
   type EnclosureFail,
-} from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { revolveProfile } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { revolveProfile } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 
 export type SheetHalfShearShape = 'round' | 'obround';
 export type SheetHalfShearDirection = 'up' | 'down';

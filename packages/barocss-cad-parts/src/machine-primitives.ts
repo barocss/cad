@@ -1,14 +1,14 @@
 // Direct sketch-extrude and sketch-revolve B-rep builders for machine elements.
 // Mirrors part-model.ts's frame snapping and solid construction without depending on part/.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import { cross, dot, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { SideTags } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile, transformPrismatic } from '@barocss/cad/internal/part-kernel';
-import { revolveProfile } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import { cross, dot, scale, sub, unit } from '@barocss/cad/plugin';
+import type { SideTags } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile, transformPrismatic } from '@barocss/cad/plugin';
+import { revolveProfile } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 
 export interface MachineSketchPlane {
   readonly origin: readonly [number, number, number];

@@ -12,7 +12,7 @@ import {
   transformBrep,
   type Brep,
   type ProfileSegmentInput,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export interface PillowBlockSpec {
   readonly boreDiameter: number;

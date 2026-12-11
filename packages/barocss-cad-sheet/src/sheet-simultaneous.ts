@@ -1,11 +1,11 @@
 // Simultaneous Sheet Metal: Bend Tree and Unfold -> Flat Cut -> Refold (#2173 Part 5).
-import type { Point, ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry, type FaceGeometry } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import type { Point, ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry, type FaceGeometry } from '@barocss/cad/plugin';
+import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 const normalize = (v: Point): Point => { const l = len(v); return l > 0 ? scale(v, 1 / l) : [0, 0, 0]; };
 import { lookupBend, sheetMetalError, type BendTable, type BendTableUse, type SheetReport } from './sheet-metal.js';
 import { flatPattern, flatPatternError, type FlatBend } from './sheet-flat.js';

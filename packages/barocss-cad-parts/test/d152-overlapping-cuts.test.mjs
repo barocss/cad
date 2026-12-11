@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, curveEvaluator, curveDomain, checkOutput, outputOf } from '@barocss/cad';
-import { intersectSegments } from '@barocss/cad/internal/part-kernel';
+import { intersectSegments } from '@barocss/cad/plugin';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerCadPartsOperations } from '../src/registry.ts';

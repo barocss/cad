@@ -12,8 +12,8 @@
 // R12b.1b (D131): the rack's root fillet (`rootPolicy: 'filleted'`, generator spur-rack@1) — the basic rack's own,
 // radius ρ (0.38 m by default), tangent to the flank and the root line; in a helical rack's transverse section the
 // ellipse a = ρ / cos β along the rack, b = ρ across (the normal section's circle, cut at β), exact as a rational arc.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Curve } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Curve } from '@barocss/cad/plugin';
 import { gearError, inv, spurGearDimensions, extrudedProfile, safeId, lineCurve, exactProfile, teethNear, nearSegments, segmentsCross, segmentDistance, pointSegment, orient, type GearDiagnostic, type SpurGearSpec } from './gear.js';
 
 /** Version 0 of the rack's inputs (lengths in mm). */

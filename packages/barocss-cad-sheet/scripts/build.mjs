@@ -7,7 +7,7 @@ const config = JSON.parse(readFileSync(resolve(root, 'tsconfig.json'), 'utf8'));
 config.compilerOptions.rootDir = './src';
 config.compilerOptions.paths = {
   '@barocss/cad': ['../barocss-cad/dist/index.d.ts'],
-  '@barocss/cad/internal/part-kernel': ['../barocss-cad/dist/part/part-kernel.d.ts'],
+  '@barocss/cad/plugin': ['../barocss-cad/dist/plugin/index.d.ts'],
 };
 
 rmSync(resolve(root, 'dist'), { recursive: true, force: true });

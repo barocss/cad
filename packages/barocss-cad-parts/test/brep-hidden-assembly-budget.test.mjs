@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { evaluateCadPart, projectBrepHiddenLines } from '@barocss/cad';
-import { circleSilhouetteSupport } from '@barocss/cad/internal/part-kernel';
+import { circleSilhouetteSupport } from '@barocss/cad/plugin';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
 registerCadPartsOperations();

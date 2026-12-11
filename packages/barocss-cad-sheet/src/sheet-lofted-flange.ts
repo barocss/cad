@@ -2,19 +2,19 @@
 // Builds a constant-thickness sheet-metal transition solid bridging two separated closed planar
 // sketches (e.g. square-to-round HVAC duct, rectangle-to-circle hopper, tapered shroud) in either
 // press-brake `bent` (faceted) or smooth `formed` mode, with optional `seamGap` slit for rolling/braking.
-import { KernelError } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve, validateSurface } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import { geometryScaleMM, linearToleranceMM } from '@barocss/cad/internal/part-kernel';
+import { KernelError } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve, validateSurface } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
+import { geometryScaleMM, linearToleranceMM } from '@barocss/cad/plugin';
 import {
   buildBrep, checkBrep, lineCurve,
   type Brep, type BrepFaceInput,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
-} from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
 import type { BendTable, SheetReport } from './sheet-metal.js';
 
 export type LoftedFlangeForming = 'bent' | 'formed';

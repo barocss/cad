@@ -1,11 +1,11 @@
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { type AnalyticSurfaceDescriptor } from '@barocss/cad/internal/part-kernel';
-import { lineCurve, type Brep, type BrepFace, type BrepVertex } from '@barocss/cad/internal/part-kernel';
-import { pointInPolygon, regionArea, sampleRing, type CurveRegion2, type CurveSegment2, type XY } from '@barocss/cad/internal/part-kernel';
-import { baseName } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve } from '@barocss/cad/internal/part-kernel';
-import { dot, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Surface } from '@barocss/cad/internal/part-kernel';
+import { faceGeometry } from '@barocss/cad/plugin';
+import { type AnalyticSurfaceDescriptor } from '@barocss/cad/plugin';
+import { lineCurve, type Brep, type BrepFace, type BrepVertex } from '@barocss/cad/plugin';
+import { pointInPolygon, regionArea, sampleRing, type CurveRegion2, type CurveSegment2, type XY } from '@barocss/cad/plugin';
+import { baseName } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve } from '@barocss/cad/plugin';
+import { dot, scale, sub, unit } from '@barocss/cad/plugin';
+import type { Curve, Surface } from '@barocss/cad/plugin';
 import type { SheetPerforationPattern, SheetPerforationReport, SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,

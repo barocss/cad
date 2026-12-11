@@ -1,9 +1,9 @@
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import type { Brep, BrepFace } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+import { faceGeometry } from '@barocss/cad/plugin';
+import type { Brep, BrepFace } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 import type { SheetBendReport, SheetReport } from './sheet-metal.js';
-import type { XY } from '@barocss/cad/internal/part-kernel';
+import type { XY } from '@barocss/cad/plugin';
 
 const baseName = (s: string): string => s.split('/')[0];
 

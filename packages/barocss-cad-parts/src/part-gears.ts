@@ -6,8 +6,8 @@ import { type InternalGearSpec, type PlacedInternalGear, internalGear, internalG
 import { type PlacedThroatedWheel, type ThroatedWheelSpec, throatedWormPlacement, throatedWormWheel } from './gear-worm-wheel.js';
 import { type SpurRackSpec, spurRack } from './gear-rack.js';
 import { type WormSpec, wormMatrix, wormPlacement, worm as wormSolid } from './gear-worm.js';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { BevelGearPlacement, CadPartDim, CadPartErrorCode, CadPartPoint2, GearPlacement, RackPlacement, WormPlacement, CadPartFeature, Result, Tools, PartHelpers } from '@barocss/cad/internal/part-kernel';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { BevelGearPlacement, CadPartDim, CadPartErrorCode, CadPartPoint2, GearPlacement, RackPlacement, WormPlacement, CadPartFeature, Result, Tools, PartHelpers } from '@barocss/cad/plugin';
 
 /** Gear diagnostics as the part model's codes (the gear's own code kept in the message). */
 const GEAR_CODES: Record<GearDiagnosticCode, CadPartErrorCode> = { INVALID_INPUT: 'INPUT', UNSUPPORTED_PROFILE_SHIFT: 'CAPABILITY', UNSUPPORTED_GEAR_KIND: 'CAPABILITY', PROFILE_BUDGET_EXCEEDED: 'CAPABILITY', SELF_INTERSECTION: 'GEOMETRY', ROOT_TRANSITION_UNVALIDATED: 'GEOMETRY', BORE_INTERSECTION: 'GEOMETRY', MATE_INCOMPATIBLE: 'INPUT', UNDERCUT: 'GEOMETRY', INVOLUTE_INTERFERENCE: 'GEOMETRY', TROCHOID_INTERFERENCE: 'GEOMETRY', TRIMMING_INTERFERENCE: 'GEOMETRY', RIM_INTERSECTION: 'GEOMETRY', IDEAL_MODEL: 'GEOMETRY' };

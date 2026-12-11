@@ -1,14 +1,14 @@
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '@barocss/cad/internal/part-kernel';
-import { checkBrep } from '@barocss/cad/internal/part-kernel';
-import type { BrepMesh } from '@barocss/cad/internal/part-kernel';
-import type { BrepAffine } from '@barocss/cad/internal/part-kernel';
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import type { TriangleBvh } from '@barocss/cad/internal/part-kernel';
-import { prismaticFromProfile, type PrismaticSolid } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '@barocss/cad/plugin';
+import { checkBrep } from '@barocss/cad/plugin';
+import type { BrepMesh } from '@barocss/cad/plugin';
+import type { BrepAffine } from '@barocss/cad/plugin';
+import { faceGeometry } from '@barocss/cad/plugin';
+import type { TriangleBvh } from '@barocss/cad/plugin';
+import { prismaticFromProfile, type PrismaticSolid } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dist, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
 
 export type JoineryErrorCategory = 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY';
 export type JoineryFail = (code: JoineryErrorCategory, detail: string) => never;

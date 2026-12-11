@@ -17,17 +17,17 @@
 //   when there is none at the shaft's located side.
 // - Fits (R12c.2): the shaft's class at d and the housing's at D from the user's fit tables (a class they lack is
 //   SEAT_FIT), against the rings' deviations from the row when it gives them: the clearance (bore − shaft, housing − OD).
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { brepMassProperties } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry } from '@barocss/cad/plugin';
+import { brepMassProperties } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
 import { revolveSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
-import { evaluateCurve, curveDomain } from '@barocss/cad/internal/part-kernel';
+import { evaluateCurve, curveDomain } from '@barocss/cad/plugin';
 import { lookupFit, FitError, type FitLimit, type FitTable } from './fits.js';
 import type { PlacedShaft } from './shaft-parts.js';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { dot } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import { dot } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type BearingCode = 'INVALID_INPUT' | 'SEAT_ABUTMENT' | 'SEAT_FIT';
 /** This module's refusal (R7.3a batch 2: the BearingError class folded, D279): a BarocssError, `details.source` 'bearing'. */

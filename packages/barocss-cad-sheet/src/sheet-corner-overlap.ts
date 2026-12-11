@@ -1,10 +1,10 @@
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import type { Brep, BrepFace } from '@barocss/cad/internal/part-kernel';
-import type { BrepAffine } from '@barocss/cad/internal/part-kernel';
-import { baseName } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+import { faceGeometry } from '@barocss/cad/plugin';
+import type { Brep, BrepFace } from '@barocss/cad/plugin';
+import type { BrepAffine } from '@barocss/cad/plugin';
+import { baseName } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
 import type { CornerOverlapMode, SheetBendReport, SheetReport } from './sheet-metal.js';
 
 export interface CornerOverlapInput {

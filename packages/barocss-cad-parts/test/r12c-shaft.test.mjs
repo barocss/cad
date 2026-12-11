@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, brepMassProperties, evaluateCadPart, exportStep, importStep, outputOf } from '@barocss/cad';
 import { shaftSolid, isShaftError } from '../src/index.ts';
-import { brepBounds } from '@barocss/cad/internal/part-kernel';
+import { brepBounds } from '@barocss/cad/plugin';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
 registerCadPartsOperations();

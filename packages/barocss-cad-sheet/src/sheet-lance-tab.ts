@@ -15,7 +15,7 @@ import {
   type Point,
   type ProfileSegmentInput,
   type XY,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export type SheetLanceTabDirection = 'up' | 'down';
 

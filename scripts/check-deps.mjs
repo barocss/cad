@@ -48,6 +48,7 @@ const PACKAGES = {
       part: 4,
       api: 5,
       worker: 5,
+      plugin: 5,
     },
   },
   '@barocss/cad-model': {

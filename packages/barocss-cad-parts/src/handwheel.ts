@@ -3,12 +3,12 @@
 // Builds an exact watertight analytical B-rep handwheel combining a chamfered circular rim,
 // 2–6 equally spaced radial spokes, a central coaxial mounting hub with optional keyed shaft bore,
 // and an optional tapered revolving crank handle on the rim.
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { revolveProfile } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { revolveProfile } from '@barocss/cad/plugin';
 
 export interface HandwheelSpec {
   readonly outerDiameter: number;

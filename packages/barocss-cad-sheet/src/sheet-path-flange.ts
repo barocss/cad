@@ -5,15 +5,15 @@ import {
   curveDomain,
   evaluateCurve,
   validateCurve,
-} from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/internal/part-kernel';
-import type { Brep, BrepEdge, BrepFace } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
-import type { AnalyticSurfaceDescriptor } from '@barocss/cad/internal/part-kernel';
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { circleOf } from '@barocss/cad/internal/part-kernel';
-import { prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
+import type { Brep, BrepEdge, BrepFace } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
+import type { AnalyticSurfaceDescriptor } from '@barocss/cad/plugin';
+import { faceGeometry } from '@barocss/cad/plugin';
+import { circleOf } from '@barocss/cad/plugin';
+import { prismaticFromProfile } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
 import {
   bendAllowance,
   bendDeduction,
@@ -829,7 +829,7 @@ export interface SheetPathFlangeInput {
   readonly targetBrep?: Brep;
   readonly targetSheet?: SheetReport;
   readonly edges?: readonly string[];
-  readonly trimWithCutter?: (cutter: import('@barocss/cad/internal/part-kernel').PrismaticSolid, frame: Frame3D, setback: number) => Brep;
+  readonly trimWithCutter?: (cutter: import('@barocss/cad/plugin').PrismaticSolid, frame: Frame3D, setback: number) => Brep;
   readonly width?: number;
   readonly height: number;
   readonly angleDeg: number;

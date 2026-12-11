@@ -11,9 +11,9 @@ import { buildSheetBridgeLance } from './sheet-bridge-lance.js';
 import { buildSheetExtrudedHole } from './sheet-extruded-hole.js';
 import { buildSheetCardGuideTools, type SheetCardGuideStyle } from './sheet-card-guide.js';
 import { buildSheetKnockoutTools } from './sheet-knockout.js';
-import { resolveEnclosureFaceFrame } from '@barocss/cad/internal/part-kernel';
-import { booleanPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
+import { resolveEnclosureFaceFrame } from '@barocss/cad/plugin';
+import { booleanPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
 import { buildSheetDimple, type SheetDimpleShape } from './sheet-dimple.js';
 import { buildSheetConvert } from './sheet-convert.js';
 import { planSheetGusset, type SheetGussetProfile } from './sheet-gusset.js';
@@ -23,17 +23,17 @@ import {
   buildSheetLoftedFlange, SheetLoftedFlangeError,
   type LoftedFlangeForming, type LoftedFlangeSide,
 } from './sheet-lofted-flange.js';
-import { sketchToWorldCurves } from '@barocss/cad/internal/part-kernel';
+import { sketchToWorldCurves } from '@barocss/cad/plugin';
 import { buildSheetPerforate } from './sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from './sheet-path-utils.js';
-import type { CurveRegion2, CurveSegment2, XY } from '@barocss/cad/internal/part-kernel';
-import { type Point } from '@barocss/cad/internal/part-kernel';
-import { faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { type BrepAffine } from '@barocss/cad/internal/part-kernel';
-import { type ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
-import type { CadPartDim, CadPartPathSegment, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part, Frame } from '@barocss/cad/internal/part-kernel';
-import { affine, boolean, brepOf, exactVolume, faceVertices } from '@barocss/cad/internal/part-kernel';
+import type { CurveRegion2, CurveSegment2, XY } from '@barocss/cad/plugin';
+import { type Point } from '@barocss/cad/plugin';
+import { faceGeometry } from '@barocss/cad/plugin';
+import { type BrepAffine } from '@barocss/cad/plugin';
+import { type ProfileSegmentInput } from '@barocss/cad/plugin';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
+import type { CadPartDim, CadPartPathSegment, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part, Frame } from '@barocss/cad/plugin';
+import { affine, boolean, brepOf, exactVolume, faceVertices } from '@barocss/cad/plugin';
 
 const noSheet = '[NOT_A_SHEET] the target is not sheet metal. Select a body with a retained sheet report.';
 

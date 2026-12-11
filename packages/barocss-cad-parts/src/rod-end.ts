@@ -14,7 +14,7 @@ import {
   type Brep,
   type ProfileSegmentInput,
   type XY,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export type RodEndShankStyle = 'male' | 'female';
 

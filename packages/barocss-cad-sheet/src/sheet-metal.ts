@@ -1,6 +1,6 @@
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 // R12 sheet metal (D115, D116). A sheet is T thick; a bend is a piece of a cylinder of inner radius R turned θ, its
 // neutral layer at R + K·T (K the K-factor, defined by the bend allowance below). These are the closed forms; real K

@@ -1,12 +1,12 @@
 // Shared frame-member placement and gusset geometry helpers used by both part-frame.ts and part-frame-beads.ts.
-import { add, dot, scale } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import type { SideTags } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput } from '@barocss/cad/internal/part-kernel';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import type { Part, Result, Solid, Tools } from '@barocss/cad/internal/part-kernel';
-import { moveAll } from '@barocss/cad/internal/part-kernel';
+import { add, dot, scale } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import type { SideTags } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput } from '@barocss/cad/plugin';
+import type { Point } from '@barocss/cad/plugin';
+import type { Part, Result, Solid, Tools } from '@barocss/cad/plugin';
+import { moveAll } from '@barocss/cad/plugin';
 
 export const MEMBER_MIN_MM = 1e-6;
 

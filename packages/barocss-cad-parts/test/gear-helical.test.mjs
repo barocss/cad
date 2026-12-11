@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { evaluateCadPart, evaluateSurface, checkBrep, brepMassProperties, exportStep, importStep, outputOf, transformBrep } from '@barocss/cad';
 import { spurRack, checkPlacedSpurRack, spurGear, spurGearDimensions, spurGearPairNominal, spurGearCenterDistance, checkSpurGearPair, checkSpurGearRack, checkPlacedSpurGears, isGearError } from '../src/index.ts';
-import { booleanAnalyticTraced } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalyticTraced } from '@barocss/cad/plugin';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
 registerCadPartsOperations();

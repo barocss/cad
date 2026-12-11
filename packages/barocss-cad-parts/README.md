@@ -89,7 +89,7 @@ const standoff = buildHexStandoff({ id: 'so', style: 'male-female', acrossFlats:
 ```
 @barocss/cad              (Core B-rep / NURBS / Boolean / Thread kernel + PartOperationRegistry)
    ▲
-   │  depends on (@barocss/cad + @barocss/cad/internal/part-kernel)
+   │  depends on (@barocss/cad + @barocss/cad/plugin)
    │
 @barocss/cad-parts        (Gears, drives, shafts, bearings, springs, cams, hardware, ISO fits)
 ```

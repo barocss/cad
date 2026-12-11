@@ -13,13 +13,13 @@
 // nominal and stretched; fill πCS'²/4 over w·h; at the fit's extremes when the seal and the groove have classes (R12c.2),
 // the depth's range and so the squeeze's. Errors GLAND_DIMENSIONS: no depth, squeeze ≤ 0, fill ≥ 100 %, the groove through
 // the part's wall or off its face. Warnings SQUEEZE_RANGE, FILL_RANGE, STRETCH_RANGE against the ranges.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic, faceGeometry } from '@barocss/cad/internal/part-kernel';
-import { transformBrep, type BrepAffine } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { booleanAnalytic, faceGeometry } from '@barocss/cad/plugin';
+import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
 import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
 import { lookupFit, FitError, type FitTable } from './fits.js';
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type GlandCode = 'INVALID_INPUT' | 'GLAND_DIMENSIONS' | 'SQUEEZE_RANGE' | 'FILL_RANGE' | 'STRETCH_RANGE';
 /** This module's refusal (R7.3a batch 2: the GlandError class folded, D279): a BarocssError, `details.source` 'gland'. */

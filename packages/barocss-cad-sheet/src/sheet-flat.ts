@@ -1,11 +1,11 @@
-import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface, XY } from '@barocss/cad/internal/part-kernel';
-import { curveDomain, evaluateCurve, surfaceDomain } from '@barocss/cad/internal/part-kernel';
-import { evaluateCurveD1, evaluateSurfaceD1 } from '@barocss/cad/internal/part-kernel';
-import { faceGeometry, type FaceGeometry } from '@barocss/cad/internal/part-kernel';
-import { tessellateBrep } from '@barocss/cad/internal/part-kernel';
-import { brepMassProperties } from '@barocss/cad/internal/part-kernel';
-import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/internal/part-kernel';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface, XY } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve, surfaceDomain } from '@barocss/cad/plugin';
+import { evaluateCurveD1, evaluateSurfaceD1 } from '@barocss/cad/plugin';
+import { faceGeometry, type FaceGeometry } from '@barocss/cad/plugin';
+import { tessellateBrep } from '@barocss/cad/plugin';
+import { brepMassProperties } from '@barocss/cad/plugin';
+import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/plugin';
 import { lookupBend, type BendTable, type BendTableUse, type SheetBendReport, type SheetCurvedBendReport, type SheetFormFeature } from './sheet-metal.js';
 import {
   augmentFlatPatternDxf,
@@ -16,8 +16,8 @@ import {
   type PlanarDevTransform,
 } from './sheet-flat-extensions.js';
 export type { FlatFormFeature } from './sheet-flat-extensions.js';
-import { add, cross, dot, len, scale as scl, sub } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale as scl, sub } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 // R12.2 (D117): a sheet-metal body's flat pattern, from its B-rep and the sheet's thickness T and K-factor alone (D115).
 // The skin — the faces joined to a fixed planar face across smooth edges — is developed onto that face's plane: planes

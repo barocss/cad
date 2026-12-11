@@ -14,7 +14,7 @@ import {
   transformBrep,
   type Brep,
   type ProfileSegmentInput,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export type FrameCornerBracketGussetStyle = 'twin-side' | 'center' | 'none';
 

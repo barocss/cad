@@ -20,11 +20,11 @@
 //   at each end along the cutter's circle (radius R_c > t1, its centre R − t1 + R_c from the axis), the seat at the
 //   surface longer by 2√(R_c² − (R_c − t1)²).
 // - A cross hole { diameter, at (z), angle (degrees about the axis from +X, default 90) } runs through the shaft.
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
 import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type ShaftDiagnosticCode = 'INVALID_INPUT' | 'SHAFT_STEPS' | 'KEYSEAT_DIMENSIONS' | 'GROOVE_DIMENSIONS' | 'HOLE_DIMENSIONS';
 /** This module's refusal (R7.3a batch 2: the ShaftError class folded, D279): a BarocssError, `details.source` 'shaft'. */

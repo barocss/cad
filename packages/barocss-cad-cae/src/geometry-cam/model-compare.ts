@@ -6,7 +6,7 @@ import type { Brep } from '@barocss/cad';
 import { tessellateBrep, type BrepMesh } from '@barocss/cad';
 import { brepMassProperties, brepSurfaceArea } from '@barocss/cad';
 import { nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { cross, len, sub } from '@barocss/cad/internal/part-kernel';
+import { cross, len, sub } from '@barocss/cad/plugin';
 
 export type FaceDiffStatusA = 'unchanged' | 'modified' | 'removed';
 export type FaceDiffStatusB = 'unchanged' | 'modified' | 'added';

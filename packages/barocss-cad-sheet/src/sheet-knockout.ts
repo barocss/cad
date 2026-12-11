@@ -2,23 +2,23 @@
 //
 // Cuts analytical circular arc kerf slots leaving 2, 3, or 4 retaining micro-tabs around a primary
 // knockout diameter (e.g. M20 / M25 conduit), with optional staggered dual-size concentric outer ring.
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
 import {
   segReverse,
   type CurveRegion2,
   type CurveSegment2,
   type XY,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import {
   frameAffine,
   type EnclosureFaceFrame,
   type EnclosureFail,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import {
   brepFromPrismatic,
   type PrismaticSolid,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 
 export interface SheetKnockoutParams {
   readonly center: XY;

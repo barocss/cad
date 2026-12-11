@@ -1,8 +1,8 @@
 // SolidWorks Simulation Beam Studies / Autodesk Inventor Frame Analysis / ANSYS Beam188 (#2289 Item 1):
 // Exact 3D Direct Stiffness Method (DSM) solver for 6-DOF/node Euler-Bernoulli Space Frames & 3-DOF Space Trusses.
 // Consistent MM-N-MPa unit system: coords (mm), forces (N), moments (N*mm), E/G/stress (MPa = N/mm^2).
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import { cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import { cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface BeamSectionProperties {
   /** Cross-sectional area A (mm^2). */

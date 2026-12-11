@@ -8,10 +8,10 @@
 // depth 2.25 m), its spaces the space gear's teeth exactly. The space gear's profile, turned by −π/z so the ring's tooth
 // 1 stands on +X, is the ring's hole, clockwise, inside a plain rim; a helical ring's hole turns along its helix (the
 // same hand as its space gear; an internal pair is of one hand).
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Curve } from '@barocss/cad/internal/part-kernel';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Curve } from '@barocss/cad/plugin';
 import { gearError, isGearError, inv, spurGearDimensions, spurGearProfile, extrudedProfile, helixTwist, arcCurve, reversed, safeId, exactProfile, segmentsCross, pointSegment, orient, flankPoles, flankDeviation, bezierKnots, envelopeBreaks, envelopePoles, envelopeDeviation, type Envelope, type GearDiagnostic, type SpurGearSpec, type SpurGearReport } from './gear.js';
-import type { Point } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
 
 /** Version 0 of the internal gear's inputs (lengths in mm). */
 export interface InternalGearSpec {

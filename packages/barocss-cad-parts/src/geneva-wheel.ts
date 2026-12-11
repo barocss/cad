@@ -3,10 +3,10 @@
 // Builds an exact watertight analytical B-rep Geneva wheel using radial straight-flanked drive slots
 // with semicircular slot bottoms, outer cylindrical rim arcs, exact concave locking-disc crescents,
 // an optional coaxial mounting hub, and an optional keyed shaft bore.
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { checkBrep, type Brep } from '@barocss/cad/internal/part-kernel';
-import type { ProfileSegmentInput, XY } from '@barocss/cad/internal/part-kernel';
-import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/internal/part-kernel';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { checkBrep, type Brep } from '@barocss/cad/plugin';
+import type { ProfileSegmentInput, XY } from '@barocss/cad/plugin';
+import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
 
 export interface GenevaWheelSpec {
   readonly slotCount: number;

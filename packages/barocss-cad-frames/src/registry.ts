@@ -2,7 +2,7 @@
 import {
   registerFrameEndpointBeadHooks,
   registerKernelPartOperation,
-} from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
 import {
   endpointContext,
   frameOperation,

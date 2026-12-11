@@ -3,8 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { brepFromPrismatic, checkBrep, evaluateCadPart, faceGeometry, massPropertiesOf, mergeBreps, projectBrepHiddenLines, prismaticExtrude, transformBrep } from '@barocss/cad';
-import { convexCylinderRimSupport } from '@barocss/cad/internal/part-kernel';
-import { circleOf } from '@barocss/cad/internal/part-kernel';
+import { convexCylinderRimSupport } from '@barocss/cad/plugin';
+import { circleOf } from '@barocss/cad/plugin';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
 registerCadPartsOperations();

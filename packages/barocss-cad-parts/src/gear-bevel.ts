@@ -27,11 +27,11 @@
 // no crowning, no machine settings — not a face-milled or face-hobbed tooth. The faces are the sections swept by
 // R e^{iφ(R)}, a cubic Hermite fit along the cone distance (exact at its knots, its deviation measured), as a helical
 // gear's twist.
-import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/internal/part-kernel';
-import { assignBrepEdgeNames } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
+import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/plugin';
+import { assignBrepEdgeNames } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
 import { gearError, arcCurve, reversed, safeId, segmentsCross, orient, pointSegment, bezierKnots, type GearDiagnostic } from './gear.js';
-import { cross as cross3, dot as dot3 } from '@barocss/cad/internal/part-kernel';
+import { cross as cross3, dot as dot3 } from '@barocss/cad/plugin';
 
 /** Version 0 of the straight bevel gear's inputs (lengths in mm, at the heel). */
 export interface BevelGearSpec {

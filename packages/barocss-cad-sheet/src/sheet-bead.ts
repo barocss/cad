@@ -2,11 +2,11 @@
 // Presses a formed hollow/embossed stiffening bead of constant wall thickness along an open or closed
 // path of lines and tangent arcs (or sharp-cornered polyline/polygon) onto a planar sheet skin face,
 // supporting `rounded`, `lance`, and `flat` end conditions and strict-valid B-rep topology.
-import { validateCurve } from '@barocss/cad/internal/part-kernel';
-import { add, dot, scale, unit } from '@barocss/cad/internal/part-kernel';
-import type { Brep } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
+import { validateCurve } from '@barocss/cad/plugin';
+import { add, dot, scale, unit } from '@barocss/cad/plugin';
+import type { Brep } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
 import type { SheetFormFeature, SheetFormSegment, SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,

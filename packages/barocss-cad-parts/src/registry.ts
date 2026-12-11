@@ -6,7 +6,7 @@ import {
   type CadPartPoint2,
   type PartOperationHandler,
 } from '@barocss/cad';
-import { registerKernelPartOperation } from '@barocss/cad/internal/part-kernel';
+import { registerKernelPartOperation } from '@barocss/cad/plugin';
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { buildHexStandoff, type HexStandoffStyle } from './hex-standoff.js';

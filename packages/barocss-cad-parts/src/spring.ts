@@ -22,13 +22,13 @@
 // disc is halved by that cut and the ground face runs about half a turn. A left-hand spring is the right-hand one
 // mirrored in the XZ plane. The rate needs the shear modulus G (an input: no default here; the studio prefills steel's
 // as a flagged estimate, the owner's decision). Faces `<id>.wire#k`, `.end0`, `.end1` (the discs), `.ground0/1`.
-import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/internal/part-kernel';
-import { booleanAnalytic } from '@barocss/cad/internal/part-kernel';
-import { transformBrep } from '@barocss/cad/internal/part-kernel';
-import { glueAtSharedFace } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point, Surface } from '@barocss/cad/internal/part-kernel';
-import { add as vAdd, cross as vCross, dot as vDot, scale as vScl, sub as vSub } from '@barocss/cad/internal/part-kernel';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/internal/part-kernel';
+import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/plugin';
+import { booleanAnalytic } from '@barocss/cad/plugin';
+import { transformBrep } from '@barocss/cad/plugin';
+import { glueAtSharedFace } from '@barocss/cad/plugin';
+import type { Curve, Point, Surface } from '@barocss/cad/plugin';
+import { add as vAdd, cross as vCross, dot as vDot, scale as vScl, sub as vSub } from '@barocss/cad/plugin';
+import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type SpringDiagnosticCode = 'INVALID_INPUT' | 'SELF_INTERSECTION' | 'COILS_OVERLAP' | 'PROFILE_BUDGET_EXCEEDED' | 'UNSUPPORTED_SPRING_KIND' | 'LEG_OVERLAP';
 export interface SpringDiagnostic { readonly code: SpringDiagnosticCode; readonly severity: 'error' | 'warning'; readonly message: string }

@@ -2,10 +2,10 @@
 // Forms one or a linear stack of constant-thickness directional ventilation louvers on any planar
 // sheet skin face via exact analytical B-rep topological surgery, yielding a strict watertight
 // manifold solid (`checkBrep({ strict: true })`) with a real see-through front mouth.
-import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import { add, cross, scale, unit } from '@barocss/cad/internal/part-kernel';
-import type { Curve, Point } from '@barocss/cad/internal/part-kernel';
+import { lineCurve as coreLineCurve, type Brep } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import { add, cross, scale, unit } from '@barocss/cad/plugin';
+import type { Curve, Point } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,
@@ -156,9 +156,9 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
   const addedFaces: {
     readonly id: string;
     readonly name?: string;
-    readonly surface: import('@barocss/cad/internal/part-kernel').Surface;
+    readonly surface: import('@barocss/cad/plugin').Surface;
     readonly sense: 'forward' | 'reversed';
-    readonly analytic: import('@barocss/cad/internal/part-kernel').AnalyticSurfaceDescriptor;
+    readonly analytic: import('@barocss/cad/plugin').AnalyticSurfaceDescriptor;
     readonly loops: readonly { readonly kind: 'outer' | 'inner'; readonly uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed' }[] }[];
   }[] = [];
 

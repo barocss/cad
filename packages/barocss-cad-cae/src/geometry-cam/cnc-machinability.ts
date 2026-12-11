@@ -6,7 +6,7 @@ import type { Brep, BrepFace } from '@barocss/cad';
 import { tessellateBrep, type BrepMesh } from '@barocss/cad';
 import { brepMassProperties } from '@barocss/cad';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
-import { add, cross, dot, len, scale, sub } from '@barocss/cad/internal/part-kernel';
+import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export type CncFeatureKind = 'through-hole' | 'blind-hole' | 'closed-pocket' | 'open-pocket';
 

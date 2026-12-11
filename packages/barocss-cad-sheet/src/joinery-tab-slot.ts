@@ -1,7 +1,7 @@
-import type { Point } from '@barocss/cad/internal/part-kernel';
-import type { XY } from '@barocss/cad/internal/part-kernel';
-import type { Brep, BrepFace } from '@barocss/cad/internal/part-kernel';
-import { curve2, curve3 } from '@barocss/cad/internal/part-kernel';
+import type { Point } from '@barocss/cad/plugin';
+import type { XY } from '@barocss/cad/plugin';
+import type { Brep, BrepFace } from '@barocss/cad/plugin';
+import { curve2, curve3 } from '@barocss/cad/plugin';
 import {
   intersectSegments,
   locateInRegion,
@@ -12,10 +12,10 @@ import {
   segStart,
   type CurveRegion2,
   type CurveSegment2,
-} from '@barocss/cad/internal/part-kernel';
-import { tessellateBrep } from '@barocss/cad/internal/part-kernel';
-import { rayHit, triangleBvh } from '@barocss/cad/internal/part-kernel';
-import { booleanTolerancesMM, geometryScaleMM } from '@barocss/cad/internal/part-kernel';
+} from '@barocss/cad/plugin';
+import { tessellateBrep } from '@barocss/cad/plugin';
+import { rayHit, triangleBvh } from '@barocss/cad/plugin';
+import { booleanTolerancesMM, geometryScaleMM } from '@barocss/cad/plugin';
 import {
   JOINERY_OVERSHOOT,
   add,
