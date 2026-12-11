@@ -2,7 +2,7 @@
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
 import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
-import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { erodeSection } from '../features/section-offset.js';
@@ -445,7 +445,7 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
   // A mesh body (facet faces): its cavity its triangles offset in, the wall it achieves measured (R11.3, D114).
   const s = part.solid;
   if (s.kind === 'brep' && s.brep.faces.length && s.brep.faces.every(isFacetFace)) {
-    if (open.length) fail('CAPABILITY', `opening a face of a mesh body (${open.join(', ')}) is not supported yet: shell it closed`);
+    if (open.length) fail('CAPABILITY', `opening a face of a mesh body (${open.join(', ')}) is not supported yet: shell it closed`, MESH_FACE_CONVERT_DIAGNOSTIC);
     if (s.brep.bodies.some(b => b.kind === 'sheet')) fail('CAPABILITY', 'a mesh sheet encloses nothing to shell: thicken it instead');
     const mesh = facetTriangles(s.brep);
     try {

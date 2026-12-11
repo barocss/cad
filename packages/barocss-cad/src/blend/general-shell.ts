@@ -17,6 +17,7 @@
 // Faces: planes bounded by lines and arcs (any region, holes included) and cylinders whose domain is a
 // rectangle (bounded by lines along the axis and circles across it). Others are refused by name.
 import { BrepError, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
@@ -140,7 +141,7 @@ export type ShellJoin = 'sharp' | 'arc';
 
 /** The shell of `body` with walls `t` thick, the faces named in `open` removed. */
 export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin = 'sharp'): Brep {
-  if (body.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'shell of a mesh body: faceted (mesh) faces are not supported yet');
+  if (body.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'shell of a mesh body: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   // (Every failure is a typed refusal: the refusals by name below as they are, any other — a profile, a Boolean that
   // cannot close the result — with its reason, D108.)
   try { return shellBody(body, t, open, id, join); }

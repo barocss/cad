@@ -882,7 +882,9 @@ export type CadPartFeature = Base & (
     /** Optional ISO metric tolerance class metadata (e.g. 'M8-6g', 'M8-6H'). */
     readonly toleranceClass?: string;
     /** Smooth unthreaded start offset from the start end face (mm >= 0). */
-    readonly startOffset?: CadPartDim }
+    readonly startOffset?: CadPartDim;
+    /** Radial flank clearance (mm >= 0, below pitch/4): shifts external bolt/rod flanks inward by -clearance and internal nut flanks outward by +clearance (default 0 for external, 0.04 for internal nuts). */
+    readonly clearance?: CadPartDim }
   /**
    * A body in several pieces (a cut right through it) as one part per piece, `id/0`, `id/1` … in the
    * order of its B-rep's bodies; refused for a body in one piece.

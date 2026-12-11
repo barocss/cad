@@ -27,6 +27,12 @@ export type KernelErrorDetails = Record<string, unknown> & {
   readonly diagnostic?: KernelDiagnostic;
 };
 
+/** Structured diagnostic attached whenever an exact B-rep operation rejects faceted mesh faces (#30632). */
+export const MESH_FACE_CONVERT_DIAGNOSTIC: KernelDiagnostic = Object.freeze({
+  diagnosticCode: 'FACETED_MESH_FACE',
+  recoveryHint: 'Convert the faceted mesh body to an exact B-rep with convert-mesh-to-cad before applying exact modeling operations.',
+});
+
 /** Runtime type guard for a structured `KernelDiagnostic` payload. */
 export function isKernelDiagnostic(value: unknown): value is KernelDiagnostic {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;

@@ -3,7 +3,7 @@
 // part-model's values through a function-level import. The dispatcher calls `finishOperation` for those kinds.
 import { type FilletReport } from '../blend/rolling-ball.js';
 import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep } from '../brep/brep-core.js';
-import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
@@ -175,7 +175,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   // tool (finishBrepEdges).
   const brep = brepOf(part, 'target'), byName = new Map(brep.edges.map(e => [e.name, e]));
   // (F0: a mesh body's region edges cannot be rounded yet; its names would not survive the planar path.)
-  if (brep.faces.some(isFacetFace)) fail('CAPABILITY', `${kind} on mesh faces is not supported yet (general fillet and chamfer arrive with R10)`);
+  if (brep.faces.some(isFacetFace)) fail('CAPABILITY', `${kind} on mesh faces is not supported yet (general fillet and chamfer arrive with R10)`, MESH_FACE_CONVERT_DIAGNOSTIC);
   const vertical: { x: number; y: number; z0: number; z1: number; name: string }[] = [], wedges: Brep['edges'][number][] = [], general: string[] = [];
   const loopFaceForEdge = new Map(brep.loops.map(l => [l.id, l.face]));
   const faceById = new Map(brep.faces.map(f => [f.id, f]));

@@ -7,9 +7,9 @@
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import type { Brep } from '../brep/brep-core.js';
 import { helicalThreadSolid } from './thread-helical.js';
-import { clearanceOf, isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
+import { isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
 
-export { clearanceOf, isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './thread-profile.js';
+export { clearanceOf, isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './thread-profile.js';
 
 export function threadSolid(req: ThreadSolidRequest): Brep {
   if ((req.form ?? 'helical') === 'helical') return helicalThreadSolid(req);
@@ -28,8 +28,9 @@ export function threadSolid(req: ThreadSolidRequest): Brep {
   if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
     throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
   }
-  // (A nut's thread leaves a little clearance on the bolt's.)
-  const clear = clearanceOf(req, nut), rMin = d / 2 - (5 * H) / 8 + clear;
+  // Internal threads/taps expand outward by +clearance; external rods/bolts shrink inward by -clearance.
+  const isInternal = nut || req.internal === true;
+  const clear = signedClearanceOf(req, isInternal), rMin = d / 2 - (5 * H) / 8 + clear;
   if (!(rMin > 1e-6 * d)) {
     throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
   }

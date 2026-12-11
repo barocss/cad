@@ -1,6 +1,7 @@
 // 3b (D361): the part model's face-fillet feature and its helpers (`analyticOf`, `restoreCorner`, `revolvedFillet`, `parallelFillet` and the
 // section geometry they share), moved out of part-model.ts's operation() as they were there. The dispatcher calls `faceFilletOperation`; part-model's values come through a function-level import.
 import { BrepError, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { prismaticFromProfile } from '../features/prismatic-solid.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { polynomialFaceFillet } from '../blend/polynomial-face-fillet.js';
@@ -28,7 +29,7 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
       // that meet, by every edge they share (F0); faces apart, with their corner restored first (F1).
       const built = (): Result => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a face fillet on mesh faces is not supported yet');
+        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a face fillet on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         const brep = brepOf(target[0], at), points = new Map(brep.vertices.map(v => [v.id, v.point])), edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
         // A plane and a cylinder square to it: the round revolved about the cylinder's axis.
         const groups = (names as string[]).map(name => brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name));
@@ -73,23 +74,39 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
         const sA = dot(A.n, dB), sB = dot(B.n, dA);
         if (!(Math.abs(sA) > 1e-9 && Math.sign(sA) === Math.sign(sB))) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A.name} and ${B.name} face neither into nor away from their corner`);
         const inside = sA > 0, a = r / Math.tan(theta / 2);
-        // Over the length both faces run beside the line.
+        // Over the length both faces run beside the line (supporting multiple disconnected collinear seams, #24567).
         const along = (S: typeof A) => S.rings.flat().map(x => dot(sub(x, C), t)), ta = along(A), tb = along(B), lo = Math.max(Math.min(...ta), Math.min(...tb)), hi = Math.min(Math.max(...ta), Math.max(...tb));
         if (!(hi - lo > tol)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A.name} and ${B.name} do not run side by side along their corner`);
-        // Tangency: each face holds its tangent line (a from the corner) over [lo, hi].
-        for (const [S, d] of [[A, dA], [B, dB]] as const) {
-          const p2 = (x: Point): [number, number] => [dot(sub(x, C), t), dot(sub(x, C), d)];
-          if (!lineInFace(S.rings.map(ring => ring.map(p2)), a, lo, hi, tol)) fail('GEOMETRY', `[FACE_FILLET_RADIUS] a ${r} mm round would not meet ${S.name} tangentially: the face stops before ${+a.toPrecision(9)} mm from the corner`);
+        const rings2A = A.rings.map(ring => ring.map((x): [number, number] => [dot(sub(x, C), t), dot(sub(x, C), dA)]));
+        const rings2B = B.rings.map(ring => ring.map((x): [number, number] => [dot(sub(x, C), t), dot(sub(x, C), dB)]));
+        const seamIntervals = intersectIntervals(
+          lineIntervalsInFace(rings2A, 0, lo, hi, tol),
+          lineIntervalsInFace(rings2B, 0, lo, hi, tol),
+          tol,
+        );
+        const spans: [number, number][] = seamIntervals.length >= 2 ? seamIntervals : [[lo, hi]];
+        // Tangency: each face holds its tangent line (a from the corner) over every seam span.
+        for (const [s0, s1] of spans) {
+          if (!lineInFace(rings2A, a, s0, s1, tol)) fail('GEOMETRY', `[FACE_FILLET_RADIUS] a ${r} mm round would not meet ${A.name} tangentially: the face stops before ${+a.toPrecision(9)} mm from the corner`);
+          if (!lineInFace(rings2B, a, s0, s1, tol)) fail('GEOMETRY', `[FACE_FILLET_RADIUS] a ${r} mm round would not meet ${B.name} tangentially: the face stops before ${+a.toPrecision(9)} mm from the corner`);
         }
-        // The round's section Q (corner, tangent point on A, the near arc, tangent point on B), laid along the line.
-        const X = dA, Y = unit(sub(dB, scale(dA, cos))), Z = cross(X, Y), flip = dot(Z, t) < 0, z0 = flip ? -hi : lo, z1 = flip ? -lo : hi;
+        // The round's section Q (corner, tangent point on A, the near arc, tangent point on B), laid along each seam span.
+        const X = dA, Y = unit(sub(dB, scale(dA, cos))), Z = cross(X, Y), flip = dot(Z, t) < 0;
         const outer: ProfileSegmentInput[] = [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [a, 0], center: [a, r], direction: 'cw' }, { kind: 'line', start: [a * cos, a * Math.sin(theta)] }];
         const m: BrepAffine['matrix'] = [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]];
-        const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag: at }) }, m, C, n => n === `${at}.side1` ? `${at}.round` : n);
-        const area = a * r - r * r * (Math.PI - theta) / 2, held = boolean(source, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(source), L = hi - lo;
-        const out = boolean(source, tool, inside ? 'union' : 'difference', at), change = exactVolume(out) - before, pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
-        const want = inside ? area * L - was : -was, close = Math.abs(change - want) <= 1e-7 * Math.max(before, area * L);
-        if (pieces !== 1 || !close || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A.name} and ${B.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
+        const area = a * r - r * r * (Math.PI - theta) / 2;
+        let out = source;
+        for (let k = 0; k < spans.length; k++) {
+          const [s0, s1] = spans[k], z0 = flip ? -s1 : s0, z1 = flip ? -s0 : s1, L = s1 - s0;
+          const tag = spans.length > 1 ? `${at}.s${k}` : at;
+          const roundName = k === 0 ? `${at}.round` : `${at}.round${k}`;
+          const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag }) }, m, C, n => n === `${tag}.side1` ? roundName : n);
+          const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
+          const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1;
+          const want = inside ? area * L - was : -was, close = Math.abs(change - want) <= 1e-7 * Math.max(before, area * L);
+          if (pieces !== 1 || !close || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A.name} and ${B.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
+          out = next;
+        }
         return one(out);
       };
       return () => {
@@ -410,6 +427,38 @@ export function loopMoments2(loop: readonly ProfileSegmentInput[]): { area: numb
   });
   return { area, moment };
 }
+/** Intersect two sorted lists of disjoint closed intervals `[a, b]`, keeping intervals wider than `tol`. */
+function intersectIntervals(a: readonly [number, number][], b: readonly [number, number][], tol: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < a.length; i++) {
+    for (let j = 0; j < b.length; j++) {
+      const s = Math.max(a[i][0], b[j][0]), e = Math.min(a[i][1], b[j][1]);
+      if (e - s > tol) out.push([s, e]);
+    }
+  }
+  return out;
+}
+
+/** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside the region bounded by these polylines. */
+function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
+  const segs: [XY2, XY2][] = lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
+  const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
+  const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
+  const xs = [x0, x1];
+  for (const [p, q] of segs) { if (Math.abs(p[1] - h) <= tol) xs.push(p[0]); if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); }
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const spans: [number, number][] = [];
+  for (let k = 1; k < cuts.length; k++) {
+    const a = cuts[k - 1], b = cuts[k];
+    if (!(b - a > tol)) continue;
+    if (inside((a + b) / 2, h)) {
+      if (spans.length && a - spans[spans.length - 1][1] <= tol) spans[spans.length - 1][1] = b;
+      else spans.push([a, b]);
+    }
+  }
+  return spans;
+}
+
 /** Whether the segment y = h, x in [x0, x1] lies inside the region bounded by these polylines (even-odd), its boundary included. */
 export function lineInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): boolean {
   const segs: [XY2, XY2][] = lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
@@ -452,41 +501,79 @@ export function parallelFillet(brep: Brep, source: Solid, A0: { name: string; fa
   const hs = bounds.map(b => b.flat().map(hOf)), lo = Math.max(...hs.map(h => Math.min(...h))), hi = Math.min(...hs.map(h => Math.max(...h)));
   const size = Math.max(1, r, ...curves.map(c => c.kind === 'circle' ? c.R + len2(c.c) : len2(c.p))), tol = 1e-9 * size;
   if (!(hi - lo > tol)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A0.name} and ${B0.name} do not run side by side`);
-  // Whether a face holds the line along the direction through a section point T, over [lo, hi].
-  const holds = (k: number, T: XY2) => {
-    const c = curves[k], lines = c.kind === 'line'
+  const soupLinesFor = (k: number, T: XY2) => {
+    const c = curves[k];
+    return c.kind === 'line'
       ? bounds[k].map(l => l.map(q => [hOf(q), cross2(c.n, sub2(to2(q), T))] as XY2))
       : bounds[k].map(l => l.map(q => { const w = sub2(to2(q), c.c), t = sub2(T, c.c); return [hOf(q), c.R * Math.atan2(cross2(t, w), t[0] * w[0] + t[1] * w[1])] as XY2; })).flatMap(l => {
         // (Split where the angle jumps round the back of the cylinder.)
         const parts: XY2[][] = [[]]; l.forEach((p, i) => { if (i && Math.abs(p[1] - l[i - 1][1]) > Math.PI * c.R) parts.push([]); parts[parts.length - 1].push(p); }); return parts.filter(x => x.length > 1);
       });
-    return lineInSoup(lines, 0, lo, hi, 1e-7 * size);
   };
+  const soupTol = 1e-7 * size;
   // The round's centre: the curves pushed off by r meet there, outward (inside corner) or inward (outside corner).
-  const found: { s: 1 | -1; X: XY2; tA: XY2; tB: XY2; C: XY2 }[] = [];
+  const found: { s: 1 | -1; X: XY2; tA: XY2; tB: XY2; C: XY2; spans: [number, number][] }[] = [];
   for (const s of [1, -1] as const) for (const X of meet2(offset2(curves[0], s * r), offset2(curves[1], s * r))) {
     const tA = foot2(curves[0], X), tB = foot2(curves[1], X), corners = meet2(curves[0], curves[1]).sort((p, q) => len2(sub2(p, X)) - len2(sub2(q, X)));
-    if (!corners.length || !holds(0, tA) || !holds(1, tB)) continue;
-    found.push({ s, X, tA, tB, C: corners[0] });
+    if (!corners.length) continue;
+    const C = corners[0];
+    const linesA = soupLinesFor(0, tA), linesB = soupLinesFor(1, tB);
+    const seamSpans = intersectIntervals(
+      lineIntervalsInSoup(soupLinesFor(0, C), 0, lo, hi, soupTol),
+      lineIntervalsInSoup(soupLinesFor(1, C), 0, lo, hi, soupTol),
+      soupTol,
+    );
+    const candidateSpans: [number, number][] = seamSpans.length >= 2 ? seamSpans : [[lo, hi]];
+    if (!candidateSpans.every(([s0, s1]) => lineInSoup(linesA, 0, s0, s1, soupTol) && lineInSoup(linesB, 0, s0, s1, soupTol))) continue;
+    found.push({ s, X, tA, tB, C, spans: candidateSpans });
   }
   if (!found.length) fail('GEOMETRY', `[FACE_FILLET_RADIUS] no ${r} mm round is tangent to both ${A0.name} and ${B0.name} where they run (or their surfaces do not meet)`);
   // Every corner the faces meet at is rounded, all inside or all outside; both kinds at once is no one corner's round.
   const corners = found.filter((f, k) => found.findIndex(g => len2(sub2(g.C, f.C)) <= 1e-9 * size) === k);
   if (corners.some(f => f.s !== corners[0].s)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A0.name} and ${B0.name} make an inside and an outside corner: a ${r} mm round fits both ways`);
-  const inside = corners[0].s > 0, L = hi - lo, m: BrepAffine['matrix'] = [e1[0], e2[0], d[0], e1[1], e2[1], d[1], e1[2], e2[2], d[2]];
+  const inside = corners[0].s > 0, m: BrepAffine['matrix'] = [e1[0], e2[0], d[0], e1[1], e2[1], d[1], e1[2], e2[2], d[2]];
   // Each section: corner → along the first face → the round's short arc → along the second face back to the corner.
   const along = (c: Section2, P: XY2, Q: XY2): ProfileSegmentInput => c.kind === 'line' ? { kind: 'line', start: P } : { kind: 'arc', start: P, center: c.c, direction: shortWay(P, Q, c.c) };
   let out = source;
-  corners.forEach(({ X, tA, tB, C }, k) => {
+  let roundIdx = 0;
+  corners.forEach(({ X, tA, tB, C, spans }, k) => {
     const outer: ProfileSegmentInput[] = [along(curves[0], C, tA), { kind: 'arc', start: tA, center: X, direction: shortWay(tA, tB, X) }, along(curves[1], tB, C)];
-    const area = Math.abs(loopArea2(outer)), tag = `${at}.q${k}`, name = k ? `${at}.round${k}` : `${at}.round`;
-    const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: L, from: lo, tag }) }, m, O, x => x === `${tag}.side1` ? name : x);
-    const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
-    const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1, want = inside ? area * L - was : -was;
-    if (pieces !== 1 || Math.abs(change - want) > 1e-7 * Math.max(before, area * L) || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A0.name} and ${B0.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
-    out = next;
+    const area = Math.abs(loopArea2(outer));
+    for (let si = 0; si < spans.length; si++) {
+      const [s0, s1] = spans[si], L = s1 - s0;
+      const tag = spans.length > 1 ? `${at}.q${k}_${si}` : `${at}.q${k}`;
+      const name = roundIdx ? `${at}.round${roundIdx}` : `${at}.round`;
+      roundIdx++;
+      const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: L, from: s0, tag }) }, m, O, x => x === `${tag}.side1` ? name : x);
+      const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
+      const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1, want = inside ? area * L - was : -was;
+      if (pieces !== 1 || Math.abs(change - want) > 1e-7 * Math.max(before, area * L) || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A0.name} and ${B0.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
+      out = next;
+    }
   });
   return out;
+}
+
+/** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside a planar face's rings. */
+function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
+  const onEdge = (x: number, y: number) => rings.some(ring => ring.some((p, k) => { const q = ring[(k + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
+    const s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
+  const inside = (x: number, y: number) => onEdge(x, y) || rings.reduce((n, ring) => n + ring.filter((p, k) => { const q = ring[(k + 1) % ring.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); }).length, 0) % 2 === 1;
+  const xs = [x0, x1];
+  for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
+    if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
+    if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const spans: [number, number][] = [];
+  for (let k = 1; k < cuts.length; k++) {
+    const a = cuts[k - 1], b = cuts[k];
+    if (!(b - a > tol)) continue;
+    if (inside((a + b) / 2, h)) {
+      if (spans.length && a - spans[spans.length - 1][1] <= tol) spans[spans.length - 1][1] = b;
+      else spans.push([a, b]);
+    }
+  }
+  return spans;
 }
 
 /**

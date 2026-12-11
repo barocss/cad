@@ -156,7 +156,11 @@ test('face thread: refused with the reason', () => {
   refused(sh({ diameter: 8 }), 'PARAMETER', /\[FACE_THREAD_SIZE\] a thread on a 6 mm shaft is M6, not M8/);
   refused(sh({ pitch: 4 }), 'PARAMETER', /\[FACE_THREAD_SIZE\] a 4 mm pitch is too coarse/);
   refused(sh({ end: 'x' }), 'INPUT', /end must be/);
-  refused(sh({ clearance: 0.04 }), 'INPUT', /the clearance goes in the hole/);
+  // External shaft clearance shrinks the thread flanks inward (valid for 3D-printable fits); out-of-range still refused:
+  const shCleared = outputOf(evaluateCadPart(doc(sh({ clearance: 0.04 }))), 'th');
+  assert.equal(checkBrep(shCleared.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(shCleared).volume < volume(sh({}), 'th'), 'shaft clearance shrinks thread volume');
+  refused(sh({ clearance: 0.25 }), 'INPUT', /clearance must be at least 0 and below a quarter of the pitch/);
   refused(on({ diameter: 6, clearance: 0.25 }), 'INPUT', /clearance must be at least 0 and below a quarter of the pitch/);
   // A key joined to the shaft where the thread goes: the face is no longer whole round.
   const keyed = [...shaft(), { id: 'ks', kind: 'sketch', profile: 'rectangle', min: [-1, 2.5], max: [1, 4] }, { id: 'ke', kind: 'extrude', sketch: 'ks', height: 8, from: 20 }, { id: 'u', kind: 'union', target: 'sh', tool: 'ke' }, { id: 'th', kind: 'face-thread', target: 'u', face: 'sh.side0', pitch: 1, length: 12 }];
