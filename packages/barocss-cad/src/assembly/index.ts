@@ -1,0 +1,112 @@
+// Parametric Assembly Constraint Solver SDK (`@barocss/cad/assembly`, M4.1).
+//
+// Provides:
+// - Ergonomic `createAssembly(name?)` / `Assembly` builder with nested subassemblies & 6 core mechanical mates
+// - Deterministic `SE(3)` assembly constraint solver (`solveAssembly`) with kinematic driving & limits
+// - Exact interference volume (`checkAssemblyInterference`) & minimum clearance (`measureMinClearance`)
+// - Hierarchical BOM (`generateAssemblyBom`: `indented` | `flat` | `per-parent`)
+// - Exploded-view transforms (`computeExplodedTransforms`) & STEP AP242 assembly export/import
+// - O(1) scoped anchor/face lookup (`createScopedAnchorIndex`, `lookupScopedAnchor`, `lookupScopedFace`)
+
+export {
+  Assembly,
+  createAssembly,
+  flattenAssembly,
+  composePoses,
+  eulerDegToQuat,
+  mat3ToQuat,
+  multiplyQuat,
+  normalizeRigidTransform,
+  poseToMatrix4Tuple,
+  quatToMat3,
+  type FlattenedAssemblyGraph,
+  type FlattenedAssemblyLeaf,
+} from './builder.js';
+
+export { solveAssembly } from './solver.js';
+
+export {
+  checkAssemblyInterference,
+  measureMinClearance,
+  generateAssemblyBom,
+  computeExplodedTransforms,
+  exportSolvedAssemblyStep,
+  importAssemblyFromStep,
+} from './analysis.js';
+
+export {
+  definePartAnchor,
+  deriveFaceAnchor,
+  deriveBboxAnchor,
+  createScopedAnchorIndex,
+  lookupScopedAnchor,
+  lookupScopedFace,
+  type AnchorMateOrientation,
+  type BboxAnchorSide,
+  type ClearanceOptions,
+  type ClearanceResult3D,
+  type DefinePartAnchorInput,
+  type DeriveFaceAnchorOptions,
+  type PartAnchor3D,
+  type PartAnchorKind,
+  type ScopedAssemblyAnchorIndex,
+} from '../analysis/assembly-anchors.js';
+
+export {
+  CadAssemblyDiagnosticCode,
+  CadAssemblyError,
+} from '../document/cad-assembly.js';
+
+export {
+  poseToMatrix4,
+  rotateVecByQuat,
+  transformDirByPose,
+  transformPointByPose,
+  type AssemblySolveStatus3D,
+  type Quat4,
+  type RigidPose3D,
+} from '../document/assembly-mate-solver.js';
+
+export {
+  type StepAssembly,
+  type StepAssemblyDefinition,
+  type StepAssemblyImportOptions,
+  type StepAssemblyOccurrence,
+  type StepPlacement,
+  type StepSchema,
+} from '../io/step-assembly.js';
+
+export type {
+  AssemblyBomMode,
+  AssemblyBomOptions,
+  AssemblyBomReport,
+  AssemblyBomRow,
+  AssemblyClearancePair,
+  AssemblyClearanceSummary,
+  AssemblyInterferenceOptions,
+  AssemblyInterferencePairDetail,
+  AssemblyInterferenceSummary,
+  AssemblyLike,
+  AssemblyLimitViolation,
+  AssemblyMate,
+  AssemblyMateKind,
+  AssemblyMateTarget,
+  AssemblyPartOptions,
+  AssemblyPartRecord,
+  AssemblySolveOptions,
+  AssemblySolveResult,
+  AssemblySubassemblyOptions,
+  AssemblySubassemblyRecord,
+  CoincidentMateSpec,
+  ConcentricMateSpec,
+  DistanceMateSpec,
+  ExplodedAssemblyResult,
+  ExplodedTransformOptions,
+  ExportSolvedAssemblyStepOptions,
+  Matrix4,
+  ResolvedAssemblyBody,
+  RevoluteMateSpec,
+  RigidMateSpec,
+  RigidTransformInput,
+  SliderMateSpec,
+} from './types.js';

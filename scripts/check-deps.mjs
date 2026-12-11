@@ -47,6 +47,7 @@ const PACKAGES = {
       internal: 3,
       part: 4,
       api: 5,
+      assembly: 5,
       worker: 5,
       plugin: 5,
     },
