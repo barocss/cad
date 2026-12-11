@@ -37,6 +37,18 @@ await build({
   logLevel: 'warning',
 });
 
+// Mark browser/hook React modules with Next.js App Router `'use client';` directive
+// while keeping headless JSX/DSL compilers (`index.js`, `dsl.js`) pure Server-Component safe.
+const CLIENT_MODULE_PATTERN = /^(?:sdk(?:-[a-z0-9-]+)?|viewer)\.js$/;
+for (const name of readdirSync(distDir)) {
+  if (!CLIENT_MODULE_PATTERN.test(name)) continue;
+  const outPath = resolve(distDir, name);
+  const code = readFileSync(outPath, 'utf8');
+  if (!code.startsWith("'use client';") && !code.startsWith('"use client";')) {
+    writeFileSync(outPath, `'use client';\n${code}`, 'utf8');
+  }
+}
+
 const errors = [];
 for (const name of sourceFiles) {
   const filePath = resolve(srcDir, name);
