@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { encodeCadPreviewGlb } from '@barocss/cad-interop';
-import { parseBaroCadUniformCurveSource } from '@barocss/cad-interop/native-uniform-curve';
+import { parseBaroCadUniformCurveSource } from '@barocss/cad-interop/native';
 
 assert.match(import.meta.resolve('@barocss/cad'), /\/node_modules\/@barocss\/cad\/dist\/index\.js$/);
 assert.match(import.meta.resolve('@barocss/cad-interop'), /\/node_modules\/@barocss\/cad-interop\/dist\/index\.js$/);
@@ -34,8 +34,8 @@ for (let sample = 0; sample < 9; sample++) {
 assert.deepEqual(Array.from(native.positions), positions);
 assert.throws(() => parseBaroCadUniformCurveSource(source, { ...options, unitsPerMillimeter: 1e-50 }), { code: 'POSITIONS' });
 
-const renderer = '@barocss/cad-interop/three-uniform-curve';
-assert.match(import.meta.resolve(renderer), /\/node_modules\/@barocss\/cad-interop\/dist\/three-uniform-curve\.js$/);
+const renderer = '@barocss/cad-interop/three';
+assert.match(import.meta.resolve(renderer), /\/node_modules\/@barocss\/cad-interop\/dist\/three\.js$/);
 switch (process.argv[2]) {
 case 'neutral':
   assert.throws(() => import.meta.resolve('three'), { code: 'ERR_MODULE_NOT_FOUND' });

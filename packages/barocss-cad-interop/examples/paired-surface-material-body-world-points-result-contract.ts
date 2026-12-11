@@ -3,8 +3,8 @@ import {
   readBaroCadPairedSurfaceMaterialBodyWorldPointsResult,
   BaroCadPairedSurfaceMaterialBodyWorldPointsDiagnosticCode,
   BaroCadPairedSurfaceMaterialBodyWorldPointsReadError,
-} from '@barocss/cad-interop/paired-surface-material-body-world-points-result';
-import type {BaroCadPairedSurfaceMaterialBodyWorldPointsResultRead} from '@barocss/cad-interop/paired-surface-material-body-world-points-result';
+} from '../src/paired-surface-material-body-world-points-result.js';
+import type {BaroCadPairedSurfaceMaterialBodyWorldPointsResultRead} from '../src/paired-surface-material-body-world-points-result.js';
 import type {PairedSurfaceMaterialBodyWorldPointResult,PairedSurfaceMaterialBodyWorldPointReport} from '@barocss/cad';
 
 function typeContract(text:string, input:unknown):void {

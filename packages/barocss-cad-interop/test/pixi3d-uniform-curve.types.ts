@@ -3,7 +3,7 @@ import {
   type BaroCadUniformCurvePixi3DResult,
   type BaroCadUniformCurveSourceOptions,
   type BaroCadLoadTransportOptions,
-} from '@barocss/cad-interop/pixi3d-uniform-curve';
+} from '../src/pixi3d-uniform-curve.js';
 import { StandardMaterial } from 'pixi3d/pixi7';
 import type { Camera, Container3D, Mesh3D } from 'pixi3d/pixi7';
 import type { Model, Point } from '@barocss/cad';

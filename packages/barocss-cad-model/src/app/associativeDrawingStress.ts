@@ -8,7 +8,7 @@ import {
   exportDrawingSheetDxf,
   exportDrawingSheetSvg,
   type DrawingSheetResult,
-} from '@barocss/cad-interop/associative-drawing';
+} from '@barocss/cad-interop';
 import type { StudioDoc } from '../doc/types';
 import { defaultDrawing, readDrawing } from '../drawing/types';
 import { partBreps } from '../engine/evaluate';

@@ -1,5 +1,5 @@
 import { createViewer } from '@barocss/viewer';
-import { parseBaroCadDocument } from '@barocss/cad-interop/document';
+import { parseBaroCadDocument } from '@barocss/cad-interop/native';
 
 const canvas = document.querySelector('canvas'), status = document.querySelector('#status');
 const list = document.querySelector('#geometry'), file = document.querySelector('#open');

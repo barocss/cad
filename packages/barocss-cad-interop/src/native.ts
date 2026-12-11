@@ -327,3 +327,48 @@ export async function loadBaroCadSource(
   throwIfBaroCadAborted(request.signal);
   return result;
 }
+
+export {
+  loadBaroCadDocument,
+  parseBaroCadDocument,
+  prepareBaroCadDocumentPrimitiveNativeRefsV2,
+  type CadDocumentResult,
+  type BaroCadDocumentPrimitiveOptionsV2,
+  type BaroCadDocumentPrimitiveBindingV2,
+  type BaroCadDocumentPrimitiveRefV2,
+  type BaroCadDocumentPrimitiveEntryV2,
+} from './document.js';
+
+export {
+  loadBaroCadModelSet,
+  prepareBaroCadModelSetDisplay,
+  prepareBaroCadModelSetPrimitiveDisplayV1,
+  prepareBaroCadModelSetPrimitiveNativeRefsV2,
+  type BaroCadModelSetManifest,
+  type BaroCadModelSetProgress,
+  type BaroCadModelSetLoadOptions,
+  type BaroCadModelSetEntry,
+  type BaroCadModelSetResult,
+  type BaroCadModelSetDisplayBinding,
+  type BaroCadModelSetDisplayEntry,
+  type BaroCadModelSetPrimitiveDisplayBinding,
+  type BaroCadModelSetPrimitiveDisplayEntryV1,
+  type BaroCadModelSetPrimitiveNativeRefV2,
+  type BaroCadModelSetPrimitiveNativeEntryV2,
+} from './model-set.js';
+
+export {
+  BaroCadUniformCurveSourceError,
+  validateBaroCadUniformCurveSourceOptions,
+  parseBaroCadUniformCurveSource,
+  type BaroCadUniformCurveSourceDiagnosticCode,
+  type BaroCadUniformCurveDisplayV1,
+  type BaroCadUniformCurveSourceOptions,
+  type BaroCadUniformCurveSourceResult,
+} from './native-uniform-curve.js';
+
+export {
+  deriveBaroCadBooleanExtrusionFeatureMesh,
+  type BaroCadBooleanExtrusionFeatureSelection,
+  type BaroCadBooleanExtrusionFeatureMesh,
+} from './boolean-extrusion-feature-mesh.js';

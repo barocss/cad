@@ -1,6 +1,6 @@
 import { createViewer } from '@barocss/viewer';
 import { loadBaroCadAssembly } from '@barocss/cad-interop/assembly';
-import { loadBaroCadModelSet } from '@barocss/cad-interop/model-set';
+import { loadBaroCadModelSet } from '@barocss/cad-interop/native';
 import { updateCadAssembly, resolveCadGeometryReference, sampleCurveWideAdaptive } from '@barocss/cad';
 import { createPhysicsWorld } from '@barocss/physics';
 import { copyPhysicsModelPreset } from '../physics-model-data-2276/model-data.mjs';

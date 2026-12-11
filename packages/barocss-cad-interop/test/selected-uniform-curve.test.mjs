@@ -1,7 +1,7 @@
 import { compileCadModel, curveDomain, sampleCurve } from '@barocss/cad';
-import { parseBaroCadSelectedUniformCurveSource, validateBaroCadSelectedUniformCurveSourceOptions, BaroCadUniformCurveSourceError } from '@barocss/cad-interop/native-selected-uniform-curve';
-import { parseBaroCadUniformCurveSource } from '@barocss/cad-interop/native-uniform-curve';
-import { BaroCADSelectedUniformCurveLoader } from '@barocss/cad-interop/three-selected-uniform-curve';
+import { parseBaroCadSelectedUniformCurveSource, validateBaroCadSelectedUniformCurveSourceOptions, BaroCadUniformCurveSourceError } from '../dist/native-selected-uniform-curve.js';
+import { parseBaroCadUniformCurveSource } from '../dist/native-uniform-curve.js';
+import { BaroCADSelectedUniformCurveLoader } from '../dist/three-selected-uniform-curve.js';
 import { BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, Scene } from 'three';
 
 const fact = (value, message) => { if (!value) throw new Error(message); };

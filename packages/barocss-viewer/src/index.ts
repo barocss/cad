@@ -20,12 +20,12 @@ import { queryCadAssemblyInstancePoint } from '@barocss/cad';
 import type { CadAssemblyResult, BooleanExtrusionFeatureGraphResult } from '@barocss/cad';
 import { BaroCadLoadAbortError, loadBaroCadSource, parseBaroCadSource } from '@barocss/cad-interop/native';
 import type { BaroCadLoadTransportOptions, BaroCadNativeResult } from '@barocss/cad-interop/native';
-import { loadBaroCadDocument, prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/document';
+import { loadBaroCadDocument, prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
 import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptionsV2,
-  CadDocumentResult } from '@barocss/cad-interop/document';
-import { loadBaroCadModelSet, prepareBaroCadModelSetPrimitiveNativeRefsV2 } from '@barocss/cad-interop/model-set';
+  CadDocumentResult } from '@barocss/cad-interop/native';
+import { loadBaroCadModelSet, prepareBaroCadModelSetPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
 import type { BaroCadModelSetLoadOptions, BaroCadModelSetManifest,
-  BaroCadModelSetResult } from '@barocss/cad-interop/model-set';
+  BaroCadModelSetResult } from '@barocss/cad-interop/native';
 import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateMeshMaterialBinding, prepareClothLayer,
   validateUniformCurvePreview, validateSelectedUniformCurvePreview, prepareMixedDepthFrame, resolveMixedDepthFrame,
   prepareQualifiedFaceScene, resolveQualifiedFaceScene, prepareBooleanShellBuffers } from '@barocss/gpu';

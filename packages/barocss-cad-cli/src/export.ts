@@ -1,4 +1,5 @@
 import { encodeBinaryStl } from '@barocss/cad';
+import { sanitizeExportFileStem } from '@barocss/cad/io';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, exportStudioStep, stlFor, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { meshToStl } from '@barocss/cad-model/engine/stl';
@@ -10,7 +11,7 @@ import { readDrawing } from '@barocss/cad-model/drawing/types';
 import { sheetDxf } from '@barocss/cad-model/io/dxf';
 import { pdfMissing, sheetsPdf } from '@barocss/cad-model/io/pdf';
 import { sheetSvg } from '@barocss/cad-model/io/svg';
-import { basename } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { encodeBodiesGlb } from './glb.ts';
 import { CliRefusalError, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 
@@ -68,10 +69,24 @@ function combineMeshesToStl(bodies: readonly BodyResult[], header: string): Uint
   return encodeBinaryStl(positions, indices, header);
 }
 
+function sanitizeExportTargetPath(outPath: string): string {
+  const dir = dirname(outPath);
+  const ext = extname(outPath);
+  const rawStem = basename(outPath, ext);
+  const safeStem = sanitizeExportFileStem(rawStem);
+  if (safeStem === rawStem) return outPath;
+  return dir === '.' && !outPath.startsWith('./') && !outPath.startsWith('.\\')
+    ? `${safeStem}${ext}`
+    : join(dir, `${safeStem}${ext}`);
+}
+
 /** Exports an evaluated `StudioDoc` to STEP, STL, GLB, SVG, DXF, or PDF cleanly and atomically. */
 export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportResult {
   const format = options.format;
-  const docName = options.name || doc.drawing?.title || basename(options.out).replace(/\.[^.]+$/, '') || 'part';
+  const safeOut = sanitizeExportTargetPath(options.out);
+  const docName = sanitizeExportFileStem(
+    options.name || doc.drawing?.title || basename(safeOut, extname(safeOut)) || 'part',
+  );
 
   if (format === 'step') {
     const evaluated = evaluateDoc(doc, 0, 8, false);
@@ -82,7 +97,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       name: docName,
       timestamp: options.timestamp ?? DETERMINISTIC_STEP_TIMESTAMP,
     });
-    const written = writeAtomicBytes(options.out, step.text);
+    const written = writeAtomicBytes(safeOut, step.text);
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -129,7 +144,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     const triangleCount = stlBytes.byteLength >= 84
       ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
       : 0;
-    const written = writeAtomicBytes(options.out, stlBytes);
+    const written = writeAtomicBytes(safeOut, stlBytes);
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -157,7 +172,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       });
     }
     const glb = encodeBodiesGlb(targetBodies, doc, docName);
-    const written = writeAtomicBytes(options.out, glb);
+    const written = writeAtomicBytes(safeOut, glb);
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -198,7 +213,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     const sheetSettings = forSheet(settings, sheetIdx);
     const ctx = issueContext({ ...inputs, settings: sheetSettings });
     const svg = sheetSvg(ctx.sheet, `${title}${totalSheets > 1 ? ` — ${sheetName(settings, sheetIdx)}` : ''}`);
-    const written = writeAtomicBytes(options.out, svg);
+    const written = writeAtomicBytes(safeOut, svg);
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -215,7 +230,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     const sheetSettings = forSheet(settings, sheetIdx);
     const ctx = issueContext({ ...inputs, settings: sheetSettings });
     const dxf = sheetDxf(ctx.sheet, ctx.layout);
-    const written = writeAtomicBytes(options.out, dxf.bytes);
+    const written = writeAtomicBytes(safeOut, dxf.bytes);
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -233,7 +248,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
   const sheets = built.map(b => b.sheet);
   const missingChars = [...new Set(sheets.flatMap(s => pdfMissing(s)))];
   const pdf = sheetsPdf(sheets, title);
-  const written = writeAtomicBytes(options.out, pdf);
+  const written = writeAtomicBytes(safeOut, pdf);
   return {
     schema: 'barocss-cad-export',
     version: 1,

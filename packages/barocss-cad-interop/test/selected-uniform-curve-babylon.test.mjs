@@ -1,7 +1,7 @@
 import { compileCadModel, curveDomain, sampleCurve } from '@barocss/cad';
-import { parseBaroCadSelectedUniformCurveSource, BaroCadUniformCurveSourceError } from '@barocss/cad-interop/native-selected-uniform-curve';
-import { parseBaroCadUniformCurveSource } from '@barocss/cad-interop/native-uniform-curve';
-import { BaroCADSelectedUniformCurveBabylonLoader } from '@barocss/cad-interop/babylon-selected-uniform-curve';
+import { parseBaroCadSelectedUniformCurveSource, BaroCadUniformCurveSourceError } from '../dist/native-selected-uniform-curve.js';
+import { parseBaroCadUniformCurveSource } from '../dist/native-uniform-curve.js';
+import { BaroCADSelectedUniformCurveBabylonLoader } from '../dist/babylon-selected-uniform-curve.js';
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
 import { Scene } from '@babylonjs/core/scene.js';
 import { Mesh } from '@babylonjs/core/Meshes/mesh.js';

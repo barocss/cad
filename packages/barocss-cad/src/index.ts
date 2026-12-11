@@ -795,6 +795,10 @@ export type {
   MeshSectionRegion,
   MeshSectionFitResult,
 } from './mesh/mesh-section-fit.js';
+export {
+  DEFAULT_MAX_EXPORT_STEM_BYTES,
+  sanitizeExportFileStem,
+} from './io/filename-sanitize.js';
 export { stlToStep, type StlToStepOptions } from './io/stl-to-step.js';
 export {
   ConstructionPlaneError,

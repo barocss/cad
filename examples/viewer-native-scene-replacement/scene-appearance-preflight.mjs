@@ -77,7 +77,7 @@ async function buildConsumer(){
 
 async function publicModules(){
   const viewer=await import('@barocss/viewer'),gpu=await import('@barocss/gpu');
-  const interop=await import('@barocss/cad-interop/document');
+  const interop=await import('@barocss/cad-interop/native');
   check(typeof viewer.prepareViewerNativeSceneAppearance==='function','Public Viewer CPU preparation is unavailable.');
   return{viewer,gpu,interop};
 }

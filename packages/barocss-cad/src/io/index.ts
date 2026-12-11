@@ -137,6 +137,10 @@ export {
   type DxfSketchResult,
 } from './dxf-import.js';
 export {
+  DEFAULT_MAX_EXPORT_STEM_BYTES,
+  sanitizeExportFileStem,
+} from './filename-sanitize.js';
+export {
   PointCloudImportError,
   unitScaleToMM,
   detectPointCloudFormat,

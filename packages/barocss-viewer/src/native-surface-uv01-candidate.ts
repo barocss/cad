@@ -1,6 +1,6 @@
 import { compileNativeSurfaceUV01Material } from '@barocss/gpu';
 import type { MeshLighting, NativeSurfaceUV01FrameRequest } from '@barocss/gpu';
-import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/document';
+import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/native';
 import { prepareViewerNativeSceneAppearance } from './native-scene-appearance.js';
 import type { ViewerNativeSceneAppearanceInputV1, ViewerNativeSceneAppearanceContext } from './native-scene-appearance.js';
 import type { ViewerGeometryRef } from './index.js';

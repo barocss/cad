@@ -1,6 +1,6 @@
 import {createViewer} from '@barocss/viewer';
 import {parseBooleanExtrusionFeatureGraph,evaluateBooleanExtrusionFeatureGraph,updateBooleanExtrusionFeatureGraph} from '@barocss/cad';
-import {loadBaroCadModelSet} from '@barocss/cad-interop/model-set';
+import {loadBaroCadModelSet} from '@barocss/cad-interop/native';
 import {parseBaroCadAssembly,loadBaroCadAssembly} from '@barocss/cad-interop/assembly';
 import {createPhysicsWorld} from '@barocss/physics';
 import {copyPhysicsModelPreset} from '../physics-model-data-2276/model-data.mjs';

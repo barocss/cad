@@ -3,7 +3,7 @@
 // (LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, R12 POLYLINE/VERTEX/SEQEND, SPLINE, TEXT, MTEXT, SOLID, HATCH,
 // INSERT, DIMENSION) into a `DxfDocument`, and converts 2D entities into exact sketch curves (`line`, `arc`,
 // `nurbs`) plus chained outer/hole closed loops ready for `evaluateCadPart`.
-import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 import type {
   DxfBlock,
   DxfDimensionGeometry,
@@ -32,8 +32,8 @@ export type DxfImportErrorCode =
   | 'BUDGET';
 
 /** This module's refusal: a BarocssError with `details.source` `'dxf-import'`. */
-export const dxfImportError = (code: DxfImportErrorCode, detail: string) =>
-  kernelRefusal('dxf-import', code, `DXF import [${code}]: ${detail}`) as KernelError & { readonly code: DxfImportErrorCode };
+export const dxfImportError = (code: DxfImportErrorCode, detail: string, diagnostic?: KernelDiagnostic) =>
+  kernelRefusal('dxf-import', code, `DXF import [${code}]: ${detail}`, undefined, diagnostic) as KernelError & { readonly code: DxfImportErrorCode };
 
 /** Whether something thrown is this module's refusal. */
 export const isDxfImportError = (e: unknown): e is KernelError & { readonly code: DxfImportErrorCode } =>
@@ -431,7 +431,13 @@ function tokenizePairs(text: string, maxPairs: number): DxfPair[] {
     const value = lines[i + 1];
     pairs.push({ code, value });
     if (pairs.length > maxPairs) {
-      throw dxfImportError('BUDGET', `DXF exceeds maxPairs limit (${maxPairs})`);
+      throw dxfImportError('BUDGET', `DXF exceeds maxPairs limit (${maxPairs})`, {
+        diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+        measured: pairs.length,
+        limit: maxPairs,
+        unit: 'count',
+        recoveryHint: 'Simplify the DXF drawing or pass a higher maxPairs budget option.',
+      });
     }
     i += 2;
     if (code === 0 && value.trim().toUpperCase() === 'EOF') break;
@@ -1095,7 +1101,15 @@ function parseEntityStream(
         continue;
       }
       ctx.totalEntities++;
-      if (ctx.totalEntities > ctx.maxEntities) throw dxfImportError('BUDGET', `DXF exceeds maxEntities limit (${ctx.maxEntities})`);
+      if (ctx.totalEntities > ctx.maxEntities) {
+        throw dxfImportError('BUDGET', `DXF exceeds maxEntities limit (${ctx.maxEntities})`, {
+          diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+          measured: ctx.totalEntities,
+          limit: ctx.maxEntities,
+          unit: 'count',
+          recoveryHint: 'Reduce DXF entity count or pass a higher maxEntities budget option.',
+        });
+      }
       counts.POLYLINE = (counts.POLYLINE ?? 0) + 1;
       const anyBulge = bulges.some(b => b !== 0);
       const closed = (flags & 1) !== 0;
@@ -1446,7 +1460,13 @@ function parseEntityStream(
     if (parsed !== null) {
       ctx.totalEntities++;
       if (ctx.totalEntities > ctx.maxEntities) {
-        throw dxfImportError('BUDGET', `DXF exceeds maxEntities limit (${ctx.maxEntities})`);
+        throw dxfImportError('BUDGET', `DXF exceeds maxEntities limit (${ctx.maxEntities})`, {
+          diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+          measured: ctx.totalEntities,
+          limit: ctx.maxEntities,
+          unit: 'count',
+          recoveryHint: 'Reduce DXF entity count or pass a higher maxEntities budget option.',
+        });
       }
       counts[entityType] = (counts[entityType] ?? 0) + 1;
       entities.push(parsed);
@@ -1531,8 +1551,24 @@ function checkBlockCycles(blocks: readonly DxfBlock[]): void {
 export function parseDxf(input: string | Uint8Array, options: DxfImportOptions = {}): DxfImportResult {
   const maxPairs = options.maxPairs ?? DEFAULT_MAX_PAIRS;
   const maxEntities = options.maxEntities ?? DEFAULT_MAX_ENTITIES;
-  if (!Number.isInteger(maxPairs) || maxPairs < 1) throw dxfImportError('BUDGET', `maxPairs must be a positive integer, got ${maxPairs}`);
-  if (!Number.isInteger(maxEntities) || maxEntities < 1) throw dxfImportError('BUDGET', `maxEntities must be a positive integer, got ${maxEntities}`);
+  if (!Number.isInteger(maxPairs) || maxPairs < 1) {
+    throw dxfImportError('BUDGET', `maxPairs must be a positive integer, got ${maxPairs}`, {
+      diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+      ...(typeof maxPairs === 'number' && Number.isFinite(maxPairs) ? { measured: maxPairs } : {}),
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxPairs budget option.',
+    });
+  }
+  if (!Number.isInteger(maxEntities) || maxEntities < 1) {
+    throw dxfImportError('BUDGET', `maxEntities must be a positive integer, got ${maxEntities}`, {
+      diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+      ...(typeof maxEntities === 'number' && Number.isFinite(maxEntities) ? { measured: maxEntities } : {}),
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxEntities budget option.',
+    });
+  }
 
   const { text, encoding } = decodeInput(input);
   const pairs = tokenizePairs(text, maxPairs);
@@ -2304,7 +2340,13 @@ export function dxfToSketchCurves(
     if (e.type === 'insert') {
       if (!expandInserts) return;
       if (depth >= maxInsertDepth) {
-        throw dxfImportError('BUDGET', `INSERT expansion exceeded maxInsertDepth (${maxInsertDepth})`);
+        throw dxfImportError('BUDGET', `INSERT expansion exceeded maxInsertDepth (${maxInsertDepth})`, {
+          diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+          measured: depth + 1,
+          limit: maxInsertDepth,
+          unit: 'count',
+          recoveryHint: 'Flatten nested DXF INSERT blocks or increase maxInsertDepth.',
+        });
       }
       if (stack.has(e.block)) {
         throw dxfImportError('BLOCK_CYCLE', `cyclic INSERT of block ${JSON.stringify(e.block)}`);

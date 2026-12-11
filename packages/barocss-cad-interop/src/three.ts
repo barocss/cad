@@ -190,3 +190,9 @@ export function resolveBaroCadThreeCurvePick(
   const matrix = readAffineMatrix(readOwnData(object.matrixWorld, 'elements'));
   return resolveCurveChord('three', entry.binding, index, worldHit, matrix, 1e-5 * Math.max(1, Math.hypot(...worldHit)));
 }
+
+export {
+  BaroCADUniformCurveLoader,
+  type BaroCadUniformCurveThreeResult,
+  type BaroCadUniformCurveSourceOptions,
+} from './three-uniform-curve.js';

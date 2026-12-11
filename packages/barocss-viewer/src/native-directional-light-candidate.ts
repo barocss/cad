@@ -1,5 +1,5 @@
 import type { NativeDirectionalLightsV0, NativeDirectionalLightWebGPURequest } from '@barocss/gpu';
-import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/document';
+import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/native';
 import { prepareViewerNativeSceneAppearance } from './native-scene-appearance.js';
 import type { ViewerNativeSceneAppearanceInputV1, ViewerNativeSceneAppearanceContext } from './native-scene-appearance.js';
 import type { ViewerGeometryRef, ViewerSurfaceMaterial } from './index.js';

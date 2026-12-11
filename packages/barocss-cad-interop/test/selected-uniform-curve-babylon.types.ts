@@ -1,5 +1,5 @@
-import { BaroCADSelectedUniformCurveBabylonLoader, type BaroCadSelectedUniformCurveBabylonResult, type BaroCadLoadTransportOptions } from '@barocss/cad-interop/babylon-selected-uniform-curve';
-import { validateBaroCadSelectedUniformCurveSourceOptions, type BaroCadSelectedUniformCurveSourceOptions } from '@barocss/cad-interop/native-selected-uniform-curve';
+import { BaroCADSelectedUniformCurveBabylonLoader, type BaroCadSelectedUniformCurveBabylonResult, type BaroCadLoadTransportOptions } from '../src/babylon-selected-uniform-curve.js';
+import { validateBaroCadSelectedUniformCurveSourceOptions, type BaroCadSelectedUniformCurveSourceOptions } from '../src/native-selected-uniform-curve.js';
 import type { Curve, Model, Point } from '@barocss/cad';
 import type { Scene } from '@babylonjs/core/scene.js';
 import type { LinesMesh } from '@babylonjs/core/Meshes/linesMesh.js';

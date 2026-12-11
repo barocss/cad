@@ -2,8 +2,8 @@ import type { AdaptiveCurveSamplingResult, WideAdaptiveCurveSamplingResult, CadA
   CadAssemblyInstancePointQuery, CadAssemblyInstancePointResult } from '@barocss/cad';
 import type { BaroCadNativeResult } from '@barocss/cad-interop/native';
 import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptionsV2,
-  CadDocumentResult } from '@barocss/cad-interop/document';
-import type { BaroCadModelSetResult } from '@barocss/cad-interop/model-set';
+  CadDocumentResult } from '@barocss/cad-interop/native';
+import type { BaroCadModelSetResult } from '@barocss/cad-interop/native';
 import type { MeshCamera, MeshLighting, PreviewPacket, MeshMaterialBinding,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0 } from '@barocss/gpu';
 import type { ViewerDisplayMeshStateV0 } from './display-mesh.js';

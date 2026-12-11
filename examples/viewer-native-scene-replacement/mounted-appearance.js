@@ -1,4 +1,4 @@
-import {prepareBaroCadDocumentPrimitiveNativeRefsV2} from '@barocss/cad-interop/document';
+import {prepareBaroCadDocumentPrimitiveNativeRefsV2} from '@barocss/cad-interop/native';
 import {compileMeshMaterial,validateMeshMaterialIR} from '@barocss/gpu';
 
 // Exact authored literals retained from mesh-material-cpu-probe.mjs and material-shorthand-flow.mjs.

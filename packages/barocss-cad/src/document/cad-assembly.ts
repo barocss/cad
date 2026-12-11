@@ -3,7 +3,7 @@ import type { CadDocumentV1, CadDocumentResult } from '../cad-document.js';
 import { resolveCadGeometryReference, CadReferenceError } from './cad-document-reference.js';
 import type { CadGeometryReferenceV0 } from './cad-document-reference.js';
 import type { Point } from '../types.js';
-import { KernelError } from '../core/barocss-error.js';
+import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 
 export const CadAssemblyDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', REFERENCE: 'REFERENCE', STALE: 'STALE', HIERARCHY: 'HIERARCHY',
@@ -12,8 +12,12 @@ export const CadAssemblyDiagnosticCode = Object.freeze({
 export type CadAssemblyDiagnosticCode = typeof CadAssemblyDiagnosticCode[keyof typeof CadAssemblyDiagnosticCode];
 export class CadAssemblyError extends KernelError {
   readonly code: CadAssemblyDiagnosticCode;
-  constructor(code: CadAssemblyDiagnosticCode, detail: string, cause?: unknown) {
-    super(('CAD assembly: ' + detail).slice(0, 1024), cause === undefined ? undefined : { cause });
+  constructor(code: CadAssemblyDiagnosticCode, detail: string, cause?: unknown, diagnostic?: KernelDiagnostic) {
+    const details = diagnostic ? { diagnostic } : undefined;
+    super(
+      ('CAD assembly: ' + detail).slice(0, 1024),
+      cause === undefined && details === undefined ? undefined : { ...(cause === undefined ? {} : { cause }), ...(details ? { details } : {}) },
+    );
     this.name = 'CadAssemblyError'; this.code = code;
   }
 }
@@ -61,8 +65,8 @@ export interface CadAssemblyReport {
 export interface CadAssemblyResult { assembly: CadAssemblyV0; documents: CadDocumentResult[]; instances: CadAssemblyEvaluatedInstance[]; report: CadAssemblyReport }
 
 const CODE = CadAssemblyDiagnosticCode, FILE_LIMIT = 16777216;
-function check(condition: boolean, code: CadAssemblyDiagnosticCode, detail: string): asserts condition {
-  if (!condition) throw new CadAssemblyError(code, detail);
+function check(condition: boolean, code: CadAssemblyDiagnosticCode, detail: string, diagnostic?: KernelDiagnostic): asserts condition {
+  if (!condition) throw new CadAssemblyError(code, detail, undefined, diagnostic);
 }
 function finite(value: number, detail: string): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, detail); return value; }
 function product(a: number, b: number): number {
@@ -87,16 +91,38 @@ export function snapshotCadAssemblyData(input: unknown, mode: 'input' | 'owned' 
   let remaining = 1048576;
   const ancestors = new Set<object>();
   const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 40, code, 'own-value/depth budget exceeded');
+    check(--remaining >= 0 && depth <= 40, code, 'own-value/depth budget exceeded', {
+      diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+      measured: remaining < 0 ? 1048577 : depth,
+      limit: remaining < 0 ? 1048576 : 40,
+      unit: 'count',
+      recoveryHint: 'Reduce assembly payload size (<= 1,048,576 values) and nesting depth (<= 40).',
+    });
     if (value === null || typeof value === 'boolean') return value;
     if (typeof value === 'number') { check(Number.isFinite(value), code, 'finite own numbers required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 262144, code, 'own string budget exceeded'); return value; }
+    if (typeof value === 'string') {
+      check(value.length <= 262144, code, 'own string budget exceeded', {
+        diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+        measured: value.length,
+        limit: 262144,
+        unit: 'count',
+        recoveryHint: 'Keep assembly string fields within 262,144 characters.',
+      });
+      return value;
+    }
     check(typeof value === 'object', code, 'plain own data required');
     check(!ancestors.has(value), code, 'cyclic own data refused');
     const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
     check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, code, 'foreign own-data prototype refused');
     const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.length <= (array ? 8193 : 64), code, 'own field budget exceeded');
+    const fieldLimit = array ? 8193 : 64;
+    check(keys.length <= fieldLimit, code, 'own field budget exceeded', {
+      diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+      measured: keys.length,
+      limit: fieldLimit,
+      unit: 'count',
+      recoveryHint: array ? 'Keep assembly arrays within 8,192 elements.' : 'Keep assembly records within 64 own fields.',
+    });
     check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
       && (array && key === 'length' || descriptors[key].enumerable === true)), code, 'getter/symbol/hidden own data refused');
     ancestors.add(value);
@@ -194,8 +220,20 @@ export function evaluateCadAssembly(input: CadAssemblyV0): CadAssemblyResult {
   check(a.schema === 'barocss-cad-assembly' && a.version === 0, CODE.VERSION, 'barocss-cad-assembly/version0 required');
   const assemblyId = id(a.assemblyId), assemblyRevision = revision(a.revision);
   check(a.lengthUnit === 'mm' && a.rotationUnit === 'deg' && a.frame === 'assembly-space-xyz', CODE.INPUT, 'explicit assembly mm/deg/assembly-space-xyz required');
-  check(Array.isArray(a.parts) && a.parts.length >= 1 && a.parts.length <= 4, CODE.BUDGET, '1..4 unchanged canonical parts required');
-  check(Array.isArray(a.instances) && a.instances.length <= 32, CODE.BUDGET, '0..32 authored instances required');
+  check(Array.isArray(a.parts) && a.parts.length >= 1 && a.parts.length <= 4, CODE.BUDGET, '1..4 unchanged canonical parts required', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    ...(Array.isArray(a.parts) ? { measured: a.parts.length } : {}),
+    limit: 4,
+    unit: 'count',
+    recoveryHint: 'Provide between 1 and 4 canonical embedded parts per assembly.',
+  });
+  check(Array.isArray(a.instances) && a.instances.length <= 32, CODE.BUDGET, '0..32 authored instances required', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    ...(Array.isArray(a.instances) ? { measured: a.instances.length } : {}),
+    limit: 32,
+    unit: 'count',
+    recoveryHint: 'Keep authored assembly instances at or below 32.',
+  });
   const documentIds = new Set<string>(), documents = a.parts.map(part => {
     const document = native(() => createCadDocument(part as CadDocumentV1), 'actual embedded canonical document creation');
     check(sameCadAssemblyData(part, document.document), CODE.REFERENCE, 'embedded part must match complete actual canonical authored document');
@@ -283,7 +321,13 @@ export function updateCadAssembly(previousInput: CadAssemblyResult, editInput: C
   const expectedRevision = revision(e.expectedRevision), nextRevision = revision(e.revision);
   check(expectedRevision === previous.assembly.revision, CODE.STALE, 'expected assembly revision is stale');
   check(previous.assembly.revision < 2147483647 && nextRevision === previous.assembly.revision + 1, CODE.REVISION, 'new assembly revision must be exactly previous+1');
-  check(Array.isArray(e.instanceEdits) && e.instanceEdits.length >= 1 && e.instanceEdits.length <= 32, CODE.BUDGET, '1..32 unique existing instance edits required');
+  check(Array.isArray(e.instanceEdits) && e.instanceEdits.length >= 1 && e.instanceEdits.length <= 32, CODE.BUDGET, '1..32 unique existing instance edits required', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    ...(Array.isArray(e.instanceEdits) ? { measured: e.instanceEdits.length } : {}),
+    limit: 32,
+    unit: 'count',
+    recoveryHint: 'Batch assembly updates into 1..32 unique instance edits per revision.',
+  });
   const candidate = snapshotCadAssemblyData(previous.assembly) as CadAssemblyV0, edited = new Set<string>();
   const patches = e.instanceEdits.map(value => {
     check(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'instance edit record required');
@@ -312,15 +356,39 @@ function rawJson(value: unknown): string {
 /** Serialize authored fields only, preserving negative-zero tokens and every embedded source string. */
 export function serializeCadAssembly(input: CadAssemblyV0): string {
   const assembly = evaluateCadAssembly(input).assembly, text = rawJson(assembly) + '\n';
-  check(text.length <= FILE_LIMIT, CODE.BUDGET, 'assembly file code-unit limit exceeded');
+  check(text.length <= FILE_LIMIT, CODE.BUDGET, 'assembly file code-unit limit exceeded', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    measured: text.length,
+    limit: FILE_LIMIT,
+    unit: 'count',
+    recoveryHint: 'Keep serialized assembly JSON within 16,777,216 UTF-16 code units.',
+  });
   const bytes = native(() => cadDocumentOwnUtf8Bytes(text, CadDocumentDiagnosticCode.JSON), 'actual shared UTF-8 counter');
-  check(bytes <= FILE_LIMIT, CODE.BUDGET, 'assembly file UTF-8 byte limit exceeded'); return text;
+  check(bytes <= FILE_LIMIT, CODE.BUDGET, 'assembly file UTF-8 byte limit exceeded', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    measured: bytes,
+    limit: FILE_LIMIT,
+    unit: 'count',
+    recoveryHint: 'Keep serialized assembly JSON within 16,777,216 UTF-8 bytes.',
+  }); return text;
 }
 /** Parse a new authored candidate with the unchanged strict duplicate-key JSON decoder. */
 export function parseCadAssembly(text: string): CadAssemblyResult {
   check(typeof text === 'string', CODE.JSON, 'authored assembly JSON text required');
-  check(text.length <= FILE_LIMIT, CODE.BUDGET, 'assembly input file code-unit limit exceeded');
+  check(text.length <= FILE_LIMIT, CODE.BUDGET, 'assembly input file code-unit limit exceeded', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    measured: text.length,
+    limit: FILE_LIMIT,
+    unit: 'count',
+    recoveryHint: 'Keep input assembly JSON within 16,777,216 UTF-16 code units.',
+  });
   const bytes = native(() => cadDocumentOwnUtf8Bytes(text, CadDocumentDiagnosticCode.JSON), 'actual shared UTF-8 counter');
-  check(bytes <= FILE_LIMIT, CODE.BUDGET, 'assembly input file UTF-8 byte limit exceeded');
+  check(bytes <= FILE_LIMIT, CODE.BUDGET, 'assembly input file UTF-8 byte limit exceeded', {
+    diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
+    measured: bytes,
+    limit: FILE_LIMIT,
+    unit: 'count',
+    recoveryHint: 'Keep input assembly JSON within 16,777,216 UTF-8 bytes.',
+  });
   const decoded = native(() => parseCadDocumentOwnJson(text), 'actual unchanged strict JSON decoder'); return evaluateCadAssembly(decoded as CadAssemblyV0);
 }

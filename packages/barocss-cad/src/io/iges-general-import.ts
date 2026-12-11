@@ -7,7 +7,7 @@
 // - Topology / Solids: 502 (Vertex List), 504 (Edge List), 508 (Loop), 510 (Face), 514 (Shell),
 //   186 (Manifold Solid B-Rep Object — MSBO)
 // Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
-import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -23,8 +23,8 @@ export type IGESGeneralErrorCode =
   | 'TRANSFORM_CYCLE'
   | 'BUDGET';
 
-export const igesGeneralError = (code: IGESGeneralErrorCode, detail: string) =>
-  kernelRefusal('iges-general-import', code, `IGES general import [${code}]: ${detail}`) as KernelError & { readonly code: IGESGeneralErrorCode };
+export const igesGeneralError = (code: IGESGeneralErrorCode, detail: string, diagnostic?: KernelDiagnostic) =>
+  kernelRefusal('iges-general-import', code, `IGES general import [${code}]: ${detail}`, undefined, diagnostic) as KernelError & { readonly code: IGESGeneralErrorCode };
 
 export const isIGESGeneralError = (e: unknown): e is KernelError & { readonly code: IGESGeneralErrorCode } =>
   isFrom<IGESGeneralErrorCode>(e, 'iges-general-import');
@@ -769,7 +769,13 @@ export function importGeneralIGES(
     throw igesGeneralError('INVALID_FORMAT', 'Too few IGES records (expected S, G, D, P, T sections).');
   }
   if (rawLines.length > maxRecords) {
-    throw igesGeneralError('BUDGET', `IGES record count ${rawLines.length} exceeds limit ${maxRecords}.`);
+    throw igesGeneralError('BUDGET', `IGES record count ${rawLines.length} exceeds limit ${maxRecords}.`, {
+      diagnosticCode: 'IGES_BUDGET_EXCEEDED',
+      measured: rawLines.length,
+      limit: maxRecords,
+      unit: 'count',
+      recoveryHint: 'Split the IGES file or pass a higher maxRecords budget option.',
+    });
   }
 
   const globalLines: string[] = [];
@@ -851,7 +857,13 @@ export function importGeneralIGES(
   }
 
   if (dirOrder.length > maxEntities) {
-    throw igesGeneralError('BUDGET', `IGES directory entity count ${dirOrder.length} exceeds limit ${maxEntities}.`);
+    throw igesGeneralError('BUDGET', `IGES directory entity count ${dirOrder.length} exceeds limit ${maxEntities}.`, {
+      diagnosticCode: 'IGES_BUDGET_EXCEEDED',
+      measured: dirOrder.length,
+      limit: maxEntities,
+      unit: 'count',
+      recoveryHint: 'Reduce IGES entity count or pass a higher maxEntities/entityBudget option.',
+    });
   }
 
   // Parse parameter token lists per DE pointer

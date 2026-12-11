@@ -3,7 +3,7 @@ import {
   type BaroCadUniformCurveBabylonResult,
   type BaroCadUniformCurveSourceOptions,
   type BaroCadLoadTransportOptions,
-} from '@barocss/cad-interop/babylon-uniform-curve';
+} from '../src/babylon-uniform-curve.js';
 import type { Scene } from '@babylonjs/core/scene.js';
 import type { LinesMesh } from '@babylonjs/core/Meshes/linesMesh.js';
 import type { Model, Point } from '@barocss/cad';

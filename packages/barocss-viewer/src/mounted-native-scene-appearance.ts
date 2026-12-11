@@ -1,7 +1,7 @@
 import { prepareViewerNativeSceneAppearance } from './native-scene-appearance.js';
 import type { PreparedViewerNativeSceneAppearance } from './native-scene-appearance.js';
-import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/document';
-import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/document';
+import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
+import type { BaroCadDocumentPrimitiveBindingV2 } from '@barocss/cad-interop/native';
 import type { AdaptiveCurveSamplingResult, WideAdaptiveCurveSamplingResult } from '@barocss/cad';
 import type { MeshLighting } from '@barocss/gpu';
 import type { ViewerPacket, ViewerDocumentBody, ViewerGeometryRef, ViewerSurfaceMaterial } from './index.js';
