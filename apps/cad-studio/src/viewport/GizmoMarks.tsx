@@ -95,9 +95,18 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
     if (L.along) moveArrow(L.along, { kind: 'move-along' }, 'moveAlong', L.along.label, 'var(--gizmo-neutral, #e8e9eb)');
     for (const c of L.cubes) {
       const active = same(drag?.hit ?? null, { kind: 'scale', axis: c.axis }), on = active || same(hot, { kind: 'scale', axis: c.axis }), half = c.axis === null ? 7 : 5, color = on ? HOT : c.axis === null ? 'var(--gizmo-neutral, #e8e9eb)' : AXIS_COLORS[c.axis];
-      if (c.axis !== null) items.push(<line key={'gsl' + c.axis} opacity={emphasis(active)} x1={L.origin[0]} y1={L.origin[1]} x2={c.at[0]} y2={c.at[1]} stroke={color} strokeOpacity={active ? 1 : 0.6} strokeWidth={active ? 3 : 1.5} strokeDasharray="3 3" />);
+      if (c.axis !== null) {
+        items.push(<line key={'gsl' + c.axis} opacity={emphasis(active)} x1={L.origin[0]} y1={L.origin[1]} x2={c.at[0]} y2={c.at[1]} stroke={color} strokeOpacity={active ? 1 : 0.6} strokeWidth={active ? 3 : 1.5} strokeDasharray="3 3" />);
+      }
       items.push(<rect key={'gs' + c.axis} x={c.at[0] - half} y={c.at[1] - half} width={half * 2} height={half * 2} rx={1.5} fill={color} stroke={active ? DRAG_EDGE : "#000"} strokeOpacity={active ? 1 : 0.4} strokeWidth={active ? 3 : 1}
         className="gizmo-scale" opacity={emphasis(active)} data-active={on} data-dragging={active} data-gizmo={'scale' + (c.axis === null ? '' : 'XYZ'[c.axis])} />);
+      if (c.axis !== null) {
+        const dx = c.at[0] - L.origin[0], dy = c.at[1] - L.origin[1], len = Math.hypot(dx, dy);
+        if (len >= 12) {
+          const lx = c.at[0] + (dx / len) * 13, ly = c.at[1] + (dy / len) * 13;
+          items.push(<text key={'gslab' + c.axis} x={lx} y={ly} className="gizmo-axis-label" fill={color} opacity={emphasis(active)} textAnchor="middle" dominantBaseline="central">{'XYZ'[c.axis]}</text>);
+        }
+      }
     }
     if (!L.cubes.length) items.push(<g key="go" aria-hidden="true">
       <circle cx={L.origin[0]} cy={L.origin[1]} r={5} className="gizmo-origin" />
@@ -136,12 +145,38 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
       <polygon points={pts(head)} /><circle cx={from[0]} cy={from[1]} r={3.5} /></g>);
   });
   let effectiveReadout = readout;
-  if (!effectiveReadout && hot?.kind === 'handle') {
-    const h = handles[hot.index];
-    if (h && !historyFilletEndOnBlocked(h, P)) {
-      const { to } = handleLayout(h, P);
-      const valText = h.plane ? `${h.format(h.value)}, ${h.format(h.plane.value2)}` : h.format(h.value);
-      effectiveReadout = { at: to, text: `${h.label} ${valText}` };
+  if (!effectiveReadout && hot) {
+    if (hot.kind === 'handle') {
+      const h = handles[hot.index];
+      if (h && !historyFilletEndOnBlocked(h, P)) {
+        const { to } = handleLayout(h, P);
+        const valText = h.plane ? `${h.format(h.value)}, ${h.format(h.plane.value2)}` : h.format(h.value);
+        effectiveReadout = { at: to, text: `${h.label} ${valText}` };
+      }
+    } else if (g) {
+      const L = layout(g, P);
+      if (hot.kind === 'move') {
+        const arrow = L.arrows.find(a => a.axis === hot.axis);
+        if (arrow) effectiveReadout = { at: arrow.to, text: `Move ${'XYZ'[hot.axis]}` };
+      } else if (hot.kind === 'move-along' && L.along) {
+        effectiveReadout = { at: L.along.to, text: `Move ${L.along.label}` };
+      } else if (hot.kind === 'plane') {
+        const plane = L.planes.find(q => q.axes[0] === hot.axes[0] && q.axes[1] === hot.axes[1]);
+        if (plane) effectiveReadout = { at: plane.points[2], text: `Move ${'XYZ'[hot.axes[0]]}${'XYZ'[hot.axes[1]]}` };
+      } else if (hot.kind === 'turn') {
+        const arc = L.arcs.find(r => r.axis === hot.axis);
+        if (arc) effectiveReadout = { at: arc.points[Math.floor(arc.points.length / 2)], text: `Rotate ${'XYZ'[hot.axis]}` };
+      } else if (hot.kind === 'turn-along' && L.localArc) {
+        effectiveReadout = { at: L.localArc.points[Math.floor(L.localArc.points.length / 2)], text: `Rotate ${L.localArc.label}` };
+      } else if (hot.kind === 'scale') {
+        const cube = L.cubes.find(c => c.axis === hot.axis);
+        if (cube) {
+          const text = g.scaleMode === 'non-uniform'
+            ? (hot.axis === null ? 'Scale XYZ' : `Scale ${'XYZ'[hot.axis]}`)
+            : 'Uniform Scale';
+          effectiveReadout = { at: cube.at, text };
+        }
+      }
     }
   }
   if (effectiveReadout) {

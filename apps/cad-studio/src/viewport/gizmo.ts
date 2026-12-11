@@ -36,9 +36,10 @@ export interface TransformGizmo {
   /** The whole turn from the drag's start (degrees, right-handed about the axis). */
   onTurn?(axis: Axis3, degrees: number, done: boolean, pointerId?: number): void;
   onTurnAlong?(degrees: number, done: boolean, pointerId?: number): void;
-  /** Uniform scale: a cube at the centre and one along each axis; `onScale` gets the factor from the drag's start (×, 0.05 steps; Shift: 0.01). */
+  /** Scale cubes: a cube at the centre and one along each axis; `onScale` gets the factor from the drag's start (×, 0.05 steps; Shift: 0.01) and the dragged axis (`null` for centre). */
   scale?: boolean;
-  onScale?(factor: number, done: boolean, pointerId?: number): void;
+  scaleMode?: 'uniform' | 'non-uniform';
+  onScale?(factor: number, done: boolean, pointerId?: number, axis?: Axis3 | null): void;
 }
 export interface ScalarHandleDraft {
   remember(values: object, wall?: object): void;
