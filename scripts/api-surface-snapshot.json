@@ -7189,54 +7189,6 @@
             "PointCloudUnit"
           ]
         },
-        "./r3f": {
-          "values": [
-            "THREE_CAD_DEFAULTS",
-            "buildThreeCadGroup",
-            "createR3fCadBinding",
-            "createThreeCadMeshData",
-            "disposeThreeCadGroup",
-            "highlightThreeFace",
-            "resolveThreeEdgeHit",
-            "resolveThreeFaceHit",
-            "updateThreeCadGroup"
-          ],
-          "types": [
-            "R3fAttributeDescriptor",
-            "R3fCadBinding",
-            "R3fCadMaterialDescriptors",
-            "R3fEdgeGeometryDescriptor",
-            "R3fEdgePointerHandlerOptions",
-            "R3fFacePointerHandlerOptions",
-            "R3fPointerEventLike",
-            "R3fPointerHandlers",
-            "R3fSolidGeometryDescriptor",
-            "ThreeBufferAttributeLike",
-            "ThreeBufferGeometryLike",
-            "ThreeCadBounds",
-            "ThreeCadEdgePick",
-            "ThreeCadEdgeRange",
-            "ThreeCadFaceGroup",
-            "ThreeCadFacePick",
-            "ThreeCadGroupOptions",
-            "ThreeCadGroupUserData",
-            "ThreeCadHighlightOptions",
-            "ThreeCadInput",
-            "ThreeCadMeshData",
-            "ThreeCadMeshOptions",
-            "ThreeCadUpAxis",
-            "ThreeColorLike",
-            "ThreeGeometryGroupLike",
-            "ThreeGroupLike",
-            "ThreeIntersectionLike",
-            "ThreeLineSegmentsLike",
-            "ThreeMaterialLike",
-            "ThreeMeshLike",
-            "ThreeNamespaceLike",
-            "ThreeObject3DLike",
-            "ThreeVector3Like"
-          ]
-        },
         "./step-healing": {
           "values": [
             "detectStepLengthUnit",

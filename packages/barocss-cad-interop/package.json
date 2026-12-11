@@ -15,10 +15,6 @@
         "types": "./dist/three.d.ts",
         "import": "./dist/three.js"
       },
-      "./r3f": {
-        "types": "./dist/three-cad-bridge.d.ts",
-        "import": "./dist/three-cad-bridge.js"
-      },
       "./babylon": {
         "types": "./dist/babylon.d.ts",
         "import": "./dist/babylon.js"
@@ -76,10 +72,6 @@
     "./three": {
       "types": "./src/three.ts",
       "import": "./src/three.ts"
-    },
-    "./r3f": {
-      "types": "./src/three-cad-bridge.ts",
-      "import": "./src/three-cad-bridge.ts"
     },
     "./babylon": {
       "types": "./src/babylon.ts",
