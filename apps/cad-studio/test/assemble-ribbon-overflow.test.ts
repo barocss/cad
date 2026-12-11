@@ -17,6 +17,7 @@ test('Assemble ribbon compacts spacing and allows command strip scroll without c
   assert.doesNotMatch(tsx, /ribbon-variants-btn px-2/);
   assert.doesNotMatch(tsx, /className="model-command justify-start px-2"/);
   assert.match(tsx, /<WorkspaceCommandScrollStrip label="Assemble commands">/);
+  assert.match(css, /\.ribbon-command-viewport\.workspace-ribbon-viewport\s*\{[^}]*height:\s*100%;/s);
   assert.match(css, /\.workspace-ribbon-viewport\[data-overflow-right="1"\]/);
 
   const topbar = readFileSync(resolve('src/ui/StudioTopBar.tsx'), 'utf8');
