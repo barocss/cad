@@ -47,12 +47,15 @@ export interface PartOperationDefinition {
   readonly kind: string;
   readonly domain?: string;
   readonly replace?: boolean;
+  /** Whether host UI surfaces should display this operation (default: `true`; set `false` for MCP/headless-only operations). */
+  readonly hostUi?: boolean;
   readonly handler: PartOperationHandler;
 }
 
 /** Validated, frozen operation plugin definition with an idempotent `register()` activator. */
 export interface DefinedPartOperation extends PartOperationDefinition {
   readonly domain: string;
+  readonly hostUi: boolean;
   readonly register: () => () => void;
 }
 
@@ -69,13 +72,20 @@ export function definePartOperation(definition: PartOperationDefinition): Define
   if (typeof definition.handler !== 'function') {
     throw new TypeError(`definePartOperation(${kind}): handler must be a function`);
   }
+  if (definition.hostUi !== undefined && typeof definition.hostUi !== 'boolean') {
+    throw new TypeError(`definePartOperation(${kind}): hostUi must be a boolean`);
+  }
   const domain = definition.domain?.trim() || 'custom';
   const replace = definition.replace;
+  const hostUi = definition.hostUi ?? true;
   const handler = definition.handler;
-  const options: RegisterPartOperationOptions = replace === undefined ? { domain } : { domain, replace };
+  const options: RegisterPartOperationOptions = replace === undefined
+    ? { domain, hostUi }
+    : { domain, replace, hostUi };
   return Object.freeze({
     kind,
     domain,
+    hostUi,
     ...(replace === undefined ? {} : { replace }),
     handler,
     register: () => registerPartOperation(kind, handler, options),

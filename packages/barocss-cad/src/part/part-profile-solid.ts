@@ -444,13 +444,17 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const list = f.sections as unknown;
       if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.copies) fail('INPUT', 'sections must list 2 to 64 sections');
       const twoGuides = Object.hasOwn(f, 'guides');
+      const multiGuides = twoGuides && Array.isArray(f.guides) && f.guides.length >= 3;
       const framedSections = (list as unknown[]).some(sec => isRecord(sec)
         && (sec.frame !== undefined || Object.hasOwn(sec, 'profile') || (twoGuides && Object.hasOwn(sec, 'frame'))));
-      if (twoGuides) {
+      if (twoGuides && !multiGuides) {
         if (Object.hasOwn(f, 'guide')) fail('INPUT', 'loft: two guides cannot be combined with the single guide');
         if (f.smooth !== undefined && f.smooth !== false) fail('INPUT', 'loft: two guides require ruled sections');
         const count = (list as unknown[]).length;
         if (count !== 2 && count !== 3) fail('INPUT', 'loft: two guides require two or three sections');
+      }
+      if (multiGuides && Object.hasOwn(f, 'guide')) {
+        fail('INPUT', 'loft: multi-guide cannot be combined with the single guide');
       }
       if (twoGuides && !framedSections) {
         const sections = (list as unknown[]).map((sec, i) => {

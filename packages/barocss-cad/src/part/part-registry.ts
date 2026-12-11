@@ -50,11 +50,14 @@ export interface RegisterPartOperationOptions {
   readonly domain?: string;
   /** Allow replacing an existing registration for the same `kind` (default: `false`). */
   readonly replace?: boolean;
+  /** Whether host UI surfaces should advertise this operation (default: `true`; set `false` for MCP/headless-only ops). */
+  readonly hostUi?: boolean;
 }
 
 export interface PartOperationRegistration {
   readonly kind: string;
   readonly domain: string;
+  readonly hostUi: boolean;
   readonly handler: PartOperationHandler;
 }
 
@@ -76,12 +79,16 @@ export function registerPartOperation(
   if (typeof handler !== 'function') {
     throw new TypeError(`registerPartOperation(${trimmed}): handler must be a function`);
   }
+  if (options.hostUi !== undefined && typeof options.hostUi !== 'boolean') {
+    throw new TypeError(`registerPartOperation(${trimmed}): hostUi must be a boolean`);
+  }
   if (registry.has(trimmed) && options.replace !== true) {
     throw new Error(`registerPartOperation: feature kind "${trimmed}" is already registered (pass { replace: true } to override)`);
   }
   const entry: PartOperationRegistration = Object.freeze({
     kind: trimmed,
     domain: options.domain?.trim() || 'custom',
+    hostUi: options.hostUi ?? true,
     handler,
   });
   registry.set(trimmed, entry);
