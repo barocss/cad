@@ -111,6 +111,8 @@ function midpoint(p0: Vec3, diagonal: Vec3, signedStep: number): { p: Vec3; omeg
     const correction = linearResult.value;
     const linearResidualMaximum = linearResult.residualMaximum;
     const linearResidualBound = linearResult.residualBound;
+    void linearResidualMaximum;
+    void linearResidualBound;
     guess = guess.map((value, index) => value + correction[index]) as Vec3;
     // G1B_NEWTON_UPDATE: one completed update; observe existing local values.
     if (!unitVectorBound(guess)) error('NUMERIC_LIMIT', 'triaxial midpoint update outside bound');

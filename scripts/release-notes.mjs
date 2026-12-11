@@ -9,8 +9,13 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const PUBLISHABLE_PACKAGES = [
   'packages/barocss-cad',
-  'packages/barocss-cad-model',
+  'packages/barocss-cad-frames',
+  'packages/barocss-cad-sheet',
+  'packages/barocss-cad-parts',
+  'packages/barocss-cad-cae',
+  'packages/barocss-cad-interop',
   'packages/barocss-cad-projection',
+  'packages/barocss-physics',
   'packages/barocss-gpu',
   'packages/barocss-viewer',
   'packages/barocss-cad-react',

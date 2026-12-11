@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Production release readiness & tarball pack auditor for BaroCSS public SDK packages (#2918).
+ * Production release readiness & tarball pack auditor for all BaroCSS public MIT SDK packages (#2918).
  *
  * Usage:
- *   node scripts/check-release-pack.mjs         # fast manifest + browser-safety + hygiene check
+ *   node scripts/check-release-pack.mjs         # fast manifest + dependency + browser-safety + hygiene check
  *   node scripts/check-release-pack.mjs --pack  # also packs each SDK via `pnpm pack` and verifies dist/ exports
  */
 import { execFileSync } from 'node:child_process';
@@ -14,30 +14,64 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export const PUBLIC_BROWSER_SDKS = [
+/** All 11 publishable MIT SDK packages in topological publish order. */
+export const PUBLIC_SDKS = Object.freeze([
+  'packages/barocss-cad',
+  'packages/barocss-cad-frames',
+  'packages/barocss-cad-sheet',
+  'packages/barocss-cad-parts',
+  'packages/barocss-cad-cae',
+  'packages/barocss-cad-interop',
+  'packages/barocss-cad-projection',
+  'packages/barocss-physics',
+  'packages/barocss-gpu',
+  'packages/barocss-viewer',
+  'packages/barocss-cad-react',
+]);
+
+/** Browser-facing UI/viewer/projection SDKs (subset of PUBLIC_SDKS). */
+export const PUBLIC_BROWSER_SDKS = Object.freeze([
   'packages/barocss-cad-projection',
   'packages/barocss-cad-react',
   'packages/barocss-gpu',
   'packages/barocss-viewer',
-];
+]);
 
 const NODE_BUILTIN_IMPORT_RE = /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/;
 
-function walkSourceFiles(dir, out = []) {
+function walkRuntimeSourceFiles(dir, out = []) {
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) walkSourceFiles(full, out);
-    else if (/\.(?:ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
+    if (entry.isDirectory()) walkRuntimeSourceFiles(full, out);
+    else if (/\.(?:ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) out.push(full);
   }
   return out;
 }
 
-export function auditSdkManifests(rootDir = ROOT) {
+function readAllWorkspacePackages(rootDir) {
+  const byName = new Map();
+  const packagesDir = resolve(rootDir, 'packages');
+  if (!existsSync(packagesDir)) return byName;
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const pkgPath = join(packagesDir, entry.name, 'package.json');
+    if (!existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    if (pkg.name) {
+      byName.set(pkg.name, { relPath: `packages/${entry.name}`, pkg });
+    }
+  }
+  return byName;
+}
+
+export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
+  const workspaceByName = readAllWorkspacePackages(rootDir);
+  const publicSdkPaths = new Set(PUBLIC_SDKS);
   const results = [];
   const errors = [];
 
-  for (const relPath of PUBLIC_BROWSER_SDKS) {
+  for (const relPath of targets) {
     const pkgDir = resolve(rootDir, relPath);
     const pkgPath = join(pkgDir, 'package.json');
     if (!existsSync(pkgPath)) {
@@ -48,6 +82,7 @@ export function auditSdkManifests(rootDir = ROOT) {
     const pkgErrors = [];
 
     if (pkg.private === true) pkgErrors.push('private must not be true');
+    if (pkg.license !== 'MIT') pkgErrors.push(`license must be "MIT", got ${JSON.stringify(pkg.license)}`);
     if (pkg.publishConfig?.access !== 'public') pkgErrors.push('publishConfig.access must be "public"');
     if (!pkg.scripts?.lint) pkgErrors.push('missing "lint" script');
     if (!pkg.scripts?.['build:library']) pkgErrors.push('missing "build:library" script');
@@ -62,15 +97,37 @@ export function auditSdkManifests(rootDir = ROOT) {
       pkgErrors.push('LICENSE must exist and be listed in files');
     }
 
+    // Verify no public SDK depends on a private or unbuildable internal workspace package.
+    for (const field of ['dependencies', 'peerDependencies']) {
+      const deps = pkg[field] ?? {};
+      for (const depName of Object.keys(deps)) {
+        if (!depName.startsWith('@barocss/')) continue;
+        const target = workspaceByName.get(depName);
+        if (!target) {
+          pkgErrors.push(`${field}.${depName} does not exist in packages/`);
+          continue;
+        }
+        if (target.pkg.private === true) {
+          pkgErrors.push(`${field}.${depName} is private: true and cannot be published`);
+        }
+        if (!target.pkg.scripts?.['build:library']) {
+          pkgErrors.push(`${field}.${depName} has no build:library script`);
+        }
+        if (!publicSdkPaths.has(target.relPath)) {
+          pkgErrors.push(`${field}.${depName} (${target.relPath}) is not listed in PUBLIC_SDKS`);
+        }
+      }
+    }
+
     const nodeImportFiles = [];
-    for (const file of walkSourceFiles(join(pkgDir, 'src'))) {
+    for (const file of walkRuntimeSourceFiles(join(pkgDir, 'src'))) {
       const content = readFileSync(file, 'utf8');
       if (NODE_BUILTIN_IMPORT_RE.test(content)) {
         nodeImportFiles.push(file.slice(pkgDir.length + 1));
       }
     }
     if (nodeImportFiles.length > 0) {
-      pkgErrors.push(`browser src/ imports node:* builtins: ${nodeImportFiles.join(', ')}`);
+      pkgErrors.push(`runtime src/ imports node:* builtins: ${nodeImportFiles.join(', ')}`);
     }
 
     results.push({
@@ -86,12 +143,12 @@ export function auditSdkManifests(rootDir = ROOT) {
   return { ok: errors.length === 0, results, errors };
 }
 
-export function auditPackedTarballs(rootDir = ROOT) {
+export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
   const packDir = mkdtempSync(join(tmpdir(), 'barocss-release-pack-'));
   const results = [];
   const errors = [];
   try {
-    for (const relPath of PUBLIC_BROWSER_SDKS) {
+    for (const relPath of targets) {
       const pkgDir = resolve(rootDir, relPath);
       const packOut = execFileSync('pnpm', ['pack', '--pack-destination', packDir], {
         cwd: pkgDir,

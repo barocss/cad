@@ -3,7 +3,7 @@ import { createPhysicsWorld } from '../world.js';
 import type { Geometry, PhysicsCommand, PhysicsModel, QuatXYZW, Vec3 } from '../types.js';
 import type { Quat, Vec3 as MutVec3 } from '../internal-types.js';
 import { MAX_ANGULAR_IMPULSE_NMS, MAX_IMPULSE_NS, MAX_STEPS } from '../limits.js';
-import { add, dot, inverse, multiplyQuaternion, rotate, scale, sub } from '../math.js';
+import { dot, inverse, multiplyQuaternion, rotate, scale, sub } from '../math.js';
 import {
   assertFiniteNumber,
   assertVec3,

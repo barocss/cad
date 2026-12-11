@@ -1,6 +1,4 @@
 /** Realized geometry IR. React owns function components; this compiler only lowers committed descriptors. */
-import {loopOf} from '@barocss/cad-model/sketch/loops';
-import type {LoopSegment as ModelLoopSegment,SketchNode as ModelSketchNode} from '@barocss/cad-model/engine/doc';
 export type RefToken = object;
 export type Point2 = readonly [number, number];
 export type Point3 = readonly [number, number, number];
@@ -49,12 +47,16 @@ export interface Part { kind: 'part'; units: 'mm'; children: readonly (Solid | D
 export type Node = Profile | Solid | Target | Tools | Definitions | Outer | Voids | Segment;
 
 export interface BodyRef { node: number; side: 'solid' }
+export type NativeLoopSegment =
+  | { kind: 'line'; start: [number, number] }
+  | { kind: 'arc'; start: [number, number]; center: [number, number]; direction: 'ccw' | 'cw' }
+  | { kind: 'nurbs'; start: [number, number]; degree: number; knots: number[]; controlPoints: [number, number][]; weights?: number[] };
 type ProfileData = (
   | {profile:'rectangle';min:[number,number];max:[number,number]}
   | {profile:'circle';center:[number,number];radius:number}
   | {profile:'polygon';points:[number,number][]}
-  | {profile:'loop';segments:ModelLoopSegment[]}
-) & {holes?:ModelLoopSegment[][]};
+  | {profile:'loop';segments:NativeLoopSegment[]}
+) & {holes?:NativeLoopSegment[][]};
 export type NativeNode =
   | ({id:string;kind:'sketch'} & ProfileData)
   | { id: string; kind: 'extrude'; sketch: number; height: number; from?: number }
@@ -206,15 +208,28 @@ export class CompositionCompiler {
         }
         return data;
       };
-      const copiedLoop = (data:ProfileData):ModelLoopSegment[] => {
-        singleLoop(data);const copied:ModelLoopSegment[]=[];
-        // Existing Model helper performs exact primitive-to-loop conversion, never sampled outlines.
-        for(const segment of loopOf({kind:'sketch',...data} as ModelSketchNode)){
-          if(segment.kind==='line')copied.push({kind:'line',start:strictPair(segment.start)});
-          else if(segment.kind==='arc')copied.push({kind:'arc',start:strictPair(segment.start),center:strictPair(segment.center),direction:segment.direction});
-          else copied.push({kind:'nurbs',start:strictPair(segment.start),degree:segment.degree,knots:[...segment.knots],controlPoints:segment.controlPoints.map(strictPair),...(segment.weights?{weights:[...segment.weights]}:{})});
+      const copiedLoop = (data:ProfileData):NativeLoopSegment[] => {
+        singleLoop(data);
+        switch(data.profile){
+          case 'rectangle': {
+            const [ax,ay]=strictPair(data.min),[bx,by]=strictPair(data.max);
+            return [{kind:'line',start:[ax,ay]},{kind:'line',start:[bx,ay]},{kind:'line',start:[bx,by]},{kind:'line',start:[ax,by]}];
+          }
+          case 'circle': {
+            const [cx,cy]=strictPair(data.center),r=data.radius;
+            return [{kind:'arc',start:[cx+r,cy],center:[cx,cy],direction:'ccw'}];
+          }
+          case 'polygon':
+            return data.points.map(point=>({kind:'line',start:strictPair(point)}));
+          case 'loop':
+            return data.segments.map(segment=>
+              segment.kind==='line'
+                ? {kind:'line',start:strictPair(segment.start)}
+                : segment.kind==='arc'
+                  ? {kind:'arc',start:strictPair(segment.start),center:strictPair(segment.center),direction:segment.direction}
+                  : {kind:'nurbs',start:strictPair(segment.start),degree:segment.degree,knots:[...segment.knots],controlPoints:segment.controlPoints.map(strictPair),...(segment.weights?{weights:[...segment.weights]}:{})}
+            );
         }
-        return copied;
       };
       const readProfile = (r:RecordNode):ProfileData => {
         const n=r.node;if(!profileKind(n.kind))return fail('TYPE','Closed profile producer required');
@@ -237,7 +252,7 @@ export class CompositionCompiler {
             data={profile:'polygon',points};break;
           }
           case 'loop':{
-            const entries=children(r);if(entries.length<1||entries.length>1024)fail('CARDINALITY','Loop requires 1 to 1024 segment descriptors');const segments:ModelLoopSegment[]=[];
+            const entries=children(r);if(entries.length<1||entries.length>1024)fail('CARDINALITY','Loop requires 1 to 1024 segment descriptors');const segments:NativeLoopSegment[]=[];
             for(let i=0;i<entries.length;i++){if(!Object.hasOwn(entries,i))fail('TYPE','Loop segment list must be dense');const entry=entries[i],segment=entry.node;if(children(entry).length)fail('CARDINALITY','Loop segments cannot contain geometry');
               if(segment.kind==='line-segment')segments.push({kind:'line',start:strictPair(segment.start)});
               else if(segment.kind==='arc-segment'){
@@ -257,7 +272,7 @@ export class CompositionCompiler {
                 const refs=node.profiles;if(!Array.isArray(refs)||refs.length<1||refs.length>64)fail('CARDINALITY','Voids requires 1 to 64 single-loop sources');sources=[];
                 for(let i=0;i<refs.length;i++){if(!Object.hasOwn(refs,i))fail('MISSING_REFERENCE','Voids reference list must be dense');sources.push(resolve(refs[i]));}
               }else sources=children(group);
-              if(sources.length<1||sources.length>64)fail('CARDINALITY','Voids requires 1 to 64 single-loop sources');const holes:ModelLoopSegment[][]=[];
+              if(sources.length<1||sources.length>64)fail('CARDINALITY','Voids requires 1 to 64 single-loop sources');const holes:NativeLoopSegment[][]=[];
               for(let i=0;i<sources.length;i++){if(!Object.hasOwn(sources,i))fail('TYPE','Voids child list must be dense');holes.push(copiedLoop(readProfile(sources[i])));}data={...outer,holes};
             }
             break;

@@ -65,8 +65,7 @@ function checkedInfeasibility(problem,model,raw){
 /** @returns {import('./full-pair-types.js').FullPairResult} */
 export function validateFullPairResult(rawProblem,rawResult){
   const problem=validateFullPairProblem(rawProblem);
-  try{
-    const model=checkedArithmetic(()=>prepareModel(problem)),r=dataRecord(rawResult,RESULT_KEYS);fail(r!==null);
+  const model=checkedArithmetic(()=>prepareModel(problem)),r=dataRecord(rawResult,RESULT_KEYS);fail(r!==null);
     fail(typeof r.ok==='boolean'&&['SOLVED','INFEASIBLE','NUMERIC_UNSAFE','WORK_LIMIT'].includes(r.status)&&r.worldStepped===false);
     const basisRows=indices(r.basisRows,problem.rows.length,model.dynamicDof);fail(integer(r.basisRank)&&r.basisRank===basisRows.length&&r.dynamicDof===model.dynamicDof);
     const counters=checkedCounters(r.counters,model.dynamicDof,problem.rows.length),trace=checkedTrace(r.trace,problem.rows.length,model.dynamicDof,counters,basisRows),lastSafeIterate=checkedSafe(r.lastSafeIterate,model,basisRows);
@@ -88,7 +87,6 @@ export function validateFullPairResult(rawProblem,rawResult){
     if(r.status==='INFEASIBLE'){fail(r.reason===null);infeasibilityCertificate=checkedInfeasibility(problem,model,r.infeasibilityCertificate);}
     else{fail(r.infeasibilityCertificate===null);fail((r.status==='NUMERIC_UNSAFE'?UNSAFE_REASONS:WORK_REASONS).includes(r.reason));}
     return {ok:false,status:r.status,...common,translations:null,lambdaKgM:null,primalMarginsM:null,objectiveKgM2:null,certificate:null,infeasibilityCertificate,reason:r.reason};
-  }catch(error){throw error;}
 }
 /** No options, limits, seed, preferred basis, or prior result enters this API. */
 /** @returns {import('./full-pair-types.js').FullPairResult} */
