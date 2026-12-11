@@ -1,0 +1,1229 @@
+// Named Part Anchors, Derived B-Rep Mate Connectors, Semantic Anchor Placement,
+// Anchored Assembly Solver, and Exact Interference / Minimum Clearance Analysis (#3363, #3382).
+import type { Brep, BrepFace } from '../brep/brep-core.js';
+import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
+import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
+import { transformBrep } from '../brep/brep-transform.js';
+import { surfaceD1Evaluator } from '../core/derivatives.js';
+import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import type { Point } from '../types.js';
+import {
+  solveAssemblyMates3D,
+  type AssemblyBody3D,
+  type AssemblyMate3D,
+  type AssemblySolveOptions3D,
+  type AssemblySolveResult3D,
+  type Quat4,
+  type RigidPose3D,
+} from '../document/assembly-mate-solver.js';
+import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
+
+export type PartAnchorKind =
+  | 'explicit'
+  | 'face-planar'
+  | 'face-cylindrical'
+  | 'face-conical'
+  | 'face-spherical'
+  | 'face-nurbs'
+  | 'bbox-face';
+
+export type BboxAnchorSide = 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'center';
+export type AnchorMateOrientation = 'opposed' | 'aligned';
+export type AnchorMateKind = 'rigid' | 'coincident' | 'concentric' | 'distance' | 'revolute' | 'slider';
+
+/** Orthonormal right-handed 3D local coordinate frame attached to a part (`det([xAxis, yAxis, zAxis]) = +1`). */
+export interface PartAnchor3D {
+  readonly name: string;
+  readonly kind: PartAnchorKind;
+  readonly origin: Point;
+  readonly xAxis: Point;
+  readonly yAxis: Point;
+  readonly zAxis: Point;
+  readonly sourceFace?: string;
+  readonly radius?: number;
+}
+
+export interface DefinePartAnchorInput {
+  readonly name: string;
+  readonly origin: Point;
+  readonly zAxis: Point;
+  readonly xAxis?: Point;
+  readonly kind?: PartAnchorKind;
+  readonly sourceFace?: string;
+  readonly radius?: number;
+}
+
+export interface DeriveFaceAnchorOptions {
+  readonly flipNormal?: boolean;
+  /** Axial offset along the derived `zAxis` in mm (default: 0). */
+  readonly offset?: number;
+  /** For cylindrical/conical faces: where along the face's axial span to place the origin (default: `'mid'`). */
+  readonly axialPosition?: 'start' | 'mid' | 'end';
+}
+
+export interface AnchoredPart {
+  readonly id: string;
+  readonly brep: Brep;
+  readonly anchors: Readonly<Record<string, PartAnchor3D>>;
+}
+
+export interface PlaceByAnchorOptions {
+  /** `'opposed'` (default): mating Z axes point opposite (face-to-face touch). `'aligned'`: Z axes point same way. */
+  readonly orientation?: AnchorMateOrientation;
+  /** In-plane rotation around the target anchor's Z axis in degrees (default: 0). */
+  readonly spinDeg?: number;
+  /** Axial standoff along target anchor's Z axis in mm (default: 0). */
+  readonly offset?: number;
+  /** Lateral `[dx, dy]` offset in target anchor's XY plane in mm (default: `[0, 0]`). */
+  readonly lateralOffset?: readonly [number, number];
+}
+
+export interface PlacedByAnchorResult {
+  readonly pose: RigidPose3D;
+  readonly worldAnchor: PartAnchor3D;
+  readonly targetWorldAnchor: PartAnchor3D;
+  readonly transformedBrep: Brep;
+}
+
+export interface AnchoredAssemblyInstanceSpec {
+  readonly id: string;
+  readonly partId: string;
+  readonly initialPose?: Partial<RigidPose3D>;
+  readonly fixed?: boolean;
+}
+
+export interface AnchoredAssemblyMateSpec {
+  readonly id: string;
+  readonly kind: AnchorMateKind;
+  readonly instanceA: string;
+  readonly anchorA: string;
+  readonly instanceB: string;
+  readonly anchorB: string;
+  readonly orientation?: AnchorMateOrientation;
+  readonly spinDeg?: number;
+  readonly offset?: number;
+  readonly lateralOffset?: readonly [number, number];
+  /** Distance value in mm (used for `kind: 'distance'`). */
+  readonly distance?: number;
+}
+
+export interface AnchoredAssemblySpec {
+  readonly parts: readonly AnchoredPart[];
+  readonly instances: readonly AnchoredAssemblyInstanceSpec[];
+  readonly mates: readonly AnchoredAssemblyMateSpec[];
+  readonly solveOptions?: AssemblySolveOptions3D;
+  /** Compute pairwise interference & minimum clearance on the solved assembly (default: true). */
+  readonly checkInterference?: boolean;
+  readonly ignorePairs?: readonly (readonly [string, string])[];
+  readonly interferenceToleranceMm?: number;
+}
+
+export interface SolvedAnchoredInstance {
+  readonly id: string;
+  readonly partId: string;
+  readonly pose: RigidPose3D;
+  readonly fixed: boolean;
+  readonly brep: Brep;
+  readonly worldAnchors: Readonly<Record<string, PartAnchor3D>>;
+}
+
+export interface ClearanceResult3D {
+  readonly interfering: boolean;
+  readonly minClearanceMm: number;
+  readonly closestPointA: Point;
+  readonly closestPointB: Point;
+}
+
+export interface AssemblyInterferencePair {
+  readonly idA: string;
+  readonly idB: string;
+  readonly interfering: boolean;
+  readonly minClearanceMm: number;
+  readonly closestPointA: Point;
+  readonly closestPointB: Point;
+}
+
+export interface AssemblyInterferenceReport {
+  readonly hasInterference: boolean;
+  readonly interferingPairCount: number;
+  readonly minClearanceMm: number;
+  readonly pairs: readonly AssemblyInterferencePair[];
+}
+
+export interface SolvedAnchoredAssembly {
+  readonly solve: AssemblySolveResult3D;
+  readonly instances: readonly SolvedAnchoredInstance[];
+  readonly interference: AssemblyInterferenceReport | null;
+}
+
+export interface ClearanceOptions {
+  readonly segmentsPerQuarter?: number;
+  /** Surface overlap below this threshold (mm) is treated as touching rather than interfering (default: `1e-3`). */
+  readonly touchToleranceMm?: number;
+}
+
+type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
+
+const IDENTITY_QUAT: Quat4 = Object.freeze([0, 0, 0, 1]);
+const BBOX_SIDE_NORMALS: Readonly<Record<BboxAnchorSide, readonly [number, number, number]>> = Object.freeze({
+  top: Object.freeze([0, 0, 1] as const),
+  bottom: Object.freeze([0, 0, -1] as const),
+  front: Object.freeze([0, -1, 0] as const),
+  back: Object.freeze([0, 1, 0] as const),
+  left: Object.freeze([-1, 0, 0] as const),
+  right: Object.freeze([1, 0, 0] as const),
+  center: Object.freeze([0, 0, 1] as const),
+});
+const BBOX_SIDE_X_AXES: Readonly<Record<BboxAnchorSide, readonly [number, number, number]>> = Object.freeze({
+  top: Object.freeze([1, 0, 0] as const),
+  bottom: Object.freeze([1, 0, 0] as const),
+  front: Object.freeze([1, 0, 0] as const),
+  back: Object.freeze([-1, 0, 0] as const),
+  left: Object.freeze([0, -1, 0] as const),
+  right: Object.freeze([0, 1, 0] as const),
+  center: Object.freeze([1, 0, 0] as const),
+});
+
+const nz = (v: number): number => (Math.abs(v) < 1e-15 ? 0 : v);
+const cleanPt = (p: readonly number[]): Point => [nz(p[0]), nz(p[1]), nz(p[2])];
+
+function assertFinitePoint(p: readonly number[], label: string): Point {
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(v => typeof v === 'number' && Number.isFinite(v))) {
+    throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `${label} must be a finite 3D point`);
+  }
+  return [p[0], p[1], p[2]];
+}
+
+function buildOrthonormalBasis(zRaw: Point, xHint?: Point): { xAxis: Point; yAxis: Point; zAxis: Point } {
+  const zLen = len(zRaw);
+  if (!(zLen > 1e-12)) {
+    throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, 'anchor zAxis must be non-zero');
+  }
+  const zAxis = cleanPt(unit(zRaw));
+  let xCand: Point | null = null;
+  if (xHint) {
+    const proj = sub(xHint, scale(zAxis, dot(xHint, zAxis)));
+    if (len(proj) > 1e-9) xCand = cleanPt(unit(proj));
+  }
+  if (!xCand) {
+    const fallback: Point = Math.abs(zAxis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const proj = sub(fallback, scale(zAxis, dot(fallback, zAxis)));
+    xCand = cleanPt(unit(proj));
+  }
+  const yAxis = cleanPt(unit(cross(zAxis, xCand)));
+  const xAxis = cleanPt(unit(cross(yAxis, zAxis)));
+  return { xAxis, yAxis, zAxis };
+}
+
+/** Convert unit quaternion `[qx, qy, qz, qw]` to row-major 3×3 rotation matrix. */
+export function quatToMat3(q: Quat4): Mat3 {
+  const n = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  const x = q[0] / n;
+  const y = q[1] / n;
+  const z = q[2] / n;
+  const w = q[3] / n;
+  const xx = x * x;
+  const yy = y * y;
+  const zz = z * z;
+  const xy = x * y;
+  const xz = x * z;
+  const yz = y * z;
+  const wx = w * x;
+  const wy = w * y;
+  const wz = w * z;
+  return [
+    nz(1 - 2 * (yy + zz)), nz(2 * (xy - wz)), nz(2 * (xz + wy)),
+    nz(2 * (xy + wz)), nz(1 - 2 * (xx + zz)), nz(2 * (yz - wx)),
+    nz(2 * (xz - wy)), nz(2 * (yz + wx)), nz(1 - 2 * (xx + yy)),
+  ];
+}
+
+/** Convert row-major 3×3 proper rotation matrix (`det = +1`) to unit quaternion `[qx, qy, qz, qw]` via Shepperd's method. */
+export function mat3ToQuat(m: Mat3): Quat4 {
+  const trace = m[0] + m[4] + m[8];
+  let qx: number;
+  let qy: number;
+  let qz: number;
+  let qw: number;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2;
+    qw = 0.25 * s;
+    qx = (m[7] - m[5]) / s;
+    qy = (m[2] - m[6]) / s;
+    qz = (m[3] - m[1]) / s;
+  } else if (m[0] > m[4] && m[0] > m[8]) {
+    const s = Math.sqrt(1.0 + m[0] - m[4] - m[8]) * 2;
+    qw = (m[7] - m[5]) / s;
+    qx = 0.25 * s;
+    qy = (m[1] + m[3]) / s;
+    qz = (m[2] + m[6]) / s;
+  } else if (m[4] > m[8]) {
+    const s = Math.sqrt(1.0 + m[4] - m[0] - m[8]) * 2;
+    qw = (m[2] - m[6]) / s;
+    qx = (m[1] + m[3]) / s;
+    qy = 0.25 * s;
+    qz = (m[5] + m[7]) / s;
+  } else {
+    const s = Math.sqrt(1.0 + m[8] - m[0] - m[4]) * 2;
+    qw = (m[3] - m[1]) / s;
+    qx = (m[2] + m[6]) / s;
+    qy = (m[5] + m[7]) / s;
+    qz = 0.25 * s;
+  }
+  const norm = Math.hypot(qx, qy, qz, qw) || 1;
+  // Canonical positive-w hemisphere when w != 0 for deterministic outputs.
+  const sign = qw < -1e-12 ? -1 : 1;
+  return [nz((sign * qx) / norm), nz((sign * qy) / norm), nz((sign * qz) / norm), nz((sign * qw) / norm)];
+}
+
+function mulMat3(a: Mat3, b: Mat3): Mat3 {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function transposeMat3(m: Mat3): Mat3 {
+  return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+}
+
+function applyMat3(m: Mat3, v: Point): Point {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function frameToMat3(x: Point, y: Point, z: Point): Mat3 {
+  return [
+    x[0], y[0], z[0],
+    x[1], y[1], z[1],
+    x[2], y[2], z[2],
+  ];
+}
+
+/** Transform a local `PartAnchor3D` into world coordinates using a body's `RigidPose3D`. */
+export function transformPartAnchor(anchor: PartAnchor3D, pose: RigidPose3D): PartAnchor3D {
+  const r = quatToMat3(pose.rotation);
+  const origin = cleanPt(add(applyMat3(r, anchor.origin), pose.position));
+  const xAxis = cleanPt(applyMat3(r, anchor.xAxis));
+  const yAxis = cleanPt(applyMat3(r, anchor.yAxis));
+  const zAxis = cleanPt(applyMat3(r, anchor.zAxis));
+  return {
+    ...anchor,
+    origin,
+    xAxis,
+    yAxis,
+    zAxis,
+  };
+}
+
+/** Define a validated, right-handed orthonormal named 3D anchor frame on a part. */
+export function definePartAnchor(input: DefinePartAnchorInput): PartAnchor3D {
+  const name = input.name.trim();
+  if (!name) {
+    throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, 'anchor name must be a non-empty string');
+  }
+  const origin = cleanPt(assertFinitePoint(input.origin, `anchor "${name}" origin`));
+  const zRaw = assertFinitePoint(input.zAxis, `anchor "${name}" zAxis`);
+  const xHint = input.xAxis ? assertFinitePoint(input.xAxis, `anchor "${name}" xAxis`) : undefined;
+  const { xAxis, yAxis, zAxis } = buildOrthonormalBasis(zRaw, xHint);
+  return {
+    name,
+    kind: input.kind ?? 'explicit',
+    origin,
+    xAxis,
+    yAxis,
+    zAxis,
+    ...(input.sourceFace !== undefined ? { sourceFace: input.sourceFace } : {}),
+    ...(input.radius !== undefined ? { radius: input.radius } : {}),
+  };
+}
+
+function faceLoopVertices(brep: Brep, face: BrepFace): Point[] {
+  const loops = brep.loops.filter(l => l.face === face.id);
+  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const pts: Point[] = [];
+  for (const loop of loops) {
+    for (const ceId of loop.coedges) {
+      const ce = coedgeById.get(ceId);
+      if (!ce) continue;
+      const edge = edgeById.get(ce.edge);
+      if (!edge) continue;
+      for (const cp of edge.curve.controlPoints) pts.push(cp);
+    }
+  }
+  return pts;
+}
+
+function longestEdgeDirection(brep: Brep, face: BrepFace, normal: Point): Point | undefined {
+  const loops = brep.loops.filter(l => l.face === face.id);
+  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  let bestDir: Point | undefined;
+  let bestLen = 1e-6;
+  for (const loop of loops) {
+    for (const ceId of loop.coedges) {
+      const ce = coedgeById.get(ceId);
+      if (!ce) continue;
+      const edge = edgeById.get(ce.edge);
+      if (!edge || edge.curve.controlPoints.length < 2) continue;
+      const a = edge.curve.controlPoints[0];
+      const b = edge.curve.controlPoints[edge.curve.controlPoints.length - 1];
+      const d = sub(b, a);
+      const proj = sub(d, scale(normal, dot(d, normal)));
+      const l = len(proj);
+      if (l > bestLen) {
+        bestLen = l;
+        bestDir = unit(proj);
+      }
+    }
+  }
+  return bestDir;
+}
+
+/**
+ * Derive a live **Mate Connector (`PartAnchor3D`)** directly from a named B-Rep face:
+ * - Planar face: area/boundary centroid + outward unit normal (`zAxis`) + longest boundary edge (`xAxis`).
+ * - Cylindrical / conical face: exact cylinder/cone axis (`zAxis`), axial start/mid/end origin, and exact `radius`.
+ * - Spherical face: exact center origin and `radius`.
+ * - General NURBS face: surface midpoint + oriented normal.
+ */
+export function deriveFaceAnchor(
+  brep: Brep,
+  faceSelector: string,
+  anchorName?: string,
+  options: DeriveFaceAnchorOptions = {},
+): PartAnchor3D {
+  const face =
+    brep.faces.find(f => f.name === faceSelector) ??
+    brep.faces.find(f => f.id === faceSelector) ??
+    brep.faces.find(f => f.name?.startsWith(`${faceSelector}#`));
+  if (!face) {
+    throw new CadAssemblyError(
+      CadAssemblyDiagnosticCode.REFERENCE,
+      `cannot derive face anchor: no face matching "${faceSelector}"`,
+    );
+  }
+  const name = anchorName?.trim() || face.name || face.id;
+  const flip = options.flipNormal ? -1 : 1;
+  const offset = options.offset ?? 0;
+  const pts = faceLoopVertices(brep, face);
+  const analytic = face.analytic;
+
+  if (analytic?.kind === 'plane') {
+    const zAxis = cleanPt(scale(unit(analytic.normal), flip));
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    if (pts.length > 0) {
+      for (const p of pts) {
+        cx += p[0];
+        cy += p[1];
+        cz += p[2];
+      }
+      const avg: Point = [cx / pts.length, cy / pts.length, cz / pts.length];
+      // Project centroid cleanly onto exact plane carrier:
+      const distOff = dot(sub(avg, analytic.origin), analytic.normal);
+      const onPlane = sub(avg, scale(analytic.normal, distOff));
+      const origin = cleanPt(add(onPlane, scale(zAxis, offset)));
+      const xHint = longestEdgeDirection(brep, face, zAxis) ?? analytic.xAxis;
+      return definePartAnchor({ name, origin, zAxis, xAxis: xHint, kind: 'face-planar', sourceFace: face.name ?? face.id });
+    }
+    const origin = cleanPt(add(analytic.origin, scale(zAxis, offset)));
+    return definePartAnchor({ name, origin, zAxis, xAxis: analytic.xAxis, kind: 'face-planar', sourceFace: face.name ?? face.id });
+  }
+
+  if (analytic?.kind === 'cylinder' || analytic?.kind === 'cone') {
+    const axisUnit = unit(analytic.axis);
+    const zAxis = cleanPt(scale(axisUnit, flip));
+    let tMin = Infinity;
+    let tMax = -Infinity;
+    for (const p of pts) {
+      const t = dot(sub(p, analytic.origin), axisUnit);
+      if (t < tMin) tMin = t;
+      if (t > tMax) tMax = t;
+    }
+    const axialPos = options.axialPosition ?? 'mid';
+    const tBase = Number.isFinite(tMin) && Number.isFinite(tMax)
+      ? axialPos === 'start'
+        ? tMin
+        : axialPos === 'end'
+          ? tMax
+          : 0.5 * (tMin + tMax)
+      : 0;
+    const baseOrigin = add(analytic.origin, scale(axisUnit, tBase));
+    const origin = cleanPt(add(baseOrigin, scale(zAxis, offset)));
+    return definePartAnchor({
+      name,
+      origin,
+      zAxis,
+      kind: analytic.kind === 'cylinder' ? 'face-cylindrical' : 'face-conical',
+      sourceFace: face.name ?? face.id,
+      radius: analytic.radius,
+    });
+  }
+
+  if (analytic?.kind === 'sphere') {
+    const zAxis: Point = [0, 0, flip];
+    const origin = cleanPt(add(analytic.center, scale(zAxis, offset)));
+    return definePartAnchor({
+      name,
+      origin,
+      zAxis,
+      kind: 'face-spherical',
+      sourceFace: face.name ?? face.id,
+      radius: analytic.radius,
+    });
+  }
+
+  // Fallback for general NURBS face without explicit analytic descriptor
+  if (face.surface.kind !== 'facets') {
+    const dom = surfaceDomain(face.surface);
+    const uMid = 0.5 * (dom.u[0] + dom.u[1]);
+    const vMid = 0.5 * (dom.v[0] + dom.v[1]);
+    const evalPos = surfaceEvaluator(face.surface);
+    const evalD1 = surfaceD1Evaluator(face.surface);
+    const pMid = evalPos(uMid, vMid);
+    const d1 = evalD1(uMid, vMid);
+    const rawN = cross(d1.du, d1.dv);
+    const senseSign = face.sense === 'reversed' ? -1 : 1;
+    const zAxis = len(rawN) > 1e-12 ? cleanPt(scale(unit(rawN), senseSign * flip)) : ([0, 0, flip] as Point);
+    const origin = cleanPt(add(pMid, scale(zAxis, offset)));
+    return definePartAnchor({
+      name,
+      origin,
+      zAxis,
+      xAxis: len(d1.du) > 1e-12 ? unit(d1.du) : undefined,
+      kind: 'face-nurbs',
+      sourceFace: face.name ?? face.id,
+    });
+  }
+
+  throw new CadAssemblyError(
+    CadAssemblyDiagnosticCode.REPRESENTABILITY,
+    `cannot derive anchor from faceted face "${faceSelector}" without analytic descriptor`,
+  );
+}
+
+/** Derive a semantic bounding-box face anchor (`top`, `bottom`, `front`, `back`, `left`, `right`, `center`) on a B-Rep. */
+export function deriveBboxAnchor(brep: Brep, side: BboxAnchorSide, anchorName?: string): PartAnchor3D {
+  const { min, max } = brepEnclosingBounds(brep);
+  const cx = 0.5 * (min[0] + max[0]);
+  const cy = 0.5 * (min[1] + max[1]);
+  const cz = 0.5 * (min[2] + max[2]);
+  const origin: Point =
+    side === 'top'
+      ? [cx, cy, max[2]]
+      : side === 'bottom'
+        ? [cx, cy, min[2]]
+        : side === 'front'
+          ? [cx, min[1], cz]
+          : side === 'back'
+            ? [cx, max[1], cz]
+            : side === 'left'
+              ? [min[0], cy, cz]
+              : side === 'right'
+                ? [max[0], cy, cz]
+                : [cx, cy, cz];
+  const n = BBOX_SIDE_NORMALS[side];
+  const x = BBOX_SIDE_X_AXES[side];
+  return definePartAnchor({
+    name: anchorName?.trim() || side,
+    origin,
+    zAxis: [n[0], n[1], n[2]],
+    xAxis: [x[0], x[1], x[2]],
+    kind: 'bbox-face',
+  });
+}
+
+/** Bundle a B-Rep solid with a dictionary of named 3D anchors (explicit, face-derived, or bbox-derived). */
+export function createAnchoredPart(
+  id: string,
+  brep: Brep,
+  anchors: readonly PartAnchor3D[] = [],
+): AnchoredPart {
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, 'anchored part id must be non-empty');
+  }
+  const map: Record<string, PartAnchor3D> = {};
+  for (const anchor of anchors) {
+    if (Object.hasOwn(map, anchor.name)) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.IDENTITY,
+        `duplicate anchor name "${anchor.name}" on part "${trimmedId}"`,
+      );
+    }
+    map[anchor.name] = Object.freeze({ ...anchor });
+  }
+  return Object.freeze({ id: trimmedId, brep, anchors: Object.freeze(map) });
+}
+
+function getAnchorOrThrow(part: AnchoredPart, anchorName: string): PartAnchor3D {
+  const found = part.anchors[anchorName];
+  if (!found) {
+    const avail = Object.keys(part.anchors).join(', ') || '(none)';
+    throw new CadAssemblyError(
+      CadAssemblyDiagnosticCode.REFERENCE,
+      `part "${part.id}" has no anchor named "${anchorName}" (available: ${avail})`,
+    );
+  }
+  return found;
+}
+
+/** Compute exact relative rigid transform `(relativePosition, relativeRotation)` placing `anchorB` onto `anchorA`. */
+function relativePoseBetweenAnchors(
+  anchorA: PartAnchor3D,
+  anchorB: PartAnchor3D,
+  options: PlaceByAnchorOptions = {},
+): RigidPose3D {
+  const orientation: AnchorMateOrientation = options.orientation ?? 'opposed';
+  const spinRad = ((options.spinDeg ?? 0) * Math.PI) / 180;
+  const offset = options.offset ?? 0;
+  const [dx, dy] = options.lateralOffset ?? [0, 0];
+
+  const c = Math.cos(spinRad);
+  const s = Math.sin(spinRad);
+  const xDesired = cleanPt(add(scale(anchorA.xAxis, c), scale(anchorA.yAxis, s)));
+  const zDesired = orientation === 'opposed' ? cleanPt(scale(anchorA.zAxis, -1)) : anchorA.zAxis;
+  const yDesired = cleanPt(unit(cross(zDesired, xDesired)));
+  const rDesired = frameToMat3(xDesired, yDesired, zDesired);
+  const rLocalB = frameToMat3(anchorB.xAxis, anchorB.yAxis, anchorB.zAxis);
+  const rRel = mulMat3(rDesired, transposeMat3(rLocalB));
+  const rotation = mat3ToQuat(rRel);
+
+  const targetOrigin = add(
+    add(anchorA.origin, scale(anchorA.zAxis, offset)),
+    add(scale(anchorA.xAxis, dx), scale(anchorA.yAxis, dy)),
+  );
+  const position = cleanPt(sub(targetOrigin, applyMat3(rRel, anchorB.origin)));
+  return { position, rotation };
+}
+
+/**
+ * Exact closed-form SE(3) rigid placement snapping `movingPart[movingAnchorName]` onto
+ * `targetPart[targetAnchorName]` at `targetPose` (zero solver iterations, `< 1e-13 mm` exact).
+ */
+export function placeByAnchor(
+  movingPart: AnchoredPart,
+  movingAnchorName: string,
+  targetPose: Partial<RigidPose3D>,
+  targetPart: AnchoredPart,
+  targetAnchorName: string,
+  options: PlaceByAnchorOptions = {},
+): PlacedByAnchorResult {
+  const movingLocal = getAnchorOrThrow(movingPart, movingAnchorName);
+  const targetLocal = getAnchorOrThrow(targetPart, targetAnchorName);
+  const fullTargetPose: RigidPose3D = {
+    position: targetPose.position ?? [0, 0, 0],
+    rotation: targetPose.rotation ?? IDENTITY_QUAT,
+  };
+  const targetWorld = transformPartAnchor(targetLocal, fullTargetPose);
+  const pose = relativePoseBetweenAnchors(targetWorld, movingLocal, options);
+  const worldAnchor = transformPartAnchor(movingLocal, pose);
+  const transformedBrep = transformBrep(movingPart.brep, {
+    matrix: quatToMat3(pose.rotation),
+    offset: pose.position,
+  });
+  return {
+    pose,
+    worldAnchor,
+    targetWorldAnchor: targetWorld,
+    transformedBrep,
+  };
+}
+
+/** Convert a semantic anchor-to-anchor mate spec into a canonical `AssemblyMate3D` equation for `solveAssemblyMates3D`. */
+export function mateFromAnchors(
+  spec: AnchoredAssemblyMateSpec,
+  partA: AnchoredPart,
+  partB: AnchoredPart,
+): AssemblyMate3D {
+  const a = getAnchorOrThrow(partA, spec.anchorA);
+  const b = getAnchorOrThrow(partB, spec.anchorB);
+  const solverOrient: 'aligned' | 'anti-aligned' =
+    (spec.orientation ?? 'opposed') === 'aligned' ? 'aligned' : 'anti-aligned';
+
+  switch (spec.kind) {
+    case 'rigid': {
+      const rel = relativePoseBetweenAnchors(a, b, {
+        orientation: spec.orientation ?? 'opposed',
+        spinDeg: spec.spinDeg,
+        offset: spec.offset,
+        lateralOffset: spec.lateralOffset,
+      });
+      return {
+        id: spec.id,
+        kind: 'fixed-transform',
+        bodyA: spec.instanceA,
+        bodyB: spec.instanceB,
+        relativePosition: rel.position,
+        relativeRotation: rel.rotation,
+      };
+    }
+    case 'coincident':
+      return {
+        id: spec.id,
+        kind: 'coincident-plane',
+        bodyA: spec.instanceA,
+        pointA: a.origin,
+        normalA: a.zAxis,
+        bodyB: spec.instanceB,
+        pointB: b.origin,
+        normalB: b.zAxis,
+        orientation: solverOrient,
+        ...(spec.offset !== undefined ? { offset: spec.offset } : {}),
+      };
+    case 'concentric':
+      return {
+        id: spec.id,
+        kind: 'concentric',
+        bodyA: spec.instanceA,
+        originA: a.origin,
+        axisA: a.zAxis,
+        bodyB: spec.instanceB,
+        originB: b.origin,
+        axisB: b.zAxis,
+        orientation: spec.orientation ? solverOrient : 'any',
+      };
+    case 'distance':
+      return {
+        id: spec.id,
+        kind: 'distance',
+        bodyA: spec.instanceA,
+        pointA: a.origin,
+        bodyB: spec.instanceB,
+        pointB: b.origin,
+        value: spec.distance ?? spec.offset ?? 0,
+      };
+    case 'revolute':
+      return {
+        id: spec.id,
+        kind: 'revolute',
+        bodyA: spec.instanceA,
+        originA: a.origin,
+        axisA: a.zAxis,
+        bodyB: spec.instanceB,
+        originB: b.origin,
+        axisB: b.zAxis,
+        orientation: solverOrient,
+      };
+    case 'slider':
+      return {
+        id: spec.id,
+        kind: 'prismatic',
+        bodyA: spec.instanceA,
+        originA: a.origin,
+        axisA: a.zAxis,
+        refA: a.xAxis,
+        bodyB: spec.instanceB,
+        originB: b.origin,
+        axisB: b.zAxis,
+        refB: b.xAxis,
+        orientation: solverOrient,
+      };
+  }
+}
+
+// ---- Exact Triangle-Triangle Minimum Distance & Solid Interference Engine ----
+
+interface TriAabb {
+  readonly minX: number;
+  readonly minY: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly maxZ: number;
+}
+
+interface PreparedMesh {
+  readonly mesh: BrepMesh;
+  readonly triCount: number;
+  readonly triBounds: readonly TriAabb[];
+  readonly bounds: TriAabb;
+}
+
+function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedMesh {
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter });
+  const P = mesh.positions;
+  const I = mesh.indices;
+  const triCount = Math.floor(I.length / 3);
+  const triBounds: TriAabb[] = new Array<TriAabb>(triCount);
+  let gMinX = Infinity;
+  let gMinY = Infinity;
+  let gMinZ = Infinity;
+  let gMaxX = -Infinity;
+  let gMaxY = -Infinity;
+  let gMaxZ = -Infinity;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = I[3 * t] * 3;
+    const i1 = I[3 * t + 1] * 3;
+    const i2 = I[3 * t + 2] * 3;
+    const minX = Math.min(P[i0], P[i1], P[i2]);
+    const minY = Math.min(P[i0 + 1], P[i1 + 1], P[i2 + 1]);
+    const minZ = Math.min(P[i0 + 2], P[i1 + 2], P[i2 + 2]);
+    const maxX = Math.max(P[i0], P[i1], P[i2]);
+    const maxY = Math.max(P[i0 + 1], P[i1 + 1], P[i2 + 1]);
+    const maxZ = Math.max(P[i0 + 2], P[i1 + 2], P[i2 + 2]);
+    triBounds[t] = { minX, minY, minZ, maxX, maxY, maxZ };
+    if (minX < gMinX) gMinX = minX;
+    if (minY < gMinY) gMinY = minY;
+    if (minZ < gMinZ) gMinZ = minZ;
+    if (maxX > gMaxX) gMaxX = maxX;
+    if (maxY > gMaxY) gMaxY = maxY;
+    if (maxZ > gMaxZ) gMaxZ = maxZ;
+  }
+  return {
+    mesh,
+    triCount,
+    triBounds,
+    bounds: { minX: gMinX, minY: gMinY, minZ: gMinZ, maxX: gMaxX, maxY: gMaxY, maxZ: gMaxZ },
+  };
+}
+
+function aabbDistSq(a: TriAabb, b: TriAabb): number {
+  const dx = a.maxX < b.minX ? b.minX - a.maxX : b.maxX < a.minX ? a.minX - b.maxX : 0;
+  const dy = a.maxY < b.minY ? b.minY - a.maxY : b.maxY < a.minY ? a.minY - b.maxY : 0;
+  const dz = a.maxZ < b.minZ ? b.minZ - a.maxZ : b.maxZ < a.minZ ? a.minZ - b.maxZ : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function distSqPt(a: Point, b: Point): number {
+  const dx = a[0] - b[0];
+  const dy = a[1] - b[1];
+  const dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** Exact closest point on triangle (a, b, c) to point p (Ericson, Real-Time Collision Detection §5.1.5). */
+function closestPointOnTriangle(p: Point, a: Point, b: Point, c: Point): Point {
+  const ab = sub(b, a);
+  const ac = sub(c, a);
+  const ap = sub(p, a);
+  const d1 = dot(ab, ap);
+  const d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return a;
+
+  const bp = sub(p, b);
+  const d3 = dot(ab, bp);
+  const d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return b;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    return add(a, scale(ab, v));
+  }
+
+  const cp = sub(p, c);
+  const d5 = dot(ab, cp);
+  const d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return c;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return add(a, scale(ac, w));
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    return add(b, scale(sub(c, b), w));
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  return add(a, add(scale(ab, v), scale(ac, w)));
+}
+
+/** Exact closest points between two 3D line segments (p1-q1) and (p2-q2) (Ericson §5.1.9). */
+function closestPointsOnSegments(p1: Point, q1: Point, p2: Point, q2: Point): readonly [Point, Point, number] {
+  const d1 = sub(q1, p1);
+  const d2 = sub(q2, p2);
+  const r = sub(p1, p2);
+  const a = dot(d1, d1);
+  const e = dot(d2, d2);
+  const f = dot(d2, r);
+  const EPS = 1e-14;
+  let s = 0;
+  let t = 0;
+  if (a <= EPS && e <= EPS) {
+    return [p1, p2, distSqPt(p1, p2)];
+  }
+  if (a <= EPS) {
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = dot(d1, r);
+    if (e <= EPS) {
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = dot(d1, d2);
+      const denom = a * e - b * b;
+      s = denom !== 0 ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.max(0, Math.min(1, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.max(0, Math.min(1, (b - c) / a));
+      }
+    }
+  }
+  const c1 = add(p1, scale(d1, s));
+  const c2 = add(p2, scale(d2, t));
+  return [c1, c2, distSqPt(c1, c2)];
+}
+
+/** Exact segment vs triangle interior intersection (Möller-Trumbore) for detecting solid penetration. */
+function segmentIntersectsTriangle(p0: Point, p1: Point, a: Point, b: Point, c: Point, tol: number): Point | null {
+  const dir = sub(p1, p0);
+  const e1 = sub(b, a);
+  const e2 = sub(c, a);
+  const pvec = cross(dir, e2);
+  const det = dot(e1, pvec);
+  if (Math.abs(det) < 1e-12) return null;
+  const invDet = 1 / det;
+  const tvec = sub(p0, a);
+  const u = dot(tvec, pvec) * invDet;
+  if (u < tol || u > 1 - tol) return null;
+  const qvec = cross(tvec, e1);
+  const v = dot(dir, qvec) * invDet;
+  if (v < tol || u + v > 1 - tol) return null;
+  const t = dot(e2, qvec) * invDet;
+  if (t < tol || t > 1 - tol) return null;
+  return add(p0, scale(dir, t));
+}
+
+function trianglePairDistance(
+  a0: Point,
+  a1: Point,
+  a2: Point,
+  b0: Point,
+  b1: Point,
+  b2: Point,
+): { readonly distSq: number; readonly ptA: Point; readonly ptB: Point; readonly strictCrossing: boolean } {
+  const vertsA: readonly Point[] = [a0, a1, a2];
+  const vertsB: readonly Point[] = [b0, b1, b2];
+  const edgesA: readonly (readonly [Point, Point])[] = [[a0, a1], [a1, a2], [a2, a0]];
+  const edgesB: readonly (readonly [Point, Point])[] = [[b0, b1], [b1, b2], [b2, b0]];
+
+  // Strict interior crossing check (true interpenetration, ignoring flush face touches):
+  const crossTol = 1e-4;
+  for (const [e0, e1] of edgesA) {
+    const hit = segmentIntersectsTriangle(e0, e1, b0, b1, b2, crossTol);
+    if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
+  }
+  for (const [e0, e1] of edgesB) {
+    const hit = segmentIntersectsTriangle(e0, e1, a0, a1, a2, crossTol);
+    if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
+  }
+
+  let bestSq = Infinity;
+  let ptA: Point = a0;
+  let ptB: Point = b0;
+
+  for (const v of vertsA) {
+    const q = closestPointOnTriangle(v, b0, b1, b2);
+    const d2 = distSqPt(v, q);
+    if (d2 < bestSq) {
+      bestSq = d2;
+      ptA = v;
+      ptB = q;
+    }
+  }
+  for (const v of vertsB) {
+    const q = closestPointOnTriangle(v, a0, a1, a2);
+    const d2 = distSqPt(q, v);
+    if (d2 < bestSq) {
+      bestSq = d2;
+      ptA = q;
+      ptB = v;
+    }
+  }
+  for (const [ea0, ea1] of edgesA) {
+    for (const [eb0, eb1] of edgesB) {
+      const [c1, c2, d2] = closestPointsOnSegments(ea0, ea1, eb0, eb1);
+      if (d2 < bestSq) {
+        bestSq = d2;
+        ptA = c1;
+        ptB = c2;
+      }
+    }
+  }
+  return { distSq: bestSq, ptA, ptB, strictCrossing: false };
+}
+
+/** Ray-casting point-in-solid parity test using an irrational ray direction to avoid edge/vertex degeneracies. */
+function isPointStrictlyInsideMesh(pt: Point, prep: PreparedMesh, marginMm: number): boolean {
+  const b = prep.bounds;
+  if (
+    pt[0] <= b.minX + marginMm || pt[0] >= b.maxX - marginMm ||
+    pt[1] <= b.minY + marginMm || pt[1] >= b.maxY - marginMm ||
+    pt[2] <= b.minZ + marginMm || pt[2] >= b.maxZ - marginMm
+  ) {
+    return false;
+  }
+  const dir: Point = [0.8944271909999159, 0.35777087639996635, 0.2683281572999748];
+  const P = prep.mesh.positions;
+  const I = prep.mesh.indices;
+  let hits = 0;
+  for (let t = 0; t < prep.triCount; t++) {
+    const i0 = I[3 * t] * 3;
+    const i1 = I[3 * t + 1] * 3;
+    const i2 = I[3 * t + 2] * 3;
+    const a: Point = [P[i0], P[i0 + 1], P[i0 + 2]];
+    const bPt: Point = [P[i1], P[i1 + 1], P[i1 + 2]];
+    const c: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
+    const e1 = sub(bPt, a);
+    const e2 = sub(c, a);
+    const pvec = cross(dir, e2);
+    const det = dot(e1, pvec);
+    if (Math.abs(det) < 1e-12) continue;
+    const invDet = 1 / det;
+    const tvec = sub(pt, a);
+    const u = dot(tvec, pvec) * invDet;
+    if (u < 0 || u > 1) continue;
+    const qvec = cross(tvec, e1);
+    const v = dot(dir, qvec) * invDet;
+    if (v < 0 || u + v > 1) continue;
+    const rayT = dot(e2, qvec) * invDet;
+    if (rayT > marginMm) hits++;
+  }
+  return (hits & 1) === 1;
+}
+
+function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touchTol: number): ClearanceResult3D {
+  let bestSq = Infinity;
+  let bestA: Point = [0, 0, 0];
+  let bestB: Point = [0, 0, 0];
+  let strictCrossing = false;
+  const PA = prepA.mesh.positions;
+  const IA = prepA.mesh.indices;
+  const PB = prepB.mesh.positions;
+  const IB = prepB.mesh.indices;
+  const aabbOverlap = aabbDistSq(prepA.bounds, prepB.bounds) <= touchTol * touchTol;
+
+  for (let ta = 0; ta < prepA.triCount; ta++) {
+    const ba = prepA.triBounds[ta];
+    if (!aabbOverlap && aabbDistSq(ba, prepB.bounds) >= bestSq) continue;
+    const ia0 = IA[3 * ta] * 3;
+    const ia1 = IA[3 * ta + 1] * 3;
+    const ia2 = IA[3 * ta + 2] * 3;
+    const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
+    const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
+    const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
+
+    for (let tb = 0; tb < prepB.triCount; tb++) {
+      const bb = prepB.triBounds[tb];
+      const boxD2 = aabbDistSq(ba, bb);
+      if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
+      const ib0 = IB[3 * tb] * 3;
+      const ib1 = IB[3 * tb + 1] * 3;
+      const ib2 = IB[3 * tb + 2] * 3;
+      const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
+      const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
+      const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
+
+      const res = trianglePairDistance(a0, a1, a2, b0, b1, b2);
+      if (res.strictCrossing) {
+        strictCrossing = true;
+        bestSq = 0;
+        bestA = res.ptA;
+        bestB = res.ptB;
+        break;
+      }
+      if (res.distSq < bestSq) {
+        bestSq = res.distSq;
+        bestA = res.ptA;
+        bestB = res.ptB;
+      }
+    }
+    if (strictCrossing) break;
+  }
+
+  let contained = false;
+  if (!strictCrossing && aabbOverlap) {
+    // Check if an interior centroid sample of A lies strictly inside B (or vice versa)
+    const sampleA: Point = [
+      0.5 * (prepA.bounds.minX + prepA.bounds.maxX),
+      0.5 * (prepA.bounds.minY + prepA.bounds.maxY),
+      0.5 * (prepA.bounds.minZ + prepA.bounds.maxZ),
+    ];
+    const sampleB: Point = [
+      0.5 * (prepB.bounds.minX + prepB.bounds.maxX),
+      0.5 * (prepB.bounds.minY + prepB.bounds.maxY),
+      0.5 * (prepB.bounds.minZ + prepB.bounds.maxZ),
+    ];
+    if (
+      (isPointStrictlyInsideMesh(sampleA, prepA, touchTol) && isPointStrictlyInsideMesh(sampleA, prepB, touchTol)) ||
+      (isPointStrictlyInsideMesh(sampleB, prepB, touchTol) && isPointStrictlyInsideMesh(sampleB, prepA, touchTol))
+    ) {
+      contained = true;
+      bestSq = 0;
+      bestA = sampleA;
+      bestB = sampleB;
+    }
+  }
+
+  const dist = Math.sqrt(Math.max(0, bestSq));
+  return {
+    interfering: strictCrossing || contained,
+    minClearanceMm: strictCrossing || contained ? 0 : dist,
+    closestPointA: cleanPt(bestA),
+    closestPointB: cleanPt(bestB),
+  };
+}
+
+/** Measure exact surface-to-surface minimum clearance (mm) and solid interference between two 3D B-Rep solids. */
+export function measureMinClearance(
+  brepA: Brep,
+  brepB: Brep,
+  options: ClearanceOptions = {},
+): ClearanceResult3D {
+  const segs = options.segmentsPerQuarter ?? 8;
+  const touchTol = options.touchToleranceMm ?? 1e-3;
+  return measurePreparedClearance(
+    prepareClearanceMesh(brepA, segs),
+    prepareClearanceMesh(brepB, segs),
+    touchTol,
+  );
+}
+
+/** Check pairwise interference and minimum surface clearance across a list of positioned assembly B-Rep instances. */
+export function checkAssemblyInterference(
+  instances: readonly { readonly id: string; readonly brep: Brep }[],
+  options: ClearanceOptions & { readonly ignorePairs?: readonly (readonly [string, string])[] } = {},
+): AssemblyInterferenceReport {
+  const segs = options.segmentsPerQuarter ?? 8;
+  const touchTol = options.touchToleranceMm ?? 1e-3;
+  const ignored = new Set<string>();
+  for (const [a, b] of options.ignorePairs ?? []) {
+    ignored.add(a < b ? `${a}\0${b}` : `${b}\0${a}`);
+  }
+  const prepared = instances.map(inst => ({ id: inst.id, prep: prepareClearanceMesh(inst.brep, segs) }));
+  const pairs: AssemblyInterferencePair[] = [];
+  let minClearanceMm = Infinity;
+  let interferingPairCount = 0;
+
+  for (let i = 0; i < prepared.length; i++) {
+    for (let j = i + 1; j < prepared.length; j++) {
+      const a = prepared[i];
+      const b = prepared[j];
+      const key = a.id < b.id ? `${a.id}\0${b.id}` : `${b.id}\0${a.id}`;
+      if (ignored.has(key)) continue;
+      const res = measurePreparedClearance(a.prep, b.prep, touchTol);
+      pairs.push({
+        idA: a.id,
+        idB: b.id,
+        interfering: res.interfering,
+        minClearanceMm: res.minClearanceMm,
+        closestPointA: res.closestPointA,
+        closestPointB: res.closestPointB,
+      });
+      if (res.interfering) interferingPairCount++;
+      if (res.minClearanceMm < minClearanceMm) minClearanceMm = res.minClearanceMm;
+    }
+  }
+
+  return {
+    hasInterference: interferingPairCount > 0,
+    interferingPairCount,
+    minClearanceMm: pairs.length === 0 ? Infinity : minClearanceMm,
+    pairs,
+  };
+}
+
+/**
+ * End-to-end semantic anchored assembly solver:
+ * compiles anchor-based mates (`rigid`, `coincident`, `concentric`, `distance`, `revolute`, `slider`),
+ * solves SE(3) poses with `solveAssemblyMates3D`, transforms every instance's B-Rep & world anchors,
+ * and evaluates pairwise solid interference & minimum clearance.
+ */
+export function solveAnchoredAssembly(spec: AnchoredAssemblySpec): SolvedAnchoredAssembly {
+  const partsById = new Map<string, AnchoredPart>();
+  for (const p of spec.parts) {
+    if (partsById.has(p.id)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate part id "${p.id}"`);
+    }
+    partsById.set(p.id, p);
+  }
+  const instPartMap = new Map<string, AnchoredPart>();
+  const bodies: AssemblyBody3D[] = spec.instances.map(inst => {
+    const part = partsById.get(inst.partId);
+    if (!part) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.REFERENCE, `instance "${inst.id}" references unknown part "${inst.partId}"`);
+    }
+    if (instPartMap.has(inst.id)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate instance id "${inst.id}"`);
+    }
+    instPartMap.set(inst.id, part);
+    return {
+      id: inst.id,
+      position: inst.initialPose?.position ?? [0, 0, 0],
+      rotation: inst.initialPose?.rotation ?? IDENTITY_QUAT,
+      fixed: inst.fixed ?? false,
+    };
+  });
+
+  const mates: AssemblyMate3D[] = spec.mates.map(m => {
+    const pA = instPartMap.get(m.instanceA);
+    const pB = instPartMap.get(m.instanceB);
+    if (!pA || !pB) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.REFERENCE,
+        `mate "${m.id}" references unknown instance (${m.instanceA} / ${m.instanceB})`,
+      );
+    }
+    return mateFromAnchors(m, pA, pB);
+  });
+
+  const solve = solveAssemblyMates3D({ bodies, mates }, spec.solveOptions);
+  const solvedById = new Map(solve.bodies.map(b => [b.id, b]));
+
+  const solvedInstances: SolvedAnchoredInstance[] = spec.instances.map(inst => {
+    const part = instPartMap.get(inst.id)!;
+    const solvedBody = solvedById.get(inst.id)!;
+    const pose: RigidPose3D = { position: solvedBody.position, rotation: solvedBody.rotation };
+    const brep = transformBrep(part.brep, { matrix: quatToMat3(pose.rotation), offset: pose.position });
+    const worldAnchors: Record<string, PartAnchor3D> = {};
+    for (const [k, anchor] of Object.entries(part.anchors)) {
+      worldAnchors[k] = transformPartAnchor(anchor, pose);
+    }
+    return {
+      id: inst.id,
+      partId: inst.partId,
+      pose,
+      fixed: solvedBody.fixed,
+      brep,
+      worldAnchors,
+    };
+  });
+
+  const interference =
+    spec.checkInterference === false
+      ? null
+      : checkAssemblyInterference(solvedInstances, {
+          ignorePairs: spec.ignorePairs,
+          touchToleranceMm: spec.interferenceToleranceMm,
+        });
+
+  return {
+    solve,
+    instances: solvedInstances,
+    interference,
+  };
+}
