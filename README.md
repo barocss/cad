@@ -93,20 +93,13 @@ All **11 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private de
 | [`@barocss/cad-cae`](packages/barocss-cad-cae) | Tier 2 | MIT | Run FEA, thermal/CFD, 3/5-axis CAM, DFM/cost, mold, tolerance stack-up, robotics IK, and multiphysics. |
 | [`@barocss/physics`](packages/barocss-physics) | Tier 2 | MIT | Run bounded fixed-step engineering physics checks. |
 
-## Reference Applications & AI Agent Integration
+## Ecosystem Repositories (4-Repo Federation)
 
-This workspace also includes reference applications built directly on the SDKs:
+This repository (`barocss/cad`) hosts **strictly the 11 publishable MIT SDKs** and starter kits (`examples/starters/`). Product applications, documentation, and commercial cloud services live in dedicated sibling repositories consuming `@barocss/*` releases:
 
-- **CAD Studio** (`apps/cad-studio`) — 5-Workspace IA (`Design · Assemble · Draw · Manufacture · Render`), `⌘K` 3D Spatial Pin AI Copilot, Generative Variant Explorer, Quick-Fit mode, and 1-click Release Evidence Pack.
-- **BaroCSS Review** (`apps/cad-viewer`) — Read-only `.bcad` & approval bundle review app with Before/After 3D diffs and interactive 2D HLR drawings.
-- **Casual Studio** (`apps/casual-studio`) — Lightweight parametric recipe & fit-to-dimensions workspace.
-- **Documentation & Showcase** (`apps/library-docs`) — Guides, 77 interactive kernel visualizers, runnable samples, and AI-ready `/llms.txt` endpoints.
-
-Connect coding agents via local MCP (132 modeling, drawing, DFM, and robotics actions) or [`apps/library-docs/docs/public/llms.txt`](apps/library-docs/docs/public/llms.txt):
-
-```sh
-claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
-```
+- **Documentation & Showcase (`MIT`)**: [`barocss/cad-docs`](https://github.com/barocss/cad-docs) — VitePress guides, 77 interactive kernel visualizers, `/llms*.txt`, and starter kits.
+- **Studio Applications & Desktop**: [`barocss/cad-studio`](https://github.com/barocss/cad-studio) — CAD Studio, BaroCSS Review (`cad-viewer`), Casual Studio, Tauri v2 Desktop app, `@barocss/cad-model`, `@barocss/cad-worker`, `@barocss/cad-cli`, and `@barocss/studio-ui`.
+- **Cloud API (`Private Commercial`)**: `barocss/cad-cloud` — Serverless Headless CAD API (`/v1/evaluate`, `/v1/drawing`, `/v1/dxf-to-step`, `/v1/dfm-quote`).
 
 ## Run from Source
 
@@ -116,21 +109,17 @@ Use Node.js **22.19.0** and pnpm **9.15.4**.
 git clone https://github.com/barocss/cad.git
 cd cad
 pnpm install --frozen-lockfile
+pnpm type-check
 pnpm build:library
 pnpm check:release:pack
-pnpm dev
+pnpm test:starters
 ```
-
-- **Studio**: `pnpm dev` → `http://127.0.0.1:52020`
-- **BaroCSS Review**: `pnpm dev:viewer` → `http://127.0.0.1:53032`
-- **Docs & Showcase**: `pnpm dev:docs`
 
 ## Documentation & Governance
 
-- **Public documentation & guides**: [`apps/library-docs/`](apps/library-docs/docs/index.md)
+- **Public documentation & guides**: [`barocss/cad-docs`](https://github.com/barocss/cad-docs)
 - **Versioning, SemVer policy & release runbook**: [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`Multi-Agent Repo Topology`](docs/engineering/multi-agent-repo-topology.md)
 - **Kernel benchmarks & capability contracts**: [`packages/barocss-cad/BENCHMARKS.md`](packages/barocss-cad/BENCHMARKS.md) · [`fillet-shell-capabilities.md`](packages/barocss-cad/docs/fillet-shell-capabilities.md) · [`boolean-capabilities.md`](packages/barocss-cad/docs/boolean-capabilities.md)
-- **Internal engineering archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md)
 - **Issues**: [CAD Issues](https://github.com/barocss/cad/issues)
 
 ## License

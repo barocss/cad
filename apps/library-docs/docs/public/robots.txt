@@ -1,8 +1,0 @@
-User-agent: *
-Allow: /
-
-# AI-Ready Context Indexes
-# /llms.txt
-# /llms-sdk.txt
-# /llms-mcp.txt
-# /llms-full.txt
