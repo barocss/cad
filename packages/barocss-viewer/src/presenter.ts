@@ -17,6 +17,11 @@ import type { MeshCamera, MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEnt
   ParticleLayerV0, ClothLayerV0 } from '@barocss/gpu';
 import type { ViewerDeviceEvent } from './index.js';
 import type { SceneClipPlane } from './section-plane.js';
+import {
+  createFallbackCore,
+  type ViewerFallbackMode,
+  type ViewerRenderBackend,
+} from './fallback-presenter.js';
 
 type Vec3 = [number, number, number];
 /** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
@@ -117,7 +122,11 @@ export class Presenter {
   private awaitingRecreation = false;
   private onCanvasLost: ((event: Event) => void) | null = null;
   private onCanvasRestored: (() => void) | null = null;
-  private constructor(readonly core: Core, private readonly onDeviceEvent?: (event: ViewerDeviceEvent) => void) {
+  private constructor(
+    readonly core: Core,
+    private readonly onDeviceEvent?: (event: ViewerDeviceEvent) => void,
+    readonly backend: ViewerRenderBackend = 'webgpu',
+  ) {
     core.onRecover = () => {
       if (this.disposed) return;
       this.watchDevice();
@@ -201,12 +210,38 @@ export class Presenter {
     }, () => { /* A rejected non-WebGPU promise is not a device-loss event. */ });
   }
 
-  static async create(canvas: HTMLCanvasElement, background: Vec3,
-    onDeviceEvent?: (event: ViewerDeviceEvent) => void): Promise<Presenter> {
-    const core = await createCore(canvas, { controls: false, autoResize: false, background, pixelRatio: 1 });
+  static async create(
+    canvas: HTMLCanvasElement,
+    background: Vec3,
+    onDeviceEvent?: (event: ViewerDeviceEvent) => void,
+    fallback: ViewerFallbackMode = 'none',
+    onBackendSelected?: (backend: ViewerRenderBackend, reason: string | null) => void,
+  ): Promise<Presenter> {
+    let core: Core;
+    let backend: ViewerRenderBackend = 'webgpu';
+    let fallbackReason: string | null = null;
+    if (fallback === 'webgl2' || fallback === '2d-canvas') {
+      const created = createFallbackCore(canvas, background, fallback, `Explicit ${fallback} fallback requested.`);
+      core = created.core;
+      backend = created.backend;
+      fallbackReason = created.reason;
+    } else {
+      try {
+        core = await createCore(canvas, { controls: false, autoResize: false, background, pixelRatio: 1 });
+      } catch (webgpuError) {
+        if (fallback === 'none') throw webgpuError;
+        const detail = webgpuError instanceof Error && webgpuError.message ? webgpuError.message : String(webgpuError);
+        const created = createFallbackCore(canvas, background, fallback, `WebGPU unavailable (${detail}).`);
+        core = created.core;
+        backend = created.backend;
+        fallbackReason = created.reason;
+      }
+    }
     try {
       core.setSize(canvas.width, canvas.height);
-      return new Presenter(core, onDeviceEvent);
+      const presenter = new Presenter(core, onDeviceEvent, backend);
+      try { onBackendSelected?.(backend, fallbackReason); } catch { /* Host callback must not abort initialization. */ }
+      return presenter;
     } catch (error) {
       core.onRecover = null; core.onRecoverError = null;
       try { core.dispose(); }

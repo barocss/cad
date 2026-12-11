@@ -11,6 +11,7 @@ import type { ViewerClothFrameV0 } from './cloth-frame.js';
 import type { ViewerAssemblyInstanceBinding } from './assembly.js';
 import type { ViewerShellState } from './shell-graph.js';
 import type { ViewerMixedDepthState } from './mixed-depth.js';
+import type { ViewerFallbackMode, ViewerRenderBackend } from './fallback-presenter.js';
 
 export type Vec3 = [number, number, number];
 /** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
@@ -38,6 +39,10 @@ export interface ViewerOptions {
   background: Vec3;
   lighting?: MeshLighting;
   onDeviceEvent?: (event: ViewerDeviceEvent) => void;
+  /** Optional fallback backend strategy when WebGPU is unavailable (default: `'none'`; use `'auto'` or `createUniversalViewer` for WebGL2 -> 2D Canvas degradation). */
+  fallback?: ViewerFallbackMode;
+  /** Invoked once the active render backend (`'webgpu'`, `'webgl2'`, or `'2d-canvas'`) is selected. */
+  onBackendSelected?: (backend: ViewerRenderBackend, reason: string | null) => void;
 }
 export interface ViewerLightingCapabilities {
   supported: boolean;

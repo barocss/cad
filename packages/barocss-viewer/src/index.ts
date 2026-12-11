@@ -48,6 +48,7 @@ export { detectGpuCapabilities, probeGpuCapabilities } from '@barocss/gpu/viewer
 export type SurfaceAnalysisState = Required<SurfaceAnalysisOptions>;
 import { Presenter, itemsOf, DEFAULT_LIGHTING } from './presenter.js';
 import type { Drawing, DrawnItem } from './presenter.js';
+import type { ViewerRenderBackend } from './fallback-presenter.js';
 
 import { prepareViewerClothFrame } from './cloth-frame.js';
 import { prepareMountedNativeSceneAppearance } from './mounted-native-scene-appearance.js';
@@ -199,8 +200,12 @@ export class Viewer {
   private disposed = false;
   constructor(private readonly canvas: HTMLCanvasElement, private options: ViewerOptions,
     private readonly presenter: Presenter) {
-    check(canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
+    check(typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
     this.dimensions(canvas.width, canvas.height);
+  }
+  /** Active render backend selected for this viewer (`'webgpu'`, `'webgl2'`, or `'2d-canvas'`). */
+  getBackend(): ViewerRenderBackend {
+    return this.presenter.backend;
   }
   private live(): void { check(!this.disposed, 'Viewer is disposed'); }
   private gpuLive(): void { this.live(); }
@@ -1582,11 +1587,17 @@ export class Viewer {
   }
 }
 
-/** A Viewer on a canvas (drawing with WebGPU through the @barocss/gpu viewer). */
+/** A Viewer on a canvas (drawing with WebGPU through the @barocss/gpu viewer, or optional WebGL2/2D fallback). */
 export async function createViewer(canvas: HTMLCanvasElement, options: ViewerOptions): Promise<Viewer> {
-  check(canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
+  check(typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
   const parsed = parseViewerOptions(options);
-  const presenter = await Presenter.create(canvas, parsed.background, parsed.onDeviceEvent);
+  const presenter = await Presenter.create(
+    canvas,
+    parsed.background,
+    parsed.onDeviceEvent,
+    parsed.fallback ?? 'none',
+    parsed.onBackendSelected,
+  );
   try { return new Viewer(canvas, parsed, presenter); }
   catch (error) {
     try { presenter.dispose(); }
@@ -1594,6 +1605,25 @@ export async function createViewer(canvas: HTMLCanvasElement, options: ViewerOpt
     throw error;
   }
 }
+
+/**
+ * Create a Viewer with automatic universal fallback (`WebGPU -> WebGL2 -> 2D Canvas`)
+ * when WebGPU is unavailable (Safari < 18, iOS WebViews, VDI, headless environments).
+ */
+export async function createUniversalViewer(canvas: HTMLCanvasElement, options: ViewerOptions): Promise<Viewer> {
+  return createViewer(canvas, { fallback: 'auto', ...options });
+}
+
+export {
+  createFallbackCore,
+  renderDisplayMeshesSvg,
+} from './fallback-presenter.js';
+export type {
+  DisplayMeshSvgOptions,
+  FallbackCoreResult,
+  ViewerFallbackMode,
+  ViewerRenderBackend,
+} from './fallback-presenter.js';
 
 export { prepareViewerNativeSceneAppearance } from './native-scene-appearance.js';
 export type { ViewerNativeSceneAppearanceInputV1, ViewerNativeSceneAppearanceContext,

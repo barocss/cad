@@ -25,7 +25,11 @@ const LIVE_SUBDIR = 'live';
 const STUB_SUBDIR = 'stub';
 const EXAMPLE_RETRY_SUBDIR = 'example-retry';
 const STUB_VIEWER_LOAD_RESULT = Object.freeze({
-  contents: 'export function createViewer(){throw new Error("No GPU calls in this controlled sink test");}',
+  contents: [
+    'export function createViewer(){throw new Error("No GPU calls in this controlled sink test");}',
+    'export function createUniversalViewer(){throw new Error("No GPU calls in this controlled sink test");}',
+    'export function renderDisplayMeshesSvg(input, opts = {}){const w = opts.width ?? 480; const h = opts.height ?? 360; const id = input?.bodies?.[0]?.bodyId ?? "body"; return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" data-viewer-fallback="svg"><g data-body-id="${id}"></g></svg>`;}',
+  ].join('\n'),
   loader: 'js',
 });
 const EXAMPLE_RETRY_VIEWER_LOAD_RESULT = Object.freeze({
@@ -89,6 +93,12 @@ function createSourcePlugin({ overlay = null, stubViewer = false } = {}) {
       }));
       pluginBuild.onResolve({ filter: /^@barocss\/cad-projection$/ }, () => ({
         path: resolve(root, '../barocss-cad-projection/src/index.ts'),
+      }));
+      pluginBuild.onResolve({ filter: /^@barocss\/cad-projection\/pdf$/ }, () => ({
+        path: resolve(root, '../barocss-cad-projection/src/pdf.ts'),
+      }));
+      pluginBuild.onResolve({ filter: /^@barocss\/cad-projection\/dxf$/ }, () => ({
+        path: resolve(root, '../barocss-cad-projection/src/dxf.ts'),
       }));
       pluginBuild.onResolve({ filter: /^@barocss\/cad-model\/(.+)$/ }, args => ({
         path: resolve(root, '../barocss-cad-model/src', `${args.path.slice('@barocss/cad-model/'.length)}.ts`),

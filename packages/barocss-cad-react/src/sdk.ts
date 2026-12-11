@@ -56,8 +56,30 @@ export {
 export type {
   ViewerFactory,
   CadViewportStatus,
+  CadViewportBackend,
   CadViewportProps,
 } from './sdk-viewport.js';
+export {
+  CAD_EXPORT_FORMATS,
+  buildCadExportArtifact,
+  triggerCadExportDownload,
+  useCadExport,
+} from './sdk-export.js';
+export type {
+  CadExportFormat,
+  CadExportInput,
+  CadExportOptions,
+  CadExportArtifact,
+  UseCadExportOptions,
+  UseCadExportResult,
+} from './sdk-export.js';
+export {
+  DrawingSheet,
+} from './sdk-drawing-sheet.js';
+export type {
+  DrawingSheetExportFormat,
+  DrawingSheetProps,
+} from './sdk-drawing-sheet.js';
 export {
   CadErrorBoundary,
 } from './sdk-error-boundary.js';

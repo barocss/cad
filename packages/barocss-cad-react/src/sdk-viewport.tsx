@@ -14,9 +14,11 @@ import {
 import type { ViewId } from '@barocss/cad-projection';
 import {
   createViewer as defaultCreateViewer,
+  renderDisplayMeshesSvg,
   type DisplayMeshBudgetProfile,
   type Viewer,
   type ViewerDisplayMeshInputV0,
+  type ViewerFallbackMode,
   type ViewerOptions,
   type ViewerPick,
 } from '@barocss/viewer';
@@ -25,6 +27,8 @@ import { CadDrawing } from './sdk-drawing.js';
 export type ViewerFactory = (canvas: HTMLCanvasElement, options: ViewerOptions) => Promise<Viewer>;
 
 export type CadViewportStatus = 'initializing' | 'ready' | 'fallback-2d' | 'error';
+
+export type CadViewportBackend = 'webgpu' | 'webgl2' | '2d-canvas' | '2d-hlr' | '2d-svg' | 'none';
 
 export interface CadViewportProps {
   /** Evaluated `@barocss/cad` snapshot; tessellated and loaded into the viewer automatically. */
@@ -46,8 +50,10 @@ export interface CadViewportProps {
   readonly interactive?: boolean;
   /** Automatically fit camera when the first geometry loads. Default: true. */
   readonly autoFit?: boolean;
-  /** Automatically fall back to `<CadDrawing />` 2D HLR projection if WebGPU fails and `snapshot` is available. Default: true. */
+  /** Automatically fall back to `<CadDrawing />` 2D HLR (or SVG mesh) projection if 3D init fails. Default: true. */
   readonly fallbackTo2D?: boolean;
+  /** Render backend fallback strategy passed to `@barocss/viewer` (`'auto'` degrades WebGPU -> WebGL2 -> 2D Canvas). Default: `'auto'`. */
+  readonly fallbackBackend?: ViewerFallbackMode;
   /** View used for automatic 2D HLR fallback. Default: 'iso'. */
   readonly fallbackView?: ViewId;
   /** Optional custom loading overlay shown while WebGPU initializes. */
@@ -59,6 +65,7 @@ export interface CadViewportProps {
   /** Optional custom Viewer factory (defaults to `@barocss/viewer`'s `createViewer`). */
   readonly createViewer?: ViewerFactory;
   readonly onReady?: (viewer: Viewer) => void;
+  readonly onBackendChange?: (backend: CadViewportBackend) => void;
   readonly onError?: (error: Error) => void;
   readonly onResize?: (size: { readonly width: number; readonly height: number }) => void;
   /** Declarative click picking callback (ignores drags >= 4px). */
@@ -270,12 +277,14 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
   interactive = true,
   autoFit = true,
   fallbackTo2D = true,
+  fallbackBackend = 'auto',
   fallbackView = 'iso',
   loadingFallback,
   errorFallback,
   devicePixelRatio,
   createViewer = defaultCreateViewer,
   onReady,
+  onBackendChange,
   onError,
   onResize,
   onPick,
@@ -291,9 +300,12 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
   const [readyToken, setReadyToken] = React.useState(0);
   const [retryCount, setRetryCount] = React.useState(0);
   const [initError, setInitError] = React.useState<Error | null>(null);
+  const [viewerBackend, setViewerBackend] = React.useState<CadViewportBackend>('none');
 
   const onReadyRef = React.useRef(onReady);
   onReadyRef.current = onReady;
+  const onBackendChangeRef = React.useRef(onBackendChange);
+  onBackendChangeRef.current = onBackendChange;
   const onErrorRef = React.useRef(onError);
   onErrorRef.current = onError;
   const onResizeRef = React.useRef(onResize);
@@ -374,16 +386,24 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
     };
 
     const [r, g, b] = bgRef.current;
-    void createViewer(canvas, {
+    const isDefaultFactory = createViewer === defaultCreateViewer;
+    const viewerOptions: ViewerOptions = {
       mmToSceneUnit,
       background: [r, g, b],
-    }).then(viewer => {
+      ...(isDefaultFactory && fallbackBackend !== 'none' ? { fallback: fallbackBackend } : {}),
+    };
+    void createViewer(canvas, viewerOptions).then(viewer => {
       if (cancelled) {
         try { viewer.dispose(); } catch { /* Unmounted before createViewer resolved. */ }
         return;
       }
       mountedViewer = viewer;
       viewerRef.current = viewer;
+      const resolvedBackend: CadViewportBackend = typeof viewer.getBackend === 'function'
+        ? viewer.getBackend()
+        : 'webgpu';
+      setViewerBackend(resolvedBackend);
+      onBackendChangeRef.current?.(resolvedBackend);
 
       if (typeof ResizeObserver !== 'undefined') {
         observer = new ResizeObserver(entries => {
@@ -420,7 +440,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
       cancelled = true;
       disposeResources();
     };
-  }, [createViewer, mmToSceneUnit, retryCount]);
+  }, [createViewer, fallbackBackend, mmToSceneUnit, retryCount]);
 
   // Attach/detach interactive controls cleanly without recreating the WebGPU device.
   React.useEffect(() => {
@@ -517,10 +537,15 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
     }
   }, []);
 
-  const show2DFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
+  const show2DHlrFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
+  const show2DSvgMeshFallback = Boolean(initError && fallbackTo2D && !snapshot && resolvedMeshes && !errorFallback);
+  const show2DFallback = show2DHlrFallback || show2DSvgMeshFallback;
   const status: CadViewportStatus = initError
     ? (show2DFallback ? 'fallback-2d' : 'error')
     : (readyToken > 0 && viewerRef.current ? 'ready' : 'initializing');
+  const activeBackend: CadViewportBackend = initError
+    ? (show2DHlrFallback ? '2d-hlr' : show2DSvgMeshFallback ? '2d-svg' : 'none')
+    : (status === 'ready' ? viewerBackend : 'none');
 
   const containerStyle: React.CSSProperties = {
     position: 'relative',
@@ -533,6 +558,20 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
 
   const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
   const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
+
+  const fallbackMeshSvg = React.useMemo<string | null>(() => {
+    if (!show2DSvgMeshFallback || !resolvedMeshes) return null;
+    try {
+      return renderDisplayMeshesSvg(resolvedMeshes, {
+        width: fallbackW,
+        height: fallbackH,
+        mmToSceneUnit,
+        background: [bg0, bg1, bg2],
+      });
+    } catch {
+      return null;
+    }
+  }, [show2DSvgMeshFallback, resolvedMeshes, fallbackW, fallbackH, mmToSceneUnit, bg0, bg1, bg2]);
 
   let errorNode: React.ReactNode = null;
   if (initError && !show2DFallback) {
@@ -560,6 +599,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
       style={containerStyle}
       data-cad-viewport="host"
       data-cad-viewport-status={status}
+      data-cad-viewport-backend={activeBackend}
     >
       <canvas
         ref={canvasRef}
@@ -567,7 +607,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
         onPointerDown={onPick ? handlePointerDown : undefined}
         onPointerUp={onPick ? handlePointerUp : undefined}
       />
-      {show2DFallback && snapshot ? (
+      {show2DHlrFallback && snapshot ? (
         <div style={FALLBACK_WRAPPER_STYLE} data-cad-viewport-fallback="2d">
           <CadDrawing
             snapshot={snapshot}
@@ -578,6 +618,21 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = React.m
           />
           <div style={FALLBACK_BADGE_STYLE}>
             <span>2D preview · WebGPU unavailable</span>
+            <button type="button" style={BADGE_RETRY_BUTTON_STYLE} onClick={handleRetry}>
+              Retry 3D
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {show2DSvgMeshFallback && fallbackMeshSvg ? (
+        <div style={FALLBACK_WRAPPER_STYLE} data-cad-viewport-fallback="2d">
+          <div
+            role="img"
+            aria-label="CAD 2D SVG Fallback Preview"
+            dangerouslySetInnerHTML={{ __html: fallbackMeshSvg }}
+          />
+          <div style={FALLBACK_BADGE_STYLE}>
+            <span>2D SVG preview · WebGPU unavailable</span>
             <button type="button" style={BADGE_RETRY_BUTTON_STYLE} onClick={handleRetry}>
               Retry 3D
             </button>
