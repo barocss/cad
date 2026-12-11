@@ -452,6 +452,10 @@ const INCIRCLE_ERRBOUND_A = (10 + 96 * HALF_EPS) * HALF_EPS;
 export function twoSum(a: number, b: number): [number, number] {
   const x = a + b;
   const bVirt = x - a;
+  if (Number.isFinite(x) && !Number.isFinite(bVirt)) {
+    const [hs, he] = twoSum(a * 0.5, b * 0.5);
+    return [hs * 2, he * 2];
+  }
   const aVirt = x - bVirt;
   const bRound = b - bVirt;
   const aRound = a - aVirt;
@@ -462,6 +466,10 @@ export function twoSum(a: number, b: number): [number, number] {
 export function fastTwoSum(a: number, b: number): [number, number] {
   const x = a + b;
   const bVirt = x - a;
+  if (Number.isFinite(x) && !Number.isFinite(bVirt)) {
+    const [hs, he] = fastTwoSum(a * 0.5, b * 0.5);
+    return [hs * 2, he * 2];
+  }
   const y = b - bVirt;
   return [x, y];
 }
@@ -470,6 +478,10 @@ export function fastTwoSum(a: number, b: number): [number, number] {
 export function twoDiff(a: number, b: number): [number, number] {
   const x = a - b;
   const bVirt = a - x;
+  if (Number.isFinite(x) && !Number.isFinite(bVirt)) {
+    const [hs, he] = twoDiff(a * 0.5, b * 0.5);
+    return [hs * 2, he * 2];
+  }
   const aVirt = x + bVirt;
   const bRound = bVirt - b;
   const aRound = a - aVirt;
