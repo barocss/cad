@@ -1,0 +1,14 @@
+{
+  "name": "@barocss/starter-dxf-cnc-quoter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Demo 2: Headless DXF-to-3D CNC Sheet/Plate Quoter with B-Rep extrusion, DFM checks, STEP export, and 4-view HLR SVG",
+  "scripts": {
+    "quote": "node cli.mjs sample-bracket.dxf --thickness 6 --material al6061"
+  },
+  "dependencies": {
+    "@barocss/cad": "^0.1.0",
+    "@barocss/cad-projection": "^0.1.0"
+  }
+}

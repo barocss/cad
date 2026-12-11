@@ -1,14 +1,114 @@
 # BaroCSS CAD
 
-**The AI-Native Browser CAD** — a pure-TypeScript B-rep & NURBS CAD system for designing manufacturable parts, reviewing 3D/2D diffs, and building with AI agents right in the browser (**zero WASM**).
+**Pure-TypeScript B-Rep & NURBS CAD SDK (`0 WASM`, `MIT`)** — run exact solid modeling, Booleans, fillets/shells, STEP/IGES/DXF exchange, and 2D hidden-line technical drawings in browsers, Node.js, and Edge Workers with **`<50 ms` cold start**.
 
-It includes:
-- **CAD Studio** (`apps/cad-studio`) — 5-Workspace IA (`Design · Assemble · Draw · Manufacture · Render`), `⌘K` 3D Spatial Pin AI Copilot, Generative Variant Explorer, Quick-Fit mode, Cloud ProjectStore / OPFS WAL, 3D Merge Viewer, and 1-click Release Evidence Pack.
-- **BaroCSS Review** (`apps/cad-viewer`) — read-only `.bcad` & approval bundle review app with Before/After 3D diffs, interactive 2D HLR drawings, and Open-in-Studio handoff.
-- **Casual Studio** (`apps/casual-studio`) — lightweight parametric recipe & fit-to-dimensions workspace.
-- **Documentation & Showcase** (`apps/library-docs`) — guides, 77 interactive kernel algorithm visualizers, runnable samples, and AI-ready `/llms.txt` endpoints.
+```sh
+npm install @barocss/cad@0.1.0
+```
 
-## Run from source
+## Why BaroCSS CAD?
+
+| Capability | `opencascade.js` (WASM) | Mesh-only (Three.js / Manifold) | **BaroCSS CAD (`@barocss/cad` 0.1.0)** |
+| --- | --- | --- | --- |
+| **Runtime & Bundle** | 15–25 MB WASM, 1.5–3s cold start, manual `.delete()` | Lightweight JS/WASM, triangles only | **3.46 MB** pure ESM (`0 WASM`), **`<50 ms` cold start**, standard JS GC |
+| **Exact B-Rep / NURBS** | Yes (C++ OCCT) | No (faceted approximation) | **Yes** — exact analytic + NURBS B-Rep, strict manifold topology checks |
+| **CAD Exchange** | STEP / IGES | STL / GLB only | **STEP AP214/242, General IGES 5.3, ASCII DXF R12/2000+, STL, GLB** |
+| **2D Technical Drawings** | External / custom | No exact hidden-line projection | **Built-in headless HLR SVG & CPU PNG** (`@barocss/cad-projection`) |
+| **License** | LGPL-2.1 | MIT / Apache | **MIT** across all 11 publishable SDK packages |
+
+## Empirical Kernel Benchmarks (`BENCHMARKS.md`)
+
+All metrics are reproducible from a single command (`node packages/barocss-cad/scripts/benchmark-report.mjs`) and documented in [`packages/barocss-cad/BENCHMARKS.md`](packages/barocss-cad/BENCHMARKS.md):
+
+| Benchmark / Gate | Measured (`v0.1.0`) | Target | Status |
+| --- | --- | --- | :---: |
+| **100-face prismatic Boolean** | **27.8 ms** | `≤ 50 ms` | PASS |
+| **2,000-hole mounting plate** | **489.1 ms** | `≤ 2,000 ms` | PASS |
+| **Boolean scaling slope** | **1.14** | `≤ 1.30` | PASS |
+| **12-edge box fillet** | **272.5 ms cold / 161.0 ms warmed** | `≤ 300 ms` | PASS |
+| **Curved-Boolean analytical oracles** | **94 / 94 PASS** (max rel err `2.65e-8`) | 100% | PASS |
+| **STEP AP214/242 roundtrip checks** | **7 / 7 PASS** | 100% | PASS |
+
+Capability contracts: [`fillet-shell-capabilities.md`](packages/barocss-cad/docs/fillet-shell-capabilities.md) · [`boolean-capabilities.md`](packages/barocss-cad/docs/boolean-capabilities.md) · [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+
+## 5-Minute Quickstart
+
+```ts
+import { param, part } from '@barocss/cad/api';
+
+const flange = part('MountingFlange')
+  .parameter('width', 90)
+  .parameter('depth', 64)
+  .parameter('thickness', 10)
+  .box({ w: param('width'), d: param('depth'), h: param('thickness') })
+  .fillet(b => b.edges().along('z'), { radius: 6 })
+  .hole(b => b.faces().facing('+z'), { x: 45, y: 32, d: 24 });
+
+console.log(flange.mass({ density: 2.7 }).mass); // grams (Al 6061)
+const stepText = flange.step('MountingFlange');  // ISO 10303 STEP AP214/242
+```
+
+## 3 Killer Reference Starters ([`examples/starters/`](examples/starters/))
+
+| Starter | Scenario | SDKs Used | Highlights |
+| --- | --- | --- | --- |
+| [**1. React 3D Product Configurator**](examples/starters/react-product-configurator/) | Web product customizer | `@barocss/cad`, `@barocss/cad-projection`, `@barocss/cad-react` | `<130` lines TSX, live WebGPU 3D + 4-view HLR SVG + 1-click STEP AP242 download |
+| [**2. DXF-to-3D CNC Sheet/Plate Quoter**](examples/starters/dxf-cnc-quoter/) | Online CNC/laser quoting portal | `@barocss/cad`, `@barocss/cad-projection` | ASCII DXF R12/2000+ upload → B-Rep 3D extrusion → DFM checks + cost quote + STEP + 4-view SVG |
+| [**3. AI Code-to-STEP Agent Loop**](examples/starters/ai-code-to-step-loop/) | Autonomous AI CAD copilot | `@barocss/cad`, `@barocss/cad-projection`, `@barocss/cad-react/dsl` | Headless JSX CAD → `checkBrep({ strict: true })` + wall/mass oracle → self-repair → STEP + 4-view SVG |
+
+Run all 3 starters end-to-end from the repo root:
+
+```sh
+node examples/starters/verify-starters.mjs
+```
+
+## Publishable MIT SDK Packages (`v0.1.0`)
+
+All **11 publishable MIT SDKs** share lockstep SemVer (`0.1.0`), zero private dependencies, zero `node:*` browser-runtime imports, and verified npm tarball exports (`pnpm check:release:pack`):
+
+```text
+@barocss/cad (Core B-Rep / NURBS / Boolean / Fillet / Shell / STEP·IGES·DXF kernel + PartOperationRegistry)
+ ├── @barocss/cad-projection   Deterministic headless 2D HLR vector SVG & CPU PNG technical drawings (Tier 1)
+ ├── @barocss/cad-interop      Three.js / Babylon.js / Pixi3D adapters, GLB codecs, KiCad PCB & STEP healing (Tier 1)
+ ├── @barocss/gpu + viewer     WebGPU PBR renderer, MatCap shading, picking & DFM compute passes (Tier 2)
+ ├── @barocss/cad-react        Headless JSX CAD compiler (/dsl) + embeddable <CadEmbed /> & <CadDrawing /> (/sdk) (Tier 2)
+ ├── @barocss/cad-frames       Structural frames, weldments, section tables, gussets & cut lists (Tier 2)
+ ├── @barocss/cad-sheet        Sheet metal (flanges, hems, jogs, forming), K-factor flat DXF & nesting (Tier 2)
+ ├── @barocss/cad-parts        Gears, drives, shafts, bearings, springs, cams, O-rings & ISO 286 fits (Tier 2)
+ ├── @barocss/cad-cae          FEA, thermal/CFD, 3/5-axis CAM, DFM, mold, tolerance & robotics solvers (Tier 2)
+ └── @barocss/physics          Bounded fixed-step engineering physics checks (Tier 2)
+```
+
+| Package | Tier | License | Use it to |
+| --- | :---: | :---: | --- |
+| [`@barocss/cad`](packages/barocss-cad) | Tier 1 | MIT | Build and inspect exact B-Rep & NURBS solids, surfaces, mass properties, and STEP/IGES/STL/DXF files. |
+| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Tier 1 | MIT | Project solids, curves, trimmed surfaces, and meshes into deterministic 2D HLR SVG vectors & CPU PNGs. |
+| [`@barocss/cad-interop`](packages/barocss-cad-interop) | Tier 1 | MIT | Adapt CAD geometry to Three.js, Babylon.js, or Pixi3D, export GLB/packets, import KiCad PCBs & heal STEP. |
+| [`@barocss/cad-react`](packages/barocss-cad-react) | Tier 2 | MIT | Author parametric CAD in headless JSX (`/dsl`) and embed `<CadEmbed />`, `<CadViewport />`, `<CadDrawing />` (`/sdk`). |
+| [`@barocss/viewer`](packages/barocss-viewer) | Tier 2 | MIT | Embed a framework-agnostic CAD review viewport with selection, inspection, and review snapshots. |
+| [`@barocss/gpu`](packages/barocss-gpu) | Tier 2 | MIT | Render PBR scenes, MatCap shading, shadows, and DFM compute analyses with WebGPU. |
+| [`@barocss/cad-frames`](packages/barocss-cad-frames) | Tier 2 | MIT | Model structural frames, weldments, standard profile tables, gussets, end caps, and CSV cut lists. |
+| [`@barocss/cad-sheet`](packages/barocss-cad-sheet) | Tier 2 | MIT | Design sheet-metal enclosures (flanges, hems, jogs, louvers), unfold K-factor flat DXFs, and nest blanks. |
+| [`@barocss/cad-parts`](packages/barocss-cad-parts) | Tier 2 | MIT | Generate standard mechanical parts (gears, drives, shafts, bearings, springs, cams) and ISO 286 fits. |
+| [`@barocss/cad-cae`](packages/barocss-cad-cae) | Tier 2 | MIT | Run FEA, thermal/CFD, 3/5-axis CAM, DFM/cost, mold, tolerance stack-up, robotics IK, and multiphysics. |
+| [`@barocss/physics`](packages/barocss-physics) | Tier 2 | MIT | Run bounded fixed-step engineering physics checks. |
+
+## Reference Applications & AI Agent Integration
+
+This workspace also includes reference applications built directly on the SDKs:
+
+- **CAD Studio** (`apps/cad-studio`) — 5-Workspace IA (`Design · Assemble · Draw · Manufacture · Render`), `⌘K` 3D Spatial Pin AI Copilot, Generative Variant Explorer, Quick-Fit mode, and 1-click Release Evidence Pack.
+- **BaroCSS Review** (`apps/cad-viewer`) — Read-only `.bcad` & approval bundle review app with Before/After 3D diffs and interactive 2D HLR drawings.
+- **Casual Studio** (`apps/casual-studio`) — Lightweight parametric recipe & fit-to-dimensions workspace.
+- **Documentation & Showcase** (`apps/library-docs`) — Guides, 77 interactive kernel visualizers, runnable samples, and AI-ready `/llms.txt` endpoints.
+
+Connect coding agents via local MCP (132 modeling, drawing, DFM, and robotics actions) or [`apps/library-docs/docs/public/llms.txt`](apps/library-docs/docs/public/llms.txt):
+
+```sh
+claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
+```
+
+## Run from Source
 
 Use Node.js **22.19.0** and pnpm **9.15.4**.
 
@@ -16,86 +116,21 @@ Use Node.js **22.19.0** and pnpm **9.15.4**.
 git clone https://github.com/barocss/cad.git
 cd cad
 pnpm install --frozen-lockfile
+pnpm build:library
+pnpm check:release:pack
 pnpm dev
 ```
 
-- **Studio**: `pnpm dev` → `http://127.0.0.1:52020` (append `?mode=quickfit&preset=nema17` for Quick-Fit mode)
+- **Studio**: `pnpm dev` → `http://127.0.0.1:52020`
 - **BaroCSS Review**: `pnpm dev:viewer` → `http://127.0.0.1:53032`
-- **Casual Studio**: `pnpm dev:casual`
 - **Docs & Showcase**: `pnpm dev:docs`
 
-## Workspace packages
-
-### Core kernel & domain modules
-
-`@barocss/cad` is the pure-TypeScript B-rep/NURBS kernel. Domain-specific fabrication, mechanical hardware, engineering simulation, and 3D engine adapters are split into zero-cross-coupling sibling packages that plug into `@barocss/cad` via `PartOperationRegistry`:
-
-```text
-@barocss/cad (Core B-rep / NURBS / Boolean / Surface / Thread kernel + PartOperationRegistry)
- ├── @barocss/cad-frames       Structural frames, weldments, section tables, gussets/beads & cut lists
- ├── @barocss/cad-sheet        Sheet metal (flanges, hems, jogs, forming), K-factor flat DXF, nesting & joinery
- ├── @barocss/cad-parts        Gears, drives, shafts, bearings, springs, cams, O-rings, hardware & ISO 286 fits
- ├── @barocss/cad-cae          FEA, thermal/CFD, 3/5-axis CAM, DFM, mold, tolerance, robotics & multiphysics (140+ modules)
- ├── @barocss/cad-interop      Three.js / Babylon.js / Pixi3D adapters, GLB/packet codecs, KiCad PCB & STEP healing
- └── @barocss/cad-projection   Deterministic 2D HLR vector SVG & CPU PNG technical drawing projection
-```
-
-| Package | Use it to |
-| --- | --- |
-| [`@barocss/cad`](packages/barocss-cad) | Build and inspect exact B-rep & NURBS solids, surfaces, mass properties, and STEP/IGES/STL/DXF exchange files. |
-| [`@barocss/cad-frames`](packages/barocss-cad-frames) | Model structural frames, weldments, standard profile tables, gussets, end caps, weld beads, hardware, and CSV cut lists. |
-| [`@barocss/cad-sheet`](packages/barocss-cad-sheet) | Design sheet-metal enclosures (flanges, hems, jogs, louvers, forming), unfold exact K-factor flat-pattern DXFs, nest blanks, and cut CNC joinery. |
-| [`@barocss/cad-parts`](packages/barocss-cad-parts) | Generate standard mechanical parts (involute gears, belt/chain drives, shafts, bearings, springs, cams, O-rings, flanges, knobs, handwheels, eye bolts) and verify ISO 286 fits. |
-| [`@barocss/cad-cae`](packages/barocss-cad-cae) | Run FEA, thermal/CFD, 3-axis & 5-axis CAM, DFM/cost, mold design, tolerance stack-up, robotics IK, mechanical design accelerators, structural codes, manufacturing physics, and multiphysics solvers. |
-| [`@barocss/cad-interop`](packages/barocss-cad-interop) | Adapt CAD geometry to Three.js, Babylon.js, or Pixi3D, export GLB/binary transport packets, import KiCad PCBs, process point clouds, and heal STEP imports. |
-| [`@barocss/cad-projection`](packages/barocss-cad-projection) | Project solids, curves, trimmed surfaces, and meshes into deterministic SVG vectors and CPU PNGs without a browser or GPU. |
-| [`@barocss/cad-model`](packages/barocss-cad-model) | Work with editable `.bcad` Studio documents, assemblies, 2D drawings, engineering checks, and 132 agent actions. |
-| [`@barocss/cad-react`](packages/barocss-cad-react) | Compose CAD geometry declaratively in JSX and embed `<CadViewport />` & `<CadDrawing />` via `@barocss/cad-react/sdk`. |
-| [`@barocss/cad-worker`](packages/barocss-cad-worker) | Run off-main-thread B-rep evaluation and parallel Generative Variant Explorer worker pools. |
-| [`@barocss/cad-cli`](packages/barocss-cad-cli) | Run headless CLI commands for `.bcad` inspection, export, and automation. |
-| [`@barocss/gpu`](packages/barocss-gpu) | Render PBR scenes, MatCap shading, shadows, and DFM compute analyses with WebGPU. |
-| [`@barocss/viewer`](packages/barocss-viewer) | Embed a framework-agnostic CAD review canvas with selection, inspection, and review snapshots. |
-| [`@barocss/studio-ui`](packages/barocss-studio-ui) | Shared accessible Studio UI primitives, menus, popovers, and overlays. |
-| [`@barocss/physics`](packages/barocss-physics) | Run bounded fixed-step engineering physics checks. |
-
-## Model a part in TypeScript
-
-```ts
-import { param, part } from '@barocss/cad/api';
-
-const plate = part('Plate')
-  .parameter('Thickness', 6)
-  .box({ w: 80, d: 50, h: param('Thickness') });
-
-const thicker = plate.withParameters({ Thickness: 8 });
-console.log(thicker.mass({ density: 2.7 }).volume); // 32000 mm³
-```
-
-## Connect an AI agent (MCP & `/llms.txt`)
-
-Run the local MCP server (132 modeling, drawing, DFM, and robotics actions) against any `.bcad` document, or point coding agents at [`apps/library-docs/docs/public/llms.txt`](apps/library-docs/docs/public/llms.txt):
-
-```sh
-claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./part.bcad
-```
-
-See the [AI Copilot guide](apps/library-docs/docs/agent/index.md), [MCP and CLI guide](apps/library-docs/docs/agent/cli.md), and [AI-Ready Docs](apps/library-docs/docs/agent/ai-ready.md).
-
-## Build and verify
-
-```sh
-pnpm build
-pnpm build:viewer
-pnpm build:casual
-pnpm build:docs
-pnpm --filter @barocss/library-docs check:docs
-pnpm --filter @barocss/cad test:api-smoke
-```
+## Documentation & Governance
 
 - **Public documentation & guides**: [`apps/library-docs/`](apps/library-docs/docs/index.md)
 - **Versioning, SemVer policy & release runbook**: [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - **Kernel benchmarks & capability contracts**: [`packages/barocss-cad/BENCHMARKS.md`](packages/barocss-cad/BENCHMARKS.md) · [`fillet-shell-capabilities.md`](packages/barocss-cad/docs/fillet-shell-capabilities.md) · [`boolean-capabilities.md`](packages/barocss-cad/docs/boolean-capabilities.md)
-- **Internal engineering & migration archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md), [`apps/cad-studio/handover/`](apps/cad-studio/handover/roadmap.md)
+- **Internal engineering archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md)
 - **Issues**: [CAD Issues](https://github.com/barocss/cad/issues)
 
 ## License
