@@ -251,10 +251,11 @@ function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As
     if (clear(sec)) return x;
   }
 }
-/** Optional exact curved end carrier (cylinder or sphere) for open chains terminating on curved faces. */
+/** Optional exact curved end carrier (cylinder, sphere, or cone) for open chains terminating on curved faces. */
 export type EndSurface =
   | { readonly kind: 'cylinder'; readonly c: Point; readonly a: Point; readonly r: number; readonly inside: boolean }
-  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number; readonly inside: boolean };
+  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number; readonly inside: boolean }
+  | { readonly kind: 'cone'; readonly c: Point; readonly a: Point; readonly r0: number; readonly slope: number; readonly cosHalf: number; readonly inside: boolean };
 /** An end's plane (a point and its normal, plus optional curved carrier): an open chain run past that end goes on until its section clears it. */
 export interface EndPlane { readonly o: Point; readonly n: Point; readonly surface?: EndSurface }
 /** A tool's contact faces (ids): its fillet/chamfer and its walls (preserving matches after Boolean name deduplication `#k`). */
@@ -503,6 +504,11 @@ function pastSignedDistance(e: { readonly o: Point; readonly n: Point; readonly 
     const d = sub(p, s.c), rho = len(sub(d, scale(s.a, dot(d, s.a))));
     return s.inside ? rho - s.r : s.r - rho;
   }
+  if (s.kind === 'cone') {
+    const d = sub(p, s.c), h = dot(d, s.a), rho = len(sub(d, scale(s.a, h)));
+    const rc = s.r0 + s.slope * h;
+    return (s.inside ? rho - rc : rc - rho) * s.cosHalf;
+  }
   const rho = len(sub(p, s.c));
   return s.inside ? rho - s.r : s.r - rho;
 }
@@ -531,7 +537,8 @@ function breakBeyond(ends: readonly PastEnd[], s: number, h: number, sectionAt: 
     // runs the patch edge stays at the end face; corner chains move square trimmed ends past the cut plane too so
     // NURBS bounds never stop short by rounding on a tangent wall. For a curved end carrier, also clear sections
     // whose contact crossed the sampled face-loop chord slightly inside the true circle/sphere radius.)
-    const near = e.surface ? Math.max(e.tol, 5e-3 * e.surface.r) : e.tol;
+    const surfScale = e.surface ? (e.surface.kind === 'cone' ? Math.max(1, e.surface.r0) : e.surface.r) : 0;
+    const near = e.surface ? Math.max(e.tol, 5e-3 * surfScale) : e.tol;
     if (!(lo < e.tol && hi > -near && (moveSquare || hi - lo > 1e3 * e.tol))) continue;
     // (Towards the side past the end: the way the chain runs out through it.)
     const ahead = sectionAt(s + h / 4), dir = ahead && Math.min(...pts(ahead).map(x => pastSignedDistance(e, x))) > lo ? 1 : -1;

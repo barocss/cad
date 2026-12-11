@@ -42,10 +42,22 @@ function clampedSpan(knots: readonly number[], degree: number, count: number): b
   for (let i = 0; i <= degree; i++) if (knots[i] !== knots[degree] || knots[count + i] !== knots[count]) return false;
   return true;
 }
-/** Certify the parameter-normal orientation of a polynomial translational chart, including high-order planes. */
+/** Certify the parameter-normal orientation of a polynomial translational or bilinear planar chart, including high-order planes. */
 function planeOrientation(s: Surface, normal: RationalPoint, q: SectionRationalContext): boolean {
   const rows = s.controlPoints.length, columns = s.controlPoints[0].length, weight = s.weights[0][0];
   for (const row of s.weights) for (const value of row) if (value !== weight) return false;
+  // Exact bilinear planar chart (2x2): all 4 corner Jacobians (u_j x v_i) strictly positive along normal.
+  if (s.degreeU === 1 && s.degreeV === 1 && rows === 2 && columns === 2
+    && clampedSpan(s.knotsU, 1, 2) && clampedSpan(s.knotsV, 1, 2)) {
+    const p00 = rationalPoint(q, s.controlPoints[0][0]), p01 = rationalPoint(q, s.controlPoints[0][1]);
+    const p10 = rationalPoint(q, s.controlPoints[1][0]), p11 = rationalPoint(q, s.controlPoints[1][1]);
+    const u0 = rationalSub(q, p10, p00), u1 = rationalSub(q, p11, p01);
+    const v0 = rationalSub(q, p01, p00), v1 = rationalSub(q, p11, p10);
+    for (const du of [u0, u1]) for (const dv of [v0, v1]) {
+      if (rationalDot(q, rationalCross(q, du, dv), normal).n <= 0n) return false;
+    }
+    return true;
+  }
   if (s.degreeU === 1 && rows === 2 && clampedSpan(s.knotsV, s.degreeV, columns)) {
     const u = rationalSub(q, rationalPoint(q, s.controlPoints[1][0]), rationalPoint(q, s.controlPoints[0][0]));
     for (let j = 0; j < columns; j++) if (!rationalSame(q, rationalSub(q, rationalPoint(q, s.controlPoints[1][j]), rationalPoint(q, s.controlPoints[0][j])), u)) return false;
@@ -167,8 +179,6 @@ function capsOf(body: Brep, a: Admission): [BrepFace, BrepFace] {
     if (liesOn(a.exact, plane, a.last) && rationalZero(rationalCross(a.exact, plane.normal, a.tangent1)) && direction > 0n) ends[1].push(face);
   }
   if (ends[0].length !== 1 || ends[1].length !== 1 || ends[0][0].id === ends[1][0].id) return unsupported('polynomial corner needs exactly two distinct planar end caps normal to its end tangents');
-  for (const face of ends[0]) if (face.loops.length !== 1) unsupported('a polynomial corner end cap with holes is not supported');
-  for (const face of ends[1]) if (face.loops.length !== 1) unsupported('a polynomial corner end cap with holes is not supported');
   // Bernstein half-space bounds keep the guide strictly between the caps: each cap is met only at its own end.
   if (!confinedAtEnd(a.exact, exactPlane(ends[0][0], a.exact)!, a.guide.controlPoints, a.tangent0, false) || !confinedAtEnd(a.exact, exactPlane(ends[1][0], a.exact)!, a.guide.controlPoints, a.tangent1, true)) unsupported('the polynomial corner guide leaves or re-enters an end cap');
   return [ends[0][0], ends[1][0]];
@@ -284,25 +294,63 @@ function sameUse(a: BrepCoedge, ia: Records, b: BrepCoedge, ib: Records, q: Sect
   const ea = ia.edges.get(a.edge)!, eb = ib.edges.get(b.edge)!, fa = a.sense === 'forward', fb = b.sense === 'forward';
   return sameNumbers(ia.vertices.get(ea.vertices[fa ? 0 : 1])!.point, ib.vertices.get(eb.vertices[fb ? 0 : 1])!.point) && sameNumbers(ia.vertices.get(ea.vertices[fa ? 1 : 0])!.point, ib.vertices.get(eb.vertices[fb ? 1 : 0])!.point);
 }
-function matchingFaceLoops(a: BrepFace, ia: Records, b: BrepFace, ib: Records): FaceLoops | null {
-  if (a.surface.kind !== 'surface' || b.surface.kind !== 'surface' || a.sense !== b.sense || a.name !== b.name || !sameSurface(a.surface, b.surface) || a.loops.length !== 1 || b.loops.length !== 1) return null;
-  const la = ia.loops.get(a.loops[0])!, lb = ib.loops.get(b.loops[0])!;
-  if (la.kind !== lb.kind || la.coedges.length !== lb.coedges.length) return null;
+function hasUniqueLoopEdges(loop: BrepLoop, records: Records): boolean {
   const unique = new Set<string>();
-  for (const cid of la.coedges) { const id = ia.coedges.get(cid)!.edge; if (unique.has(id)) return null; unique.add(id); }
-  unique.clear();
-  for (const cid of lb.coedges) { const id = ib.coedges.get(cid)!.edge; if (unique.has(id)) return null; unique.add(id); }
-  return { a: la, b: lb };
+  for (const cid of loop.coedges) {
+    const id = records.coedges.get(cid)!.edge;
+    if (unique.has(id)) return false;
+    unique.add(id);
+  }
+  return true;
 }
-function sameFace(a: BrepFace, ia: Records, b: BrepFace, ib: Records, q: SectionRationalContext): boolean {
-  const loops = matchingFaceLoops(a, ia, b, ib);
-  if (!loops) return false;
-  for (let offset = 0; offset < loops.b.coedges.length; offset++) {
+function sameLoop(la: BrepLoop, ia: Records, lb: BrepLoop, ib: Records, q: SectionRationalContext): boolean {
+  if (la.kind !== lb.kind || la.coedges.length !== lb.coedges.length) return false;
+  for (let offset = 0; offset < lb.coedges.length; offset++) {
     let matches = true;
-    for (let i = 0; i < loops.a.coedges.length; i++) if (!sameUse(ia.coedges.get(loops.a.coedges[i])!, ia, ib.coedges.get(loops.b.coedges[(i + offset) % loops.b.coedges.length])!, ib, q)) { matches = false; break; }
+    for (let i = 0; i < la.coedges.length; i++) {
+      if (!sameUse(ia.coedges.get(la.coedges[i])!, ia, ib.coedges.get(lb.coedges[(i + offset) % lb.coedges.length])!, ib, q)) {
+        matches = false;
+        break;
+      }
+    }
     if (matches) return true;
   }
   return false;
+}
+function faceLoopsSplit(face: BrepFace, records: Records): { readonly outer: BrepLoop; readonly inners: BrepLoop[] } | null {
+  let outer: BrepLoop | null = null;
+  const inners: BrepLoop[] = [];
+  for (const lid of face.loops) {
+    const loop = records.loops.get(lid)!;
+    if (!hasUniqueLoopEdges(loop, records)) return null;
+    if (loop.kind === 'outer') {
+      if (outer) return null;
+      outer = loop;
+    } else {
+      inners.push(loop);
+    }
+  }
+  return outer ? { outer, inners } : null;
+}
+function matchingInnerLoops(aInners: readonly BrepLoop[], ia: Records, bInners: readonly BrepLoop[], ib: Records, q: SectionRationalContext): boolean {
+  if (aInners.length !== bInners.length) return false;
+  const used = new Set<number>();
+  for (const la of aInners) {
+    let found = -1;
+    for (let j = 0; j < bInners.length; j++) {
+      if (used.has(j)) continue;
+      if (sameLoop(la, ia, bInners[j], ib, q)) { found = j; break; }
+    }
+    if (found < 0) return false;
+    used.add(found);
+  }
+  return true;
+}
+function sameFace(a: BrepFace, ia: Records, b: BrepFace, ib: Records, q: SectionRationalContext): boolean {
+  if (a.surface.kind !== 'surface' || b.surface.kind !== 'surface' || a.sense !== b.sense || a.name !== b.name || !sameSurface(a.surface, b.surface)) return false;
+  const sa = faceLoopsSplit(a, ia), sb = faceLoopsSplit(b, ib);
+  if (!sa || !sb) return false;
+  return sameLoop(sa.outer, ia, sb.outer, ib, q) && matchingInnerLoops(sa.inners, ia, sb.inners, ib, q);
 }
 function originalId(set: Sources): string | null { return set.sources.length === 1 && set.sources[0].operand === 0 ? set.sources[0].faceId : null; }
 function bindIds(before: string, after: string, ids: IdBijection): void {
@@ -310,22 +358,51 @@ function bindIds(before: string, after: string, ids: IdBijection): void {
   if ((forward !== undefined && forward !== after) || (reverse !== undefined && reverse !== before)) return unclear('the protected boundary has a non-unique edge or vertex correspondence');
   ids.forward.set(before, after); ids.reverse.set(after, before);
 }
-function matchBoundary(loops: FaceLoops, before: Records, after: Records, q: SectionRationalContext, edges: IdBijection, vertices: IdBijection): void {
+function matchLoopCurvesOffset(la: BrepLoop, before: Records, lb: BrepLoop, after: Records, q: SectionRationalContext): number {
+  if (la.kind !== lb.kind || la.coedges.length !== lb.coedges.length) return -1;
   let matched = -1;
-  for (let offset = 0; offset < loops.b.coedges.length; offset++) {
+  for (let offset = 0; offset < lb.coedges.length; offset++) {
     let same = true;
-    for (let i = 0; i < loops.a.coedges.length; i++) if (!sameUseCurves(before.coedges.get(loops.a.coedges[i])!, before, after.coedges.get(loops.b.coedges[(i + offset) % loops.b.coedges.length])!, after, q)) { same = false; break; }
+    for (let i = 0; i < la.coedges.length; i++) if (!sameUseCurves(before.coedges.get(la.coedges[i])!, before, after.coedges.get(lb.coedges[(i + offset) % lb.coedges.length])!, after, q)) { same = false; break; }
     if (!same) continue;
-    if (matched !== -1) return unclear('the protected boundary has more than one exact cyclic correspondence');
+    if (matched !== -1) return -2;
     matched = offset;
   }
-  if (matched === -1) return unclear('a protected oriented boundary curve or pcurve changed');
-  for (let i = 0; i < loops.a.coedges.length; i++) {
-    const a = before.coedges.get(loops.a.coedges[i])!, b = after.coedges.get(loops.b.coedges[(i + matched) % loops.b.coedges.length])!;
+  return matched;
+}
+function bindMatchedLoop(la: BrepLoop, lb: BrepLoop, offset: number, before: Records, after: Records, edges: IdBijection, vertices: IdBijection): void {
+  for (let i = 0; i < la.coedges.length; i++) {
+    const a = before.coedges.get(la.coedges[i])!, b = after.coedges.get(lb.coedges[(i + offset) % lb.coedges.length])!;
     const ea = before.edges.get(a.edge)!, eb = after.edges.get(b.edge)!, forwardA = a.sense === 'forward', forwardB = b.sense === 'forward';
     bindIds(ea.id, eb.id, edges);
     bindIds(ea.vertices[forwardA ? 0 : 1], eb.vertices[forwardB ? 0 : 1], vertices);
     bindIds(ea.vertices[forwardA ? 1 : 0], eb.vertices[forwardB ? 1 : 0], vertices);
+  }
+}
+function matchBoundary(loops: FaceLoops, before: Records, after: Records, q: SectionRationalContext, edges: IdBijection, vertices: IdBijection): void {
+  const matched = matchLoopCurvesOffset(loops.a, before, loops.b, after, q);
+  if (matched === -2) return unclear('the protected boundary has more than one exact cyclic correspondence');
+  if (matched === -1) return unclear('a protected oriented boundary curve or pcurve changed');
+  bindMatchedLoop(loops.a, loops.b, matched, before, after, edges, vertices);
+}
+function matchInnerLoopSet(aInners: readonly BrepLoop[], before: Records, bInners: readonly BrepLoop[], after: Records, q: SectionRationalContext, edges: IdBijection, vertices: IdBijection): void {
+  if (aInners.length !== bInners.length) return unclear('a protected face inner hole loop count changed');
+  const used = new Set<number>();
+  for (const la of aInners) {
+    let foundIdx = -1, foundOff = -1;
+    for (let j = 0; j < bInners.length; j++) {
+      if (used.has(j)) continue;
+      const off = matchLoopCurvesOffset(la, before, bInners[j], after, q);
+      if (off === -2) return unclear('the protected inner loop has more than one exact cyclic correspondence');
+      if (off >= 0) {
+        if (foundIdx !== -1) return unclear('the protected inner loop matches more than one result inner loop');
+        foundIdx = j;
+        foundOff = off;
+      }
+    }
+    if (foundIdx < 0) return unclear('a protected inner hole loop was disturbed by the polynomial corner replacement');
+    used.add(foundIdx);
+    bindMatchedLoop(la, bInners[foundIdx], foundOff, before, after, edges, vertices);
   }
 }
 /** Preserve representative points only after exact surface/curve/trim matching and unique incidence correspondence. */
@@ -341,12 +418,28 @@ function preserveProtectedVertices(body: Brep, before: Records, result: Receipt,
   }
   const vertices: IdBijection = { forward: new Map(), reverse: new Map() }, edges: IdBijection = { forward: new Map(), reverse: new Map() };
   for (const face of body.faces) {
-    if (supports.has(face.id) || bridge.has(face.id)) continue;
+    if (bridge.has(face.id)) continue;
     const copies = kept.get(face.id);
+    if (supports.has(face.id)) {
+      if (!copies || copies.length !== 1) return unclear('a polynomial corner support face has no unique singleton source');
+      const sa = faceLoopsSplit(face, before), sb = faceLoopsSplit(copies[0], after);
+      if (!sa || !sb) return unclear('a polynomial corner support face lost its loop structure');
+      if (sa.inners.length > 0 || sb.inners.length > 0) {
+        matchInnerLoopSet(sa.inners, before, sb.inners, after, q, edges, vertices);
+      }
+      continue;
+    }
     if (!copies || copies.length !== 1) return unclear('an unrelated face has no unique singleton source');
-    const loops = matchingFaceLoops(face, before, copies[0], after);
-    if (!loops) return unclear('a protected surface, orientation, name or trim structure changed');
-    matchBoundary(loops, before, after, q, edges, vertices);
+    const copy = copies[0];
+    if (face.surface.kind !== 'surface' || copy.surface.kind !== 'surface' || face.sense !== copy.sense || face.name !== copy.name || !sameSurface(face.surface, copy.surface)) {
+      return unclear('a protected surface, orientation, name or trim structure changed');
+    }
+    const sa = faceLoopsSplit(face, before), sb = faceLoopsSplit(copy, after);
+    if (!sa || !sb) return unclear('a protected surface, orientation, name or trim structure changed');
+    matchBoundary({ a: sa.outer, b: sb.outer }, before, after, q, edges, vertices);
+    if (sa.inners.length > 0 || sb.inners.length > 0) {
+      matchInnerLoopSet(sa.inners, before, sb.inners, after, q, edges, vertices);
+    }
   }
   for (const [original, current] of vertices.forward) {
     const a = before.vertices.get(original)!, b = after.vertices.get(current)!;
@@ -376,7 +469,14 @@ function verifyReplacement(body: Brep, before: Records, result: Receipt, bridge:
     if (original !== null) {
       let list = kept.get(original); if (!list) { list = []; kept.set(original, list); } list.push(face);
       const label = supports.get(original);
-      if (label !== undefined) { if (face.loops.length !== 1) unclear('a polynomial corner side or end cap gained a hole'); labels.set(face.id, label); }
+      if (label !== undefined) {
+        const origFace = before.faces.get(original)!;
+        const sa = faceLoopsSplit(origFace, before), sb = faceLoopsSplit(face, after);
+        if (!sa || !sb || !matchingInnerLoops(sa.inners, before, sb.inners, after, q)) {
+          unclear('a polynomial corner side or end cap gained, lost or disturbed a hole');
+        }
+        labels.set(face.id, label);
+      }
       continue;
     }
     for (const source of set.sources) if (source.operand !== 1 || !roundSources.has(source.faceId)) return unclear('the polynomial corner changed faces outside its new round');
@@ -397,8 +497,11 @@ export function polynomialFaceFillet(body: Brep, names: readonly [string, string
   if (!admission) return null;
   if (!Number.isFinite(radius) || !(radius > 0)) throw new BrepError('INPUT', 'PARAMETER: [FACE_FILLET_RADIUS] a polynomial corner radius must be finite and positive');
   if (!checkBrep(body, { strict: true }).valid) return unsupported('the polynomial corner needs one valid body');
-  if (admission.plane.loops.length !== 1 || admission.curved.loops.length !== 1) return unsupported('polynomial corner sides with holes are not supported');
   const before = recordsOf(body), caps = capsOf(body, admission), supports = labelMap(admission, caps), bridge = bridgeFaces(body, before, admission, caps);
+  if (!faceLoopsSplit(admission.plane, before) || !faceLoopsSplit(admission.curved, before)
+    || !faceLoopsSplit(caps[0], before) || !faceLoopsSplit(caps[1], before)) {
+    return unsupported('polynomial corner support faces must each have one outer loop');
+  }
   requireStrip(before, bridge, supports);
   const surface = admission.curved.surface as Surface, domain = surfaceDomain(surface), sheet = sheetOf(surface, admission.curved.sense);
   const wA = scale(normalOn(sheet, domain.u[admission.end], domain.v[0]), -1), wB = scale(unit(admission.translation), admission.end === 0 ? 1 : -1);
