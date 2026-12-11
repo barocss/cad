@@ -4,6 +4,32 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.2.0] - 2026-12-11
+
+Milestone 2 SDK release expanding `barocss/cad` to **13 publishable MIT packages** (adding `@barocss/cad-model` and `@barocss/cad-cli`), pure-TypeScript Vector PDF & layered 2D DXF manufacturing drawing exporters, non-blocking Worker RPC, exact IGES 5.3 clamping, far-from-origin invariance, and automated public API surface checks.
+
+### Added
+
+- **13 Publishable MIT Packages (`+ @barocss/cad-model`, `+ @barocss/cad-cli`)** (`#3368`):
+  - `@barocss/cad-model` — Publishable `.bcad` parametric document model, assemblies, drawings, engineering checks, and agent tools with full `dist/` ESM + `.d.ts` exports (zero `node:*` runtime imports, 11 domain barrels + wildcard subpaths).
+  - `@barocss/cad-cli` — Publishable `barocss-cad` headless CLI (207 commands) and stdio JSON-RPC 2.0 MCP server (`barocss-cad-mcp`) running directly from packed tarballs with zero runtime `esbuild` dependency.
+- **Native Pure-TS Vector PDF (`/pdf`) & Layered 2D DXF (`/dxf`) Drawing Export** (`#3360`, `#3365`):
+  - `@barocss/cad-projection/pdf`: Zero-native-dependency PDF 1.4 vector sheet writer (`renderPdf`, `renderPdfBytes`) with exact `xref` byte offsets, ISO A4–A0 / ANSI A–D sheet sizes, ISO 5455 scales, ISO 128-30 projection symbols, hidden/centerline dash patterns, dimensions, BOM tables, and toggleable title block metadata (`partNumber`, `material`, `mass`, `author`, `organization`).
+  - `@barocss/cad-projection/dxf`: Deterministic ASCII DXF 2000+ (`AC1015`) & R12 (`AC1009`) 2D drawing exporter with canonical CAD layers (`VISIBLE`, `HIDDEN`, `CENTER`, `DIM`, `SECTION_HATCH`, `BORDER`) and exact `CIRCLE`/`ARC`/`ELLIPSE` emission.
+- **Non-Blocking `@barocss/cad/worker` RPC & Public API Surface Guard** (`#3361`, `#3367`):
+  - Zero-`node:*` `createCadWorkerClient` / `createCadWorkerHandler` over standard `MessagePort` / Web `Worker` interfaces with `AbortSignal` cancellation (`ABORT_ERR`), progress callbacks, and structured `KernelError` serialization.
+  - Automated `scripts/check-api-surface.mjs` snapshot check covering all 13 SDKs (143 subpaths) in CI.
+
+### Fixed
+
+- **Exact IGES 5.3 Unclamped B-Spline Clamping & Origin Invariance** (`#3366`, `#2168`):
+  - Replaced destructive outer-knot overwrite in `iges-general-import.ts` with exact Boehm knot insertion, interior knot multiplicity pruning (`> degree`), and standalone surface DE label preservation.
+  - Added centroid-shift origin invariance to `fitSetbackG1Patch` (`setback-fit.ts`) and `fairSurface` (`class-a-surfacing.ts`), eliminating far-from-origin millimeter drift.
+  - Switched `brep-tessellate.ts` `surfaceTriangles` UV seed grid from fixed `25×25` to directional adaptive density.
+- **Cross-Platform Release & Quality Hardening** (`#3364`):
+  - Replaced all 14 hardcoded macOS evidence paths across `packages/barocss-cad/scripts/` with `os.tmpdir()` / `BAROCSS_EVIDENCE_DIR` and re-enabled Linux `test:consumer` in `release.yml`.
+  - Unified all 25 missing refusal codes + 4 IGES codes in `CAD_REFUSAL_CODES`, made `ComputeJobCancelledError` extend `KernelError` (`ABORT_ERR`), and resolved all 42 `@barocss/cad` ESLint errors (0 errors, 0 warnings).
+
 ## [0.1.0] - 2026-12-11
 
 First official SemVer release across all **11 publishable MIT SDK packages**, graduating from `0.0.0` development manifests with verified npm tarball packing, consumer smoke tests, empirical kernel benchmarks, and automated GitHub Release + npm OIDC Trusted Publishing workflows.

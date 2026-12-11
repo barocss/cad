@@ -1,6 +1,6 @@
 {
   "name": "@barocss/starter-react-product-configurator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Demo 1: <150-line React 3D Product Configurator with live WebGPU 3D, 2D HLR SVG drawing, and STEP AP242 export",
