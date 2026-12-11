@@ -6,7 +6,7 @@ import { createReviewFile, readReviewFile, ReviewSourceMismatchError, REVIEW_FIL
 
 // Codec-only synthetic origin based on an existing CAD document fixture. This does not test IGES import.
 const original = JSON.parse(await readFile(new URL(
-  '../../../packages/barocss-cad-interop/examples/document-gpu-v2.cad-document.json', import.meta.url), 'utf8'));
+  '../fixtures/document-gpu-v2.cad-document.json', import.meta.url), 'utf8'));
 function source() {
   const value = structuredClone(original);
   value.assets = value.assets.slice(0, 1);

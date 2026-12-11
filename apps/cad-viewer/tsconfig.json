@@ -22,24 +22,6 @@
     ],
     "baseUrl": ".",
     "paths": {
-      "@barocss/cad": [
-        "../../packages/barocss-cad/src/index.ts"
-      ],
-      "@barocss/cad-model/*": [
-        "../../packages/barocss-cad-model/src/*"
-      ],
-      "@barocss/cad-projection": [
-        "../../packages/barocss-cad-projection/src/index.ts"
-      ],
-      "@barocss/cad-react/sdk": [
-        "../../packages/barocss-cad-react/src/sdk.ts"
-      ],
-      "@barocss/cad-react/dsl": [
-        "../../packages/barocss-cad-react/src/dsl.ts"
-      ],
-      "@barocss/viewer": [
-        "../../packages/barocss-viewer/src/index.ts"
-      ],
       "@/*": [
         "./src/*"
       ]
