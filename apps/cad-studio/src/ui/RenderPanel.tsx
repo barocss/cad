@@ -484,10 +484,10 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
               title={`${item.label} — ${item.description}`}
               onClick={() => applyLightingPreset(item.id)}
               className={
-                'flex items-center justify-center rounded-md border px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer '
+                'flex h-7 items-center justify-center rounded-md border px-2 text-[11.5px] font-medium transition-colors cursor-pointer '
                 + (active
-                  ? 'border-primary/70 bg-primary/15 text-foreground'
-                  : 'border-border/60 bg-background/40 text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground')
+                  ? 'border-[var(--studio-accent-border)] bg-[var(--studio-accent-soft)] text-[var(--studio-accent-text)] font-semibold'
+                  : 'border-border bg-[var(--studio-field)] text-foreground/85 hover:border-[var(--studio-border-strong)] hover:bg-accent hover:text-foreground')
               }
             >
               {item.shortLabel}
@@ -527,11 +527,11 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
           ? 'Temporal reprojection blends history across live camera updates. Click Sync view after orbiting.'
           : 'A frozen still. Camera and scene changes stay in the live view. Start again to use them.'}</div>}
         {available && <div className="muted small">The still includes surfaces, materials, tone mapping and colour grading. Bloom, depth of field, outlines, overlays and shadow catchers stay in the live view.</div>}
-        <div className="flex flex-wrap gap-1">
-          <Button variant="ghost" aria-label="Start path tracing" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || traceRunning || traceBusy} onClick={() => { void startTrace(); }}>Start</Button>
-          <Button variant="ghost" aria-label="Stop path tracing" disabled={!traceRunning && !traceBusy} onClick={stopTrace}>Stop</Button>
-          {available && onSyncPathTraceCamera && <Button variant="ghost" aria-label="Sync path trace camera" title="Reproject path trace to the current viewport camera without rebuilding BVH" disabled={!trace.current || traceBusy} onClick={() => { void syncTraceCamera(); }}>Sync view</Button>}
-          {shots && available && <Button variant="ghost" aria-label="Save path trace shot" disabled={!geometryReady || !traceSamples} onClick={() => { void saveTraceShot(false); }}>Save shot</Button>}
+        <div className="flex flex-wrap gap-1.5">
+          <Button variant="default" size="xs" aria-label="Start path tracing" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || traceRunning || traceBusy} onClick={() => { void startTrace(); }}>Start</Button>
+          <Button variant="outline" size="xs" aria-label="Stop path tracing" disabled={!traceRunning && !traceBusy} onClick={stopTrace}>Stop</Button>
+          {available && onSyncPathTraceCamera && <Button variant="outline" size="xs" aria-label="Sync path trace camera" title="Reproject path trace to the current viewport camera without rebuilding BVH" disabled={!trace.current || traceBusy} onClick={() => { void syncTraceCamera(); }}>Sync view</Button>}
+          {shots && available && <Button variant="secondary" size="xs" aria-label="Save path trace shot" disabled={!geometryReady || !traceSamples} onClick={() => { void saveTraceShot(false); }}>Save shot</Button>}
         </div>
         {available && <output aria-label="Path trace samples">{traceBusy ? 'Preparing still…' : `${traceSamples} samples`}</output>}
         {available && <label className={FIELD}><span>Denoise still</span><input type="checkbox" className={TICK} aria-label="Denoise still" checked={denoise} onChange={event => {
@@ -567,10 +567,10 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
                   title={`Apply ${swatch.label} PBR material (undoable)`}
                   onClick={() => setLook({ finish: undefined, clearcoat: undefined, film: undefined, ...swatch.appearance })}
                   className={
-                    'flex items-center gap-1.5 rounded-md border px-2 py-1 text-left text-[11px] font-medium transition-colors cursor-pointer '
+                    'flex h-7 items-center gap-1.5 rounded-md border px-2 text-left text-[11.5px] font-medium transition-colors cursor-pointer '
                     + (active
-                      ? 'border-primary/70 bg-primary/15 text-foreground'
-                      : 'border-border/60 bg-background/40 text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground')
+                      ? 'border-[var(--studio-accent-border)] bg-[var(--studio-accent-soft)] text-[var(--studio-accent-text)] font-semibold'
+                      : 'border-border bg-[var(--studio-field)] text-foreground/85 hover:border-[var(--studio-border-strong)] hover:bg-accent hover:text-foreground')
                   }
                 >
                   <span
@@ -598,7 +598,7 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
         <div className={FIELD}><span>Texture</span>
           <span className="texture-row">
             {current.texture && <img className="texture-thumb" src={current.texture.image} alt="" />}
-            <Button variant="ghost" asChild><label className="file-button">{current.texture ? 'Replace…' : 'Image…'}
+            <Button variant="outline" size="xs" asChild><label className="file-button">{current.texture ? 'Replace…' : 'Image…'}
               <input type="file" accept="image/*" aria-label="Texture image" hidden onChange={e => {
                 const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
                 void importImage(file, textureRequest, image => setLook({ texture: { image, scale: current.texture?.scale ?? 20 } }));

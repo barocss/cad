@@ -232,26 +232,27 @@ export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPa
           active={tab === 'ballscrew-planetary'}
           onClick={() => setTab('ballscrew-planetary')}
           cadTabId="kinematics-ballscrew-planetary"
+          className="px-1 text-[11px]"
         >
           Screw &amp; Gear
         </DockTab>
       </DockTabs>
 
       {tab === 'slider-crank' ? (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           <div className="block-title">3D KINEMATICS &amp; SWEPT INTERFERENCE</div>
-          <div className="kv">
-            <span>Crank / Piston</span>
-            <span className="mono">
+          <div className="kv" style={{ alignItems: 'baseline' }}>
+            <span className="whitespace-nowrap shrink-0">Crank / Piston</span>
+            <span className="mono text-right">
               {crankAngleDeg}° → X={livePose.pistonXMM.toFixed(2)} mm (res {livePose.maxResidualMM.toExponential(1)})
             </span>
           </div>
-          <div className="kv">
-            <span>Obstacle Mode</span>
-            <span className="mono">{intruding ? 'Intruding Boss (Collision)' : 'Safe Clearance (>4 mm)'}</span>
+          <div className="kv" style={{ alignItems: 'baseline' }}>
+            <span className="whitespace-nowrap shrink-0">Obstacle Mode</span>
+            <span className="mono text-right">{intruding ? 'Intruding Boss (Collision)' : 'Safe Clearance (>4 mm)'}</span>
           </div>
 
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className="flex flex-wrap gap-1">
             {ANGLE_PRESETS.map(deg => (
               <Button
                 key={deg}
@@ -265,7 +266,7 @@ export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPa
             ))}
           </div>
 
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className="grid grid-cols-2 gap-1.5">
             <Button
               type="button"
               size="xs"
@@ -282,10 +283,10 @@ export function AssemblyKinematicsLabPanel({ onCommit }: AssemblyKinematicsLabPa
             >
               Intruding Boss
             </Button>
-            <Button type="button" size="xs" variant="default" onClick={runSuite}>
-              Run Kinematics &amp; Sweep Suite
-            </Button>
           </div>
+          <Button type="button" size="sm" variant="default" className="w-full" onClick={runSuite}>
+            Run Kinematics &amp; Sweep Suite
+          </Button>
 
           {report && (
             <div className="kv mt-1" data-kinematics-lab-report="true">

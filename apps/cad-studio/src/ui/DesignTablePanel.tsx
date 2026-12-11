@@ -274,7 +274,7 @@ export function DesignTablePanel({
             <Button
               type="button"
               size="xs"
-              variant="ghost"
+              variant="outline"
               disabled={busy}
               onClick={handleOpenCsv}
               data-cad-action="design-table-csv"

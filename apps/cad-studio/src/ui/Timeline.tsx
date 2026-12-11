@@ -61,13 +61,13 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
       <Input className={'dur ' + NUM} type="number" aria-label="Duration" min={0.1} step={0.5} value={animation.duration}
         onChange={e => { const v = Number(e.target.value); if (v >= 0.1) onChange({ ...animation, duration: v }); }} /><span className="mono">s</span>
       <label className="check-inline"><input type="checkbox" aria-label="Turntable" checked={animation.turntable} onChange={e => onChange({ ...animation, turntable: e.target.checked })} />Turntable</label>
-      {onExportVideo && <Button variant="ghost" aria-label="Export animation video" disabled={exporting} title="A WebM video of the animation over its duration (30 frames a second)" onClick={onExportVideo}>{exporting ? 'Recording…' : 'Export video'}</Button>}
+      {onExportVideo && <Button variant="outline" size="xs" aria-label="Export animation video" disabled={exporting} title="A WebM video of the animation over its duration (30 frames a second)" onClick={onExportVideo}>{exporting ? 'Recording…' : 'Export video'}</Button>}
       {(bodyKey || animated > 0) && <div className="sep" />}
       {bodyKey ? <>
         <span className="muted small">{bodyLabel}</span>
         {(['X', 'Y', 'Z'] as const).map((a, k) => <Input key={a} className={'off ' + NUM} type="number" step="any" aria-label={`Offset ${a}`} title={`Offset ${a} (mm)`} placeholder={a} value={offset[k]}
           onChange={e => { const v = Number(e.target.value); if (Number.isFinite(v)) setOffset(o => o.map((x, j) => j === k ? v : x) as [number, number, number]); }} />)}
-        <Button variant="ghost" onClick={setKey}>Set key</Button>
+        <Button variant="outline" size="xs" onClick={setKey}>Set key</Button>
         {keys.map(k => <span key={k.t} className="key-chip"><button className="link" title="Go to this key" onClick={() => onTime(k.t)}>{k.t}s</button>
           <button className="link" aria-label={`Remove key at ${k.t}s`} onClick={() => removeKey(k.t)}>×</button></span>)}
       </> : animated > 0 ? <span className="muted small">{animated} animated bod{animated > 1 ? 'ies' : 'y'}</span> : null}

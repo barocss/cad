@@ -8,6 +8,8 @@ import {
   type ThreeMfObjectsMode,
 } from '@barocss/cad-model/mfg';
 import { PrintLayerHeight } from './PrintLayerHeight';
+import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { PrintOptions, PrintState } from './usePrintLayers';
 import type { PrintPreviewPatch } from './printSettings';
@@ -126,7 +128,8 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
             <div className="print-printer-row">
               <label>
                 <span>Printer</span>
-                <select
+                <NativeSelect
+                  className="min-w-0 flex-1"
                   aria-label="Printer"
                   value={printerControls.printerId ?? ''}
                   onChange={e => printerControls.onSelectPrinter(e.target.value || null)}
@@ -142,11 +145,12 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
                       {p.label} ({p.buildVolume.join('×')}){p.source === 'user' ? ' · Custom' : ''}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                size="xs"
+                variant="outline"
                 aria-label="Add printer"
                 onClick={() => {
                   setAddError(null);
@@ -157,7 +161,7 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
                 }}
               >
                 {addOpen ? 'Close' : '+ Add printer'}
-              </button>
+              </Button>
             </div>
             {addOpen && (
               <div className="print-printer-form" aria-label="New custom printer">
@@ -205,12 +209,12 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
                     <input type="number" step="0.01" min="0.01" style={{ width: 64 }} aria-label="Custom printer layer height" value={newLayer} onChange={e => setNewLayer(e.target.value)} />
                   </label>
                   <div style={{ display: 'inline-flex', gap: 4 }}>
-                    <button type="button" className="ghost small" aria-label="Save printer" onClick={handleSaveCustomPrinter}>
+                    <Button type="button" size="xs" variant="secondary" aria-label="Save printer" onClick={handleSaveCustomPrinter}>
                       Save printer
-                    </button>
-                    <button type="button" className="ghost small" onClick={() => { setAddError(null); setAddOpen(false); }}>
+                    </Button>
+                    <Button type="button" size="xs" variant="outline" onClick={() => { setAddError(null); setAddOpen(false); }}>
                       Cancel
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 {addError && (
@@ -223,14 +227,15 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
             <div className="print-printer-row">
               <label>
                 <span>Grouping</span>
-                <select
+                <NativeSelect
+                  className="min-w-0 flex-1"
                   aria-label="Placement grouping"
                   value={printerControls.objectsMode}
                   onChange={e => printerControls.onObjectsMode(e.target.value as ThreeMfObjectsMode)}
                 >
                   <option value="body">Per body</option>
                   <option value="component">Component group</option>
-                </select>
+                </NativeSelect>
               </label>
             </div>
           </>
@@ -277,9 +282,9 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
     <div className="print-layer-row">
       <label className="print-direction-field">
         <span>Direction</span>
-        <select aria-label="Print direction" value={!options.direction ? 'default' : direction >= 0 ? String(direction) : 'custom'} onChange={e => onDirection(e.target.value === 'default' ? undefined : directions[Number(e.target.value)].value)}>
+        <NativeSelect className="min-w-0 flex-1" aria-label="Print direction" value={!options.direction ? 'default' : direction >= 0 ? String(direction) : 'custom'} onChange={e => onDirection(e.target.value === 'default' ? undefined : directions[Number(e.target.value)].value)}>
           <option value="default">Default +Z</option>{directions.map((x, i) => <option key={x.label} value={i}>{x.label}</option>)}{direction < 0 && options.direction && <option value="custom" disabled>Given [{options.direction.join(', ')}]</option>}
-        </select>
+        </NativeSelect>
       </label>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
@@ -296,29 +301,31 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
       {d && <span className="print-layer-count mono" aria-label="Selected print layer">{d.layer.k + 1} of {d.summary.count}</span>}
     </div>
     {printFace && (
-      <div className="print-face-controls" aria-label="Print Face" style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 0', borderTop: '1px solid var(--border, rgba(255,255,255,0.08))' }}>
+      <div className="print-face-controls" aria-label="Print Face" style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 0 6px', borderTop: '1px solid var(--line-soft)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
           <span>Print Face (Z=0)</span>
           <div style={{ display: 'inline-flex', gap: 4 }}>
-            <button
+            <Button
               type="button"
-              className="ghost small"
+              size="xs"
+              variant="outline"
               aria-label="Set Print Face"
               disabled={!printFace.canApplySelection}
               title={printFace.canApplySelection ? 'Orient selected planar face onto the Z=0 build plate (Ctrl+B)' : 'Pick a planar face on a body first (Ctrl+B)'}
               onClick={printFace.onApplySelection}
             >
               {printFace.selectedFaceLabel ? `Use ${printFace.selectedFaceLabel}` : 'Use selected face'}
-            </button>
+            </Button>
             {printFace.activeFaces.length > 0 && (
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                size="xs"
+                variant="outline"
                 aria-label="Reset Print Face"
                 onClick={() => printFace.onReset()}
               >
                 Reset
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -360,16 +367,16 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
         )}
       </div>
     )}
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-      <label><input type="checkbox" aria-label="Printed up to layer" checked={options.printed} onChange={e => onOptions({ printed: e.target.checked })} /> Printed up to layer</label>
-      <label><input type="checkbox" aria-label="Print supports" checked={options.supports} onChange={e => onOptions({ supports: e.target.checked })} /> Supports</label>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--line-soft)' }}>
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" aria-label="Printed up to layer" checked={options.printed} onChange={e => onOptions({ printed: e.target.checked })} /> Printed up to layer</label>
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" aria-label="Print supports" checked={options.supports} onChange={e => onOptions({ supports: e.target.checked })} /> Supports</label>
     </div>
-    {d && <div>Top {d.top.toFixed(3)} mm · {d.summary.supportColumns.length} support columns · {d.summary.supportVolume.toFixed(3)} mm³
-      <details><summary>Model → bed (mm)</summary><code>{[0, 1, 2, 3].map(row => [0, 1, 2, 3].map(col => d.summary.modelToBed[col * 4 + row].toFixed(3)).join(' ')).join('\n')}</code></details>
+    {d && <div style={{ marginTop: 6, fontSize: 11.5, lineHeight: 1.45 }}>Top {d.top.toFixed(3)} mm · {d.summary.supportColumns.length} support columns · {d.summary.supportVolume.toFixed(3)} mm³
+      <details style={{ marginTop: 4 }}><summary>Model → bed (mm)</summary><code>{[0, 1, 2, 3].map(row => [0, 1, 2, 3].map(col => d.summary.modelToBed[col * 4 + row].toFixed(3)).join(' ')).join('\n')}</code></details>
     </div>}
     {/* (G12c / #63: state the layer position, auto height, and production limit once; keep non-redundant caveats in Details.) */}
-    {d && <div className="legend-chips"><span className="legend-chip"><i style={{ background: '#3cc8e0' }} />contours</span><span className="legend-chip"><i style={{ background: '#f0a030' }} />overhang</span><span className="legend-chip"><i style={{ background: '#4caf7d' }} />support</span></div>}
-    <div role="note"><span className="nfp-chip">NOT FOR PRODUCTION</span> Display mesh estimate</div>
+    {d && <div className="legend-chips" style={{ marginTop: 6 }}><span className="legend-chip"><i style={{ background: '#38bdf8' }} />contours</span><span className="legend-chip"><i style={{ background: '#f59e0b' }} />overhang</span><span className="legend-chip"><i style={{ background: '#34d399' }} />support</span></div>}
+    <div role="note" style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}><span className="nfp-chip">NOT FOR PRODUCTION</span> <span className="muted">Display mesh estimate</span></div>
     <details className="panel-details"><summary>Details</summary>Preview caps select bodies, not original faces. Layer settings are included when you save the document.</details>
   </div>;
 }

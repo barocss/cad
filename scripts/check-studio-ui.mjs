@@ -19,6 +19,7 @@ const requiredFiles = [
   'packages/barocss-studio-ui/src/inspector.tsx',
   'packages/barocss-studio-ui/DESIGN_SYSTEM.md',
   'apps/cad-studio/src/tailwind.css',
+  'apps/cad-viewer/tailwind.css',
 ];
 
 for (const rel of requiredFiles) {
@@ -27,11 +28,13 @@ for (const rel of requiredFiles) {
   }
 }
 
-const tailwindCssPath = join(root, 'apps/cad-studio/src/tailwind.css');
-if (existsSync(tailwindCssPath)) {
-  const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
-  if (!tailwindCss.includes('@barocss/studio-ui/tokens.css')) {
-    errors.push('apps/cad-studio/src/tailwind.css must import "@barocss/studio-ui/tokens.css"');
+for (const rel of ['apps/cad-studio/src/tailwind.css', 'apps/cad-viewer/tailwind.css']) {
+  const fullPath = join(root, rel);
+  if (existsSync(fullPath)) {
+    const css = readFileSync(fullPath, 'utf8');
+    if (!css.includes('@barocss/studio-ui/tokens.css')) {
+      errors.push(`${rel} must import "@barocss/studio-ui/tokens.css"`);
+    }
   }
 }
 

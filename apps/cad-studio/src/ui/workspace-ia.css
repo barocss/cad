@@ -115,35 +115,51 @@
   flex: none;
 }
 
-/* Keep the 14-item Assemble ribbon inside 1440px without clipping Variants or All tools */
+/* Keep the 14-item Assemble ribbon inside narrow viewports without clipping Variants or All tools */
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] {
-  gap: 3px;
+  gap: 6px;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands {
-  gap: 2px;
+  flex: 1 1 auto;
+  gap: 4px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  padding-right: 4px;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-commands::-webkit-scrollbar {
   display: none;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups {
-  gap: 2px;
+  gap: 4px;
   flex: none;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .model-command-groups:not(.ribbon-end) {
-  padding-left: 5px;
+  padding-left: 8px;
   margin-left: 0;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .ribbon-spacer {
-  min-width: 2px;
+  display: none;
 }
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-command,
 .studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Assemble"] .tool.model-group-trigger {
-  padding: 0 5px;
-  gap: 3px;
-  font-size: 10.5px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Manufacture"] .model-commands,
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Simulate"] .model-commands {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Manufacture"] .model-commands::-webkit-scrollbar,
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail[data-rail-workspace="Simulate"] .model-commands::-webkit-scrollbar {
+  display: none;
+}
+.studio.ia-3panel .toolbar.command-ribbon .model-command-rail .tool.model-command.off {
+  opacity: 0.64;
 }
 
 .studio.ia-3panel .toolbar.command-ribbon .ribbon-variants-btn {
