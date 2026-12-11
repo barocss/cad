@@ -1,11 +1,11 @@
 ---
 name: barocss-cad
-description: Parametric B-rep CAD modeling, verification, visual inspection, and manufacturing export using the barocss-cad MCP server and Live CAD Studio bridge. Use whenever designing, editing, checking, or exporting 3D mechanical parts, enclosures, brackets, assemblies, or engineering drawings (.bcad, STEP, STL, GLB, DXF, SVG, PDF).
+description: Parametric B-rep CAD modeling, verification, visual inspection, CAE analysis, and manufacturing export using the barocss-cad MCP server and Live CAD Studio bridge. Use whenever designing, editing, checking, or exporting 3D mechanical parts, enclosures, brackets, assemblies, or engineering drawings (.bcad, STEP, STL, GLB, DXF, SVG, PDF).
 ---
 
 # BaroCSS CAD — Parametric Engineering Skill
 
-Use this skill whenever creating or modifying 3D CAD parts, assemblies, or manufacturing exports through the `barocss-cad` MCP tools and CLI.
+Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE analyses, or manufacturing exports through the `barocss-cad` MCP tools and CLI.
 
 ## 1. Core Engineering Protocol (Follow in Order)
 
@@ -14,30 +14,44 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, or manuf
    - Call `studio_selection` when the user refers to "this face", "selected edge", or "highlighted body" — it returns the exact faces, edges, bodies, and instances currently selected in the live CAD Studio 3D viewport.
    - Open an existing model with `doc_open` or start cleanly with `doc_create`.
 
-2. **Model Parametrically (Never Hardcode Critical Dimensions)**
+2. **Load Focused Domain Guidance On Demand (`skill_reference`)**
+   - Call `skill_reference` with no arguments to list all modular domain skills, or pass `{ "topic": "<topic>" }` to load task-specific best practices:
+     - `modeling` — 3D solids, feature ordering, booleans, fillets, chamfers, shell, draft
+     - `sketching` — 2D profiles, closure rules, constraints, revolve axis safety
+     - `sheet-metal` — base/edge flanges, corner overlaps & miters, perforations, flat pattern DXF
+     - `assemblies` — instances, part-scoped edits, mates, interference & clearance
+     - `drawings` — multi-view HLR projections, `mm`/`in` display units, custom title blocks, PDF/DXF
+     - `fea-cae` — `analyze_fea` & `analyze_thermal` closed-loop stress/thermal verification
+     - `dfm-printing` — `analyze_dfm` for FDM/SLA/SLS 3D printing, CNC machining, injection molding
+     - `tolerances` — `analyze_tolerance` worst-case & RSS stack-up, Cpk, datum chains
+     - `exchange` — STEP, STL, GLB, DXF, SVG, PDF export/import & timeline script replay
+     - `checking` — strict `check` gate, `expectedRevision` safety, `compare_picture`, Safe Save
+
+3. **Model Parametrically (Never Hardcode Critical Dimensions)**
    - Define named design variables first using `parameter_set` (e.g., `width`, `depth`, `height`, `wall`, `hole_d`, `fillet_r`).
    - Build features using `feature_add`, `feature_modify`, or deterministic scripts via `replay_script` referencing those named parameters so downstream edits propagate cleanly.
    - Call `commands_schemas` whenever you need exact input schemas for a modeling command.
 
-3. **Run the Strict B-rep & Manufacturing Gate (`check`)**
+4. **Run the Strict B-rep & Manufacturing Gate (`check`)**
    - After every modeling milestone, run `check` (or `barocss-cad check <file.bcad>`).
    - Never treat a part as complete until `check` reports `ok: true` with `exitCode: 0` (closed manifold B-rep, positive volume, zero self-intersections, zero hard requirement failures).
    - If a refusal or geometry error occurs, read the structured `refusal.code` and `refusal.hint`, fix the root cause (e.g., reduce fillet radius below wall/edge limit), and re-run `check`.
 
-4. **Verify Visually with Multi-View Previews**
+5. **Verify Visually with Multi-View Previews**
    - Call `render_preview` across orthographic and isometric angles (`iso`, `front`, `top`, `right`) to confirm proportions, clearances, hole alignment, and feature orientation.
    - When matching a photo, sketch, or silhouette reference, call `compare_picture` to quantify IoU and alignment error.
 
-5. **Save & Export Manufacturing Deliverables**
+6. **Save & Export Manufacturing Deliverables**
    - Persist validated changes with `doc_save` — if CAD Studio is running (`barocss-cad studio`), the 3D viewport live-reloads over SSE in under 50 ms.
    - Export verified deliverables using `export_step` (AP214/AP203 B-rep), `export_stl` (3D printing mesh), or `export_asset` (`glb`, `svg`, `dxf`, `pdf`).
 
 ## 2. Live Studio Bi-Directional Workflow
 
-To give the user real-time 3D WebGPU feedback while you edit from Claude Code or Codex:
+To give the user real-time 3D WebGPU feedback while you edit from Claude Code, Codex, or Cursor:
 
 ```bash
 barocss-cad studio ./part.bcad --port 52024
+barocss-cad mcp --print-config --client all
 ```
 
 - Every `doc_save` / `feature_add` / `parameter_set` call on a bound `.bcad` document streams immediately to CAD Studio over `/api/mcp-live-doc/stream`.
@@ -50,5 +64,6 @@ barocss-cad studio ./part.bcad --port 52024
 |---|---|
 | `FILLET_RADIUS_TOO_LARGE` / edge failure | Reduce fillet/chamfer radius or apply fillet after major Boolean cuts. |
 | `NON_MANIFOLD` / open shell | Check sketch closure, avoid zero-thickness tangency, and re-run `check`. |
-| `REVISION_MISMATCH` | Re-read current document revision via `export_snapshot` or `doc_open` before retrying. |
+| `REVISION_MISMATCH` / `COMMAND_STALE` | Re-read current document revision via `export_snapshot` or `doc_open` before retrying. |
 | `NO_PART` | Call `export_snapshot` to inspect valid instance IDs (`"base"` or assembly child IDs). |
+| `UNKNOWN_SKILL` | Call `skill_reference` with no `topic` to list all valid domain skill topics. |

@@ -37,6 +37,7 @@ import {
 import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
+import { listDomainSkills, readDomainSkill, readMasterSkillIndex } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import {
   defaultSelectionSidecarPath,
@@ -1084,6 +1085,34 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       case 'analyze_tolerance': {
         const report = analyzeToleranceStackUp(args as unknown as AnalyzeToleranceInput);
         return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'skill_reference': {
+        const topicRaw = typeof args.topic === 'string' ? args.topic.trim() : '';
+        if (!topicRaw || topicRaw.toLowerCase() === 'index') {
+          return toolOk({
+            ok: true,
+            mode: 'index',
+            skills: listDomainSkills().map(s => ({
+              topic: s.topic,
+              title: s.title,
+              summary: s.summary,
+              tags: [...s.tags],
+            })),
+            indexMarkdown: readMasterSkillIndex(),
+          });
+        }
+        const loaded = readDomainSkill(topicRaw);
+        if (!loaded.ok) return toolRefusal(loaded.refusal);
+        return toolOk({
+          ok: true,
+          mode: 'topic',
+          topic: loaded.meta.topic,
+          title: loaded.meta.title,
+          summary: loaded.meta.summary,
+          tags: [...loaded.meta.tags],
+          markdown: loaded.markdown,
+        });
       }
 
       default:

@@ -17,6 +17,7 @@ import { installCadSkillAndMcp, parseInitClients, type InitScope } from './init.
 import { serveStructuredMcp } from './mcp.ts';
 import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 import { buildCommandsSchemas } from './schemas.ts';
+import { buildMcpPrintConfig, type McpConfigClient } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import { startStudioBridgeServer } from './studioBridge.ts';
 
@@ -47,6 +48,9 @@ Usage:
 
   barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>]
       Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
+
+  barocss-cad mcp --print-config [--client claude|codex|cursor|all] [--command <bin>] [--doc <file.bcad>] [--workspace <dir>]
+      Print ready-to-paste MCP client configuration snippets for Claude Code, Cursor, and OpenAI Codex.
 
   barocss-cad init [--client claude|codex|all] [--scope user|project] [--workspace <dir>] [--doc <file.bcad>] [--bridge-url <url>] [--dry-run]
       Install official barocss-cad SKILL.md and register stdio MCP server for Claude Code and/or OpenAI Codex.
@@ -363,6 +367,23 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const docPath = getFlagValue(rest, ['--doc']);
     const workspaceDir = getFlagValue(rest, ['--workspace']);
     const bridgeUrl = getFlagValue(rest, ['--bridge-url']);
+    if (rest.includes('--print-config')) {
+      const clientRaw = (getFlagValue(rest, ['--client']) ?? 'all').toLowerCase();
+      if (clientRaw !== 'claude' && clientRaw !== 'codex' && clientRaw !== 'cursor' && clientRaw !== 'all') {
+        writeErr(`Unsupported --client "${clientRaw}". Expected claude, codex, cursor, or all.`);
+        return 2;
+      }
+      const command = getFlagValue(rest, ['--command']);
+      const report = buildMcpPrintConfig({
+        client: clientRaw as McpConfigClient,
+        ...(command ? { command } : {}),
+        ...(docPath ? { docPath } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+        ...(bridgeUrl ? { bridgeUrl } : {}),
+      });
+      writeOut(report);
+      return 0;
+    }
     const structured = rest.includes('--structured') || true;
     return serveStructuredMcp({
       structured,

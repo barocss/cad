@@ -4,18 +4,26 @@ import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
 import {
+  GRAMS_PER_POUND,
+  MM_PER_INCH,
   computeSheetLayout,
+  convertLengthFromMm,
   detectAutoCenterlines,
+  formatDisplayLength,
+  formatDisplayMass,
+  partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveSheetInput,
   transformViewPoint,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDimension,
+  type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
   type DrawingTitleBlock,
+  type DrawingTitleBlockCustomField,
   type SheetLayout,
   type SheetLayoutOptions,
   type SheetRect,
@@ -24,21 +32,29 @@ import {
 
 export {
   DEFAULT_SHEET_VIEW_LABELS,
+  GRAMS_PER_POUND,
+  MM_PER_INCH,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
   computeSheetLayout,
+  convertLengthFromMm,
   detectAutoCenterlines,
+  formatDisplayLength,
+  formatDisplayMass,
   formatScaleLabel,
+  partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveSheetSizeMm,
   type CustomSheetSize,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDimension,
+  type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
   type DrawingTitleBlock,
+  type DrawingTitleBlockCustomField,
   type DrawingTitleBlockFieldToggles,
   type SheetDimensionsMm,
   type SheetLayout,
@@ -107,7 +123,8 @@ const DASH_PATTERNS_PT = Object.freeze({
 });
 
 const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
-const BOM_HEADERS: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_MM: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_IN: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
 const REPORT_KPI_RATIOS: readonly number[] = Object.freeze([0.16, 0.32, 0.2, 0.18, 0.14]);
 const REPORT_KPI_HEADERS: readonly string[] = Object.freeze(['CATEGORY', 'METRIC', 'MEASURED', 'LIMIT', 'STATUS']);
 const REPORT_BC_RATIOS: readonly number[] = Object.freeze([0.18, 0.28, 0.54]);
@@ -443,12 +460,17 @@ function drawTitleBlock(
   tb: DrawingTitleBlock,
   scaleLabel: string,
   projectionAngle: DrawingProjectionAngle,
+  displayUnit: DrawingDisplayUnit,
 ): void {
   const fields = tb.fields ?? {};
   const showProjection = fields.projection !== false;
-  const topRowH = rect.height * 0.44;
-  const midRowH = rect.height * 0.28;
-  const botRowH = rect.height - topRowH - midRowH;
+  const customRows = partitionTitleBlockCustomFields(tb.customFields);
+  const customTotalH = customRows.length > 0 ? Math.min(rect.height * 0.42, customRows.length * 8.5) : 0;
+  const baseY = rect.y + customTotalH;
+  const baseH = rect.height - customTotalH;
+  const topRowH = baseH * 0.44;
+  const midRowH = baseH * 0.28;
+  const botRowH = baseH - topRowH - midRowH;
   const symW = showProjection ? Math.min(30, rect.width * 0.24) : 0;
   const mainX = rect.x + symW;
   const mainW = rect.width - symW;
@@ -465,24 +487,27 @@ function drawTitleBlock(
   if (showProjection) {
     stream.lineMm(mainX, rect.y, mainX, rect.y + rect.height);
   }
-  stream.lineMm(mainX, rect.y + botRowH, rect.x + rect.width, rect.y + botRowH);
-  stream.lineMm(mainX, rect.y + botRowH + midRowH, rect.x + rect.width, rect.y + botRowH + midRowH);
+  stream.lineMm(mainX, baseY + botRowH, rect.x + rect.width, baseY + botRowH);
+  stream.lineMm(mainX, baseY + botRowH + midRowH, rect.x + rect.width, baseY + botRowH + midRowH);
+  if (customRows.length > 0) {
+    stream.lineMm(mainX, baseY, rect.x + rect.width, baseY);
+  }
 
   // Mid row splits: Part No (36%), Material (26%), Mass (22%), Rev (16%)
   const c1 = mainX + mainW * 0.36;
   const c2 = mainX + mainW * 0.62;
   const c3 = mainX + mainW * 0.84;
-  stream.lineMm(c1, rect.y + botRowH, c1, rect.y + botRowH + midRowH);
-  stream.lineMm(c2, rect.y + botRowH, c2, rect.y + botRowH + midRowH);
-  stream.lineMm(c3, rect.y + botRowH, c3, rect.y + botRowH + midRowH);
+  stream.lineMm(c1, baseY + botRowH, c1, baseY + botRowH + midRowH);
+  stream.lineMm(c2, baseY + botRowH, c2, baseY + botRowH + midRowH);
+  stream.lineMm(c3, baseY + botRowH, c3, baseY + botRowH + midRowH);
 
   // Bottom row splits: Scale (24%), Units (20%), Author (30%), Date (26%)
   const b1 = mainX + mainW * 0.24;
   const b2 = mainX + mainW * 0.44;
   const b3 = mainX + mainW * 0.74;
-  stream.lineMm(b1, rect.y, b1, rect.y + botRowH);
-  stream.lineMm(b2, rect.y, b2, rect.y + botRowH);
-  stream.lineMm(b3, rect.y, b3, rect.y + botRowH);
+  stream.lineMm(b1, baseY, b1, baseY + botRowH);
+  stream.lineMm(b2, baseY, b2, baseY + botRowH);
+  stream.lineMm(b3, baseY, b3, baseY + botRowH);
 
   // ISO 128 projection angle symbol in left cell
   if (showProjection) {
@@ -524,28 +549,58 @@ function drawTitleBlock(
     });
   }
 
-  const midBaseY = rect.y + botRowH;
+  const midBaseY = baseY + botRowH;
   const field = (enabled: boolean, label: string, value: string, x: number, y: number, h: number) => {
     if (!enabled) return;
     stream.textMm(label, x + 1.8, y + h - 2.7, 5, { color: PDF_COLORS.mutedText });
     stream.textMm(value, x + 1.8, y + 1.8, 7.2, { bold: true, color: PDF_COLORS.border });
   };
 
-  const massValue = tb.mass ?? (tb.massGrams !== undefined ? `${tb.massGrams.toFixed(1)} g` : '-');
+  const massValue = tb.mass ?? (tb.massGrams !== undefined ? formatDisplayMass(tb.massGrams, displayUnit) : '-');
   field(fields.partNumber !== false, 'PART NO.', tb.partNumber ?? '-', mainX, midBaseY, midRowH);
   field(fields.material !== false, 'MATERIAL', tb.material ?? '-', c1, midBaseY, midRowH);
   field(fields.mass !== false, 'MASS', massValue, c2, midBaseY, midRowH);
   field(fields.revision !== false, 'REV', tb.revision ?? 'A', c3, midBaseY, midRowH);
 
-  field(fields.scale !== false, 'SCALE', scaleLabel, mainX, rect.y, botRowH);
-  field(true, 'UNITS', tb.units ?? 'mm', b1, rect.y, botRowH);
-  field(fields.author !== false, 'DRAWN BY', tb.author ?? '-', b2, rect.y, botRowH);
-  field(fields.date !== false, 'DATE', tb.date ?? '-', b3, rect.y, botRowH);
+  field(fields.scale !== false, 'SCALE', scaleLabel, mainX, baseY, botRowH);
+  field(true, 'UNITS', tb.units ?? displayUnit, b1, baseY, botRowH);
+  field(fields.author !== false, 'DRAWN BY', tb.author ?? '-', b2, baseY, botRowH);
+  field(fields.date !== false, 'DATE', tb.date ?? '-', b3, baseY, botRowH);
+
+  // Optional custom metadata rows below bottom row
+  if (customRows.length > 0) {
+    const rowH = customTotalH / customRows.length;
+    for (let r = 0; r < customRows.length; r++) {
+      const row = customRows[r];
+      const ry = baseY - (r + 1) * rowH;
+      if (r < customRows.length - 1) {
+        stream.setStroke(PDF_COLORS.border, PDF_LINE_WIDTHS_MM.titleGrid);
+        stream.lineMm(mainX, ry, rect.x + rect.width, ry);
+      }
+      const cellW = mainW / row.length;
+      const maxChars = Math.max(8, Math.floor(cellW / 1.9));
+      for (let c = 0; c < row.length; c++) {
+        const cx = mainX + c * cellW;
+        if (c > 0) {
+          stream.setStroke(PDF_COLORS.border, PDF_LINE_WIDTHS_MM.titleGrid);
+          stream.lineMm(cx, ry, cx, ry + rowH);
+        }
+        const entry = row[c];
+        field(true, truncateText(entry.label.toUpperCase(), maxChars), truncateText(entry.value, maxChars), cx, ry, rowH);
+      }
+    }
+  }
 }
 
-function drawBomTable(stream: PdfContentStream, rect: SheetRect, rows: readonly DrawingBomRow[]): void {
+function drawBomTable(
+  stream: PdfContentStream,
+  rect: SheetRect,
+  rows: readonly DrawingBomRow[],
+  displayUnit: DrawingDisplayUnit,
+): void {
   const headerH = 6.5;
   const rowH = (rect.height - headerH) / Math.max(1, rows.length);
+  const headers = displayUnit === 'in' ? BOM_HEADERS_IN : BOM_HEADERS_MM;
 
   stream.setFill(PDF_COLORS.titleBg);
   stream.rectFillMm({ x: rect.x, y: rect.y + rect.height - headerH, width: rect.width, height: headerH });
@@ -564,8 +619,8 @@ function drawBomTable(stream: PdfContentStream, rect: SheetRect, rows: readonly 
 
   const headerY = rect.y + rect.height - headerH;
   stream.lineMm(rect.x, headerY, rect.x + rect.width, headerY);
-  for (let c = 0; c < BOM_HEADERS.length; c++) {
-    stream.textMm(BOM_HEADERS[c], colXs[c] + 1.5, headerY + 2.1, 5.5, {
+  for (let c = 0; c < headers.length; c++) {
+    stream.textMm(headers[c], colXs[c] + 1.5, headerY + 2.1, 5.5, {
       bold: true,
       color: PDF_COLORS.labelText,
     });
@@ -577,13 +632,17 @@ function drawBomTable(stream: PdfContentStream, rect: SheetRect, rows: readonly 
     if (r < rows.length - 1) {
       stream.lineMm(rect.x, ry, rect.x + rect.width, ry);
     }
+    const massCell =
+      row.massGrams !== undefined
+        ? (displayUnit === 'in' ? (row.massGrams / GRAMS_PER_POUND).toFixed(3) : row.massGrams.toFixed(1))
+        : '-';
     const vals = [
       String(row.item),
       row.partNumber,
       row.description,
       row.material ?? '-',
       String(row.quantity),
-      row.massGrams !== undefined ? row.massGrams.toFixed(1) : '-',
+      massCell,
     ];
     for (let c = 0; c < vals.length; c++) {
       stream.textMm(vals[c], colXs[c] + 1.5, ry + 1.6, 6, { color: PDF_COLORS.border });
@@ -595,6 +654,7 @@ function drawDimension(
   stream: PdfContentStream,
   view: SheetViewPlacement,
   dim: DrawingDimension,
+  displayUnit: DrawingDisplayUnit,
 ): void {
   stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim);
   stream.setFill(PDF_COLORS.dim);
@@ -683,7 +743,7 @@ function drawDimension(
       let angleRad = Math.atan2(dyu, dxu);
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
-      const label = dim.label ?? measuredModel.toFixed(2).replace(/\.?0+$/, '');
+      const label = dim.label ?? formatDisplayLength(measuredModel, displayUnit);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
       stream.textMm(label, midX, midY, 7, { align: 'center', color: PDF_COLORS.dim, angleRad });
@@ -716,7 +776,7 @@ function drawDimension(
   stream.lineMm(leaderEndX, leaderEndY, landingX, leaderEndY);
   const defaultVal = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
-  const label = dim.label ?? `${prefix}${defaultVal.toFixed(2).replace(/\.?0+$/, '')}`;
+  const label = dim.label ?? `${prefix}${formatDisplayLength(defaultVal, displayUnit)}`;
   stream.textMm(label, landingX + (dx >= 0 ? 1 : -1), leaderEndY - 0.8, 7, {
     align: dx >= 0 ? 'left' : 'right',
     color: PDF_COLORS.dim,
@@ -835,6 +895,7 @@ function buildDrawingPdfContent(
   const resolved = resolveSheetInput(input, options);
   const layout = computeSheetLayout(resolved.projection, {
     ...options,
+    displayUnit: resolved.displayUnit,
     titleBlock: resolved.titleBlock ?? false,
     bom: resolved.bom,
   });
@@ -972,16 +1033,23 @@ function buildDrawingPdfContent(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    drawDimension(stream, target, dim);
+    drawDimension(stream, target, dim, resolved.displayUnit);
     dimensionCount++;
   }
 
   // 4. Title block & BOM table
   if (layout.titleBlockRect && resolved.titleBlock) {
-    drawTitleBlock(stream, layout.titleBlockRect, resolved.titleBlock, layout.scaleLabel, layout.projectionAngle);
+    drawTitleBlock(
+      stream,
+      layout.titleBlockRect,
+      resolved.titleBlock,
+      layout.scaleLabel,
+      layout.projectionAngle,
+      resolved.displayUnit,
+    );
   }
   if (layout.bomRect && resolved.bom.length) {
-    drawBomTable(stream, layout.bomRect, resolved.bom);
+    drawBomTable(stream, layout.bomRect, resolved.bom, resolved.displayUnit);
   }
 
   const widthPt = layout.sheetWidthMm * MM_TO_PT;
@@ -1061,6 +1129,8 @@ export interface EngineeringReportPartMeta {
   readonly organization?: string;
   readonly date?: string;
   readonly digest?: string;
+  /** Optional custom metadata fields displayed in the Part Metadata card and Page 2 title block. */
+  readonly customFields?: readonly DrawingTitleBlockCustomField[];
 }
 
 export interface EngineeringReportBoundaryItem {
@@ -1131,6 +1201,10 @@ export interface EngineeringReportInput {
 export interface EngineeringReportPdfOptions {
   readonly sheetSize?: 'A4' | 'A3' | 'ANSI-A' | 'ANSI-B';
   readonly orientation?: 'portrait' | 'landscape';
+  /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/mass/volume). */
+  readonly displayUnit?: DrawingDisplayUnit;
+  /** Additional custom metadata fields appended to the report metadata card and Page 2 title block. */
+  readonly customFields?: readonly DrawingTitleBlockCustomField[];
 }
 
 export interface EngineeringReportPdfResult {
@@ -1182,6 +1256,11 @@ export function renderEngineeringReportPdf(
 ): EngineeringReportPdfResult {
   const sheetKey = options.sheetSize ?? 'A4';
   const orientation = options.orientation ?? 'portrait';
+  const displayUnit: DrawingDisplayUnit = options.displayUnit ?? 'mm';
+  const reportCustomFields: readonly DrawingTitleBlockCustomField[] = [
+    ...(input.part.customFields ?? []),
+    ...(options.customFields ?? []),
+  ];
   const baseDims = sheetKey === 'A3'
     ? { w: 297, h: 420 }
     : sheetKey === 'ANSI-A'
@@ -1193,6 +1272,10 @@ export function renderEngineeringReportPdf(
   const sheetH = orientation === 'landscape' ? Math.min(baseDims.w, baseDims.h) : Math.max(baseDims.w, baseDims.h);
   const margin = 12;
   const contentW = sheetW - margin * 2;
+  const fmtDisp = (mm: number) =>
+    displayUnit === 'in' ? `${convertLengthFromMm(mm, 'in').toFixed(5)} in` : `${mm.toFixed(4)} mm`;
+  const fmtWall = (mm: number) =>
+    displayUnit === 'in' ? `${convertLengthFromMm(mm, 'in').toFixed(3)} in` : `${mm.toFixed(2)} mm`;
 
   const kpis: EngineeringReportKpiRow[] = [...(input.kpis ?? [])];
   if (kpis.length === 0) {
@@ -1214,7 +1297,7 @@ export function renderEngineeringReportPdf(
       kpis.push({
         category: 'FEA',
         metric: 'Max Displacement',
-        measured: `${input.fea.maxDisplacementMM.toFixed(4)} mm`,
+        measured: fmtDisp(input.fea.maxDisplacementMM),
         limit: 'Info',
         status: 'INFO',
       });
@@ -1232,7 +1315,7 @@ export function renderEngineeringReportPdf(
       kpis.push({
         category: 'DFM',
         metric: `Manufacturability (${input.dfm.process ?? 'CNC'})`,
-        measured: input.dfm.minWallMM !== undefined ? `Min wall ${input.dfm.minWallMM.toFixed(2)} mm` : 'Checked',
+        measured: input.dfm.minWallMM !== undefined ? `Min wall ${fmtWall(input.dfm.minWallMM)}` : 'Checked',
         limit: input.dfm.undercuts !== undefined ? `${input.dfm.undercuts} undercuts` : '0 critical',
         status: input.dfm.manufacturable === false ? 'FAIL' : 'PASS',
       });
@@ -1277,16 +1360,20 @@ export function renderEngineeringReportPdf(
   });
 
   // 1. Part Metadata & Mass Properties card
+  const metaCustomRows = partitionTitleBlockCustomFields(reportCustomFields);
   cursorY -= 5;
-  const metaH = 28;
+  const metaH = 28 + metaCustomRows.length * 6.5;
   cursorY -= metaH;
   stream.fillRectMm(margin + 3, cursorY, contentW - 6, metaH, PDF_COLORS.titleBg);
   stream.setStroke(PDF_COLORS.cellFrame, 0.25);
   stream.rectMm(margin + 3, cursorY, contentW - 6, metaH, false);
-  stream.textMm('1. PART METADATA & MASS PROPERTIES', margin + 6, cursorY + metaH - 5.5, 8.5, {
-    bold: true,
-    color: PDF_COLORS.visible,
-  });
+  stream.textMm(
+    `1. PART METADATA & MASS PROPERTIES (${displayUnit.toUpperCase()})`,
+    margin + 6,
+    cursorY + metaH - 5.5,
+    8.5,
+    { bold: true, color: PDF_COLORS.visible },
+  );
 
   const leftColX = margin + 6;
   const midColX = margin + contentW * 0.36;
@@ -1296,20 +1383,47 @@ export function renderEngineeringReportPdf(
   const row3Y = cursorY + metaH - 24;
 
   const p = input.part;
+  const massText = p.massGrams !== undefined
+    ? (displayUnit === 'in' ? formatDisplayMass(p.massGrams, 'in') : `${p.massGrams.toFixed(2)} g`)
+    : '-';
+  const volumeText = p.volumeMm3 !== undefined
+    ? (displayUnit === 'in'
+        ? `${(p.volumeMm3 / (MM_PER_INCH * MM_PER_INCH * MM_PER_INCH)).toFixed(3)} in3`
+        : `${p.volumeMm3.toFixed(1)} mm3`)
+    : '-';
   stream.textMm(`Part: ${truncateText(p.partName, 26)}`, leftColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
   stream.textMm(`Part No.: ${truncateText(p.partNumber ?? '-', 22)}`, leftColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
   stream.textMm(`Revision: ${p.revision ?? 'A'}`, leftColX, row3Y, 7.5, { color: PDF_COLORS.labelText });
 
   stream.textMm(`Material: ${truncateText(p.material ?? 'Unspecified', 24)}`, midColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
-  stream.textMm(`Mass: ${p.massGrams !== undefined ? `${p.massGrams.toFixed(2)} g` : '-'}`, midColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
-  stream.textMm(`Volume: ${p.volumeMm3 !== undefined ? `${p.volumeMm3.toFixed(1)} mm3` : '-'}`, midColX, row3Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Mass: ${massText}`, midColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Volume: ${volumeText}`, midColX, row3Y, 7.5, { color: PDF_COLORS.labelText });
 
   const bboxText = p.boundingBoxMm
-    ? `${p.boundingBoxMm[0].toFixed(1)} x ${p.boundingBoxMm[1].toFixed(1)} x ${p.boundingBoxMm[2].toFixed(1)} mm`
+    ? (displayUnit === 'in'
+        ? `${convertLengthFromMm(p.boundingBoxMm[0], 'in').toFixed(3)} x ${convertLengthFromMm(p.boundingBoxMm[1], 'in').toFixed(3)} x ${convertLengthFromMm(p.boundingBoxMm[2], 'in').toFixed(3)} in`
+        : `${p.boundingBoxMm[0].toFixed(1)} x ${p.boundingBoxMm[1].toFixed(1)} x ${p.boundingBoxMm[2].toFixed(1)} mm`)
     : '-';
   stream.textMm(`Envelope: ${bboxText}`, rightColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
   stream.textMm(`Date: ${p.date ?? '2026-12-11'}`, rightColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
   stream.textMm(`Digest: ${p.digest ? truncateText(p.digest, 16) : '-'}`, rightColX, row3Y, 7.5, { color: PDF_COLORS.mutedText });
+
+  for (let r = 0; r < metaCustomRows.length; r++) {
+    const row = metaCustomRows[r];
+    const ry = cursorY + metaH - 30.5 - r * 6.5;
+    const colW = (contentW - 12) / row.length;
+    const maxChars = Math.max(12, Math.floor(colW / 1.9));
+    for (let c = 0; c < row.length; c++) {
+      const entry = row[c];
+      stream.textMm(
+        truncateText(`${entry.label}: ${entry.value}`, maxChars),
+        margin + 6 + c * colW,
+        ry,
+        7.2,
+        { color: PDF_COLORS.labelText },
+      );
+    }
+  }
 
   // 2. FEA / Thermal / DFM Executive Summary & Stress Utilization Bar
   if (input.fea || input.thermal || input.dfm) {
@@ -1327,7 +1441,7 @@ export function renderEngineeringReportPdf(
     if (input.fea) {
       const fea = input.fea;
       stream.textMm(
-        `Structural FEA: Max von Mises ${fea.maxVonMisesMPa.toFixed(2)} MPa | Min FoS ${fea.minSafetyFactor.toFixed(2)}x | Max Disp ${fea.maxDisplacementMM.toFixed(4)} mm${fea.converged === false ? ' (UNCONVERGED)' : ' (Converged)'}`,
+        `Structural FEA: Max von Mises ${fea.maxVonMisesMPa.toFixed(2)} MPa | Min FoS ${fea.minSafetyFactor.toFixed(2)}x | Max Disp ${fmtDisp(fea.maxDisplacementMM)}${fea.converged === false ? ' (UNCONVERGED)' : ' (Converged)'}`,
         margin + 6,
         lineY,
         7.5,
@@ -1389,7 +1503,7 @@ export function renderEngineeringReportPdf(
     if (input.dfm) {
       const dfm = input.dfm;
       stream.textMm(
-        `DFM (${dfm.process ?? 'General'}): ${dfm.manufacturable === false ? 'ACTION REQUIRED' : 'OK'}${dfm.minWallMM !== undefined ? ` | Min Wall ${dfm.minWallMM.toFixed(2)} mm` : ''}${dfm.draftIssues !== undefined ? ` | Draft Issues ${dfm.draftIssues}` : ''}${dfm.undercuts !== undefined ? ` | Undercuts ${dfm.undercuts}` : ''}${dfm.estimatedUnitCostUsd !== undefined ? ` | Est. $${dfm.estimatedUnitCostUsd.toFixed(2)}/unit` : ''}`,
+        `DFM (${dfm.process ?? 'General'}): ${dfm.manufacturable === false ? 'ACTION REQUIRED' : 'OK'}${dfm.minWallMM !== undefined ? ` | Min Wall ${fmtWall(dfm.minWallMM)}` : ''}${dfm.draftIssues !== undefined ? ` | Draft Issues ${dfm.draftIssues}` : ''}${dfm.undercuts !== undefined ? ` | Undercuts ${dfm.undercuts}` : ''}${dfm.estimatedUnitCostUsd !== undefined ? ` | Est. $${dfm.estimatedUnitCostUsd.toFixed(2)}/unit` : ''}`,
         margin + 6,
         lineY,
         7.5,
@@ -1545,8 +1659,10 @@ export function renderEngineeringReportPdf(
 
   if (input.views) {
     const drawingBuilt = buildDrawingPdfContent(input.views, {
-      sheet: 'A4',
+      sheet: sheetKey,
       orientation: 'landscape',
+      displayUnit,
+      ...(reportCustomFields.length > 0 ? { customFields: reportCustomFields } : {}),
       ...input.viewOptions,
     });
     pages.push({

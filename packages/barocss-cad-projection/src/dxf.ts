@@ -16,14 +16,20 @@ import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
 import {
+  GRAMS_PER_POUND,
+  MM_PER_INCH,
   computeSheetLayout,
   detectAutoCenterlines,
+  formatDisplayLength,
+  formatDisplayMass,
+  partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveSheetInput,
   transformViewPoint,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDimension,
+  type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
@@ -36,21 +42,29 @@ import {
 
 export {
   DEFAULT_SHEET_VIEW_LABELS,
+  GRAMS_PER_POUND,
+  MM_PER_INCH,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
   computeSheetLayout,
+  convertLengthFromMm,
   detectAutoCenterlines,
+  formatDisplayLength,
+  formatDisplayMass,
   formatScaleLabel,
+  partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveSheetSizeMm,
   type CustomSheetSize,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDimension,
+  type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
   type DrawingTitleBlock,
+  type DrawingTitleBlockCustomField,
   type DrawingTitleBlockFieldToggles,
   type SheetDimensionsMm,
   type SheetLayout,
@@ -98,7 +112,8 @@ export const DRAWING_DXF_LAYERS: readonly DxfLayer[] = Object.freeze([
 ]);
 
 const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
-const BOM_HEADERS: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_MM: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_IN: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
 const DEFAULT_R12_CHORD_TOLERANCE = 0.05;
 
 export type DxfDrawingMode = 'sheet' | 'model';
@@ -308,18 +323,56 @@ function rectLines(r: SheetRect, layer: DrawingDxfLayerName): DxfEntity[] {
   ];
 }
 
+function truncateDxfText(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function scaleDxfEntity(entity: DxfEntity, s: number): DxfEntity {
+  if (s === 1) return entity;
+  const pt = (p: DxfXY): DxfXY => [p[0] * s, p[1] * s];
+  switch (entity.type) {
+    case 'line':
+      return { ...entity, a: pt(entity.a), b: pt(entity.b) };
+    case 'lwpolyline':
+      return { ...entity, points: entity.points.map(pt) };
+    case 'circle':
+      return { ...entity, center: pt(entity.center), radius: entity.radius * s };
+    case 'arc':
+      return { ...entity, center: pt(entity.center), radius: entity.radius * s };
+    case 'ellipse':
+      return { ...entity, center: pt(entity.center), major: pt(entity.major) };
+    case 'text':
+      return { ...entity, at: pt(entity.at), height: entity.height * s };
+    case 'hatch':
+      return {
+        ...entity,
+        loops: entity.loops.map(loop => ({ ...loop, points: loop.points.map(pt) })),
+        fill: entity.fill.kind === 'lines'
+          ? { ...entity.fill, spacing: entity.fill.spacing * s }
+          : entity.fill,
+      };
+    default:
+      return entity;
+  }
+}
+
 function appendTitleBlockEntities(
   out: DxfEntity[],
   rect: SheetRect,
   tb: DrawingTitleBlock,
   scaleLabel: string,
   projectionAngle: DrawingProjectionAngle,
+  displayUnit: DrawingDisplayUnit,
 ): void {
   const fields = tb.fields ?? {};
   const showProjection = fields.projection !== false;
-  const topRowH = rect.height * 0.44;
-  const midRowH = rect.height * 0.28;
-  const botRowH = rect.height - topRowH - midRowH;
+  const customRows = partitionTitleBlockCustomFields(tb.customFields);
+  const customTotalH = customRows.length > 0 ? Math.min(rect.height * 0.42, customRows.length * 8.5) : 0;
+  const baseY = rect.y + customTotalH;
+  const baseH = rect.height - customTotalH;
+  const topRowH = baseH * 0.44;
+  const midRowH = baseH * 0.28;
+  const botRowH = baseH - topRowH - midRowH;
   const symW = showProjection ? Math.min(30, rect.width * 0.24) : 0;
   const mainX = rect.x + symW;
   const mainW = rect.width - symW;
@@ -328,27 +381,30 @@ function appendTitleBlockEntities(
   if (showProjection) {
     out.push({ type: 'line', a: [mainX, rect.y], b: [mainX, rect.y + rect.height], layer: 'BORDER' });
   }
-  out.push({ type: 'line', a: [mainX, rect.y + botRowH], b: [rect.x + rect.width, rect.y + botRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [mainX, baseY + botRowH], b: [rect.x + rect.width, baseY + botRowH], layer: 'BORDER' });
   out.push({
     type: 'line',
-    a: [mainX, rect.y + botRowH + midRowH],
-    b: [rect.x + rect.width, rect.y + botRowH + midRowH],
+    a: [mainX, baseY + botRowH + midRowH],
+    b: [rect.x + rect.width, baseY + botRowH + midRowH],
     layer: 'BORDER',
   });
+  if (customRows.length > 0) {
+    out.push({ type: 'line', a: [mainX, baseY], b: [rect.x + rect.width, baseY], layer: 'BORDER' });
+  }
 
   const c1 = mainX + mainW * 0.36;
   const c2 = mainX + mainW * 0.62;
   const c3 = mainX + mainW * 0.84;
-  out.push({ type: 'line', a: [c1, rect.y + botRowH], b: [c1, rect.y + botRowH + midRowH], layer: 'BORDER' });
-  out.push({ type: 'line', a: [c2, rect.y + botRowH], b: [c2, rect.y + botRowH + midRowH], layer: 'BORDER' });
-  out.push({ type: 'line', a: [c3, rect.y + botRowH], b: [c3, rect.y + botRowH + midRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [c1, baseY + botRowH], b: [c1, baseY + botRowH + midRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [c2, baseY + botRowH], b: [c2, baseY + botRowH + midRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [c3, baseY + botRowH], b: [c3, baseY + botRowH + midRowH], layer: 'BORDER' });
 
   const b1 = mainX + mainW * 0.24;
   const b2 = mainX + mainW * 0.44;
   const b3 = mainX + mainW * 0.74;
-  out.push({ type: 'line', a: [b1, rect.y], b: [b1, rect.y + botRowH], layer: 'BORDER' });
-  out.push({ type: 'line', a: [b2, rect.y], b: [b2, rect.y + botRowH], layer: 'BORDER' });
-  out.push({ type: 'line', a: [b3, rect.y], b: [b3, rect.y + botRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [b1, baseY], b: [b1, baseY + botRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [b2, baseY], b: [b2, baseY + botRowH], layer: 'BORDER' });
+  out.push({ type: 'line', a: [b3, baseY], b: [b3, baseY + botRowH], layer: 'BORDER' });
 
   // ISO 128 projection angle symbol
   if (showProjection) {
@@ -414,22 +470,49 @@ function appendTitleBlockEntities(
     out.push({ type: 'text', at: [x + 1.8, y + 1.6], height: 2.4, text: value, layer: 'BORDER' });
   };
 
-  const midBaseY = rect.y + botRowH;
-  const massValue = tb.mass ?? (tb.massGrams !== undefined ? `${tb.massGrams.toFixed(1)} g` : '-');
+  const midBaseY = baseY + botRowH;
+  const massValue = tb.mass ?? (tb.massGrams !== undefined ? formatDisplayMass(tb.massGrams, displayUnit) : '-');
   field(fields.partNumber !== false, 'PART NO.', tb.partNumber ?? '-', mainX, midBaseY, midRowH);
   field(fields.material !== false, 'MATERIAL', tb.material ?? '-', c1, midBaseY, midRowH);
   field(fields.mass !== false, 'MASS', massValue, c2, midBaseY, midRowH);
   field(fields.revision !== false, 'REV', tb.revision ?? 'A', c3, midBaseY, midRowH);
 
-  field(fields.scale !== false, 'SCALE', scaleLabel, mainX, rect.y, botRowH);
-  field(true, 'UNITS', tb.units ?? 'mm', b1, rect.y, botRowH);
-  field(fields.author !== false, 'DRAWN BY', tb.author ?? '-', b2, rect.y, botRowH);
-  field(fields.date !== false, 'DATE', tb.date ?? '-', b3, rect.y, botRowH);
+  field(fields.scale !== false, 'SCALE', scaleLabel, mainX, baseY, botRowH);
+  field(true, 'UNITS', tb.units ?? displayUnit, b1, baseY, botRowH);
+  field(fields.author !== false, 'DRAWN BY', tb.author ?? '-', b2, baseY, botRowH);
+  field(fields.date !== false, 'DATE', tb.date ?? '-', b3, baseY, botRowH);
+
+  if (customRows.length > 0) {
+    const rowH = customTotalH / customRows.length;
+    for (let r = 0; r < customRows.length; r++) {
+      const row = customRows[r];
+      const ry = baseY - (r + 1) * rowH;
+      if (r < customRows.length - 1) {
+        out.push({ type: 'line', a: [mainX, ry], b: [rect.x + rect.width, ry], layer: 'BORDER' });
+      }
+      const cellW = mainW / row.length;
+      const maxChars = Math.max(8, Math.floor(cellW / 1.9));
+      for (let c = 0; c < row.length; c++) {
+        const cx = mainX + c * cellW;
+        if (c > 0) {
+          out.push({ type: 'line', a: [cx, ry], b: [cx, ry + rowH], layer: 'BORDER' });
+        }
+        const entry = row[c];
+        field(true, truncateDxfText(entry.label.toUpperCase(), maxChars), truncateDxfText(entry.value, maxChars), cx, ry, rowH);
+      }
+    }
+  }
 }
 
-function appendBomEntities(out: DxfEntity[], rect: SheetRect, rows: readonly DrawingBomRow[]): void {
+function appendBomEntities(
+  out: DxfEntity[],
+  rect: SheetRect,
+  rows: readonly DrawingBomRow[],
+  displayUnit: DrawingDisplayUnit,
+): void {
   const headerH = 6.5;
   const rowH = (rect.height - headerH) / Math.max(1, rows.length);
+  const headers = displayUnit === 'in' ? BOM_HEADERS_IN : BOM_HEADERS_MM;
   out.push(...rectLines(rect, 'BORDER'));
 
   const colXs: number[] = [rect.x];
@@ -443,12 +526,12 @@ function appendBomEntities(out: DxfEntity[], rect: SheetRect, rows: readonly Dra
 
   const headerY = rect.y + rect.height - headerH;
   out.push({ type: 'line', a: [rect.x, headerY], b: [rect.x + rect.width, headerY], layer: 'BORDER' });
-  for (let c = 0; c < BOM_HEADERS.length; c++) {
+  for (let c = 0; c < headers.length; c++) {
     out.push({
       type: 'text',
       at: [colXs[c] + 1.5, headerY + 2.0],
       height: 1.9,
-      text: BOM_HEADERS[c],
+      text: headers[c],
       layer: 'BORDER',
     });
   }
@@ -459,13 +542,17 @@ function appendBomEntities(out: DxfEntity[], rect: SheetRect, rows: readonly Dra
     if (r < rows.length - 1) {
       out.push({ type: 'line', a: [rect.x, ry], b: [rect.x + rect.width, ry], layer: 'BORDER' });
     }
+    const massCell =
+      row.massGrams !== undefined
+        ? (displayUnit === 'in' ? (row.massGrams / GRAMS_PER_POUND).toFixed(3) : row.massGrams.toFixed(1))
+        : '-';
     const vals = [
       String(row.item),
       row.partNumber,
       row.description,
       row.material ?? '-',
       String(row.quantity),
-      row.massGrams !== undefined ? row.massGrams.toFixed(1) : '-',
+      massCell,
     ];
     for (let c = 0; c < vals.length; c++) {
       out.push({
@@ -483,6 +570,7 @@ function appendDimensionEntities(
   out: DxfEntity[],
   view: SheetViewPlacement,
   dim: DrawingDimension,
+  displayUnit: DrawingDisplayUnit,
 ): void {
   if (dim.kind === 'linear') {
     const a = transformViewPoint(view, dim.p1);
@@ -552,7 +640,7 @@ function appendDimensionEntities(
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
       const rotationDeg = (angleRad * 180) / Math.PI;
-      const label = dim.label ?? measuredModel.toFixed(2).replace(/\.?0+$/, '');
+      const label = dim.label ?? formatDisplayLength(measuredModel, displayUnit);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
       out.push({
@@ -587,7 +675,7 @@ function appendDimensionEntities(
   out.push({ type: 'line', a: leaderEnd, b: landing, layer: 'DIM' });
   const val = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
-  const label = dim.label ?? `${prefix}${val.toFixed(2).replace(/\.?0+$/, '')}`;
+  const label = dim.label ?? `${prefix}${formatDisplayLength(val, displayUnit)}`;
   out.push({
     type: 'text',
     at: [landing[0] + (dx >= 0 ? 1 : -1), landing[1] - 0.8],
@@ -621,6 +709,9 @@ export function buildDrawingDxfDocument(
   readonly viewCount: number;
 } {
   const resolved = resolveSheetInput(input, options);
+  const displayUnit = resolved.displayUnit;
+  const dxfUnits: DxfUnits = options.units ?? (displayUnit === 'in' ? 'in' : 'mm');
+  const coordScale = dxfUnits === 'in' ? 1 / MM_PER_INCH : 1;
   const mode: DxfDrawingMode = options.mode ?? 'sheet';
   const includeHidden = options.hiddenLines !== false;
   const includeAutoCenterlines = options.autoCenterlines !== false;
@@ -658,16 +749,16 @@ export function buildDrawingDxfDocument(
       true,
     );
     for (const dim of resolved.dimensions) {
-      appendDimensionEntities(entities, placement, dim);
+      appendDimensionEntities(entities, placement, dim, displayUnit);
     }
     const dx = view.projection.max[0] - view.projection.min[0];
     const dy = view.projection.max[1] - view.projection.min[1];
     return {
       dxfDocument: {
-        units: options.units ?? 'mm',
+        units: dxfUnits,
         layers: DRAWING_DXF_LAYERS,
         linetypes: DRAWING_DXF_LINETYPES,
-        entities,
+        entities: coordScale === 1 ? entities : entities.map(e => scaleDxfEntity(e, coordScale)),
       },
       layout: null,
       sheetWidthMm: dx,
@@ -680,6 +771,7 @@ export function buildDrawingDxfDocument(
 
   const layout = computeSheetLayout(resolved.projection, {
     ...options,
+    displayUnit,
     titleBlock: resolved.titleBlock ?? false,
     bom: resolved.bom,
   });
@@ -726,7 +818,7 @@ export function buildDrawingDxfDocument(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    appendDimensionEntities(entities, target, dim);
+    appendDimensionEntities(entities, target, dim, displayUnit);
   }
 
   if (layout.titleBlockRect && resolved.titleBlock) {
@@ -736,18 +828,19 @@ export function buildDrawingDxfDocument(
       resolved.titleBlock,
       layout.scaleLabel,
       layout.projectionAngle,
+      displayUnit,
     );
   }
   if (layout.bomRect && resolved.bom.length) {
-    appendBomEntities(entities, layout.bomRect, resolved.bom);
+    appendBomEntities(entities, layout.bomRect, resolved.bom, displayUnit);
   }
 
   return {
     dxfDocument: {
-      units: options.units ?? 'mm',
+      units: dxfUnits,
       layers: DRAWING_DXF_LAYERS,
       linetypes: DRAWING_DXF_LINETYPES,
-      entities,
+      entities: coordScale === 1 ? entities : entities.map(e => scaleDxfEntity(e, coordScale)),
     },
     layout,
     sheetWidthMm: layout.sheetWidthMm,

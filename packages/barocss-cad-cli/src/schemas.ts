@@ -5,6 +5,7 @@ import { TOOLS } from '@barocss/cad-model/chat/toolDefinitions';
 import { TOOLS_V2 } from '@barocss/cad-model/chat/toolset';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
 import { coreToolJsonSchemas } from '@barocss/cad-model/schema/tools';
+import { DOMAIN_SKILL_TOPICS } from './skills.ts';
 
 export interface StructuredMcpToolSpec {
   name: string;
@@ -893,6 +894,45 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       passed: { type: 'boolean' },
     }, ['nominal', 'mean', 'worstCase', 'rss', 'capability', 'contributors', 'passed']),
     annotations: { title: 'Run 1D Tolerance Stack-Up Analysis', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'skill_reference',
+    title: 'Load Domain CAD Skill Reference',
+    description: 'List modular BaroCSS CAD engineering skill topics or load a focused domain skill guide (modeling, sketching, sheet-metal, assemblies, drawings, fea-cae, dfm-printing, tolerances, exchange, checking).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          enum: ['index', ...DOMAIN_SKILL_TOPICS],
+          description: 'Optional domain skill topic to retrieve. Omit or pass "index" to list all topics and the master overview.',
+        },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      mode: { type: 'string', enum: ['index', 'topic'] },
+      skills: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            topic: { type: 'string' },
+            title: { type: 'string' },
+            summary: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['topic', 'title', 'summary', 'tags'],
+        },
+      },
+      indexMarkdown: { type: 'string' },
+      topic: { type: 'string' },
+      title: { type: 'string' },
+      summary: { type: 'string' },
+      tags: { type: 'array', items: { type: 'string' } },
+      markdown: { type: 'string' },
+    }, ['mode']),
+    annotations: { title: 'Load Domain CAD Skill Reference', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ];
 
