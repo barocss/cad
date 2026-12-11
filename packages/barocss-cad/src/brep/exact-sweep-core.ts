@@ -15,10 +15,11 @@ import type { ClosedSweepFrameLaw } from './closed-rmf-fit.js';
 import type { ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { openRmfSweep, type OpenSweepFitReport } from './open-rmf-sweep.js';
 import { closedRacetrackRail, racetrackSweep, rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
+import { parseClosedPlanarLineArcPath, tryExactClosedPlanarSweep } from './exact-closed-planar-sweep.js';
 import { glueAtSharedFace } from './brep-glue.js';
 import { transformBrep } from './brep-transform.js';
 import { curveTolerance, intersectSegments, locateInRegion, segDistance, type CurveSegment2 } from './curved-arrangement.js';
-import { combineMassProperties, prismaticMassProperties, type MassProperties } from './solid-mass.js';
+import { brepMassProperties, combineMassProperties, prismaticMassProperties, type MassProperties } from './solid-mass.js';
 import {
   arcLineRefusal, circularPath, closedCircularPath, fiveSpanRefusal,
   perpendicularQuarterEnds, perpendicularQuarterInlet, perpendicularQuarterOutlet, perpendicularQuarterPair,
@@ -1424,6 +1425,34 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shells || report.topology[0].genus !== shells)
       return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');
     return result;
+  }
+
+  // General exact analytic closed planar line+arc sweep (#30761): rounded rectangles, L-loops, obrounds, multi-arc rails.
+  const closedPlanar = parseClosedPlanarLineArcPath(path);
+  if (closedPlanar) {
+    const first = closedPlanar.spans[0];
+    const t2 = first.kind === 'line' ? first.tangent : [-first.turn * first.left0[1], first.turn * first.left0[0]];
+    const tStartWorld = unit(add(scale(closedPlanar.e1, t2[0]), scale(closedPlanar.e2, t2[1])));
+    const [fx, fy] = frame(tStartWorld);
+    let exactClosed: Brep | null = null;
+    try {
+      const exactOuterLoop = buildProfileLoop(outer, { maximumSegments: 256 });
+      const exactHoleLoops = holes.map(h => buildProfileLoop(h, { maximumSegments: 256 }));
+      exactClosed = tryExactClosedPlanarSweep({
+        id,
+        path,
+        outerLoop: exactOuterLoop,
+        holeLoops: exactHoleLoops,
+        xAxis: fx,
+        yAxis: fy,
+        sideTags,
+      });
+    } catch {
+      exactClosed = null;
+    }
+    if (exactClosed) {
+      return { brep: exactClosed, mass: density => brepMassProperties(exactClosed, density) };
+    }
   }
 
   const hole = circularHole(holes, 'circular-arc', refuse);

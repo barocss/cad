@@ -259,6 +259,7 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
         const loop: Use[] = [];
         const along = (side: 0 | 1 | 2 | 3, s0: number, s1: number, inner: string | null) => {
           if (inner) { loop.push({ edge: inner, sense: side === 0 || side === 1 ? 'forward' : 'reversed' }); return; }
+          if (isCollapsedSide(F, side, size)) return;
           loop.push(...boundaryRun(F, uses, piecesOf, side, s0, s1));
         };
         along(0, fit.cu[i], fit.cu[i + 1], j > 0 ? gid(`h${i}_${j}`) : null);
@@ -604,18 +605,67 @@ function dersBasis(i: number, u: number, p: number, order: number, K: readonly n
   for (let k = 1; k <= order; k++) { for (let j = 0; j <= p; j++) out[k][j] *= f; f *= p - k; }
 }
 const cross3 = (a: Point, b: Point): Point => cross(a, b);
-/** The point t inside the face at (u, v), along its outward normal (from the first derivatives). */
+/** Step a boundary parameter slightly inward from domain edges for smooth pole normal/curvature limits. */
+function stepInward(x: number, dom: readonly [number, number], frac: number): number {
+  const span = dom[1] - dom[0];
+  if (x <= dom[0] + 1e-12 * span) return dom[0] + frac * span;
+  if (x >= dom[1] - 1e-12 * span) return dom[1] - frac * span;
+  return x;
+}
+/** True when a patch domain side is collapsed to a single pole vertex (e.g., north/south pole of a scaled sphere/ellipsoid). */
+function isCollapsedSide(F: Patch, side: 0 | 1 | 2 | 3, size: number): boolean {
+  const [a0, a1] = side === 0 || side === 2 ? F.U : F.V;
+  const p0 = sidePoint(F, side, a0);
+  const tol = 1e-7 * Math.max(1, size);
+  for (let k = 1; k <= 4; k++) {
+    if (len(sub(sidePoint(F, side, a0 + (a1 - a0) * k / 4), p0)) > tol) return false;
+  }
+  return true;
+}
+/** Evaluate outward unit normal at (u, v), using exact L'Hôpital second-derivative limits at surface poles. */
+function normalUnitAt(F: Patch, u: number, v: number): Point {
+  const d = F.d2;
+  d.at(u, v, 1);
+  let n = cross3(d.Su, d.Sv), l = len(n);
+  const suL = len(d.Su), svL = len(d.Sv);
+  const scaleRef = Math.max(1e-12, suL * svL, suL, svL);
+  if (!(l > 1e-10 * scaleRef)) {
+    // At a collapsed pole (Su = 0 at v-boundary or Sv = 0 at u-boundary), L'Hôpital's rule yields
+    // the exact limiting normal direction: Suv × Sv (v-pole) or Su × Suv (u-pole), oriented by an interior probe.
+    d.at(u, v, 2);
+    let cand: Point = suL <= svL ? cross3(d.Suv, d.Sv) : cross3(d.Su, d.Suv);
+    const cl = len(cand);
+    if (cl > 1e-12) {
+      // Match sign to the smooth interior normal just inside the domain boundary.
+      const uu = stepInward(u, F.U, 1e-4), vv = stepInward(v, F.V, 1e-4);
+      d.at(uu, vv, 1);
+      const refN = cross3(d.Su, d.Sv);
+      if (dot(cand, refN) < 0) cand = [-cand[0], -cand[1], -cand[2]];
+      n = cand;
+      l = cl;
+    } else {
+      for (const frac of [1e-4, 1e-3, 5e-3]) {
+        const uu = stepInward(u, F.U, frac), vv = stepInward(v, F.V, frac);
+        d.at(uu, vv, 1);
+        n = cross3(d.Su, d.Sv);
+        l = len(n);
+        if (l > 1e-12) break;
+      }
+    }
+  }
+  const signed = l * F.sense;
+  if (!(Math.abs(signed) > 1e-300)) refuse(`face ${F.name} has no normal at (${u}, ${v})`);
+  return [n[0] / signed, n[1] / signed, n[2] / signed];
+}
+/** The point t inside the face at (u, v), along its outward normal (with exact inward limit at surface poles). */
 function offsetPoint(F: Patch, t: number, u: number, v: number): Point {
-  const d = F.d2; d.at(u, v, 1);
-  const n = cross3(d.Su, d.Sv), l = len(n) * F.sense;
-  if (!(Math.abs(l) > 1e-300)) refuse(`face ${F.name} has no normal at (${u}, ${v})`);
-  return [d.P[0] - t * n[0] / l, d.P[1] - t * n[1] / l, d.P[2] - t * n[2] / l];
+  const p = F.at(u, v);
+  const n = normalUnitAt(F, u, v);
+  return [p[0] - t * n[0], p[1] - t * n[1], p[2] - t * n[2]];
 }
 /** The outward unit normal of the face at (u, v). */
 function normalOf(F: Patch, u: number, v: number): Point {
-  const d = F.d2; d.at(u, v, 1);
-  const n = cross3(d.Su, d.Sv), l = len(n) * F.sense;
-  return [n[0] / l, n[1] / l, n[2] / l];
+  return normalUnitAt(F, u, v);
 }
 /** A point of a side of the face's domain: 0 v = V0 (along u), 1 u = U1 (along v), 2 v = V1, 3 u = U0. */
 function sidePoint(F: Patch, side: number, s: number): Point {
@@ -733,10 +783,21 @@ function normalNear(k: Patch | Exact, p: Point): Point {
 /** The face's largest convex principal curvature at (u, v); NaN where the second derivatives are not defined. */
 function convexCurvature(F: Patch, u: number, v: number, sign: 1 | -1 = 1): number {
   // (From the fundamental forms against the unit normal Su × Sv; convex towards the inside, positive, for the outward one.)
-  const d = F.d2; d.at(u, v, 2);
+  const d = F.d2;
+  let uu = u, vv = v;
+  d.at(uu, vv, 2);
+  let E = dot(d.Su, d.Su), Fm = dot(d.Su, d.Sv), G = dot(d.Sv, d.Sv), det = E * G - Fm * Fm;
+  // At a collapsed surface pole (e.g. north/south pole of a scaled sphere/ellipsoid), |Su| or |Sv| vanishes
+  // while the true limiting curvature is finite: step slightly inward from the pole boundary.
+  if (!(det > 1e-10 * Math.max(1e-20, E * G)) || E <= 1e-10 * G || G <= 1e-10 * E) {
+    uu = stepInward(u, F.U, 1e-3);
+    vv = stepInward(v, F.V, 1e-3);
+    d.at(uu, vv, 2);
+    E = dot(d.Su, d.Su); Fm = dot(d.Su, d.Sv); G = dot(d.Sv, d.Sv); det = E * G - Fm * Fm;
+  }
   const N = cross3(d.Su, d.Sv), l = len(N);
-  if (!(l > 1e-300)) return NaN;
-  const n: Point = [N[0] / l, N[1] / l, N[2] / l], E = dot(d.Su, d.Su), Fm = dot(d.Su, d.Sv), G = dot(d.Sv, d.Sv), L = dot(n, d.Suu), M = dot(n, d.Suv), Nn = dot(n, d.Svv), det = E * G - Fm * Fm;
+  if (!(l > 1e-300) || !(det > 1e-20 * Math.max(1e-20, E * G))) return NaN;
+  const n: Point = [N[0] / l, N[1] / l, N[2] / l], L = dot(n, d.Suu), M = dot(n, d.Suv), Nn = dot(n, d.Svv);
   const H = (E * Nn - 2 * Fm * M + G * L) / (2 * det), K = (L * Nn - M * M) / det, root = Math.sqrt(Math.max(0, H * H - K));
   // (sign −1: the largest concave one, for an offset outwards.)
   return Math.max(-sign * F.sense * (H - root), -sign * F.sense * (H + root));

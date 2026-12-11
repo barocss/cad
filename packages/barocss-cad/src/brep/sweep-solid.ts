@@ -59,6 +59,241 @@ export function assertSweepNoFoldOver(
   }
 }
 
+/** Detect interior C0 corner knots where left/right unit tangents jump by more than ~0.8°. */
+function findCornerKnots(path: Curve, t0: number, t1: number): number[] {
+  const span = t1 - t0;
+  const eps = 1e-6 * span;
+  const distinct: number[] = [];
+  for (const k of path.knots) {
+    if (k <= t0 + 1e-10 * span || k >= t1 - 1e-10 * span) continue;
+    if (!distinct.length || k - distinct[distinct.length - 1] > 1e-10 * span) distinct.push(k);
+  }
+  const corners: number[] = [];
+  for (const k of distinct) {
+    const p = evaluateCurve(path, k);
+    const pL = evaluateCurve(path, Math.max(t0, k - eps));
+    const pR = evaluateCurve(path, Math.min(t1, k + eps));
+    const dL = sub(p, pL), dR = sub(pR, p);
+    const lL = Math.hypot(dL[0], dL[1], dL[2]), lR = Math.hypot(dR[0], dR[1], dR[2]);
+    if (lL > 1e-12 && lR > 1e-12) {
+      const cosA = (dL[0] * dR[0] + dL[1] * dR[1] + dL[2] * dR[2]) / (lL * lR);
+      if (cosA < 1 - 1e-4) corners.push(k);
+    }
+  }
+  return corners;
+}
+
+/** Minimal rotation of vector `v` that maps unit vector `tFrom` to unit vector `tTo`. */
+function rotateFrameVector(v: Point, tFrom: Point, tTo: Point): Point {
+  const axis = cross(tFrom, tTo);
+  const sinA = Math.hypot(axis[0], axis[1], axis[2]);
+  const cosA = Math.max(-1, Math.min(1, dot(tFrom, tTo)));
+  if (sinA < 1e-12) return v;
+  const k: Point = [axis[0] / sinA, axis[1] / sinA, axis[2] / sinA];
+  const kxv = cross(k, v);
+  const kdv = dot(k, v);
+  return unit([
+    v[0] * cosA + kxv[0] * sinA + k[0] * kdv * (1 - cosA),
+    v[1] * cosA + kxv[1] * sinA + k[1] * kdv * (1 - cosA),
+    v[2] * cosA + kxv[2] * sinA + k[2] * kdv * (1 - cosA),
+  ]);
+}
+
+/** Sweep along a C0-cornered 3D path (including corners after circular arcs, #30680) with exact 3D miter planes. */
+function sweepSolidWithCorners(
+  req: SweepSolidRequest,
+  loops: readonly (readonly XY[])[],
+  t0: number,
+  t1: number,
+  totalLength: number,
+  isClosed: boolean,
+  corners: readonly number[],
+  N: number,
+): Brep {
+  const knots = [t0, ...corners, t1];
+  const spanCount = knots.length - 1;
+  const spanEps = 1e-7 * (t1 - t0);
+
+  // Measure each smooth span's arc length and allocate samples.
+  const spanLengths: number[] = [];
+  for (let s = 0; s < spanCount; s++) {
+    const a = knots[s], b = knots[s + 1];
+    let sl = 0;
+    let prev = evaluateCurve(req.path, a);
+    for (let k = 1; k <= 16; k++) {
+      const cur = evaluateCurve(req.path, a + (b - a) * k / 16);
+      sl += Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]);
+      prev = cur;
+    }
+    spanLengths.push(sl);
+  }
+
+  const evalSideTangent = (u: number, a: number, b: number): Point => {
+    const h = Math.min(spanEps, 0.01 * (b - a));
+    const uClamped = u <= a + h ? a + h : u >= b - h ? b - h : u;
+    try {
+      return unit(evaluateCurveD1(req.path, uClamped).derivative);
+    } catch {
+      const lo = Math.max(a, uClamped - h), hi = Math.min(b, uClamped + h);
+      return unit(sub(evaluateCurve(req.path, hi), evaluateCurve(req.path, lo)));
+    }
+  };
+
+  interface SpanData {
+    P: Point[];
+    T: Point[];
+    X: Point[];
+    length: number;
+  }
+  const spans: SpanData[] = [];
+  let curX: Point | null = null;
+  let prevTOut: Point | null = null;
+
+  for (let s = 0; s < spanCount; s++) {
+    const a = knots[s], b = knots[s + 1];
+    const ns = Math.max(4, Math.round(N * (spanLengths[s] / Math.max(1e-9, totalLength))));
+    const P: Point[] = [];
+    const T: Point[] = [];
+    for (let k = 0; k <= ns; k++) {
+      const u = k === 0 ? a : k === ns ? b : a + (b - a) * k / ns;
+      P.push(evaluateCurve(req.path, u));
+      T.push(evalSideTangent(u, a, b));
+    }
+    let xStart: Point;
+    if (!curX || !prevTOut) {
+      let x0 = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, T[0]), T[0]));
+      if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, T[0]), T[0]));
+      xStart = unit(x0);
+    } else {
+      xStart = rotateFrameVector(curX, prevTOut, T[0]);
+      xStart = unit(sub(xStart, along([0, 0, 0], dot(xStart, T[0]), T[0])));
+    }
+    const X: Point[] = [xStart];
+    for (let k = 0; k < ns; k++) {
+      const v1 = sub(P[k + 1], P[k]), c1 = dot(v1, v1);
+      if (!(c1 > 0)) { X.push(X[k]); continue; }
+      const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1);
+      const tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1);
+      const v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
+      X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
+    }
+    assertSweepNoFoldOver(loops[0], P, T, X);
+    spans.push({ P, T, X, length: spanLengths[s] });
+    curX = X[ns];
+    prevTOut = T[ns];
+  }
+
+  // Compute exact 3D miter plane ring at each interior corner (and closing seam if closed & kinked).
+  const cornerRingAt = (pCorner: Point, tIn: Point, xIn: Point, tOut: Point): { pts: Point[][]; maxTrim: number } => {
+    const cosA = dot(tIn, tOut);
+    if (cosA <= -0.95) {
+      throw new RangeError('the path bends too tightly at a corner (near-180° reversal)');
+    }
+    const nMiter = unit([tIn[0] + tOut[0], tIn[1] + tOut[1], tIn[2] + tOut[2]]);
+    const denom = dot(tIn, nMiter);
+    const yIn = cross(tIn, xIn);
+    let maxTrim = 0;
+    const pts = loops.map(l => l.map(([u, v]): Point => {
+      const off: Point = [u * xIn[0] + v * yIn[0], u * xIn[1] + v * yIn[1], u * xIn[2] + v * yIn[2]];
+      const lam = -dot(off, nMiter) / denom;
+      if (Math.abs(lam) > maxTrim) maxTrim = Math.abs(lam);
+      return [
+        pCorner[0] + off[0] + lam * tIn[0],
+        pCorner[1] + off[1] + lam * tIn[1],
+        pCorner[2] + off[2] + lam * tIn[2],
+      ];
+    }));
+    return { pts, maxTrim };
+  };
+
+  const cornerData: { pts: Point[][]; maxTrim: number }[] = [];
+  for (let s = 0; s < spanCount - 1; s++) {
+    const a = spans[s], b = spans[s + 1];
+    const last = a.P.length - 1;
+    const c = cornerRingAt(a.P[last], a.T[last], a.X[last], b.T[0]);
+    const minAdjLen = Math.min(a.length, b.length);
+    if (c.maxTrim >= 0.9 * minAdjLen) {
+      throw new RangeError('the path bends too tightly for this profile: reduce profile size or increase segment length around the corner');
+    }
+    cornerData.push(c);
+  }
+  let closeCorner: { pts: Point[][]; maxTrim: number } | null = null;
+  if (isClosed) {
+    const first = spans[0], lastSpan = spans[spanCount - 1], last = lastSpan.P.length - 1;
+    if (dot(lastSpan.T[last], first.T[0]) < 1 - 1e-4) {
+      closeCorner = cornerRingAt(first.P[0], lastSpan.T[last], lastSpan.X[last], first.T[0]);
+    }
+  }
+
+  // Emit ring vertices in order, skipping intermediate stations that fall inside a corner's miter trim clearance.
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const emittedRings: number[][][] = [];
+  const pushRingPts = (ringPts: Point[][]): number[][] => {
+    const r = ringPts.map(l => l.map(q => { pos.push(q[0], q[1], q[2]); return pos.length / 3 - 1; }));
+    emittedRings.push(r);
+    return r;
+  };
+  const evalNormalRing = (p: Point, t: Point, x: Point): Point[][] => {
+    const y = cross(t, x);
+    return loops.map(l => l.map(([u, v]): Point => [p[0] + u * x[0] + v * y[0], p[1] + u * x[1] + v * y[1], p[2] + u * x[2] + v * y[2]]));
+  };
+
+  for (let s = 0; s < spanCount; s++) {
+    const sp = spans[s];
+    const ns = sp.P.length - 1;
+    const startTrim = s > 0 ? cornerData[s - 1].maxTrim * 1.05 : (closeCorner ? closeCorner.maxTrim * 1.05 : 0);
+    const endTrim = s < spanCount - 1 ? cornerData[s].maxTrim * 1.05 : (closeCorner ? closeCorner.maxTrim * 1.05 : 0);
+
+    // Emit start ring of span 0 (for open path, or smooth/mitered start of closed path).
+    if (s === 0) {
+      if (closeCorner) pushRingPts(closeCorner.pts);
+      else pushRingPts(evalNormalRing(sp.P[0], sp.T[0], sp.X[0]));
+    }
+
+    // Cumulative arc distance along this span to skip stations inside miter trim zones.
+    const cumS: number[] = [0];
+    for (let k = 1; k <= ns; k++) {
+      cumS.push(cumS[k - 1] + Math.hypot(...sub(sp.P[k], sp.P[k - 1])));
+    }
+    const spanL = cumS[ns];
+    for (let k = 1; k < ns; k++) {
+      if (cumS[k] <= startTrim || spanL - cumS[k] <= endTrim) continue;
+      pushRingPts(evalNormalRing(sp.P[k], sp.T[k], sp.X[k]));
+    }
+
+    // Emit end ring: shared 3D miter corner ring between spans, or final cap ring for open path.
+    if (s < spanCount - 1) {
+      pushRingPts(cornerData[s].pts);
+    } else if (!isClosed) {
+      pushRingPts(evalNormalRing(sp.P[ns], sp.T[ns], sp.X[ns]));
+    }
+  }
+
+  const ringCount = emittedRings.length;
+  const segCount = isClosed ? ringCount : ringCount - 1;
+  for (let k = 0; k < segCount; k++) {
+    const nextK = isClosed ? (k + 1) % ringCount : k + 1;
+    loops.forEach((l, li) => {
+      const a = emittedRings[k][li], b = emittedRings[nextK][li];
+      for (let j = 0; j < l.length; j++) {
+        const j1 = (j + 1) % l.length;
+        idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]);
+      }
+    });
+  }
+  if (!isClosed) {
+    const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
+    const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
+    const sRing = emittedRings[0].flat(), eRing = emittedRings[ringCount - 1].flat();
+    for (const t of tris) {
+      const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]];
+      idx.push(eRing[a], eRing[b], eRing[c], sRing[a], sRing[c], sRing[b]);
+    }
+  }
+  return brepFromTriangles(pos, idx, { id: req.id ?? 'sweep', maximumTriangles: 400_000 });
+}
+
 export function sweepSolid(req: SweepSolidRequest): Brep {
   if (req.outer.length < 3) throw new RangeError('the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
@@ -73,6 +308,10 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   if (!(length > 1e-9)) throw new RangeError('the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   const N = req.samples ?? Math.max(32, Math.min(512, Math.ceil(length / Math.max(size / 3, length / 512))));
+  const corners = findCornerKnots(req.path, t0, t1);
+  if (corners.length > 0) {
+    return sweepSolidWithCorners(req, loops, t0, t1, length, isClosed, corners, N);
+  }
   const P = Array.from({ length: N + 1 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / N));
   // Tangents: the curve's derivative; at a corner (a C0 knot, where it has none) the samples' difference.
   const T = P.map((_, k) => {

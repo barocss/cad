@@ -14,6 +14,7 @@
 // If the path has C0 kinks, zero-tangent cusps, or the resulting B-rep fails strict validation,
 // returns `null` so callers can fall back to the faceted `sweepSolid` builder.
 import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { tryExactClosedPlanarSweep } from '../brep/exact-closed-planar-sweep.js';
 import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
 import { buildProfileLoop, type ProfileLoop, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { chordParameters, plainBasis, plainFindSpan } from './fit-plain.js';
@@ -508,6 +509,29 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       const tStart = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
       const tEnd = unit(evalSmoothD1(req.path, t1, t0, t1).derivative);
       if (dot(tStart, tEnd) < 1 - 1e-4) return null;
+      // Exact analytic closed-path sweep (#30761): for closed planar G1 line+arc paths (rounded rectangles,
+      // obrounds, L-loops, multi-arc closed rails), emit exact analytic planes, cylinders, cones, and tori
+      // instead of cubic NURBS walls.
+      let px = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, tStart), tStart));
+      if (Math.hypot(px[0], px[1], px[2]) < 1e-6) {
+        px = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, tStart), tStart));
+      }
+      if (Math.hypot(px[0], px[1], px[2]) > 1e-6) {
+        const fx = unit(px);
+        const fy = unit(cross(tStart, fx));
+        const exactOuterLoop = buildProfileLoop(req.outer, { maximumSegments: 256 });
+        const exactHoleLoops = (req.holes ?? []).map(h => buildProfileLoop(h, { maximumSegments: 256 }));
+        const exactClosed = tryExactClosedPlanarSweep({
+          id,
+          path: req.path,
+          outerLoop: exactOuterLoop,
+          holeLoops: exactHoleLoops,
+          xAxis: fx,
+          yAxis: fy,
+          sideTags: req.sideTags,
+        });
+        if (exactClosed) return exactClosed;
+      }
     } catch {
       return null;
     }
