@@ -93,6 +93,8 @@ pnpm --filter @barocss/cad test:api-smoke
 ```
 
 - **Public documentation & guides**: [`apps/library-docs/`](apps/library-docs/docs/index.md)
+- **Versioning, SemVer policy & release runbook**: [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **Kernel benchmarks & capability contracts**: [`packages/barocss-cad/BENCHMARKS.md`](packages/barocss-cad/BENCHMARKS.md) · [`fillet-shell-capabilities.md`](packages/barocss-cad/docs/fillet-shell-capabilities.md) · [`boolean-capabilities.md`](packages/barocss-cad/docs/boolean-capabilities.md)
 - **Internal engineering & migration archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md), [`apps/cad-studio/handover/`](apps/cad-studio/handover/roadmap.md)
 - **Issues**: [CAD Issues](https://github.com/barocss/cad/issues)
 

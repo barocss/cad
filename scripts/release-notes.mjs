@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export const PUBLISHABLE_PACKAGES = [
+export const PUBLISHABLE_PACKAGES = Object.freeze([
   'packages/barocss-cad',
   'packages/barocss-cad-frames',
   'packages/barocss-cad-sheet',
@@ -19,7 +19,7 @@ export const PUBLISHABLE_PACKAGES = [
   'packages/barocss-gpu',
   'packages/barocss-viewer',
   'packages/barocss-cad-react',
-];
+]);
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -48,6 +48,34 @@ export function readPublishableManifests(rootDir = ROOT) {
     }
     return { relPath, name: pkg.name, version: pkg.version };
   });
+}
+
+export function validateReleaseManifests(manifests, { expectedTag } = {}) {
+  const errors = [];
+  const versions = new Set();
+  for (const m of manifests) {
+    if (!parseSemver(m.version)) {
+      errors.push(`${m.name}: invalid SemVer "${m.version}"`);
+      continue;
+    }
+    if (m.version === '0.0.0') {
+      errors.push(`${m.name}: version must not be 0.0.0`);
+    }
+    versions.add(m.version);
+  }
+  if (versions.size > 1) {
+    errors.push(`Lockstep version mismatch across publishable SDKs: ${[...versions].join(', ')}`);
+  }
+  const version = versions.size === 1 ? [...versions][0] : null;
+  if (expectedTag !== undefined) {
+    const normalizedTag = String(expectedTag).trim().replace(/^v/, '');
+    if (!parseSemver(normalizedTag)) {
+      errors.push(`Release tag "${expectedTag}" is not valid SemVer`);
+    } else if (version && normalizedTag !== version) {
+      errors.push(`Release tag "${expectedTag}" does not match package lockstep version "${version}"`);
+    }
+  }
+  return { ok: errors.length === 0, version, errors };
 }
 
 export function groupConventionalCommits(lines) {
@@ -92,12 +120,19 @@ function main() {
   const checkOnly = args.includes('--check');
   const tagIdx = args.indexOf('--tag');
   const outIdx = args.indexOf('--out');
-  const tag = tagIdx >= 0 ? args[tagIdx + 1] : 'v0.0.0-next';
+  const manifests = readPublishableManifests(ROOT);
+  const explicitTag = tagIdx >= 0 ? args[tagIdx + 1] : undefined;
+  const tag = explicitTag ?? `v${manifests[0].version}`;
   const outFile = outIdx >= 0 ? args[outIdx + 1] : null;
 
-  const manifests = readPublishableManifests(ROOT);
+  const validation = validateReleaseManifests(manifests, { expectedTag: explicitTag });
+  if (!validation.ok) {
+    for (const err of validation.errors) console.error(`release-notes validation failed: ${err}`);
+    process.exit(1);
+  }
+
   if (checkOnly) {
-    console.log(`release-notes --check OK (${manifests.length} packages verified)`);
+    console.log(`release-notes --check OK (${manifests.length} packages verified at lockstep ${validation.version})`);
     for (const m of manifests) console.log(`  - ${m.name}@${m.version}`);
     return;
   }

@@ -4,9 +4,24 @@ import {
   parseSemver,
   bumpSemver,
   readPublishableManifests,
+  validateReleaseManifests,
   groupConventionalCommits,
   buildReleaseNotes,
 } from './release-notes.mjs';
+
+const EXPECTED_PUBLIC_SDK_NAMES = Object.freeze([
+  '@barocss/cad',
+  '@barocss/cad-frames',
+  '@barocss/cad-sheet',
+  '@barocss/cad-parts',
+  '@barocss/cad-cae',
+  '@barocss/cad-interop',
+  '@barocss/cad-projection',
+  '@barocss/physics',
+  '@barocss/gpu',
+  '@barocss/viewer',
+  '@barocss/cad-react',
+]);
 
 test('#1535 parseSemver and bumpSemver validate and increment semantic versions', () => {
   assert.deepEqual(parseSemver('v1.2.3'), { major: 1, minor: 2, patch: 3 });
@@ -16,24 +31,34 @@ test('#1535 parseSemver and bumpSemver validate and increment semantic versions'
   assert.equal(bumpSemver('0.4.2', 'major'), '1.0.0');
 });
 
-test('#1535 readPublishableManifests verifies all 11 publishable MIT @barocss/* SDK packages', () => {
+test('#1535 #3229 readPublishableManifests and validateReleaseManifests enforce lockstep non-0.0.0 SemVer across all 11 MIT SDKs', () => {
   const manifests = readPublishableManifests();
   assert.equal(manifests.length, 11);
-  for (const name of [
-    '@barocss/cad',
-    '@barocss/cad-frames',
-    '@barocss/cad-sheet',
-    '@barocss/cad-parts',
-    '@barocss/cad-cae',
-    '@barocss/cad-interop',
-    '@barocss/cad-projection',
-    '@barocss/physics',
-    '@barocss/gpu',
-    '@barocss/viewer',
-    '@barocss/cad-react',
-  ]) {
+  for (const name of EXPECTED_PUBLIC_SDK_NAMES) {
     assert.ok(manifests.some(m => m.name === name), `expected ${name} in PUBLISHABLE_PACKAGES`);
   }
+
+  const check = validateReleaseManifests(manifests);
+  assert.equal(check.ok, true, `expected valid lockstep manifests, got: ${check.errors.join('; ')}`);
+  assert.notEqual(check.version, '0.0.0');
+
+  const tagMatch = validateReleaseManifests(manifests, { expectedTag: `v${check.version}` });
+  assert.equal(tagMatch.ok, true);
+
+  const tagMismatch = validateReleaseManifests(manifests, { expectedTag: 'v9.9.9' });
+  assert.equal(tagMismatch.ok, false);
+  assert.match(tagMismatch.errors[0], /does not match package lockstep version/);
+
+  const zeroRejected = validateReleaseManifests([{ name: '@barocss/cad', version: '0.0.0' }]);
+  assert.equal(zeroRejected.ok, false);
+  assert.match(zeroRejected.errors[0], /must not be 0\.0\.0/);
+
+  const driftRejected = validateReleaseManifests([
+    { name: '@barocss/cad', version: '0.1.0' },
+    { name: '@barocss/gpu', version: '0.2.0' },
+  ]);
+  assert.equal(driftRejected.ok, false);
+  assert.match(driftRejected.errors[0], /Lockstep version mismatch/);
 });
 
 test('#1535 buildReleaseNotes groups conventional commits cleanly', () => {
