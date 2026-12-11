@@ -93,7 +93,7 @@ jobs:
           generate_release_notes: false
 
       - name: Notify downstream repositories (repository_dispatch)
-        if: ${{ secrets.REPO_DISPATCH_TOKEN != '' && (vars.CAD_DOCS_REPO != '' || vars.CAD_STUDIO_REPO != '' || vars.CAD_CLOUD_REPO != '') }}
+        if: ${{ vars.CAD_DOCS_REPO != '' || vars.CAD_STUDIO_REPO != '' || vars.CAD_CLOUD_REPO != '' }}
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
           DOCS_REPO: ${{ vars.CAD_DOCS_REPO }}
@@ -101,6 +101,10 @@ jobs:
           CLOUD_REPO: ${{ vars.CAD_CLOUD_REPO }}
           RELEASE_TAG: ${{ steps.notes.outputs.tag }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Skipping repository_dispatch (REPO_DISPATCH_TOKEN not set)"
+            exit 0
+          fi
           for target in "$DOCS_REPO" "$STUDIO_REPO" "$CLOUD_REPO"; do
             if [ -n "$target" ]; then
               echo "Dispatching sdk-released (${RELEASE_TAG}) -> ${target}"
