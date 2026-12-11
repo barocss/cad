@@ -120,7 +120,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
           disabled={workspace.finishBlocked}
           onClick={workspace.finishSketch}
         >
-          <Icon name="check" small />Finish <Kbd>⏎</Kbd>
+          <Icon name="check" small />Finish <Kbd className="bg-white/20! border-white/35! text-white!">⏎</Kbd>
         </Button>
         {workspace.closedProfileReady && workspace.finishAndExtrude && (
           <Button
