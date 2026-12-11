@@ -4,6 +4,35 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.3.0-beta.2] - 2026-12-12
+
+Pre-release snapshot spanning **14 merged PRs (`#3406`–`#3419`)** across all **13 publishable MIT SDK packages**: completes all **6 / 6 SDK Master Queue items** (Declarative Topology Selector DSL, Parametric Assembly Constraint Solver SDK, 1-Call 6-Process Manufacturing DFM & Quote SDK, Production 2D Engineering Drawings, Three.js & React Three Fiber Zero-Boilerplate CAD Bridge, and `10,000`-Seed Deterministic Kernel Fuzzer + Edge/Cloudflare Workers Multi-Runtime Guard) plus Waves 12–15 B-Rep kernel & TNP hardening.
+
+### Added
+
+- **Declarative Topology Query & Fluent Selector DSL (`@barocss/cad/api`, Item #1)** (`#3414`):
+  - `selectBody`, `selectFaces`, and `selectEdges` with typed `.convex()`, `.concave()`, `.smooth()`, `.sharedBy()`, `.outerLoopOf()`, `.tangentChain()`, and analytic radius/area/length filtering, plus `draft()` and `offsetFace()` on fluent `Part`.
+- **Parametric Assembly Constraint Solver SDK (`@barocss/cad/assembly`, Item #2)** (`#3415`):
+  - `createAssembly` / `solveAssembly` supporting all 6 core mechanical mates (`rigid`, `coincident`, `concentric`, `distance`, `revolute` with limits, `slider` with travel/spin limits), kinematic `drives`, exact Boolean `checkAssemblyInterference`, `measureMinClearance`, hierarchical `generateAssemblyBom` (`indented` / `flat` / `per-parent` `#30863`), `computeExplodedTransforms`, and AP242 `exportSolvedAssemblyStep` / `importAssemblyFromStep`.
+- **1-Call Manufacturing DFM & Automated Quote SDK (`@barocss/cad-cae/dfm`, Item #3)** (`#3416`):
+  - `analyzeDfm(brepOrPart, options)` + `DFM_PROCESS_DEFAULTS` across all 6 processes (`cnc-3axis`, `cnc-5axis`, `injection-mold`, `sheet-metal`, `fdm-3dp`, `sla-3dp`) with rolling-ball inscribed-sphere wall thickness, face/edge/3D-point-localized findings, manufacturability score (`0..100`), and itemized `1 / 10 / 100` quantity pricing tiers.
+- **Production 2D Engineering Drawing Completion (`@barocss/cad-projection`, Item #4 & Wave 13)** (`#3407`, `#3408`, `#3417`):
+  - Circular/rectangular Detail Views (`DETAIL A · SCALE 2:1`), `#30863` Assembly BOM tables, automatic non-overlapping Balloon Callouts, ISO 128 material Section Hatching (`steel`, `aluminum`, `plastic`, `brass`, `generic`) with exact inner-hole clipping, flexible `parseDrawingScale` (`#29972`), configurable `dimensionTextHeightMm` (`#30687`), tangent-arc Break View parity (`#30806`), dome/sphere apex silhouette extrema (`#30807`), `renderDrawingSheetSvg`, and `DrawingSheet breakView` + MCP/CLI export parity.
+- **Three.js & React Three Fiber Zero-Boilerplate CAD Bridge (`@barocss/cad-interop/three`, Item #5)** (`#3418`):
+  - `createThreeCadMeshData`, `buildThreeCadGroup`, leak-free `updateThreeCadGroup`, idempotent `disposeThreeCadGroup`, O(log N) `resolveThreeFaceHit` / `resolveThreeEdgeHit`, zero-allocation `highlightThreeFace`, and framework-agnostic `createR3fCadBinding` with crisp B-Rep model edge `LineSegments` and deduplicated R3F pointer handlers.
+- **`v1.0.0 GA` Enterprise Assurance — 10,000-Seed Fuzzer & Edge/Multi-Runtime Guard (Item #6)** (`#3419`):
+  - `packages/barocss-cad/scripts/fuzz-kernel.mjs` (`pnpm fuzz:kernel`): `10,000/10,000` deterministic sweep across primitives, Booleans, modifiers, and STEP/IGES/DXF/STL parsers (`0` uncaught crashes, `0` invalid B-Reps, `0` hangs).
+  - `scripts/check-edge-runtime.mjs` (`pnpm check:edge-runtime`): verifies `12/12` browser/edge SDKs bundle with `0` `node:*` imports (`--platform=browser --conditions=workerd`) and pass a full 5-stage CAD pipeline inside a strict Worker-like `node:vm` sandbox.
+- **Wave 12–14 Kernel & Audit Expansion** (`#3406`, `#3409`, `#3410`, `#3411`):
+  - IGES open sheets, O(1) scoped anchor/face lookups, `hostUi` SPI, 3+ rail single-wall loft, exact analytic closed sweeps, scaled ellipsoid shells, 3D arc-corner pipes, pointed-cone chamfers, mesh sliver fallback, and Phase 2 exhaustive chain/TNP/unaudited-op audit scripts.
+
+### Fixed
+
+- **Wave 15 Kernel P0/P1 & TNP Regen Hardening** (`#3412`, `#3413`):
+  - Drafted ellipse shell, macro `5,000 mm` shell, surface trim/extend, revolved thicken, grazing/tangent Booleans, Attached Rib TNP survival on upstream XY stock resizes (`chain08`), and non-empty `FriendlyError` detail guarantees.
+- **STEP Parser Crash Hardening** (`#3419`):
+  - Hardened `packages/barocss-cad/src/io/step-import.ts` (`refNo`, `num`, `list`, `flag`, `pointOf`, `dirOf`) so malformed/truncated STEP payloads emit structured `BarocssError` refusals instead of uncaught `TypeError`s.
+
 ## [0.3.0-beta.1] - 2026-12-12
 
 Pre-release snapshot spanning **33 merged PRs (`#3370`–`#3404`)** across all **13 publishable MIT SDK packages**: major B-Rep kernel hardening (40-geometry engine matrix at `0` hangs, `0` invalid B-Reps, `-91%` command false positives), `5.3×` faster multi-tool Booleans, Plasticity-style `overflow: 'auto'` fillet/chamfer face consumption, Layer 2 Direct Manipulation & Instant3D reverse-edit, Selective 2D/3D Edge Extrude, ISO Break Views with exact curved-edge clipping, external FEA/CFD solver bridges, AP242 semantic PMI roundtrip, 56 EN/AISC structural frame profiles, and `-99.8%` tree-shaking bundle diet.

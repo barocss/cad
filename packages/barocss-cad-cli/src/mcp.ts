@@ -146,7 +146,7 @@ function readCliPackageVersion(): string {
       // Try next candidate path.
     }
   }
-  return '0.3.0-beta.1';
+  return '0.3.0-beta.2';
 }
 
 const CLI_PACKAGE_VERSION = readCliPackageVersion();
