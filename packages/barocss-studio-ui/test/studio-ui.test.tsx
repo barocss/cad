@@ -11,18 +11,24 @@ import {
   ColorField,
   DockTab,
   DockTabs,
+  EmptyState,
   FieldRow,
   Input,
   InspectorAccordion,
   InspectorSection,
+  Kbd,
   KpiGrid,
   MetricCard,
   MetricGrid,
   NativeSelect,
   PanelCard,
   PanelHeader,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   PropertyRow,
   ReportExportBar,
+  SearchInput,
   Select,
   SelectContent,
   SelectItem,
@@ -30,12 +36,14 @@ import {
   SelectValue,
   SliderField,
   StatusBanner,
+  StatusPill,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  Textarea,
   ToggleGroup,
   ToggleGroupItem,
   TogglePill,
@@ -244,4 +252,29 @@ test('Radix Select renders accessible combobox trigger and custom-chevron Native
   assert.match(html, /aria-label="Slicer package format"/);
   assert.match(html, /Component 3MF \(\.3mf\)/);
   assert.match(html, /data-slot="native-select"/);
+});
+
+test('Foundation primitives (Popover, Textarea, Kbd, SearchInput, EmptyState, StatusPill) render accessible markup', () => {
+  const html = renderToStaticMarkup(
+    <div>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button size="xs" variant="outline">Options</Button>
+        </PopoverTrigger>
+        <PopoverContent>Popover body</PopoverContent>
+      </Popover>
+      <SearchInput value="bracket" onChange={() => {}} onClear={() => {}} placeholder="Filter bodies" />
+      <SearchInput value="" onChange={() => {}} shortcut="⌘K" placeholder="Search commands" />
+      <Textarea variant="code" aria-label="WGSL shader" defaultValue="@fragment fn main() {}" />
+      <EmptyState title="No selection" description="Click any body or face in the viewport." action={<Kbd>Esc</Kbd>} />
+      <StatusPill tone="ok" dot>PASS</StatusPill>
+    </div>,
+  );
+  assert.match(html, /data-slot="popover-trigger"/);
+  assert.match(html, /data-slot="search-input"/);
+  assert.match(html, /aria-label="Clear search"/);
+  assert.match(html, /data-slot="kbd"[^>]*>⌘K</);
+  assert.match(html, /data-slot="textarea" data-variant="code"/);
+  assert.match(html, /data-slot="empty-state"/);
+  assert.match(html, /data-slot="status-pill" data-tone="ok"/);
 });

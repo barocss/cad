@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { NativeSelect } from '@/components/ui/native-select';
 import { StatusBanner } from '@/components/ui/panel';
+import { Textarea } from '@/components/ui/textarea';
 
 /** Validate the complete candidate before the document's undoable render change. */
 export function changeRenderLights(render: RenderSettings, lights: readonly RenderLight[], onChange: (next: RenderSettings) => void): void {
@@ -823,8 +824,8 @@ function SourceTab({ render, onChange }: { render: RenderSettings; onChange(next
   };
   return <div className="render-section [&>[data-slot=button]]:self-start">
     <div className="card-title">PROPS · CSS SCENE</div>
-    <textarea className="code" aria-label="Props source" spellCheck={false} rows={7} value={scene} placeholder="@scene props { version: 0; box #plinth; }" onChange={e => setScene(e.target.value)} />
-    {sceneError && <div className="diag" role="alert">{sceneError}</div>}
+    <Textarea variant="code" className="code" aria-label="Props source" spellCheck={false} rows={7} value={scene} placeholder="@scene props { version: 0; box #plinth; }" onChange={e => setScene(e.target.value)} />
+    {sceneError && <StatusBanner tone="danger">{sceneError}</StatusBanner>}
     <label className={FIELD}><span>Unit</span><span className={NUM}><Input type="number" step="any" min={0.001} aria-label="Props scale" value={render.sceneScale}
       onChange={e => { const v = Number(e.target.value); if (v > 0) onChange({ ...render, sceneScale: v }); }} /><em>mm</em></span></label>
     <div className="flex flex-wrap gap-1">
@@ -834,8 +835,8 @@ function SourceTab({ render, onChange }: { render: RenderSettings; onChange(next
     <div className="card-title" style={{ marginTop: 10 }}>MATERIALS · @SHADER</div>
     {Object.keys(render.materials).map(name => <div className="light" key={name}>
       <div className="card-title">{name}<Button variant="ghost" size="xs" aria-label={`Remove material ${name}`} onClick={() => removeMaterial(name)}><Icon name="close" small /></Button></div>
-      <textarea className="code" aria-label={`Material ${name} source`} spellCheck={false} rows={5} value={drafts[name] ?? ''} onChange={e => setDrafts(d => ({ ...d, [name]: e.target.value }))} />
-      {errors[name] && <div className="diag" role="alert">{errors[name]}</div>}
+      <Textarea variant="code" className="code" aria-label={`Material ${name} source`} spellCheck={false} rows={5} value={drafts[name] ?? ''} onChange={e => setDrafts(d => ({ ...d, [name]: e.target.value }))} />
+      {errors[name] && <StatusBanner tone="danger">{errors[name]}</StatusBanner>}
       <Button variant="ghost" disabled={drafts[name] === render.materials[name]} onClick={() => applyMaterial(name)}>Apply {name}</Button>
     </div>)}
     <Button variant="ghost" onClick={addMaterial}>Add material</Button>

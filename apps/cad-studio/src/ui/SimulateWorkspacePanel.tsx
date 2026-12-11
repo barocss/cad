@@ -27,6 +27,7 @@ import { Input } from '@/components/ui/input';
 import { DockTab, DockTabs } from '@/components/ui/inspector';
 import { StatusBanner } from '@/components/ui/panel';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { StatusPill } from '@/components/ui/status-pill';
 import { FIELD, NUM, TICK } from './panelStyles';
 import {
   formatWorkspaceReportCsv,
@@ -235,29 +236,13 @@ export function SimulateWorkspacePanel({
     <aside className="card props" aria-label="Simulate" data-simulate-workspace-panel="true">
       <div className="card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <span>{mode === 'twin' ? 'SIMULATE · DIGITAL TWIN' : 'SIMULATE · STRUCTURAL FEA'}</span>
-        <span
-          className="mono"
+        <StatusPill
+          tone={badgeGood ? 'ok' : badgeWarn ? 'danger' : 'neutral'}
+          dot={badgeGood || badgeWarn}
           data-simulate-status={statusBadge}
-          style={{
-            fontSize: 11,
-            fontWeight: 600,
-            padding: '2px 7px',
-            borderRadius: 99,
-            border: badgeGood
-              ? '1px solid color-mix(in srgb, var(--ok) 35%, transparent)'
-              : badgeWarn
-                ? '1px solid color-mix(in srgb, var(--studio-danger) 35%, transparent)'
-                : '1px solid var(--line-soft)',
-            background: badgeGood
-              ? 'color-mix(in srgb, var(--ok) 14%, transparent)'
-              : badgeWarn
-                ? 'color-mix(in srgb, var(--studio-danger) 14%, transparent)'
-                : 'var(--studio-field)',
-            color: badgeGood ? 'var(--ok)' : badgeWarn ? 'var(--studio-danger)' : 'var(--text-2)',
-          }}
         >
           {statusBadge}
-        </span>
+        </StatusPill>
       </div>
 
       <DockTabs aria-label="Simulate mode" className="mt-1.5 mb-1">

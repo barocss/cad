@@ -13,6 +13,7 @@ export {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from './dropdown-menu';
+export { EmptyState, type EmptyStateProps } from './empty-state';
 export {
   FieldRow,
   PropertyRow,
@@ -42,6 +43,7 @@ export {
   type TogglePillProps,
   type InspectorAccordionProps,
 } from './inspector';
+export { Kbd } from './kbd';
 export {
   KpiGrid,
   ReportExportBar,
@@ -62,7 +64,9 @@ export {
   type StatusBannerProps,
   type StatusBannerTone,
 } from './panel';
+export { Popover, PopoverTrigger, PopoverAnchor, PopoverContent, PopoverClose } from './popover';
 export { ScrollArea, ScrollBar } from './scroll-area';
+export { SearchInput, type SearchInputProps } from './search-input';
 export {
   Select,
   SelectGroup,
@@ -75,7 +79,9 @@ export {
   SelectScrollUpButton,
   SelectScrollDownButton,
 } from './select';
+export { StatusPill, type StatusPillProps, type StatusPillTone } from './status-pill';
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './table';
+export { Textarea, type TextareaProps } from './textarea';
 export { ToggleGroup, ToggleGroupItem, toggleVariants } from './toggle-group';
 export { ToolIconButton, toolButtonVariants } from './tool-button';
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
