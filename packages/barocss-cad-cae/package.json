@@ -39,8 +39,8 @@
       "import": "./src/analysis/five-axis-cam.ts"
     },
     "./dfm": {
-      "types": "./src/analysis/dfm-cost-estimator.ts",
-      "import": "./src/analysis/dfm-cost-estimator.ts"
+      "types": "./src/analysis/dfm.ts",
+      "import": "./src/analysis/dfm.ts"
     },
     "./mold": {
       "types": "./src/analysis/mold-design.ts",
@@ -105,8 +105,8 @@
         "import": "./dist/analysis/five-axis-cam.js"
       },
       "./dfm": {
-        "types": "./dist/analysis/dfm-cost-estimator.d.ts",
-        "import": "./dist/analysis/dfm-cost-estimator.js"
+        "types": "./dist/analysis/dfm.d.ts",
+        "import": "./dist/analysis/dfm.js"
       },
       "./mold": {
         "types": "./dist/analysis/mold-design.d.ts",

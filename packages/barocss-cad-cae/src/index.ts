@@ -57,6 +57,19 @@ export {
   type QuoteValidationSampleRow,
   type DfmCost20PartBenchmarkResult,
 } from './analysis/dfm-cost-estimator.js';
+export {
+  DFM_PROCESS_DEFAULTS,
+  analyzeDfm,
+  type DfmProcess,
+  type DfmFindingSeverity,
+  type DfmInput,
+  type DfmAnalyzeOptions,
+  type DfmFinding,
+  type DfmGeometryMetrics,
+  type DfmQuoteTier,
+  type DfmQuote,
+  type DfmAnalysisReport,
+} from './analysis/dfm-unified.js';
 
 export {
   FEA_MATERIALS,
