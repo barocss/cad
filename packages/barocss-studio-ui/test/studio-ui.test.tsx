@@ -9,10 +9,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
   ColorField,
+  ColorSwatchGrid,
   DockTab,
   DockTabs,
   EmptyState,
   FieldRow,
+  FloatingBar,
   Input,
   InspectorAccordion,
   InspectorSection,
@@ -49,7 +51,9 @@ import {
   TogglePill,
   TogglePillBar,
   ToolIconButton,
+  TreeRow,
   UnitInput,
+  Vec3Input,
   cn,
   formatReportCsv,
 } from '../src/index';
@@ -277,4 +281,37 @@ test('Foundation primitives (Popover, Textarea, Kbd, SearchInput, EmptyState, St
   assert.match(html, /data-slot="textarea" data-variant="code"/);
   assert.match(html, /data-slot="empty-state"/);
   assert.match(html, /data-slot="status-pill" data-tone="ok"/);
+});
+
+test('CAD Workbench primitives (Vec3Input, TreeRow, ColorSwatchGrid, FloatingBar) render semantic CAD markup', () => {
+  const html = renderToStaticMarkup(
+    <div>
+      <Vec3Input
+        label="Position"
+        unit="mm"
+        ariaLabelPrefix="Offset"
+        value={[10, 20, 30]}
+        onChange={() => {}}
+      />
+      <TreeRow label="Bracket Body" meta="solid" depth={1} selected expandable expanded onSelect={() => {}} />
+      <ColorSwatchGrid
+        swatches={['#c7cbd1', '#3b82f6']}
+        value="#3b82f6"
+        allowReset
+        showCustomPicker
+        onSelect={() => {}}
+        onReset={() => {}}
+      />
+      <FloatingBar tone="ok" density="compact">
+        <span>Proposal ready</span>
+      </FloatingBar>
+    </div>,
+  );
+  assert.match(html, /data-slot="vec3-input"/);
+  assert.match(html, /aria-label="Offset X"/);
+  assert.match(html, /data-axis="z"/);
+  assert.match(html, /role="treeitem"[^>]*aria-selected="true"/);
+  assert.match(html, /data-slot="color-swatch-grid"/);
+  assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /data-slot="floating-bar" data-tone="ok" data-density="compact"/);
 });

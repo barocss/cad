@@ -35,6 +35,10 @@
       "types": "./src/collapsible.tsx",
       "import": "./src/collapsible.tsx"
     },
+    "./color-swatch-grid": {
+      "types": "./src/color-swatch-grid.tsx",
+      "import": "./src/color-swatch-grid.tsx"
+    },
     "./command": {
       "types": "./src/command.tsx",
       "import": "./src/command.tsx"
@@ -54,6 +58,10 @@
     "./fields": {
       "types": "./src/fields.tsx",
       "import": "./src/fields.tsx"
+    },
+    "./floating-bar": {
+      "types": "./src/floating-bar.tsx",
+      "import": "./src/floating-bar.tsx"
     },
     "./input": {
       "types": "./src/input.tsx",
@@ -119,9 +127,17 @@
       "types": "./src/tooltip.tsx",
       "import": "./src/tooltip.tsx"
     },
+    "./tree-row": {
+      "types": "./src/tree-row.tsx",
+      "import": "./src/tree-row.tsx"
+    },
     "./unit-input": {
       "types": "./src/unit-input.tsx",
       "import": "./src/unit-input.tsx"
+    },
+    "./vec3-input": {
+      "types": "./src/vec3-input.tsx",
+      "import": "./src/vec3-input.tsx"
     }
   },
   "files": [
