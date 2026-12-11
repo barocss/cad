@@ -11,10 +11,14 @@ export interface ThreadSolidRequest {
   /** A hex head above the seat (bolt), or a hex nut above the seat with the thread through it (internal). */
   readonly hex?: { readonly across: number; readonly height: number; readonly internal?: boolean };
   /**
-   * The profile pushed out by this many mm (radially, every phase): the clearance a nut or a tapped hole leaves
-   * on a bolt's thread. Default 0.04 for a nut, 0 for a rod or bolt.
+   * Radial flank clearance in mm (`>= 0`, below `pitch / 4`).
+   * Shifts internal (nut / tapped hole) thread flanks outward by `+clearance` and external
+   * (rod / bolt / shaft) thread flanks inward by `-clearance` so 3D-printed mating threads clear cleanly.
+   * Default `0.04` for an internal nut, `0` for an external rod or bolt (0 is bit-identical to nominal ISO 68-1).
    */
   readonly clearance?: number;
+  /** Internal tap-cutter polarity (used by tapped-hole builders to push clearance outward on a headless rod). */
+  readonly internal?: boolean;
   /** Steps round a turn (a multiple of 12, default 48) and along a pitch (default 12). */
   readonly around?: number; readonly along?: number;
   /**
@@ -77,9 +81,15 @@ export function isoThreadRadius(d: number, pitch: number, phase: number, flankAn
   return a <= crest ? rMaj : a <= crest + flank ? rMaj - (rMaj - rMin) * (a - crest) / flank : rMin;
 }
 
-/** The radial clearance a thread's profile is pushed out by (a nut's 0.04 mm by default). */
+/** The radial clearance magnitude (mm >= 0; a nut's 0.04 mm by default, 0 for external threads). */
 export function clearanceOf(req: ThreadSolidRequest, nut: boolean): number {
   const c = req.clearance ?? (nut ? 0.04 : 0);
   if (!(Number.isFinite(c) && c >= 0 && c < req.pitch / 4)) throw new RangeError('a thread\'s clearance is at least 0 and below a quarter of its pitch');
   return c;
+}
+
+/** Signed radial flank offset: `+clearance` for internal threads/taps, `-clearance` for external rods/bolts. */
+export function signedClearanceOf(req: ThreadSolidRequest, internal: boolean): number {
+  const c = clearanceOf(req, internal);
+  return c === 0 ? 0 : internal ? c : -c;
 }

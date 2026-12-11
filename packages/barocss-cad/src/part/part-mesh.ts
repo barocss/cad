@@ -1,7 +1,7 @@
 // R5.3 (D224): the mesh and import features of the part model — STEP import, SubD, sew, mesh, decimate and separate —
 // moved out of part-model.ts's operation() as they were there. The dispatcher calls `meshOperation` for those kinds.
 import { type Brep, BrepError, checkBrep, isFacetFace } from '../brep/brep-core.js';
-import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
 import { isSewError, sewSolid } from '../brep/sew-solid.js';
@@ -52,7 +52,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       }
       return () => {
         const brep = structuredClone(raw) as unknown as Brep;
-        if (brep.faces.some(isFacetFace)) fail('CAPABILITY', 'base-feature requires exact NURBS/analytic B-rep faces, not faceted mesh faces');
+        if (brep.faces.some(isFacetFace)) fail('CAPABILITY', 'base-feature requires exact NURBS/analytic B-rep faces, not faceted mesh faces', MESH_FACE_CONVERT_DIAGNOSTIC);
         const report = checkBrep(brep, { strict: true });
         if (!report.valid) fail('GEOMETRY', `base-feature B-rep failed strict validity: ${report.issues.join('; ')}`);
         const hasMissingNames = brep.faces.some(face => face.name === undefined);

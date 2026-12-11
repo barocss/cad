@@ -28,7 +28,7 @@ import {
 } from './brep-check-cache.js';
 import { facetPatchProblem, facetVectorArea } from '../mesh/facet-patch.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
-import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { KernelError, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import { validateAnalyticDescriptor, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { mergeLineageTables, validateLineageTable, type BrepLineageTable } from './brep-lineage.js';
 import type { ToleranceGrowthRecord, ToleranceLedger } from '../exact-proof/certified-predicates.js';
@@ -108,7 +108,7 @@ export class BrepError extends KernelError {
  * saying the operation does not take mesh faces yet (part-model maps "not supported yet" to CAPABILITY).
  */
 export function nurbsOf(face: { readonly id: string; readonly surface: Surface | FacetPatch }, what = 'this operation'): Surface {
-  if (face.surface.kind === 'facets') throw new BrepError('GEOMETRY', `${what}: faceted (mesh) faces are not supported yet (face ${face.id})`);
+  if (face.surface.kind === 'facets') throw new BrepError('GEOMETRY', `${what}: faceted (mesh) faces are not supported yet (face ${face.id})`, undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   return face.surface;
 }
 export const isFacetFace = (face: { readonly surface: Surface | FacetPatch }) => face.surface.kind === 'facets';

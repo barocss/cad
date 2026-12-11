@@ -1,5 +1,6 @@
 // Native-face finishing cases moved unchanged from part-model.ts. Runtime helpers stay with their original owner.
 import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
+import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
@@ -190,7 +191,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (along !== undefined && along !== 'x' && along !== 'y') fail('INPUT', 'along must be x or y');
       if (target.length !== 1) fail('REFERENCE', 'full round one part at a time (name it as id/k)');
       return () => {
-        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'full round on mesh faces is not supported yet');
+        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'full round on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         const brep = brepOf(target[0], at), edges = new Map(brep.edges.map(e => [e.id, e])), points = new Map(brep.vertices.map(v => [v.id, v.point])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
         // Each face's rectangle, read from the body as it was (before any round): its span along and across, and its height.
         const rounds = (names as string[]).map(name => {
@@ -260,7 +261,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (target.length !== 1) fail('REFERENCE', 'thread one part at a time (name it as id/k)');
       return () => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a thread on mesh faces is not supported yet');
+        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a thread on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         // The face by its name: a whole cylinder is often kept as its halves (`#1`, `#2`), one surface between them.
         const brep = brepOf(target[0], at), group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
         if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
@@ -304,10 +305,10 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const e1 = Math.abs(a[2] - 1) <= 1e-15 ? [1, 0, 0] as Point : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a)), e2 = cross(a, e1);
         const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], o = [g.c[0], g.c[1], g.c[2]];
         const local = (s: Solid) => affine(s, m, o);
-        const rod = (d: number, lo: number, hi: number, clear = 0) => {
+        const rod = (d: number, lo: number, hi: number, clear = 0, internalRod = false) => {
           if (!(hi - lo >= p - tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] the thread would be ${+(hi - lo).toPrecision(9)} mm long: at least a pitch (${p}) is needed`);
           let made: Brep;
-          try { made = threadSolid({ id: at, diameter: d, pitch: p, center: [0, 0], seat: hi, length: hi - lo, form: 'helical', clearance: clear, flankAngleDeg: flankAngle }); }
+          try { made = threadSolid({ id: at, diameter: d, pitch: p, center: [0, 0], seat: hi, length: hi - lo, form: 'helical', clearance: clear, ...(internalRod ? { internal: true } : {}), flankAngleDeg: flankAngle }); }
           catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
           // (A left-hand thread: the right-hand rod mirrored through a plane holding its axis.)
           const s = local(hand === 'left' ? affine({ kind: 'brep', brep: made! }, [-1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0, 0]) : { kind: 'brep', brep: made! });
@@ -332,22 +333,22 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           // Fill the hole over the length (a plug a pitch wider, in the wall), then cut the thread.
           const filled = boolean(source, ring(d / 2 + p, null, r0, r1, `${at}.plug`), 'union', at), added = exactVolume(filled) - before;
           if (!close(added, Math.PI * R * R * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the wall round ${name} is thinner than the thread needs (${+(d / 2 + p - R).toPrecision(9)} mm past the hole)`);
-          const tap = rod(d, r0 - (ends[0].outward ? p : 0), r1 + (ends[1].outward ? p : 0), clearance ?? 0.04);
+          const tap = rod(d, r0 - (ends[0].outward ? p : 0), r1 + (ends[1].outward ? p : 0), clearance ?? 0.04, true);
           const out = boolean(filled, tap.solid, 'difference', at), taken = exactVolume(filled) - exactVolume(out), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
           if (pieces !== 1 || !close(taken, tap.area * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread in ${name} would take ${+taken.toPrecision(9)} mm³, not the ${+(tap.area * span).toPrecision(9)} its length holds: something stands past the hole's ends`);
           return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(d) }] };
         }
-        if (clearance !== null) fail('INPUT', `the clearance goes in the hole: a shaft's thread (${name}) is the bolt's own`);
+        const shaftClear = clearance ?? 0;
         if (nominal !== null && Math.abs(nominal - 2 * R) > tol) fail('PARAMETER', `[FACE_THREAD_SIZE] a thread on a ${+(2 * R).toPrecision(9)} mm shaft is M${+(2 * R).toPrecision(9)}, not M${nominal}`);
-        const H = threadFundamentalHeight(p, flankAngle), rMin = R - (5 * H) / 8;
-        const core = Math.min(R - 0.8 * p, rMin - 0.25 * p);
+        const H = threadFundamentalHeight(p, flankAngle), rMin = R - (5 * H) / 8 - shaftClear;
+        const core = Math.min(R - 0.8 * p - shaftClear, rMin - 0.25 * p);
         if (!(core > 0)) fail('PARAMETER', `[FACE_THREAD_SIZE] a ${p} mm pitch is too coarse for a ${+(2 * R).toPrecision(9)} mm shaft`);
         // A flat free end takes the thread to it; any other end leaves a relief groove at the core.
         const free = ends.map(e => !e.outward && e.flat), w = free.map(x => x ? 0 : relief);
         if (w.some((x, i) => !free[i] && !(x > 0))) fail('CAPABILITY', `[FACE_THREAD_RELIEF] the thread on ${name} ends at a shoulder or inside the face: it needs a relief groove (relief > 0)`);
         const necked = boolean(source, ring(R + p, core, r0 - (free[0] ? p : 0), r1 + (free[1] ? p : 0), `${at}.neck`), 'difference', at), cut = before - exactVolume(necked);
         if (!close(cut, Math.PI * (R * R - core * core) * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] material stands round ${name} within ${+p.toPrecision(9)} mm of it: the thread has no room`);
-        const thread = rod(2 * R, r0 + w[0], r1 - w[1]), length = r1 - w[1] - r0 - w[0];
+        const thread = rod(2 * R, r0 + w[0], r1 - w[1], shaftClear, false), length = r1 - w[1] - r0 - w[0];
         const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
         if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
         return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R) }] };
@@ -385,7 +386,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         const source = target[0].solid;
         if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet');
+          fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
         const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
@@ -518,7 +519,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         const source = target[0].solid;
         if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'dome on faceted mesh faces is not supported yet');
+          fail('CAPABILITY', 'dome on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
         const face = brep.faces.find(x => x.name === name || x.id === name);
@@ -596,7 +597,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         const source = target[0].solid;
         if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet');
+          fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
         const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
@@ -753,7 +754,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const placedAnnularStock = !vectorPull && hinge === undefined && !circularStock && !annularStock && names.length === 4 && originalPlacedXYAnnularDraftStock(f.target, target[0], t);
       const cardinalCircle = !vectorPull && hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
-        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)');
+        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)', MESH_FACE_CONVERT_DIAGNOSTIC);
         if (angle2 !== undefined) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const pullVec: Point = vectorPull ?? (
@@ -1013,6 +1014,10 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       }
       const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) fail('PARAMETER', '[THREAD_START_OFFSET] startOffset must be non-negative');
+      const clearance = f.clearance === undefined ? undefined : dim(f.clearance as CadPartDim, 'clearance');
+      if (clearance !== undefined && !(Number.isFinite(clearance) && clearance >= 0 && clearance < p / 4)) {
+        fail('PARAMETER', 'clearance must be at least 0 and below a quarter of the pitch');
+      }
       let toleranceClass: string | undefined;
       if (f.toleranceClass !== undefined) {
         if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
@@ -1030,6 +1035,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             ...(f.flankAngle !== undefined ? { flankAngleDeg: flankAngle } : {}),
             ...(toleranceClass !== undefined ? { toleranceClass } : {}),
             ...(startOffset > 0 ? { startOffset } : {}),
+            ...(clearance === undefined ? {} : { clearance }),
           });
           return {
             kind: 'solid',
