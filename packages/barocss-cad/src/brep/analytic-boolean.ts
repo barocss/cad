@@ -401,10 +401,20 @@ function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
     if (g.kind === 'line') return { kind: 'line', p: to3(f, g.a), q: to3(f, g.b) };
     return { kind: 'arc', c: to3(f, g.c), n: scale(s.n, Math.sign(g.sweep)), r: g.r, u: unit(add(scale(s.e1, Math.cos(g.t0)), scale(s.e2, Math.sin(g.t0)))), sweep: Math.abs(g.sweep) };
   }
-  if (g.kind !== 'line') throw new BrepError('GEOMETRY', 'analytic Boolean: a curved segment in a cylinder domain');
+  if (g.kind !== 'line') {
+    const seg = g;
+    return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 };
+  }
+  const du = Math.abs(g.b[0] - g.a[0]), dv = Math.abs(g.b[1] - g.a[1]);
+  const minor = Math.min(du, dv), major = Math.max(du, dv);
+  // A genuinely oblique/helical line segment in cylinder (U, V) stays an exact parametric helix on the wall.
+  if (minor > Math.max(1e-3, 1e-4 * s.r) && minor > 1e-3 * major) {
+    const seg = g;
+    return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 };
+  }
   // Cylinder boundaries are horizontal (cross-section arcs) or vertical (generators) in (U, V); vertices
   // merged within tolerance can tilt them slightly, so the dominant direction decides.
-  if (Math.abs(g.b[0] - g.a[0]) > Math.abs(g.b[1] - g.a[1])) {
+  if (du > dv) {
     const th0 = g.a[0] / (s.s * s.r), th1 = g.b[0] / (s.s * s.r), c = add(s.c, scale(s.a, (g.a[1] + g.b[1]) / 2));
     return { kind: 'arc', c, n: scale(s.a, Math.sign(th1 - th0)), r: s.r, u: unit(add(scale(s.e1, Math.cos(th0)), scale(s.e2, Math.sin(th0)))), sweep: Math.abs(th1 - th0) };
   }
@@ -550,10 +560,18 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
         const shift = g2.b[0] > window[1] ? -(window[1] - window[0]) : window[1] - window[0];
         return { ...g2, a: [g2.a[0] + shift, g2.a[1]], b: [g2.b[0] + shift, g2.b[1]] };
       }
+      if (g2.kind === 'arc') {
+        const mid = segAtAny(g2, 0.5), W = window[1] - window[0];
+        if (mid[0] < window[0] - tol || mid[0] > window[1] + tol) {
+          const shift = Math.round(((window[0] + window[1]) * 0.5 - mid[0]) / W) * W;
+          return shift ? { ...g2, c: [g2.c[0] + shift, g2.c[1]] } : g2;
+        }
+        return g2;
+      }
       if (g2.kind === 'curve') {
-        // Points on the seam take the side of their neighbours along the curve.
+        // Points on the seam take the side of their neighbours along the curve (using normalized fraction so reversed spans step inward).
         const f0 = g2.f, span = g2.t1 - g2.t0;
-        return { ...g2, f: t => { const q = f0(t); if (!onSeam(q[0])) return q; const n = f0(t + (t - g2.t0 < span / 2 ? 1 : -1) * 1e-4 * span); return [Math.abs(n[0] - window[0]) < Math.abs(n[0] - window[1]) ? window[0] : window[1], q[1]]; } };
+        return { ...g2, f: t => { const q = f0(t); if (!onSeam(q[0])) return q; const frac = span !== 0 ? (t - g2.t0) / span : 0; const n = f0(t + (frac < 0.5 ? 1 : -1) * 1e-4 * span); return [Math.abs(n[0] - window[0]) < Math.abs(n[0] - window[1]) ? window[0] : window[1], q[1]]; } };
       }
       return g2;
     };
@@ -2383,11 +2401,16 @@ function intoWindow(f: GFace, g: CurveSegment2, tol: number): CurveSegment2 {
     const mid = segAtAny(g, 0.5), shift = Math.round((to2(f, to3(f, mid))[0] - mid[0]) / W) * W;
     return shift ? { ...g, a: [g.a[0] + shift, g.a[1]], b: [g.b[0] + shift, g.b[1]] } : g;
   }
+  if (g.kind === 'arc') {
+    const mid = segAtAny(g, 0.5), shift = Math.round((to2(f, to3(f, mid))[0] - mid[0]) / W) * W;
+    return shift ? { ...g, c: [g.c[0] + shift, g.c[1]] } : g;
+  }
   if (g.kind !== 'curve') return g;
   const f0 = g.f, t0 = g.t0, span = g.t1 - g.t0;
   return { ...g, f: (t: number): XY => {
     const q = f0(t); if (Math.abs(q[0] - w[0]) > tol && Math.abs(q[0] - w[1]) > tol) return q;
-    const n = f0(t + (t - t0 < span / 2 ? 1 : -1) * 1e-4 * span);
+    const frac = span !== 0 ? (t - t0) / span : 0;
+    const n = f0(t + (frac < 0.5 ? 1 : -1) * 1e-4 * span);
     return [Math.abs(n[0] - w[0]) < Math.abs(n[0] - w[1]) ? w[0] : w[1], q[1]];
   } };
 }
@@ -3000,10 +3023,10 @@ function pieceOf(src: Curve, t0: number, t1: number, id: string, p: P3, q: P3): 
   return { ...c, id, controlPoints: cp, knots: c.knots.map((k, i) => i === c.knots.length - 1 ? 1 : (k - lo) / span) };
 }
 /** A curve as a NURBS edge: lines degree 1; arcs rational quadratic in spans of at most a quarter turn. */
-function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = false): Curve {
+function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = false, endTol = tol): Curve {
   if (k.kind === 'line') return lineCurve(id, p, q);
   if (k.kind === 'param' && k.src) return pieceOf(k.src, k.t0, k.t1, id, p, q);
-  if (k.kind === 'param') return fitCubic(k, id, p, q, tol, strict);
+  if (k.kind === 'param') return fitCubic(k, id, p, q, tol, strict, endTol);
   const spans = Math.max(1, Math.ceil(k.sweep / (Math.PI / 2) - 1e-12)), dt = k.sweep / spans, w = Math.cos(dt / 2);
   const cp: P3[] = [p], wt = [1], knots = [0, 0, 0];
   for (let s = 0; s < spans; s++) {
@@ -3015,34 +3038,99 @@ function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = false): Cu
   return { kind: 'curve', id, degree: 2, knots, controlPoints: cp, weights: wt };
 }
 
-const FIT_PIECES = 16; // 49 control points: within the kernel's 64-point curve limit
-/** A C¹ cubic Bézier chain through the curve (Hermite data at n + 1 points). */
-function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3, tol: number, strict = false): Curve {
-  const fit = fitWith(k, id, p, q, FIT_PIECES, strict);
-  if (strict && !(fit.error <= tol)) throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${fit.error}, requestedMM=${tol})`);
-  return fit.curve;
+const FIT_PIECES = 16; // 49 control points: within the legacy 64-point curve profile
+const FIT_REFINEMENT_PIECES: readonly number[] = Object.freeze([21, 32, 64]); // 64, 97, 193 poles (within CadNurbsLimits.maxCurvePoles = 1024)
+const FIT_MAX_DEPTH = 14;
+type FitTangentMode = 'five-point' | 'catmull' | 'fd';
+/** 3-point Gauss–Legendre nodes and weights on [0, 1] for exact oblique-line Green's integrals in cylinder domains. */
+const GL3_U: readonly number[] = Object.freeze([0.11270166537925831, 0.5, 0.8872983346207417]);
+const GL3_W: readonly number[] = Object.freeze([0.2777777777777778, 0.4444444444444444, 0.2777777777777778]);
+/** A C¹ cubic Bézier chain through the curve (Hermite data at n + 1 points), adaptively refined when a single 16-span fit exceeds `tol`. */
+function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3, tol: number, strict = false, endTol = tol): Curve {
+  let best = fitWith(k, id, p, q, FIT_PIECES, strict, strict ? 'five-point' : 'fd');
+  if (!strict) return best.curve;
+  if (best.endShift > Math.max(tol, endTol)) {
+    throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.endShift}, requestedMM=${Math.max(tol, endTol)})`);
+  }
+  if (best.interiorError <= tol) return best.curve;
+  const alt = fitWith(k, id, p, q, FIT_PIECES, true, 'catmull');
+  if (alt.interiorError < best.interiorError) best = alt;
+  if (best.interiorError <= tol) return best.curve;
+  for (let ri = 0; ri < FIT_REFINEMENT_PIECES.length; ri++) {
+    const n = FIT_REFINEMENT_PIECES[ri];
+    const primary = fitWith(k, id, p, q, n, true, 'five-point');
+    if (primary.interiorError < best.interiorError) best = primary;
+    if (best.interiorError <= tol) return best.curve;
+    const secondary = fitWith(k, id, p, q, n, true, 'catmull');
+    if (secondary.interiorError < best.interiorError) best = secondary;
+    if (best.interiorError <= tol) return best.curve;
+  }
+  throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.interiorError}, requestedMM=${tol})`);
 }
 /** Five-point first-derivative stencils (×12h) at a grid's two ends, next to them, and inside: the strict edge fit's tangents (D175, D182). */
-const FIVE_POINT_START = [-25, 48, -36, 16, -3], FIVE_POINT_SECOND = [-3, -10, 18, -6, 1], FIVE_POINT_PENULTIMATE = [-1, 6, -18, 10, 3], FIVE_POINT_END = [3, -16, 36, -48, 25], FIVE_POINT_CENTRAL = [1, -8, 0, 8, -1];
-function fitWith(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3, n: number, strict = false): { curve: Curve; error: number } {
-  const at = (u: number) => u <= 0 ? p : u >= 1 ? q : paramAt(k, u), h = 1e-6;
-  const d = (u: number) => { const a = paramAt(k, Math.max(0, u - h)), b = paramAt(k, Math.min(1, u + h)); return scale(sub(b, a), 1 / (Math.min(1, u + h) - Math.max(0, u - h))); };
+const FIVE_POINT_START: readonly number[] = Object.freeze([-25, 48, -36, 16, -3]);
+const FIVE_POINT_SECOND: readonly number[] = Object.freeze([-3, -10, 18, -6, 1]);
+const FIVE_POINT_PENULTIMATE: readonly number[] = Object.freeze([-1, 6, -18, 10, 3]);
+const FIVE_POINT_END: readonly number[] = Object.freeze([3, -16, 36, -48, 25]);
+const FIVE_POINT_CENTRAL: readonly number[] = Object.freeze([1, -8, 0, 8, -1]);
+function fitWith(
+  k: Extract<Curve3, { kind: 'param' }>,
+  id: string,
+  p: P3,
+  q: P3,
+  n: number,
+  strict = false,
+  mode: FitTangentMode = strict ? 'five-point' : 'fd',
+): { curve: Curve; error: number; interiorError: number; endShift: number; worstSpan: number } {
+  const k0 = paramAt(k, 0), k1 = paramAt(k, 1);
+  const dp = sub(p, k0), dq = sub(q, k1);
+  const endShift = Math.max(len(dp), len(dq));
+  const blendEnds = strict && endShift > 0;
+  const at = (u: number): P3 => {
+    if (u <= 0) return p;
+    if (u >= 1) return q;
+    const base = paramAt(k, u);
+    return blendEnds ? add(base, add(scale(dp, 1 - u), scale(dq, u))) : base;
+  };
+  const h = 1e-6;
+  const d = (u: number) => {
+    const ua = Math.max(0, u - h), ub = Math.min(1, u + h);
+    const a = blendEnds ? at(ua) : paramAt(k, ua), b = blendEnds ? at(ub) : paramAt(k, ub);
+    return scale(sub(b, a), 1 / (ub - ua));
+  };
   let handles: P3[] | undefined;
-  if (strict) {
+  if (mode !== 'fd') {
     const samples: P3[] = [];
-    for (let i = 0; i <= n; i++) samples.push(paramAt(k, i / n));
-    // Fourth-order five-point tangents on the actual Bezier grid. A handle is
-    // (span / 3) * derivative: the grid spacing cancels to 1/36. Subtract the
-    // local point before weighting, without dividing coordinate noise by 1e-6.
-    // Reuse each handle on both sides of a node to retain the C1 chain.
-    // (Plain loops, the stencils at module level: this runs per fitted edge, D182.)
+    for (let i = 0; i <= n; i++) samples.push(at(i / n));
     handles = [];
-    for (let i = 0; i <= n; i++) {
-      const p0 = samples[i], start = Math.max(0, Math.min(n - 4, i - 2));
-      const coefficients = i === 0 ? FIVE_POINT_START : i === 1 ? FIVE_POINT_SECOND : i === n - 1 ? FIVE_POINT_PENULTIMATE : i === n ? FIVE_POINT_END : FIVE_POINT_CENTRAL;
-      let hx = 0, hy = 0, hz = 0;
-      for (let j = 0; j < 5; j++) { const q = samples[start + j], w = coefficients[j] / 36; hx += (q[0] - p0[0]) * w; hy += (q[1] - p0[1]) * w; hz += (q[2] - p0[2]) * w; }
-      handles.push([hx, hy, hz]);
+    if (mode === 'five-point') {
+      // Fourth-order five-point tangents on the actual Bezier grid. A handle is
+      // (span / 3) * derivative: the grid spacing cancels to 1/36. Subtract the
+      // local point before weighting, without dividing coordinate noise by 1e-6.
+      // Reuse each handle on both sides of a node to retain the C1 chain.
+      // (Plain loops, the stencils at module level: this runs per fitted edge, D182.)
+      for (let i = 0; i <= n; i++) {
+        const p0 = samples[i], start = Math.max(0, Math.min(n - 4, i - 2));
+        const coefficients = i === 0 ? FIVE_POINT_START : i === 1 ? FIVE_POINT_SECOND : i === n - 1 ? FIVE_POINT_PENULTIMATE : i === n ? FIVE_POINT_END : FIVE_POINT_CENTRAL;
+        let hx = 0, hy = 0, hz = 0;
+        for (let j = 0; j < 5; j++) { const sq = samples[start + j], w = coefficients[j] / 36; hx += (sq[0] - p0[0]) * w; hy += (sq[1] - p0[1]) * w; hz += (sq[2] - p0[2]) * w; }
+        handles.push([hx, hy, hz]);
+      }
+    } else {
+      // Local second-order Bessel / Catmull-Rom tangents (1/6 of centered chord; 3-point one-sided at ends):
+      // avoids 5-point Gibbs overshoot across piecewise C1 junctions in marched curves.
+      for (let i = 0; i <= n; i++) {
+        if (i === 0) {
+          const s0 = samples[0], s1 = samples[1], s2 = samples[2];
+          handles.push([(-3 * s0[0] + 4 * s1[0] - s2[0]) / 6, (-3 * s0[1] + 4 * s1[1] - s2[1]) / 6, (-3 * s0[2] + 4 * s1[2] - s2[2]) / 6]);
+        } else if (i === n) {
+          const sn = samples[n], sm1 = samples[n - 1], sm2 = samples[n - 2];
+          handles.push([(3 * sn[0] - 4 * sm1[0] + sm2[0]) / 6, (3 * sn[1] - 4 * sm1[1] + sm2[1]) / 6, (3 * sn[2] - 4 * sm1[2] + sm2[2]) / 6]);
+        } else {
+          const prev = samples[i - 1], next = samples[i + 1];
+          handles.push([(next[0] - prev[0]) / 6, (next[1] - prev[1]) / 6, (next[2] - prev[2]) / 6]);
+        }
+      }
     }
   }
   {
@@ -3055,18 +3143,39 @@ function fitWith(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3
     knots.push(1, 1, 1, 1);
     const curve: Curve = { kind: 'curve', id, degree: 3, knots, controlPoints: cp, weights: cp.map(() => 1) };
     const ev = curveEvaluator(curve);
-    let err = strict ? Math.max(len(sub(p, paramAt(k, 0))), len(sub(q, paramAt(k, 1)))) : 0;
-    for (let i = 0; i < n; i++) for (const f of INNER_QUARTERS) err = Math.max(err, len(sub(ev((i + f) / n), at((i + f) / n))));
-    return { curve, error: err };
+    let err = strict ? endShift : 0, interiorError = 0, worstSpan = Math.floor(n / 2), worstInterior = -1;
+    for (let i = 0; i < n; i++) for (const f of INNER_QUARTERS) {
+      const u = (i + f) / n, pt = ev(u);
+      const interior = len(sub(pt, at(u)));
+      if (interior > interiorError) interiorError = interior;
+      if (interior > worstInterior) { worstInterior = interior; worstSpan = i; }
+      const dRaw = endShift > 0 && strict ? len(sub(pt, paramAt(k, u))) : interior;
+      if (dRaw > err) err = dRaw;
+    }
+    return { curve, error: err, interiorError, endShift, worstSpan };
   }
 }
-/** A parametric curve in pieces (halving its parameter range) each of which one fit holds within tol. */
+/** A parametric curve in pieces (adaptively subdividing its parameter range) each of which one fit holds within tol. */
 function fitPieces(k: Curve3, tol: number, depth = 0, strict = false): Curve3[] {
-  if (k.kind !== 'param' || (!strict && depth >= 10)) return [k];
-  const fit = fitWith(k, 'fit', k.at(k.t0), k.at(k.t1), FIT_PIECES, strict);
+  if (k.kind !== 'param') return [k];
+  const p0 = k.at(k.t0), p1 = k.at(k.t1);
+  let fit = fitWith(k, 'fit', p0, p1, FIT_PIECES, strict, strict ? 'five-point' : 'fd');
   if (fit.error <= tol) return [k];
-  if (depth >= 10) throw new BrepError('GEOMETRY', `analytic Boolean: parametric edge fit did not meet the requested accuracy (t0=${k.t0}, t1=${k.t1}, depth=${depth}, achievedMM=${fit.error}, requestedMM=${tol})`);
-  const m = (k.t0 + k.t1) / 2;
+  if (depth >= FIT_MAX_DEPTH || (!strict && depth >= 10)) {
+    for (let ri = 0; ri < FIT_REFINEMENT_PIECES.length; ri++) {
+      const n = FIT_REFINEMENT_PIECES[ri];
+      const refined = fitWith(k, 'fit', p0, p1, n, strict, strict ? 'five-point' : 'catmull');
+      if (refined.error < fit.error) fit = refined;
+      if (fit.error <= tol) return [k];
+      const alt = fitWith(k, 'fit', p0, p1, n, strict, strict ? 'catmull' : 'fd');
+      if (alt.error < fit.error) fit = alt;
+      if (fit.error <= tol) return [k];
+    }
+    if (!strict) return [k];
+    throw new BrepError('GEOMETRY', `analytic Boolean: parametric edge fit did not meet the requested accuracy (t0=${k.t0}, t1=${k.t1}, depth=${depth}, achievedMM=${fit.error}, requestedMM=${tol})`);
+  }
+  const splitFrac = depth >= 6 ? Math.min(0.75, Math.max(0.25, (fit.worstSpan + 0.5) / FIT_PIECES)) : 0.5;
+  const m = k.t0 + (k.t1 - k.t0) * splitFrac;
   return [...fitPieces({ ...k, t1: m }, tol, depth + 1, strict), ...fitPieces({ ...k, t0: m }, tol, depth + 1, strict)];
 }
 
@@ -3527,13 +3636,24 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       for (const [a, b, c] of triangulatePinched(outer, holes, tol)) v += dot(pts[a], cross(pts[b], pts[c])) / 6;
       return flip ? -v : v;
     }
-    // ∫ x·n dA over the piece by Green's theorem in (U, V): only generators (dU = 0) contribute.
+    // ∫ x·n dA over the piece by Green's theorem in (U, V): ∮ F(U) dV for lines, arcs, and parametric curves.
     const cperpA = dot(s.c, s.e1), cperpB = dot(s.c, s.e2);
     const F = (U: number) => { const th = U / (s.s * s.r); return s.s * s.r * (cperpA * Math.sin(th) - cperpB * Math.cos(th)) + s.r * U; };
+    const G = (U: number) => { const th = U / (s.s * s.r); return s.r * s.r * (-cperpA * Math.cos(th) - cperpB * Math.sin(th)) + 0.5 * s.r * U * U; };
     let acc = 0;
     for (const ring of [region.outer, ...region.holes]) for (const g of ring) {
-      if (g.kind === 'line') acc += F(g.a[0]) * (g.b[1] - g.a[1]);
-      else if (g.kind === 'curve') acc += segIntegral(g, (x, dx) => F(x[0]) * dx[1]);
+      if (g.kind === 'line') {
+        const dv = g.b[1] - g.a[1];
+        if (dv === 0) continue;
+        const du = g.b[0] - g.a[0];
+        if (Math.abs(du) <= 1e-12 * Math.max(1, s.r)) acc += F(0.5 * (g.a[0] + g.b[0])) * dv;
+        else if (Math.abs(du) >= 1e-3 * s.r) acc += (dv / du) * (G(g.b[0]) - G(g.a[0]));
+        else {
+          for (let qi = 0; qi < 3; qi++) acc += F(g.a[0] + du * GL3_U[qi]) * dv * GL3_W[qi];
+        }
+      } else {
+        acc += segIntegral(g, (x, dx) => F(x[0]) * dx[1]);
+      }
     }
     return s.s * acc / 3;
   };
@@ -3587,7 +3707,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     bodies[best].cavities.push(c);
   }
   // Names: the piece's face name (numbered canonically by edge bbox centre, falling back to key on ties); edges by their two faces.
-  const edgeCurves = edges.map(e => e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined));
+  const edgeCurves = edges.map(e => e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined, vertexMergeTol));
   const pieceCenters: (P3 | undefined)[] = new Array(pieces.length);
   const centerAt = (pi: number): P3 => {
     let c = pieceCenters[pi];
