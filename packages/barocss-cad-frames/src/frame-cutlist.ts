@@ -155,3 +155,243 @@ export function cutListCsv(list: CutList): string {
   lines.push(['total', String(list.totals.quantity), '', '', n(list.totals.axisLength, 3), '', '', '', '', n(list.totals.mass / 1000, 6), ''].join(','));
   return lines.join('\n') + '\n';
 }
+
+export interface CutListMemberEntry {
+  readonly memberId: string;
+  readonly item: number;
+  readonly profileCode: string;
+  readonly mirrored: boolean;
+  readonly material: string;
+  readonly cutLengthMm: number;
+  readonly longPointMm: number;
+  readonly fromVolume: boolean;
+  readonly startCutKind: CutEnd['kind'];
+  readonly startMiterDeg: number | null;
+  readonly startBevelDeg: number | null;
+  readonly endCutKind: CutEnd['kind'];
+  readonly endMiterDeg: number | null;
+  readonly endBevelDeg: number | null;
+  readonly massKg: number;
+}
+
+export interface CutListBomEntry {
+  readonly item: number;
+  readonly profileCode: string;
+  readonly mirrored: boolean;
+  readonly quantity: number;
+  readonly memberIds: readonly string[];
+  readonly material: string;
+  readonly cutLengthMm: number;
+  readonly longPointMm: number;
+  readonly startCutKind: CutEnd['kind'];
+  readonly startMiterDeg: number | null;
+  readonly startBevelDeg: number | null;
+  readonly endCutKind: CutEnd['kind'];
+  readonly endMiterDeg: number | null;
+  readonly endBevelDeg: number | null;
+  readonly unitMassKg: number;
+  readonly totalMassKg: number;
+}
+
+export interface CutListJsonReport {
+  readonly format: 'barocss-frame-cutlist';
+  readonly version: 1;
+  readonly densityGcm3: number;
+  readonly material: string;
+  readonly members: readonly CutListMemberEntry[];
+  readonly bom: readonly CutListBomEntry[];
+  readonly totals: {
+    readonly uniqueProfiles: number;
+    readonly totalMembers: number;
+    readonly totalCutLengthMm: number;
+    readonly totalMassKg: number;
+  };
+}
+
+export interface CutListExportOptions {
+  /** Emit one row per individual member (`'per-member'`, default) or one grouped BOM row per unique cut (`'grouped'`). */
+  readonly mode?: 'per-member' | 'grouped';
+  /** Include pretty indentation in JSON output (default: `2`). */
+  readonly indent?: number;
+}
+
+const roundDec = (value: number, decimals: number): number => {
+  const factor = 10 ** decimals;
+  const rounded = Math.round(value * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+const roundNullableDec = (value: number | null, decimals: number): number | null =>
+  value === null ? null : roundDec(value, decimals);
+
+function csvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+/**
+ * Converts a `CutList` into a deterministic, machine-readable cut-list & BOM report
+ * containing per-member cut rows, grouped BOM rows, miter/bevel angles, and mass totals (kg).
+ */
+export function cutListToReport(list: CutList): CutListJsonReport {
+  const members: CutListMemberEntry[] = [];
+  const bom: CutListBomEntry[] = [];
+  const uniqueProfiles = new Set<string>();
+
+  for (const row of list.rows) {
+    uniqueProfiles.add(row.section);
+    const material = row.material ?? list.material ?? '';
+    const cutLengthMm = roundDec(row.axisLength, 3);
+    const longPointMm = roundDec(row.longPoint, 3);
+    const startEnd = row.ends[0];
+    const finishEnd = row.ends[1];
+    const startMiterDeg = roundNullableDec(startEnd.mitre, 3);
+    const startBevelDeg = roundNullableDec(startEnd.bevel, 3);
+    const endMiterDeg = roundNullableDec(finishEnd.mitre, 3);
+    const endBevelDeg = roundNullableDec(finishEnd.bevel, 3);
+    const unitMassKg = roundDec(row.mass / 1000, 6);
+    const totalMassKg = roundDec(row.totalMass / 1000, 6);
+
+    bom.push({
+      item: row.item,
+      profileCode: row.section,
+      mirrored: row.mirrored,
+      quantity: row.quantity,
+      memberIds: [...row.pieces],
+      material,
+      cutLengthMm,
+      longPointMm,
+      startCutKind: startEnd.kind,
+      startMiterDeg,
+      startBevelDeg,
+      endCutKind: finishEnd.kind,
+      endMiterDeg,
+      endBevelDeg,
+      unitMassKg,
+      totalMassKg,
+    });
+
+    for (const memberId of row.pieces) {
+      members.push({
+        memberId,
+        item: row.item,
+        profileCode: row.section,
+        mirrored: row.mirrored,
+        material,
+        cutLengthMm,
+        longPointMm,
+        fromVolume: row.fromVolume,
+        startCutKind: startEnd.kind,
+        startMiterDeg,
+        startBevelDeg,
+        endCutKind: finishEnd.kind,
+        endMiterDeg,
+        endBevelDeg,
+        massKg: unitMassKg,
+      });
+    }
+  }
+
+  return {
+    format: 'barocss-frame-cutlist',
+    version: 1,
+    densityGcm3: roundDec(list.density, 6),
+    material: list.material ?? '',
+    members,
+    bom,
+    totals: {
+      uniqueProfiles: uniqueProfiles.size,
+      totalMembers: list.totals.quantity,
+      totalCutLengthMm: roundDec(list.totals.axisLength, 3),
+      totalMassKg: roundDec(list.totals.mass / 1000, 6),
+    },
+  };
+}
+
+/**
+ * Exports a deterministic structured Cut-List JSON string (with per-member rows, grouped BOM, and totals).
+ */
+export function exportCutListJson(list: CutList, options: CutListExportOptions = {}): string {
+  const indent = options.indent ?? 2;
+  return `${JSON.stringify(cutListToReport(list), null, indent)}\n`;
+}
+
+/**
+ * Exports a deterministic RFC-4180 Cut-List CSV with explicit columns for member ID, profile code,
+ * cut length (mm), long point (mm), miter & bevel start/end angles (deg), mass (kg), and BOM totals.
+ */
+export function exportCutListCsv(list: CutList, options: CutListExportOptions = {}): string {
+  const mode = options.mode ?? 'per-member';
+  const report = cutListToReport(list);
+  const numStr = (v: number | null) => (v === null ? '' : String(v));
+  const lines: string[] = [
+    'item,member_id,profile_code,quantity,material,cut_length_mm,long_point_mm,start_cut,start_miter_deg,start_bevel_deg,end_cut,end_miter_deg,end_bevel_deg,unit_mass_kg,total_mass_kg',
+  ];
+
+  if (mode === 'grouped') {
+    for (const row of report.bom) {
+      lines.push(
+        [
+          String(row.item),
+          csvCell(row.memberIds.join(';')),
+          csvCell(row.profileCode),
+          String(row.quantity),
+          csvCell(row.material),
+          String(row.cutLengthMm),
+          String(row.longPointMm),
+          row.startCutKind,
+          numStr(row.startMiterDeg),
+          numStr(row.startBevelDeg),
+          row.endCutKind,
+          numStr(row.endMiterDeg),
+          numStr(row.endBevelDeg),
+          String(row.unitMassKg),
+          String(row.totalMassKg),
+        ].join(','),
+      );
+    }
+  } else {
+    for (const m of report.members) {
+      lines.push(
+        [
+          String(m.item),
+          csvCell(m.memberId),
+          csvCell(m.profileCode),
+          '1',
+          csvCell(m.material),
+          String(m.cutLengthMm),
+          String(m.longPointMm),
+          m.startCutKind,
+          numStr(m.startMiterDeg),
+          numStr(m.startBevelDeg),
+          m.endCutKind,
+          numStr(m.endMiterDeg),
+          numStr(m.endBevelDeg),
+          String(m.massKg),
+          String(m.massKg),
+        ].join(','),
+      );
+    }
+  }
+
+  lines.push(
+    [
+      'TOTAL',
+      '',
+      csvCell(`${report.totals.uniqueProfiles} profile(s)`),
+      String(report.totals.totalMembers),
+      csvCell(report.material),
+      String(report.totals.totalCutLengthMm),
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      String(report.totals.totalMassKg),
+    ].join(','),
+  );
+
+  return `${lines.join('\n')}\n`;
+}
