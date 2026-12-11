@@ -4,10 +4,10 @@
 import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
+import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { erodeSection } from '../features/section-offset.js';
 import { booleanCurveRegions, curveTolerance, regionMoments, segReverse, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
-import { faceGeometry } from '../brep/analytic-boolean.js';
+import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { revolveProfile, revolveMassProperties, type RevolveInput } from '../features/revolve.js';
@@ -24,7 +24,7 @@ import { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } 
 import { regionShellWithReport } from '../blend/region-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
 import { type MassProperties } from '../brep/solid-mass.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
@@ -667,6 +667,230 @@ export function brepBodies(b: Brep): Brep[] {
 }
 const renamed = (b: Brep, from: string, to: string) => transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(from).join(to));
 
+/** Signed radial bounds [minRho, maxRho] and axial bounds [minH, maxH] of a 2D section ring relative to a revolve axis. */
+function meridianRingBounds(
+  ring: readonly CurveSegment2[],
+  origin: XY,
+  dir: XY,
+  radial: XY,
+): { minH: number; maxH: number; minRho: number; maxRho: number } {
+  let minH = Infinity, maxH = -Infinity, minRho = Infinity, maxRho = -Infinity;
+  const take = (px: number, py: number) => {
+    const dx = px - origin[0], dy = py - origin[1];
+    const h = dx * dir[0] + dy * dir[1];
+    const r = dx * radial[0] + dy * radial[1];
+    if (h < minH) minH = h;
+    if (h > maxH) maxH = h;
+    if (r < minRho) minRho = r;
+    if (r > maxRho) maxRho = r;
+  };
+  for (let i = 0; i < ring.length; i++) {
+    const g = ring[i];
+    if (g.kind === 'line') {
+      take(g.a[0], g.a[1]);
+      take(g.b[0], g.b[1]);
+    } else if (g.kind === 'arc') {
+      const steps = Math.max(8, Math.ceil((Math.abs(g.sweep) / (Math.PI / 8))));
+      for (let k = 0; k <= steps; k++) {
+        const a = g.t0 + (g.sweep * k) / steps;
+        take(g.c[0] + g.r * Math.cos(a), g.c[1] + g.r * Math.sin(a));
+      }
+    }
+  }
+  return { minH, maxH, minRho, maxRho };
+}
+
+/** Local half-slab box trimming a partial-turn revolved cavity back by perpendicular wall thickness `t` from one meridian end cap. */
+function makeMeridianEndTrimBox(
+  origin: Point,
+  D: Point,
+  R: Point,
+  N: Point,
+  hMin: number,
+  hMax: number,
+  rMax: number,
+  t: number,
+  outwardExtent: number,
+  margin: number,
+  id: string,
+): Brep {
+  const rh = dot(cross(D, R), N) >= 0;
+  const yAxis = rh ? R : scale(R, -1);
+  const y0 = rh ? 0 : -(rMax + margin);
+  const y1 = rh ? rMax + margin : 0;
+  const prism = prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [hMin - margin, y0] },
+      { kind: 'line', start: [hMax + margin, y0] },
+      { kind: 'line', start: [hMax + margin, y1] },
+      { kind: 'line', start: [hMin - margin, y1] },
+    ],
+    from: -t,
+    height: t + outwardExtent,
+    tag: id,
+  });
+  return transformBrep(brepFromPrismatic(prism, { id }), {
+    matrix: [
+      D[0], yAxis[0], N[0],
+      D[1], yAxis[1], N[1],
+      D[2], yAxis[2], N[2],
+    ],
+    offset: origin,
+  });
+}
+
+/**
+ * Off-axis partial-turn revolved body (`0 < angle < 360`, lines/arcs/holes) hollowed:
+ * the meridian cross-section is eroded by `t` (pushing any opened revolved side walls outward),
+ * revolved over the angular sweep (extended past opened `start`/`end` meridian caps), and trimmed
+ * back by exact perpendicular planar slabs of thickness `t` at closed `start`/`end` caps.
+ */
+function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: string[], at: string, fail: Tools['fail']): Part | null {
+  const id = input.id!;
+  const ring = sectionRing(input.profile, input.sideTags);
+  const holeRings = (input.holes ?? []).map((h, i) => sectionRing(h, input.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+  const tol = curveTolerance([ring, ...holeRings]);
+  const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
+  const d0: XY = [dx / dl, dy / dl], A = input.axis.origin, s0: XY = [-d0[1], d0[0]];
+  const sideSign = Math.sign(ring.reduce((acc, g) => {
+    const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)];
+    return acc + (p[0] - A[0]) * s0[0] + (p[1] - A[1]) * s0[1];
+  }, 0)) || 1;
+  // Match revolve.ts orientation: D, S keep rho > 0 while turning toward +Z.
+  const D2: XY = sideSign > 0 ? d0 : [-d0[0], -d0[1]];
+  const S2: XY = sideSign > 0 ? s0 : [-s0[0], -s0[1]];
+  const outerBounds = meridianRingBounds(ring, A, D2, S2);
+  // Axis-touching partial-turn profiles (e.g. half-capsule poles) remain on the full-turn refusal path.
+  if (!(outerBounds.minRho > tol)) return null;
+
+  const sideTags = new Set<string>([...ring, ...holeRings.flat()].map(g => g.tag!));
+  const startName = `${id}.start`, endName = `${id}.end`;
+  let openStart = false, openEnd = false;
+  const openSideTags = new Set<string>();
+  for (const n of open) {
+    if (n === startName) { openStart = true; continue; }
+    if (n === endName) { openEnd = true; continue; }
+    const tag = n.startsWith(id + '.') ? n.slice(id.length + 1).replace(/#\d+$/, '') : '';
+    if (sideTags.has(tag)) { openSideTags.add(tag); continue; }
+    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName, ...[...sideTags].map(x => `${id}.${x}`)].slice(0, 12).join(', ')}`);
+  }
+
+  const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
+  const orient = (r: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: r, holes: [] }]) < 0 ? [...r].reverse().map(segReverse) : [...r];
+  const baseRegions: CurveRegion2[] = holeRings.length
+    ? booleanCurveRegions([orient(ring)], holeRings.map(orient), 'difference', tol)
+    : [{ outer: orient(ring), holes: [] }];
+
+  let inner: CurveRegion2[] = [];
+  try { inner = erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol); }
+  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+
+  // Clip eroded hollow strictly to the profile half-plane (rho >= tol) so opened inner-radius walls never cross the axis.
+  if (!inner.length || area(inner) <= tol * tol) {
+    fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
+      diagnosticCode: 'SHELL_NO_HOLLOW',
+      measured: t,
+      unit: 'mm',
+      recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+    });
+  }
+  const innerAllBounds = inner.map(r => meridianRingBounds(r.outer, A, D2, S2));
+  const innerMinRho = Math.min(...innerAllBounds.map(b => b.minRho));
+  const innerMaxRho = Math.max(...innerAllBounds.map(b => b.maxRho));
+  const innerMinH = Math.min(...innerAllBounds.map(b => b.minH));
+  const innerMaxH = Math.max(...innerAllBounds.map(b => b.maxH));
+  if (!(innerMinRho > tol)) {
+    // Clamp inward protrusion if an opened inner wall reached or crossed the revolve axis.
+    const L = 4 * Math.max(1, outerBounds.maxRho, Math.abs(outerBounds.minH), Math.abs(outerBounds.maxH));
+    const at2 = (h: number, r: number): XY => [A[0] + h * D2[0] + r * S2[0], A[1] + h * D2[1] + r * S2[1]];
+    const safeMin = Math.max(tol * 10, outerBounds.minRho * 0.25);
+    const corners = [at2(-L, safeMin), at2(L, safeMin), at2(L, L), at2(-L, L)];
+    const safePlane: CurveSegment2[] = corners.map((p, k) => ({ kind: 'line', a: p, b: corners[(k + 1) % 4] }));
+    inner = booleanCurveRegions(ringsOfRegions(inner), [orient(safePlane)], 'intersection', tol);
+    if (!inner.length || area(inner) <= tol * tol) {
+      fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
+        diagnosticCode: 'SHELL_NO_HOLLOW',
+        measured: t,
+        unit: 'mm',
+        recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+      });
+    }
+  }
+
+  const theta = input.angle;
+  const startDeg = input.startAngle ?? 0;
+  const padDeg = Math.min(6, (360 - theta) / 3);
+  const hollowStartDeg = openStart ? startDeg - padDeg : startDeg;
+  const hollowEndDeg = openEnd ? startDeg + theta + padDeg : startDeg + theta;
+  const hollowSweepDeg = hollowEndDeg - hollowStartDeg;
+
+  const pieces = inner.map((r, k): RevolveInput => ({
+    id: `${at}_in${k}`,
+    profile: profileOfRing(r.outer),
+    ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}),
+    axis: input.axis,
+    startAngle: hollowStartDeg,
+    angle: hollowSweepDeg,
+  }));
+  let hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
+
+  // Trim closed meridian end caps back by exact perpendicular wall thickness `t`.
+  if (!openStart || !openEnd) {
+    const A0: Point = [A[0], A[1], 0];
+    const D3: Point = [D2[0], D2[1], 0];
+    const S3: Point = [S2[0], S2[1], 0];
+    const Z3: Point = [0, 0, 1];
+    const startPhi = (startDeg * Math.PI) / 180;
+    const endPhi = ((startDeg + theta) * Math.PI) / 180;
+    const margin = Math.max(2, t * 2, (outerBounds.maxRho - outerBounds.minRho) * 0.25);
+    const gapDeg = 360 - theta;
+    const safeMinR = Math.max(tol * 10, Math.min(outerBounds.minRho, innerMinRho));
+    const maxSafeOut = theta > 180
+      ? Math.max(tol * 100, Math.min(t + 1, 0.25 * safeMinR * Math.sin((Math.min(85, gapDeg) * Math.PI) / 180)))
+      : t + 1;
+    const hMin = Math.min(outerBounds.minH, innerMinH);
+    const hMax = Math.max(outerBounds.maxH, innerMaxH);
+    const rMax = Math.max(outerBounds.maxRho, innerMaxRho);
+    if (!openStart) {
+      const R_start = add(scale(S3, Math.cos(startPhi)), scale(Z3, Math.sin(startPhi)));
+      const N_start = scale(add(scale(S3, -Math.sin(startPhi)), scale(Z3, Math.cos(startPhi))), -1);
+      const trimStart = makeMeridianEndTrimBox(A0, D3, R_start, N_start, hMin, hMax, rMax, t, maxSafeOut, margin, `${at}_trim_s`);
+      hollow = booleanAnalytic(hollow, trimStart, 'difference', { id: `${at}_hs` });
+    }
+    if (!openEnd && hollow.bodies.length) {
+      const R_end = add(scale(S3, Math.cos(endPhi)), scale(Z3, Math.sin(endPhi)));
+      const N_end = add(scale(S3, -Math.sin(endPhi)), scale(Z3, Math.cos(endPhi)));
+      const trimEnd = makeMeridianEndTrimBox(A0, D3, R_end, N_end, hMin, hMax, rMax, t, maxSafeOut, margin, `${at}_trim_e`);
+      hollow = booleanAnalytic(hollow, trimEnd, 'difference', { id: `${at}_he` });
+    }
+    if (!hollow.bodies.length) {
+      fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
+        diagnosticCode: 'SHELL_NO_HOLLOW',
+        measured: t,
+        unit: 'mm',
+        recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+      });
+    }
+  }
+
+  if (open.length === 0) {
+    return { solid: { kind: 'brep', brep: withCavities(brepOf(part, 'target'), hollow, { family: 'shell', id: at }) } };
+  }
+  const solid: Solid = boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at);
+  if (openStart && openEnd && openSideTags.size === 0) {
+    const insidePieces = inner.map((r, k): RevolveInput => ({
+      id: `${at}_m${k}`,
+      profile: profileOfRing(r.outer),
+      ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}),
+      axis: input.axis,
+      startAngle: startDeg,
+      angle: theta,
+    }));
+    return { solid, mass: d => massLess(revolveMassProperties(input, d), insidePieces.map(pc => revolveMassProperties(pc, d))) };
+  }
+  return { solid };
+}
+
 /**
  * A body turned a full turn, hollowed: every point's nearest wall lies in its own meridian plane, so
  * the hollow is the meridian section (with its mirror across the axis) eroded, turned again — exact,
@@ -678,6 +902,8 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
       const fallback = tryShellGeneral(part, t, open, at, fail);
       if (fallback) return { solid: fallback.solid, ...(fallback.shellOffset ? { shellOffset: fallback.shellOffset } : {}) };
     }
+    const partial = shellPartialRevolved(part, input, t, open, at, fail);
+    if (partial) return partial;
     fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
   }
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
