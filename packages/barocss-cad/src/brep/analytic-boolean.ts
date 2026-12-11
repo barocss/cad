@@ -22,7 +22,7 @@
 import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
+import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, mergeBreps, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
 import { transformBrep } from './brep-transform.js';
 import { coincidentShellVertexIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -379,7 +379,7 @@ function memo(g: (x: number) => XY): (x: number) => XY {
 // One direct-mapped cache shared by every curve's analytic domain map (a pure function of the parameter): a slot holds
 // the curve's id, the parameter and the point. A fixed size, unlike a Map a curve, so a long Boolean keeps no millions
 // of entries alive; a slot taken by another (curve, parameter) only costs a recomputation of the same value.
-const CACHE_BITS = 16, cacheX = new Float64Array(1 << CACHE_BITS), cacheId = new Int32Array(1 << CACHE_BITS), cacheP: (XY | undefined)[] = new Array(1 << CACHE_BITS);
+const CACHE_BITS = 18, cacheX = new Float64Array(1 << CACHE_BITS), cacheId = new Int32Array(1 << CACHE_BITS), cacheP: (XY | undefined)[] = new Array(1 << CACHE_BITS);
 const bitsF = new Float64Array(1), bitsU = new Uint32Array(bitsF.buffer);
 let cacheNext = 0;
 /** g remembered in the shared cache (g pure: a recomputation gives the same point). */
@@ -2126,6 +2126,81 @@ export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOper
   const brep = analyticBoolean(a, b, operation, options, true, trace);
   const receipt = trace.results.get(brep);
   return attachBooleanLineage(brep, a, b, options.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
+}
+
+/**
+ * Co-located multi-tool Boolean batching (#3382): partitions `tools` into conflict-free batches whose padded
+ * 3D AABBs are pairwise disjoint, merges each disjoint batch into one multi-body tool via `mergeBreps`, and
+ * executes one `booleanAnalytic` per batch instead of rebuilding & fingerprinting the growing solid per tool.
+ * Automatically falls back to sequential per-tool execution if a combined batch hits a `BrepError`.
+ */
+export function booleanAnalyticBatch(
+  target: Brep,
+  tools: readonly Brep[],
+  operation: 'union' | 'difference',
+  options: AnalyticOptions = {},
+): Brep {
+  if (!tools.length) return target;
+  if (tools.length === 1) return booleanAnalytic(target, tools[0], operation, options);
+  const pad = 1e-3;
+  const n = tools.length;
+  const boxes = new Float64Array(6 * n);
+  for (let i = 0; i < n; i++) {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    const verts = tools[i].vertices;
+    for (let k = 0; k < verts.length; k++) {
+      const p = verts[k].point;
+      if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+      if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+      if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
+    }
+    const b = i * 6;
+    boxes[b] = x0 - pad; boxes[b + 1] = y0 - pad; boxes[b + 2] = z0 - pad;
+    boxes[b + 3] = x1 + pad; boxes[b + 4] = y1 + pad; boxes[b + 5] = z1 + pad;
+  }
+  // Greedy coloring over 3D AABB overlap graph -> minimal conflict-free disjoint tool batches.
+  const batches: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const bi = i * 6;
+    const ax0 = boxes[bi], ay0 = boxes[bi + 1], az0 = boxes[bi + 2];
+    const ax1 = boxes[bi + 3], ay1 = boxes[bi + 4], az1 = boxes[bi + 5];
+    let placed = false;
+    for (let g = 0; g < batches.length; g++) {
+      const group = batches[g];
+      let overlaps = false;
+      for (let j = 0; j < group.length; j++) {
+        const bj = group[j] * 6;
+        if (ax0 <= boxes[bj + 3] && ax1 >= boxes[bj]
+          && ay0 <= boxes[bj + 4] && ay1 >= boxes[bj + 1]
+          && az0 <= boxes[bj + 5] && az1 >= boxes[bj + 2]) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) { group.push(i); placed = true; break; }
+    }
+    if (!placed) batches.push([i]);
+  }
+  const baseId = options.id ?? `analytic-${operation}-batch`;
+  let acc = target;
+  for (let g = 0; g < batches.length; g++) {
+    const group = batches[g];
+    const stepId = g === batches.length - 1 ? baseId : `${baseId}_b${g}`;
+    if (group.length === 1) {
+      acc = booleanAnalytic(acc, tools[group[0]], operation, { ...options, id: stepId });
+      continue;
+    }
+    try {
+      const merged = mergeBreps(group.map(idx => tools[idx]), { family: 'analytic-boolean', id: `${stepId}_tools` });
+      acc = booleanAnalytic(acc, merged, operation, { ...options, id: stepId });
+    } catch (cause) {
+      if (!(cause instanceof BrepError)) throw cause;
+      for (let j = 0; j < group.length; j++) {
+        acc = booleanAnalytic(acc, tools[group[j]], operation, { ...options, id: j === group.length - 1 ? stepId : `${stepId}_${j}` });
+      }
+    }
+  }
+  return acc;
 }
 type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode };
 /**

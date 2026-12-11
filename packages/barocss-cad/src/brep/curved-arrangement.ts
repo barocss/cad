@@ -1032,60 +1032,97 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
   const pieces: Piece[] = [];
   for (const { polygon, ring } of rings) for (const seg of ring) for (const h of halves(seg)) pieces.push({ seg: h, polygon });
   const eps = tolerance ?? curveTolerance(rings.map(r => r.ring));
-  // Vertices with a tolerance grid (integer cell keys avoid string allocations in hot lookups).
-  const points: XY[] = [], grid = new Map<number, number[]>(), fallbackGrid = new Map<string, number[]>(), cell = eps * 64;
+  // Vertices with a tolerance grid: pure 31-bit SMI keys in the common ±16384 range and inline single-vertex
+  // values (>= 0) avoid HeapNumber + single-element Array allocations in hot lookups; multi-vertex cells spill
+  // into `overflow` indexed by `-(raw + 1)`.
+  const points: XY[] = [];
+  const smiGrid = new Map<number, number>();
+  const bigGrid = new Map<number, number>();
+  const fallbackGrid = new Map<string, number>();
+  const overflow: number[][] = [];
+  const cell = eps * 64;
+  const SMI_BIAS = 16384;
   const GRID_BIAS = 33554432, GRID_STRIDE = 67108864;
   const inIntGrid = (cx: number, cy: number) => cx >= -GRID_BIAS && cx < GRID_BIAS && cy >= -GRID_BIAS && cy < GRID_BIAS;
+  const findInCell = (raw: number | undefined, px: number, py: number): number => {
+    if (raw === undefined) return -1;
+    if (raw >= 0) {
+      const q = points[raw];
+      return hypotWithin(q[0] - px, q[1] - py, eps) ? raw : -1;
+    }
+    const g = overflow[-raw - 1];
+    for (let k = 0; k < g.length; k++) {
+      const v = g[k], q = points[v];
+      if (hypotWithin(q[0] - px, q[1] - py, eps)) return v;
+    }
+    return -1;
+  };
+  const insertSmi = (key: number, v: number): void => {
+    const prev = smiGrid.get(key);
+    if (prev === undefined) { smiGrid.set(key, v); return; }
+    if (prev >= 0) { smiGrid.set(key, -(overflow.length + 1)); overflow.push([prev, v]); }
+    else overflow[-prev - 1].push(v);
+  };
+  const insertBig = (key: number, v: number): void => {
+    const prev = bigGrid.get(key);
+    if (prev === undefined) { bigGrid.set(key, v); return; }
+    if (prev >= 0) { bigGrid.set(key, -(overflow.length + 1)); overflow.push([prev, v]); }
+    else overflow[-prev - 1].push(v);
+  };
+  const insertFallback = (key: string, v: number): void => {
+    const prev = fallbackGrid.get(key);
+    if (prev === undefined) { fallbackGrid.set(key, v); return; }
+    if (prev >= 0) { fallbackGrid.set(key, -(overflow.length + 1)); overflow.push([prev, v]); }
+    else overflow[-prev - 1].push(v);
+  };
   const vid = (p: XY) => {
     // (Neighbour cells only where p lies within 2 eps of their side: a cell is 64 eps wide, the rest hold no point within
     // eps. The same first point as a look at all nine.)
     const px = p[0], py = p[1], gx = Math.floor(px / cell), gy = Math.floor(py / cell), r = 2 * eps;
     const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0, y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -GRID_BIAS && gx < GRID_BIAS && gy >= -GRID_BIAS && gy < GRID_BIAS) {
-      const key = (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS);
-      const g = grid.get(key);
-      if (g) {
-        for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-          if (hypotWithin(dx, dy, eps)) return v;
-        }
-        const v = points.length; points.push(p); g.push(v); return v;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -SMI_BIAS && gx < SMI_BIAS && gy >= -SMI_BIAS && gy < SMI_BIAS) {
+      const key = ((gx + SMI_BIAS) << 15) | (gy + SMI_BIAS);
+      const raw = smiGrid.get(key);
+      if (raw !== undefined) {
+        const hit = findInCell(raw, px, py);
+        if (hit >= 0) return hit;
+        const v = points.length; points.push(p);
+        if (raw >= 0) { smiGrid.set(key, -(overflow.length + 1)); overflow.push([raw, v]); }
+        else overflow[-raw - 1].push(v);
+        return v;
       }
-      const v = points.length; points.push(p); grid.set(key, [v]); return v;
+      const v = points.length; points.push(p); smiGrid.set(key, v); return v;
     }
-    if (gx + x0 >= -GRID_BIAS && gx + x1 < GRID_BIAS && gy + y0 >= -GRID_BIAS && gy + y1 < GRID_BIAS) {
+    if (gx + x0 >= -SMI_BIAS && gx + x1 < SMI_BIAS && gy + y0 >= -SMI_BIAS && gy + y1 < SMI_BIAS) {
       for (let i = x0; i <= x1; i++) {
-        const base = (gx + i + GRID_BIAS) * GRID_STRIDE + gy + GRID_BIAS;
+        const bx = (gx + i + SMI_BIAS) << 15;
         for (let j = y0; j <= y1; j++) {
-          const g = grid.get(base + j);
-          if (g) for (let k = 0; k < g.length; k++) {
-            const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-            if (hypotWithin(dx, dy, eps)) return v;
-          }
+          const hit = findInCell(smiGrid.get(bx | (gy + j + SMI_BIAS)), px, py);
+          if (hit >= 0) return hit;
         }
       }
       const v = points.length; points.push(p);
-      const key = (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS);
-      const g = grid.get(key); if (g) g.push(v); else grid.set(key, [v]);
+      insertSmi(((gx + SMI_BIAS) << 15) | (gy + SMI_BIAS), v);
       return v;
     }
     for (let i = x0; i <= x1; i++) {
       const cx = gx + i;
       for (let j = y0; j <= y1; j++) {
         const cy = gy + j;
-        const g = inIntGrid(cx, cy) ? grid.get((cx + GRID_BIAS) * GRID_STRIDE + (cy + GRID_BIAS)) : fallbackGrid.get(cx + ',' + cy);
-        if (g) for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = points[v], dx = q[0] - px, dy = q[1] - py;
-          if (hypotWithin(dx, dy, eps)) return v;
-        }
+        const raw = (cx >= -SMI_BIAS && cx < SMI_BIAS && cy >= -SMI_BIAS && cy < SMI_BIAS)
+          ? smiGrid.get(((cx + SMI_BIAS) << 15) | (cy + SMI_BIAS))
+          : inIntGrid(cx, cy) ? bigGrid.get((cx + GRID_BIAS) * GRID_STRIDE + (cy + GRID_BIAS)) : fallbackGrid.get(cx + ',' + cy);
+        const hit = findInCell(raw, px, py);
+        if (hit >= 0) return hit;
       }
     }
     const v = points.length; points.push(p);
-    if (inIntGrid(gx, gy)) {
-      const key = (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS);
-      const g = grid.get(key); if (g) g.push(v); else grid.set(key, [v]);
+    if (gx >= -SMI_BIAS && gx < SMI_BIAS && gy >= -SMI_BIAS && gy < SMI_BIAS) {
+      insertSmi(((gx + SMI_BIAS) << 15) | (gy + SMI_BIAS), v);
+    } else if (inIntGrid(gx, gy)) {
+      insertBig((gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS), v);
     } else {
-      const k = gx + ',' + gy, g = fallbackGrid.get(k); if (g) g.push(v); else fallbackGrid.set(k, [v]);
+      insertFallback(gx + ',' + gy, v);
     }
     return v;
   };
@@ -1371,6 +1408,80 @@ export function curveArrangementVertices(rings: readonly (readonly CurveSegment2
   return rings.length ? arrange(rings.map(ring => ({ polygon: 0, ring })), tolerance).points : [];
 }
 
+const BVH2_LEAF_SIZE = 8;
+const BVH2_STACK = new Int32Array(128);
+
+interface CycleBvh2D {
+  readonly order: Int32Array;
+  readonly nodeBox: Float64Array;
+  readonly nodeMinRank: Int32Array;
+  readonly nodeLeft: Int32Array;
+  readonly nodeRight: Int32Array;
+}
+
+/**
+ * Flat 2D bounding-volume hierarchy over `m` boxes ordered by ascending rank `0..m-1`.
+ * Each internal/leaf node tracks `minRank`, so point queries visit lowest-rank subtrees first
+ * and prune any branch whose `minRank >= bestRank` — guaranteeing the exact same minimum-rank
+ * match as an ascending linear scan in O(log M) time.
+ */
+function buildCycleBvh2D(boxes: Float64Array, m: number): CycleBvh2D {
+  const order = new Int32Array(m);
+  for (let i = 0; i < m; i++) order[i] = i;
+  const maxNodes = Math.max(1, 2 * m);
+  const nodeBox = new Float64Array(4 * maxNodes);
+  const nodeMinRank = new Int32Array(maxNodes);
+  const nodeLeft = new Int32Array(maxNodes);
+  const nodeRight = new Int32Array(maxNodes);
+  let nodeCount = 0;
+
+  const build = (start: number, end: number): number => {
+    const ni = nodeCount++;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    let cx0 = Infinity, cy0 = Infinity, cx1 = -Infinity, cy1 = -Infinity;
+    let minRank = 0x7fffffff;
+    for (let i = start; i < end; i++) {
+      const idx = order[i], b = idx * 4;
+      const bx0 = boxes[b], by0 = boxes[b + 1], bx1 = boxes[b + 2], by1 = boxes[b + 3];
+      if (bx0 < x0) x0 = bx0;
+      if (by0 < y0) y0 = by0;
+      if (bx1 > x1) x1 = bx1;
+      if (by1 > y1) y1 = by1;
+      const cx = (bx0 + bx1) * 0.5, cy = (by0 + by1) * 0.5;
+      if (cx < cx0) cx0 = cx;
+      if (cx > cx1) cx1 = cx;
+      if (cy < cy0) cy0 = cy;
+      if (cy > cy1) cy1 = cy;
+      if (idx < minRank) minRank = idx;
+    }
+    const nb = ni * 4;
+    nodeBox[nb] = x0; nodeBox[nb + 1] = y0; nodeBox[nb + 2] = x1; nodeBox[nb + 3] = y1;
+    nodeMinRank[ni] = minRank;
+    if (end - start <= BVH2_LEAF_SIZE) {
+      nodeLeft[ni] = -(start + 1);
+      nodeRight[ni] = end;
+      return ni;
+    }
+    const useX = (cx1 - cx0) >= (cy1 - cy0);
+    const split = useX ? (cx0 + cx1) * 0.5 : (cy0 + cy1) * 0.5;
+    let lo = start, hi = end - 1;
+    while (lo <= hi) {
+      const b = order[lo] * 4;
+      const c = useX ? (boxes[b] + boxes[b + 2]) * 0.5 : (boxes[b + 1] + boxes[b + 3]) * 0.5;
+      if (c < split) { lo++; }
+      else { const tmp = order[lo]; order[lo] = order[hi]; order[hi] = tmp; hi--; }
+    }
+    const mid = (lo > start && lo < end) ? lo : (start + end) >> 1;
+    const left = build(start, mid);
+    const right = build(mid, end);
+    nodeLeft[ni] = left;
+    nodeRight[ni] = right;
+    return ni;
+  };
+  build(0, m);
+  return { order, nodeBox, nodeMinRank, nodeLeft, nodeRight };
+}
+
 function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
   const { points, edges, half, cycles, segOfHalf } = arr;
   // Each edge's signed area is computed once; the reverse half-edge contributes its exact negation.
@@ -1404,37 +1515,100 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
     posCycles.sort((a, b) => areas[a] - areas[b]);
     const posBoxes = new Array<readonly [number, number, number, number] | undefined>(cycles.length);
     const posPolys = new Array<{ poly: XY[]; box: readonly [number, number, number, number] } | undefined>(cycles.length);
-    for (let i = 0; i < cycles.length; i++) {
-      if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
-      const p = points[half[cycles[i][0]].from], mine = cycleComp[i];
-      let best = -1;
-      for (let pi = 0; pi < posCycles.length; pi++) {
-        const k = posCycles[pi];
-        if (cycleComp[k] === mine) continue;
-        let cb = posBoxes[k];
-        if (!cb) {
-          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-          const ck = cycles[k];
-          for (let j = 0; j < ck.length; j++) {
-            boxInto(edges[half[ck[j]].edge].seg, boxS);
-            if (boxS[0] < x0) x0 = boxS[0];
-            if (boxS[1] < y0) y0 = boxS[1];
-            if (boxS[2] > x1) x1 = boxS[2];
-            if (boxS[3] > y1) y1 = boxS[3];
-          }
-          cb = [x0, y0, x1, y1];
-          posBoxes[k] = cb;
+    const boxOfPos = (k: number): readonly [number, number, number, number] => {
+      let cb = posBoxes[k];
+      if (!cb) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        const ck = cycles[k];
+        for (let j = 0; j < ck.length; j++) {
+          boxInto(edges[half[ck[j]].edge].seg, boxS);
+          if (boxS[0] < x0) x0 = boxS[0];
+          if (boxS[1] < y0) y0 = boxS[1];
+          if (boxS[2] > x1) x1 = boxS[2];
+          if (boxS[3] > y1) y1 = boxS[3];
         }
-        if (pointOutsidePolyBox(p, cb)) continue;
-        let sp = posPolys[k];
-        if (!sp) {
-          const poly = sampleRing(cycles[k].map(segOfHalf));
-          sp = { poly, box: polyBox(poly) };
-          posPolys[k] = sp;
-        }
-        if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { best = k; break; }
+        cb = [x0, y0, x1, y1];
+        posBoxes[k] = cb;
       }
-      faceOfCycle[i] = best;
+      return cb;
+    };
+    if (posCycles.length >= 16) {
+      const m = posCycles.length;
+      const flatBoxes = new Float64Array(4 * m);
+      for (let pi = 0; pi < m; pi++) {
+        const cb = boxOfPos(posCycles[pi]), b = pi * 4;
+        flatBoxes[b] = cb[0] - 1e-12 * (1 + Math.abs(cb[0]));
+        flatBoxes[b + 1] = cb[1];
+        flatBoxes[b + 2] = cb[2] + 1e-12 * (1 + Math.abs(cb[2]));
+        flatBoxes[b + 3] = cb[3];
+      }
+      const bvh = buildCycleBvh2D(flatBoxes, m);
+      const { order, nodeBox, nodeMinRank, nodeLeft, nodeRight } = bvh;
+      for (let i = 0; i < cycles.length; i++) {
+        if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
+        const p = points[half[cycles[i][0]].from], px = p[0], py = p[1], mine = cycleComp[i];
+        let bestRank = m, best = -1;
+        let sp = 1;
+        BVH2_STACK[0] = 0;
+        while (sp > 0) {
+          const ni = BVH2_STACK[--sp];
+          if (nodeMinRank[ni] >= bestRank) continue;
+          const nb = ni * 4;
+          if (py < nodeBox[nb + 1] || py >= nodeBox[nb + 3] || px < nodeBox[nb] || px > nodeBox[nb + 2]) continue;
+          const left = nodeLeft[ni];
+          if (left < 0) {
+            const start = -left - 1, end = nodeRight[ni];
+            for (let oi = start; oi < end; oi++) {
+              const rank = order[oi];
+              if (rank >= bestRank) continue;
+              const k = posCycles[rank];
+              if (cycleComp[k] === mine) continue;
+              const fb = rank * 4;
+              if (py < flatBoxes[fb + 1] || py >= flatBoxes[fb + 3] || px < flatBoxes[fb] || px > flatBoxes[fb + 2]) continue;
+              let polyEntry = posPolys[k];
+              if (!polyEntry) {
+                const poly = sampleRing(cycles[k].map(segOfHalf));
+                polyEntry = { poly, box: polyBox(poly) };
+                posPolys[k] = polyEntry;
+              }
+              if (!pointOutsidePolyBox(p, polyEntry.box) && pointInPolygon(p, polyEntry.poly)) {
+                bestRank = rank;
+                best = k;
+              }
+            }
+          } else {
+            const right = nodeRight[ni];
+            if (nodeMinRank[left] <= nodeMinRank[right]) {
+              BVH2_STACK[sp++] = right;
+              BVH2_STACK[sp++] = left;
+            } else {
+              BVH2_STACK[sp++] = left;
+              BVH2_STACK[sp++] = right;
+            }
+          }
+        }
+        faceOfCycle[i] = best;
+      }
+    } else {
+      for (let i = 0; i < cycles.length; i++) {
+        if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
+        const p = points[half[cycles[i][0]].from], mine = cycleComp[i];
+        let best = -1;
+        for (let pi = 0; pi < posCycles.length; pi++) {
+          const k = posCycles[pi];
+          if (cycleComp[k] === mine) continue;
+          const cb = boxOfPos(k);
+          if (pointOutsidePolyBox(p, cb)) continue;
+          let sp = posPolys[k];
+          if (!sp) {
+            const poly = sampleRing(cycles[k].map(segOfHalf));
+            sp = { poly, box: polyBox(poly) };
+            posPolys[k] = sp;
+          }
+          if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { best = k; break; }
+        }
+        faceOfCycle[i] = best;
+      }
     }
   } else {
     for (let i = 0; i < cycles.length; i++) faceOfCycle[i] = i;
@@ -1544,35 +1718,91 @@ export function booleanCurveRegions(a: readonly (readonly CurveSegment2[])[], b:
   if (holes.length) {
     // Ascending area order (stable on ties) guarantees first enclosing outer is the minimum-area match.
     const outerOrder = outers.map((_, i) => i).sort((x, y) => outers[x].area - outers[y].area);
-    for (let hi = 0; hi < holes.length; hi++) {
-      const hole = holes[hi];
-      const mid = segAt(hole[0], 0.5), p0 = segStart(hole[0]);
-      let probe: XY[] | null = null;
-      let best = -1;
-      for (let oi = 0; oi < outerOrder.length; oi++) {
-        const k = outerOrder[oi], o = outers[k];
+    const checkOuter = (k: number, mid: XY, p0: XY, hole: CurveSegment2[], getProbe: () => XY[]): boolean => {
+      const o = outers[k];
+      let sp = o.sampled;
+      if (!sp) {
+        const poly = sampleRing(o.outer);
+        sp = { poly, box: polyBox(poly) };
+        o.sampled = sp;
+      }
+      if (pointOutsidePolyBox(mid, sp.box) || !pointInPolygon(mid, sp.poly)) return false;
+      // Fast path: p0 === sampleRing(hole)[0]; avoid sampling the full hole unless p0 misses.
+      if (!pointOutsidePolyBox(p0, sp.box) && pointInPolygon(p0, sp.poly)) return true;
+      const probe = getProbe();
+      for (let pi = 0; pi < probe.length; pi++) {
+        const p = probe[pi];
+        if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) return true;
+      }
+      return false;
+    };
+    if (outerOrder.length >= 16 && holes.length >= 16) {
+      const m = outerOrder.length;
+      const flatBoxes = new Float64Array(4 * m);
+      for (let oi = 0; oi < m; oi++) {
+        const o = outers[outerOrder[oi]];
         const rb = o.rbox ?? (o.rbox = ringBox(o.outer));
-        if (pointOutsidePolyBox(mid, rb)) continue;
-        let sp = o.sampled;
-        if (!sp) {
-          const poly = sampleRing(o.outer);
-          sp = { poly, box: polyBox(poly) };
-          o.sampled = sp;
-        }
-        if (pointOutsidePolyBox(mid, sp.box) || !pointInPolygon(mid, sp.poly)) continue;
-        // Fast path: p0 === sampleRing(hole)[0]; avoid sampling the full hole unless p0 misses.
-        let hit = !pointOutsidePolyBox(p0, sp.box) && pointInPolygon(p0, sp.poly);
-        if (!hit) {
-          if (!probe) probe = sampleRing(hole);
-          for (let pi = 0; pi < probe.length; pi++) {
-            const p = probe[pi];
-            if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { hit = true; break; }
+        const b = oi * 4;
+        flatBoxes[b] = rb[0] - 1e-12 * (1 + Math.abs(rb[0]));
+        flatBoxes[b + 1] = rb[1];
+        flatBoxes[b + 2] = rb[2] + 1e-12 * (1 + Math.abs(rb[2]));
+        flatBoxes[b + 3] = rb[3];
+      }
+      const bvh = buildCycleBvh2D(flatBoxes, m);
+      const { order, nodeBox, nodeMinRank, nodeLeft, nodeRight } = bvh;
+      for (let hi = 0; hi < holes.length; hi++) {
+        const hole = holes[hi];
+        const mid = segAt(hole[0], 0.5), px = mid[0], py = mid[1], p0 = segStart(hole[0]);
+        let probe: XY[] | null = null;
+        const getProbe = () => probe ?? (probe = sampleRing(hole));
+        let bestRank = m, best = -1, sp = 1;
+        BVH2_STACK[0] = 0;
+        while (sp > 0) {
+          const ni = BVH2_STACK[--sp];
+          if (nodeMinRank[ni] >= bestRank) continue;
+          const nb = ni * 4;
+          if (py < nodeBox[nb + 1] || py >= nodeBox[nb + 3] || px < nodeBox[nb] || px > nodeBox[nb + 2]) continue;
+          const left = nodeLeft[ni];
+          if (left < 0) {
+            const start = -left - 1, end = nodeRight[ni];
+            for (let oi = start; oi < end; oi++) {
+              const rank = order[oi];
+              if (rank >= bestRank) continue;
+              const fb = rank * 4;
+              if (py < flatBoxes[fb + 1] || py >= flatBoxes[fb + 3] || px < flatBoxes[fb] || px > flatBoxes[fb + 2]) continue;
+              const k = outerOrder[rank];
+              if (checkOuter(k, mid, p0, hole, getProbe)) { bestRank = rank; best = k; }
+            }
+          } else {
+            const right = nodeRight[ni];
+            if (nodeMinRank[left] <= nodeMinRank[right]) {
+              BVH2_STACK[sp++] = right;
+              BVH2_STACK[sp++] = left;
+            } else {
+              BVH2_STACK[sp++] = left;
+              BVH2_STACK[sp++] = right;
+            }
           }
         }
-        if (hit) { best = k; break; }
+        if (best < 0) throw curvedArrangementError('a result hole has no enclosing ring');
+        outers[best].holes.push(hole);
       }
-      if (best < 0) throw curvedArrangementError('a result hole has no enclosing ring');
-      outers[best].holes.push(hole);
+    } else {
+      for (let hi = 0; hi < holes.length; hi++) {
+        const hole = holes[hi];
+        const mid = segAt(hole[0], 0.5), p0 = segStart(hole[0]);
+        let probe: XY[] | null = null;
+        const getProbe = () => probe ?? (probe = sampleRing(hole));
+        let best = -1;
+        for (let oi = 0; oi < outerOrder.length; oi++) {
+          const k = outerOrder[oi], o = outers[k];
+          const rb = o.rbox ?? (o.rbox = ringBox(o.outer));
+          if (pointOutsidePolyBox(mid, rb)) continue;
+          if (checkOuter(k, mid, p0, hole, getProbe)) { best = k; break; }
+        }
+        if (best < 0) throw curvedArrangementError('a result hole has no enclosing ring');
+        outers[best].holes.push(hole);
+      }
     }
   }
   return outers.map(o => ({ outer: o.outer, holes: o.holes }));
