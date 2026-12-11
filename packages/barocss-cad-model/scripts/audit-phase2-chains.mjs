@@ -818,7 +818,7 @@ function buildUnauditedCases() {
         let nextDoc;
         try { nextDoc = cmd.build(ctx, vals); } catch (e) { return { status: 'FP', detail: `build threw: ${e.message}` }; }
         const ev1 = evaluateDoc(nextDoc, 0);
-        if (!ev1.ok) return { status: 'FP', detail: `eval failed: ${ev1.error?.code} ${ev1.error?.message}` };
+        if (!ev1.ok) return { status: 'FP', detail: `eval failed: ${formatEvalErr(ev1.error)}` };
         const chk = checkAllStrictBreps(nextDoc, ev1);
         return chk.invalid.length ? { status: 'INVALID_BREP', detail: chk.invalid[0].issues } : { status: 'PASS', bodies: chk.count };
       },
@@ -884,7 +884,7 @@ function buildUnauditedCases() {
         let nextDoc;
         try { nextDoc = cmd.build(ctx, vals); } catch (e) { return { status: 'FP', detail: `build threw: ${e.message}` }; }
         const ev1 = evaluateDoc(nextDoc, 0);
-        if (!ev1.ok) return { status: 'FP', detail: `eval failed: ${ev1.error?.code} ${ev1.error?.message}` };
+        if (!ev1.ok) return { status: 'FP', detail: `eval failed: ${formatEvalErr(ev1.error)}` };
         const chk = checkAllStrictBreps(nextDoc, ev1);
         return chk.invalid.length ? { status: 'INVALID_BREP', detail: chk.invalid[0].issues } : { status: 'PASS', bodies: chk.count, vol: Number(chk.totalVol.toFixed(2)) };
       },
@@ -917,7 +917,7 @@ function buildUnauditedCases() {
         let d = mkSk();
         d = withNode(d, { kind: 'revolve', sketch: 0, axis: 'y', angle });
         const ev = evaluateDoc(d, 0);
-        if (!ev.ok) return { status: 'FP', detail: `${ev.error?.code}: ${ev.error?.message}` };
+        if (!ev.ok) return { status: 'FP', detail: formatEvalErr(ev.error) };
         const chk = checkAllStrictBreps(d, ev);
         return chk.invalid.length ? { status: 'INVALID_BREP', detail: chk.invalid[0].issues } : { status: 'PASS', bodies: chk.count, vol: Number(chk.totalVol.toFixed(2)) };
       },
@@ -975,7 +975,7 @@ function buildUnauditedCases() {
       run: () => {
         const d = mkSweep();
         const ev = evaluateDoc(d, 0);
-        if (!ev.ok) return { status: 'FP', detail: `${ev.error?.code}: ${ev.error?.message}` };
+        if (!ev.ok) return { status: 'FP', detail: formatEvalErr(ev.error) };
         const chk = checkAllStrictBreps(d, ev);
         return chk.invalid.length ? { status: 'INVALID_BREP', detail: chk.invalid[0].issues } : { status: 'PASS', bodies: chk.count, vol: Number(chk.totalVol.toFixed(2)) };
       },
@@ -1016,7 +1016,7 @@ function buildUnauditedCases() {
       run: () => {
         const d = mkLoft();
         const ev = evaluateDoc(d, 0);
-        if (!ev.ok) return { status: 'FP', detail: `${ev.error?.code}: ${ev.error?.message}` };
+        if (!ev.ok) return { status: 'FP', detail: formatEvalErr(ev.error) };
         const chk = checkAllStrictBreps(d, ev);
         return chk.invalid.length ? { status: 'INVALID_BREP', detail: chk.invalid[0].issues } : { status: 'PASS', bodies: chk.count, vol: Number(chk.totalVol.toFixed(2)) };
       },

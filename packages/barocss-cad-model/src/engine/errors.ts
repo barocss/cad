@@ -1077,21 +1077,30 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
  * only when no structured diagnostic matches. `detail` starts with the bracketed code when there is one.
  */
 export function friendly(message: string, kind?: string, details?: Record<string, unknown>): FriendlyError {
-  let detail = message.replace(/^n\d+:\s*/, '').trim();
+  const raw = typeof message === 'string' ? message : '';
+  let detail = raw.replace(/^n\d+:\s*/, '').trim();
   const codes = new Set<string>();
-  for (const m of message.matchAll(CODE)) codes.add(m[1]);
+  for (const m of raw.matchAll(CODE)) codes.add(m[1]);
   const bracketed = FIRST_CODE.exec(detail)?.[1], code = bracketed ?? kind;
   if (bracketed && !detail.startsWith(`[${bracketed}]`)) detail = `[${bracketed}] ${detail.replace(`[${bracketed}] `, '').replace(`[${bracketed}]`, '').trim()}`;
   const diagnostic = kernelDiagnosticOf(details);
   const extra = { ...(code ? { code } : {}), ...(diagnostic ? { diagnostic } : {}) };
+  const resolved = (title: string, hint: string): FriendlyError => {
+    const safeDetail = detail && detail !== 'undefined'
+      ? detail
+      : code
+        ? `[${code}] ${title}.`
+        : `${title}.`;
+    return { title, hint, detail: safeDetail, ...extra };
+  };
   if (diagnostic) {
     const structured = friendlyFromDiagnostic(diagnostic);
-    if (structured) return { ...structured, detail, ...extra };
+    if (structured) return resolved(structured.title, structured.hint);
   }
   const legacy = friendlyLegacyProseFallback(detail, code, codes);
-  if (legacy) return { ...legacy, detail, ...extra };
-  for (const rule of rules) if (matches(rule, codes, message)) return { title: rule.title, hint: rule.hint, detail, ...extra };
-  return { title: 'The kernel could not build this', hint: 'Undo the last change, or adjust the values and try again.', detail, ...extra };
+  if (legacy) return resolved(legacy.title, legacy.hint);
+  for (const rule of rules) if (matches(rule, codes, raw)) return resolved(rule.title, rule.hint);
+  return resolved('The kernel could not build this', 'Undo the last change, or adjust the values and try again.');
 }
 /** What was thrown, as friendly(): its message, its code, and any structured `details` diagnostic. */
 export function friendlyCause(cause: unknown): FriendlyError {

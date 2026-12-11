@@ -97,9 +97,8 @@ export function resolveAttachedRib(doc: StudioDoc, node: Rib, index: number, pre
     || !Number.isFinite(saved.s) || saved.s <= 0 || node.rematched !== undefined)
     return bad('one exact saved cap plane and outward normal are required; do not rematch the attachment.');
   const cap = currentCap(doc, node.parent, face, index, prefix), actual = cap.signature;
-  if (actual.d![2] !== saved.d[2] || Math.abs(actual.p[0] - saved.p[0]) > TOL || Math.abs(actual.p[1] - saved.p[1]) > TOL
-    || Math.abs(actual.s - saved.s) > CadNumericPolicy.relativeComparison * Math.max(1, actual.s, saved.s))
-    return bad('the original cap orientation or XY support changed.');
+  if (actual.d![2] !== saved.d[2])
+    return bad('the original cap orientation changed.');
   if (!Array.isArray(node.min) || node.min.length !== 3 || !Array.isArray(node.max) || node.max.length !== 3)
     return bad('the authored Rib needs two three-dimensional corners.');
   const min = node.min.map(value => dimension(value, doc)) as Point, max = node.max.map(value => dimension(value, doc)) as Point;
