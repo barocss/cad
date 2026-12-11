@@ -32,6 +32,9 @@ import {
   renderSvg, renderPng,
 } from '@barocss/cad-projection';
 import { crc32, deflateZlib } from '@barocss/cad-projection/compression';
+import { renderPdf } from '@barocss/cad-projection/pdf';
+import { exportDrawingDxf, DRAWING_DXF_LAYER_NAMES } from '@barocss/cad-projection/dxf';
+import { parseDxf } from '@barocss/cad';
 
 assert.equal(typeof document, 'undefined');
 assert.equal(typeof window, 'undefined');
@@ -70,6 +73,14 @@ assert.equal(mixed.complete, true);
 assert.equal(mixed.views.length, 1);
 assert.equal(typeof crc32(new Uint8Array([1, 2, 3])), 'number');
 assert.ok((await deflateZlib(new Uint8Array([1, 2, 3]))).length > 0);
+const pdf = renderPdf(four, { sheet: 'A3', titleBlock: { title: 'Consumer Plate', partNumber: 'PLT-001' } });
+assert.ok(pdf.text.startsWith('%PDF-1.4\\n'));
+assert.ok(pdf.text.includes('%%EOF'));
+assert.equal(pdf.viewCount, 4);
+const dxf = exportDrawingDxf(four, { sheet: 'A3', titleBlock: { title: 'Consumer Plate' } });
+assert.deepEqual([...DRAWING_DXF_LAYER_NAMES], ['VISIBLE', 'HIDDEN', 'CENTER', 'DIM', 'SECTION_HATCH', 'BORDER']);
+const parsedDxf = parseDxf(dxf.text);
+assert.ok(parsedDxf.document.entities.length > 0);
 console.log('Packed consumer smoke check passed.');
 `;
 
@@ -79,11 +90,13 @@ console.log('Packed consumer smoke check passed.');
 import type { Brep } from '@barocss/cad';
 import { projectBreps, projectGeometry, renderSvg, renderPng, type ProjectionItem } from '@barocss/cad-projection';
 import { crc32 } from '@barocss/cad-projection/compression';
-export async function check(brep: Brep): Promise<[string, Uint8Array, number]> {
+import { renderPdf, type PdfRenderResult } from '@barocss/cad-projection/pdf';
+import { exportDrawingDxf, type DxfDrawingExportResult } from '@barocss/cad-projection/dxf';
+export async function check(brep: Brep): Promise<[string, Uint8Array, number, PdfRenderResult, DxfDrawingExportResult]> {
   const items: ProjectionItem[] = [{ id: 'b', kind: 'brep', brep }];
   const doc = projectGeometry(items, { fills: [{ item: 'b', color: '#dbeafe' }] });
   const single = projectBreps([brep]);
-  return [renderSvg(doc, { compactFills: true }), await renderPng(single), crc32(new Uint8Array(1))];
+  return [renderSvg(doc, { compactFills: true }), await renderPng(single), crc32(new Uint8Array(1)), renderPdf(single), exportDrawingDxf(single)];
 }
 `);
   writeFileSync(join(temp, 'tsconfig.json'), JSON.stringify({
