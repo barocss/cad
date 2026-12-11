@@ -10,6 +10,7 @@ const tests = [
   'kicad-pcb-import.test.mjs',
   'associative-drawing-1557.test.mjs',
   'hybrid-reverse-engineering.test.mjs',
+  'three-r3f-bridge.test.mjs',
 ];
 
 const out = mkdtempSync(join(tmpdir(), 'cad-interop-io-test-'));
