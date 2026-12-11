@@ -4,6 +4,7 @@ import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import type { ThreeMfObjectsMode } from '@barocss/cad-model/mfg';
 import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import { MANUFACTURE_TABS, type ManufactureTab } from '../app/workspaceIa';
 import {
   SLICER_PRESETS,
@@ -164,22 +165,23 @@ export function ManufactureWorkspacePanel({
             </Button>
           </div>
           {(exports.onThreeMfObjectsMode || exports.onThreeMfEmbedThumbnail) && (
-            <div className="card" aria-label="3MF options" style={{ padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div className="card" aria-label="3MF options" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
               {exports.onThreeMfObjectsMode && (
-                <label className="kv">
+                <label className="kv" style={{ alignItems: 'center' }}>
                   <span>3MF objects</span>
-                  <select
+                  <NativeSelect
+                    className="w-[152px] max-w-[62%] min-w-0"
                     aria-label="3MF object structure"
                     value={exports.threeMfObjectsMode ?? 'body'}
                     onChange={e => exports.onThreeMfObjectsMode!(e.target.value as ThreeMfObjectsMode)}
                   >
                     <option value="body">Per body</option>
                     <option value="component">Component (multi-material)</option>
-                  </select>
+                  </NativeSelect>
                 </label>
               )}
               {exports.onThreeMfEmbedThumbnail && (
-                <label className="kv">
+                <label className="kv" style={{ alignItems: 'center' }}>
                   <span>3MF thumbnail</span>
                   <input
                     type="checkbox"
@@ -197,9 +199,10 @@ export function ManufactureWorkspacePanel({
             return (
               <div className="card" aria-label="Send to Slicer" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div className="card-title" style={{ marginBottom: 0 }}>SEND TO SLICER</div>
-                <label className="kv">
+                <label className="kv" style={{ alignItems: 'center' }}>
                   <span>Slicer app</span>
-                  <select
+                  <NativeSelect
+                    className="w-[152px] max-w-[62%] min-w-0"
                     aria-label="Slicer target"
                     value={config.slicer}
                     disabled={slicerBusy}
@@ -208,19 +211,21 @@ export function ManufactureWorkspacePanel({
                     {SLICER_PRESETS.map(preset => (
                       <option key={preset.id} value={preset.id}>{preset.label}</option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
-                <label className="kv">
+                <label className="kv" style={{ alignItems: 'center' }}>
                   <span>Package</span>
-                  <select
+                  <NativeSelect
+                    className="w-[164px] max-w-[66%] min-w-0"
                     aria-label="Slicer package format"
+                    title="Multi-material component 3MF (.3mf) or oriented STL (.stl)"
                     value={config.format}
                     disabled={slicerBusy}
                     onChange={e => onConfig({ format: e.target.value as SlicerHandoffFormat })}
                   >
-                    <option value="3mf">Multi-material component 3MF (.3mf)</option>
+                    <option value="3mf">Component 3MF (.3mf)</option>
                     <option value="stl">Oriented STL (.stl)</option>
-                  </select>
+                  </NativeSelect>
                 </label>
                 <label className="kv" title="Attempt custom protocol URI launch in addition to downloading the oriented file">
                   <span>Auto-launch URI</span>

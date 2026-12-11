@@ -398,11 +398,11 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-              gap: 4,
+              gap: 3,
               padding: 3,
-              borderRadius: 6,
-              background: 'rgba(255,255,255,0.03)',
-              border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+              borderRadius: 7,
+              background: 'var(--studio-field)',
+              border: '1px solid var(--line-soft)',
             }}
           >
             {VERIFICATION_LAB_CATEGORIES.map(cat => (
@@ -412,6 +412,7 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
                 role="tab"
                 aria-selected={category === cat.id}
                 size="xs"
+                className="min-w-0 px-1 text-[11px] truncate"
                 variant={category === cat.id ? 'secondary' : 'ghost'}
                 onClick={() => selectCategory(cat.id)}
               >
@@ -441,8 +442,8 @@ export function VerificationLabsDrawer({ doc, onCommit, defaultOpen = false }: V
             style={{
               padding: 10,
               borderRadius: 8,
-              background: 'rgba(255,255,255,0.025)',
-              border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+              background: 'var(--studio-field)',
+              border: '1px solid var(--line-soft)',
               overflowWrap: 'break-word',
             }}
           >

@@ -10,41 +10,42 @@
 @import "./src/drawing-preview.css" layer(legacy);
 @import "./src/review/review.css" layer(legacy);
 @import "tailwindcss/theme.css" layer(theme);
+@import "@barocss/studio-ui/tokens.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities);
 
 @theme inline {
-  --color-background: var(--viewer-background);
-  --color-foreground: var(--viewer-foreground);
-  --color-card: var(--surface);
-  --color-card-foreground: var(--viewer-foreground);
-  --color-popover: var(--surface);
-  --color-popover-foreground: var(--viewer-foreground);
-  --color-primary: var(--accent);
-  --color-primary-foreground: var(--accent-ink);
-  --color-secondary: var(--ui-secondary);
-  --color-secondary-foreground: var(--viewer-foreground);
-  --color-muted: var(--ui-muted);
-  --color-muted-foreground: var(--muted);
-  --color-accent: var(--ui-hover);
-  --color-accent-foreground: var(--viewer-foreground);
-  --color-destructive: var(--viewer-destructive);
-  --color-border: var(--line);
-  --color-input: var(--line);
-  --color-ring: var(--accent);
+  --color-background: var(--studio-canvas);
+  --color-foreground: var(--studio-ink);
+  --color-card: var(--studio-panel);
+  --color-card-foreground: var(--studio-ink);
+  --color-popover: var(--studio-elevated);
+  --color-popover-foreground: var(--studio-ink);
+  --color-primary: var(--studio-accent);
+  --color-primary-foreground: var(--studio-accent-ink);
+  --color-secondary: var(--studio-surface-secondary);
+  --color-secondary-foreground: var(--studio-ink);
+  --color-muted: var(--studio-surface-muted);
+  --color-muted-foreground: var(--studio-ink-muted);
+  --color-accent: var(--studio-surface-hover);
+  --color-accent-foreground: var(--studio-ink);
+  --color-destructive: var(--studio-danger);
+  --color-border: var(--studio-border);
+  --color-input: var(--studio-border);
+  --color-ring: var(--studio-accent);
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
-  --font-sans: var(--viewer-sans);
-  --font-mono: var(--viewer-mono);
+  --font-sans: var(--studio-font-sans);
+  --font-mono: var(--studio-font-mono);
 }
 
 :root {
-  --viewer-background: #15191d;
-  --viewer-foreground: #dce2e6;
-  --viewer-destructive: #e89585;
-  --viewer-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --viewer-mono: "SFMono-Regular", Consolas, monospace;
-  --ui-secondary: #252c32;
-  --ui-muted: #23292f;
-  --ui-hover: #303941;
+  --viewer-background: var(--studio-canvas);
+  --viewer-foreground: var(--studio-ink);
+  --viewer-destructive: var(--studio-danger);
+  --viewer-sans: var(--studio-font-sans);
+  --viewer-mono: var(--studio-font-mono);
+  --ui-secondary: var(--studio-surface-secondary);
+  --ui-muted: var(--studio-surface-muted);
+  --ui-hover: var(--studio-surface-hover);
 }
