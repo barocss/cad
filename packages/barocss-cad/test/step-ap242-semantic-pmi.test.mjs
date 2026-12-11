@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  checkBrep,
+  evaluateCadPart,
+  exportStep,
+  faceGeometry,
+  importStepWithReport,
+  inspectStepSemanticPmi,
+  verifyAp242SemanticPmi,
+} from '../dist/index.js';
+
+const STAMP = '2026-12-11T00:00:00';
+
+function buildMachinedFlangePlate() {
+  const out = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'base', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+      { id: 'pad', kind: 'extrude', sketch: 'base', height: 14 },
+      { id: 'bore', kind: 'hole', target: 'pad', center: [0, 0], radius: 10 },
+    ],
+  });
+  const brep = out.outputs[0].brep;
+  const geoms = brep.faces.map(f => ({ face: f, geom: faceGeometry(f) }));
+  const bottom = geoms.find(g => g.geom.kind === 'plane' && Math.abs(g.geom.n[2] + 1) < 1e-6);
+  const left = geoms.find(g => g.geom.kind === 'plane' && Math.abs(g.geom.n[0] + 1) < 1e-6);
+  const top = geoms.find(g => g.geom.kind === 'plane' && Math.abs(g.geom.n[2] - 1) < 1e-6);
+  const bore = geoms.find(g => g.geom.kind === 'cylinder');
+  assert.ok(bottom && left && top && bore, 'expected bottom, left, top planes and cylindrical bore');
+  return {
+    brep,
+    bottomName: bottom.face.name ?? bottom.face.id,
+    leftName: left.face.name ?? left.face.id,
+    topName: top.face.name ?? top.face.id,
+    boreName: bore.face.name ?? bore.face.id,
+  };
+}
+
+test('#3371 AP242 semantic PMI roundtrip: datums, GD&T (flatness/perpendicularity/position/concentricity), dimensions, material & colors', () => {
+  const { brep, bottomName, leftName, topName, boreName } = buildMachinedFlangePlate();
+
+  const step = exportStep(brep, {
+    name: 'Precision Flange',
+    timestamp: STAMP,
+    surfaceColour: (_b, face) => {
+      if (!face) return '#94a3b8';
+      const n = face.name ?? face.id;
+      if (n === boreName) return '#d97706';
+      if (n === bottomName) return '#2563eb';
+      return undefined;
+    },
+    semanticPmi: {
+      datums: [
+        { label: 'A', name: 'Primary Datum A', targetFaceId: bottomName },
+        { label: 'B', name: 'Secondary Datum B', targetFaceId: leftName },
+      ],
+      tolerances: [
+        { name: 'FCF-Flatness-A', kind: 'flatness', toleranceMM: 0.05, targetFaceId: bottomName },
+        { name: 'FCF-Perp-B', kind: 'perpendicularity', toleranceMM: 0.08, datumRefs: ['A'], targetFaceId: leftName },
+        {
+          name: 'FCF-Pos-Bore',
+          kind: 'position',
+          toleranceMM: 0.12,
+          diameterZone: true,
+          materialCondition: 'MMC',
+          datumRefs: ['A', 'B'],
+          targetFaceId: boreName,
+        },
+        { name: 'FCF-Conc-Bore', kind: 'concentricity', toleranceMM: 0.04, datumRefs: ['A'], targetFaceId: boreName },
+      ],
+      dimensions: [
+        {
+          name: 'Main Bore Diameter',
+          kind: 'diameter',
+          nominalMM: 20.0,
+          plusToleranceMM: 0.05,
+          minusToleranceMM: 0.02,
+          targetFaceId: boreName,
+        },
+        {
+          name: 'Plate Thickness',
+          kind: 'linear',
+          nominalMM: 14.0,
+          plusToleranceMM: 0.10,
+          minusToleranceMM: 0.10,
+          targetFaceId: topName,
+        },
+      ],
+      material: {
+        name: 'Aluminum 6061-T6',
+        specification: 'AMS 4027',
+        densityKgPerM3: 2700,
+        yieldStrengthMPa: 276,
+        youngsModulusMPa: 68900,
+      },
+    },
+  });
+
+  // Must emit ISO 10303-242 schema and semantic entities
+  assert.match(step, /FILE_SCHEMA\(\('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF/);
+  assert.match(step, /DATUM_FEATURE\(/);
+  assert.match(step, /PERPENDICULARITY_TOLERANCE\(\)/);
+  assert.match(step, /POSITION_TOLERANCE\(\)/);
+  assert.match(step, /CONCENTRICITY_TOLERANCE\(\)/);
+  assert.match(step, /MODIFIED_GEOMETRIC_TOLERANCE\(\.MAXIMUM_MATERIAL_CONDITION\.\)/);
+  assert.match(step, /MATERIAL_DESIGNATION\('Aluminum 6061-T6'/);
+
+  // Independent verification passes on exact bindings
+  const check = verifyAp242SemanticPmi(step, {
+    datums: [
+      { label: 'A', targetFaceName: bottomName },
+      { label: 'B', targetFaceName: leftName },
+    ],
+    tolerances: [
+      { kind: 'flatness', targetFaceName: bottomName, toleranceMM: 0.05 },
+      { kind: 'perpendicularity', targetFaceName: leftName, toleranceMM: 0.08, datumRefs: ['A'] },
+      { kind: 'position', targetFaceName: boreName, toleranceMM: 0.12, diameterZone: true, materialCondition: 'MMC', datumRefs: ['A', 'B'] },
+      { kind: 'concentricity', targetFaceName: boreName, toleranceMM: 0.04, datumRefs: ['A'] },
+    ],
+    dimensions: [
+      { kind: 'diameter', targetFaceName: boreName, nominalMM: 20.0, plusToleranceMM: 0.05, minusToleranceMM: -0.02 },
+      { kind: 'linear', targetFaceName: topName, nominalMM: 14.0, plusToleranceMM: 0.10, minusToleranceMM: -0.10 },
+    ],
+    materialName: 'Aluminum 6061-T6',
+    materialDensityKgPerM3: 2700,
+    faceColors: {
+      [boreName]: '#d97706',
+      [bottomName]: '#2563eb',
+    },
+  });
+  assert.equal(check.verified, true, check.mismatches.join('\n'));
+  assert.equal(check.report.material?.specification, 'AMS 4027');
+  assert.equal(check.report.material?.yieldStrengthMPa, 276);
+  assert.equal(check.report.material?.youngsModulusMPa, 68900);
+  assert.deepEqual(check.report.bodyColors, ['#94a3b8']);
+
+  // Negative controls: wrong datum precedence or swapped faces must FAIL closed
+  const wrongOrder = verifyAp242SemanticPmi(step, {
+    tolerances: [
+      { kind: 'position', targetFaceName: boreName, toleranceMM: 0.12, datumRefs: ['B', 'A'] },
+    ],
+  });
+  assert.equal(wrongOrder.verified, false);
+
+  // Full importStepWithReport resolves imported face IDs + preserves B-rep validity & colours
+  const imported = importStepWithReport(step);
+  assert.equal(checkBrep(imported.brep, { strict: true }).valid, true);
+  assert.equal(imported.semanticPmi.datums.length, 2);
+  assert.equal(imported.semanticPmi.tolerances.length, 4);
+  assert.equal(imported.semanticPmi.dimensions.length, 2);
+  assert.equal(imported.semanticPmi.material?.name, 'Aluminum 6061-T6');
+  assert.equal(imported.brep.bodies[0].color, '#94a3b8');
+  assert.equal(imported.brep.faces.find(f => f.name === boreName)?.color, '#d97706');
+  assert.ok(imported.semanticPmi.tolerances.every(t => (t.targetImportedFaceIds?.length ?? 0) === 1));
+});
+
+test('#3371 AP242 surfaceColour upgrades schema cleanly without flatnessPmi and reads .POSITIVE. surface style usage', () => {
+  const { brep, bottomName } = buildMachinedFlangePlate();
+  const colouredOnly = exportStep(brep, {
+    name: 'Anodized Part',
+    timestamp: STAMP,
+    surfaceColour: (_b, face) => (face ? ((face.name ?? face.id) === bottomName ? '#16a34a' : undefined) : '#334155'),
+  });
+  assert.match(colouredOnly, /AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF/);
+  const imported = importStepWithReport(colouredOnly);
+  assert.equal(imported.brep.bodies[0].color, '#334155');
+  assert.equal(imported.brep.faces.find(f => f.name === bottomName)?.color, '#16a34a');
+
+  // External CAD exporters frequently emit SURFACE_STYLE_USAGE(.POSITIVE., ...)
+  const positiveStyleStep = colouredOnly.replace(/SURFACE_STYLE_USAGE\(\.BOTH\./g, 'SURFACE_STYLE_USAGE(.POSITIVE.');
+  const reportPos = inspectStepSemanticPmi(positiveStyleStep);
+  assert.equal(reportPos.faceColors[bottomName], '#16a34a');
+  assert.deepEqual(reportPos.bodyColors, ['#334155']);
+});

@@ -8,8 +8,14 @@
 import { writeSurfaceColours } from './step-colours.js';
 import {
   writeFlatnessPmi,
+  writeSemanticPmi,
+  type StepDatumTarget,
+  type StepDimensionPmiTarget,
   type StepFlatnessPmiSpec,
   type StepFlatnessPmiTarget,
+  type StepGeometricToleranceTarget,
+  type StepMaterialSpec,
+  type StepSemanticPmiBundle,
 } from './step-pmi.js';
 import {
   writeNamedCoordinateSystems,
@@ -50,6 +56,10 @@ export interface StepExportOptions {
   readonly surfaceColour?: (brep: Brep, face?: Brep['faces'][number]) => string | undefined;
   /** Supported AP242 semantic PMI: FLATNESS_TOLERANCE bound to exact exported ADVANCED_FACE entities. */
   readonly flatnessPmi?: readonly StepFlatnessPmiSpec[];
+  /** Full ISO 10303-242 semantic PMI bundle: datums, GD&T tolerances, dimensional sizes, and material metadata. */
+  readonly semanticPmi?: StepSemanticPmiBundle;
+  /** Optional ISO 10303-242 material metadata (alias/override for `semanticPmi.material`). */
+  readonly material?: StepMaterialSpec;
   /**
    * Optional ISO 10303-21 semantic named coordinate systems (UCS / plane datums) to include via
    * CONSTRUCTIVE_GEOMETRY_REPRESENTATION + AXIS2_PLACEMENT_3D (#205). Default off (omitted/empty).
@@ -89,7 +99,20 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
 
   // Product structure, units and the representation context.
   const hasFlatnessPmi = (options.flatnessPmi?.length ?? 0) > 0;
-  const schema = (meshes.some(mesh => mesh.bodies.length > 0) || hasFlatnessPmi) ? AP242 : AP214;
+  const semanticMaterial = options.material ?? options.semanticPmi?.material;
+  const hasSemanticPmi =
+    (options.semanticPmi?.datums?.length ?? 0) > 0 ||
+    (options.semanticPmi?.tolerances?.length ?? 0) > 0 ||
+    (options.semanticPmi?.dimensions?.length ?? 0) > 0 ||
+    semanticMaterial !== undefined;
+  const needsFaceLookup = hasFlatnessPmi || hasSemanticPmi;
+  const schema =
+    meshes.some(mesh => mesh.bodies.length > 0) ||
+    hasFlatnessPmi ||
+    hasSemanticPmi ||
+    options.surfaceColour !== undefined
+      ? AP242
+      : AP214;
   const appContext = writeStepApplicationContext(add_, schema);
   const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
   const productLabel = unicodeNameText(name);
@@ -119,7 +142,7 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
     const shapes = b.shapesOf(brep);
     if (shapes.lossNotes?.length) generalLossNotes.push(...shapes.lossNotes);
     const isSurfaceBody = shapes.solids.length === 0 && shapes.surfaces.length > 0;
-    if (hasFlatnessPmi) {
+    if (needsFaceLookup) {
       for (const face of brep.faces) {
         const stepRef = shapes.faceIds.get(face.id);
         if (stepRef) {
@@ -158,24 +181,48 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   if (options.namedCoordinateSystems?.length) {
     writeNamedCoordinateSystems(add_, primaryRep, context, options.namedCoordinateSystems);
   }
+  const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    const matched = exportedFaces.filter(
+      f => (brepIndex === undefined || f.brepIndex === brepIndex)
+        && (f.faceName === targetFaceId || f.faceId === targetFaceId),
+    );
+    if (matched.length === 0) {
+      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+    }
+    if (matched.length > 1) {
+      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
+    }
+    const target = matched[0];
+    const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
+    return { faceRef: target.stepRef, representationRef: repRef };
+  };
   if (hasFlatnessPmi && options.flatnessPmi) {
     const pmiTargets: StepFlatnessPmiTarget[] = [];
     for (const spec of options.flatnessPmi) {
-      const matched = exportedFaces.filter(
-        f => (spec.brepIndex === undefined || f.brepIndex === spec.brepIndex)
-          && (f.faceName === spec.targetFaceId || f.faceId === spec.targetFaceId),
-      );
-      if (matched.length === 0) {
-        throw new BrepError('INPUT', `STEP PMI: flatness target face "${spec.targetFaceId}" was not found among exported ADVANCED_FACE entities`);
-      }
-      if (matched.length > 1) {
-        throw new BrepError('INPUT', `STEP PMI: flatness target face "${spec.targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
-      }
-      const target = matched[0];
-      const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
-      pmiTargets.push({ spec, faceRef: target.stepRef, representationRef: repRef });
+      const resolved = resolveExportedFaceTarget(spec.targetFaceId, spec.brepIndex, 'flatness');
+      pmiTargets.push({ spec, ...resolved });
     }
     writeFlatnessPmi(add_, shape, mm, pmiTargets);
+  }
+  if (hasSemanticPmi) {
+    const datumTargets: StepDatumTarget[] = (options.semanticPmi?.datums ?? []).map(spec => ({
+      spec,
+      ...resolveExportedFaceTarget(spec.targetFaceId, spec.brepIndex, `datum "${spec.label}"`),
+    }));
+    const toleranceTargets: StepGeometricToleranceTarget[] = (options.semanticPmi?.tolerances ?? []).map(spec => ({
+      spec,
+      ...resolveExportedFaceTarget(spec.targetFaceId, spec.brepIndex, `${spec.kind} tolerance "${spec.name}"`),
+    }));
+    const dimensionTargets: StepDimensionPmiTarget[] = (options.semanticPmi?.dimensions ?? []).map(spec => ({
+      spec,
+      ...resolveExportedFaceTarget(spec.targetFaceId, spec.brepIndex, `${spec.kind} dimension "${spec.name}"`),
+    }));
+    writeSemanticPmi(add_, definition, shape, context, mm, {
+      datums: datumTargets,
+      tolerances: toleranceTargets,
+      dimensions: dimensionTargets,
+      ...(semanticMaterial ? { material: semanticMaterial } : {}),
+    });
   }
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
   const descBase = options.description?.length ? [...options.description] : ['BaroCSS CAD part'];
@@ -189,9 +236,11 @@ export {
   importStep,
   importStepWithReport,
   inspectStepFlatnessPmi,
+  inspectStepSemanticPmi,
   inspectStepNamedCoordinateSystems,
   inspectStepPresentationLosses,
   verifyAp242FlatnessPmi,
+  verifyAp242SemanticPmi,
   stepMeshes,
   stepTessellatedChars,
   stepValidationProperties,
@@ -208,6 +257,7 @@ export {
 } from './step-import.js';
 export {
   STEP_SUPPORTED_PMI_TYPES,
+  STEP_SEMANTIC_GDT_ENTITY_BY_KIND,
   type StepFlatnessPmiSpec,
   type StepFlatnessPmiRecord,
   type StepUnsupportedPmiEntry,
@@ -215,6 +265,22 @@ export {
   type StepPmiInspectionReport,
   type ExpectedFlatnessPmiBinding,
   type Ap242FlatnessVerificationResult,
+  type StepGeometricToleranceKind,
+  type StepMaterialCondition,
+  type StepDimensionKind,
+  type StepDatumSpec,
+  type StepGeometricToleranceSpec,
+  type StepDimensionPmiSpec,
+  type StepMaterialSpec,
+  type StepSemanticPmiBundle,
+  type StepDatumRecord,
+  type StepGeometricToleranceRecord,
+  type StepDimensionPmiRecord,
+  type StepMaterialRecord,
+  type StepInvalidSemanticPmiEntry,
+  type StepSemanticPmiReport,
+  type ExpectedSemanticPmiVerification,
+  type Ap242SemanticPmiVerificationResult,
 } from './step-pmi.js';
 export {
   validateNamedCoordinateSystemSpec,

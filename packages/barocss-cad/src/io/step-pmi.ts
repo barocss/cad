@@ -2,6 +2,7 @@
 // Scope: FLATNESS_TOLERANCE bound to exact ADVANCED_FACE entities via SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE
 // + LENGTH_MEASURE_WITH_UNIT (or MEASURE_WITH_UNIT). Unsupported PMI types and malformed chains are reported explicitly.
 import { BrepError } from '../brep/brep-core.js';
+import { readSurfaceColours } from './step-colours.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { real, unicodeNameText } from './step-internal.js';
 
@@ -359,6 +360,897 @@ export function verifyAp242FlatnessPmiBindings(
   for (const extraIdx of remaining) {
     const r = report.flatness[extraIdx];
     mismatches.push(`Unexpected extra flatness PMI #${r.entityId} ("${r.name}", ${r.toleranceMM} mm on [${r.targetFaceNames.join(', ')}]).`);
+  }
+
+  return {
+    verified: mismatches.length === 0,
+    report,
+    mismatches,
+  };
+}
+
+// ============================================================================
+// Extended ISO 10303-242 Semantic PMI / GD&T, Dimensions & Material Metadata
+// ============================================================================
+
+export type StepGeometricToleranceKind =
+  | 'flatness'
+  | 'perpendicularity'
+  | 'position'
+  | 'concentricity'
+  | 'parallelism'
+  | 'cylindricity'
+  | 'roundness'
+  | 'surface-profile';
+
+export type StepMaterialCondition = 'RFS' | 'MMC' | 'LMC';
+export type StepDimensionKind = 'linear' | 'diameter' | 'radius';
+
+export const STEP_SEMANTIC_GDT_ENTITY_BY_KIND: Readonly<Record<StepGeometricToleranceKind, string>> = Object.freeze({
+  flatness: 'FLATNESS_TOLERANCE',
+  perpendicularity: 'PERPENDICULARITY_TOLERANCE',
+  position: 'POSITION_TOLERANCE',
+  concentricity: 'CONCENTRICITY_TOLERANCE',
+  parallelism: 'PARALLELISM_TOLERANCE',
+  cylindricity: 'CYLINDRICITY_TOLERANCE',
+  roundness: 'ROUNDNESS_TOLERANCE',
+  'surface-profile': 'SURFACE_PROFILE_TOLERANCE',
+});
+
+const STEP_GDT_KIND_BY_ENTITY: Readonly<Record<string, StepGeometricToleranceKind>> = Object.freeze({
+  FLATNESS_TOLERANCE: 'flatness',
+  PERPENDICULARITY_TOLERANCE: 'perpendicularity',
+  POSITION_TOLERANCE: 'position',
+  CONCENTRICITY_TOLERANCE: 'concentricity',
+  COAXIALITY_TOLERANCE: 'concentricity',
+  PARALLELISM_TOLERANCE: 'parallelism',
+  CYLINDRICITY_TOLERANCE: 'cylindricity',
+  ROUNDNESS_TOLERANCE: 'roundness',
+  SURFACE_PROFILE_TOLERANCE: 'surface-profile',
+});
+
+export interface StepDatumSpec {
+  /** Datum letter identifier (e.g. 'A', 'B', 'C'). */
+  readonly label: string;
+  readonly name?: string;
+  readonly description?: string;
+  /** Target face selector matching `face.name ?? face.id` or `face.id`. */
+  readonly targetFaceId: string;
+  readonly brepIndex?: number;
+}
+
+export interface StepGeometricToleranceSpec {
+  readonly id?: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly kind: StepGeometricToleranceKind;
+  /** Tolerance zone magnitude in millimetres (finite, > 0). */
+  readonly toleranceMM: number;
+  /** Target face selector matching `face.name ?? face.id` or `face.id`. */
+  readonly targetFaceId: string;
+  readonly brepIndex?: number;
+  /** Ordered primary/secondary/tertiary datum labels (e.g. ['A', 'B']). */
+  readonly datumRefs?: readonly string[];
+  /** True when the tolerance zone is cylindrical (Ø prefix in feature control frame). */
+  readonly diameterZone?: boolean;
+  /** Material condition modifier ('RFS' default, 'MMC', or 'LMC'). */
+  readonly materialCondition?: StepMaterialCondition;
+}
+
+export interface StepDimensionPmiSpec {
+  readonly id?: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly kind: StepDimensionKind;
+  /** Nominal dimension value in millimetres (finite, > 0). */
+  readonly nominalMM: number;
+  /** Upper (+) bilateral tolerance in mm (>= 0). */
+  readonly plusToleranceMM?: number;
+  /** Lower (-) bilateral tolerance magnitude in mm (stored as signed negative or magnitude; normalized to <= 0 on read). */
+  readonly minusToleranceMM?: number;
+  /** Target face selector matching `face.name ?? face.id` or `face.id`. */
+  readonly targetFaceId: string;
+  readonly brepIndex?: number;
+}
+
+export interface StepMaterialSpec {
+  readonly name: string;
+  readonly specification?: string;
+  readonly densityKgPerM3?: number;
+  readonly yieldStrengthMPa?: number;
+  readonly youngsModulusMPa?: number;
+}
+
+export interface StepSemanticPmiBundle {
+  readonly datums?: readonly StepDatumSpec[];
+  readonly tolerances?: readonly StepGeometricToleranceSpec[];
+  readonly dimensions?: readonly StepDimensionPmiSpec[];
+  readonly material?: StepMaterialSpec;
+}
+
+export interface StepDatumTarget {
+  readonly spec: StepDatumSpec;
+  readonly faceRef: string;
+  readonly representationRef: string;
+}
+
+export interface StepGeometricToleranceTarget {
+  readonly spec: StepGeometricToleranceSpec;
+  readonly faceRef: string;
+  readonly representationRef: string;
+}
+
+export interface StepDimensionPmiTarget {
+  readonly spec: StepDimensionPmiSpec;
+  readonly faceRef: string;
+  readonly representationRef: string;
+}
+
+export interface StepDatumRecord {
+  readonly entityId: number;
+  readonly label: string;
+  readonly name: string;
+  readonly description: string;
+  readonly datumFeatureEntityId: number;
+  readonly targetStepFaceEntityIds: readonly number[];
+  readonly targetFaceNames: readonly string[];
+  readonly targetImportedFaceIds?: readonly string[];
+}
+
+export interface StepGeometricToleranceRecord {
+  readonly entityId: number;
+  readonly kind: StepGeometricToleranceKind;
+  readonly stepEntityType: string;
+  readonly name: string;
+  readonly description: string;
+  readonly value: number;
+  readonly unit: 'mm' | 'cm' | 'm' | 'in';
+  readonly toleranceMM: number;
+  readonly diameterZone: boolean;
+  readonly materialCondition: StepMaterialCondition;
+  readonly datumRefs: readonly string[];
+  readonly shapeAspectEntityId: number;
+  readonly shapeAspectName: string;
+  readonly targetStepFaceEntityIds: readonly number[];
+  readonly targetFaceNames: readonly string[];
+  readonly targetImportedFaceIds?: readonly string[];
+}
+
+export interface StepDimensionPmiRecord {
+  readonly entityId: number;
+  readonly kind: StepDimensionKind;
+  readonly name: string;
+  readonly description: string;
+  readonly nominalMM: number;
+  readonly unit: 'mm' | 'cm' | 'm' | 'in';
+  readonly plusToleranceMM?: number;
+  readonly minusToleranceMM?: number;
+  readonly shapeAspectEntityId: number;
+  readonly targetStepFaceEntityIds: readonly number[];
+  readonly targetFaceNames: readonly string[];
+  readonly targetImportedFaceIds?: readonly string[];
+}
+
+export interface StepMaterialRecord {
+  readonly entityId: number;
+  readonly name: string;
+  readonly specification?: string;
+  readonly densityKgPerM3?: number;
+  readonly yieldStrengthMPa?: number;
+  readonly youngsModulusMPa?: number;
+}
+
+export interface StepInvalidSemanticPmiEntry {
+  readonly entityId: number;
+  readonly entityType: string;
+  readonly reason: string;
+}
+
+export interface StepSemanticPmiReport {
+  readonly schema: string | null;
+  readonly isAp242: boolean;
+  readonly datums: readonly StepDatumRecord[];
+  readonly tolerances: readonly StepGeometricToleranceRecord[];
+  readonly dimensions: readonly StepDimensionPmiRecord[];
+  readonly material: StepMaterialRecord | null;
+  readonly faceColors: Readonly<Record<string, string>>;
+  readonly bodyColors: readonly string[];
+  readonly invalidEntries: readonly StepInvalidSemanticPmiEntry[];
+}
+
+export interface ExpectedSemanticPmiVerification {
+  readonly datums?: readonly { readonly label: string; readonly targetFaceName: string }[];
+  readonly tolerances?: readonly {
+    readonly kind: StepGeometricToleranceKind;
+    readonly targetFaceName: string;
+    readonly toleranceMM: number;
+    readonly datumRefs?: readonly string[];
+    readonly diameterZone?: boolean;
+    readonly materialCondition?: StepMaterialCondition;
+    readonly name?: string;
+  }[];
+  readonly dimensions?: readonly {
+    readonly kind: StepDimensionKind;
+    readonly targetFaceName: string;
+    readonly nominalMM: number;
+    readonly plusToleranceMM?: number;
+    readonly minusToleranceMM?: number;
+    readonly name?: string;
+  }[];
+  readonly materialName?: string;
+  readonly materialDensityKgPerM3?: number;
+  readonly faceColors?: Readonly<Record<string, string>>;
+}
+
+export interface Ap242SemanticPmiVerificationResult {
+  readonly verified: boolean;
+  readonly report: StepSemanticPmiReport;
+  readonly mismatches: readonly string[];
+}
+
+/**
+ * Writes ISO 10303-242 semantic datums, geometric tolerances (with datum references, diameter zone, and MMC/LMC),
+ * dimensional size tolerances (nominal + bilateral +/-), and material properties linked to exact ADVANCED_FACE entities.
+ */
+export function writeSemanticPmi(
+  add: (entity: string) => string,
+  productDef: string,
+  productDefShape: string,
+  context: string,
+  mmUnit: string,
+  targets: {
+    readonly datums?: readonly StepDatumTarget[];
+    readonly tolerances?: readonly StepGeometricToleranceTarget[];
+    readonly dimensions?: readonly StepDimensionPmiTarget[];
+    readonly material?: StepMaterialSpec;
+  },
+): void {
+  // 1. Datums (DATUM_FEATURE + GEOMETRIC_ITEM_SPECIFIC_USAGE + DATUM + SHAPE_ASPECT_RELATIONSHIP)
+  const datumRefByLabel = new Map<string, string>();
+  for (const { spec, faceRef, representationRef } of targets.datums ?? []) {
+    const label = spec.label.trim().toUpperCase();
+    if (!label) throw new BrepError('INPUT', 'STEP PMI: datum label must be non-empty');
+    if (datumRefByLabel.has(label)) {
+      throw new BrepError('INPUT', `STEP PMI: duplicate datum label "${label}"`);
+    }
+    const labelText = unicodeNameText(label);
+    const nameText = unicodeNameText(spec.name ?? `Datum ${label}`);
+    const descText = unicodeNameText(spec.description ?? 'datum feature');
+    const df = add(`DATUM_FEATURE(${labelText},${descText},${productDefShape},.T.)`);
+    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${df},${representationRef},${faceRef})`);
+    const datum = add(`DATUM(${nameText},${descText},${productDefShape},.F.,${labelText})`);
+    add(`SHAPE_ASPECT_RELATIONSHIP('datum feature','',${df},${datum})`);
+    datumRefByLabel.set(label, datum);
+  }
+
+  // 2. Geometric Tolerances
+  for (const { spec, faceRef, representationRef } of targets.tolerances ?? []) {
+    if (!Number.isFinite(spec.toleranceMM) || spec.toleranceMM <= 0) {
+      throw new BrepError('INPUT', `STEP PMI: ${spec.kind} tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
+    }
+    const entityType = STEP_SEMANTIC_GDT_ENTITY_BY_KIND[spec.kind];
+    const aspectLabel = unicodeNameText(spec.id ?? spec.name);
+    const aspectDesc = unicodeNameText(`${spec.kind} target face`);
+    const tolName = unicodeNameText(spec.name);
+    const tolDesc = unicodeNameText(spec.description ?? '');
+    const sa = add(`SHAPE_ASPECT(${aspectLabel},${aspectDesc},${productDefShape},.T.)`);
+    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    const mag = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(spec.toleranceMM)}),${mmUnit})`);
+
+    const datumRefs = (spec.datumRefs ?? []).map(d => d.trim().toUpperCase()).filter(Boolean);
+    const datumRefEntities: string[] = [];
+    for (let i = 0; i < datumRefs.length; i++) {
+      const label = datumRefs[i];
+      const datumEntity = datumRefByLabel.get(label);
+      if (!datumEntity) {
+        throw new BrepError('INPUT', `STEP PMI: tolerance "${spec.name}" references undefined datum "${label}"`);
+      }
+      datumRefEntities.push(add(`DATUM_REFERENCE(${i + 1},${datumEntity})`));
+    }
+
+    const mc = spec.materialCondition ?? 'RFS';
+    const needsComplex =
+      datumRefEntities.length > 0 ||
+      spec.diameterZone === true ||
+      mc === 'MMC' ||
+      mc === 'LMC';
+
+    if (!needsComplex) {
+      add(`${entityType}(${tolName},${tolDesc},${mag},${sa})`);
+    } else {
+      const parts: string[] = [
+        `GEOMETRIC_TOLERANCE(${tolName},${tolDesc},${mag},${sa})`,
+      ];
+      if (datumRefEntities.length > 0) {
+        parts.push(`GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((${datumRefEntities.join(',')}))`);
+      }
+      if (spec.diameterZone) {
+        parts.push('GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.DIAMETER.))');
+      }
+      if (mc === 'MMC') {
+        parts.push('MODIFIED_GEOMETRIC_TOLERANCE(.MAXIMUM_MATERIAL_CONDITION.)');
+      } else if (mc === 'LMC') {
+        parts.push('MODIFIED_GEOMETRIC_TOLERANCE(.LEAST_MATERIAL_CONDITION.)');
+      }
+      parts.push(`${entityType}()`);
+      add(`(${parts.join('')})`);
+    }
+  }
+
+  // 3. Semantic Dimensions (DIMENSIONAL_SIZE + SHAPE_DIMENSION_REPRESENTATION + PLUS_MINUS_TOLERANCE)
+  for (const { spec, faceRef, representationRef } of targets.dimensions ?? []) {
+    if (!Number.isFinite(spec.nominalMM) || spec.nominalMM <= 0) {
+      throw new BrepError('INPUT', `STEP PMI: dimension "${spec.name}" nominalMM must be finite and > 0 (got ${spec.nominalMM})`);
+    }
+    const aspectLabel = unicodeNameText(spec.id ?? spec.name);
+    const kindDesc = unicodeNameText(spec.kind);
+    const dimName = unicodeNameText(spec.name);
+    const sa = add(`SHAPE_ASPECT(${aspectLabel},${kindDesc},${productDefShape},.T.)`);
+    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    const ds = add(`DIMENSIONAL_SIZE(${sa},${dimName})`);
+    const mri = add(
+      `(LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(spec.nominalMM)}),${mmUnit})MEASURE_REPRESENTATION_ITEM()REPRESENTATION_ITEM(${kindDesc}))`,
+    );
+    const repItems: string[] = [mri];
+    if (spec.description) {
+      repItems.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('description',${unicodeNameText(spec.description)})`));
+    }
+    const sdr = add(`SHAPE_DIMENSION_REPRESENTATION(${dimName},(${repItems.join(',')}),${context})`);
+    add(`DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(${ds},${sdr})`);
+
+    if (spec.plusToleranceMM !== undefined || spec.minusToleranceMM !== undefined) {
+      const plus = Math.abs(spec.plusToleranceMM ?? 0);
+      const minus = -Math.abs(spec.minusToleranceMM ?? plus);
+      if (!Number.isFinite(plus) || !Number.isFinite(minus)) {
+        throw new BrepError('INPUT', `STEP PMI: dimension "${spec.name}" tolerances must be finite`);
+      }
+      const lower = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(minus)}),${mmUnit})`);
+      const upper = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(plus)}),${mmUnit})`);
+      const tv = add(`TOLERANCE_VALUE(${lower},${upper})`);
+      add(`PLUS_MINUS_TOLERANCE(${tv},${ds})`);
+    }
+  }
+
+  // 4. Material Metadata (MATERIAL_DESIGNATION + PROPERTY_DEFINITION_REPRESENTATION)
+  if (targets.material) {
+    const mat = targets.material;
+    if (!mat.name.trim()) {
+      throw new BrepError('INPUT', 'STEP PMI: material name must be non-empty');
+    }
+    const matNameText = unicodeNameText(mat.name);
+    const matSpecText = unicodeNameText(mat.specification ?? '');
+    add(`MATERIAL_DESIGNATION(${matNameText},(${productDef}))`);
+    const propItems: string[] = [];
+    if (mat.specification) {
+      propItems.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('specification',${matSpecText})`));
+    }
+    if (mat.densityKgPerM3 !== undefined && Number.isFinite(mat.densityKgPerM3) && mat.densityKgPerM3 > 0) {
+      propItems.push(add(`VALUE_REPRESENTATION_ITEM('density_kg_m3',REAL_MEASURE(${real(mat.densityKgPerM3)}))`));
+    }
+    if (mat.yieldStrengthMPa !== undefined && Number.isFinite(mat.yieldStrengthMPa) && mat.yieldStrengthMPa > 0) {
+      propItems.push(add(`VALUE_REPRESENTATION_ITEM('yield_strength_mpa',REAL_MEASURE(${real(mat.yieldStrengthMPa)}))`));
+    }
+    if (mat.youngsModulusMPa !== undefined && Number.isFinite(mat.youngsModulusMPa) && mat.youngsModulusMPa > 0) {
+      propItems.push(add(`VALUE_REPRESENTATION_ITEM('youngs_modulus_mpa',REAL_MEASURE(${real(mat.youngsModulusMPa)}))`));
+    }
+    if (propItems.length > 0) {
+      const pd = add(`PROPERTY_DEFINITION('material property',${matSpecText},${productDef})`);
+      const rep = add(`REPRESENTATION('material properties',(${propItems.join(',')}),${context})`);
+      add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+    }
+  }
+}
+
+function extractSignedLengthMeasure(
+  data: ReadonlyMap<number, StepEntity>,
+  magRef: number,
+): { value: number; unit: 'mm' | 'cm' | 'm' | 'in'; valueMM: number } | null {
+  const e = data.get(magRef);
+  if (!e) return null;
+  const parts = e.parts ?? [{ type: e.type, args: e.args }];
+  const mwu = parts.find(p => p.type === 'LENGTH_MEASURE_WITH_UNIT' || p.type === 'MEASURE_WITH_UNIT');
+  if (!mwu || mwu.args.length < 2) return null;
+  const rawVal = mwu.args[0];
+  let value: number | null = null;
+  if (typeof rawVal === 'number') {
+    value = rawVal;
+  } else if (rawVal && typeof rawVal === 'object' && 'type' in rawVal && rawVal.type === 'LENGTH_MEASURE' && typeof rawVal.args[0] === 'number') {
+    value = rawVal.args[0];
+  }
+  if (value === null || !Number.isFinite(value)) return null;
+  const unitRef = refIdOf(mwu.args[1]);
+  if (unitRef === null) return null;
+  const unitInfo = resolveLengthUnitFactor(data, unitRef);
+  if (!unitInfo) return null;
+  return { value, unit: unitInfo.unit, valueMM: value * unitInfo.toMM };
+}
+
+function extractRealMeasure(v: StepValue | undefined): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (v && typeof v === 'object' && 'args' in v && typeof v.args[0] === 'number' && Number.isFinite(v.args[0])) {
+    return v.args[0];
+  }
+  return null;
+}
+
+/**
+ * Independently reads full ISO 10303-242 Semantic PMI (Datums, GD&T tolerances, Dimensional Sizes,
+ * Material metadata, and Surface Colours) from parsed Part 21 entities with strict EXPRESS link tracing.
+ */
+export function readSemanticPmiFromData(
+  data: Map<number, StepEntity>,
+  sourceSchema: string | null,
+  importedFaceByStepEntityId?: ReadonlyMap<number, string>,
+): StepSemanticPmiReport {
+  const datums: StepDatumRecord[] = [];
+  const tolerances: StepGeometricToleranceRecord[] = [];
+  const dimensions: StepDimensionPmiRecord[] = [];
+  const invalidEntries: StepInvalidSemanticPmiEntry[] = [];
+
+  // Map DATUM entityId -> label and DATUM -> DATUM_FEATURE via SHAPE_ASPECT_RELATIONSHIP
+  const datumLabelByEntityId = new Map<number, string>();
+  const datumFeatureByDatumId = new Map<number, number>();
+  for (const entity of data.values()) {
+    if (entity.type === 'SHAPE_ASPECT_RELATIONSHIP') {
+      const relatingId = refIdOf(entity.args[2]);
+      const relatedId = refIdOf(entity.args[3]);
+      if (relatingId !== null && relatedId !== null) {
+        const relating = data.get(relatingId);
+        const related = data.get(relatedId);
+        if (relating?.type === 'DATUM_FEATURE' && related?.type === 'DATUM') {
+          datumFeatureByDatumId.set(relatedId, relatingId);
+        } else if (relating?.type === 'DATUM' && related?.type === 'DATUM_FEATURE') {
+          datumFeatureByDatumId.set(relatingId, relatedId);
+        }
+      }
+    }
+  }
+
+  // 1. Parse DATUM records
+  for (const [entityId, entity] of data) {
+    if (entity.type !== 'DATUM') continue;
+    const name = typeof entity.args[0] === 'string' ? entity.args[0] : '';
+    const description = typeof entity.args[1] === 'string' ? entity.args[1] : '';
+    const label = typeof entity.args[4] === 'string' ? entity.args[4] : name;
+    datumLabelByEntityId.set(entityId, label);
+
+    const dfId = datumFeatureByDatumId.get(entityId);
+    if (dfId === undefined) {
+      invalidEntries.push({
+        entityId,
+        entityType: 'DATUM',
+        reason: `DATUM #${entityId} ("${label}") is not linked to a DATUM_FEATURE via SHAPE_ASPECT_RELATIONSHIP.`,
+      });
+      continue;
+    }
+    const faceEntityIds = collectFaceRefsForShapeAspect(data, dfId);
+    if (faceEntityIds.length === 0) {
+      invalidEntries.push({
+        entityId,
+        entityType: 'DATUM',
+        reason: `DATUM #${entityId} ("${label}") DATUM_FEATURE #${dfId} is not linked to any ADVANCED_FACE.`,
+      });
+      continue;
+    }
+    const targetFaceNames = faceEntityIds.map(fid => {
+      const f = data.get(fid);
+      return typeof f?.args[0] === 'string' ? f.args[0] : '';
+    });
+    const importedFaceIds = importedFaceByStepEntityId
+      ? faceEntityIds.map(fid => importedFaceByStepEntityId.get(fid)).filter((x): x is string => x !== undefined)
+      : undefined;
+
+    datums.push({
+      entityId,
+      label,
+      name,
+      description,
+      datumFeatureEntityId: dfId,
+      targetStepFaceEntityIds: faceEntityIds,
+      targetFaceNames,
+      ...(importedFaceIds ? { targetImportedFaceIds: importedFaceIds } : {}),
+    });
+  }
+
+  // 2. Parse Geometric Tolerances (all supported STEP_GDT_KIND_BY_ENTITY kinds)
+  for (const [entityId, entity] of data) {
+    const parts = entity.parts ?? [{ type: entity.type, args: entity.args }];
+    const gdtPart = parts.find(p => p.type in STEP_GDT_KIND_BY_ENTITY);
+    if (!gdtPart) continue;
+    const kind = STEP_GDT_KIND_BY_ENTITY[gdtPart.type];
+    const gtBase = parts.find(p => p.type === 'GEOMETRIC_TOLERANCE');
+    const args = gdtPart.args.length >= 4 ? gdtPart.args : (gtBase?.args ?? gdtPart.args);
+
+    if (args.length < 4) {
+      invalidEntries.push({
+        entityId,
+        entityType: gdtPart.type,
+        reason: `${gdtPart.type} #${entityId} has fewer than 4 attributes.`,
+      });
+      continue;
+    }
+    const name = typeof args[0] === 'string' ? args[0] : '';
+    const description = typeof args[1] === 'string' ? args[1] : '';
+    const magRef = refIdOf(args[2]);
+    const saRef = refIdOf(args[3]);
+    if (magRef === null) {
+      invalidEntries.push({ entityId, entityType: gdtPart.type, reason: `${gdtPart.type} #${entityId} missing magnitude reference.` });
+      continue;
+    }
+    const measure = extractLengthMeasure(data, magRef);
+    if (!measure) {
+      invalidEntries.push({ entityId, entityType: gdtPart.type, reason: `${gdtPart.type} #${entityId} magnitude #${magRef} invalid.` });
+      continue;
+    }
+    if (saRef === null) {
+      invalidEntries.push({ entityId, entityType: gdtPart.type, reason: `${gdtPart.type} #${entityId} missing SHAPE_ASPECT reference.` });
+      continue;
+    }
+    const sa = data.get(saRef);
+    if (!sa || (sa.type !== 'SHAPE_ASPECT' && sa.type !== 'DATUM_FEATURE')) {
+      invalidEntries.push({ entityId, entityType: gdtPart.type, reason: `${gdtPart.type} #${entityId} target #${saRef} is not a SHAPE_ASPECT.` });
+      continue;
+    }
+    const faceEntityIds = collectFaceRefsForShapeAspect(data, saRef);
+    if (faceEntityIds.length === 0) {
+      invalidEntries.push({
+        entityId,
+        entityType: gdtPart.type,
+        reason: `${gdtPart.type} #${entityId} SHAPE_ASPECT #${saRef} is not linked to any ADVANCED_FACE.`,
+      });
+      continue;
+    }
+
+    // Extract datum references (sorted by precedence)
+    const datumRefs: { precedence: number; label: string }[] = [];
+    const withDatum = parts.find(p => p.type === 'GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE');
+    const rawDatumList = withDatum?.args[0];
+    if (Array.isArray(rawDatumList)) {
+      for (let i = 0; i < rawDatumList.length; i++) {
+        const drefId = refIdOf(rawDatumList[i]);
+        if (drefId === null) continue;
+        const drefEnt = data.get(drefId);
+        if (!drefEnt) continue;
+        if (drefEnt.type === 'DATUM_REFERENCE') {
+          const prec = typeof drefEnt.args[0] === 'number' ? drefEnt.args[0] : i + 1;
+          const datumId = refIdOf(drefEnt.args[1]);
+          const label = datumId !== null ? datumLabelByEntityId.get(datumId) : undefined;
+          if (label) datumRefs.push({ precedence: prec, label });
+        } else if (drefEnt.type === 'DATUM') {
+          const label = datumLabelByEntityId.get(drefId);
+          if (label) datumRefs.push({ precedence: i + 1, label });
+        }
+      }
+    }
+    datumRefs.sort((a, b) => a.precedence - b.precedence);
+
+    // Extract modifiers (diameter zone, MMC/LMC)
+    let diameterZone = false;
+    const modPart = parts.find(p => p.type === 'GEOMETRIC_TOLERANCE_WITH_MODIFIERS');
+    if (modPart && Array.isArray(modPart.args[0])) {
+      for (const item of modPart.args[0]) {
+        const en = enumOf(item);
+        if (en === 'DIAMETER' || en === 'CYLINDRICAL_ZONE') diameterZone = true;
+      }
+    }
+
+    let materialCondition: StepMaterialCondition = 'RFS';
+    const mcPart = parts.find(p => p.type === 'MODIFIED_GEOMETRIC_TOLERANCE');
+    if (mcPart) {
+      const mcEnum = enumOf(mcPart.args[0]);
+      if (mcEnum === 'MAXIMUM_MATERIAL_CONDITION') materialCondition = 'MMC';
+      else if (mcEnum === 'LEAST_MATERIAL_CONDITION') materialCondition = 'LMC';
+    }
+
+    const targetFaceNames = faceEntityIds.map(fid => {
+      const f = data.get(fid);
+      return typeof f?.args[0] === 'string' ? f.args[0] : '';
+    });
+    const importedFaceIds = importedFaceByStepEntityId
+      ? faceEntityIds.map(fid => importedFaceByStepEntityId.get(fid)).filter((x): x is string => x !== undefined)
+      : undefined;
+
+    tolerances.push({
+      entityId,
+      kind,
+      stepEntityType: gdtPart.type,
+      name,
+      description,
+      value: measure.value,
+      unit: measure.unit,
+      toleranceMM: measure.toleranceMM,
+      diameterZone,
+      materialCondition,
+      datumRefs: datumRefs.map(d => d.label),
+      shapeAspectEntityId: saRef,
+      shapeAspectName: typeof sa.args[0] === 'string' ? sa.args[0] : '',
+      targetStepFaceEntityIds: faceEntityIds,
+      targetFaceNames,
+      ...(importedFaceIds ? { targetImportedFaceIds: importedFaceIds } : {}),
+    });
+  }
+
+  // 3. Parse DIMENSIONAL_SIZE + DIMENSIONAL_CHARACTERISTIC_REPRESENTATION + PLUS_MINUS_TOLERANCE
+  const repByDimSizeId = new Map<number, number>();
+  const tolValByDimSizeId = new Map<number, number>();
+  for (const entity of data.values()) {
+    if (entity.type === 'DIMENSIONAL_CHARACTERISTIC_REPRESENTATION') {
+      const dsId = refIdOf(entity.args[0]);
+      const repId = refIdOf(entity.args[1]);
+      if (dsId !== null && repId !== null) repByDimSizeId.set(dsId, repId);
+    } else if (entity.type === 'PLUS_MINUS_TOLERANCE') {
+      const tvId = refIdOf(entity.args[0]);
+      const dsId = refIdOf(entity.args[1]);
+      if (tvId !== null && dsId !== null) tolValByDimSizeId.set(dsId, tvId);
+    }
+  }
+
+  for (const [entityId, entity] of data) {
+    if (entity.type !== 'DIMENSIONAL_SIZE') continue;
+    const saRef = refIdOf(entity.args[0]);
+    const name = typeof entity.args[1] === 'string' ? entity.args[1] : '';
+    if (saRef === null) {
+      invalidEntries.push({ entityId, entityType: 'DIMENSIONAL_SIZE', reason: `DIMENSIONAL_SIZE #${entityId} missing SHAPE_ASPECT.` });
+      continue;
+    }
+    const sa = data.get(saRef);
+    const faceEntityIds = collectFaceRefsForShapeAspect(data, saRef);
+    if (!sa || faceEntityIds.length === 0) {
+      invalidEntries.push({
+        entityId,
+        entityType: 'DIMENSIONAL_SIZE',
+        reason: `DIMENSIONAL_SIZE #${entityId} SHAPE_ASPECT #${saRef} is not linked to any ADVANCED_FACE.`,
+      });
+      continue;
+    }
+
+    const repId = repByDimSizeId.get(entityId);
+    const repEnt = repId !== undefined ? data.get(repId) : undefined;
+    const repArg = repEnt?.args[1];
+    const repItems = Array.isArray(repArg) ? repArg : [];
+
+    let nominalMeasure: { value: number; unit: 'mm' | 'cm' | 'm' | 'in'; toleranceMM: number } | null = null;
+    let kind: StepDimensionKind = 'linear';
+    let description = '';
+
+    const saDesc = typeof sa.args[1] === 'string' ? sa.args[1].toLowerCase() : '';
+    if (saDesc === 'diameter' || saDesc === 'radius' || saDesc === 'linear') {
+      kind = saDesc;
+    }
+
+    for (const itemVal of repItems) {
+      const itemId = refIdOf(itemVal);
+      if (itemId === null) continue;
+      const itemEnt = data.get(itemId);
+      if (!itemEnt) continue;
+      if (itemEnt.type === 'DESCRIPTIVE_REPRESENTATION_ITEM' && itemEnt.args[0] === 'description' && typeof itemEnt.args[1] === 'string') {
+        description = itemEnt.args[1];
+      }
+      const m = extractLengthMeasure(data, itemId);
+      if (m) {
+        nominalMeasure = m;
+        const itemParts = itemEnt.parts ?? [{ type: itemEnt.type, args: itemEnt.args }];
+        const ri = itemParts.find(p => p.type === 'REPRESENTATION_ITEM');
+        const riName = typeof ri?.args[0] === 'string' ? ri.args[0].toLowerCase() : '';
+        if (riName === 'diameter' || riName === 'radius' || riName === 'linear') {
+          kind = riName;
+        }
+      }
+    }
+
+    if (!nominalMeasure) {
+      invalidEntries.push({
+        entityId,
+        entityType: 'DIMENSIONAL_SIZE',
+        reason: `DIMENSIONAL_SIZE #${entityId} ("${name}") has no valid SHAPE_DIMENSION_REPRESENTATION nominal measure.`,
+      });
+      continue;
+    }
+
+    let plusToleranceMM: number | undefined;
+    let minusToleranceMM: number | undefined;
+    const tvId = tolValByDimSizeId.get(entityId);
+    const tvEnt = tvId !== undefined ? data.get(tvId) : undefined;
+    if (tvEnt?.type === 'TOLERANCE_VALUE') {
+      const lowRef = refIdOf(tvEnt.args[0]);
+      const highRef = refIdOf(tvEnt.args[1]);
+      const lowM = lowRef !== null ? extractSignedLengthMeasure(data, lowRef) : null;
+      const highM = highRef !== null ? extractSignedLengthMeasure(data, highRef) : null;
+      if (highM) plusToleranceMM = highM.valueMM;
+      if (lowM) minusToleranceMM = lowM.valueMM;
+    }
+
+    const targetFaceNames = faceEntityIds.map(fid => {
+      const f = data.get(fid);
+      return typeof f?.args[0] === 'string' ? f.args[0] : '';
+    });
+    const importedFaceIds = importedFaceByStepEntityId
+      ? faceEntityIds.map(fid => importedFaceByStepEntityId.get(fid)).filter((x): x is string => x !== undefined)
+      : undefined;
+
+    dimensions.push({
+      entityId,
+      kind,
+      name,
+      description,
+      nominalMM: nominalMeasure.toleranceMM,
+      unit: nominalMeasure.unit,
+      ...(plusToleranceMM !== undefined ? { plusToleranceMM } : {}),
+      ...(minusToleranceMM !== undefined ? { minusToleranceMM } : {}),
+      shapeAspectEntityId: saRef,
+      targetStepFaceEntityIds: faceEntityIds,
+      targetFaceNames,
+      ...(importedFaceIds ? { targetImportedFaceIds: importedFaceIds } : {}),
+    });
+  }
+
+  // 4. Parse MATERIAL_DESIGNATION + PROPERTY_DEFINITION_REPRESENTATION
+  let material: StepMaterialRecord | null = null;
+  for (const [entityId, entity] of data) {
+    if (entity.type !== 'MATERIAL_DESIGNATION') continue;
+    const matName = typeof entity.args[0] === 'string' ? entity.args[0] : '';
+    if (!matName) continue;
+    let specification: string | undefined;
+    let densityKgPerM3: number | undefined;
+    let yieldStrengthMPa: number | undefined;
+    let youngsModulusMPa: number | undefined;
+
+    for (const pdr of data.values()) {
+      if (pdr.type !== 'PROPERTY_DEFINITION_REPRESENTATION') continue;
+      const pdId = refIdOf(pdr.args[0]);
+      const repId = refIdOf(pdr.args[1]);
+      if (pdId === null || repId === null) continue;
+      const pdEnt = data.get(pdId);
+      const repEnt = data.get(repId);
+      if (pdEnt?.type !== 'PROPERTY_DEFINITION' || pdEnt.args[0] !== 'material property') continue;
+      if (typeof pdEnt.args[1] === 'string' && pdEnt.args[1]) specification = pdEnt.args[1];
+      if (!repEnt || !Array.isArray(repEnt.args[1])) continue;
+      for (const itemVal of repEnt.args[1]) {
+        const itemId = refIdOf(itemVal);
+        if (itemId === null) continue;
+        const itemEnt = data.get(itemId);
+        if (!itemEnt) continue;
+        const key = typeof itemEnt.args[0] === 'string' ? itemEnt.args[0] : '';
+        if (itemEnt.type === 'DESCRIPTIVE_REPRESENTATION_ITEM' && key === 'specification' && typeof itemEnt.args[1] === 'string') {
+          specification = itemEnt.args[1];
+        } else if (itemEnt.type === 'VALUE_REPRESENTATION_ITEM') {
+          const val = extractRealMeasure(itemEnt.args[1]);
+          if (val !== null) {
+            if (key === 'density_kg_m3') densityKgPerM3 = val;
+            else if (key === 'yield_strength_mpa') yieldStrengthMPa = val;
+            else if (key === 'youngs_modulus_mpa') youngsModulusMPa = val;
+          }
+        }
+      }
+    }
+
+    material = {
+      entityId,
+      name: matName,
+      ...(specification ? { specification } : {}),
+      ...(densityKgPerM3 !== undefined ? { densityKgPerM3 } : {}),
+      ...(yieldStrengthMPa !== undefined ? { yieldStrengthMPa } : {}),
+      ...(youngsModulusMPa !== undefined ? { youngsModulusMPa } : {}),
+    };
+    break;
+  }
+
+  // 5. Resolve face & body colours
+  const rawColours = readSurfaceColours(data);
+  const faceColors: Record<string, string> = {};
+  const bodyColors: string[] = [];
+  for (const [targetId, hex] of rawColours) {
+    const targetEnt = data.get(targetId);
+    if (!targetEnt) continue;
+    if (targetEnt.type === 'ADVANCED_FACE' || targetEnt.type === 'FACE_SURFACE') {
+      const faceName = typeof targetEnt.args[0] === 'string' && targetEnt.args[0] ? targetEnt.args[0] : `#${targetId}`;
+      faceColors[faceName] = hex;
+    } else if (
+      targetEnt.type === 'MANIFOLD_SOLID_BREP' ||
+      targetEnt.type === 'BREP_WITH_VOIDS' ||
+      targetEnt.type === 'SHELL_BASED_SURFACE_MODEL'
+    ) {
+      if (!bodyColors.includes(hex)) bodyColors.push(hex);
+    }
+  }
+
+  return {
+    schema: sourceSchema,
+    isAp242: !!sourceSchema && /AP242/i.test(sourceSchema),
+    datums,
+    tolerances,
+    dimensions,
+    material,
+    faceColors,
+    bodyColors,
+    invalidEntries,
+  };
+}
+
+/**
+ * Independently verifies full AP242 semantic PMI (datums, GD&T tolerances, dimensional sizes,
+ * material metadata, and face colors) against expected bindings. Fails closed on any mismatch or broken link.
+ */
+export function verifyAp242SemanticPmiBindings(
+  report: StepSemanticPmiReport,
+  expected: ExpectedSemanticPmiVerification,
+  options: { readonly toleranceEpsMM?: number } = {},
+): Ap242SemanticPmiVerificationResult {
+  const mismatches: string[] = [];
+  const eps = options.toleranceEpsMM ?? 1e-9;
+
+  if (!report.isAp242) {
+    mismatches.push(`Expected AP242 FILE_SCHEMA, got "${report.schema ?? '(none)'}".`);
+  }
+  for (const inv of report.invalidEntries) {
+    mismatches.push(inv.reason);
+  }
+
+  for (const expD of expected.datums ?? []) {
+    const found = report.datums.find(
+      d => d.label === expD.label.toUpperCase() && d.targetFaceNames.includes(expD.targetFaceName),
+    );
+    if (!found) {
+      mismatches.push(`Missing datum "${expD.label}" bound to face "${expD.targetFaceName}".`);
+    }
+  }
+
+  for (const expT of expected.tolerances ?? []) {
+    const expRefs = (expT.datumRefs ?? []).map(r => r.toUpperCase());
+    const found = report.tolerances.find(t => {
+      if (t.kind !== expT.kind) return false;
+      if (!t.targetFaceNames.includes(expT.targetFaceName)) return false;
+      if (Math.abs(t.toleranceMM - expT.toleranceMM) > eps) return false;
+      if (expT.diameterZone !== undefined && t.diameterZone !== expT.diameterZone) return false;
+      if (expT.materialCondition !== undefined && t.materialCondition !== expT.materialCondition) return false;
+      if (expT.name !== undefined && t.name !== expT.name) return false;
+      if (expT.datumRefs !== undefined) {
+        if (t.datumRefs.length !== expRefs.length) return false;
+        for (let i = 0; i < expRefs.length; i++) {
+          if (t.datumRefs[i] !== expRefs[i]) return false;
+        }
+      }
+      return true;
+    });
+    if (!found) {
+      mismatches.push(
+        `Missing ${expT.kind} tolerance (${expT.toleranceMM} mm${expRefs.length ? ` | ${expRefs.join(' | ')}` : ''}) on face "${expT.targetFaceName}".`,
+      );
+    }
+  }
+
+  for (const expDim of expected.dimensions ?? []) {
+    const found = report.dimensions.find(d => {
+      if (d.kind !== expDim.kind) return false;
+      if (!d.targetFaceNames.includes(expDim.targetFaceName)) return false;
+      if (Math.abs(d.nominalMM - expDim.nominalMM) > eps) return false;
+      if (expDim.plusToleranceMM !== undefined && Math.abs((d.plusToleranceMM ?? NaN) - expDim.plusToleranceMM) > eps) return false;
+      if (expDim.minusToleranceMM !== undefined && Math.abs((d.minusToleranceMM ?? NaN) - expDim.minusToleranceMM) > eps) return false;
+      if (expDim.name !== undefined && d.name !== expDim.name) return false;
+      return true;
+    });
+    if (!found) {
+      mismatches.push(`Missing ${expDim.kind} dimension (${expDim.nominalMM} mm) on face "${expDim.targetFaceName}".`);
+    }
+  }
+
+  if (expected.materialName !== undefined) {
+    if (!report.material || report.material.name !== expected.materialName) {
+      mismatches.push(`Expected material "${expected.materialName}", got "${report.material?.name ?? '(none)'}".`);
+    }
+  }
+  if (expected.materialDensityKgPerM3 !== undefined) {
+    const actual = report.material?.densityKgPerM3;
+    if (actual === undefined || Math.abs(actual - expected.materialDensityKgPerM3) > 1e-6) {
+      mismatches.push(`Expected material density ${expected.materialDensityKgPerM3} kg/m^3, got ${actual ?? '(none)'}.`);
+    }
+  }
+
+  for (const [faceName, expHex] of Object.entries(expected.faceColors ?? {})) {
+    const actual = report.faceColors[faceName];
+    if (!actual || actual.toLowerCase() !== expHex.toLowerCase()) {
+      mismatches.push(`Expected face "${faceName}" color ${expHex}, got ${actual ?? '(none)'}.`);
+    }
   }
 
   return {
