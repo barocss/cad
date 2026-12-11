@@ -1574,15 +1574,11 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
   }
   const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
-  // Adapt UV seed density per direction so ruled/extruded linear directions skip unnecessary 25x25 evaluations.
-  const dirSeeds = (degree: number, poleCount: number, knots: readonly number[]): number => {
-    if (degree <= 1 && poleCount <= 2) return 4;
-    let spans = 0;
-    for (let i = degree; i < poleCount; i++) if (knots[i + 1] > knots[i]) spans++;
-    return Math.max(12, Math.min(24, degree * 4 + spans * 4));
-  };
-  const Nu = dirSeeds(S.degreeU, S.controlPoints.length, S.knotsU);
-  const Nv = dirSeeds(S.degreeV, S.controlPoints[0].length, S.knotsV);
+  // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
+  // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
+  const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
+  const Nu = dirSeeds(S.degreeU, S.controlPoints.length);
+  const Nv = dirSeeds(S.degreeV, S.controlPoints[0].length);
   const maxSeeds = (Nu + 1) * (Nv + 1), poles = polesOf(S);
   capacity?.check('seed-records', face.id, maxSeeds);
   // Compute exact Sterbenz-safe local frame before building the seed grid so off-origin faces evaluate seeds once.
