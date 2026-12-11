@@ -44,15 +44,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify release manifest & SemVer
+      - name: Verify release manifest, SemVer & tag parity
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          node scripts/release-notes.mjs --check
+          node scripts/release-notes.mjs --check --tag "$RELEASE_TAG"
           pnpm check:release
 
       - name: Type-check, build libraries & audit packed tarballs
         run: |
           pnpm type-check
           node scripts/build-library.mjs
+          pnpm --filter @barocss/cad test:consumer
           pnpm --filter @barocss/cad-projection test:consumer:smoke
           pnpm check:release:pack
           pnpm --filter @barocss/cad-studio-app exec vite build

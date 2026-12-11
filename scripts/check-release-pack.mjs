@@ -38,6 +38,9 @@ export const PUBLIC_BROWSER_SDKS = Object.freeze([
 ]);
 
 const NODE_BUILTIN_IMPORT_RE = /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/;
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies']);
+const PACKED_DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies', 'optionalDependencies']);
 
 function walkRuntimeSourceFiles(dir, out = []) {
   if (!existsSync(dir)) return out;
@@ -82,6 +85,11 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     const pkgErrors = [];
 
     if (pkg.private === true) pkgErrors.push('private must not be true');
+    if (typeof pkg.version !== 'string' || !SEMVER_RE.test(pkg.version)) {
+      pkgErrors.push(`version must be valid SemVer, got ${JSON.stringify(pkg.version)}`);
+    } else if (pkg.version === '0.0.0') {
+      pkgErrors.push('version must not be 0.0.0 (promote to a real SemVer release such as 0.1.0)');
+    }
     if (pkg.license !== 'MIT') pkgErrors.push(`license must be "MIT", got ${JSON.stringify(pkg.license)}`);
     if (pkg.publishConfig?.access !== 'public') pkgErrors.push('publishConfig.access must be "public"');
     if (!pkg.scripts?.lint) pkgErrors.push('missing "lint" script');
@@ -98,7 +106,7 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     }
 
     // Verify no public SDK depends on a private or unbuildable internal workspace package.
-    for (const field of ['dependencies', 'peerDependencies']) {
+    for (const field of DEPENDENCY_FIELDS) {
       const deps = pkg[field] ?? {};
       for (const depName of Object.keys(deps)) {
         if (!depName.startsWith('@barocss/')) continue;
@@ -140,7 +148,12 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     for (const err of pkgErrors) errors.push(`${pkg.name || relPath}: ${err}`);
   }
 
-  return { ok: errors.length === 0, results, errors };
+  const distinctVersions = [...new Set(results.map(r => r.version).filter(Boolean))];
+  if (distinctVersions.length > 1) {
+    errors.push(`lockstep version drift across public SDKs: found ${distinctVersions.join(', ')}`);
+  }
+
+  return { ok: errors.length === 0, version: distinctVersions[0] ?? null, results, errors };
 }
 
 export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
@@ -167,6 +180,17 @@ export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
 
       const pkgErrors = [];
       if (pkgJson.private === true) pkgErrors.push('packed package.json has private: true');
+      if (typeof pkgJson.version !== 'string' || !SEMVER_RE.test(pkgJson.version) || pkgJson.version === '0.0.0') {
+        pkgErrors.push(`packed package.json has invalid release version: ${JSON.stringify(pkgJson.version)}`);
+      }
+      for (const field of PACKED_DEPENDENCY_FIELDS) {
+        const deps = pkgJson[field] ?? {};
+        for (const [depName, spec] of Object.entries(deps)) {
+          if (typeof spec === 'string' && spec.startsWith('workspace:')) {
+            pkgErrors.push(`packed ${field}.${depName} still contains unresolved "${spec}"`);
+          }
+        }
+      }
       const srcLeaks = entries.filter(entry => entry.startsWith('package/src/'));
       if (srcLeaks.length > 0) pkgErrors.push(`leaked ${srcLeaks.length} raw src/ files`);
 
@@ -182,6 +206,7 @@ export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
 
       results.push({
         name: pkgJson.name,
+        version: pkgJson.version,
         sizeKb: Number((sizeBytes / 1024).toFixed(1)),
         fileCount: entries.length,
         ok: pkgErrors.length === 0,
@@ -193,7 +218,12 @@ export function auditPackedTarballs(rootDir = ROOT, targets = PUBLIC_SDKS) {
     rmSync(packDir, { recursive: true, force: true });
   }
 
-  return { ok: errors.length === 0, results, errors };
+  const distinctVersions = [...new Set(results.map(r => r.version).filter(Boolean))];
+  if (distinctVersions.length > 1) {
+    errors.push(`lockstep version drift across public SDKs: found ${distinctVersions.join(', ')}`);
+  }
+
+  return { ok: errors.length === 0, version: distinctVersions[0] ?? null, results, errors };
 }
 
 function main() {
@@ -210,7 +240,7 @@ function main() {
   if (runPack) {
     const packAudit = auditPackedTarballs(ROOT);
     for (const r of packAudit.results) {
-      console.log(`[tarball]  ${r.name} | ${r.sizeKb} KB | ${r.fileCount} files -> ${r.ok ? 'OK' : 'FAIL'}`);
+      console.log(`[tarball]  ${r.name}@${r.version} | ${r.sizeKb} KB | ${r.fileCount} files -> ${r.ok ? 'OK' : 'FAIL'}`);
       for (const err of r.errors) console.error(`  - ${err}`);
     }
     if (!packAudit.ok) process.exit(1);
