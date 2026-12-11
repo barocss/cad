@@ -135,15 +135,6 @@ interface RegionInfo {
   rmsErr: number;
 }
 
-interface ChainSpec {
-  readonly id: string;
-  readonly regA: number;
-  readonly regB: number;
-  readonly pts: Point[]; // from vStart to vEnd (or loop points where pts[0]===pts[last] temporarily)
-  readonly vertIds: readonly [string, string] | null; // null if closed loop without corner endpoints
-  readonly meshVIndices: readonly number[]; // underlying welded vertex indices
-}
-
 const TAU = 2 * Math.PI;
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const normalizeAngle = (a: number) => {
@@ -500,10 +491,9 @@ function evalPlaneFit(
   cx /= verts.length; cy /= verts.length; cz /= verts.length;
 
   // Area-weighted average normal
-  let avgX = 0, avgY = 0, avgZ = 0, areaSum = 0;
+  let avgX = 0, avgY = 0, avgZ = 0;
   for (const t of tris) {
     const a = geom.areas[t];
-    areaSum += a;
     avgX += a * geom.normals[3 * t];
     avgY += a * geom.normals[3 * t + 1];
     avgZ += a * geom.normals[3 * t + 2];
@@ -609,7 +599,7 @@ function fitSphere(
   const init = solveLinear(A, b);
   if (!init) return null;
   let center: Point = [mx + init[0], my + init[1], mz + init[2]];
-  let r2 = init[0] ** 2 + init[1] ** 2 + init[2] ** 2 + init[3];
+  const r2 = init[0] ** 2 + init[1] ** 2 + init[2] ** 2 + init[3];
   if (!(r2 > 1e-10)) return null;
   let radius = Math.sqrt(r2);
 
@@ -702,7 +692,8 @@ function fitCylinderWithAxis(
 
   for (let iter = 0; iter < 20; iter++) {
     const { e1: U, e2: V } = canonicalFrame(axis);
-    const H = Array.from({ length: 5 }, (_, i) => Array.from({ length: 5 }, (__, j) => i === j ? lambda : 0));
+    const diag = lambda;
+    const H = Array.from({ length: 5 }, (_, i) => Array.from({ length: 5 }, (__, j) => i === j ? diag : 0));
     const g = [0, 0, 0, 0, 0];
     for (const v of verts) {
       const p = sub(v, origin);
@@ -902,7 +893,8 @@ function fitCone(
   for (let iter = 0; iter < 20; iter++) {
     const { e1: U, e2: V } = canonicalFrame(axis);
     const ca = Math.cos(halfAngle), sa = Math.sin(halfAngle);
-    const H = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (__, j) => i === j ? lambda : 0));
+    const diag = lambda;
+    const H = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (__, j) => i === j ? diag : 0));
     const g = [0, 0, 0, 0, 0, 0];
     for (const v of verts) {
       const p = sub(v, apex), h = dot(p, axis), q = sub(p, scale(axis, h)), r = len(q);
@@ -1054,10 +1046,11 @@ function segmentAndFitMesh(
           const nbN: Point = [geom.normals[3 * nb], geom.normals[3 * nb + 1], geom.normals[3 * nb + 2]];
           if (dot(nbN, nRef) < cosCompoundPlanar) continue;
           const ia = mesh.tris[3 * nb], ib = mesh.tris[3 * nb + 1], ic = mesh.tris[3 * nb + 2];
-          const okVert = [ia, ib, ic].every(vi => {
+          let okVert = true;
+          for (const vi of [ia, ib, ic]) {
             const p: Point = [mesh.positions[3 * vi], mesh.positions[3 * vi + 1], mesh.positions[3 * vi + 2]];
-            return Math.abs(dot(sub(p, oRef), nRef)) <= strictCompoundPlaneTol;
-          });
+            if (Math.abs(dot(sub(p, oRef), nRef)) > strictCompoundPlaneTol) { okVert = false; break; }
+          }
           if (!okVert) continue;
           patchSet.add(nb);
           patch.push(nb);
@@ -2228,7 +2221,6 @@ function buildComponentBrep(
         // Compute axial height & split closed loops into half0 (0..pi) and half1 (pi..2pi)
         const loopInfo = chains.map(ch => {
           const uses = chainUsesForRegion(ch);
-          const e0 = edgeById.get(uses[0].edge)!, e1 = edgeById.get(uses[1].edge)!;
           // Evaluate midpoint of each half-edge to find which azimuth half it belongs to ([0, pi] vs [pi, 2*pi])
           const phiOfEdge = (u: { edge: string; sense: 'forward' | 'reversed' }) => {
             const c = edgeById.get(u.edge)!.curve;

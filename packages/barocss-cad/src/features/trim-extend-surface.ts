@@ -5,13 +5,12 @@
 //   keeping selected side(s) and returning a strictly valid trimmed sheet B-rep.
 import { KernelError } from '../core/barocss-error.js';
 import {
-  curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
+  curveDomain, evaluateCurve,
   surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
-import { nurbsParam, surfaceOf } from '../brep/analytic-surface.js';
 import {
   buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
   type Brep, type BrepFace, type BrepFaceInput,
@@ -20,8 +19,8 @@ import {
   boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestSurfacePointUV, curve3FromBrepCurve,
   curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
   intersectGFaces, normalizeBrepEdgeNames, subdivideGFaces, surfaceFrameAt,
-  type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
-  type Curve3, type GFace, type P3, type SubdividedPiece,
+  type BrepEdgeInput, type BrepVertexInput,
+  type GFace, type SubdividedPiece,
 } from '../brep/freeform-surface-utils.js';
 import { locateInRegion, regionInteriorPoint, segAt as segAtAny, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
@@ -222,8 +221,6 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     const vStartId = t.coedgeSense === 'forward' ? origEdge.vertices[0] : origEdge.vertices[1];
     const vEndId = t.coedgeSense === 'forward' ? origEdge.vertices[1] : origEdge.vertices[0];
     const surf = surfaceOfFace(t.face, 'extend surface');
-    const gs = surfaceOf(t.face, tol);
-    const dom = surfaceDomain(surf);
 
     const sampleAt = (uNorm: number) => {
       const [c0, c1] = curveDomain(coedgeCurve);
@@ -484,7 +481,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
 }
 
 /** Measure approximate surface area of subdivided sheet pieces. */
-function piecesSurfaceArea(pieces: readonly SubdividedPiece[], tol: number): number {
+function piecesSurfaceArea(pieces: readonly SubdividedPiece[], _tol: number): number {
   let total = 0;
   for (const p of pieces) {
     const sample = (r: readonly CurveSegment2[]) => r.flatMap(s => Array.from({ length: s.kind === 'line' ? 1 : 8 }, (_, k) => segAtAny(s, k / (s.kind === 'line' ? 1 : 8))));

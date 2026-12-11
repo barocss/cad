@@ -1,7 +1,7 @@
 // #1576: Class-A Surfacing — G2/G3 Curve & Surface Continuity Analysis, Beta-Constraint G1/G2/G3
 // Curve & Surface Matching, Curvature Comb, Zebra Highlight Diagnostics, and Energy-Minimizing Fairing.
 import { KernelError } from '../../core/barocss-error.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../../core/math.js';
+import { curveDomain, surfaceDomain, validateCurve, validateSurface } from '../../core/math.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../../core/second-derivatives.js';
 import { add, cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
 import type { Curve, Point, Surface } from '../../types.js';

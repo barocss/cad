@@ -4,6 +4,7 @@
 // - packSharedMesh / unpackSharedMesh: zero-copy triangle mesh handoff between CAD workers & GPU thread
 // - WorkerComputePool: priority-scheduled, cooperatively cancellable parallel compute pool with
 //   pluggable WorkerTransport (Browser Web Worker, Node worker_threads, or in-process fallback)
+import { KernelError } from './barocss-error.js';
 
 export const SHARED_ARENA_MAGIC = 0x42434144; // 'BCAD'
 export const SHARED_ARENA_HEADER_I32_COUNT = 8;
@@ -570,10 +571,11 @@ interface QueuedJob {
   reject: (err: Error) => void;
 }
 
-export class ComputeJobCancelledError extends Error {
+export class ComputeJobCancelledError extends KernelError {
+  declare readonly code: 'ABORT_ERR';
   readonly jobId: number;
   constructor(jobId: number) {
-    super(`Compute job #${jobId} was cancelled`);
+    super(`Compute job #${jobId} was cancelled`, { code: 'ABORT_ERR' });
     this.name = 'ComputeJobCancelledError';
     this.jobId = jobId;
   }
@@ -982,26 +984,29 @@ export class FeatureDagScheduler {
     let ready = nodes.filter(n => (inDegree.get(n.id) ?? 0) === 0).map(n => n.id);
     while (ready.length > 0) {
       waves.push([...ready]);
-      const wavePromises = ready.map(async id => {
+      const wavePromises = ready.map(async (id): Promise<'hit' | 'exec'> => {
         const node = byId.get(id)!;
         const cached = this.cache.get(id);
         if (cached && cached.hash === node.inputHash) {
-          cacheHits++;
           results.set(id, cached.value as TResult);
           telemetry?.recordFeature({ featureId: id, kind: node.kind, cpuMs: 0, gpuMs: 0, cacheHit: true });
-          return;
+          return 'hit';
         }
         const ft0 = performance.now();
         const value = await pool.submit<unknown, TResult>(node.kernel, node.payload, {
           priority: node.priority,
         }).promise;
         const dt = performance.now() - ft0;
-        executedCount++;
         this.cache.set(id, { hash: node.inputHash, value });
         results.set(id, value);
         telemetry?.recordFeature({ featureId: id, kind: node.kind, cpuMs: dt, gpuMs: 0, cacheHit: false });
+        return 'exec';
       });
-      await Promise.all(wavePromises);
+      const waveOutcomes = await Promise.all(wavePromises);
+      for (const outcome of waveOutcomes) {
+        if (outcome === 'hit') cacheHits++;
+        else executedCount++;
+      }
       visited += ready.length;
 
       const nextReady: string[] = [];

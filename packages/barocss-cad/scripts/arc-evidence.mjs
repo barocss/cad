@@ -3,8 +3,9 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {resolveEvidenceRoot} from './evidence-path.mjs';
 const root=resolve(import.meta.dirname,'../../..'),json=value=>JSON.stringify(value,null,2)+'\n',hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const xyArcEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_XY_ARC_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-554/xy-arc');
+export const xyArcEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_XY_ARC_EVIDENCE','evidence-554','xy-arc');
 const rotate=([x,y],quadrant)=>[[x,y],[-y,x],[-x,-y],[y,-x]][quadrant];
 const close=(actual,expected,derivative=false)=>assert.ok(Math.hypot(...actual.map((x,i)=>x-expected[i]))<=1e-9*(derivative?Math.max(1,Math.hypot(...expected)):1));
 export function arcAnalytic(request,quadrant,t){

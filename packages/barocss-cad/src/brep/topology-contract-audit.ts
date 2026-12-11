@@ -228,11 +228,10 @@ export function auditBrepContract(
   let beforeMaxToleranceMM: number | undefined;
   let growthRatio: number | undefined;
   if (options.beforeBrep) {
-    beforeMaxToleranceMM = Math.max(
-      0,
-      ...options.beforeBrep.vertices.map(v => v.tolerance),
-      ...options.beforeBrep.edges.map(e => e.tolerance),
-    );
+    let maxBefore = 0;
+    for (const v of options.beforeBrep.vertices) if (v.tolerance > maxBefore) maxBefore = v.tolerance;
+    for (const e of options.beforeBrep.edges) if (e.tolerance > maxBefore) maxBefore = e.tolerance;
+    beforeMaxToleranceMM = maxBefore;
     if (beforeMaxToleranceMM > 0) {
       growthRatio = maxEntityToleranceMM / beforeMaxToleranceMM;
       if (growthRatio > maxGrowthRatio && justifiedGrowthRecordCount === 0 && maxEntityToleranceMM > baselineTol) {

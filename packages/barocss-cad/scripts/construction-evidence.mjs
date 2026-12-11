@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const hash = value => createHash('sha256').update(value).digest('hex');
-export const constructionEvidenceRoot = () => resolve(process.env.BAROCSS_CAD_CONSTRUCTION_EVIDENCE ?? '/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-505/construction');
+export const constructionEvidenceRoot = () => resolveEvidenceRoot('BAROCSS_CAD_CONSTRUCTION_EVIDENCE', 'evidence-505', 'construction');
 
 /** The host supplies the actual extracted package API. Files remain test evidence. */
 export function writeConstructionEvidence(api) {

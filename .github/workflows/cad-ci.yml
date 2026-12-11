@@ -121,7 +121,7 @@ jobs:
       - name: Run SDK unit and integration test suites in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
-            "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs" \
+            "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "physics::pnpm --filter @barocss/physics test" \
             "starters::pnpm test:starters" \

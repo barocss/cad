@@ -1,7 +1,6 @@
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
 import globals from 'globals'
-import { createEslintPlugin as createCadModelImportsGuard } from './packages/barocss-cad-model/scripts/cad-model-imports-guard.mjs'
 
 export default tseslint.config(
   js.configs.recommended,
@@ -21,19 +20,7 @@ export default tseslint.config(
       'no-console': 'warn',
     },
   },
-  // PKG-g (O97): the CAD layers' boundary. The model (@barocss/cad-model) imports no UI, no GPU and no app; the kernel
-  // (@barocss/cad) imports nothing of the model.
-  {
-    files: ['packages/barocss-cad-model/**/*.ts'],
-    rules: {
-      'no-restricted-imports': ['error', { patterns: [
-        { group: ['react', 'react/*', 'react-dom', 'react-dom/*'], message: '@barocss/cad-model has no UI: React stays in the app.' },
-        { group: ['@barocss/gpu', '@barocss/gpu/*'], message: '@barocss/cad-model has no GPU: rendering stays in the app.' },
-        { group: ['**/apps/**', '@barocss/cad-studio-app', '@barocss/cad-studio-app/*'], message: '@barocss/cad-model imports nothing of an app.' },
-        { group: ['@barocss/cad-model', '@barocss/cad-model/*'], message: 'Inside @barocss/cad-model, import its modules by relative path: a package does not import itself by name.' },
-      ] }],
-    },
-  },
+  // PKG-g (O97): the CAD layers' boundary. The kernel (@barocss/cad) imports nothing of layers above it.
   {
     files: ['packages/barocss-cad/**/*.{ts,mjs,js}'],
     rules: {
@@ -89,18 +76,7 @@ export default tseslint.config(
       ] }],
     },
   },
-  // barocss/cad#906: enforce curated `@barocss/cad-model` domain entrypoints for all new imports in `apps/*`
-  // while grandfathering legacy deep imports tracked in `packages/barocss-cad-model/scripts/deep-imports-ratchet.json`.
-  {
-    files: ['apps/**/*.{ts,tsx,js,mjs,cjs}'],
-    plugins: {
-      'cad-model': createCadModelImportsGuard(),
-    },
-    rules: {
-      'cad-model/no-new-deep-imports': 'error',
-    },
-  },
-  // P4 (2026-10-27, apps/cad-studio/handover/notes/research-js-perf-review-2026-10-27.md): in the kernel's hot folders a
+  // P4 (2026-10-27): in the kernel's hot folders a
   // function made in a loop must not read a variable the loop changes. Bind the value to a const first, or mark a
   // callback that runs at once and gathers into the variable with a reasoned disable comment.
   {
@@ -119,9 +95,6 @@ export default tseslint.config(
     ignores: [
       'dist/**',
       'node_modules/**',
-      'apps/barocss-docs/**',
-      // Immutable source snapshots and diagnostic evidence, not executable application or test inputs.
-      'apps/cad-studio/handover/notes/**',
       '*.config.js',
       '*.config.ts',
     ],

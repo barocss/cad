@@ -3,8 +3,9 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {resolveEvidenceRoot} from './evidence-path.mjs';
 const root=resolve(import.meta.dirname,'../../..'),json=value=>JSON.stringify(value,null,2)+'\n',hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const rectangleExtrusionEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_RECTANGLE_EXTRUSION_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-555/rectangle-extrusion');
+export const rectangleExtrusionEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_RECTANGLE_EXTRUSION_EVIDENCE','evidence-555','rectangle-extrusion');
 const faces=[[0,4,6,2],[1,3,7,5],[0,1,5,4],[2,6,7,3],[0,2,3,1],[4,5,7,6]],normals=[[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1]],bottomSegments=[[0,1],[1,3],[2,3],[0,2]],bottomIndices=[0,3,5,1],senses=['forward','forward','reverse','reverse'];
 const close=(actual,expected,derivative=false)=>assert.ok(Math.hypot(...actual.map((x,i)=>x-expected[i]))<=1e-9*(derivative?Math.max(1,Math.hypot(...expected)):1));
 export function writeRectangleExtrusionEvidence(api){

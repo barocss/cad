@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 const codeRoot=resolve(import.meta.dirname,'../../..');
 const hash=b=>createHash('sha256').update(b).digest('hex'),json=v=>JSON.stringify(v,null,2)+'\n';
-export const orthogonalEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_ORTHOGONAL_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-519/orthogonal');
+export const orthogonalEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_ORTHOGONAL_EVIDENCE','evidence-519','orthogonal');
 /** The host supplies actual freshly extracted product ESM APIs, never research graphs. */
 export function writeOrthogonalEvidence(api) {
 const root=orthogonalEvidenceRoot();mkdirSync(root,{recursive:true});

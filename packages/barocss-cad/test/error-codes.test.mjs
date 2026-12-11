@@ -6,9 +6,21 @@ import { join, resolve } from 'node:path';
 import { CAD_ERROR_CODES, CAD_REFUSAL_CODES, CadPartError, evaluateCadPart, refusalCodeOf } from '../dist/index.js';
 
 // R7.3a batch 2 (D278): the kernel's one list of codes, kept whole against the sources.
+// `CadPartError` / `refusalCodeOf` is shared by `@barocss/cad` and its extracted part-kernel
+// companion packages (`barocss-cad-frames`, `barocss-cad-sheet`, `barocss-cad-parts`).
 const pkg = resolve(import.meta.dirname, '..'), ts = createRequire(join(pkg, 'package.json'))('typescript');
-const files = [];
-(function walk(d) { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (p.endsWith('.ts')) files.push(p); } })(join(pkg, 'src'));
+const packagesDir = resolve(pkg, '..');
+const REFUSAL_SCAN_PACKAGES = Object.freeze(['barocss-cad', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts']);
+function collectTsFiles(dir, out = []) {
+  for (const n of readdirSync(dir)) {
+    const p = join(dir, n);
+    if (statSync(p).isDirectory()) collectTsFiles(p, out);
+    else if (p.endsWith('.ts')) out.push(p);
+  }
+  return out;
+}
+const files = collectTsFiles(join(pkg, 'src'));
+const refusalSourceFiles = REFUSAL_SCAN_PACKAGES.flatMap(name => collectTsFiles(join(packagesDir, name, 'src')));
 
 function bracketedRefusalCodesIn(sf) {
   const found = new Set();
@@ -26,13 +38,15 @@ function bracketedRefusalCodesIn(sf) {
   return found;
 }
 
-test('R7.3a: CAD_REFUSAL_CODES is every bracketed code the kernel\'s string literals carry, and only those', () => {
+test('R7.3a: CAD_REFUSAL_CODES is every bracketed code the kernel and part-kernel packages carry, and only those', () => {
   const found = new Set();
-  for (const f of files) {
+  for (const f of refusalSourceFiles) {
     const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.ES2022, true);
     for (const code of bracketedRefusalCodesIn(sf)) found.add(code);
   }
   assert.deepEqual([...CAD_REFUSAL_CODES].sort(), [...found].sort());
+  const errorSet = new Set(CAD_ERROR_CODES);
+  assert.deepEqual(CAD_REFUSAL_CODES.filter(code => !errorSet.has(code)), []);
 });
 
 test('R7.3a: CAD_ERROR_CODES holds every code a kernel error class can carry', () => {

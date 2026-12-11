@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 
 const root=resolve(import.meta.dirname,'../../..');
 const json=value=>JSON.stringify(value,null,2)+'\n',hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const faceEvidenceRoot=()=>resolve(process.env.BAROCSS_CAD_FACE_EVIDENCE??'/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-511/faces');
+export const faceEvidenceRoot=()=>resolveEvidenceRoot('BAROCSS_CAD_FACE_EVIDENCE','evidence-511','faces');
 const definitions=[
   {name:'preview-flat',area:41,ids:{faceId:'flat_face',loopId:'flat_loop',vertexIds:['flat_v0','flat_v1','flat_v2','flat_v3'],edgeIds:['flat_e0','flat_e1','flat_e2','flat_e3'],curveIds:['flat_c0','flat_c1','flat_c2','flat_c3']}},
   {name:'extruded-straight',area:Math.sqrt(3038),ids:{faceId:'oblique_face',loopId:'oblique_loop',vertexIds:['oblique_v0','oblique_v1','oblique_v2','oblique_v3'],edgeIds:['oblique_e0','oblique_e1','oblique_e2','oblique_e3'],curveIds:['oblique_c0','oblique_c1','oblique_c2','oblique_c3']}},

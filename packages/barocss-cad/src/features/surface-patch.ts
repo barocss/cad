@@ -4,22 +4,20 @@
 // trimmed thin-plate biharmonic NURBS patches, and a star-center Coons fallback for folded loops.
 import { KernelError } from '../core/barocss-error.js';
 import {
-  curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
+  curveDomain, evaluateCurve,
   surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { nurbsParam, surfaceOf } from '../brep/analytic-surface.js';
 import {
-  buildBrep, checkBrep, lineCurve, loopVectorArea, nurbsOf as surfaceOfFace,
+  buildBrep, checkBrep, loopVectorArea, nurbsOf as surfaceOfFace,
   type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput,
 } from '../brep/brep-core.js';
-import { analyticPlane } from '../brep/analytic-descriptor.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, curveTangentAt,
   fitBestPlane, fitClampedCurve, normalizeBrepEdgeNames, solveSpdSystem, surfaceFrameAt,
-  type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
+  type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -230,7 +228,7 @@ function adjSampleOnEdge(
   seg: LoopEdgeSeg,
   uNorm: number,
   loopCenter: Point,
-  tol: number,
+  _tol: number,
 ): { point: Point; tangent: Point; adjNormal?: Point; inward?: Point } {
   const [t0, t1] = curveDomain(seg.curve);
   const t = t0 + (t1 - t0) * uNorm;
@@ -241,7 +239,7 @@ function adjSampleOnEdge(
   const { face, surface, coedgeForward } = seg.adj;
   const proj = closestSurfacePointUV(surface, point);
   const uS = proj.u, vS = proj.v;
-  let adjNormal = surfaceFrameAt(surface, uS, vS, face.sense).normal;
+  const adjNormal = surfaceFrameAt(surface, uS, vS, face.sense).normal;
   // On adjacent face, coedge direction has material on left (N x T_coedge), so T_coedge x N points outward into patch.
   const coedgeT = coedgeForward ? tangent : scale(tangent, -1);
   let inward = cross(coedgeT, adjNormal);

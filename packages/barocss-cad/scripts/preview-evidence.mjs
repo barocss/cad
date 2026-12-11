@@ -4,14 +4,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveEvidenceRoot } from './evidence-path.mjs';
 const root = resolve(import.meta.dirname, '../../..');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const json = value => JSON.stringify(value, null, 2) + '\n';
+export const previewEvidenceRoot = () => resolveEvidenceRoot('BAROCSS_CAD_PREVIEW_EVIDENCE', 'evidence-502', 'preview');
 
 // Independent preview evidence uses the actual extracted ESM package supplied by
 // the packed consumer, not TypeScript source or a repository resolution fallback.
 export function writePreviewEvidence(api) {
-  const output = resolve(process.env.BAROCSS_CAD_PREVIEW_EVIDENCE ?? '/Users/user/.barocss-ai/v3/verify-cad-ocp-8.0.1.1.0/evidence-502/preview');
+  const output = previewEvidenceRoot();
   mkdirSync(output, { recursive: true });
   const artifacts = [];
   const cases = [

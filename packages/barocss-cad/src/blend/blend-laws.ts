@@ -5,7 +5,7 @@
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import { BrepError } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, scale, sub, unit } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { invertOn, normalOn, sheetOf, type RadiusAt } from './rolling-ball.js';

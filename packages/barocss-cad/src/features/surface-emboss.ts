@@ -4,8 +4,8 @@
 // from `../brep/analytic-boolean.js` to produce watertight `strict: true` B-rep solids.
 import { KernelError } from '../core/barocss-error.js';
 import {
-  basis, curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
-  surfaceDomain, surfaceEvaluator, validateCurve, validateSurface,
+  basis, curveDomain, curveEvaluator, evaluateCurve,
+  surfaceEvaluator, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import {
@@ -1167,7 +1167,7 @@ function splitInteriorTJunctions<T extends { readonly brepIdx: number; readonly 
       const splits: number[] = [];
       for (const v of verts) {
         if (point3DistSq(v, p0) <= snapSq || point3DistSq(v, p1) <= snapSq) continue;
-        let bestSegK = -1, bestTInSeg = 0, bestChordSq = Infinity;
+        let bestSegK = -1, bestChordSq = Infinity;
         const pts32 = Array.from({ length: 33 }, (_, k) => to3(gf, segAt2(seg, k / 32)));
         for (let k = 0; k < 32; k++) {
           const a = pts32[k], b = pts32[k + 1];
@@ -1176,7 +1176,7 @@ function splitInteriorTJunctions<T extends { readonly brepIdx: number; readonly 
           const s = vv > 1e-24 ? Math.max(0, Math.min(1, ((v[0] - a[0]) * abx + (v[1] - a[1]) * aby + (v[2] - a[2]) * abz) / vv)) : 0;
           const dx = v[0] - (a[0] + abx * s), dy = v[1] - (a[1] + aby * s), dz = v[2] - (a[2] + abz * s);
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < bestChordSq) { bestChordSq = d2; bestSegK = k; bestTInSeg = s; }
+          if (d2 < bestChordSq) { bestChordSq = d2; bestSegK = k; }
         }
         const segSpan = dist(p0, p1) / 32;
         if (bestSegK >= 0 && bestChordSq <= Math.max(snapSq * 64, segSpan * segSpan + snapSq * 16)) {
