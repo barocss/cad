@@ -55,22 +55,35 @@ function patchSide(state: PatchState, face: BrepFaceInput, source: Surface, patc
   const uses = face.loops[0].uses, left = ruling(state, uses[3].edge), cuts: number[] = [];
   for (let i = 0; i + 1 < left.curves.length; i++) { const curve = left.curves[i]; cuts.push(curve.knots[curve.controlPoints.length]); }
   const right = ruling(state, uses[1].edge, cuts), rows: Curve[][] = [left.curves];
-  // A row has one constant U weight. Split its polynomial V coefficients with unit weights, retaining
-  // that U weight separately rather than introducing unnecessary homogeneous weight rounding.
-  for (let i = 1; i + 1 < source.controlPoints.length; i++) rows.push(pieces({ kind: 'curve', id: `${source.id}_row${i}`, degree: source.degreeV,
-    knots: source.knotsV, controlPoints: source.controlPoints[i], weights: Array(source.controlPoints[i].length).fill(1) }, cuts));
+  // Keep the unit-weight fast path when a row has constant U weight; split homogeneously when weights vary along V.
+  const rowConstant: boolean[] = [true];
+  for (let i = 1; i + 1 < source.controlPoints.length; i++) {
+    const rw = source.weights[i], w0 = rw[0];
+    const constant = rw.every(w => w === w0);
+    rowConstant.push(constant);
+    rows.push(pieces({ kind: 'curve', id: `${source.id}_row${i}`, degree: source.degreeV,
+      knots: source.knotsV, controlPoints: source.controlPoints[i], weights: constant ? Array(source.controlPoints[i].length).fill(1) : [...rw] }, cuts));
+  }
+  rowConstant.push(true);
   rows.push(right.curves);
   const rings = [uses[0].edge];
   for (let i = 1; i < left.curves.length; i++) {
     const id = `${face.id}_r${i}`, controlPoints: Curve['controlPoints'] = [], weights: number[] = [];
-    for (let r = 0; r < rows.length; r++) { controlPoints.push(rows[r][i].controlPoints[0]); weights.push(source.weights[r][0]); }
+    for (let r = 0; r < rows.length; r++) {
+      controlPoints.push(rows[r][i].controlPoints[0]);
+      weights.push(rowConstant[r] ? source.weights[r][0] : rows[r][i].weights[0]);
+    }
     const curve: Curve = { kind: 'curve', id, degree: source.degreeU, knots: [...source.knotsU], controlPoints, weights };
     state.added.push({ id, curve, vertices: [left.vertices[i], right.vertices[i]] }); state.affected.add(id); rings.push(id);
   }
   rings.push(uses[2].edge); state.affected.add(uses[0].edge); state.affected.add(uses[2].edge);
   for (let i = 0; i < left.curves.length; i++) {
     const id = `${face.id}_p${i}`, columns: Surface['controlPoints'] = [], weights: number[][] = [];
-    for (let r = 0; r < rows.length; r++) { const column = rows[r][i].controlPoints; columns.push(column); weights.push(Array(column.length).fill(source.weights[r][0])); }
+    for (let r = 0; r < rows.length; r++) {
+      const column = rows[r][i].controlPoints;
+      columns.push(column);
+      weights.push(rowConstant[r] ? Array(column.length).fill(source.weights[r][0]) : [...rows[r][i].weights]);
+    }
     const surface: Surface = { ...source, id, knotsU: [...source.knotsU], knotsV: [...left.curves[i].knots], controlPoints: columns, weights };
     patched.push({ ...face, id, surface, ...(face.name === undefined ? {} : { name: `${face.name}#${i + 1}` }), loops: [{ kind: 'outer', uses: [
       { edge: rings[i], sense: 'forward' }, { edge: right.edges[i].id, sense: 'forward' },

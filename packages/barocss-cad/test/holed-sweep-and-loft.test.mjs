@@ -330,11 +330,20 @@ test('deterministic refusals for invalid holed sweep and loft inputs', () => {
     { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'straight', length: 20 }] },
   ]), 'GEOMETRY', /touch|cross|inside/i);
 
-  // 3. Nested holes
-  refused(D([
-    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20, holes: [circleLoop(0, 0, 12), circleLoop(0, 0, 5)] },
-    { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'straight', length: 15 }, { kind: 'bend', radius: 30, angle: 90, toward: 'x' }] },
-  ]), 'GEOMETRY', /nested/i);
+  // 3. Nested holes (outer -> hole -> nested island) now sweep cleanly into coaxial manifold solids
+  {
+    const nested = evaluateCadPart(D([
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20, holes: [circleLoop(0, 0, 12), circleLoop(0, 0, 5)] },
+      { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'straight', length: 15 }, { kind: 'bend', radius: 30, angle: 90, toward: 'x' }] },
+    ])).outputs[0];
+    const chk = checkBrep(nested.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+    assert.equal(nested.brep.bodies.length, 2, 'expected outer pipe + inner coaxial island solid');
+    const pathLen = 15 + 30 * (Math.PI / 2);
+    const expectedVol = Math.PI * (20 * 20 - 12 * 12 + 5 * 5) * pathLen;
+    const gotVol = massPropertiesOf(nested).volume;
+    assert.ok(Math.abs(gotVol - expectedVol) / expectedVol < 1e-6, `expected ${expectedVol}, got ${gotVol}`);
+  }
 
   // 4. Holes colliding / swapping between loft sections (each endpoint valid, crosses at z = 10)
   refused(D([
