@@ -7,6 +7,10 @@
 import * as React from 'react';
 import type { Brep, CadPartSnapshot, HiddenLineView } from '@barocss/cad';
 import {
+  applyBreakViewToDocument,
+  type BreakViewOptions,
+} from '@barocss/cad-projection/break-view';
+import {
   projectGeometry,
   projectGeometryFourViews,
   projectGeometrySixViews,
@@ -23,7 +27,12 @@ import {
   type SceneProjectionOptions,
 } from '@barocss/cad-projection';
 
-export type CadDrawingEdgeKind = 'line' | 'circle' | 'curve' | 'silhouette' | 'tangent' | 'face-guide';
+export type CadDrawingEdgeKind = 'line' | 'circle' | 'curve' | 'silhouette' | 'tangent' | 'face-guide' | 'break-line';
+
+export type CadDrawingBreakViewSpec = BreakViewOptions & {
+  /** Target view id to break (defaults to `'front'` when present, otherwise the first view). */
+  readonly viewId?: string;
+};
 
 export interface CadDrawingEdgeHit {
   readonly edge: string;
@@ -75,6 +84,8 @@ export interface CadDrawingRenderInput {
   readonly semanticMetadata?: boolean;
   /** Optional magnified detail callouts appended alongside the drawing view(s). */
   readonly details?: readonly DetailRenderSpec[];
+  /** Optional ISO/ASME break view applied to shorten long parts (supports curved edges & multi-breaks). */
+  readonly breakView?: CadDrawingBreakViewSpec;
   readonly fills?: readonly SceneFillSelection[];
   readonly segmentsPerQuarter?: number;
   readonly chordTolerance?: number;
@@ -102,7 +113,7 @@ export interface CadDrawingProps extends CadDrawingRenderInput {
   readonly onFaceHover?: (hit: CadDrawingFaceHit | null, event: React.MouseEvent<HTMLDivElement>) => void;
 }
 
-const VALID_EDGE_KINDS = new Set<string>(['line', 'circle', 'curve', 'silhouette', 'tangent', 'face-guide']);
+const VALID_EDGE_KINDS = new Set<string>(['line', 'circle', 'curve', 'silhouette', 'tangent', 'face-guide', 'break-line']);
 
 function splitCsv(value: string | null): string[] {
   if (!value) return [];
@@ -277,14 +288,26 @@ function buildRenderOptions(input: Pick<
   };
 }
 
+function applyBreakViewIfRequested(
+  document: GeometryProjectionDocument,
+  breakView: CadDrawingBreakViewSpec | undefined,
+): GeometryProjectionDocument {
+  if (!breakView || document.views.length === 0) return document;
+  const targetId = breakView.viewId
+    ?? (document.views.find(v => v.id === 'front')?.id ?? document.views[0].id);
+  const broken = applyBreakViewToDocument(document, targetId, breakView);
+  return { ...document, views: broken.views };
+}
+
 /**
  * Pure helper that projects B-rep / scene geometry via `@barocss/cad-projection`
  * (`projectGeometry` / `projectGeometryFourViews`) and renders crisp SVG via `renderSvg`.
  * Returns `null` when no geometry items are supplied.
  */
 export function renderCadDrawingSvg(input: CadDrawingRenderInput): CadDrawingRenderResult | null {
-  const document = projectCadDrawingDocument(input);
-  if (document === null) return null;
+  const projected = projectCadDrawingDocument(input);
+  if (projected === null) return null;
+  const document = applyBreakViewIfRequested(projected, input.breakView);
   const svg = renderSvg(document, buildRenderOptions(input));
   return { document, svg };
 }
@@ -323,6 +346,7 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
   compactFills,
   semanticMetadata,
   details,
+  breakView,
   fills,
   segmentsPerQuarter,
   chordTolerance,
@@ -391,7 +415,7 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
     strict,
   ]);
 
-  // Stage 2: lightweight 2D SVG formatting; render-only prop changes skip HLR re-projection.
+  // Stage 2: lightweight 2D break-view + SVG formatting; render/break-only prop changes skip HLR re-projection.
   const computed = React.useMemo<
     | { readonly status: 'empty' }
     | { readonly status: 'ready'; readonly result: CadDrawingRenderResult }
@@ -399,8 +423,9 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
   >(() => {
     if (projected.status !== 'ready') return projected;
     try {
+      const document = applyBreakViewIfRequested(projected.document, breakView);
       const svg = renderSvg(
-        projected.document,
+        document,
         buildRenderOptions({
           width,
           height,
@@ -412,13 +437,14 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
           details,
         }),
       );
-      return { status: 'ready', result: { document: projected.document, svg } };
+      return { status: 'ready', result: { document, svg } };
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error(String(cause));
       return { status: 'error', error };
     }
   }, [
     projected,
+    breakView,
     width,
     height,
     padding,

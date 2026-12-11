@@ -8,7 +8,10 @@ Use this skill when building or modifying 3D solid parts (`box`, `cylinder`, `sp
 3. **Feature ordering best practices**:
    - Build primary massing (`extrude`, `revolve`, `sweep`, `loft`) first.
    - Apply major Boolean cuts/pockets and `shell` before cosmetic edge finishes.
-   - Apply `fillet` and `chamfer` last, keeping radius strictly below half the smallest adjacent wall or edge length.
+   - Apply `fillet` and `chamfer` last, keeping radius strictly below half the smallest adjacent wall or edge length (on thin-walled shelled bodies, `fillet` and `chamfer` commands automatically clamp default preview sizes safely below `t / 2`).
+   - **Smooth Overflow (`overflow: 'auto'`)**: when a new `fillet` or `chamfer` must cleanly consume an adjacent narrow bevel or prior fillet strip, pass `overflow: 'auto'` (default `'none'`) in `feature_add` (`command` values or raw `fillet`/`chamfer` node).
+   - **Pipe Manifold & Curved-Extrusion Shelling**: `shell` natively hollows intersecting multi-cylinder manifolds (pipe tees, crosses, 60° Y-junctions — opening 1, 2, all caps, or closed hollow) and shells dense extruded ellipses/splines/beziers via fast analytic 2D offset (`< 2 ms`) and compact biarc thin-extrude walls.
+   - **Direct 3D Body Edge Surface Extrude**: pass 3D solid edges directly to `surface-extrude` (supporting single-sided, symmetric, and two-sided sheets) to extend flanges or trim sheets without redrawing a sketch.
 4. **Concurrency safety**: pass `expectedRevision` from `export_snapshot` / `doc_open` when editing an existing part so concurrent Studio edits never silently overwrite each other.
 5. **Verify**: run `check` (`exitCode === 0`) and `render_preview` (`iso`, `front`, `top`, `right`).
 

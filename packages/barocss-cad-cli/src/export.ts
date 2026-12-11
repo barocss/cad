@@ -1,7 +1,27 @@
 import { encodeBinaryStl } from '@barocss/cad';
 import { sanitizeExportFileStem } from '@barocss/cad/io';
+import {
+  projectBreps,
+  projectFourViews,
+  renderSvg,
+  type ViewId,
+} from '@barocss/cad-projection';
+import {
+  applyBreakView,
+  type BreakGap,
+  type BreakLineStyle,
+  type BreakOrientation,
+  type BreakViewOptions,
+} from '@barocss/cad-projection/break-view';
+import { exportDrawingDxf } from '@barocss/cad-projection/dxf';
+import {
+  renderPdf,
+  type SheetOrientation,
+  type SheetSize,
+  type SheetSizeName,
+} from '@barocss/cad-projection/pdf';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc, exportStudioStep, stlFor, type BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { evaluateDoc, exportStudioStep, partBreps, stlFor, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { meshToStl } from '@barocss/cad-model/engine/stl';
 import { drawingInputs } from '@barocss/cad-model/drawing/inputs';
 import { issueContext } from '@barocss/cad-model/drawing/issues';
@@ -17,6 +37,13 @@ import { CliRefusalError, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 
 export const EXPORT_FORMATS = ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf'] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+export const DRAWING_EXPORT_FORMATS = ['svg', 'dxf', 'pdf'] as const;
+export type DrawingExportFormat = (typeof DRAWING_EXPORT_FORMATS)[number];
+
+export interface ExportBreakViewOptions extends BreakViewOptions {
+  /** Target view id to apply the break to (default: `'front'` in multi-view, otherwise the projected view). */
+  viewId?: string;
+}
 
 export interface ExportOptions {
   format: ExportFormat;
@@ -25,6 +52,18 @@ export interface ExportOptions {
   sheet?: number;
   name?: string;
   timestamp?: string;
+  /** Optional ISO/ASME break view for `svg`, `dxf`, or `pdf` drawing exports (supports curved edges & multi-breaks). */
+  breakView?: ExportBreakViewOptions;
+  /** Single projection view id when exporting with `breakView` or `export_drawing`. Default: `'front'` when `breakView` is set, else `'iso'`. */
+  view?: ViewId;
+  /** Project 4-view orthographic + iso sheet instead of single view. */
+  fourViews?: boolean;
+  /** Sheet size for PDF/DXF exports (`'A4'`, `'A3'`, `'ANSI-B'`, etc.). Default: `'A4'`. */
+  sheetSize?: SheetSize;
+  /** Sheet orientation (`'landscape'` | `'portrait'`). Default: `'landscape'`. */
+  orientation?: SheetOrientation;
+  /** Include dashed hidden edges in drawing exports. Default: `true`. */
+  hiddenLines?: boolean;
 }
 
 export interface ExportResult {
@@ -39,6 +78,230 @@ export interface ExportResult {
 }
 
 const DETERMINISTIC_STEP_TIMESTAMP = '1970-01-01T00:00:00Z';
+const VALID_DRAWING_VIEWS = new Set<string>(['front', 'back', 'top', 'bottom', 'right', 'left', 'iso']);
+const VALID_SHEET_SIZES = new Set<string>(['A4', 'A3', 'A2', 'A1', 'A0', 'ANSI-A', 'ANSI-B', 'ANSI-C', 'ANSI-D']);
+
+/** Validates a raw break-view specification (from MCP or CLI `--break` JSON) into typed `ExportBreakViewOptions`. */
+export function parseBreakViewOptions(raw: unknown): ExportBreakViewOptions {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView must be an object.' });
+  }
+  const obj = raw as Record<string, unknown>;
+  let orientation: BreakOrientation | undefined;
+  if (obj.orientation !== undefined) {
+    if (obj.orientation !== 'vertical' && obj.orientation !== 'horizontal') {
+      throw new CliRefusalError({ code: 'VALUE', message: 'breakView.orientation must be "vertical" or "horizontal".' });
+    }
+    orientation = obj.orientation;
+  }
+  let style: BreakLineStyle | undefined;
+  if (obj.style !== undefined) {
+    if (obj.style !== 'zigzag' && obj.style !== 'curved' && obj.style !== 'straight') {
+      throw new CliRefusalError({ code: 'VALUE', message: 'breakView.style must be "zigzag", "curved", or "straight".' });
+    }
+    style = obj.style;
+  }
+  let breaks: BreakGap[] | undefined;
+  if (obj.breaks !== undefined) {
+    if (!Array.isArray(obj.breaks) || obj.breaks.length === 0) {
+      throw new CliRefusalError({ code: 'VALUE', message: 'breakView.breaks must be a non-empty array of { start, end, gap? }.' });
+    }
+    breaks = obj.breaks.map((entry, idx) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new CliRefusalError({ code: 'VALUE', message: `breakView.breaks[${idx}] must be an object.` });
+      }
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.start !== 'number' || !Number.isFinite(rec.start) || typeof rec.end !== 'number' || !Number.isFinite(rec.end) || rec.end <= rec.start) {
+        throw new CliRefusalError({ code: 'VALUE', message: `breakView.breaks[${idx}] requires finite start < end.` });
+      }
+      if (rec.gap !== undefined && (typeof rec.gap !== 'number' || !Number.isFinite(rec.gap) || rec.gap < 0 || rec.gap >= rec.end - rec.start)) {
+        throw new CliRefusalError({ code: 'VALUE', message: `breakView.breaks[${idx}].gap must satisfy 0 <= gap < (end - start).` });
+      }
+      return {
+        start: rec.start,
+        end: rec.end,
+        ...(typeof rec.gap === 'number' ? { gap: rec.gap } : {}),
+      };
+    });
+  }
+  const hasStartEnd = obj.start !== undefined || obj.end !== undefined;
+  if (hasStartEnd) {
+    if (typeof obj.start !== 'number' || !Number.isFinite(obj.start) || typeof obj.end !== 'number' || !Number.isFinite(obj.end) || obj.end <= obj.start) {
+      throw new CliRefusalError({ code: 'VALUE', message: 'breakView requires finite numeric start < end.' });
+    }
+  }
+  if (!breaks && !hasStartEnd) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView requires either start & end or a non-empty breaks array.' });
+  }
+  if (obj.gap !== undefined && (typeof obj.gap !== 'number' || !Number.isFinite(obj.gap) || obj.gap < 0)) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView.gap must be a non-negative finite number.' });
+  }
+  if (obj.overhang !== undefined && (typeof obj.overhang !== 'number' || !Number.isFinite(obj.overhang) || obj.overhang < 0)) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView.overhang must be a non-negative finite number.' });
+  }
+  if (obj.amplitude !== undefined && (typeof obj.amplitude !== 'number' || !Number.isFinite(obj.amplitude) || obj.amplitude < 0)) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView.amplitude must be a non-negative finite number.' });
+  }
+  if (obj.viewId !== undefined && (typeof obj.viewId !== 'string' || !obj.viewId.trim())) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'breakView.viewId must be a non-empty string.' });
+  }
+  return {
+    ...(orientation ? { orientation } : {}),
+    ...(style ? { style } : {}),
+    ...(breaks ? { breaks } : {}),
+    ...(typeof obj.start === 'number' ? { start: obj.start } : {}),
+    ...(typeof obj.end === 'number' ? { end: obj.end } : {}),
+    ...(typeof obj.gap === 'number' ? { gap: obj.gap } : {}),
+    ...(typeof obj.overhang === 'number' ? { overhang: obj.overhang } : {}),
+    ...(typeof obj.amplitude === 'number' ? { amplitude: obj.amplitude } : {}),
+    ...(typeof obj.showBreakLines === 'boolean' ? { showBreakLines: obj.showBreakLines } : {}),
+    ...(typeof obj.viewId === 'string' && obj.viewId.trim() ? { viewId: obj.viewId.trim() } : {}),
+  };
+}
+
+export function isValidDrawingView(value: string): value is ViewId {
+  return VALID_DRAWING_VIEWS.has(value);
+}
+
+export function isValidSheetSizeName(value: string): value is SheetSizeName {
+  return VALID_SHEET_SIZES.has(value);
+}
+
+function exportProjectedDrawing(
+  doc: StudioDoc,
+  format: DrawingExportFormat,
+  safeOut: string,
+  docName: string,
+  options: ExportOptions,
+): ExportResult {
+  const evaluated = evaluateDoc(doc, 0, 8, false);
+  if (!evaluated.ok) {
+    throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+  }
+  const brepEntries = partBreps(doc);
+  const selectedEntries = options.body
+    ? brepEntries.filter(b => b.key === options.body)
+    : brepEntries;
+  const breps = selectedEntries.map(b => b.brep);
+  if (breps.length === 0) {
+    throw new CliRefusalError({
+      code: 'NO_BODY',
+      message: options.body
+        ? `Body "${options.body}" not found for drawing export.`
+        : 'There is no evaluated solid body to project into a 2D drawing.',
+    });
+  }
+
+  const fourViews = options.fourViews === true;
+  const viewId: ViewId = options.view ?? (options.breakView ? 'front' : 'iso');
+  const projected = fourViews
+    ? projectFourViews(breps)
+    : projectBreps(breps, { view: viewId });
+
+  let finalDoc = projected;
+  let breakMeta: Record<string, unknown> | undefined;
+  if (options.breakView) {
+    const validated = parseBreakViewOptions(options.breakView);
+    const targetViewId = validated.viewId
+      ?? (projected.views.find(v => v.id === 'front')?.id ?? projected.views[0].id);
+    const targetIdx = projected.views.findIndex(v => v.id === targetViewId);
+    if (targetIdx < 0) {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: `Break view target "${targetViewId}" not found. Available views: ${projected.views.map(v => v.id).join(', ')}.`,
+      });
+    }
+    const brokenView = applyBreakView(projected.views[targetIdx], validated);
+    finalDoc = {
+      ...projected,
+      views: projected.views.map((v, i) => (i === targetIdx ? brokenView : v)),
+    };
+    breakMeta = {
+      viewId: targetViewId,
+      orientation: brokenView.orientation,
+      style: brokenView.style,
+      bands: brokenView.bands,
+      totalCollapsedLength: brokenView.totalCollapsedLength,
+    };
+  }
+
+  const includeHidden = options.hiddenLines !== false;
+  if (format === 'svg') {
+    const svg = renderSvg(finalDoc, {
+      hiddenLines: includeHidden,
+      semanticMetadata: true,
+      viewLabels: true,
+    });
+    const written = writeAtomicBytes(safeOut, svg);
+    return {
+      schema: 'barocss-cad-export',
+      version: 1,
+      ok: true,
+      format,
+      out: written.path,
+      bytes: written.bytes,
+      sha256: written.sha256,
+      metadata: {
+        views: finalDoc.views.map(v => v.id),
+        hiddenLines: includeHidden,
+        ...(breakMeta ? { breakView: breakMeta } : {}),
+      },
+    };
+  }
+
+  if (format === 'dxf') {
+    const dxf = exportDrawingDxf(finalDoc, {
+      sheet: options.sheetSize ?? 'A4',
+      orientation: options.orientation ?? 'landscape',
+      hiddenLines: includeHidden,
+    });
+    const written = writeAtomicBytes(safeOut, dxf.bytes);
+    return {
+      schema: 'barocss-cad-export',
+      version: 1,
+      ok: true,
+      format,
+      out: written.path,
+      bytes: written.bytes,
+      sha256: written.sha256,
+      metadata: {
+        views: finalDoc.views.map(v => v.id),
+        layerCounts: dxf.layerCounts,
+        ...(breakMeta ? { breakView: breakMeta } : {}),
+      },
+    };
+  }
+
+  const pdf = renderPdf(
+    {
+      projection: finalDoc,
+      titleBlock: { title: docName },
+    },
+    {
+      sheet: options.sheetSize ?? 'A4',
+      orientation: options.orientation ?? 'landscape',
+      hiddenLines: includeHidden,
+    },
+  );
+  const written = writeAtomicBytes(safeOut, pdf.bytes);
+  return {
+    schema: 'barocss-cad-export',
+    version: 1,
+    ok: true,
+    format: 'pdf',
+    out: written.path,
+    bytes: written.bytes,
+    sha256: written.sha256,
+    metadata: {
+      views: finalDoc.views.map(v => v.id),
+      scaleLabel: pdf.layout.scaleLabel,
+      scale: pdf.layout.scale,
+      sheetSize: options.sheetSize ?? 'A4',
+      orientation: options.orientation ?? 'landscape',
+      ...(breakMeta ? { breakView: breakMeta } : {}),
+    },
+  };
+}
 
 function combineMeshesToStl(bodies: readonly BodyResult[], header: string): Uint8Array {
   const valid = bodies.filter(b => b.mesh.positions.length >= 9 && b.mesh.indices.length >= 3);
@@ -189,6 +452,15 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
   }
 
   // 2D drawing exports: svg | dxf | pdf
+  if (
+    options.breakView !== undefined
+    || options.view !== undefined
+    || options.fourViews !== undefined
+    || options.sheetSize !== undefined
+    || options.orientation !== undefined
+  ) {
+    return exportProjectedDrawing(doc, format, safeOut, docName, options);
+  }
   const settings = readDrawing(doc.drawing);
   const inputs = drawingInputs(doc, settings);
   if (typeof inputs === 'string') {

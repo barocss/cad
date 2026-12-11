@@ -60,6 +60,9 @@ importers:
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../barocss-cad-model
+      '@barocss/cad-projection':
+        specifier: workspace:*
+        version: link:../barocss-cad-projection
     devDependencies:
       '@types/node':
         specifier: 26.6.4

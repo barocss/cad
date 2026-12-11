@@ -14,6 +14,10 @@ import {
 } from '@barocss/cad/io';
 import type { CadPartOutput, CadPartSnapshot } from '@barocss/cad';
 import {
+  applyBreakViewToDocument,
+  type BreakViewOptions,
+} from '@barocss/cad-projection/break-view';
+import {
   projectGeometry,
   projectGeometryFourViews,
   renderSvg,
@@ -87,6 +91,8 @@ export interface CadExportOptions {
   readonly pdfOptions?: PdfRenderOptions;
   /** Additional DXF export options. */
   readonly dxfOptions?: DxfDrawingExportOptions;
+  /** Optional ISO/ASME break view applied to 2D SVG, PDF, and DXF exports. */
+  readonly breakView?: BreakViewOptions & { readonly viewId?: string };
   /** STEP export options. */
   readonly stepOptions?: StepExportOptions;
   /** STL tessellation segments per quarter turn. Default: `16`. */
@@ -186,14 +192,24 @@ function resolveFirstOutput(input: CadExportInput): CadPartOutput | null {
   } as unknown as CadPartOutput;
 }
 
-function buildProjectionDoc(input: CadExportInput, fourViews: boolean, view: ViewId): GeometryProjectionDocument {
+function buildProjectionDoc(
+  input: CadExportInput,
+  fourViews: boolean,
+  view: ViewId,
+  breakView?: BreakViewOptions & { readonly viewId?: string },
+): GeometryProjectionDocument {
   const items = collectProjectionItems(input);
   if (items.length === 0) {
     throw new Error('Cannot export 2D drawing: no geometry (snapshot, brep, breps, or items) provided.');
   }
-  return fourViews
+  const base = fourViews
     ? projectGeometryFourViews(items)
     : projectGeometry(items, { view });
+  if (!breakView || base.views.length === 0) return base;
+  const targetId = breakView.viewId
+    ?? (base.views.find(v => v.id === 'front')?.id ?? base.views[0].id);
+  const broken = applyBreakViewToDocument(base, targetId, breakView);
+  return { ...base, views: broken.views };
 }
 
 function mergeSheetOptions(options: CadExportOptions): {
@@ -285,7 +301,7 @@ export function buildCadExportArtifact(
   const view: ViewId = options.view ?? 'iso';
 
   if (format === 'svg') {
-    const doc = buildProjectionDoc(input, options.fourViews ?? false, view);
+    const doc = buildProjectionDoc(input, options.fourViews ?? false, view, options.breakView);
     const svg = renderSvg(doc, {
       hiddenLines: options.hiddenLines ?? true,
       ...options.svgOptions,
@@ -301,7 +317,7 @@ export function buildCadExportArtifact(
   }
 
   if (format === 'pdf') {
-    const doc = buildProjectionDoc(input, options.fourViews ?? true, view);
+    const doc = buildProjectionDoc(input, options.fourViews ?? true, view, options.breakView);
     const bytes = renderPdfBytes(doc, {
       ...mergeSheetOptions(options),
       ...options.pdfOptions,
@@ -316,7 +332,7 @@ export function buildCadExportArtifact(
     };
   }
 
-  const doc = buildProjectionDoc(input, options.fourViews ?? (options.dxfMode !== 'model'), view);
+  const doc = buildProjectionDoc(input, options.fourViews ?? (options.dxfMode !== 'model'), view, options.breakView);
   const dxfResult = exportDrawingDxf(doc, {
     ...mergeSheetOptions(options),
     ...(options.dxfMode !== undefined ? { mode: options.dxfMode } : {}),

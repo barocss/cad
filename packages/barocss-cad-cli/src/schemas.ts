@@ -130,8 +130,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Modeling command id from commands --schemas (e.g. box, cylinder, sphere, extrude, thin-extrude, fillet, chamfer, hole, shell).' },
-        values: { type: 'object', description: 'Named command field values.' },
+        command: { type: 'string', description: 'Modeling command id from commands --schemas (e.g. box, cylinder, sphere, extrude, thin-extrude, surface-extrude, fillet, chamfer, hole, shell).' },
+        values: { type: 'object', description: 'Named command field values (e.g. fillet/chamfer supports overflow: "auto" | "none" to consume narrow adjacent bevels/fillets; surface-extrude & thin-extrude support edgeIndices for selective 2D sketch edge extrude).' },
         selection: {
           type: 'object',
           properties: {
@@ -355,6 +355,35 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
         body: { type: 'string' },
         sheet: { type: 'integer', minimum: 1 },
         name: { type: 'string' },
+        breakView: {
+          type: 'object',
+          description: 'Optional ISO/ASME break view for svg/dxf/pdf exports (supports curved edges, vertical/horizontal gaps, zigzag/curved/straight break lines).',
+          properties: {
+            orientation: { type: 'string', enum: ['vertical', 'horizontal'] },
+            start: { type: 'number' },
+            end: { type: 'number' },
+            gap: { type: 'number', minimum: 0 },
+            breaks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  start: { type: 'number' },
+                  end: { type: 'number' },
+                  gap: { type: 'number', minimum: 0 },
+                },
+                required: ['start', 'end'],
+                additionalProperties: false,
+              },
+            },
+            style: { type: 'string', enum: ['zigzag', 'curved', 'straight'] },
+            viewId: { type: 'string' },
+            overhang: { type: 'number', minimum: 0 },
+            amplitude: { type: 'number', minimum: 0 },
+            showBreakLines: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
       },
       required: ['format', 'out'],
       additionalProperties: false,
@@ -367,6 +396,65 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       metadata: { type: 'object' },
     }, ['format', 'out', 'bytes', 'sha256']),
     annotations: { title: 'Export Asset', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'export_drawing',
+    title: 'Export 2D Engineering Drawing (SVG / PDF / DXF) with Break View',
+    description: 'Project the active document (or given .bcad path) to a deterministic 2D SVG, Vector PDF 1.4, or Layered AC1015 DXF drawing with optional curved-edge ISO/ASME Break View (`breakView`).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['svg', 'pdf', 'dxf'] },
+        out: { type: 'string', minLength: 1 },
+        path: { type: 'string' },
+        body: { type: 'string' },
+        name: { type: 'string' },
+        view: { type: 'string', enum: ['front', 'back', 'top', 'bottom', 'right', 'left', 'iso'] },
+        fourViews: { type: 'boolean' },
+        sheetSize: { type: 'string', enum: ['A4', 'A3', 'A2', 'A1', 'A0', 'ANSI-A', 'ANSI-B', 'ANSI-C', 'ANSI-D'] },
+        orientation: { type: 'string', enum: ['landscape', 'portrait'] },
+        hiddenLines: { type: 'boolean' },
+        breakView: {
+          type: 'object',
+          description: 'Optional ISO/ASME break view removing uniform span(s) along X ("vertical") or Y ("horizontal") with exact curved-edge clipping.',
+          properties: {
+            orientation: { type: 'string', enum: ['vertical', 'horizontal'] },
+            start: { type: 'number' },
+            end: { type: 'number' },
+            gap: { type: 'number', minimum: 0 },
+            breaks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  start: { type: 'number' },
+                  end: { type: 'number' },
+                  gap: { type: 'number', minimum: 0 },
+                },
+                required: ['start', 'end'],
+                additionalProperties: false,
+              },
+            },
+            style: { type: 'string', enum: ['zigzag', 'curved', 'straight'] },
+            viewId: { type: 'string' },
+            overhang: { type: 'number', minimum: 0 },
+            amplitude: { type: 'number', minimum: 0 },
+            showBreakLines: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ['format', 'out'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      format: { type: 'string' },
+      out: { type: 'string' },
+      bytes: { type: 'integer' },
+      sha256: { type: 'string' },
+      metadata: { type: 'object' },
+    }, ['format', 'out', 'bytes', 'sha256']),
+    annotations: { title: 'Export Drawing', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'commands_schemas',

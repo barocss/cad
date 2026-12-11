@@ -377,6 +377,11 @@ export function normalizeMcpFeatures(
       }
     }
 
+    if (kind === 'fillet' || kind === 'chamfer') {
+      if (node.overflow === true) node.overflow = 'auto';
+      else if (node.overflow === false) node.overflow = 'none';
+    }
+
     // Parameter string names in dimension fields
     normalizeDimFields(node, parameters);
 

@@ -18,6 +18,7 @@ import {
 } from '@barocss/cad-projection/pdf';
 import {
   CadDrawing,
+  type CadDrawingBreakViewSpec,
   type CadDrawingEdgeHit,
   type CadDrawingFaceHit,
   type CadDrawingItemHit,
@@ -57,6 +58,8 @@ export interface DrawingSheetProps {
   readonly bom?: readonly DrawingBomRow[];
   /** Optional face fill selections passed to `<CadDrawing />`. */
   readonly fills?: readonly SceneFillSelection[];
+  /** Optional ISO/ASME break view applied to `<CadDrawing />` and SVG/PDF/DXF exports. */
+  readonly breakView?: CadDrawingBreakViewSpec;
   /** Emit semantic `data-*` SVG attributes for edge/face/item interaction. */
   readonly semanticMetadata?: boolean;
   /** Show 1-click SVG/PDF/DXF download toolbar. Default: `true`. */
@@ -194,6 +197,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
   dimensions,
   bom,
   fills,
+  breakView,
   semanticMetadata,
   showToolbar = true,
   exportFormats = DEFAULT_EXPORT_FORMATS,
@@ -226,6 +230,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
       titleBlock,
       dimensions,
       bom,
+      breakView,
       onExport,
       onError,
     },
@@ -261,6 +266,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
       data-sheet-size={sheetLabel(sheet)}
       data-sheet-orientation={orientation}
       data-projection-angle={projectionAngle}
+      data-break-view={breakView ? (breakView.orientation ?? 'vertical') : undefined}
       aria-label={`Engineering Drawing Sheet — ${resolvedTitle}`}
       style={{
         ...SHEET_FRAME_STYLE,
@@ -305,6 +311,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
           width={svgWidth}
           height={svgHeight}
           fills={fills}
+          breakView={breakView}
           semanticMetadata={semanticMetadata}
           title={resolvedTitle}
           fallback={fallback}

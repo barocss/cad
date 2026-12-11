@@ -44,6 +44,7 @@ export {
   extractDrawingHit,
 } from './sdk-drawing.js';
 export type {
+  CadDrawingBreakViewSpec,
   CadDrawingEdgeKind,
   CadDrawingEdgeHit,
   CadDrawingItemHit,
@@ -53,6 +54,7 @@ export type {
   CadDrawingRenderResult,
   CadDrawingProps,
 } from './sdk-drawing.js';
+export type { BreakViewOptions } from '@barocss/cad-projection/break-view';
 export {
   CadViewport,
   snapshotToDisplayMeshes,
