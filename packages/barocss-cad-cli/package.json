@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-cli",
-  "version": "0.3.0-beta.1",
+  "version": "0.3.0-beta.2",
   "private": false,
   "type": "module",
   "description": "Headless CLI (barocss-cad) and structured stdio JSON-RPC 2.0 MCP server for external AI coding agents",
