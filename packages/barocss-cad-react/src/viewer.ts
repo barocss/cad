@@ -1,8 +1,7 @@
 /** Display-only sink over the existing Viewer facade. No GPU/backend/camera implementation. */
 import { createViewer, type Viewer, type ViewerState } from '@barocss/viewer';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { Owner } from './ports.js';
-import type { ExistingViewerSink } from './ports.js';
+import type { HostBodyResult } from './host-types.js';
+import type { ExistingViewerSink, Owner } from './ports.js';
 
 export class ExistingViewerHost implements ExistingViewerSink {
   private disposed = false;
@@ -19,7 +18,7 @@ export class ExistingViewerHost implements ExistingViewerSink {
   static async create(canvas: HTMLCanvasElement): Promise<ExistingViewerHost> {
     return new ExistingViewerHost(await createViewer(canvas, { mmToSceneUnit: 0.01, background: [0.94, 0.95, 0.97] }));
   }
-  async show(bodies: readonly BodyResult[], owner: Owner, stillCurrent: () => boolean): Promise<void> {
+  async show(bodies: readonly HostBodyResult[], owner: Owner, stillCurrent: () => boolean): Promise<void> {
     if (this.disposed || !stillCurrent()) return;
     // This is the sole new Viewer boundary. No GPU-core imports or camera/render loop here.
     this.viewer.loadDisplayMeshes({ version: 0, sourceFrame: 'right-handed-z-up', sourceUnit: 'mm',

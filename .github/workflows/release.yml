@@ -83,14 +83,21 @@ jobs:
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
 
-      - name: Notify downstream docs repository (repository_dispatch)
-        if: ${{ vars.CAD_DOCS_REPO != '' && secrets.REPO_DISPATCH_TOKEN != '' }}
+      - name: Notify downstream repositories (repository_dispatch)
+        if: ${{ secrets.REPO_DISPATCH_TOKEN != '' && (vars.CAD_DOCS_REPO != '' || vars.CAD_STUDIO_REPO != '' || vars.CAD_CLOUD_REPO != '') }}
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
           DOCS_REPO: ${{ vars.CAD_DOCS_REPO }}
+          STUDIO_REPO: ${{ vars.CAD_STUDIO_REPO }}
+          CLOUD_REPO: ${{ vars.CAD_CLOUD_REPO }}
           RELEASE_TAG: ${{ steps.notes.outputs.tag }}
         run: |
-          gh api "repos/${DOCS_REPO}/dispatches" \
-            -f event_type=sdk-released \
-            -f "client_payload[tag]=${RELEASE_TAG}" \
-            -f "client_payload[version]=${RELEASE_TAG#v}"
+          for target in "$DOCS_REPO" "$STUDIO_REPO" "$CLOUD_REPO"; do
+            if [ -n "$target" ]; then
+              echo "Dispatching sdk-released (${RELEASE_TAG}) -> ${target}"
+              gh api "repos/${target}/dispatches" \
+                -f event_type=sdk-released \
+                -f "client_payload[tag]=${RELEASE_TAG}" \
+                -f "client_payload[version]=${RELEASE_TAG#v}"
+            fi
+          done

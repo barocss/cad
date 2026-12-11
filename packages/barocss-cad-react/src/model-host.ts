@@ -1,13 +1,9 @@
-/** Actual Worker host. Viewer integration is a thin injected existing-Viewer sink. */
-import { readStudioDoc } from '@barocss/cad-model/engine/migrate';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+/** Host lifecycle controller over an injected EnginePort and ExistingViewerSink. */
+import { validateCompiledHostDoc, type HostBodyResult, type HostStudioDoc } from './host-types.js';
 import { EngineAdapter, type Owner, type State } from './adapter.js';
 import type { Compiled } from './compiler.js';
 import type { ModelLifecycle } from './components.js';
-
-import { createDefaultEnginePort } from '@barocss/cad-worker/port';
-import type {ExistingViewerSink,ModelHostOptions} from './ports.js';
+import type { ExistingViewerSink, ModelHostOptions } from './ports.js';
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message || error.name;
@@ -21,10 +17,10 @@ function errorMessage(error: unknown): string {
 
 export interface ModelHostNativeDiagnostics {
   key: string;
-  volume: BodyResult['volume'];
+  volume: HostBodyResult['volume'];
   centroid: [number, number, number] | null;
   bounds: { min: [number, number, number]; max: [number, number, number] };
-  pieces?: BodyResult['pieces'];
+  pieces?: HostBodyResult['pieces'];
   deferred: boolean;
   vertices: number;
   triangles: number;
@@ -39,7 +35,7 @@ export interface ModelHostDiagnostics {
   merges: number;
   ignored: number;
   submitted: { fingerprint: string; revision: number }[];
-  currentDocument: StudioDoc | null;
+  currentDocument: HostStudioDoc | null;
   documentJSON: string | null;
   fingerprint: string | null;
   nativeOwner: Owner | null;
@@ -55,8 +51,8 @@ export class ModelHost implements ModelLifecycle {
   private disposed = false;
   private pendingModel = true;
   private barrier: { promise: Promise<void>; resolve(): void } | null = null;
-  private desired: { fingerprint: string; doc: StudioDoc } | null = null;
-  private native: { owner: Owner; bodies: readonly BodyResult[] } | null = null;
+  private desired: { fingerprint: string; doc: HostStudioDoc } | null = null;
+  private native: { owner: Owner; bodies: readonly HostBodyResult[] } | null = null;
   private rendered: Owner | null = null;
   private error: string | null = null;
   private state: State | null = null;
@@ -67,8 +63,8 @@ export class ModelHost implements ModelLifecycle {
   private submitted: { fingerprint: string; revision: number }[] = [];
   constructor(private options: ModelHostOptions) {
     this.sink = options.sink;
-    const engine = options.engine ?? (options.ownership === 'owned' ? createDefaultEnginePort() : undefined);
-    if (!engine) throw new Error('ModelHost requires an engine port when ownership is borrowed');
+    const engine = options.engine;
+    if (!engine) throw new Error('ModelHost requires an injected engine port');
     this.adapter = new EngineAdapter({ engine, ownership: options.ownership,
       massPolicy: { merge: (bodies, patches) => {
         const merged = options.massPolicy.merge(bodies, patches);
@@ -106,7 +102,8 @@ export class ModelHost implements ModelLifecycle {
   complete(model: Compiled): void {
     if (this.disposed) return;
     this.checkpoints++;
-    const parsed = readStudioDoc(JSON.stringify(model.doc));
+    const readDoc = this.options.readDocument ?? validateCompiledHostDoc;
+    const parsed = readDoc(JSON.stringify(model.doc));
     if ('error' in parsed) { this.invalid(new Error(parsed.error)); return; }
     const same = this.desired?.fingerprint === model.fingerprint;
     this.desired = { fingerprint: model.fingerprint, doc: parsed.doc };
