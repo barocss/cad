@@ -221,8 +221,10 @@ type FirstStation = { st: Station; a: number; b: number; s: number };
  */
 function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As: readonly Side[]; Bs: readonly Side[]; first: FirstStation[]; solveAt: (x: number, prev: FirstStation | undefined, check: Check) => { st: Station; a: number; b: number } | null; sigma: number; r: number; g: number; h: number; N0: number; scaleMM: number; name: string; leaves: (x: number) => Error; sectionOfSt?: (st: Station) => Section | null }): number {
   const { path, ext, As, Bs, first, sigma, r, g, h, scaleMM } = o, L = path.length;
-  // (The plane's side away from the chain: past it the section is clear of the body.)
-  const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : scale(plane.n, -1), clear = (sec: Section) => [...sec.corners, sec.mid].every(p => dot(sub(p, plane.o), away) > 1e-9 * scaleMM);
+  // (The end's side away from the chain: past it the section is clear of the body.)
+  const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : scale(plane.n, -1);
+  const endObj = { o: plane.o, n: away, surface: plane.surface };
+  const clear = (sec: Section) => [...sec.corners, sec.mid].every(p => pastSignedDistance(endObj, p) > 1e-9 * scaleMM);
   for (let step = 1; ; step++) {
     throwIfCancelled();
     if ((step & 3) === 1) reportStageProgress('Fillet', step, Math.max(1, 4 * o.N0), o.name);
@@ -249,10 +251,19 @@ function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As
     if (clear(sec)) return x;
   }
 }
-/** An end's plane (a point and its normal): an open chain run past that end goes on until its section clears it. */
-export interface EndPlane { readonly o: Point; readonly n: Point }
-/** A tool's contact faces (ids): its fillet and its walls. */
-export function contactFacesOf(tool: Brep, id: string): string[] { return tool.faces.filter(f => f.name === `${id}.face` || f.name === `${id}.wall`).map(f => f.id); }
+/** Optional exact curved end carrier (cylinder or sphere) for open chains terminating on curved faces. */
+export type EndSurface =
+  | { readonly kind: 'cylinder'; readonly c: Point; readonly a: Point; readonly r: number; readonly inside: boolean }
+  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number; readonly inside: boolean };
+/** An end's plane (a point and its normal, plus optional curved carrier): an open chain run past that end goes on until its section clears it. */
+export interface EndPlane { readonly o: Point; readonly n: Point; readonly surface?: EndSurface }
+/** A tool's contact faces (ids): its fillet/chamfer and its walls (preserving matches after Boolean name deduplication `#k`). */
+export function contactFacesOf(tool: Brep, id: string): string[] {
+  return tool.faces.filter(f => {
+    const base = (f.name ?? '').replace(/#\d+$/, '');
+    return base === `${id}.face` || base === `${id}.wall`;
+  }).map(f => f.id);
+}
 /** A loop's uses the other way round. */
 const turned = (uses: readonly { edge: string; sense: 'forward' | 'reversed' }[]) => uses.slice().reverse().map(x => ({ edge: x.edge, sense: x.sense === 'forward' ? 'reversed' as const : 'forward' as const }));
 const centroid = (s: Section): Point => scale(s.corners.reduce((x, y) => add(x, y), [0, 0, 0] as Point), 1 / s.corners.length);
@@ -483,7 +494,18 @@ function insideFace(side: Side, uv: XY): boolean {
   return false;
 }
 /** An end the chain runs past, its normal pointing past it (away from the chain): beyond it the body has ended. */
-interface PastEnd { readonly o: Point; readonly n: Point; readonly tol: number }
+interface PastEnd { readonly o: Point; readonly n: Point; readonly tol: number; readonly surface?: EndSurface }
+/** Signed distance of `p` past an end plane or exact curved end carrier (positive beyond the body's end). */
+function pastSignedDistance(e: { readonly o: Point; readonly n: Point; readonly surface?: EndSurface }, p: Point): number {
+  const s = e.surface;
+  if (!s) return dot(sub(p, e.o), e.n);
+  if (s.kind === 'cylinder') {
+    const d = sub(p, s.c), rho = len(sub(d, scale(s.a, dot(d, s.a))));
+    return s.inside ? rho - s.r : s.r - rho;
+  }
+  const rho = len(sub(p, s.c));
+  return s.inside ? rho - s.r : s.r - rho;
+}
 /**
  * Which contacts a station checks: all of them (true), none (false), or — within reach of an end run past — all but
  * those lying past such an end (there a contact may run off its face across the end, where the body ends, but not off
@@ -493,25 +515,27 @@ type Check = boolean | readonly PastEnd[];
 /** The open chain's ends run past, oriented away from its middle `mid`. */
 function pastEnds(past: readonly (EndPlane | null)[] | undefined, mid: Point, scaleMM: number): PastEnd[] {
   const out: PastEnd[] = [];
-  for (const pl of past ?? []) if (pl) { const n = unit(pl.n), m = dot(sub(mid, pl.o), n); out.push({ o: pl.o, n: m > 0 ? scale(n, -1) : n, tol: 1e-7 * scaleMM }); }
+  for (const pl of past ?? []) if (pl) { const n = unit(pl.n), m = dot(sub(mid, pl.o), n); out.push({ o: pl.o, n: m > 0 ? scale(n, -1) : n, tol: 1e-7 * scaleMM, ...(pl.surface ? { surface: pl.surface } : {}) }); }
   return out;
 }
 /**
- * A break at s moved on, a quarter step at a time (at most 64), until its section lies wholly beyond an end plane it
+ * A break at s moved on, a quarter step at a time (at most 64), until its section lies wholly beyond an end it
  * straddles; s itself where its section does not straddle one (or where it never clears).
  */
 function breakBeyond(ends: readonly PastEnd[], s: number, h: number, sectionAt: (x: number) => Section | null, moveSquare = false): number {
   const sec = sectionAt(s); if (!sec) return s;
   const pts = (q: Section) => [...q.corners, q.mid];
   for (const e of ends) {
-    const d = pts(sec).map(x => dot(sub(x, e.o), e.n)), lo = Math.min(...d), hi = Math.max(...d);
+    const d = pts(sec).map(x => pastSignedDistance(e, x)), lo = Math.min(...d), hi = Math.max(...d);
     // (Straddling it — not in it to rounding: a square end's section lies in the end plane, and on variable-radius
     // runs the patch edge stays at the end face; corner chains move square trimmed ends past the cut plane too so
-    // NURBS bounds never stop short by rounding on a tangent wall.)
-    if (!(lo < e.tol && hi > -e.tol && (moveSquare || hi - lo > 1e3 * e.tol))) continue;
-    // (Towards the side past the plane: the way the chain runs out through it.)
-    const ahead = sectionAt(s + h / 4), dir = ahead && Math.min(...pts(ahead).map(x => dot(sub(x, e.o), e.n))) > lo ? 1 : -1;
-    for (let k = 1; k <= 64; k++) { const x = s + dir * k * h / 4, q = sectionAt(x); if (q && pts(q).every(y => dot(sub(y, e.o), e.n) > e.tol)) return x; }
+    // NURBS bounds never stop short by rounding on a tangent wall. For a curved end carrier, also clear sections
+    // whose contact crossed the sampled face-loop chord slightly inside the true circle/sphere radius.)
+    const near = e.surface ? Math.max(e.tol, 5e-3 * e.surface.r) : e.tol;
+    if (!(lo < e.tol && hi > -near && (moveSquare || hi - lo > 1e3 * e.tol))) continue;
+    // (Towards the side past the end: the way the chain runs out through it.)
+    const ahead = sectionAt(s + h / 4), dir = ahead && Math.min(...pts(ahead).map(x => pastSignedDistance(e, x))) > lo ? 1 : -1;
+    for (let k = 1; k <= 256; k++) { const x = s + dir * k * h / 4, q = sectionAt(x); if (q && pts(q).every(y => pastSignedDistance(e, y) > e.tol)) return x; }
     return s;
   }
   return s;
@@ -523,7 +547,7 @@ function breakBeyond(ends: readonly PastEnd[], s: number, h: number, sectionAt: 
 function breakOnEnd(ends: readonly PastEnd[], s: number, s0: number, s1: number, solve: (x: number) => Station | null, scaleMM: number): number {
   const at = solve(s); if (!at) return s;
   for (const e of ends) for (const side of ['pA', 'pB'] as const) {
-    const f = (st: Station | null) => st ? dot(sub(st[side], e.o), e.n) : NaN;
+    const f = (st: Station | null) => st ? pastSignedDistance(e, st[side]) : NaN;
     if (Math.abs(f(at)) > 1e-4 * scaleMM) continue;
     let lo = s0, hi = s1, flo = f(solve(lo));
     if (!(flo * f(solve(hi)) < 0)) continue;
@@ -539,7 +563,7 @@ function breakOnEnd(ends: readonly PastEnd[], s: number, s0: number, s1: number,
 function contactOk(side: Side, uv: XY, p: Point, check: Check): boolean {
   if (check === false || insideFace(side, uv)) return true;
   if (check === true) return false;
-  for (const e of check) if (dot(sub(p, e.o), e.n) > e.tol) return true;
+  for (const e of check) if (pastSignedDistance(e, p) > e.tol) return true;
   if (side.finiteContact) {
     const { chart, rim } = side.finiteContact;
     // extendedSurface's exact degree-one k=2 map; V keeps its original native parameter.
@@ -799,7 +823,7 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
       const f = first.reduce((best, c) => Math.abs(c.s - x) < Math.abs(best.s - x) ? c : best);
       // (Moved on past a trimmed end's plane as the breaks above are, where its section lies a hair beside it, D102.)
       const at1 = trimmedEnds.length ? breakBeyond(trimmedEnds, x, h, y => { const st = solvePair(As[f.a].sheet, Bs[f.b].sheet, y, at(y).X, at(y).t, f.st.uvA, f.st.uvB); return st && makeSection(st, y); }) : x;
-      breaks.push({ s: at1, a: f.a, b: f.b });
+      if (at1 > s0 + 2 * h && at1 < s1 - 2 * h && !breaks.some(b => Math.abs(b.s - at1) < 2 * h)) breaks.push({ s: at1, a: f.a, b: f.b });
     }
     breaks.sort((p, q) => p.s - q.s);
     breaks.unshift({ s: s0, a: first[0].a, b: first[0].b });

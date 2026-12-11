@@ -55,8 +55,7 @@ Every refusal throws a `CadPartError` (or `BrepError` at the B-Rep layer) with a
 | `NOT_ANALYTIC_PAIR` | `CAPABILITY` | Non-analytic face pair outside closed/open rolling-ball chain support | Use a rolling-ball-compatible chain or simplify adjacent surface |
 | `APPROX_TOLERANCE_NOT_MET` | `CAPABILITY` | Rolling-ball NURBS approximation could not meet linear tolerance | Reduce radius or check for near-degenerate/sliver adjacent faces |
 | `CONE_TOP_CHAMFER_SCOPE` | `CAPABILITY` | Conical chamfer selected on a non-small-cap or partial-circle frustum rim | Use fillet on arbitrary conical rims, or chamfer full small-cap frustum rims |
-| *(no code — `chamfers between general faces`)* | `CAPABILITY` | Chamfer on general curved intersection edges (e.g. cylinder-cylinder tee) | Use `fillet` for general curved intersections |
-| *(no code — `ending a general fillet`)* | `CAPABILITY` | Open rolling-ball chain terminating on a curved face or multiple non-coplanar faces | Extend selection into a closed loop or end on a single planar face |
+| *(no code — `ending a general fillet`)* | `CAPABILITY` | Open rolling-ball chain terminating on multiple non-coplanar faces or an unsupported non-cylinder/non-sphere curved face | Extend selection into a closed loop or end on a single planar, cylindrical, or spherical face |
 | *(no code — `mesh faces`)* | `CAPABILITY` | Fillet or chamfer on faceted mesh bodies | Convert/reconstruct as analytic B-Rep first |
 
 ### 3.2 Shell & Thicken Refusals (`part-shell.ts`, `general-shell.ts`, `offset-cavity.ts`, `region-shell.ts`)

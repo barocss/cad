@@ -375,12 +375,19 @@ test('deterministic refusals for invalid holed sweep and loft inputs', () => {
     { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'bend', radius: 10, angle: 90, toward: 'x' }] },
   ]), 'PARAMETER', /axis/);
 
-  // 7. Shell of holed sweep refused cleanly
-  refused(D([
-    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12, holes: [circleLoop(0, 0, 6)] },
-    { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'straight', length: 20 }] },
-    { id: 'sh', kind: 'shell', target: 'w', thickness: 1 },
-  ]), 'CAPABILITY', /holes/);
+  // 7. Shell of holed circular sweep now succeeds cleanly with exact volume
+  {
+    const shelled = evaluateCadPart(D([
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12, holes: [circleLoop(0, 0, 6)] },
+      { id: 'w', kind: 'sweep', sketch: 's', path: [{ kind: 'straight', length: 20 }] },
+      { id: 'sh', kind: 'shell', target: 'w', thickness: 1 },
+    ])).outputs.at(-1);
+    const chk = checkBrep(shelled.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+    const expectedVol = Math.PI * (12 ** 2 - 6 ** 2) * 20 - Math.PI * (11 ** 2 - 7 ** 2) * 18;
+    const gotVol = massPropertiesOf(shelled).volume;
+    assert.ok(Math.abs(gotVol - expectedVol) / expectedVol < 1e-12, `expected ${expectedVol}, got ${gotVol}`);
+  }
 
   // 8. Disjoint regions still refused with CAPABILITY
   refused(D([

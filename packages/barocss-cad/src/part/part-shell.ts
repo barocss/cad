@@ -35,6 +35,8 @@ import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, m
 import { finishEdges } from './part-finish.js';
 import { checkExpected, expectOf } from './part-expect.js';
 
+const IDENTITY_MATRIX_3X3 = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1] as const);
+
 /** A shell or thicken feature's evaluation (part-model.ts's operation() for these kinds). */
 export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PartHelpers): () => Result {
   const { dim, solids, fail, at } = t;
@@ -731,13 +733,8 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
     const fb = tryShellGeneral(part, t, open, at, fail);
     return fb ? { solid: fb.solid, ...(fb.shellOffset ? { shellOffset: fb.shellOffset } : {}) } : null;
   };
-  if (swept.holes?.length) {
-    const fb = tryFallback();
-    if (fb) return fb;
-    fail('CAPABILITY', 'shell of a swept body with holes is not supported yet');
-  }
   const steps = [...swept.steps], last = steps.length - 1, brep = brepOf(part, 'target');
-  const names = new Set(brep.faces.map(f => f.name ?? '')), startName = [`${at}`].length ? [...names].find(n => /\.s0\.(bottom|start)$/.test(n)) : undefined, endName = [...names].find(n => new RegExp(`\\.s${last}\\.(top|end)$`).test(n));
+  const names = new Set(brep.faces.map(f => f.name ?? '')), startName = [...names].find(n => /\.s0\.(bottom|start)$/.test(n)), endName = [...names].find(n => new RegExp(`\\.s${last}\\.(top|end)$`).test(n));
   for (const n of open) if (n !== startName && n !== endName) {
     if (names.has(n)) {
       const fb = tryFallback();
@@ -746,17 +743,30 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
     }
     fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`);
   }
+  // Purely straight planar sweeps with polygonal holes prefer sharp mitered planar offsets via generalShell when available.
+  if (swept.holes?.length && steps.every(s => s.kind === 'straight')
+      && swept.profile.every(g => g.kind === 'line')
+      && swept.holes.every(h => h.every(g => g.kind === 'line'))) {
+    const fb = tryFallback();
+    if (fb) return fb;
+  }
   const openStart = !!startName && open.includes(startName), openEnd = !!endName && open.includes(endName);
-  const ring = sectionRing(swept.profile, swept.sideTags), tol = curveTolerance([ring]), centre = buildProfileLoop(swept.profile, { maximumSegments: 1024 }).centroid;
-  const inner = erodeSection([{ outer: ring, holes: [] }], t, () => false, () => 'wall', tol);
-  if (!inner.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this section`, {
+  const ring = sectionRing(swept.profile, swept.sideTags);
+  const holeRings = (swept.holes ?? []).map((h, i) => sectionRing(h, swept.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+  const tol = curveTolerance([ring, ...holeRings]), centre = buildProfileLoop(swept.profile, { maximumSegments: 1024 }).centroid;
+  const sectionRegions: CurveRegion2[] = holeRings.length
+    ? booleanCurveRegions([ring], holeRings, 'difference', tol)
+    : [{ outer: ring, holes: [] }];
+  let inner: CurveRegion2[] = [];
+  try { inner = erodeSection(sectionRegions, t, () => false, () => 'wall', tol); }
+  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+  const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
+  if (!inner.length || area(inner) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this section`, {
     diagnosticCode: 'SHELL_NO_HOLLOW',
     measured: t,
     unit: 'mm',
     recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
   });
-  if (inner.length > 1 || inner[0].holes.length) fail('CAPABILITY', 'shell of a swept body whose hollow section falls apart is not supported yet');
-  const profile = profileOfRing(inner[0].outer);
   // Its ends: a closed end on a straight run starts the hollow a wall into it.
   const trim = (k: number) => { const st = steps[k]; if (st.kind !== 'straight' || !(st.length > t)) fail('CAPABILITY', 'a closed end of a swept body must be a straight run longer than the wall yet (open it, or start with a run)'); return st.length - t; };
   const inside = steps.map(s => ({ ...s }));
@@ -765,10 +775,23 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
   if (!openEnd) { const k = last; const base = inside[k] as SweepStep; if (k === 0 && !openStart) { if (!(base.kind === 'straight' && base.length > t)) fail('CAPABILITY', 'the run is too short for both closed ends'); inside[0] = { kind: 'straight', length: (base as { length: number }).length - t }; } else inside[k] = { kind: 'straight', length: trim(k) }; }
   const run = 1 + t, path: SweepStep[] = [...(openStart ? [{ kind: 'straight' as const, length: run }] : []), ...inside, ...(openEnd ? [{ kind: 'straight' as const, length: run }] : [])];
   const shift = openStart ? -run : lift;
-  const made = sweepBrep(profile, path, `${at}_in`, fail, centre), hollow = transformBrep(renamed(made.brep, `${at}_in`, `${at}.in`), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, shift] });
-  const within = sweepBrep(profile, inside, `${at}_m`, fail, centre);
+  const hollowPieces = inner.map((r, k) => {
+    const suffix = inner.length === 1 ? '' : `${k}`;
+    const tag = `${at}_in${suffix}`;
+    const holes = r.holes.length ? r.holes.map(profileOfRing) : undefined;
+    const made = sweepBrep(profileOfRing(r.outer), path, tag, fail, centre, undefined, holes);
+    return transformBrep(renamed(made.brep, tag, `${at}.in${suffix}`), { matrix: [...IDENTITY_MATRIX_3X3], offset: [0, 0, shift] });
+  });
+  const hollow = hollowPieces.length === 1 ? hollowPieces[0] : mergeBreps(hollowPieces, { family: 'sweep', id: `${at}_hollow` });
+  const withins = inner.map((r, k) => {
+    const holes = r.holes.length ? r.holes.map(profileOfRing) : undefined;
+    return sweepBrep(profileOfRing(r.outer), inside, `${at}_m${k}`, fail, centre, undefined, holes);
+  });
   const solid: Solid = openStart || openEnd ? boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at) : { kind: 'brep', brep: withCavities(brep, hollow, { family: 'shell', id: at }) };
-  return { solid, mass: d => { const m = within.mass(d); return massLess(part.mass!(d), [movedMass(m, [1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0, lift])]); } };
+  return {
+    solid,
+    mass: d => massLess(part.mass!(d), withins.map(w => movedMass(w.mass(d), IDENTITY_MATRIX_3X3, [0, 0, lift]))),
+  };
 }
 
 /**
