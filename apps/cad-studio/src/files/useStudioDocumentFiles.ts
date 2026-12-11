@@ -1,4 +1,4 @@
-import { useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { stripHistory } from '@barocss/cad-model/chat/proposals';
 import { readDrawing } from '@barocss/cad-model/drawing/types';
 import { collectRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -26,6 +26,8 @@ import { formatBcadSaveToast } from './exportToastFormat';
 import { stageInstantOpenBodies } from './instantOpenCache';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { isImportedFile } from './importedFilePredicates';
+import { buildDxfImportDoc, type DxfImportCommitOptions, type DxfImportPreview } from './dxfImportModel';
+import type { DxfImportQuestion } from './DxfImportDialog';
 import { MAX_TASK_CANDIDATE_BYTES, MAX_TASK_CHECKPOINT_BYTES, TASK_CANDIDATE_EXT, TASK_CHECKPOINT_EXT } from './taskReviewConstants';
 import type { CheckpointReview } from './taskCheckpoint';
 import type { CandidateReview, CandidateReviewReceipt } from './taskCandidateReview';
@@ -90,7 +92,7 @@ interface StudioDocumentFileOptions {
 }
 
 /** What Open reads, said when it is given another kind of file. */
-const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges), KiCad PCB (.kicad_pcb) and .barocad curve and surface sources. Your part is unchanged.';
+const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), DXF (.dxf), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges), KiCad PCB (.kicad_pcb) and .barocad curve and surface sources. Your part is unchanged.';
 const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 
@@ -341,7 +343,40 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     onStop: stopImport,
     nextRevision, onNotice: setToast, onOpened: openedImport, onCommit: commit });
   const { setMeshAsk, setRepairAsk } = meshImport;
-  const editRepair = (index: number) => { beginOpenIntent(); setMeshAsk(null); setRepairAsk(null); return meshImport.editRepair(index); };
+  const [dxfAsk, setDxfAsk] = useState<DxfImportQuestion | null>(null);
+  const confirmDxfImport = (preview: DxfImportPreview, options: DxfImportCommitOptions) => {
+    const activeAsk = dxfAsk;
+    if (!activeAsk) return;
+    try {
+      const built = buildDxfImportDoc(docNow.current, preview, options);
+      const notify = () => {
+        const holesText = built.holeCount > 0 ? `, ${built.holeCount} hole${built.holeCount === 1 ? '' : 's'}` : '';
+        const modeText = built.extrudeNodeIndex !== null
+          ? `extruded ${options.extrudeHeightMM} mm`
+          : 'added as editable 2D sketch';
+        setToast({
+          title: 'DXF imported',
+          hint: `${built.profileCount} outer profile${built.profileCount === 1 ? '' : 's'}${holesText} (${Math.round(built.widthMM)} × ${Math.round(built.heightMM)} mm, ${options.plane.toUpperCase()} plane, ${built.unitLabel}) — ${modeText}.`,
+          detail: '',
+          ...(options.targetMode === 'new-part' ? { documentOpen: true as const } : {}),
+        });
+      };
+      setDxfAsk(null);
+      if (options.targetMode === 'new-part') {
+        if (openedImport(built.doc, activeAsk.name)) notify();
+      } else if (commit(built.doc)) {
+        fitImportedLater();
+        notify();
+      }
+    } catch (error) {
+      setToast({
+        title: 'Could not import DXF',
+        hint: error instanceof Error ? error.message : String(error),
+        detail: '',
+      });
+    }
+  };
+  const editRepair = (index: number) => { beginOpenIntent(); setMeshAsk(null); setRepairAsk(null); setDxfAsk(null); return meshImport.editRepair(index); };
 
   // The opened file's stored references checked against their signatures (no prior document: a newer kernel may
   // number faces otherwise, engine/references.ts); what moved is substituted, marked, and said.
@@ -685,7 +720,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     if (sessionBlocked('opening a file')) return false;
     if (file.name.toLowerCase().endsWith(TASK_RUN_HANDOFF_EXT)) { await reopenTaskRun(file); return true; }
     const scope = beginOpenIntent(), owner = captureImportOwner();
-    setMeshAsk(null); setRepairAsk(null);
+    setMeshAsk(null); setRepairAsk(null); setDxfAsk(null);
     try {
       if (file.name.toLowerCase().endsWith(TASK_CANDIDATE_EXT)) {
         await openCandidate(file, owner.isCurrent);
@@ -697,7 +732,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       }
       if (isImportedFile(file.name)) {
         const { openImportedFile } = await import('./importedFile');
-        await openImportedFile(file, { doc, ownership: owner, worker: { engine, nextRevision }, mesh: meshImport, onNotice: setToast,
+        await openImportedFile(file, { doc, ownership: owner, worker: { engine, nextRevision }, mesh: meshImport, dxf: { setDxfAsk }, onNotice: setToast,
           changes: { commitDoc: next => commit(next), commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
             ownership.requestNativeOpen(() => {
               if (owner.isCurrent() && openedImport(next, name)) onAccepted();
@@ -748,5 +783,5 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     } catch (e) { if (owner.isCurrent()) { meshImport.setStage(null); setToast({ title: 'Could not open this file', hint: String(e instanceof Error ? e.message : e), detail: '' }); } return false; }
   };
 
-  return { open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun, decideTaskRunCandidate, cancelLocalCandidateReview, meshImport, editRepair };
+  return { open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun, decideTaskRunCandidate, cancelLocalCandidateReview, meshImport, editRepair, dxfAsk, setDxfAsk, confirmDxfImport };
 }
