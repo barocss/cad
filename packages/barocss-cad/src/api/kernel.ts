@@ -91,7 +91,7 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       return [{ id: nextId(doc, 'hole'), kind: 'hole', target: on.id, center: [x, y], radius: d / 2, ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: face.name, ...(depth !== undefined ? { depth } : {}) }];
     }
     case 'fillet': {
-      const cliff = { ...(spec.values.keepTopEdge ? { keepTopEdge: true } : {}), ...(spec.values.rollOver ? { rollOver: true } : {}) };
+      const cliff = { ...(spec.values.keepTopEdge ? { keepTopEdge: true } : {}), ...(spec.values.rollOver ? { rollOver: true } : {}), ...(spec.values.overflow === 'auto' ? { overflow: 'auto' as const } : {}) };
       if (spec.values.endRadius === undefined) return [{ id: nextId(doc, 'fillet'), kind: 'fillet', target: target(), edges: [...spec.edges], radius: spec.values.radius, ...cliff }];
       const on = output(doc, body!), edge = selectionOf(on).edges().list().find(e => e.names.includes(spec.edges[0]));
       if (!edge) throw refuse('SELECTION_UNKNOWN', 'the variable fillet edge is no longer on the selected body');
@@ -105,6 +105,7 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
         ...(spec.values.distance2 !== undefined ? { distance2: spec.values.distance2 } : {}),
         ...(spec.values.angle !== undefined ? { angle: spec.values.angle } : {}),
         ...(spec.values.flip ? { flip: true } : {}),
+        ...(spec.values.overflow === 'auto' ? { overflow: 'auto' as const } : {}),
       }];
     case 'cylindrical-wrap': {
       const { u0, u1, v0, v1, height } = spec.values;

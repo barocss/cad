@@ -1001,7 +1001,7 @@ export type CadPartFeature = Base & (
    * distance-angle bevel (`distance` + `angle` in (0°, 90°)). Legs map deterministically to the two incident
    * faces ordered by canonical face name (ignoring `#k` suffixes); `flip: true` swaps the two legs.
    */
-  | { readonly kind: 'chamfer'; readonly target: string; readonly edges: readonly string[]; readonly distance: CadPartDim; readonly distance2?: CadPartDim; readonly angle?: number; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'chamfer'; readonly target: string; readonly edges: readonly string[]; readonly distance: CadPartDim; readonly distance2?: CadPartDim; readonly angle?: number; readonly flip?: boolean; readonly overflow?: 'auto' | 'none'; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Vertical edges of upright bodies. */
   /**
    * `radius` rounds the edges with one radius. `radii` instead gives the radius at points of the edges (2–16, each on
@@ -1027,6 +1027,7 @@ export type CadPartFeature = Base & (
     readonly section?: { readonly kind: 'circular' } | { readonly kind: 'conic'; readonly rho: number } | { readonly kind: 'g2'; readonly tension?: number };
     readonly keepTopEdge?: boolean;
     readonly rollOver?: boolean;
+    readonly overflow?: 'auto' | 'none';
     readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
   }
   /** Auto-Defeature (#2192 Item 3): batch removes small holes, fillets, chamfers, pockets, and bosses below thresholds while honoring `keepFaces`. */

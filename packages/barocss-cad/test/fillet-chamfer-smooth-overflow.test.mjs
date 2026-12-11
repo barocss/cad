@@ -1,0 +1,278 @@
+// Wave 9: Plasticity/Parasolid-grade Fillet & Chamfer Smooth Overflow (Phase 1 — Face-Consumption).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CadPartError,
+  brepMassProperties,
+  checkBrep,
+  evaluateCadPart,
+  exportStep,
+  finishBrepEdges,
+  importStep,
+  outputOf,
+} from '../dist/index.js';
+import { part } from '../dist/api/index.js';
+
+const doc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+const relErr = (got, exp) => Math.abs(got - exp) / Math.max(1, Math.abs(exp));
+
+function assertValidAndStepRoundTrip(brep, label, expectedVol, relTol = 1e-5) {
+  const rep = checkBrep(brep, { strict: true });
+  assert.equal(rep.valid, true, `${label}: strict check failed: ${rep.issues.join('; ')}`);
+  assert.equal(brep.bodies.length, 1, `${label}: expected single solid body`);
+  const vol = brepMassProperties(brep, 1).volume;
+  if (expectedVol !== undefined) {
+    assert.ok(relErr(vol, expectedVol) < relTol, `${label}: vol=${vol} vs expected=${expectedVol}`);
+  }
+  const step = exportStep(brep, { name: label });
+  const reimported = importStep(step);
+  const repRt = checkBrep(reimported, { strict: true });
+  assert.equal(repRt.valid, true, `${label}: STEP round-trip strict check failed: ${repRt.issues.join('; ')}`);
+  const volRt = brepMassProperties(reimported, 1).volume;
+  assert.ok(relErr(volRt, vol) < 1e-4, `${label}: STEP round-trip vol=${volRt} vs ${vol}`);
+  return vol;
+}
+
+function edgeMid(e) {
+  const p0 = e.curve.controlPoints[0];
+  const p1 = e.curve.controlPoints[e.curve.controlPoints.length - 1];
+  return [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+}
+
+function findEdgeNear(brep, target, tol = 0.05) {
+  let best = null, bestD = Infinity;
+  for (const e of brep.edges) {
+    const m = edgeMid(e);
+    const d = Math.hypot(m[0] - target[0], m[1] - target[1], m[2] - target[2]);
+    if (d < bestD) { bestD = d; best = e; }
+  }
+  assert.ok(best && bestD <= tol, `no edge found near ${JSON.stringify(target)} (bestD=${bestD})`);
+  return best;
+}
+
+test('Chamfer overflow: consumes a prior narrow bevel strip and intersects cleanly with the downstream wall', () => {
+  const base = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+  ];
+  const b0 = outputOf(evaluateCadPart(doc(base)), 'b').brep;
+  const topFront = findEdgeNear(b0, [15, 0, 20]);
+  const c1Feats = [
+    ...base,
+    { id: 'c1', kind: 'chamfer', target: 'b', edges: [topFront.name], distance: 2 },
+  ];
+  const afterC1 = outputOf(evaluateCadPart(doc(c1Feats)), 'c1').brep;
+  const upperBevelEdge = findEdgeNear(afterC1, [15, 2, 20]);
+
+  // Default (overflow: 'none') refuses since d=5 exceeds narrow 2.83 mm bevel strip.
+  assert.throws(
+    () => evaluateCadPart(doc([...c1Feats, { id: 'c2', kind: 'chamfer', target: 'c1', edges: [upperBevelEdge.name], distance: 5 }])),
+    e => e instanceof CadPartError && /\[RADIUS_EXCEEDS_FACE\]/.test(e.message),
+  );
+
+  // With overflow: 'auto', the 5 mm chamfer consumes c1.face completely and lands cleanly on front (y=0).
+  const outC2 = outputOf(evaluateCadPart(doc([
+    ...c1Feats,
+    { id: 'c2', kind: 'chamfer', target: 'c1', edges: [upperBevelEdge.name], distance: 5, overflow: 'auto' },
+  ])), 'c2').brep;
+
+  assert.equal(outC2.faces.some(f => f.name?.startsWith('c1.face')), false, 'prior narrow bevel c1.face must be completely consumed');
+  // Analytical exact hit on y=0: A_top=(7, 20), A_bevel_virt=(2 - 5/sqrt2, 20 - 5/sqrt2).
+  // Line hits y=0 at z = 20 - 7 * (5/sqrt2) / (5 + 5/sqrt2) = 20 - 7 / (sqrt2 + 1) = 20 - 7*(sqrt2 - 1).
+  const zHit = 20 - 7 * (Math.SQRT2 - 1);
+  const expectedVol = 30 * (20 * 20 - 0.5 * 7 * (20 - zHit));
+  assertValidAndStepRoundTrip(outC2, 'chamfer_overflow_prior_bevel', expectedVol, 1e-6);
+
+  // Two-distance asymmetric chamfer overflow on the same prior bevel also works via direct finishBrepEdges.
+  const asym = finishBrepEdges(afterC1, [upperBevelEdge.name], 6, 'chamfer', 'c2_asym', {
+    chamfer: { distance2: 4 },
+    overflow: 'auto',
+  });
+  assert.equal(asym.faces.some(f => f.name?.startsWith('c1.face')), false);
+  assertValidAndStepRoundTrip(asym, 'chamfer_overflow_asym_bevel');
+});
+
+test('Chamfer overflow: thin plate wall consumption (convex over convex far edge)', () => {
+  const plate = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+    { id: 'p', kind: 'extrude', sketch: 's', height: 3 },
+  ];
+  const pBrep = outputOf(evaluateCadPart(doc(plate)), 'p').brep;
+  const frontTop = findEdgeNear(pBrep, [15, 0, 3]);
+
+  // Default refuses (5 > 3 mm wall height)
+  assert.throws(
+    () => evaluateCadPart(doc([...plate, { id: 'c', kind: 'chamfer', target: 'p', edges: [frontTop.name], distance: 5 }])),
+    e => e instanceof CadPartError && /\[RADIUS_EXCEEDS_FACE\]/.test(e.message),
+  );
+
+  // overflow: 'auto' consumes the 3 mm front wall cleanly, meeting top at y=5 and bottom at y=2!
+  const res = outputOf(evaluateCadPart(doc([
+    ...plate,
+    { id: 'c', kind: 'chamfer', target: 'p', edges: [frontTop.name], distance: 5, overflow: 'auto' },
+  ])), 'c').brep;
+  const expectedVol = 30 * (20 * 3 - 0.5 * (5 + 2) * 3); // 1485 mm^3
+  assertValidAndStepRoundTrip(res, 'chamfer_overflow_thin_plate', expectedVol, 1e-6);
+});
+
+test('Chamfer overflow: stepped block convex top edge over concave shelf AND concave inside corner below narrow riser', () => {
+  // X-Z stepped profile extruded along Y=24: base [0..30, 0..20], riser [0..24, 20..23] (height 3 mm, shelf width 6 mm).
+  const stepProfile = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [30, 0] },
+    { kind: 'line', start: [30, 20] },
+    { kind: 'line', start: [24, 20] },
+    { kind: 'line', start: [24, 23] },
+    { kind: 'line', start: [0, 23] },
+  ];
+  const xzPlane = { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  const baseFeats = [
+    { id: 's', kind: 'sketch', profile: 'loop', segments: stepProfile, plane: xzPlane },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 24 },
+  ];
+  const baseBrep = outputOf(evaluateCadPart(doc(baseFeats)), 'b').brep;
+  const baseVol = 24 * (30 * 20 + 24 * 3); // 24 * 672 = 16128 mm^3
+  const convexRiserEdge = findEdgeNear(baseBrep, [24, -12, 23]);
+  const concaveStepEdge = findEdgeNear(baseBrep, [24, -12, 20]);
+
+  // 1. Convex top edge (24, 23) chamfered d=5 > riser height 3: consumes riser down to shelf z=20 without cutting below z=20!
+  const convexOver = outputOf(evaluateCadPart(doc([
+    ...baseFeats,
+    { id: 'c', kind: 'chamfer', target: 'b', edges: [convexRiserEdge.name], distance: 5, overflow: 'auto' },
+  ])), 'c').brep;
+  const expectedConvexVol = baseVol - 24 * (0.5 * (5 + 2) * 3);
+  assertValidAndStepRoundTrip(convexOver, 'chamfer_overflow_convex_step', expectedConvexVol, 1e-6);
+
+  // 2. Concave inside corner (24, 20) chamfered d=5 > riser height 3: fills smoothly up to step top z=23 without protruding above z=23!
+  const concaveOver = outputOf(evaluateCadPart(doc([
+    ...baseFeats,
+    { id: 'c', kind: 'chamfer', target: 'b', edges: [concaveStepEdge.name], distance: 5, overflow: 'auto' },
+  ])), 'c').brep;
+  const expectedConcaveVol = baseVol + 24 * (0.5 * (5 + 2) * 3);
+  const maxZ = Math.max(...concaveOver.vertices.map(v => v.point[2]));
+  assert.ok(maxZ <= 23 + 1e-6, `concave chamfer overflow must not protrude above z=23 (maxZ=${maxZ})`);
+  assertValidAndStepRoundTrip(concaveOver, 'chamfer_overflow_concave_step', expectedConcaveVol, 1e-6);
+});
+
+test('Fillet smooth overflow: R=8 fillet consumes prior 2 mm bevel strip into exact G1-tangent analytic cylinder', () => {
+  const base = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+  ];
+  const b0 = outputOf(evaluateCadPart(doc(base)), 'b').brep;
+  const topFront = findEdgeNear(b0, [15, 0, 20]);
+  const c1Feats = [
+    ...base,
+    { id: 'c1', kind: 'chamfer', target: 'b', edges: [topFront.name], distance: 2 },
+  ];
+  const afterC1 = outputOf(evaluateCadPart(doc(c1Feats)), 'c1').brep;
+  const upperBevelEdge = findEdgeNear(afterC1, [15, 2, 20]);
+
+  // Bevel width is 2*sqrt(2) ~= 2.828 mm; for R=8 on 135 deg corner, setback = 8*(sqrt(2)-1) ~= 3.314 mm > 2.828 mm.
+  // Default refuses with RADIUS_EXCEEDS_FACE
+  assert.throws(
+    () => evaluateCadPart(doc([...c1Feats, { id: 'f', kind: 'fillet', target: 'c1', edges: [upperBevelEdge.name], radius: 8 }])),
+    e => e instanceof CadPartError && /\[RADIUS_EXCEEDS_FACE\]/.test(e.message),
+  );
+
+  // With overflow: 'auto', rolling ball consumes c1.face completely and lands G1-tangent to BOTH top and front!
+  const outF = outputOf(evaluateCadPart(doc([
+    ...c1Feats,
+    { id: 'f', kind: 'fillet', target: 'c1', edges: [upperBevelEdge.name], radius: 8, overflow: 'auto' },
+  ])), 'f').brep;
+
+  assert.equal(outF.faces.some(f => f.name?.startsWith('c1.face')), false, 'prior narrow bevel must be completely consumed');
+  // Exact volume matches a direct R=8 fillet on the sharp 30x20x20 box!
+  const expectedVol = 30 * (20 * 20 - 64 * (1 - Math.PI / 4));
+  assertValidAndStepRoundTrip(outF, 'fillet_overflow_prior_bevel', expectedVol, 1e-6);
+});
+
+test('Fillet smooth overflow: stepped riser (concave & convex) and circular low boss root with overflow: "auto"', () => {
+  const xzPlane = { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  const lowStepProfile = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [24, 0] },
+    { kind: 'line', start: [24, 6] },
+    { kind: 'line', start: [8, 6] },
+    { kind: 'line', start: [8, 9] },
+    { kind: 'line', start: [0, 9] },
+  ];
+  const stepFeats = [
+    { id: 's', kind: 'sketch', profile: 'loop', segments: lowStepProfile, plane: xzPlane },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 24 },
+  ];
+  const stepBrep = outputOf(evaluateCadPart(doc(stepFeats)), 'b').brep;
+  const concaveStep = findEdgeNear(stepBrep, [8, -12, 6]);
+  const convexStep = findEdgeNear(stepBrep, [8, -12, 9]);
+
+  const concaveFil = outputOf(evaluateCadPart(doc([
+    ...stepFeats,
+    { id: 'f', kind: 'fillet', target: 'b', edges: [concaveStep.name], radius: 5, overflow: 'auto' },
+  ])), 'f').brep;
+  assertValidAndStepRoundTrip(concaveFil, 'fillet_overflow_concave_step');
+
+  const convexFil = outputOf(evaluateCadPart(doc([
+    ...stepFeats,
+    { id: 'f', kind: 'fillet', target: 'b', edges: [convexStep.name], radius: 5, overflow: 'auto' },
+  ])), 'f').brep;
+  assertValidAndStepRoundTrip(convexFil, 'fillet_overflow_convex_step');
+
+  // Circular low boss (H=3 mm) concave root fillet r=5 mm via overflow: 'auto'
+  const bossBase = [
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-12, -12], max: [12, 12] },
+    { id: 'p', kind: 'extrude', sketch: 's0', height: 6 },
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7 },
+    { id: 'boss', kind: 'extrude', sketch: 'c0', from: 6, height: 3 },
+    { id: 'u', kind: 'union', target: 'p', tool: 'boss' },
+  ];
+  const bossU = outputOf(evaluateCadPart(doc(bossBase)), 'u').brep;
+  const footEdges = bossU.edges.filter(e => /p\.top/.test(e.name) && /boss\.side0/.test(e.name)).map(e => e.name);
+  const circFil = outputOf(evaluateCadPart(doc([
+    ...bossBase,
+    { id: 'f', kind: 'fillet', target: 'u', edges: footEdges, radius: 5, overflow: 'auto' },
+  ])), 'f').brep;
+  assertValidAndStepRoundTrip(circFil, 'fillet_overflow_circular_boss');
+});
+
+test('Overflow fail-closed safety and fluent part() API support', () => {
+  // 1. Over-large chamfer that would slice completely past the plate width refuses cleanly.
+  const thinPlate = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 10] },
+    { id: 'p', kind: 'extrude', sketch: 's', height: 3 },
+  ];
+  const pBrep = outputOf(evaluateCadPart(doc(thinPlate)), 'p').brep;
+  const frontTop = findEdgeNear(pBrep, [15, 0, 3]);
+  assert.throws(
+    () => evaluateCadPart(doc([...thinPlate, { id: 'c', kind: 'chamfer', target: 'p', edges: [frontTop.name], distance: 12, overflow: 'auto' }])),
+    e => e instanceof CadPartError && /\[RADIUS_EXCEEDS_FACE\]/.test(e.message),
+  );
+
+  // 2. Competing opposing fillets on narrow 8 mm box still refuse cleanly even with overflow: 'auto'.
+  const narrow = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 8] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 10 },
+  ];
+  assert.throws(
+    () => evaluateCadPart(doc([...narrow, { id: 'f', kind: 'fillet', target: 'b', edges: ['b.side0|b.top', 'b.side2|b.top'], radius: 5, overflow: 'auto' }])),
+    e => e instanceof CadPartError && /\[RADIUS_EXCEEDS_FACE\]/.test(e.message),
+  );
+
+  // 3. Invalid overflow enum refuses cleanly with INPUT.
+  assert.throws(
+    () => evaluateCadPart(doc([...narrow, { id: 'c', kind: 'chamfer', target: 'b', edges: ['b.side0|b.top'], distance: 2, overflow: 'invalid' }])),
+    e => e instanceof CadPartError && e.code === 'INPUT',
+  );
+
+  // 4. Fluent part() API chamfer + fillet with { overflow: 'auto' }
+  const fluentOut = part('plate-overflow')
+    .box({ w: 30, d: 20, h: 3 })
+    .chamfer(b => b.faces().facing('+z').edges().straight().sortBy('y').first(1), { distance: 5, overflow: 'auto' });
+  const fluentVol = fluentOut.mass({ density: 1 }).volume;
+  assert.ok(relErr(fluentVol, 30 * (20 * 3 - 0.5 * (5 + 2) * 3)) < 1e-6, `fluent chamfer overflow vol=${fluentVol}`);
+
+  const filleted = part('bevel-overflow')
+    .box({ w: 30, d: 20, h: 20 })
+    .chamfer(b => b.faces().facing('+z').edges().straight().sortBy('y').first(1), { distance: 2 })
+    .fillet(b => b.faces().facing('+z').edges().straight().sortBy('y').first(1), { radius: 8, overflow: 'auto' });
+  assert.ok(relErr(filleted.mass({ density: 1 }).volume, 30 * (20 * 20 - 64 * (1 - Math.PI / 4))) < 1e-6, 'fluent fillet overflow exact volume');
+});

@@ -38,7 +38,7 @@ import { revolveProfile } from '../features/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { isCliffEndConcave, solveCliffSection, type CliffSectionResult } from './cliff-fillet.js';
+import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -219,7 +219,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean; /** Smooth face-consumption overflow past narrow adjacent planar strips or prior bevels (`'auto'` enables, `'none'` default). */ readonly overflow?: 'auto' | 'none' }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -613,9 +613,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const e = body.edges.find(x => x.id === eid)!, [E0, E1] = ends(e), L = len(sub(E1.x, E0.x));
     if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`);
   }
-  const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver);
+  const allowOverflow = options.overflow === 'auto';
+  const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver || allowOverflow);
   const cliffPlans = kind === 'fillet' && !options.radii
-    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff)
+    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff, allowOverflow)
     : new Map<string, StraightCliffPlan>();
   // R10.3a (D92): two finished edges meeting at an inside corner of the face they share, where the edge between their
   // other faces (not finished) turns the other way to the fillet — convex for a concave fillet (a lug's corner standing
@@ -905,9 +906,38 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       const walls = uses.map((u, k) => planeReach(body, u.face.id, e, E0.x, E1.x, sides[k].w, scaleMM, convex, lim));
       const over = walls.findIndex((w, k) => backs[k] > w + 1e3 * tol);
       if (over >= 0) {
-        const limit = walls[over];
-        const measured = backs[over];
-        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: chamfer ${+measured.toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, measured, limit));
+        let resolvedOverflow = false;
+        if (allowOverflow) {
+          const u = sides[0].w;
+          const perp = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
+          if (len(perp) > 1e-12) {
+            const v = unit(perp);
+            const to2 = (p: Point): [number, number] => [dot(p, u), dot(p, v)];
+            const d0Info = findDownstreamPlanarFace(body, e, uses[0].face, sides[0].w, walls[0], geom, scaleMM);
+            const d1Info = findDownstreamPlanarFace(body, e, uses[1].face, sides[1].w, walls[1], geom, scaleMM);
+            const projectDown = (info: ReturnType<typeof findDownstreamPlanarFace>) => {
+              if (!info) return null;
+              const n2 = to2(info.normal), w2 = to2(info.wDownstream);
+              const nLen = Math.hypot(n2[0], n2[1]), wLen = Math.hypot(w2[0], w2[1]);
+              if (!(nLen > 1e-6 && wLen > 1e-6)) return null;
+              return { n: [n2[0] / nLen, n2[1] / nLen] as XY, w: [w2[0] / wLen, w2[1] / wLen] as XY, reach: info.reachDownstream, concave: info.concave };
+            };
+            const res = solveChamferOverflowSection(
+              [0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n),
+              walls[0], walls[1], backs[0], backs[1], convex,
+              projectDown(d0Info), projectDown(d1Info), 1e3 * tol,
+            );
+            if (res) {
+              cliffPlans.set(e.id, { result: res, u, v, narrowFaceId: uses[res.narrowIndex].face.id });
+              resolvedOverflow = true;
+            }
+          }
+        }
+        if (!resolvedOverflow) {
+          const limit = walls[over];
+          const measured = backs[over];
+          refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: chamfer ${+measured.toFixed(6)} mm is too large for walls of ${+walls[0].toFixed(6)} and ${+walls[1].toFixed(6)} mm`, radiusExceedsFaceDiagnostic(e.name ?? e.id, measured, limit));
+        }
       }
     }
     // How far the tool may run past each end: past the end of the body, else not at all. Where another
@@ -1071,6 +1101,16 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   apply(cornerTools, 'difference');
   apply(concaveTools, 'union');
   apply(concaveCorners, 'union');
+  if (allowOverflow && cliffPlans.size > 0) {
+    const report = checkBrep(out, { strict: true });
+    if (!report.valid || out.bodies.length !== body.bodies.length) {
+      refuseFillet(
+        'RADIUS_EXCEEDS_FACE',
+        `edge ${names[0]}: overflow ${kind} of ${+size.toFixed(6)} mm cannot consume the narrow face cleanly without breaking solid validity`,
+        radiusExceedsFaceDiagnostic(names, size, 0, 'Overflow cannot consume the adjacent narrow face without splitting or invalidating the solid. Use a smaller size.'),
+      );
+    }
+  }
   if (halfRing?.rims.length === 2) {
     const report = checkBrep(out, { strict: true });
     if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0)
@@ -1194,6 +1234,7 @@ function validateStraightPlanarFillets(
   continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
   geom: (fid: string) => Geo,
   allowCliff = false,
+  allowSmoothOverflow = false,
 ): Map<string, StraightCliffPlan> {
   let bestRefusal: { message: string; diagnostic: KernelDiagnostic; limit: number } | null = null;
   let overflowEdgeId: string | null = null;
@@ -1240,9 +1281,24 @@ function validateStraightPlanarFillets(
             if (len(perp) > 1e-12) {
               const v = unit(perp);
               const to2 = (p: Point): [number, number] => [dot(p, u), dot(p, v)];
-              const concave0 = isCliffEndConcave(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
-              const concave1 = isCliffEndConcave(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
-              const res = solveCliffSection([0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n), w0, w1, size, convex, concave0, concave1, 1e3 * tol, true);
+              const d0Info = findDownstreamPlanarFace(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
+              const d1Info = findDownstreamPlanarFace(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
+              const projectDown = (info: ReturnType<typeof findDownstreamPlanarFace>) => {
+                if (!info) return null;
+                const n2 = to2(info.normal), w2 = to2(info.wDownstream);
+                const nLen = Math.hypot(n2[0], n2[1]), wLen = Math.hypot(w2[0], w2[1]);
+                if (!(nLen > 1e-6 && wLen > 1e-6)) return null;
+                return { n: [n2[0] / nLen, n2[1] / nLen] as XY, w: [w2[0] / wLen, w2[1] / wLen] as XY, reach: info.reachDownstream, concave: info.concave };
+              };
+              const smoothRes = allowSmoothOverflow
+                ? solveSmoothFilletOverflowSection(
+                    [0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n),
+                    w0, w1, size, convex, projectDown(d0Info), projectDown(d1Info), 1e3 * tol,
+                  )
+                : null;
+              const concave0 = d0Info ? d0Info.concave : isCliffEndConcave(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
+              const concave1 = d1Info ? d1Info.concave : isCliffEndConcave(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
+              const res = smoothRes ?? solveCliffSection([0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n), w0, w1, size, convex, concave0, concave1, 1e3 * tol, true);
               if (res) {
                 const narrowFaceId = uses[res.narrowIndex].face.id;
                 if ((faceEdgeCount.get(narrowFaceId) ?? 0) <= 1) {
