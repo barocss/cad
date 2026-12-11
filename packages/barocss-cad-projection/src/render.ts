@@ -17,11 +17,30 @@ import { encodePng } from './png.js';
 import type { ProjectionDocument } from './project.js';
 import { rasterFillMeshes, rasterFillPolygons, rasterSegment, type ProjectedRasterFillMesh } from './raster.js';
 import {
+  computeSheetLayout,
+  detectAutoCenterlines,
+  formatBomRowCells,
   formatDisplayLength,
+  formatDisplayMass,
+  generateSectionHatchSegments,
+  layoutDrawingBalloons,
+  partitionTitleBlockCustomFields,
+  projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
+  resolveSheetInput,
+  type DrawingBalloon,
+  type DrawingBomRow,
+  type DrawingCenterline,
+  type DrawingDetailView,
   type DrawingDimension,
   type DrawingDisplayUnit,
+  type DrawingPmiAnnotation,
+  type DrawingSectionHatch,
+  type DrawingSheetInput,
+  type ResolvedDrawingBalloon,
+  type SheetLayoutOptions,
+  type SheetViewPlacement,
 } from './sheet-layout.js';
 
 export interface DetailRenderSpec {
@@ -56,10 +75,36 @@ export interface RenderOptions {
   details?: readonly DetailRenderSpec[];
   /** Optional engineering dimensions overlaid on SVG views. */
   dimensions?: readonly DrawingDimension[];
+  /** Optional ISO 128 section hatches overlaid on SVG views (respecting inner holes). */
+  sectionHatches?: readonly DrawingSectionHatch[];
+  /** Optional assembly Parts List / BOM rows rendered in an ISO/ANSI table. */
+  bom?: readonly DrawingBomRow[];
+  /** Optional circular assembly balloon callouts linked to BOM item numbers. */
+  balloons?: readonly DrawingBalloon[];
   /** Default dimension text height in mm (clamped `[1, 50]`, default `3.5`). SVG scales 1 mm ≈ 3.4 px. */
   dimensionTextHeightMm?: number;
   /** Display unit for SVG dimension labels (`'mm'` default, or `'in'`). */
   displayUnit?: DrawingDisplayUnit;
+}
+
+export interface DrawingSheetSvgOptions extends SheetLayoutOptions {
+  /** Include dashed hidden edges. Default: `true`. */
+  readonly hiddenLines?: boolean;
+  /** Render vector face fills beneath edges when present. Default: `true`. */
+  readonly fills?: boolean;
+  /** Automatically emit crosshair centerlines for circular holes/bosses. Default: `true`. */
+  readonly autoCenterlines?: boolean;
+  /** Sparse shape hints by default; `'continuous'` displays all face-guide curves. */
+  readonly faceGuideStyle?: FaceGuideStyle;
+  /** Pixels per sheet mm in SVG output (default: `4`, so A3 420×297 mm renders at 1680×1188 px). */
+  readonly pixelsPerMm?: number;
+  readonly dimensions?: readonly DrawingDimension[];
+  readonly centerlines?: readonly DrawingCenterline[];
+  readonly sectionHatches?: readonly DrawingSectionHatch[];
+  readonly bom?: readonly DrawingBomRow[];
+  readonly balloons?: readonly DrawingBalloon[];
+  readonly details?: readonly DrawingDetailView[];
+  readonly pmi?: readonly DrawingPmiAnnotation[];
 }
 
 const DEFAULT_VIEW_LABELS: Readonly<Record<string, string>> = {
@@ -500,9 +545,399 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     const labelSvg = options.viewLabels
       ? `<text class="view-label" data-view-label="${xml(cell.id)}" x="${cell.x + 12}" y="${cell.y + 20}" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">${xml(labelText)}</text>`
       : '';
-    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}${dimsSvg}${frameSvg}${labelSvg}`;
+    const cellHatches = options.sectionHatches?.filter(h => (h.viewId ?? defaultViewId) === cell.id) ?? [];
+    const hatchSvg = cellHatches.length > 0
+      ? cellHatches.map(h => {
+          const allLoops = [...h.loops, ...(h.holes ?? [])];
+          const pxLoops = allLoops
+            .filter(l => l.length >= 3)
+            .map(l => l.map(p => [cell.ox + p[0] * cell.scale, cell.oy - p[1] * cell.scale] as const));
+          const segs = generateSectionHatchSegments(pxLoops, {
+            material: h.material,
+            angleDeg: h.angleDeg !== undefined ? -h.angleDeg : undefined,
+            spacingMm: (h.spacingMm ?? 2.5) * 3.4,
+          });
+          const lines = segs.map(s =>
+            `<line x1="${s.a[0].toFixed(2)}" y1="${s.a[1].toFixed(2)}" x2="${s.b[0].toFixed(2)}" y2="${s.b[1].toFixed(2)}"${s.dashed ? ' stroke-dasharray="5 3"' : ''}/>`,
+          ).join('');
+          return `<g data-section-hatch="${xml(cell.id)}" data-hatch-material="${xml(h.material ?? 'steel')}" stroke="#5b6270" stroke-width="0.85">${lines}</g>`;
+        }).join('')
+      : '';
+    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${hatchSvg}${callouts}${dimsSvg}${frameSvg}${labelSvg}`;
   }).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}</svg>`;
+
+  let balloonsSvg = '';
+  if (options.balloons?.length) {
+    const pxPerMm = 3.4;
+    const pseudoViews: SheetViewPlacement[] = base.cells.map(c => ({
+      id: c.id,
+      label: c.id,
+      cell: { x: c.x / pxPerMm, y: (svgHeight - c.y - c.h) / pxPerMm, width: c.w / pxPerMm, height: c.h / pxPerMm },
+      scale: c.scale / pxPerMm,
+      originX: c.ox / pxPerMm,
+      originY: (svgHeight - c.oy) / pxPerMm,
+      projection: c.projection,
+    }));
+    const resolvedBalloons = layoutDrawingBalloons(
+      pseudoViews,
+      options.balloons,
+      { x: 2, y: 2, width: svgWidth / pxPerMm - 4, height: svgHeight / pxPerMm - 4 },
+    );
+    balloonsSvg = `<g data-role="balloons">${resolvedBalloons.map(b => renderSheetBalloonSvg(b, svgHeight / pxPerMm, pxPerMm)).join('')}</g>`;
+  }
+
+  let bomSvg = '';
+  if (options.bom?.length) {
+    const bomW = Math.min(460, svgWidth - 24);
+    const headerH = 22;
+    const rowH = 19;
+    const bomH = headerH + options.bom.length * rowH;
+    const bx = svgWidth - bomW - 12;
+    const by = svgHeight - bomH - 12;
+    bomSvg = renderBomTableSvgPx(bx, by, bomW, bomH, options.bom, options.displayUnit ?? 'mm');
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}${balloonsSvg}${bomSvg}</svg>`;
+}
+
+const SVG_BOM_RATIOS: readonly number[] = Object.freeze([0.08, 0.21, 0.30, 0.17, 0.12, 0.12]);
+
+function renderBomTableSvgPx(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rows: readonly DrawingBomRow[],
+  displayUnit: DrawingDisplayUnit,
+): string {
+  const headerH = Math.min(24, height / (rows.length + 1) * 1.18);
+  const rowH = (height - headerH) / Math.max(1, rows.length);
+  const headers = displayUnit === 'in'
+    ? ['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']
+    : ['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)'];
+  const fontSize = Math.max(8, Math.min(11, rowH * 0.56));
+  const headerFont = Math.max(8, Math.min(10.5, headerH * 0.48));
+  const parts: string[] = [
+    `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${width.toFixed(2)}" height="${headerH.toFixed(2)}" fill="#f1f5f9"/>`,
+    `<rect x="${x.toFixed(2)}" y="${(y + headerH).toFixed(2)}" width="${width.toFixed(2)}" height="${(height - headerH).toFixed(2)}" fill="#ffffff"/>`,
+    `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${width.toFixed(2)}" height="${height.toFixed(2)}" fill="none" stroke="#1e2026" stroke-width="1.1"/>`,
+    `<line x1="${x.toFixed(2)}" y1="${(y + headerH).toFixed(2)}" x2="${(x + width).toFixed(2)}" y2="${(y + headerH).toFixed(2)}" stroke="#1e2026" stroke-width="1.0"/>`,
+  ];
+  const colXs: number[] = [x];
+  let acc = x;
+  for (let i = 0; i < SVG_BOM_RATIOS.length - 1; i++) {
+    acc += width * SVG_BOM_RATIOS[i];
+    colXs.push(acc);
+    parts.push(`<line x1="${acc.toFixed(2)}" y1="${y.toFixed(2)}" x2="${acc.toFixed(2)}" y2="${(y + height).toFixed(2)}" stroke="#475569" stroke-width="0.7"/>`);
+  }
+  for (let c = 0; c < headers.length; c++) {
+    parts.push(
+      `<text x="${(colXs[c] + 5).toFixed(2)}" y="${(y + headerH * 0.68).toFixed(2)}" font-family="sans-serif" font-size="${headerFont.toFixed(1)}" font-weight="700" fill="#334155">${xml(headers[c])}</text>`,
+    );
+  }
+  for (let r = 0; r < rows.length; r++) {
+    const ry = y + headerH + r * rowH;
+    if (r > 0) {
+      parts.push(`<line x1="${x.toFixed(2)}" y1="${ry.toFixed(2)}" x2="${(x + width).toFixed(2)}" y2="${ry.toFixed(2)}" stroke="#cbd5e1" stroke-width="0.7"/>`);
+    }
+    const vals = formatBomRowCells(rows[r], r, displayUnit);
+    for (let c = 0; c < vals.length; c++) {
+      parts.push(
+        `<text x="${(colXs[c] + 5).toFixed(2)}" y="${(ry + rowH * 0.68).toFixed(2)}" font-family="sans-serif" font-size="${fontSize.toFixed(1)}" fill="#0f172a">${xml(vals[c])}</text>`,
+      );
+    }
+  }
+  return `<g data-role="bom" data-bom-rows="${rows.length}">${parts.join('')}</g>`;
+}
+
+function renderSheetBalloonSvg(
+  balloon: ResolvedDrawingBalloon,
+  sheetHeightMm: number,
+  ppm: number,
+): string {
+  const sx = (mm: number) => mm * ppm;
+  const sy = (mm: number) => (sheetHeightMm - mm) * ppm;
+  const ax = sx(balloon.anchorMm[0]);
+  const ay = sy(balloon.anchorMm[1]);
+  const lx = sx(balloon.leaderEndMm[0]);
+  const ly = sy(balloon.leaderEndMm[1]);
+  const cx = sx(balloon.centerMm[0]);
+  const cy = sy(balloon.centerMm[1]);
+  const r = balloon.radiusMm * ppm;
+  let term = '';
+  if (balloon.terminator === 'arrow') {
+    const dx = lx - ax;
+    const dy = ly - ay;
+    const dl = Math.hypot(dx, dy);
+    if (dl > 1e-4) {
+      const ux = dx / dl;
+      const uy = dy / dl;
+      const px = -uy;
+      const py = ux;
+      const al = 2.4 * ppm;
+      const hw = 0.85 * ppm;
+      term = `<polygon points="${ax.toFixed(2)},${ay.toFixed(2)} ${(ax + ux * al + px * hw).toFixed(2)},${(ay + uy * al + py * hw).toFixed(2)} ${(ax + ux * al - px * hw).toFixed(2)},${(ay + uy * al - py * hw).toFixed(2)}" fill="#1e2026"/>`;
+    }
+  } else {
+    term = `<circle cx="${ax.toFixed(2)}" cy="${ay.toFixed(2)}" r="${(0.75 * ppm).toFixed(2)}" fill="#1e2026"/>`;
+  }
+  const fontSize = Math.max(9, Math.min(15, r * 0.92));
+  return `<g data-balloon="${xml(balloon.item)}" data-view="${xml(balloon.viewId)}">`
+    + `<line x1="${ax.toFixed(2)}" y1="${ay.toFixed(2)}" x2="${lx.toFixed(2)}" y2="${ly.toFixed(2)}" stroke="#1e2026" stroke-width="1.1"/>`
+    + term
+    + `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r.toFixed(2)}" fill="#ffffff" stroke="#1e2026" stroke-width="1.4"/>`
+    + `<text x="${cx.toFixed(2)}" y="${(cy + fontSize * 0.35).toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fontSize.toFixed(1)}" font-weight="700" fill="#0f172a">${xml(balloon.item)}</text>`
+    + `</g>`;
+}
+
+/**
+ * Render a full ISO/ANSI 2D engineering drawing sheet to SVG with 1:1 layout parity with `renderPdf`
+ * and `exportDrawingDxf` (border frame, title block, BOM table, multi-views, ISO 128 section hatches
+ * with inner holes, magnified detail views + dashed callouts, dimensions, centerlines, and balloons).
+ */
+export function renderDrawingSheetSvg(
+  input: ProjectionDocument | DrawingSheetInput,
+  options: DrawingSheetSvgOptions = {},
+): string {
+  const resolved = resolveSheetInput(input, options);
+  const layout = computeSheetLayout(resolved.projection, {
+    ...options,
+    displayUnit: resolved.displayUnit,
+    titleBlock: resolved.titleBlock ?? false,
+    bom: resolved.bom,
+    balloons: resolved.balloons,
+    details: resolved.details,
+    pmi: resolved.pmi,
+  });
+
+  const ppm = Math.max(1, options.pixelsPerMm ?? 4);
+  const W = layout.sheetWidthMm * ppm;
+  const H = layout.sheetHeightMm * ppm;
+  const sx = (mm: number) => mm * ppm;
+  const sy = (mm: number) => (layout.sheetHeightMm - mm) * ppm;
+  const includeHidden = options.hiddenLines !== false;
+  const includeFills = options.fills !== false;
+  const includeAutoCenterlines = options.autoCenterlines !== false;
+  const faceGuideStyle: FaceGuideStyle = options.faceGuideStyle ?? 'illustration';
+
+  const parts: string[] = [];
+
+  // 1. Sheet border
+  if (options.border !== false) {
+    const b = layout.borderRect;
+    parts.push(
+      `<rect data-role="border" x="${sx(b.x).toFixed(2)}" y="${sy(b.y + b.height).toFixed(2)}" width="${(b.width * ppm).toFixed(2)}" height="${(b.height * ppm).toFixed(2)}" fill="none" stroke="#1e2026" stroke-width="1.6"/>`,
+    );
+  }
+
+  const viewById = new Map(layout.views.map(v => [v.id, v]));
+  const defaultView = layout.views[0];
+
+  const renderHatchGroup = (
+    placement: Pick<SheetViewPlacement, 'originX' | 'originY' | 'scale'>,
+    hatch: DrawingSectionHatch,
+    key: string,
+  ): string => {
+    const allModelLoops = [...hatch.loops, ...(hatch.holes ?? [])];
+    const sheetLoops = allModelLoops
+      .filter(l => l.length >= 3)
+      .map(l => l.map(p => [placement.originX + p[0] * placement.scale, placement.originY + p[1] * placement.scale] as const));
+    if (!sheetLoops.length) return '';
+    const segments = generateSectionHatchSegments(sheetLoops, {
+      material: hatch.material,
+      angleDeg: hatch.angleDeg,
+      spacingMm: hatch.spacingMm,
+    });
+    if (!segments.length) return '';
+    const lines = segments.map(s =>
+      `<line x1="${sx(s.a[0]).toFixed(2)}" y1="${sy(s.a[1]).toFixed(2)}" x2="${sx(s.b[0]).toFixed(2)}" y2="${sy(s.b[1]).toFixed(2)}"${s.dashed ? ' stroke-dasharray="5 3"' : ''}/>`,
+    ).join('');
+    return `<g data-section-hatch="${xml(key)}" data-hatch-material="${xml(hatch.material ?? 'steel')}" stroke="#64748b" stroke-width="0.85">${lines}</g>`;
+  };
+
+  const renderViewEdges = (
+    proj: BrepProjection,
+    scalePx: number,
+  ): string => {
+    const guides = faceGuideStrokes(proj, scalePx, faceGuideStyle);
+    let out = '';
+    if (includeHidden) {
+      const hiddenInk = proj.edges
+        .flatMap(edge => inkCurves(edge, false, guides).map(curve => curveSvg(curve)))
+        .join('');
+      if (hiddenInk) {
+        out += `<g fill="none" stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="4 4">${hiddenInk}</g>`;
+      }
+    }
+    const visInk = inkOrder(proj.edges)
+      .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+        `<g${edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.85"' : isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0"' : ''}>${curveSvg(curve)}</g>`,
+      ))
+      .join('');
+    if (visInk) {
+      out += `<g fill="none" stroke="#1e2026" stroke-width="1.45">${visInk}</g>`;
+    }
+    return out;
+  };
+
+  // 2. Projected views
+  for (const view of layout.views) {
+    const oxPx = sx(view.originX);
+    const oyPx = sy(view.originY);
+    const sPx = view.scale * ppm;
+    const fillInk = includeFills ? renderFillInk(resolved.projection, view.fills, sPx, false, false) : '';
+    const edgeInk = renderViewEdges(view.projection, sPx);
+    const hatchSvg = resolved.sectionHatches
+      .filter(h => (h.viewId ? viewById.get(h.viewId) : defaultView) === view)
+      .map(h => renderHatchGroup(view, h, view.id))
+      .join('');
+
+    const autoCl = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+    const expCl = resolved.centerlines.filter(cl => (cl.viewId ? viewById.get(cl.viewId) : defaultView) === view);
+    const clSvg = [...autoCl, ...expCl].map(cl =>
+      `<line x1="${sx(view.originX + cl.a[0] * view.scale).toFixed(2)}" y1="${sy(view.originY + cl.a[1] * view.scale).toFixed(2)}" x2="${sx(view.originX + cl.b[0] * view.scale).toFixed(2)}" y2="${sy(view.originY + cl.b[1] * view.scale).toFixed(2)}" stroke="#166534" stroke-width="0.75" stroke-dasharray="10 3 2 3"/>`,
+    ).join('');
+
+    const labelSvg = options.viewLabels !== false
+      ? `<text x="${sx(view.cell.x + view.cell.width / 2).toFixed(2)}" y="${sy(view.cell.y + 2.2).toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${(2.6 * ppm).toFixed(1)}" font-weight="600" fill="#334155">${xml(`${view.label} (${layout.scaleLabel})`)}</text>`
+      : '';
+
+    parts.push(
+      `<g data-view="${xml(view.id)}">`
+      + `<g transform="translate(${oxPx.toFixed(2)} ${oyPx.toFixed(2)}) scale(${sPx.toFixed(4)} ${(-sPx).toFixed(4)})">${fillInk}${edgeInk}</g>`
+      + hatchSvg
+      + (clSvg ? `<g data-role="centerlines">${clSvg}</g>` : '')
+      + labelSvg
+      + `</g>`,
+    );
+  }
+
+  // 3. Magnified detail callouts & clipped detail views
+  for (let di = 0; di < layout.details.length; di++) {
+    const d = layout.details[di];
+    const [ccx, ccy] = d.calloutCenterMm;
+    if (d.calloutRectMm) {
+      const r = d.calloutRectMm;
+      parts.push(
+        `<g data-detail-callout="${xml(d.id)}">`
+        + `<rect x="${sx(r.x).toFixed(2)}" y="${sy(r.y + r.height).toFixed(2)}" width="${(r.width * ppm).toFixed(2)}" height="${(r.height * ppm).toFixed(2)}" fill="none" stroke="#0f172a" stroke-width="1.2" stroke-dasharray="6 3"/>`
+        + `<text x="${sx(r.x + r.width + 1.5).toFixed(2)}" y="${sy(r.y + r.height + 1.0).toFixed(2)}" font-family="sans-serif" font-size="${(3.2 * ppm).toFixed(1)}" font-weight="700" fill="#0f172a">${xml(d.id)}</text>`
+        + `</g>`,
+      );
+    } else if (d.calloutRadiusMm !== undefined) {
+      const off = d.calloutRadiusMm * Math.SQRT1_2 + 1.8;
+      parts.push(
+        `<g data-detail-callout="${xml(d.id)}">`
+        + `<circle cx="${sx(ccx).toFixed(2)}" cy="${sy(ccy).toFixed(2)}" r="${(d.calloutRadiusMm * ppm).toFixed(2)}" fill="none" stroke="#0f172a" stroke-width="1.2" stroke-dasharray="6 3"/>`
+        + `<text x="${sx(ccx + off).toFixed(2)}" y="${sy(ccy + off).toFixed(2)}" font-family="sans-serif" font-size="${(3.2 * ppm).toFixed(1)}" font-weight="700" fill="#0f172a">${xml(d.id)}</text>`
+        + `</g>`,
+      );
+    }
+
+    const clipId = `sheet-detail-clip-${d.id.replace(/[^A-Za-z0-9_-]/g, '_')}-${di}`;
+    const oxPx = sx(d.originX);
+    const oyPx = sy(d.originY);
+    const sPx = d.scale * ppm;
+    const clipElem = d.borderRectMm
+      ? `<rect x="${sx(d.borderRectMm.x).toFixed(2)}" y="${sy(d.borderRectMm.y + d.borderRectMm.height).toFixed(2)}" width="${(d.borderRectMm.width * ppm).toFixed(2)}" height="${(d.borderRectMm.height * ppm).toFixed(2)}"/>`
+      : `<circle cx="${sx(d.centerMm[0]).toFixed(2)}" cy="${sy(d.centerMm[1]).toFixed(2)}" r="${((d.borderRadiusMm ?? 10) * ppm).toFixed(2)}"/>`;
+    const borderElem = d.borderRectMm
+      ? `<rect x="${sx(d.borderRectMm.x).toFixed(2)}" y="${sy(d.borderRectMm.y + d.borderRectMm.height).toFixed(2)}" width="${(d.borderRectMm.width * ppm).toFixed(2)}" height="${(d.borderRectMm.height * ppm).toFixed(2)}" fill="none" stroke="#0f172a" stroke-width="1.4"/>`
+      : `<circle cx="${sx(d.centerMm[0]).toFixed(2)}" cy="${sy(d.centerMm[1]).toFixed(2)}" r="${((d.borderRadiusMm ?? 10) * ppm).toFixed(2)}" fill="none" stroke="#0f172a" stroke-width="1.4"/>`;
+    const detailFill = includeFills ? renderFillInk(resolved.projection, d.fills, sPx, false, false) : '';
+    const detailEdge = renderViewEdges(d.projection, sPx);
+    const detailHatch = resolved.sectionHatches
+      .filter(h => (h.viewId ?? defaultView.id) === d.parentId)
+      .map(h => renderHatchGroup(d, h, d.id))
+      .join('');
+    const captionY = d.borderRectMm
+      ? Math.max(d.cell.y + 2, d.borderRectMm.y - 4.5)
+      : Math.max(d.cell.y + 2, d.centerMm[1] - (d.borderRadiusMm ?? 10) - 4.5);
+
+    parts.push(
+      `<g data-detail="${xml(d.id)}" data-parent-view="${xml(d.parentId)}">`
+      + `<defs><clipPath id="${clipId}">${clipElem}</clipPath></defs>`
+      + `<g clip-path="url(#${clipId})">`
+      + `<g transform="translate(${oxPx.toFixed(2)} ${oyPx.toFixed(2)}) scale(${sPx.toFixed(4)} ${(-sPx).toFixed(4)})">${detailFill}${detailEdge}</g>`
+      + detailHatch
+      + `</g>`
+      + borderElem
+      + `<text x="${sx(d.centerMm[0]).toFixed(2)}" y="${sy(captionY).toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${(2.8 * ppm).toFixed(1)}" font-weight="700" fill="#1e293b">${xml(d.label)}</text>`
+      + `</g>`,
+    );
+  }
+
+  // 4. Dimensions
+  if (resolved.dimensions.length) {
+    const dimParts: string[] = [];
+    for (const dim of resolved.dimensions) {
+      const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
+      if (!target) continue;
+      const pseudoCell: Cell = {
+        id: target.id,
+        projection: target.projection,
+        x: sx(target.cell.x),
+        y: sy(target.cell.y + target.cell.height),
+        w: target.cell.width * ppm,
+        h: target.cell.height * ppm,
+        scale: target.scale * ppm,
+        ox: sx(target.originX),
+        oy: sy(target.originY),
+      };
+      dimParts.push(renderSvgDimension(pseudoCell, dim, resolved.displayUnit, resolved.dimensionTextHeightMm));
+    }
+    if (dimParts.length) parts.push(`<g data-role="dimensions">${dimParts.join('')}</g>`);
+  }
+
+  // 5. Balloon callouts
+  if (layout.balloons.length) {
+    parts.push(
+      `<g data-role="balloons">${layout.balloons.map(b => renderSheetBalloonSvg(b, layout.sheetHeightMm, ppm)).join('')}</g>`,
+    );
+  }
+
+  // 6. BOM Table
+  if (layout.bomRect && resolved.bom.length) {
+    const br = layout.bomRect;
+    parts.push(renderBomTableSvgPx(sx(br.x), sy(br.y + br.height), br.width * ppm, br.height * ppm, resolved.bom, resolved.displayUnit));
+  }
+
+  // 7. Title block
+  if (layout.titleBlockRect && resolved.titleBlock) {
+    const tb = layout.titleBlockRect;
+    const meta = resolved.titleBlock;
+    const tx = sx(tb.x);
+    const ty = sy(tb.y + tb.height);
+    const tw = tb.width * ppm;
+    const th = tb.height * ppm;
+    const customRows = partitionTitleBlockCustomFields(meta.customFields);
+    const totalRows = 4 + customRows.length;
+    const rowH = th / totalRows;
+    const tbParts: string[] = [
+      `<rect x="${tx.toFixed(2)}" y="${ty.toFixed(2)}" width="${tw.toFixed(2)}" height="${th.toFixed(2)}" fill="#f8fafc" stroke="#1e2026" stroke-width="1.3"/>`,
+      `<line x1="${tx.toFixed(2)}" y1="${(ty + rowH).toFixed(2)}" x2="${(tx + tw).toFixed(2)}" y2="${(ty + rowH).toFixed(2)}" stroke="#1e2026" stroke-width="1.0"/>`,
+      `<line x1="${tx.toFixed(2)}" y1="${(ty + rowH * 2).toFixed(2)}" x2="${(tx + tw).toFixed(2)}" y2="${(ty + rowH * 2).toFixed(2)}" stroke="#475569" stroke-width="0.8"/>`,
+      `<line x1="${tx.toFixed(2)}" y1="${(ty + rowH * 3).toFixed(2)}" x2="${(tx + tw).toFixed(2)}" y2="${(ty + rowH * 3).toFixed(2)}" stroke="#475569" stroke-width="0.8"/>`,
+      `<text x="${(tx + 6).toFixed(2)}" y="${(ty + rowH * 0.68).toFixed(2)}" font-family="sans-serif" font-size="${(3.2 * ppm).toFixed(1)}" font-weight="700" fill="#0f172a">${xml(meta.title ?? 'ENGINEERING DRAWING')}</text>`,
+      `<text x="${(tx + 6).toFixed(2)}" y="${(ty + rowH * 1.65).toFixed(2)}" font-family="sans-serif" font-size="${(2.2 * ppm).toFixed(1)}" fill="#334155">${xml(`PART NO: ${meta.partNumber ?? '-'}   |   REV: ${meta.revision ?? 'A'}   |   MAT: ${meta.material ?? '-'}`)}</text>`,
+      `<text x="${(tx + 6).toFixed(2)}" y="${(ty + rowH * 2.65).toFixed(2)}" font-family="sans-serif" font-size="${(2.2 * ppm).toFixed(1)}" fill="#334155">${xml(`SCALE: ${layout.scaleLabel}   |   UNITS: ${resolved.displayUnit.toUpperCase()}   |   MASS: ${meta.massGrams !== undefined ? formatDisplayMass(meta.massGrams, resolved.displayUnit) : '-'}`)}</text>`,
+      `<text x="${(tx + 6).toFixed(2)}" y="${(ty + rowH * 3.65).toFixed(2)}" font-family="sans-serif" font-size="${(2.0 * ppm).toFixed(1)}" fill="#475569">${xml(`${meta.organization ?? 'BaroCSS CAD'}   |   ${meta.author ?? ''}   |   ${meta.date ?? ''}`)}</text>`,
+    ];
+    // ISO 128 projection symbol in bottom-right of title block
+    const sym = projectionSymbolGeometry(
+      { x: tb.x + tb.width - 26, y: tb.y + 1.5, width: 24, height: Math.max(6, tb.height / totalRows - 1.5) },
+      layout.projectionAngle,
+    );
+    const trapPts = sym.trapezoid.map(p => `${sx(p[0]).toFixed(2)},${sy(p[1]).toFixed(2)}`).join(' ');
+    tbParts.push(
+      `<polygon points="${trapPts}" fill="none" stroke="#334155" stroke-width="0.9"/>`,
+      `<circle cx="${sx(sym.outerCircle.cx).toFixed(2)}" cy="${sy(sym.outerCircle.cy).toFixed(2)}" r="${(sym.outerCircle.r * ppm).toFixed(2)}" fill="none" stroke="#334155" stroke-width="0.9"/>`,
+      `<circle cx="${sx(sym.innerCircle.cx).toFixed(2)}" cy="${sy(sym.innerCircle.cy).toFixed(2)}" r="${(sym.innerCircle.r * ppm).toFixed(2)}" fill="none" stroke="#334155" stroke-width="0.9"/>`,
+    );
+    parts.push(`<g data-role="title-block">${tbParts.join('')}</g>`);
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(0)}" height="${H.toFixed(0)}" viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="#ffffff"/>${parts.join('')}</svg>`;
 }
 
 /** CPU image, with antialiased lines and 64-step-per-turn arc samples. No DOM, GPU, or canvas. */

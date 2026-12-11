@@ -1,4 +1,12 @@
 import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
+import {
+  createDetailView,
+  detailRegionBounds,
+  formatDetailScaleLabel,
+  isRectDetailRegion,
+  validateDetailRegion,
+  type DetailRegion,
+} from './detail.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
 
@@ -347,22 +355,251 @@ export interface DrawingCenterline {
   readonly b: readonly [number, number];
 }
 
+/** ISO 128 material section hatching presets. */
+export type SectionHatchMaterial = 'steel' | 'aluminum' | 'plastic' | 'brass' | 'generic';
+
+export interface SectionHatchPatternSpec {
+  readonly material: SectionHatchMaterial;
+  readonly angleDeg: number;
+  readonly spacingMm: number;
+  /** Optional secondary crossing hatch angle in degrees (e.g. `135` for ISO 128 plastic ±45° cross-hatch). */
+  readonly crossAngleDeg?: number;
+  /** Optional paired-line fractional offset relative to `spacingMm` (e.g. `0.28` for ISO 128 aluminum paired 45° lines). */
+  readonly pairedOffsetRatio?: number;
+  /** Alternate solid and dashed lines (ISO 128 brass/copper-alloy hatching). */
+  readonly alternateDashed?: boolean;
+}
+
+export const ISO_128_HATCH_PRESETS: Readonly<Record<SectionHatchMaterial, SectionHatchPatternSpec>> = Object.freeze({
+  steel: Object.freeze({ material: 'steel', angleDeg: 45, spacingMm: 2.5 }),
+  aluminum: Object.freeze({ material: 'aluminum', angleDeg: 45, spacingMm: 3.6, pairedOffsetRatio: 0.28 }),
+  plastic: Object.freeze({ material: 'plastic', angleDeg: 45, crossAngleDeg: 135, spacingMm: 2.5 }),
+  brass: Object.freeze({ material: 'brass', angleDeg: 45, spacingMm: 2.5, alternateDashed: true }),
+  generic: Object.freeze({ material: 'generic', angleDeg: 45, spacingMm: 3.0 }),
+});
+
+export interface HatchStrokeSegment {
+  readonly a: readonly [number, number];
+  readonly b: readonly [number, number];
+  readonly dashed?: boolean;
+}
+
 export interface DrawingSectionHatch {
   readonly viewId?: string;
+  /** Closed section boundary loops (outer loop + optional inner holes; even-odd parity clips holes). */
   readonly loops: readonly (readonly (readonly [number, number])[])[];
-  /** Hatch line angle in degrees (default: 45). */
+  /** Optional explicit inner hole loops clipped out of the hatched area via even-odd parity. */
+  readonly holes?: readonly (readonly (readonly [number, number])[])[];
+  /** ISO 128 material hatch preset (`'steel' | 'aluminum' | 'plastic' | 'brass' | 'generic'`). */
+  readonly material?: SectionHatchMaterial;
+  /** Hatch line angle in degrees (overrides material preset default, default: 45). */
   readonly angleDeg?: number;
-  /** Hatch line spacing in sheet mm (default: 2.5). */
+  /** Hatch line spacing in sheet mm (overrides material preset default, default: 2.5). */
   readonly spacingMm?: number;
 }
 
 export interface DrawingBomRow {
-  readonly item: number | string;
+  readonly item?: number | string;
+  /** Alias for `item` matching `@barocss/cad/assembly` `AssemblyBomRow.itemNumber`. */
+  readonly itemNumber?: number | string;
   readonly partNumber: string;
-  readonly description: string;
+  readonly description?: string;
+  /** Alias for `description` matching `@barocss/cad/assembly` `AssemblyBomRow.name`. */
+  readonly name?: string;
   readonly material?: string;
   readonly quantity: number;
+  /** Optional per-parent subassembly quantity (`#30863`). */
+  readonly perParentQuantity?: number;
   readonly massGrams?: number;
+}
+
+export interface DrawingBalloon {
+  /** BOM item number displayed inside the circular balloon badge (e.g. `1`, `'2'`). */
+  readonly item: number | string;
+  /** Target projected view ID (defaults to first view). */
+  readonly viewId?: string;
+  /** 2D model-space anchor point inside the target view where the leader terminates. */
+  readonly anchor: readonly [number, number];
+  /** Optional explicit balloon center offset in sheet mm from the anchor; auto-placed outside the view when omitted. */
+  readonly offsetMm?: readonly [number, number];
+  /** Balloon circle radius in sheet mm (default: 4.0). */
+  readonly radiusMm?: number;
+  /** Leader termination style at the part anchor (`'dot'` default on surface, `'arrow'` on edge). */
+  readonly terminator?: 'dot' | 'arrow';
+}
+
+export interface ResolvedDrawingBalloon {
+  readonly item: string;
+  readonly viewId: string;
+  readonly anchorMm: readonly [number, number];
+  readonly centerMm: readonly [number, number];
+  readonly leaderEndMm: readonly [number, number];
+  readonly radiusMm: number;
+  readonly terminator: 'dot' | 'arrow';
+}
+
+export interface DrawingDetailView {
+  readonly id: string;
+  /** Parent projected view ID (defaults to first view in the document). */
+  readonly parentId?: string;
+  /** Circular or rectangular detail crop region in parent view model coordinates. */
+  readonly region: DetailRegion;
+  /** Magnification factor relative to parent view (default: 2, or ratio string like `'2:1'`). */
+  readonly scale?: number | string;
+  /** Optional caption override (default: `DETAIL ${id} · SCALE ${scale}:1`). */
+  readonly label?: string;
+}
+
+export interface SheetDetailPlacement {
+  readonly id: string;
+  readonly parentId: string;
+  readonly label: string;
+  /** Effective sheet scale (`parent.scale * detailFactor`). */
+  readonly scale: number;
+  /** Magnification factor relative to parent view (e.g. `2`). */
+  readonly detailFactor: number;
+  readonly region: DetailRegion;
+  /** Callout center on the parent view in sheet mm. */
+  readonly calloutCenterMm: readonly [number, number];
+  /** Callout circle radius on parent view in sheet mm (present for circular detail views). */
+  readonly calloutRadiusMm?: number;
+  /** Callout rectangle on parent view in sheet mm (present for rectangular detail views). */
+  readonly calloutRectMm?: SheetRect;
+  /** Detail cell bounding rectangle on the sheet in mm. */
+  readonly cell: SheetRect;
+  /** Magnified detail center on the sheet in mm. */
+  readonly centerMm: readonly [number, number];
+  /** Magnified detail border circle radius in sheet mm (present for circular detail views). */
+  readonly borderRadiusMm?: number;
+  /** Magnified detail border rectangle in sheet mm (present for rectangular detail views). */
+  readonly borderRectMm?: SheetRect;
+  /** Sheet X (mm) corresponding to model X = 0 in the magnified detail view. */
+  readonly originX: number;
+  /** Sheet Y (mm) corresponding to model Y = 0 in the magnified detail view. */
+  readonly originY: number;
+  readonly projection: BrepProjection;
+  readonly fills?: readonly ProjectedFill[];
+}
+
+/**
+ * Format the 6 canonical BOM cells (`ITEM`, `PART NO.`, `DESCRIPTION`, `MATERIAL`, `QTY`, `MASS`)
+ * identically across SVG, Vector PDF 1.4, and Layered DXF, including `#30863` per-parent subassembly qty.
+ */
+export function formatBomRowCells(
+  row: DrawingBomRow,
+  index: number,
+  displayUnit: DrawingDisplayUnit,
+): readonly [string, string, string, string, string, string] {
+  const itemText = String(row.item ?? row.itemNumber ?? index + 1);
+  const descText = row.description ?? row.name ?? row.partNumber;
+  const qtyText =
+    row.perParentQuantity !== undefined &&
+    Number.isFinite(row.perParentQuantity) &&
+    row.perParentQuantity !== row.quantity
+      ? `${row.quantity} (${row.perParentQuantity}/sub)`
+      : String(row.quantity);
+  const massText =
+    row.massGrams !== undefined
+      ? (displayUnit === 'in' ? (row.massGrams / GRAMS_PER_POUND).toFixed(3) : row.massGrams.toFixed(1))
+      : '-';
+  return [itemText, row.partNumber, descText, row.material ?? '-', qtyText, massText];
+}
+
+function scanlineHatchPass(
+  loops: readonly (readonly (readonly [number, number])[])[],
+  angleDeg: number,
+  spacing: number,
+  offset: number,
+  alternateDashed: boolean,
+): HatchStrokeSegment[] {
+  const validLoops = loops.filter(l => l.length >= 3);
+  if (!validLoops.length || !(spacing > 1e-6)) return [];
+  const rad = (angleDeg * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  const nx = -uy;
+  const ny = ux;
+
+  let minN = Infinity;
+  let maxN = -Infinity;
+  for (const loop of validLoops) {
+    for (const p of loop) {
+      const nv = p[0] * nx + p[1] * ny;
+      if (nv < minN) minN = nv;
+      if (nv > maxN) maxN = nv;
+    }
+  }
+  if (!Number.isFinite(minN) || maxN - minN <= 1e-6) return [];
+
+  const out: HatchStrokeSegment[] = [];
+  const startIdx = Math.floor((minN - offset) / spacing);
+  const endIdx = Math.ceil((maxN - offset) / spacing);
+  const maxLines = 2000;
+  const stepCount = Math.min(maxLines, Math.max(0, endIdx - startIdx + 1));
+
+  for (let k = 0; k < stepCount; k++) {
+    const lineIdx = startIdx + k;
+    const d = offset + lineIdx * spacing;
+    const hits: number[] = [];
+    for (const loop of validLoops) {
+      const n = loop.length;
+      for (let i = 0; i < n; i++) {
+        const a = loop[i];
+        const b = loop[(i + 1) % n];
+        const da = a[0] * nx + a[1] * ny - d;
+        const db = b[0] * nx + b[1] * ny - d;
+        // Half-open crossing test avoids double-counting shared vertices cleanly.
+        if ((da <= 0 && db > 0) || (db <= 0 && da > 0)) {
+          const t = da / (da - db);
+          const px = a[0] + (b[0] - a[0]) * t;
+          const py = a[1] + (b[1] - a[1]) * t;
+          hits.push(px * ux + py * uy);
+        }
+      }
+    }
+    if (hits.length < 2) continue;
+    hits.sort((p, q) => p - q);
+    const dashed = alternateDashed && (Math.abs(lineIdx) % 2 === 1);
+    for (let j = 0; j + 1 < hits.length; j += 2) {
+      const u0 = hits[j];
+      const u1 = hits[j + 1];
+      if (u1 - u0 <= 1e-4) continue;
+      out.push({
+        a: [u0 * ux + d * nx, u0 * uy + d * ny],
+        b: [u1 * ux + d * nx, u1 * uy + d * ny],
+        ...(dashed ? { dashed: true } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Generate exact ISO 128 section hatch line segments clipped inside closed section loops
+ * (respecting arbitrary inner hole loops via even-odd scanline parity).
+ */
+export function generateSectionHatchSegments(
+  loops: readonly (readonly (readonly [number, number])[])[],
+  options: {
+    readonly material?: SectionHatchMaterial;
+    readonly angleDeg?: number;
+    readonly spacingMm?: number;
+  } = {},
+): readonly HatchStrokeSegment[] {
+  const preset = ISO_128_HATCH_PRESETS[options.material ?? 'steel'] ?? ISO_128_HATCH_PRESETS.steel;
+  const angleDeg = options.angleDeg ?? preset.angleDeg;
+  const spacing = Math.max(0.25, options.spacingMm ?? preset.spacingMm);
+
+  const segments: HatchStrokeSegment[] = [];
+  segments.push(...scanlineHatchPass(loops, angleDeg, spacing, 0, preset.alternateDashed === true));
+  if (preset.pairedOffsetRatio !== undefined && preset.pairedOffsetRatio > 0 && preset.pairedOffsetRatio < 1) {
+    segments.push(...scanlineHatchPass(loops, angleDeg, spacing, spacing * preset.pairedOffsetRatio, false));
+  }
+  if (preset.crossAngleDeg !== undefined) {
+    const crossAngle = options.angleDeg !== undefined ? angleDeg + 90 : preset.crossAngleDeg;
+    segments.push(...scanlineHatchPass(loops, crossAngle, spacing, 0, false));
+  }
+  return segments;
 }
 
 export type DrawingGdtKind =
@@ -481,6 +718,10 @@ export interface DrawingSheetInput {
   readonly centerlines?: readonly DrawingCenterline[];
   readonly sectionHatches?: readonly DrawingSectionHatch[];
   readonly bom?: readonly DrawingBomRow[];
+  /** Optional assembly balloon callouts linked to BOM item numbers. */
+  readonly balloons?: readonly DrawingBalloon[];
+  /** Optional magnified circular/rectangular detail views cropped from parent views. */
+  readonly details?: readonly DrawingDetailView[];
   /** Optional semantic PMI / GD&T annotations (datums, feature control frames, dimensional tolerances). */
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
@@ -496,8 +737,8 @@ export interface SheetLayoutOptions {
   readonly orientation?: SheetOrientation;
   /** Outer page margin in mm. Default: `10`. */
   readonly marginMm?: number;
-  /** Uniform scale override (e.g. `1`, `0.5`, `2`) or `'auto'` to pick the largest standard scale. Default: `'auto'`. */
-  readonly scale?: number | 'auto';
+  /** Uniform scale override (e.g. `1`, `0.5`, `'1:4'`, `'1/4'`, `'2:1'`) or `'auto'` to pick the largest standard scale. Default: `'auto'`. */
+  readonly scale?: number | string | 'auto';
   /** Projection convention for view ordering and ISO 128 symbol. Default: `'third-angle'`. */
   readonly projectionAngle?: DrawingProjectionAngle;
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial formatting). */
@@ -512,6 +753,10 @@ export interface SheetLayoutOptions {
   readonly customFields?: readonly DrawingTitleBlockCustomField[];
   /** Optional BOM rows rendered above the title block. */
   readonly bom?: readonly DrawingBomRow[];
+  /** Optional assembly balloon callouts auto-placed with collision avoidance. */
+  readonly balloons?: readonly DrawingBalloon[];
+  /** Optional magnified circular/rectangular detail views placed on the sheet. */
+  readonly details?: readonly DrawingDetailView[];
   /** Optional semantic PMI / GD&T annotations rendered as a bottom-left PMI table and/or on-view FCF callouts. */
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Draw view title captions under each view cell. Default: `true`. */
@@ -554,6 +799,8 @@ export interface SheetLayout {
   readonly projectionAngle: DrawingProjectionAngle;
   readonly displayUnit: DrawingDisplayUnit;
   readonly views: readonly SheetViewPlacement[];
+  readonly details: readonly SheetDetailPlacement[];
+  readonly balloons: readonly ResolvedDrawingBalloon[];
 }
 
 export interface ResolvedSheetInput {
@@ -563,6 +810,8 @@ export interface ResolvedSheetInput {
   readonly centerlines: readonly DrawingCenterline[];
   readonly sectionHatches: readonly DrawingSectionHatch[];
   readonly bom: readonly DrawingBomRow[];
+  readonly balloons: readonly DrawingBalloon[];
+  readonly details: readonly DrawingDetailView[];
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly displayUnit: DrawingDisplayUnit;
   readonly dimensionTextHeightMm: number;
@@ -585,6 +834,8 @@ export function resolveSheetInput(
     readonly centerlines?: readonly DrawingCenterline[];
     readonly sectionHatches?: readonly DrawingSectionHatch[];
     readonly bom?: readonly DrawingBomRow[];
+    readonly balloons?: readonly DrawingBalloon[];
+    readonly details?: readonly DrawingDetailView[];
     readonly pmi?: readonly DrawingPmiAnnotation[];
     readonly projectionAngle?: DrawingProjectionAngle;
   },
@@ -632,11 +883,19 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.bom ? input.bom : []),
     ...(options?.bom ?? []),
   ];
+  const balloons = [
+    ...(isDrawingSheetInput(input) && input.balloons ? input.balloons : []),
+    ...(options?.balloons ?? []),
+  ];
+  const details = [
+    ...(isDrawingSheetInput(input) && input.details ? input.details : []),
+    ...(options?.details ?? []),
+  ];
   const pmi = [
     ...(isDrawingSheetInput(input) && input.pmi ? input.pmi : []),
     ...(options?.pmi ?? []),
   ];
-  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, pmi, displayUnit, dimensionTextHeightMm };
+  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, balloons, details, pmi, displayUnit, dimensionTextHeightMm };
 }
 
 export function resolveSheetSizeMm(
@@ -662,6 +921,50 @@ export function resolveSheetSizeMm(
   if (orientation === 'portrait' && w > h) return { widthMm: h, heightMm: w };
   if (orientation === 'landscape' && h > w) return { widthMm: h, heightMm: w };
   return { widthMm: w, heightMm: h };
+}
+
+const SCALE_RATIO_RE = /^([+-]?\d+(?:\.\d+)?)\s*[:/]\s*([+-]?\d+(?:\.\d+)?)$/;
+const SCALE_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
+/**
+ * Parse a flexible engineering drawing scale expression into a positive finite numeric scale factor (#29972).
+ * Accepts numeric values (`0.25`, `2`) as well as ratio and decimal strings (`"1:4"`, `"1/4"`, `"2:1"`, `"0.1"`, `"3"`, `"2.5"`).
+ */
+export function parseDrawingScale(input: number | string): number {
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) {
+      throw new Error(`Drawing scale must be a finite positive number (got ${input}).`);
+    }
+    return input;
+  }
+  if (typeof input !== 'string') {
+    throw new Error(`Invalid drawing scale: expected a positive number or ratio string.`);
+  }
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Drawing scale string cannot be empty.');
+  }
+  const ratioMatch = SCALE_RATIO_RE.exec(trimmed);
+  if (ratioMatch) {
+    const num = Number(ratioMatch[1]);
+    const den = Number(ratioMatch[2]);
+    if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) {
+      throw new Error(`Invalid drawing scale ratio "${input}": numerator and denominator must be positive finite numbers.`);
+    }
+    const val = num / den;
+    if (!Number.isFinite(val) || val <= 0) {
+      throw new Error(`Invalid drawing scale ratio "${input}".`);
+    }
+    return val;
+  }
+  if (SCALE_NUMBER_RE.test(trimmed)) {
+    const val = Number(trimmed);
+    if (!Number.isFinite(val) || val <= 0) {
+      throw new Error(`Drawing scale must be a finite positive number (got "${input}").`);
+    }
+    return val;
+  }
+  throw new Error(`Invalid drawing scale "${input}": expected a positive number or ratio like "1:4", "1/4", or "2:1".`);
 }
 
 export function formatScaleLabel(scale: number): string {
@@ -768,6 +1071,10 @@ export function computeSheetLayout(
         }
       : null;
 
+  const detailSpecs = options.details ?? [];
+  const hasDetails = detailSpecs.length > 0;
+  const detailColumnWidth = hasDetails ? Math.min(110, Math.max(70, borderRect.width * 0.28)) : 0;
+
   const rightReserve =
     (titleBlockRect ? titleBlockRect.height + 4 : 4) + (bomRect ? bomRect.height + 4 : 0);
   const leftReserve = pmiTableRect ? pmiTableRect.height + 4 : 4;
@@ -775,7 +1082,7 @@ export function computeSheetLayout(
   const aboveDrawingRect: SheetRect = {
     x: borderRect.x + 6,
     y: borderRect.y + bottomReserve,
-    width: borderRect.width - 12,
+    width: Math.max(30, borderRect.width - 12 - (hasDetails ? detailColumnWidth + 6 : 0)),
     height: Math.max(20, borderRect.height - bottomReserve - 6),
   };
 
@@ -823,7 +1130,12 @@ export function computeSheetLayout(
   let drawingRect: SheetRect = aboveDrawingRect;
   let maxFittingScale = computeMaxFitForRect(aboveDrawingRect, cols, rows);
 
-  if (ordered.length === 1 && pmiTableRect === null && titleBlockRect !== null) {
+  const explicitScale =
+    options.scale !== undefined && options.scale !== 'auto'
+      ? parseDrawingScale(options.scale)
+      : null;
+
+  if (ordered.length === 1 && !hasDetails && pmiTableRect === null && titleBlockRect !== null) {
     const rightEdgeX = bomRect ? Math.min(titleBlockRect.x, bomRect.x) : titleBlockRect.x;
     const besideW = rightEdgeX - borderRect.x - 12;
     const besideH = borderRect.height - 12;
@@ -835,8 +1147,8 @@ export function computeSheetLayout(
         height: besideH,
       };
       const besideFit = computeMaxFitForRect(besideRect, 1, 1);
-      if (typeof options.scale === 'number') {
-        if (maxFittingScale < options.scale && besideFit >= options.scale) {
+      if (explicitScale !== null) {
+        if (maxFittingScale < explicitScale && besideFit >= explicitScale) {
           drawingRect = besideRect;
           maxFittingScale = besideFit;
         }
@@ -853,15 +1165,7 @@ export function computeSheetLayout(
   const pad = Math.min(8, Math.min(cw, ch) * 0.08);
   const usableW = Math.max(10, cw - 2 * pad);
 
-  let scale: number;
-  if (typeof options.scale === 'number') {
-    if (!Number.isFinite(options.scale) || options.scale <= 0) {
-      throw new Error(`Drawing scale must be a finite positive number (got ${options.scale}).`);
-    }
-    scale = options.scale;
-  } else {
-    scale = pickStandardScale(maxFittingScale);
-  }
+  const scale: number = explicitScale !== null ? explicitScale : pickStandardScale(maxFittingScale);
 
   const views: SheetViewPlacement[] = ordered.map((v, i) => {
     const col = i % cols;
@@ -889,6 +1193,100 @@ export function computeSheetLayout(
     };
   });
 
+  // Place optional magnified detail views cleanly in the right-hand detail column above titleBlock/BOM
+  const details: SheetDetailPlacement[] = [];
+  if (hasDetails) {
+    const viewPlacementById = new Map(views.map(v => [v.id, v]));
+    const docViewById = new Map(doc.views.map(v => [v.id, v]));
+    const colX = drawingRect.x + drawingRect.width + 6;
+    const colBottom = borderRect.y + rightReserve;
+    const colTop = borderRect.y + borderRect.height - 6;
+    const colHeight = Math.max(30, colTop - colBottom);
+    const slotGap = 6;
+    const slotH = (colHeight - (detailSpecs.length - 1) * slotGap) / detailSpecs.length;
+    const detailLabelReserve = 9;
+
+    for (let di = 0; di < detailSpecs.length; di++) {
+      const spec = detailSpecs[di];
+      const parentId = spec.parentId ?? views[0].id;
+      const parentPlacement = viewPlacementById.get(parentId);
+      const parentDocView = docViewById.get(parentId);
+      if (!parentPlacement || !parentDocView) {
+        throw new Error(`Detail view "${spec.id}" references unknown parent view "${String(parentId)}".`);
+      }
+      validateDetailRegion(spec.region);
+      const requestedFactor = spec.scale !== undefined ? parseDrawingScale(spec.scale) : 2;
+      const built = createDetailView(parentDocView, {
+        id: spec.id,
+        region: spec.region,
+        scale: requestedFactor,
+        label: spec.label ?? `DETAIL ${spec.id} · SCALE ${formatDetailScaleLabel(requestedFactor)}`,
+      });
+      const bounds = detailRegionBounds(spec.region);
+      const rDx = Math.max(1e-6, bounds.max[0] - bounds.min[0]);
+      const rDy = Math.max(1e-6, bounds.max[1] - bounds.min[1]);
+      const cellY = colTop - (di + 1) * slotH - di * slotGap;
+      const cell: SheetRect = { x: colX, y: cellY, width: detailColumnWidth, height: slotH };
+      const maxUsableW = Math.max(12, cell.width - 8);
+      const maxUsableH = Math.max(12, cell.height - detailLabelReserve - 6);
+      // Fit detail magnification cleanly inside its column slot while preserving requested magnification when it fits.
+      const detailScale = Math.min(parentPlacement.scale * requestedFactor, maxUsableW / rDx, maxUsableH / rDy);
+      const centerX = cell.x + cell.width / 2;
+      const centerY = cell.y + detailLabelReserve + (cell.height - detailLabelReserve - 4) / 2;
+      const [rcx, rcy] = spec.region.center;
+      const calloutCenterMm: readonly [number, number] = [
+        parentPlacement.originX + rcx * parentPlacement.scale,
+        parentPlacement.originY + rcy * parentPlacement.scale,
+      ];
+      const originX = centerX - rcx * detailScale;
+      const originY = centerY - rcy * detailScale;
+
+      if (isRectDetailRegion(spec.region)) {
+        const cwMm = spec.region.width * parentPlacement.scale;
+        const chMm = spec.region.height * parentPlacement.scale;
+        const bwMm = spec.region.width * detailScale;
+        const bhMm = spec.region.height * detailScale;
+        details.push({
+          id: built.id,
+          parentId: built.parentId,
+          label: built.label,
+          scale: detailScale,
+          detailFactor: detailScale / parentPlacement.scale,
+          region: spec.region,
+          calloutCenterMm,
+          calloutRectMm: { x: calloutCenterMm[0] - cwMm / 2, y: calloutCenterMm[1] - chMm / 2, width: cwMm, height: chMm },
+          cell,
+          centerMm: [centerX, centerY],
+          borderRectMm: { x: centerX - bwMm / 2, y: centerY - bhMm / 2, width: bwMm, height: bhMm },
+          originX,
+          originY,
+          projection: built.projection,
+          ...(parentPlacement.fills !== undefined ? { fills: parentPlacement.fills } : {}),
+        });
+      } else {
+        details.push({
+          id: built.id,
+          parentId: built.parentId,
+          label: built.label,
+          scale: detailScale,
+          detailFactor: detailScale / parentPlacement.scale,
+          region: spec.region,
+          calloutCenterMm,
+          calloutRadiusMm: spec.region.radius * parentPlacement.scale,
+          cell,
+          centerMm: [centerX, centerY],
+          borderRadiusMm: spec.region.radius * detailScale,
+          originX,
+          originY,
+          projection: built.projection,
+          ...(parentPlacement.fills !== undefined ? { fills: parentPlacement.fills } : {}),
+        });
+      }
+    }
+  }
+
+  const balloons = layoutDrawingBalloons(views, options.balloons ?? [], borderRect);
+
   const explicitLabel =
     typeof options.titleBlock === 'object' && options.titleBlock?.scaleLabel
       ? options.titleBlock.scaleLabel
@@ -910,7 +1308,143 @@ export function computeSheetLayout(
     projectionAngle,
     displayUnit,
     views,
+    details,
+    balloons,
   };
+}
+
+/**
+ * Deterministic non-overlapping placement for ISO/ANSI circular assembly balloon callouts.
+ * Auto-places balloons outside view geometry when `offsetMm` is omitted and resolves collisions
+ * via circle-circle repulsion while keeping every balloon inside `borderRect`.
+ */
+export function layoutDrawingBalloons(
+  views: readonly SheetViewPlacement[],
+  balloons: readonly DrawingBalloon[],
+  borderRect: SheetRect,
+): readonly ResolvedDrawingBalloon[] {
+  if (!balloons.length || !views.length) return [];
+  const viewById = new Map(views.map(v => [v.id, v]));
+  const defaultView = views[0];
+
+  interface WorkingBalloon {
+    item: string;
+    viewId: string;
+    ax: number;
+    ay: number;
+    cx: number;
+    cy: number;
+    r: number;
+    terminator: 'dot' | 'arrow';
+  }
+
+  const placed: WorkingBalloon[] = [];
+  for (let i = 0; i < balloons.length; i++) {
+    const b = balloons[i];
+    const view = (b.viewId ? viewById.get(b.viewId) : defaultView) ?? defaultView;
+    const ax = view.originX + b.anchor[0] * view.scale;
+    const ay = view.originY + b.anchor[1] * view.scale;
+    const r = Math.max(2.5, Math.min(8, b.radiusMm ?? 4.0));
+
+    let cx: number;
+    let cy: number;
+    if (b.offsetMm) {
+      cx = ax + b.offsetMm[0];
+      cy = ay + b.offsetMm[1];
+    } else {
+      const vMinX = view.originX + view.projection.min[0] * view.scale;
+      const vMaxX = view.originX + view.projection.max[0] * view.scale;
+      const vMinY = view.originY + view.projection.min[1] * view.scale;
+      const vMaxY = view.originY + view.projection.max[1] * view.scale;
+      const vCx = 0.5 * (vMinX + vMaxX);
+      const vCy = 0.5 * (vMinY + vMaxY);
+      let dx = ax - vCx;
+      let dy = ay - vCy;
+      const dl = Math.hypot(dx, dy);
+      if (dl < 1e-3) {
+        const ang = (i * 2.399963229728653) + 0.6;
+        dx = Math.cos(ang);
+        dy = Math.sin(ang);
+      } else {
+        dx /= dl;
+        dy /= dl;
+      }
+      // Exact positive ray-to-AABB exit distance from anchor so auto-placed balloon clears the entire view silhouette cleanly
+      const tX = Math.abs(dx) > 1e-5 ? ((dx > 0 ? vMaxX : vMinX) - ax) / dx : Infinity;
+      const tY = Math.abs(dy) > 1e-5 ? ((dy > 0 ? vMaxY : vMinY) - ay) / dy : Infinity;
+      const toSilhouette = Math.max(0, Math.min(tX > 0 ? tX : Infinity, tY > 0 ? tY : Infinity));
+      const safeToSilhouette = Number.isFinite(toSilhouette) ? toSilhouette : 0;
+      const leadDist = Math.min(48, Math.max(12, safeToSilhouette + r + 7));
+      cx = ax + dx * leadDist;
+      cy = ay + dy * leadDist;
+    }
+
+    placed.push({
+      item: String(b.item),
+      viewId: view.id,
+      ax,
+      ay,
+      cx,
+      cy,
+      r,
+      terminator: b.terminator ?? 'dot',
+    });
+  }
+
+  // Deterministic pairwise repulsion so no two balloon badges overlap
+  const minClearance = 2.5;
+  for (let iter = 0; iter < 24; iter++) {
+    let moved = false;
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const bi = placed[i];
+        const bj = placed[j];
+        let dx = bj.cx - bi.cx;
+        let dy = bj.cy - bi.cy;
+        let dist = Math.hypot(dx, dy);
+        const minDist = bi.r + bj.r + minClearance;
+        if (dist < minDist) {
+          if (dist < 1e-5) {
+            dx = 1;
+            dy = 0.25;
+            dist = Math.hypot(dx, dy);
+          }
+          const push = 0.5 * (minDist - dist) + 0.05;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          bi.cx -= ux * push;
+          bi.cy -= uy * push;
+          bj.cx += ux * push;
+          bj.cy += uy * push;
+          moved = true;
+        }
+      }
+    }
+    for (const b of placed) {
+      b.cx = Math.max(borderRect.x + b.r + 2, Math.min(borderRect.x + borderRect.width - b.r - 2, b.cx));
+      b.cy = Math.max(borderRect.y + b.r + 2, Math.min(borderRect.y + borderRect.height - b.r - 2, b.cy));
+    }
+    if (!moved) break;
+  }
+
+  return placed.map(b => {
+    const dx = b.ax - b.cx;
+    const dy = b.ay - b.cy;
+    const dist = Math.hypot(dx, dy);
+    const leaderEndMm: readonly [number, number] =
+      dist > b.r + 1e-4
+        ? [b.cx + (dx / dist) * b.r, b.cy + (dy / dist) * b.r]
+        : [b.cx, b.cy];
+    return {
+      item: b.item,
+      viewId: b.viewId,
+      anchorMm: [b.ax, b.ay],
+      centerMm: [b.cx, b.cy],
+      leaderEndMm,
+      radiusMm: b.r,
+      terminator: b.terminator,
+    };
+  });
 }
 
 /** Transform a 2D point from view model coordinates (mm) into sheet coordinates (mm, Y-up). */
