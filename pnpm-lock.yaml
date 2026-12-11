@@ -54,6 +54,9 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+      '@barocss/cad-cae':
+        specifier: workspace:*
+        version: link:../barocss-cad-cae
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../barocss-cad-model

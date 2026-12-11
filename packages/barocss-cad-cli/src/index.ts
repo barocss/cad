@@ -1,4 +1,19 @@
 export { runCli, CLI_USAGE } from './cli.ts';
+export {
+  analyzeFeaForDoc,
+  analyzeThermalForDoc,
+  analyzeDfmForDoc,
+  analyzeToleranceStackUp,
+  type AxisFaceId,
+  type AnalyzeFeaInput,
+  type AnalyzeFeaReport,
+  type AnalyzeThermalInput,
+  type AnalyzeThermalReport,
+  type AnalyzeDfmInput,
+  type AnalyzeDfmReport,
+  type AnalyzeToleranceInput,
+  type AnalyzeToleranceReport,
+} from './cae.ts';
 export { checkDocument, type BrepOutputCheck, type CheckReport } from './check.ts';
 export {
   comparePictureAgainstModel,

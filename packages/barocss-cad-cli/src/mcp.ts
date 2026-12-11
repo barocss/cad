@@ -16,6 +16,16 @@ import {
 import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
+import {
+  analyzeDfmForDoc,
+  analyzeFeaForDoc,
+  analyzeThermalForDoc,
+  analyzeToleranceStackUp,
+  type AnalyzeDfmInput,
+  type AnalyzeFeaInput,
+  type AnalyzeThermalInput,
+  type AnalyzeToleranceInput,
+} from './cae.ts';
 import { checkDocument } from './check.ts';
 import {
   comparePictureAgainstModel,
@@ -996,6 +1006,29 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolOk({ ok: true, source: 'sidecar', selection: sidecar });
         }
         return toolOk({ ok: true, source: 'none', selection: null });
+      }
+
+      case 'analyze_fea': {
+        const target = await resolveTargetDoc(session, args.path);
+        const report = analyzeFeaForDoc(target.doc, args as unknown as AnalyzeFeaInput);
+        return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'analyze_thermal': {
+        const target = await resolveTargetDoc(session, args.path);
+        const report = analyzeThermalForDoc(target.doc, args as unknown as AnalyzeThermalInput);
+        return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'analyze_dfm': {
+        const target = await resolveTargetDoc(session, args.path);
+        const report = analyzeDfmForDoc(target.doc, args as unknown as AnalyzeDfmInput);
+        return toolOk(report as unknown as Record<string, unknown>);
+      }
+
+      case 'analyze_tolerance': {
+        const report = analyzeToleranceStackUp(args as unknown as AnalyzeToleranceInput);
+        return toolOk(report as unknown as Record<string, unknown>);
       }
 
       default:

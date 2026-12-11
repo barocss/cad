@@ -51,6 +51,7 @@ export {
 } from './sheet-layout.js';
 
 export const PDF_WRITER_VERSION = 'barocss-projection-pdf-v1';
+export const ENGINEERING_REPORT_PDF_VERSION = 'barocss-engineering-report-pdf-v1';
 
 const MM_TO_PT = 72 / 25.4;
 const PDF_HEADER_BYTES = Object.freeze([
@@ -76,6 +77,15 @@ const PDF_COLORS = Object.freeze({
   titleBg: Object.freeze({ r: 0.96, g: 0.97, b: 0.98 }),
   labelText: Object.freeze({ r: 0.22, g: 0.26, b: 0.32 }),
   mutedText: Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
+  headerDark: Object.freeze({ r: 0.09, g: 0.13, b: 0.2 }),
+  white: Object.freeze({ r: 1, g: 1, b: 1 }),
+  passFill: Object.freeze({ r: 0.11, g: 0.56, b: 0.32 }),
+  warnFill: Object.freeze({ r: 0.82, g: 0.52, b: 0.08 }),
+  failFill: Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
+  infoFill: Object.freeze({ r: 0.18, g: 0.44, b: 0.76 }),
+  passTint: Object.freeze({ r: 0.91, g: 0.98, b: 0.94 }),
+  warnTint: Object.freeze({ r: 0.99, g: 0.96, b: 0.88 }),
+  failTint: Object.freeze({ r: 0.99, g: 0.91, b: 0.91 }),
 });
 
 const PDF_LINE_WIDTHS_MM = Object.freeze({
@@ -98,6 +108,17 @@ const DASH_PATTERNS_PT = Object.freeze({
 
 const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
 const BOM_HEADERS: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const REPORT_KPI_RATIOS: readonly number[] = Object.freeze([0.16, 0.32, 0.2, 0.18, 0.14]);
+const REPORT_KPI_HEADERS: readonly string[] = Object.freeze(['CATEGORY', 'METRIC', 'MEASURED', 'LIMIT', 'STATUS']);
+const REPORT_BC_RATIOS: readonly number[] = Object.freeze([0.18, 0.28, 0.54]);
+const REPORT_BC_HEADERS: readonly string[] = Object.freeze(['TYPE', 'LABEL', 'SPECIFICATION']);
+const REPORT_STRESS_PALETTE: readonly RgbTriple[] = Object.freeze([
+  Object.freeze({ r: 0.16, g: 0.48, b: 0.84 }),
+  Object.freeze({ r: 0.16, g: 0.66, b: 0.54 }),
+  Object.freeze({ r: 0.86, g: 0.68, b: 0.14 }),
+  Object.freeze({ r: 0.88, g: 0.38, b: 0.12 }),
+  Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
+]);
 
 const WINANSI_SPECIAL_OCTAL: Readonly<Record<number, string>> = Object.freeze({
   0x00b0: '\\260', // °
@@ -244,6 +265,15 @@ class PdfContentStream {
 
   rectFillMm(r: SheetRect): void {
     this.ops.push(`${pt(r.x)} ${pt(r.y)} ${pt(r.width)} ${pt(r.height)} re f`);
+  }
+
+  rectMm(x: number, y: number, width: number, height: number, fill = false): void {
+    this.ops.push(`${pt(x)} ${pt(y)} ${pt(width)} ${pt(height)} re ${fill ? 'f' : 'S'}`);
+  }
+
+  fillRectMm(x: number, y: number, width: number, height: number, color: RgbTriple): void {
+    this.setFill(color);
+    this.rectMm(x, y, width, height, true);
   }
 
   polylineMm(points: readonly (readonly [number, number])[], closed = false): void {
@@ -693,14 +723,18 @@ function drawDimension(
   });
 }
 
-function assemblePdf14(
-  widthPt: number,
-  heightPt: number,
-  contentStream: string,
+interface PdfPageSpec {
+  readonly widthPt: number;
+  readonly heightPt: number;
+  readonly contentStream: string;
+}
+
+function assembleMultiPagePdf14(
+  pages: readonly PdfPageSpec[],
   title: string,
+  creator = '@barocss/cad-projection/pdf',
 ): { readonly bytes: Uint8Array; readonly text: string } {
   const encoder = new TextEncoder();
-  const streamBytes = encoder.encode(contentStream);
   const chunks: Uint8Array[] = [new Uint8Array(PDF_HEADER_BYTES)];
   let offset = PDF_HEADER_BYTES.length;
   const offsets: number[] = [0];
@@ -724,22 +758,37 @@ function assemblePdf14(
       }
     }
     pushText('\nendobj\n');
+    return id;
   };
 
+  // Fixed IDs: 1=Catalog, 2=Pages, 3=Font F1, 4=Font F2, then for each page (pageObjId, streamObjId), then Info
+  const pageCount = pages.length;
+  const pageIds: number[] = [];
+  for (let i = 0; i < pageCount; i++) {
+    pageIds.push(5 + i * 2);
+  }
+
   addObj('<< /Type /Catalog /Pages 2 0 R >>');
-  addObj('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  addObj(
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(widthPt)} ${fmt(heightPt)}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
-  );
+  addObj(`<< /Type /Pages /Kids [${pageIds.map(id => `${id} 0 R`).join(' ')}] /Count ${pageCount} >>`);
   addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
-  addObj([
-    encoder.encode(`<< /Length ${streamBytes.length} >>\nstream\n`),
-    streamBytes,
-    encoder.encode('endstream'),
-  ]);
-  addObj(
-    `<< /Producer (BaroCSS CAD Projection) /Creator (@barocss/cad-projection/pdf) /Title ${pdfLiteral(title)} >>`,
+
+  for (let i = 0; i < pageCount; i++) {
+    const page = pages[i];
+    const streamObjId = 5 + i * 2 + 1;
+    const streamBytes = encoder.encode(page.contentStream);
+    addObj(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(page.widthPt)} ${fmt(page.heightPt)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${streamObjId} 0 R >>`,
+    );
+    addObj([
+      encoder.encode(`<< /Length ${streamBytes.length} >>\nstream\n`),
+      streamBytes,
+      encoder.encode('endstream'),
+    ]);
+  }
+
+  const infoId = addObj(
+    `<< /Producer (BaroCSS CAD Projection) /Creator ${pdfLiteral(creator)} /Title ${pdfLiteral(title)} >>`,
   );
 
   const xrefOffset = offset;
@@ -750,7 +799,7 @@ function assemblePdf14(
   }
   pushText(xrefLines.join(''));
   pushText(
-    `trailer\n<< /Size ${totalObjs} /Root 1 0 R /Info 7 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+    `trailer\n<< /Size ${totalObjs} /Root 1 0 R /Info ${infoId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
   );
 
   const bytes = new Uint8Array(offset);
@@ -763,14 +812,26 @@ function assemblePdf14(
   return { bytes, text: decoder.decode(bytes) };
 }
 
-/**
- * Render a `ProjectionDocument` or `DrawingSheetInput` to a deterministic, pure-TypeScript
- * vector PDF 1.4 engineering drawing sheet (zero native dependencies, zero `node:*` imports).
- */
-export function renderPdf(
+function assemblePdf14(
+  widthPt: number,
+  heightPt: number,
+  contentStream: string,
+  title: string,
+): { readonly bytes: Uint8Array; readonly text: string } {
+  return assembleMultiPagePdf14([{ widthPt, heightPt, contentStream }], title);
+}
+
+function buildDrawingPdfContent(
   input: ProjectionDocument | DrawingSheetInput,
   options: PdfRenderOptions = {},
-): PdfRenderResult {
+): {
+  readonly contentStream: string;
+  readonly widthPt: number;
+  readonly heightPt: number;
+  readonly title: string;
+  readonly layout: SheetLayout;
+  readonly stats: Omit<PdfRenderStats, 'byteLength'>;
+} {
   const resolved = resolveSheetInput(input, options);
   const layout = computeSheetLayout(resolved.projection, {
     ...options,
@@ -926,19 +987,12 @@ export function renderPdf(
   const widthPt = layout.sheetWidthMm * MM_TO_PT;
   const heightPt = layout.sheetHeightMm * MM_TO_PT;
   const title = resolved.titleBlock?.title ?? 'BaroCSS CAD Engineering Drawing';
-  const { bytes, text } = assemblePdf14(widthPt, heightPt, stream.toString(), title);
 
   return {
-    contract: PDF_WRITER_VERSION,
-    bytes,
-    text,
+    contentStream: stream.toString(),
     widthPt,
     heightPt,
-    widthMm: layout.sheetWidthMm,
-    heightMm: layout.sheetHeightMm,
-    scale: layout.scale,
-    scaleLabel: layout.scaleLabel,
-    viewCount: layout.views.length,
+    title,
     layout,
     stats: {
       visiblePaths,
@@ -948,6 +1002,35 @@ export function renderPdf(
       hatchLines,
       fillPolygons,
       bomRows: resolved.bom.length,
+    },
+  };
+}
+
+/**
+ * Render a `ProjectionDocument` or `DrawingSheetInput` to a deterministic, pure-TypeScript
+ * vector PDF 1.4 engineering drawing sheet (zero native dependencies, zero `node:*` imports).
+ */
+export function renderPdf(
+  input: ProjectionDocument | DrawingSheetInput,
+  options: PdfRenderOptions = {},
+): PdfRenderResult {
+  const built = buildDrawingPdfContent(input, options);
+  const { bytes, text } = assemblePdf14(built.widthPt, built.heightPt, built.contentStream, built.title);
+
+  return {
+    contract: PDF_WRITER_VERSION,
+    bytes,
+    text,
+    widthPt: built.widthPt,
+    heightPt: built.heightPt,
+    widthMm: built.layout.sheetWidthMm,
+    heightMm: built.layout.sheetHeightMm,
+    scale: built.layout.scale,
+    scaleLabel: built.layout.scaleLabel,
+    viewCount: built.layout.views.length,
+    layout: built.layout,
+    stats: {
+      ...built.stats,
       byteLength: bytes.byteLength,
     },
   };
@@ -959,4 +1042,538 @@ export function renderPdfBytes(
   options: PdfRenderOptions = {},
 ): Uint8Array {
   return renderPdf(input, options).bytes;
+}
+
+// ---- Automated Engineering Verification PDF Report (#3371 P0 #2) ----
+
+export type EngineeringVerificationStatus = 'PASS' | 'WARN' | 'FAIL' | 'INFO';
+
+export interface EngineeringReportPartMeta {
+  readonly partName: string;
+  readonly partNumber?: string;
+  readonly revision?: string;
+  readonly material?: string;
+  readonly massGrams?: number;
+  readonly volumeMm3?: number;
+  readonly surfaceAreaMm2?: number;
+  readonly boundingBoxMm?: readonly [number, number, number];
+  readonly author?: string;
+  readonly organization?: string;
+  readonly date?: string;
+  readonly digest?: string;
+}
+
+export interface EngineeringReportBoundaryItem {
+  readonly kind: 'constraint' | 'load' | 'thermal' | 'environment';
+  readonly label: string;
+  readonly detail: string;
+}
+
+export interface EngineeringReportKpiRow {
+  readonly category: string;
+  readonly metric: string;
+  readonly measured: string;
+  readonly limit: string;
+  readonly status: EngineeringVerificationStatus;
+}
+
+export interface EngineeringReportStressBin {
+  readonly label: string;
+  readonly fraction: number;
+  readonly colorHex?: string;
+}
+
+export interface EngineeringReportStressSummary {
+  readonly maxVonMisesMPa: number;
+  readonly yieldStrengthMPa?: number;
+  readonly minSafetyFactor: number;
+  readonly maxDisplacementMM: number;
+  readonly converged?: boolean;
+  readonly iterations?: number;
+  readonly bins?: readonly EngineeringReportStressBin[];
+}
+
+export interface EngineeringReportThermalSummary {
+  readonly minTempC: number;
+  readonly maxTempC: number;
+  readonly meanTempC: number;
+  readonly maxHeatFluxWPerM2?: number;
+  readonly converged?: boolean;
+  readonly mode?: 'steady' | 'transient';
+}
+
+export interface EngineeringReportDfmSummary {
+  readonly process?: string;
+  readonly manufacturable?: boolean;
+  readonly minWallMM?: number;
+  readonly draftIssues?: number;
+  readonly undercuts?: number;
+  readonly estimatedUnitCostUsd?: number;
+  readonly recommendations?: readonly string[];
+}
+
+export interface EngineeringReportInput {
+  readonly title?: string;
+  readonly subtitle?: string;
+  readonly part: EngineeringReportPartMeta;
+  readonly overallStatus?: 'PASS' | 'WARN' | 'FAIL';
+  readonly boundaryConditions?: readonly EngineeringReportBoundaryItem[];
+  readonly kpis?: readonly EngineeringReportKpiRow[];
+  readonly fea?: EngineeringReportStressSummary;
+  readonly thermal?: EngineeringReportThermalSummary;
+  readonly dfm?: EngineeringReportDfmSummary;
+  readonly notes?: readonly string[];
+  /** Optional 2D orthographic/isometric drawing views appended as Page 2 vector HLR sheet. */
+  readonly views?: ProjectionDocument | DrawingSheetInput;
+  readonly viewOptions?: PdfRenderOptions;
+}
+
+export interface EngineeringReportPdfOptions {
+  readonly sheetSize?: 'A4' | 'A3' | 'ANSI-A' | 'ANSI-B';
+  readonly orientation?: 'portrait' | 'landscape';
+}
+
+export interface EngineeringReportPdfResult {
+  readonly contract: typeof ENGINEERING_REPORT_PDF_VERSION;
+  readonly bytes: Uint8Array;
+  readonly text: string;
+  readonly pageCount: number;
+  readonly overallStatus: 'PASS' | 'WARN' | 'FAIL';
+  readonly passCount: number;
+  readonly warnCount: number;
+  readonly failCount: number;
+  readonly byteLength: number;
+}
+
+function statusBadgeColors(status: EngineeringVerificationStatus): { readonly bg: RgbTriple; readonly text: RgbTriple } {
+  if (status === 'PASS') return { bg: PDF_COLORS.passFill, text: PDF_COLORS.white };
+  if (status === 'WARN') return { bg: PDF_COLORS.warnFill, text: PDF_COLORS.white };
+  if (status === 'FAIL') return { bg: PDF_COLORS.failFill, text: PDF_COLORS.white };
+  return { bg: PDF_COLORS.infoFill, text: PDF_COLORS.white };
+}
+
+function truncateText(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function deriveOverallStatus(
+  explicit: EngineeringReportInput['overallStatus'],
+  kpis: readonly EngineeringReportKpiRow[],
+  fea?: EngineeringReportStressSummary,
+  dfm?: EngineeringReportDfmSummary,
+): 'PASS' | 'WARN' | 'FAIL' {
+  if (explicit) return explicit;
+  if (kpis.some(r => r.status === 'FAIL')) return 'FAIL';
+  if (fea && (fea.converged === false || fea.minSafetyFactor < 1.0)) return 'FAIL';
+  if (dfm && dfm.manufacturable === false) return 'FAIL';
+  if (kpis.some(r => r.status === 'WARN')) return 'WARN';
+  if (fea && fea.minSafetyFactor < 1.5) return 'WARN';
+  return 'PASS';
+}
+
+/**
+ * Render an automated, deterministic pure-TS Engineering Verification PDF 1.4 Report
+ * combining part metadata, mass properties, boundary conditions/loads, FEA/Thermal/DFM
+ * executive summaries, a PASS/WARN/FAIL KPI scorecard, and optional Page 2 vector HLR views.
+ */
+export function renderEngineeringReportPdf(
+  input: EngineeringReportInput,
+  options: EngineeringReportPdfOptions = {},
+): EngineeringReportPdfResult {
+  const sheetKey = options.sheetSize ?? 'A4';
+  const orientation = options.orientation ?? 'portrait';
+  const baseDims = sheetKey === 'A3'
+    ? { w: 297, h: 420 }
+    : sheetKey === 'ANSI-A'
+      ? { w: 215.9, h: 279.4 }
+      : sheetKey === 'ANSI-B'
+        ? { w: 279.4, h: 431.8 }
+        : { w: 210, h: 297 };
+  const sheetW = orientation === 'landscape' ? Math.max(baseDims.w, baseDims.h) : Math.min(baseDims.w, baseDims.h);
+  const sheetH = orientation === 'landscape' ? Math.min(baseDims.w, baseDims.h) : Math.max(baseDims.w, baseDims.h);
+  const margin = 12;
+  const contentW = sheetW - margin * 2;
+
+  const kpis: EngineeringReportKpiRow[] = [...(input.kpis ?? [])];
+  if (kpis.length === 0) {
+    if (input.fea) {
+      kpis.push({
+        category: 'FEA',
+        metric: 'Peak von Mises Stress',
+        measured: `${input.fea.maxVonMisesMPa.toFixed(2)} MPa`,
+        limit: input.fea.yieldStrengthMPa ? `${input.fea.yieldStrengthMPa.toFixed(1)} MPa yield` : '-',
+        status: input.fea.minSafetyFactor >= 1.5 ? 'PASS' : input.fea.minSafetyFactor >= 1.0 ? 'WARN' : 'FAIL',
+      });
+      kpis.push({
+        category: 'FEA',
+        metric: 'Minimum Safety Factor (FoS)',
+        measured: `${input.fea.minSafetyFactor.toFixed(2)}x`,
+        limit: '>= 1.50x',
+        status: input.fea.minSafetyFactor >= 1.5 ? 'PASS' : input.fea.minSafetyFactor >= 1.0 ? 'WARN' : 'FAIL',
+      });
+      kpis.push({
+        category: 'FEA',
+        metric: 'Max Displacement',
+        measured: `${input.fea.maxDisplacementMM.toFixed(4)} mm`,
+        limit: 'Info',
+        status: 'INFO',
+      });
+    }
+    if (input.thermal) {
+      kpis.push({
+        category: 'Thermal',
+        metric: 'Peak Temperature',
+        measured: `${input.thermal.maxTempC.toFixed(2)} C`,
+        limit: `Mean ${input.thermal.meanTempC.toFixed(1)} C`,
+        status: input.thermal.converged === false ? 'FAIL' : 'PASS',
+      });
+    }
+    if (input.dfm) {
+      kpis.push({
+        category: 'DFM',
+        metric: `Manufacturability (${input.dfm.process ?? 'CNC'})`,
+        measured: input.dfm.minWallMM !== undefined ? `Min wall ${input.dfm.minWallMM.toFixed(2)} mm` : 'Checked',
+        limit: input.dfm.undercuts !== undefined ? `${input.dfm.undercuts} undercuts` : '0 critical',
+        status: input.dfm.manufacturable === false ? 'FAIL' : 'PASS',
+      });
+    }
+  }
+
+  let passCount = 0;
+  let warnCount = 0;
+  let failCount = 0;
+  for (const row of kpis) {
+    if (row.status === 'PASS') passCount++;
+    else if (row.status === 'WARN') warnCount++;
+    else if (row.status === 'FAIL') failCount++;
+  }
+
+  const overallStatus = deriveOverallStatus(input.overallStatus, kpis, input.fea, input.dfm);
+  const title = input.title ?? `Engineering Verification Report - ${input.part.partName}`;
+  const subtitle = input.subtitle ?? 'Automated Deterministic CAD / CAE Verification Summary';
+
+  const stream = new PdfContentStream();
+
+  // Outer frame
+  stream.setStroke(PDF_COLORS.cellFrame, 0.35);
+  stream.rectMm(margin, margin, contentW, sheetH - margin * 2, false);
+
+  // Top dark header banner
+  let cursorY = sheetH - margin;
+  const headerH = 22;
+  cursorY -= headerH;
+  stream.fillRectMm(margin, cursorY, contentW, headerH, PDF_COLORS.headerDark);
+  stream.textMm(truncateText(title, 68), margin + 4, cursorY + 13, 12.5, { bold: true, color: PDF_COLORS.white });
+  stream.textMm(truncateText(subtitle, 84), margin + 4, cursorY + 6.5, 8, { color: PDF_COLORS.cellFrame });
+
+  const badge = statusBadgeColors(overallStatus);
+  const badgeW = 28;
+  const badgeH = 10;
+  stream.fillRectMm(margin + contentW - badgeW - 4, cursorY + 6, badgeW, badgeH, badge.bg);
+  stream.textMm(overallStatus, margin + contentW - badgeW / 2 - 4, cursorY + 9.2, 9.5, {
+    bold: true,
+    align: 'center',
+    color: badge.text,
+  });
+
+  // 1. Part Metadata & Mass Properties card
+  cursorY -= 5;
+  const metaH = 28;
+  cursorY -= metaH;
+  stream.fillRectMm(margin + 3, cursorY, contentW - 6, metaH, PDF_COLORS.titleBg);
+  stream.setStroke(PDF_COLORS.cellFrame, 0.25);
+  stream.rectMm(margin + 3, cursorY, contentW - 6, metaH, false);
+  stream.textMm('1. PART METADATA & MASS PROPERTIES', margin + 6, cursorY + metaH - 5.5, 8.5, {
+    bold: true,
+    color: PDF_COLORS.visible,
+  });
+
+  const leftColX = margin + 6;
+  const midColX = margin + contentW * 0.36;
+  const rightColX = margin + contentW * 0.68;
+  const row1Y = cursorY + metaH - 12;
+  const row2Y = cursorY + metaH - 18;
+  const row3Y = cursorY + metaH - 24;
+
+  const p = input.part;
+  stream.textMm(`Part: ${truncateText(p.partName, 26)}`, leftColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Part No.: ${truncateText(p.partNumber ?? '-', 22)}`, leftColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Revision: ${p.revision ?? 'A'}`, leftColX, row3Y, 7.5, { color: PDF_COLORS.labelText });
+
+  stream.textMm(`Material: ${truncateText(p.material ?? 'Unspecified', 24)}`, midColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Mass: ${p.massGrams !== undefined ? `${p.massGrams.toFixed(2)} g` : '-'}`, midColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Volume: ${p.volumeMm3 !== undefined ? `${p.volumeMm3.toFixed(1)} mm3` : '-'}`, midColX, row3Y, 7.5, { color: PDF_COLORS.labelText });
+
+  const bboxText = p.boundingBoxMm
+    ? `${p.boundingBoxMm[0].toFixed(1)} x ${p.boundingBoxMm[1].toFixed(1)} x ${p.boundingBoxMm[2].toFixed(1)} mm`
+    : '-';
+  stream.textMm(`Envelope: ${bboxText}`, rightColX, row1Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Date: ${p.date ?? '2026-12-11'}`, rightColX, row2Y, 7.5, { color: PDF_COLORS.labelText });
+  stream.textMm(`Digest: ${p.digest ? truncateText(p.digest, 16) : '-'}`, rightColX, row3Y, 7.5, { color: PDF_COLORS.mutedText });
+
+  // 2. FEA / Thermal / DFM Executive Summary & Stress Utilization Bar
+  if (input.fea || input.thermal || input.dfm) {
+    cursorY -= 5;
+    const summaryH = input.fea ? 36 : 24;
+    cursorY -= summaryH;
+    stream.setStroke(PDF_COLORS.cellFrame, 0.25);
+    stream.rectMm(margin + 3, cursorY, contentW - 6, summaryH, false);
+    stream.textMm('2. SIMULATION & DFM EXECUTIVE SUMMARY', margin + 6, cursorY + summaryH - 5.5, 8.5, {
+      bold: true,
+      color: PDF_COLORS.visible,
+    });
+
+    let lineY = cursorY + summaryH - 12;
+    if (input.fea) {
+      const fea = input.fea;
+      stream.textMm(
+        `Structural FEA: Max von Mises ${fea.maxVonMisesMPa.toFixed(2)} MPa | Min FoS ${fea.minSafetyFactor.toFixed(2)}x | Max Disp ${fea.maxDisplacementMM.toFixed(4)} mm${fea.converged === false ? ' (UNCONVERGED)' : ' (Converged)'}`,
+        margin + 6,
+        lineY,
+        7.5,
+        { bold: true, color: PDF_COLORS.visible },
+      );
+      lineY -= 7;
+
+      // Vector Stress Utilization / Distribution Gauge Bar
+      const barX = margin + 6;
+      const barW = contentW - 12;
+      const barH = 6;
+      stream.fillRectMm(barX, lineY - 1, barW, barH, PDF_COLORS.titleBg);
+      if (fea.bins && fea.bins.length > 0) {
+        let bx = barX;
+        for (let i = 0; i < fea.bins.length; i++) {
+          const bin = fea.bins[i];
+          const w = Math.max(0, Math.min(1, bin.fraction)) * barW;
+          const color = (bin.colorHex ? parseHexColor(bin.colorHex) : null)
+            ?? REPORT_STRESS_PALETTE[Math.min(i, REPORT_STRESS_PALETTE.length - 1)];
+          if (w > 0.2) stream.fillRectMm(bx, lineY - 1, w, barH, color);
+          bx += w;
+        }
+      } else {
+        const yieldRef = fea.yieldStrengthMPa && fea.yieldStrengthMPa > 0
+          ? fea.yieldStrengthMPa
+          : fea.maxVonMisesMPa * Math.max(fea.minSafetyFactor, 0.01);
+        const utilization = yieldRef > 0 ? Math.max(0.02, Math.min(1, fea.maxVonMisesMPa / yieldRef)) : 0;
+        const barColor = fea.minSafetyFactor >= 1.5
+          ? PDF_COLORS.passFill
+          : fea.minSafetyFactor >= 1.0
+            ? PDF_COLORS.warnFill
+            : PDF_COLORS.failFill;
+        stream.fillRectMm(barX, lineY - 1, barW * utilization, barH, barColor);
+        stream.textMm(
+          `Yield Utilization: ${(utilization * 100).toFixed(1)}%`,
+          barX + barW - 2,
+          lineY + 0.8,
+          6.8,
+          { align: 'right', bold: true, color: PDF_COLORS.labelText },
+        );
+      }
+      stream.setStroke(PDF_COLORS.cellFrame, 0.2);
+      stream.rectMm(barX, lineY - 1, barW, barH, false);
+      lineY -= 6;
+    }
+
+    if (input.thermal) {
+      const th = input.thermal;
+      stream.textMm(
+        `Thermal (${th.mode ?? 'steady'}): Min ${th.minTempC.toFixed(1)} C | Mean ${th.meanTempC.toFixed(1)} C | Max ${th.maxTempC.toFixed(1)} C${th.maxHeatFluxWPerM2 !== undefined ? ` | Peak Flux ${th.maxHeatFluxWPerM2.toFixed(1)} W/m2` : ''}`,
+        margin + 6,
+        lineY,
+        7.5,
+        { color: PDF_COLORS.labelText },
+      );
+      lineY -= 5.5;
+    }
+
+    if (input.dfm) {
+      const dfm = input.dfm;
+      stream.textMm(
+        `DFM (${dfm.process ?? 'General'}): ${dfm.manufacturable === false ? 'ACTION REQUIRED' : 'OK'}${dfm.minWallMM !== undefined ? ` | Min Wall ${dfm.minWallMM.toFixed(2)} mm` : ''}${dfm.draftIssues !== undefined ? ` | Draft Issues ${dfm.draftIssues}` : ''}${dfm.undercuts !== undefined ? ` | Undercuts ${dfm.undercuts}` : ''}${dfm.estimatedUnitCostUsd !== undefined ? ` | Est. $${dfm.estimatedUnitCostUsd.toFixed(2)}/unit` : ''}`,
+        margin + 6,
+        lineY,
+        7.5,
+        { color: PDF_COLORS.labelText },
+      );
+    }
+  }
+
+  // 3. Boundary Conditions & Loads Table
+  const bcs = input.boundaryConditions ?? [];
+  if (bcs.length > 0) {
+    cursorY -= 5;
+    const rowH = 5.5;
+    const maxRows = Math.min(bcs.length, 6);
+    const tableH = 12 + maxRows * rowH;
+    cursorY -= tableH;
+    const tableX = margin + 3;
+    const tableW = contentW - 6;
+
+    stream.textMm('3. BOUNDARY CONDITIONS & LOADS', tableX + 2, cursorY + tableH - 4.5, 8.5, {
+      bold: true,
+      color: PDF_COLORS.visible,
+    });
+    const headY = cursorY + tableH - 11.5;
+    stream.fillRectMm(tableX, headY, tableW, rowH, PDF_COLORS.titleBg);
+    stream.setStroke(PDF_COLORS.cellFrame, 0.2);
+    stream.rectMm(tableX, cursorY, tableW, tableH - 6, false);
+
+    let cx = tableX;
+    for (let c = 0; c < REPORT_BC_HEADERS.length; c++) {
+      const w = tableW * REPORT_BC_RATIOS[c];
+      stream.textMm(REPORT_BC_HEADERS[c], cx + 2, headY + 1.6, 6.8, { bold: true, color: PDF_COLORS.visible });
+      if (c > 0) stream.lineMm(cx, cursorY, cx, headY + rowH);
+      cx += w;
+    }
+
+    for (let r = 0; r < maxRows; r++) {
+      const item = bcs[r];
+      const ry = headY - (r + 1) * rowH;
+      stream.setStroke(PDF_COLORS.cellFrame, 0.15);
+      stream.lineMm(tableX, ry + rowH, tableX + tableW, ry + rowH);
+      const cells = [item.kind.toUpperCase(), truncateText(item.label, 28), truncateText(item.detail, 56)];
+      let colX = tableX;
+      for (let c = 0; c < cells.length; c++) {
+        stream.textMm(cells[c], colX + 2, ry + 1.6, 6.8, { color: PDF_COLORS.labelText });
+        colX += tableW * REPORT_BC_RATIOS[c];
+      }
+    }
+  }
+
+  // 4. Verification KPI Scorecard Table
+  cursorY -= 5;
+  const kpiRowH = 6;
+  const maxKpiRows = Math.min(kpis.length, 12);
+  const kpiTableH = 12 + Math.max(1, maxKpiRows) * kpiRowH;
+  cursorY -= kpiTableH;
+  const kpiX = margin + 3;
+  const kpiW = contentW - 6;
+
+  stream.textMm(
+    `4. VERIFICATION SCORECARD (${passCount} PASS, ${warnCount} WARN, ${failCount} FAIL)`,
+    kpiX + 2,
+    cursorY + kpiTableH - 4.5,
+    8.5,
+    { bold: true, color: PDF_COLORS.visible },
+  );
+  const kpiHeadY = cursorY + kpiTableH - 12;
+  stream.fillRectMm(kpiX, kpiHeadY, kpiW, kpiRowH, PDF_COLORS.titleBg);
+  stream.setStroke(PDF_COLORS.cellFrame, 0.25);
+  stream.rectMm(kpiX, cursorY, kpiW, kpiTableH - 6, false);
+
+  let kcx = kpiX;
+  for (let c = 0; c < REPORT_KPI_HEADERS.length; c++) {
+    const w = kpiW * REPORT_KPI_RATIOS[c];
+    stream.textMm(REPORT_KPI_HEADERS[c], kcx + 2, kpiHeadY + 1.8, 6.8, { bold: true, color: PDF_COLORS.visible });
+    if (c > 0) stream.lineMm(kcx, cursorY, kcx, kpiHeadY + kpiRowH);
+    kcx += w;
+  }
+
+  for (let r = 0; r < maxKpiRows; r++) {
+    const row = kpis[r];
+    const ry = kpiHeadY - (r + 1) * kpiRowH;
+    const rowTint = row.status === 'FAIL'
+      ? PDF_COLORS.failTint
+      : row.status === 'WARN'
+        ? PDF_COLORS.warnTint
+        : row.status === 'PASS'
+          ? PDF_COLORS.passTint
+          : null;
+    if (rowTint) stream.fillRectMm(kpiX + 0.2, ry + 0.1, kpiW - 0.4, kpiRowH - 0.2, rowTint);
+    stream.setStroke(PDF_COLORS.cellFrame, 0.15);
+    stream.lineMm(kpiX, ry + kpiRowH, kpiX + kpiW, ry + kpiRowH);
+
+    const cells = [
+      truncateText(row.category, 14),
+      truncateText(row.metric, 32),
+      truncateText(row.measured, 20),
+      truncateText(row.limit, 18),
+      row.status,
+    ];
+    let colX = kpiX;
+    for (let c = 0; c < cells.length; c++) {
+      const w = kpiW * REPORT_KPI_RATIOS[c];
+      if (c === 4) {
+        const sc = statusBadgeColors(row.status);
+        stream.fillRectMm(colX + 2, ry + 1, w - 4, kpiRowH - 2, sc.bg);
+        stream.textMm(cells[c], colX + w / 2, ry + 2, 6.5, { bold: true, align: 'center', color: sc.text });
+      } else {
+        stream.textMm(cells[c], colX + 2, ry + 1.8, 6.8, { color: PDF_COLORS.labelText });
+      }
+      colX += w;
+    }
+  }
+
+  // 5. Recommendations & Engineering Notes
+  const combinedNotes: string[] = [
+    ...(input.dfm?.recommendations ?? []),
+    ...(input.notes ?? []),
+  ];
+  if (combinedNotes.length > 0 && cursorY > margin + 18) {
+    cursorY -= 6;
+    stream.textMm('5. RECOMMENDATIONS & NOTES', margin + 5, cursorY, 8, { bold: true, color: PDF_COLORS.visible });
+    cursorY -= 5;
+    for (let i = 0; i < combinedNotes.length && cursorY > margin + 10; i++) {
+      stream.textMm(`- ${truncateText(combinedNotes[i], 96)}`, margin + 6, cursorY, 7, { color: PDF_COLORS.labelText });
+      cursorY -= 4.5;
+    }
+  }
+
+  // Footer
+  stream.textMm(
+    `Generated deterministically by @barocss/cad-projection/pdf (${ENGINEERING_REPORT_PDF_VERSION})`,
+    margin + 4,
+    margin + 3,
+    6.5,
+    { color: PDF_COLORS.mutedText },
+  );
+  stream.textMm(
+    input.views ? 'Page 1 of 2' : 'Page 1 of 1',
+    margin + contentW - 4,
+    margin + 3,
+    6.5,
+    { align: 'right', color: PDF_COLORS.mutedText },
+  );
+
+  const pages: PdfPageSpec[] = [
+    {
+      widthPt: sheetW * MM_TO_PT,
+      heightPt: sheetH * MM_TO_PT,
+      contentStream: stream.toString(),
+    },
+  ];
+
+  if (input.views) {
+    const drawingBuilt = buildDrawingPdfContent(input.views, {
+      sheet: 'A4',
+      orientation: 'landscape',
+      ...input.viewOptions,
+    });
+    pages.push({
+      widthPt: drawingBuilt.widthPt,
+      heightPt: drawingBuilt.heightPt,
+      contentStream: drawingBuilt.contentStream,
+    });
+  }
+
+  const { bytes, text } = assembleMultiPagePdf14(pages, title);
+  return {
+    contract: ENGINEERING_REPORT_PDF_VERSION,
+    bytes,
+    text,
+    pageCount: pages.length,
+    overallStatus,
+    passCount,
+    warnCount,
+    failCount,
+    byteLength: bytes.byteLength,
+  };
+}
+
+/** Convenience wrapper returning only the raw Engineering Verification PDF 1.4 bytes. */
+export function renderEngineeringReportPdfBytes(
+  input: EngineeringReportInput,
+  options: EngineeringReportPdfOptions = {},
+): Uint8Array {
+  return renderEngineeringReportPdf(input, options).bytes;
 }
