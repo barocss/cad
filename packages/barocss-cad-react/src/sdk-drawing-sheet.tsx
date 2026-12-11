@@ -52,8 +52,10 @@ export interface DrawingSheetProps {
   readonly scale?: number | 'auto';
   /** Engineering title block metadata. */
   readonly titleBlock?: DrawingTitleBlock;
-  /** Optional dimensions passed to PDF/DXF exporters. */
+  /** Optional dimensions passed to SVG/PDF/DXF exporters. */
   readonly dimensions?: readonly DrawingDimension[];
+  /** Default dimension text height in sheet mm (clamped `[1, 50]`, default `3.5`) across SVG/PDF/DXF. */
+  readonly dimensionTextHeightMm?: number;
   /** Optional Bill of Materials rows rendered on the sheet and exported to PDF/DXF. */
   readonly bom?: readonly DrawingBomRow[];
   /** Optional face fill selections passed to `<CadDrawing />`. */
@@ -195,6 +197,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
   scale = 'auto',
   titleBlock,
   dimensions,
+  dimensionTextHeightMm,
   bom,
   fills,
   breakView,
@@ -229,6 +232,7 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
       scale,
       titleBlock,
       dimensions,
+      dimensionTextHeightMm,
       bom,
       breakView,
       onExport,
@@ -312,6 +316,8 @@ export const DrawingSheet: React.NamedExoticComponent<DrawingSheetProps> = /*#__
           height={svgHeight}
           fills={fills}
           breakView={breakView}
+          dimensions={dimensions}
+          dimensionTextHeightMm={dimensionTextHeightMm}
           semanticMetadata={semanticMetadata}
           title={resolvedTitle}
           fallback={fallback}

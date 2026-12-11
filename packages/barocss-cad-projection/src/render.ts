@@ -16,6 +16,13 @@ import type { ProjectedFill } from './fill-visibility.js';
 import { encodePng } from './png.js';
 import type { ProjectionDocument } from './project.js';
 import { rasterFillMeshes, rasterFillPolygons, rasterSegment, type ProjectedRasterFillMesh } from './raster.js';
+import {
+  formatDisplayLength,
+  resolveDimensionTextHeightMm,
+  resolveLinearDrawingDimension,
+  type DrawingDimension,
+  type DrawingDisplayUnit,
+} from './sheet-layout.js';
 
 export interface DetailRenderSpec {
   id: string;
@@ -47,6 +54,12 @@ export interface RenderOptions {
   viewLabels?: boolean;
   /** Optional magnified detail views placed alongside the parent view(s). SVG only. */
   details?: readonly DetailRenderSpec[];
+  /** Optional engineering dimensions overlaid on SVG views. */
+  dimensions?: readonly DrawingDimension[];
+  /** Default dimension text height in mm (clamped `[1, 50]`, default `3.5`). SVG scales 1 mm ≈ 3.4 px. */
+  dimensionTextHeightMm?: number;
+  /** Display unit for SVG dimension labels (`'mm'` default, or `'in'`). */
+  displayUnit?: DrawingDisplayUnit;
 }
 
 const DEFAULT_VIEW_LABELS: Readonly<Record<string, string>> = {
@@ -75,6 +88,65 @@ interface Cell {
   oy: number;
 }
 
+function expandBoundsForDimensions(
+  min: readonly [number, number],
+  max: readonly [number, number],
+  viewId: string,
+  dimensions: readonly DrawingDimension[] | undefined,
+  sheetTextHeightMm: number,
+): { min: [number, number]; max: [number, number] } {
+  let minX = min[0];
+  let minY = min[1];
+  let maxX = max[0];
+  let maxY = max[1];
+  if (!dimensions || dimensions.length === 0) return { min: [minX, minY], max: [maxX, maxY] };
+  const include = (x: number, y: number, pad: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x - pad < minX) minX = x - pad;
+    if (x + pad > maxX) maxX = x + pad;
+    if (y - pad < minY) minY = y - pad;
+    if (y + pad > maxY) maxY = y + pad;
+  };
+  for (const dim of dimensions) {
+    if (dim.viewId !== undefined && dim.viewId !== viewId) continue;
+    const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetTextHeightMm);
+    const pad = Math.max(3, textHeightMm * 1.45);
+    if (dim.kind === 'diameter' || dim.kind === 'radius') {
+      const angle = ((dim.angleDeg ?? 45) * Math.PI) / 180;
+      const leaderLen = Math.max(10, dim.radius * 0.7);
+      const tx = dim.center[0] + (dim.radius + leaderLen) * Math.cos(angle);
+      const ty = dim.center[1] + (dim.radius + leaderLen) * Math.sin(angle);
+      include(tx, ty, pad);
+      continue;
+    }
+    const resolved = resolveLinearDrawingDimension(dim);
+    if (!resolved) continue;
+    const { p1, p2, axis, offset } = resolved;
+    if (axis === 'horizontal') {
+      const baseY = offset >= 0 ? Math.max(p1[1], p2[1]) : Math.min(p1[1], p2[1]);
+      const yLine = baseY + offset;
+      include(p1[0], yLine, pad);
+      include(p2[0], yLine, pad);
+    } else if (axis === 'vertical') {
+      const baseX = offset >= 0 ? Math.max(p1[0], p2[0]) : Math.min(p1[0], p2[0]);
+      const xLine = baseX + offset;
+      include(xLine, p1[1], pad);
+      include(xLine, p2[1], pad);
+    } else {
+      const dx = p2[0] - p1[0];
+      const dy = p2[1] - p1[1];
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-9) {
+        const nx = -dy / len;
+        const ny = dx / len;
+        include(p1[0] + nx * offset, p1[1] + ny * offset, pad);
+        include(p2[0] + nx * offset, p2[1] + ny * offset, pad);
+      }
+    }
+  }
+  return { min: [minX, minY], max: [maxX, maxY] };
+}
+
 function layout(doc: ProjectionDocument, options: RenderOptions) {
   if (!doc.views.length || doc.views.length > 6) throw new Error('Render one to six projections.');
   const cols = doc.views.length === 1 ? 1 : doc.views.length <= 4 ? 2 : 3, rows = Math.ceil(doc.views.length / cols);
@@ -82,9 +154,12 @@ function layout(doc: ProjectionDocument, options: RenderOptions) {
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192) || width * height > 32000000) throw new Error('Image dimensions must be positive integers, at most 8192 per side and 32 million pixels.');
   const cw = width / cols, ch = height / rows;
   if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= Math.min(cw, ch)) throw new Error('Padding must leave a positive drawing area in each cell.');
+  const sheetTextHeightMm = resolveDimensionTextHeightMm(options.dimensionTextHeightMm);
   const cells: Cell[] = doc.views.map(({ id, projection, fills, rasterFills }, i) => {
-    const { min, max } = projection;
-    if (![...min, ...max].every(Number.isFinite) || max.some((n, k) => n < min[k])) throw new Error('The projection has invalid bounds.');
+    const rawMin = projection.min;
+    const rawMax = projection.max;
+    if (![...rawMin, ...rawMax].every(Number.isFinite) || rawMax.some((n, k) => n < rawMin[k])) throw new Error('The projection has invalid bounds.');
+    const { min, max } = expandBoundsForDimensions(rawMin, rawMax, id, options.dimensions, sheetTextHeightMm);
     const dx = max[0] - min[0], dy = max[1] - min[1], scale = Math.min((cw - 2 * padding) / Math.max(1e-9, dx), (ch - 2 * padding) / Math.max(1e-9, dy));
     const x = (i % cols) * cw, y = Math.floor(i / cols) * ch;
     return {
@@ -207,6 +282,95 @@ function renderFillInk(
   }).join('') ?? '';
 }
 
+function renderSvgDimension(
+  cell: Cell,
+  dim: DrawingDimension,
+  displayUnit: DrawingDisplayUnit,
+  sheetDimensionTextHeightMm: number,
+): string {
+  const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const fontPx = Number((textHeightMm * 3.4).toFixed(2));
+  const mapPt = (p: readonly [number, number]): [number, number] => [
+    cell.ox + p[0] * cell.scale,
+    cell.oy - p[1] * cell.scale,
+  ];
+  const arrowSvg = (tip: [number, number], dirX: number, dirY: number, len: number): string => {
+    const hw = len * 0.34;
+    const bx = tip[0] - dirX * len;
+    const by = tip[1] - dirY * len;
+    const nx = -dirY * hw;
+    const ny = dirX * hw;
+    return `<polygon fill="#19573d" points="${tip[0]} ${tip[1]} ${bx + nx} ${by + ny} ${bx - nx} ${by - ny}"/>`;
+  };
+  const arrowLen = Math.max(5.5, Math.min(20, fontPx * 0.7));
+
+  const linear = resolveLinearDrawingDimension(dim);
+  if (linear) {
+    const a = mapPt(linear.p1);
+    const b = mapPt(linear.p2);
+    const offPx = linear.offset * cell.scale;
+    const sign = offPx >= 0 ? 1 : -1;
+    let d1: [number, number];
+    let d2: [number, number];
+    if (linear.axis === 'horizontal') {
+      const yLine = (sign >= 0 ? Math.min(a[1], b[1]) : Math.max(a[1], b[1])) - offPx;
+      d1 = [a[0], yLine];
+      d2 = [b[0], yLine];
+    } else if (linear.axis === 'vertical') {
+      const xLine = (sign >= 0 ? Math.max(a[0], b[0]) : Math.min(a[0], b[0])) + offPx;
+      d1 = [xLine, a[1]];
+      d2 = [xLine, b[1]];
+    } else {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const d = Math.hypot(dx, dy);
+      if (!(d > 1e-6)) return '';
+      const nx = dy / d;
+      const ny = -dx / d;
+      d1 = [a[0] + nx * offPx, a[1] + ny * offPx];
+      d2 = [b[0] + nx * offPx, b[1] + ny * offPx];
+    }
+    const span = Math.hypot(d2[0] - d1[0], d2[1] - d1[1]);
+    if (!(span > 1e-6)) return '';
+    const dxu = (d2[0] - d1[0]) / span;
+    const dyu = (d2[1] - d1[1]) / span;
+    const label = linear.label ?? formatDisplayLength(linear.measuredModel, displayUnit);
+    const midX = 0.5 * (d1[0] + d2[0]);
+    const midY = 0.5 * (d1[1] + d2[1]) - Math.max(4, fontPx * 0.35);
+    const angleDeg = (Math.atan2(dyu, dxu) * 180) / Math.PI;
+    const normDeg = angleDeg > 90 ? angleDeg - 180 : angleDeg <= -90 ? angleDeg + 180 : angleDeg;
+    const rot = Math.abs(normDeg) > 0.5 ? ` transform="rotate(${normDeg.toFixed(2)} ${midX.toFixed(2)} ${midY.toFixed(2)})"` : '';
+    return `<g data-dimension="${xml(dim.kind)}" data-dimension-text-height-mm="${textHeightMm}">`
+      + `<line x1="${a[0]}" y1="${a[1]}" x2="${d1[0]}" y2="${d1[1]}" stroke="#19573d" stroke-width="0.8"/>`
+      + `<line x1="${b[0]}" y1="${b[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="#19573d" stroke-width="0.8"/>`
+      + `<line x1="${d1[0]}" y1="${d1[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="#19573d" stroke-width="0.9"/>`
+      + arrowSvg(d1, -dxu, -dyu, arrowLen)
+      + arrowSvg(d2, dxu, dyu, arrowLen)
+      + `<text x="${midX.toFixed(2)}" y="${midY.toFixed(2)}"${rot} text-anchor="middle" font-family="sans-serif" font-size="${fontPx}" fill="#19573d">${xml(label)}</text>`
+      + `</g>`;
+  }
+
+  if (dim.kind !== 'diameter' && dim.kind !== 'radius') return '';
+  const c = mapPt(dim.center);
+  const rPx = dim.radius * cell.scale;
+  const rad = ((dim.angleDeg ?? 45) * Math.PI) / 180;
+  const dx = Math.cos(rad);
+  const dy = -Math.sin(rad);
+  const rim: [number, number] = [c[0] + dx * rPx, c[1] + dy * rPx];
+  const leaderEnd: [number, number] = [rim[0] + dx * 22, rim[1] + dy * 22];
+  const landingX = leaderEnd[0] + (dx >= 0 ? 18 : -18);
+  const defaultVal = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
+  const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
+  const label = dim.label ?? `${prefix}${formatDisplayLength(defaultVal, displayUnit)}`;
+  const startPt: [number, number] = dim.kind === 'diameter' ? [c[0] - dx * rPx, c[1] - dy * rPx] : c;
+  return `<g data-dimension="${xml(dim.kind)}" data-dimension-text-height-mm="${textHeightMm}">`
+    + `<line x1="${startPt[0]}" y1="${startPt[1]}" x2="${leaderEnd[0]}" y2="${leaderEnd[1]}" stroke="#19573d" stroke-width="0.9"/>`
+    + `<line x1="${leaderEnd[0]}" y1="${leaderEnd[1]}" x2="${landingX}" y2="${leaderEnd[1]}" stroke="#19573d" stroke-width="0.9"/>`
+    + arrowSvg(rim, dx, dy, arrowLen)
+    + `<text x="${landingX + (dx >= 0 ? 3 : -3)}" y="${leaderEnd[1] + fontPx * 0.35}" text-anchor="${dx >= 0 ? 'start' : 'end'}" font-family="sans-serif" font-size="${fontPx}" fill="#19573d">${xml(label)}</text>`
+    + `</g>`;
+}
+
 /** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
 export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
   const base = layout(doc, options);
@@ -322,6 +486,13 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
     }
     const callouts = calloutsByView.get(cell.id)?.join('') ?? '';
+    const defaultViewId = base.cells[0]?.id;
+    const cellDims = options.dimensions?.filter(d => (d.viewId ?? defaultViewId) === cell.id) ?? [];
+    const dimTextHeightMm = resolveDimensionTextHeightMm(options.dimensionTextHeightMm);
+    const dimUnit: DrawingDisplayUnit = options.displayUnit ?? 'mm';
+    const dimsSvg = cellDims.length > 0
+      ? `<g data-role="dimensions" data-dimension-text-height-mm="${dimTextHeightMm}">${cellDims.map(d => renderSvgDimension(cell, d, dimUnit, dimTextHeightMm)).join('')}</g>`
+      : '';
     const frameSvg = options.frameCells && base.cells.length > 1
       ? `<rect class="cell-frame" x="${cell.x + 0.5}" y="${cell.y + 0.5}" width="${cell.w - 1}" height="${cell.h - 1}" fill="none" stroke="#c8c8cd" stroke-width="1"/>`
       : '';
@@ -329,7 +500,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     const labelSvg = options.viewLabels
       ? `<text class="view-label" data-view-label="${xml(cell.id)}" x="${cell.x + 12}" y="${cell.y + 20}" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">${xml(labelText)}</text>`
       : '';
-    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}${frameSvg}${labelSvg}`;
+    return `<g data-view="${xml(cell.id)}" transform="translate(${cell.ox} ${cell.oy}) scale(${cell.scale} ${-cell.scale})">${fillInk}${paths}</g>${callouts}${dimsSvg}${frameSvg}${labelSvg}`;
   }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}</svg>`;
 }

@@ -24,6 +24,7 @@ import {
   formatDisplayMass,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
@@ -572,7 +573,10 @@ function appendDimensionEntities(
   view: SheetViewPlacement,
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
+  sheetDimensionTextHeightMm: number,
 ): void {
+  const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const labelClearanceMm = Math.max(1.2, textHeightMm * 0.45);
   const resolvedLinear = resolveLinearDrawingDimension(dim);
   if (resolvedLinear) {
     if (resolvedLinear.centerMarks) {
@@ -654,12 +658,12 @@ function appendDimensionEntities(
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
       const rotationDeg = (angleRad * 180) / Math.PI;
       const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
-      const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
-      const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
+      const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * labelClearanceMm;
+      const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * labelClearanceMm;
       out.push({
         type: 'text',
         at: [midX, midY],
-        height: 2.5,
+        height: textHeightMm,
         text: label,
         rotation: rotationDeg,
         align: 'center',
@@ -693,8 +697,8 @@ function appendDimensionEntities(
   const label = dim.label ?? `${prefix}${formatDisplayLength(val, displayUnit)}`;
   out.push({
     type: 'text',
-    at: [landing[0] + (dx >= 0 ? 1 : -1), landing[1] - 0.8],
-    height: 2.5,
+    at: [landing[0] + (dx >= 0 ? 1 : -1), landing[1] - textHeightMm * 0.3],
+    height: textHeightMm,
     text: label,
     align: dx >= 0 ? 'left' : 'right',
     layer: 'DIM',
@@ -764,7 +768,7 @@ export function buildDrawingDxfDocument(
       true,
     );
     for (const dim of resolved.dimensions) {
-      appendDimensionEntities(entities, placement, dim, displayUnit);
+      appendDimensionEntities(entities, placement, dim, displayUnit, resolved.dimensionTextHeightMm);
     }
     const dx = view.projection.max[0] - view.projection.min[0];
     const dy = view.projection.max[1] - view.projection.min[1];
@@ -833,7 +837,7 @@ export function buildDrawingDxfDocument(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    appendDimensionEntities(entities, target, dim, displayUnit);
+    appendDimensionEntities(entities, target, dim, displayUnit, resolved.dimensionTextHeightMm);
   }
 
   if (layout.titleBlockRect && resolved.titleBlock) {

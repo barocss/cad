@@ -78,6 +78,9 @@ export type { ExplodeOptions, ExplodedBrepsResult } from './explode.js';
 export { curveSvg, renderSvg, renderPng, type DetailRenderSpec, type RenderOptions } from './render.js';
 export {
   PDF_WRITER_VERSION,
+  DEFAULT_DIMENSION_TEXT_HEIGHT_MM,
+  MIN_DIMENSION_TEXT_HEIGHT_MM,
+  MAX_DIMENSION_TEXT_HEIGHT_MM,
   GRAMS_PER_POUND,
   MM_PER_INCH,
   SHEET_SIZES_MM,
@@ -86,12 +89,15 @@ export {
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  detectSilhouetteExtrema,
   drawingPmiFromStepSemanticReport,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
+  overallHeightDimensionForProjection,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetSizeMm,
   renderPdf,
@@ -121,6 +127,8 @@ export {
   type SheetSize,
   type SheetSizeName,
   type SheetViewPlacement,
+  type SilhouetteExtremaReport,
+  type SilhouetteExtremum,
   type StepSemanticPmiLike,
 } from './pdf.js';
 export {

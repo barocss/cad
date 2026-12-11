@@ -140,6 +140,238 @@ function projectVectorFillsWithFallback(
   }
 }
 
+function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+interface SphereProjectionRecord {
+  readonly idx: number;
+  readonly center: readonly [number, number, number];
+  readonly radius: number;
+  readonly cu: number;
+  readonly cv: number;
+  readonly cDepth: number;
+}
+
+interface FaceProjectionBounds {
+  readonly sphereIdx: number;
+  readonly minU: number;
+  readonly maxU: number;
+  readonly minV: number;
+  readonly maxV: number;
+  readonly maxDepth: number;
+}
+
+function samplePiecePoints(curve: BrepProjection['edges'][number]['pieces'][number]['curve']): readonly (readonly [number, number])[] {
+  if (curve.kind === 'line') return [curve.a, curve.b];
+  if (curve.kind === 'polyline') return curve.points;
+  const { center, u, v, t0, t1 } = curve;
+  const pts: [number, number][] = [];
+  const steps = 8;
+  for (let i = 0; i <= steps; i++) {
+    const t = t0 + ((t1 - t0) * i) / steps;
+    pts.push([
+      center[0] + u[0] * Math.cos(t) + v[0] * Math.sin(t),
+      center[1] + u[1] * Math.cos(t) + v[1] * Math.sin(t),
+    ]);
+  }
+  return pts;
+}
+
+function mergeContiguousVisiblePolylines(
+  pieces: BrepProjection['edges'][number]['pieces'],
+): BrepProjection['edges'][number]['pieces'] {
+  if (pieces.length <= 1) return pieces;
+  const out: BrepProjection['edges'][number]['pieces'][number][] = [];
+  for (const piece of pieces) {
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.visible &&
+      piece.visible &&
+      prev.ink === piece.ink &&
+      prev.curve.kind === 'polyline' &&
+      piece.curve.kind === 'polyline' &&
+      prev.curve.points.length > 0 &&
+      piece.curve.points.length > 0
+    ) {
+      const aEnd = prev.curve.points[prev.curve.points.length - 1];
+      const bStart = piece.curve.points[0];
+      if (Math.hypot(aEnd[0] - bStart[0], aEnd[1] - bStart[1]) <= 1e-2) {
+        const mergedPts: (readonly [number, number])[] = [...prev.curve.points];
+        for (let i = 1; i < piece.curve.points.length; i++) {
+          const pt = piece.curve.points[i];
+          const tail = mergedPts[mergedPts.length - 1];
+          if (Math.hypot(pt[0] - tail[0], pt[1] - tail[1]) > 1e-7) mergedPts.push(pt);
+        }
+        out[out.length - 1] = { ...prev, curve: { kind: 'polyline', points: mergedPts } };
+        continue;
+      }
+    }
+    out.push(piece);
+  }
+  return out;
+}
+
+/**
+ * Hardens 2D silhouette projection on analytic spherical faces and domes (#30807):
+ * 1. Promotes dome/sphere silhouette pieces that were falsely marked `visible: false` by
+ *    co-spherical sibling face grazing self-occlusion whenever no non-co-spherical face
+ *    in the scene lies in front of the sphere silhouette plane within the piece's 2D bounds,
+ *    merging contiguous visible silhouette polylines cleanly through the apex.
+ * 2. Eliminates tiny polyline chord sag on analytic spherical faces by snapping projection
+ *    `min`/`max` bounds to exact `center ± radius` within chord tolerance.
+ */
+function hardenSphericalSilhouettes(breps: readonly Brep[], projection: BrepProjection): BrepProjection {
+  const spheres: SphereProjectionRecord[] = [];
+  const findOrAddSphere = (center: readonly [number, number, number], radius: number): number => {
+    for (const s of spheres) {
+      if (
+        Math.abs(s.radius - radius) <= 1e-4 &&
+        Math.hypot(s.center[0] - center[0], s.center[1] - center[1], s.center[2] - center[2]) <= 1e-4
+      ) {
+        return s.idx;
+      }
+    }
+    const idx = spheres.length;
+    spheres.push({
+      idx,
+      center,
+      radius,
+      cu: dot3(center, projection.right),
+      cv: dot3(center, projection.up),
+      cDepth: dot3(center, projection.toward),
+    });
+    return idx;
+  };
+
+  for (const brep of breps) {
+    for (const face of brep.faces) {
+      if (face.analytic?.kind === 'sphere' && Number.isFinite(face.analytic.radius) && face.analytic.radius > 0) {
+        findOrAddSphere(face.analytic.center, face.analytic.radius);
+      }
+    }
+  }
+  if (spheres.length === 0) return projection;
+
+  // Build conservative projected bounds for all faces only if any silhouette has a hidden piece
+  const hasHiddenSilhouette = projection.edges.some(
+    edge => edge.kind === 'silhouette' && edge.pieces.some(p => !p.visible),
+  );
+
+  let edges = projection.edges;
+  let edgesChanged = false;
+
+  if (hasHiddenSilhouette) {
+    const faceBounds: FaceProjectionBounds[] = [];
+    for (const brep of breps) {
+      for (const face of brep.faces) {
+        const sphereIdx =
+          face.analytic?.kind === 'sphere' && Number.isFinite(face.analytic.radius) && face.analytic.radius > 0
+            ? findOrAddSphere(face.analytic.center, face.analytic.radius)
+            : -1;
+        let minU = Infinity;
+        let maxU = -Infinity;
+        let minV = Infinity;
+        let maxV = -Infinity;
+        let maxDepth = -Infinity;
+        const addPt = (x: number, y: number, z: number) => {
+          const u = x * projection.right[0] + y * projection.right[1] + z * projection.right[2];
+          const v = x * projection.up[0] + y * projection.up[1] + z * projection.up[2];
+          const d = x * projection.toward[0] + y * projection.toward[1] + z * projection.toward[2];
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          if (d > maxDepth) maxDepth = d;
+        };
+        if (face.surface.kind === 'facets') {
+          const pos = face.surface.positions;
+          for (let i = 0; i + 2 < pos.length; i += 3) addPt(pos[i], pos[i + 1], pos[i + 2]);
+        } else {
+          for (const row of face.surface.controlPoints) {
+            for (const pt of row) addPt(pt[0], pt[1], pt[2]);
+          }
+        }
+        if (face.analytic?.kind === 'sphere' && sphereIdx >= 0) {
+          const s = spheres[sphereIdx];
+          minU = Math.min(minU, s.cu - s.radius);
+          maxU = Math.max(maxU, s.cu + s.radius);
+          minV = Math.min(minV, s.cv - s.radius);
+          maxV = Math.max(maxV, s.cv + s.radius);
+          maxDepth = Math.max(maxDepth, s.cDepth + s.radius);
+        }
+        if (minU <= maxU && minV <= maxV) {
+          faceBounds.push({ sphereIdx, minU, maxU, minV, maxV, maxDepth });
+        }
+      }
+    }
+
+    const updatedEdges = projection.edges.map(edge => {
+      if (edge.kind !== 'silhouette' || !edge.pieces.some(p => !p.visible)) return edge;
+      let piecePromoted = false;
+      const nextPieces = edge.pieces.map(piece => {
+        if (piece.visible) return piece;
+        const pts = samplePiecePoints(piece.curve);
+        if (pts.length === 0) return piece;
+        const matchedSphere = spheres.find(s => {
+          const radialTol = Math.max(0.15, s.radius * 0.015);
+          return pts.every(([x, y]) => Math.abs(Math.hypot(x - s.cu, y - s.cv) - s.radius) <= radialTol);
+        });
+        if (!matchedSphere) return piece;
+
+        let pMinU = Infinity;
+        let pMaxU = -Infinity;
+        let pMinV = Infinity;
+        let pMaxV = -Infinity;
+        for (const [x, y] of pts) {
+          if (x < pMinU) pMinU = x;
+          if (x > pMaxU) pMaxU = x;
+          if (y < pMinV) pMinV = y;
+          if (y > pMaxV) pMaxV = y;
+        }
+        const canBeOccluded = faceBounds.some(
+          fb =>
+            fb.sphereIdx !== matchedSphere.idx &&
+            fb.maxDepth > matchedSphere.cDepth + 1e-4 &&
+            fb.maxU >= pMinU - 1e-3 &&
+            fb.minU <= pMaxU + 1e-3 &&
+            fb.maxV >= pMinV - 1e-3 &&
+            fb.minV <= pMaxV + 1e-3,
+        );
+        if (canBeOccluded) return piece;
+        piecePromoted = true;
+        return { ...piece, visible: true };
+      });
+      if (!piecePromoted) return edge;
+      edgesChanged = true;
+      return { ...edge, pieces: mergeContiguousVisiblePolylines(nextPieces) };
+    });
+    if (edgesChanged) edges = updatedEdges;
+  }
+
+  let minX = projection.min[0];
+  let minY = projection.min[1];
+  let maxX = projection.max[0];
+  let maxY = projection.max[1];
+  let boundsChanged = false;
+
+  for (const s of spheres) {
+    const chordTol = Math.max(0.05, s.radius * 0.02);
+    const candMinX = s.cu - s.radius;
+    const candMaxX = s.cu + s.radius;
+    const candMinY = s.cv - s.radius;
+    const candMaxY = s.cv + s.radius;
+
+    if (minX > candMinX && minX - candMinX <= chordTol) { minX = candMinX; boundsChanged = true; }
+    if (maxX < candMaxX && candMaxX - maxX <= chordTol) { maxX = candMaxX; boundsChanged = true; }
+    if (minY > candMinY && minY - candMinY <= chordTol) { minY = candMinY; boundsChanged = true; }
+    if (maxY < candMaxY && candMaxY - maxY <= chordTol) { maxY = candMaxY; boundsChanged = true; }
+  }
+  if (!edgesChanged && !boundsChanged) return projection;
+  return { ...projection, edges, min: [minX, minY], max: [maxX, maxY] };
+}
+
 function projectSelected(breps: readonly Brep[], selected: readonly { id: string; view: HiddenLineView }[], options: ProjectionOptions, preparedFills?: ResolvedFillSelections): ProjectionDocument {
   if (options.segmentsPerQuarter !== undefined && (!Number.isInteger(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)) throw new Error('segmentsPerQuarter must be a positive integer.');
   if (options.fillSegmentsPerQuarter !== undefined && (!Number.isInteger(options.fillSegmentsPerQuarter) || options.fillSegmentsPerQuarter < 1 || options.fillSegmentsPerQuarter > 128)) throw new Error('fillSegmentsPerQuarter must be an integer from 1 to 128.');
@@ -158,7 +390,7 @@ function projectSelected(breps: readonly Brep[], selected: readonly { id: string
   const diagnostics: ProjectionDiagnostic[] = [];
   const views = selected.map(({ id, view }) => {
     if (!view || !validVector(view.toward) || !validVector(view.up) || !Number.isFinite(Math.hypot(...view.toward)) || Math.hypot(...view.toward) === 0 || !Number.isFinite(Math.hypot(...view.up)) || Math.hypot(...view.up) === 0) throw new Error('A view needs finite, nonzero toward and up directions.');
-    const projection = projectBrepHiddenLines(breps, view, kernelOptions);
+    const projection = hardenSphericalSilhouettes(breps, projectBrepHiddenLines(breps, view, kernelOptions));
     for (const edge of projection.edges) if (edge.pieces.some(p => p.curve.kind === 'polyline')) diagnostics.push({ code: 'POLYLINE_APPROXIMATION', view: id, edge: edge.name, message: 'The kernel supplies sampled polyline geometry for this edge or silhouette.' });
     if (!resolvedFills) return { id, projection };
     if (rasterFills) return { id, projection, rasterFills };
