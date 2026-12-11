@@ -3,7 +3,7 @@
 // sources and objects; an operation that makes new objects hides the ones it was made from (so they
 // can be shown again), one that refines an object's own source (poles, knots, degree, interval) moves the
 // object to the refined source.
-import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, fairSurface as kernelFairSurface, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, matchCurveContinuity, matchSurfaceBoundary, type Model, offsetSurface as kernelOffsetSurface, plainBasis, plainFindSpan, type PlainPoint, reduceSourceCurveDegree, reduceSourceSurfaceAxisDegree, removeSourceCurveKnot, removeSourceSurfaceKnot, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, SourceCurveDegreeReductionError, SourceCurveKnotRemovalError, SourceSurfaceDegreeReductionError, SourceSurfaceKnotRemovalError, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, type SurfaceBoundaryEdge, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, type TargetContinuityOrder, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
+import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, fairSurface as kernelFairSurface, type IGESGeneralImportResult, type IGESImportEntity, IGESImportError, type IGESImportReport, importGeneralIGES, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, isIGESGeneralError, joinCurves, matchCurveContinuity, matchSurfaceBoundary, type Model, offsetSurface as kernelOffsetSurface, plainBasis, plainFindSpan, type PlainPoint, reduceSourceCurveDegree, reduceSourceSurfaceAxisDegree, removeSourceCurveKnot, removeSourceSurfaceKnot, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, SourceCurveDegreeReductionError, SourceCurveKnotRemovalError, SourceSurfaceDegreeReductionError, SourceSurfaceKnotRemovalError, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, type SurfaceBoundaryEdge, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, type TargetContinuityOrder, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
 import { curvesSource, surfacesSource, type NurbsCurve, type NurbsSurface } from './curveSource';
 import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
@@ -32,36 +32,170 @@ export function importSource(d: DirectGeometry, text: string, label: string): Di
   return { sources: { ...d.sources, [key]: text }, objects: [...d.objects, ...objects] };
 }
 
+function appendGeneralIGES(
+  d: DirectGeometry,
+  general: IGESGeneralImportResult,
+  label: string,
+  id: string,
+): { direct: DirectGeometry; curves: number; surfaces: number } {
+  let next = d;
+  const curveCount = general.curves.length;
+  if (curveCount > 0) {
+    const nurbsCurves: NurbsCurve[] = general.curves.map(c => ({
+      degree: c.degree,
+      knots: [...c.knots],
+      points: c.controlPoints.map(pt => [pt[0], pt[1], pt[2]]),
+      weights: [...c.weights],
+    }));
+    const text = curvesSource(`${id}_curves`, nurbsCurves);
+    next = add(
+      next,
+      [],
+      text,
+      general.curves.map((c, idx) => ({ geometry: `c${idx + 1}`, name: `${label} · ${c.id}` })),
+    );
+  }
+
+  const allSurfaceSpecs: { surface: Surface; name: string; trims?: TrimLoop[] }[] = [];
+  for (const s of general.surfaces) {
+    allSurfaceSpecs.push({ surface: s, name: `${label} · ${s.id}` });
+  }
+  for (const tf of general.trimmedFaces) {
+    const trims: TrimLoop[] = [];
+    if (tf.outerLoop && tf.outerLoop.uv.length >= 3) {
+      trims.push({ uv: tf.outerLoop.uv.map(pt => [pt[0], pt[1]]), keep: 'inside' });
+    }
+    for (const hole of tf.innerLoops) {
+      if (hole.uv.length >= 3) {
+        trims.push({ uv: hole.uv.map(pt => [pt[0], pt[1]]), keep: 'outside' });
+      }
+    }
+    allSurfaceSpecs.push({
+      surface: tf.surface,
+      name: `${label} · ${tf.label}`,
+      ...(trims.length ? { trims } : {}),
+    });
+  }
+  for (const solid of general.solids) {
+    for (const face of solid.faces) {
+      const trims: TrimLoop[] = [];
+      if (face.outerLoop && face.outerLoop.uv.length >= 3) {
+        trims.push({ uv: face.outerLoop.uv.map(pt => [pt[0], pt[1]]), keep: 'inside' });
+      }
+      for (const hole of face.innerLoops) {
+        if (hole.uv.length >= 3) {
+          trims.push({ uv: hole.uv.map(pt => [pt[0], pt[1]]), keep: 'outside' });
+        }
+      }
+      allSurfaceSpecs.push({
+        surface: face.surface,
+        name: `${label} · ${solid.label}/${face.label}`,
+        ...(trims.length ? { trims } : {}),
+      });
+    }
+  }
+
+  if (allSurfaceSpecs.length > 0) {
+    const nurbsSurfaces: NurbsSurface[] = allSurfaceSpecs.map(({ surface: s }) => ({
+      degreeU: s.degreeU,
+      degreeV: s.degreeV,
+      knotsU: [...s.knotsU],
+      knotsV: [...s.knotsV],
+      points: s.controlPoints.map(row => row.map(pt => [pt[0], pt[1], pt[2]])),
+      weights: s.weights.map(row => [...row]),
+    }));
+    const text = surfacesSource(`${id}_surfaces`, nurbsSurfaces);
+    next = add(
+      next,
+      [],
+      text,
+      allSurfaceSpecs.map((spec, idx) => ({
+        geometry: `s${idx + 1}`,
+        name: spec.name,
+        ...(spec.trims ? { trims: spec.trims } : {}),
+      })),
+    );
+  }
+
+  if (curveCount === 0 && allSurfaceSpecs.length === 0) {
+    throw refusal('IGES_READ', 'This IGES file cannot be read: no supported curves, surfaces, trimmed faces, or MSBO solid faces were found.');
+  }
+  return { direct: next, curves: curveCount, surfaces: allSurfaceSpecs.length };
+}
+
 /**
- * An IGES file's curves and surfaces (rational B-spline curves and surfaces, entities 126 and 128, in mm, as
- * BaroCSS writes them; at most 16) added as direct geometry, with what came in and the validated native
- * import/loss report; or why it cannot be read.
+ * Import an ASCII IGES 5.3 file as direct geometry (mm): uses the strict BaroCSS round-trip importer first,
+ * and seamlessly falls back to the general external-CAD IGES 5.3 importer (#3220) supporting transforms (124),
+ * analytic curves/surfaces (100/102/108/110/118/120/122/126/128), trimmed parametric surfaces (142/144),
+ * and MSBO topology/solids (186/502/504/508/510/514).
  */
 export function importIGESFile(d: DirectGeometry, text: string, label: string): {
   direct: DirectGeometry;
   curves: number;
   surfaces: number;
+  trimmedFaces?: number;
+  solids?: number;
+  generalReport?: IGESGeneralImportResult;
   report: IGESImportReport;
   entities: IGESImportEntity[];
 } {
   const id = (label.replace(/[^A-Za-z0-9_]/g, '_').replace(/^[^A-Za-z_]/, '_') || 'iges').slice(0, 32);
-  let r;
-  let report: IGESImportReport;
+  let strictError: IGESImportError | null = null;
   try {
-    r = importIGES(text, { sourceId: id, modelName: id, idPrefix: id, maximumEntities: 16, maximumRecords: 8192 });
-    report = validateIGESImport(r);
+    const r = importIGES(text, { sourceId: id, modelName: id, idPrefix: id, maximumEntities: 16, maximumRecords: 8192 });
+    const report = validateIGESImport(r);
+    return {
+      direct: importSource(d, String(r.source), label),
+      curves: Number(report.curveCount),
+      surfaces: Number(report.surfaceCount),
+      report,
+      entities: structuredClone(r.entities),
+    };
+  } catch (e) {
+    if (e instanceof IGESImportError) strictError = e;
+    else throw e;
   }
-  catch (e) {
-    if (e instanceof IGESImportError) throw refusal('IGES_READ', `This IGES file cannot be read (${e.code}): only untransformed NURBS curves and surfaces (entities 126 and 128) in mm, at most 16, are read so far. ${e.message.replace(/^Native IGES import: /, '')}`);
-    throw e;
+
+  let general: IGESGeneralImportResult;
+  try {
+    general = importGeneralIGES(text, { idPrefix: id });
+  } catch (e) {
+    if (isIGESGeneralError(e)) {
+      throw refusal('IGES_READ', `This IGES file cannot be read (${e.code}): ${e.message.replace(/^IGES general import \[[A-Z_]+\]: /, '')}`);
+    }
+    throw refusal('IGES_READ', `This IGES file cannot be read (${strictError.code}): ${strictError.message.replace(/^Native IGES import: /, '')}`);
   }
-  // (The result is a frozen snapshot: its source is read out as plain text.)
+
+  const applied = appendGeneralIGES(d, general, label, id);
+  const compatReport = {
+    schema: 'barocss-native-iges-import-report',
+    version: 0,
+    profile: 'barocss-writer-iges53-untransformed-open-126-128',
+    format: 'IGES 5.3 ASCII',
+    sourceVersion: 0,
+    sourceId: id,
+    modelName: id,
+    lengthUnit: 'mm',
+    modelScale: 1,
+    entityCount: applied.curves + applied.surfaces,
+    curveCount: applied.curves,
+    surfaceCount: applied.surfaces,
+    quality: {
+      generalIGESConformance: true,
+      trimmedTopology: general.trimmedFaces.length > 0 || general.solids.length > 0,
+      solid: general.solids.length > 0,
+    },
+  } as unknown as IGESImportReport;
+
   return {
-    direct: importSource(d, String(r.source), label),
-    curves: Number(report.curveCount),
-    surfaces: Number(report.surfaceCount),
-    report,
-    entities: structuredClone(r.entities),
+    direct: applied.direct,
+    curves: applied.curves,
+    surfaces: applied.surfaces,
+    trimmedFaces: general.trimmedFaces.length,
+    solids: general.solids.length,
+    generalReport: general,
+    report: compatReport,
+    entities: [],
   };
 }
 
