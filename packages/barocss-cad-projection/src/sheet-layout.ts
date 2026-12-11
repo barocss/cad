@@ -165,7 +165,149 @@ export type DrawingDimension =
       /** Leader angle in degrees (default: 45). */
       readonly angleDeg?: number;
       readonly label?: string;
+    }
+  | {
+      /** Perpendicular distance from a 2D point to a reference line segment (SolidCraft #30739). */
+      readonly kind: 'point-to-line';
+      readonly viewId?: string;
+      readonly point: readonly [number, number];
+      readonly lineStart: readonly [number, number];
+      readonly lineEnd: readonly [number, number];
+      /** Signed offset along the reference line direction (view model mm, default: 10). */
+      readonly offset?: number;
+      readonly label?: string;
+    }
+  | {
+      /** Center-to-center (or min/max rim) distance between two circles/holes (SolidCraft #30739). */
+      readonly kind: 'circle-to-circle';
+      readonly viewId?: string;
+      readonly c1: readonly [number, number];
+      readonly c2: readonly [number, number];
+      /** Optional circle radii (model mm) for drawing center-mark crosshairs and min/max rim offsets. */
+      readonly r1?: number;
+      readonly r2?: number;
+      /** Signed perpendicular offset of the dimension line (view model mm, default: 10). */
+      readonly offset?: number;
+      readonly axis?: 'aligned' | 'horizontal' | 'vertical';
+      /** Measure `'center'` (default center-to-center), `'min'` (nearest rims), or `'max'` (outermost rims). */
+      readonly mode?: 'center' | 'min' | 'max';
+      readonly label?: string;
     };
+
+export interface ResolvedLinearDimension {
+  readonly p1: readonly [number, number];
+  readonly p2: readonly [number, number];
+  readonly axis: 'aligned' | 'horizontal' | 'vertical';
+  readonly offset: number;
+  readonly measuredModel: number;
+  readonly label?: string;
+  /** Optional thin extension from nearest reference line endpoint to off-segment orthogonal foot (`point-to-line`). */
+  readonly referenceExtension?: readonly [readonly [number, number], readonly [number, number]];
+  /** Optional circle center marks `[center, radius]` (`circle-to-circle`). */
+  readonly centerMarks?: readonly { readonly center: readonly [number, number]; readonly radius: number }[];
+}
+
+/**
+ * Resolves `'linear'`, `'point-to-line'`, or `'circle-to-circle'` `DrawingDimension` into exact
+ * normalized measurement endpoints, model-space distance (mm), optional reference extension, and center marks.
+ * Returns `null` for `'diameter'`/`'radius'` or degenerate inputs.
+ */
+export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLinearDimension | null {
+  if (dim.kind === 'linear') {
+    const axis = dim.axis ?? 'aligned';
+    const measuredModel =
+      axis === 'horizontal'
+        ? Math.abs(dim.p2[0] - dim.p1[0])
+        : axis === 'vertical'
+          ? Math.abs(dim.p2[1] - dim.p1[1])
+          : Math.hypot(dim.p2[0] - dim.p1[0], dim.p2[1] - dim.p1[1]);
+    return {
+      p1: dim.p1,
+      p2: dim.p2,
+      axis,
+      offset: dim.offset ?? 10,
+      measuredModel,
+      ...(dim.label !== undefined ? { label: dim.label } : {}),
+    };
+  }
+
+  if (dim.kind === 'point-to-line') {
+    const ldx = dim.lineEnd[0] - dim.lineStart[0];
+    const ldy = dim.lineEnd[1] - dim.lineStart[1];
+    const lenSq = ldx * ldx + ldy * ldy;
+    if (!(lenSq > 1e-12)) return null;
+    const t = ((dim.point[0] - dim.lineStart[0]) * ldx + (dim.point[1] - dim.lineStart[1]) * ldy) / lenSq;
+    const foot: readonly [number, number] = [dim.lineStart[0] + t * ldx, dim.lineStart[1] + t * ldy];
+    const measuredModel = Math.hypot(dim.point[0] - foot[0], dim.point[1] - foot[1]);
+    const referenceExtension: readonly [readonly [number, number], readonly [number, number]] | undefined =
+      t < -1e-6 ? [dim.lineStart, foot] : t > 1 + 1e-6 ? [dim.lineEnd, foot] : undefined;
+    return {
+      p1: foot,
+      p2: dim.point,
+      axis: 'aligned',
+      offset: dim.offset ?? 10,
+      measuredModel,
+      ...(dim.label !== undefined ? { label: dim.label } : {}),
+      ...(referenceExtension ? { referenceExtension } : {}),
+    };
+  }
+
+  if (dim.kind === 'circle-to-circle') {
+    const axis = dim.axis ?? 'aligned';
+    const mode = dim.mode ?? 'center';
+    const r1 = Math.max(0, dim.r1 ?? 0);
+    const r2 = Math.max(0, dim.r2 ?? 0);
+    const dx = dim.c2[0] - dim.c1[0];
+    const dy = dim.c2[1] - dim.c1[1];
+    const centerDist = Math.hypot(dx, dy);
+
+    let p1: readonly [number, number] = dim.c1;
+    let p2: readonly [number, number] = dim.c2;
+    if (mode !== 'center') {
+      let ux = 0;
+      let uy = 0;
+      if (axis === 'horizontal') {
+        ux = dx >= 0 ? 1 : -1;
+      } else if (axis === 'vertical') {
+        uy = dy >= 0 ? 1 : -1;
+      } else if (centerDist > 1e-9) {
+        ux = dx / centerDist;
+        uy = dy / centerDist;
+      }
+      const s = mode === 'min' ? 1 : -1;
+      p1 = [dim.c1[0] + s * r1 * ux, dim.c1[1] + s * r1 * uy];
+      p2 = [dim.c2[0] - s * r2 * ux, dim.c2[1] - s * r2 * uy];
+    }
+
+    const rawDist =
+      axis === 'horizontal'
+        ? Math.abs(p2[0] - p1[0])
+        : axis === 'vertical'
+          ? Math.abs(p2[1] - p1[1])
+          : Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const measuredModel =
+      mode === 'min' && axis === 'aligned'
+        ? Math.max(0, centerDist - r1 - r2)
+        : mode === 'max' && axis === 'aligned'
+          ? centerDist + r1 + r2
+          : rawDist;
+
+    return {
+      p1,
+      p2,
+      axis,
+      offset: dim.offset ?? 10,
+      measuredModel,
+      ...(dim.label !== undefined ? { label: dim.label } : {}),
+      centerMarks: [
+        { center: dim.c1, radius: r1 },
+        { center: dim.c2, radius: r2 },
+      ],
+    };
+  }
+
+  return null;
+}
 
 export interface DrawingCenterline {
   readonly viewId?: string;
@@ -588,7 +730,7 @@ export function computeSheetLayout(
     (titleBlockRect ? titleBlockRect.height + 4 : 4) + (bomRect ? bomRect.height + 4 : 0);
   const leftReserve = pmiTableRect ? pmiTableRect.height + 4 : 4;
   const bottomReserve = Math.max(rightReserve, leftReserve);
-  const drawingRect: SheetRect = {
+  const aboveDrawingRect: SheetRect = {
     x: borderRect.x + 6,
     y: borderRect.y + bottomReserve,
     width: borderRect.width - 12,
@@ -603,27 +745,71 @@ export function computeSheetLayout(
     'third-angle';
 
   const ordered = orderViewsForSheet(doc.views, projectionAngle);
-  const cols = ordered.length === 1 ? 1 : ordered.length <= 4 ? 2 : 3;
-  const rows = Math.ceil(ordered.length / cols);
-  const cellGap = 6;
-  const cw = (drawingRect.width - (cols - 1) * cellGap) / cols;
-  const ch = (drawingRect.height - (rows - 1) * cellGap) / rows;
   const labelReserve = options.viewLabels === false ? 3 : 9;
-  const pad = Math.min(8, Math.min(cw, ch) * 0.08);
-  const usableW = Math.max(10, cw - 2 * pad);
-  const usableH = Math.max(10, ch - pad - labelReserve);
 
-  let maxFittingScale = Infinity;
   for (const v of ordered) {
     const { min, max } = v.projection;
     if (![min[0], min[1], max[0], max[1]].every(Number.isFinite) || max[0] < min[0] || max[1] < min[1]) {
       throw new Error(`View "${v.id}" has invalid projection bounds.`);
     }
-    const dx = Math.max(1e-6, max[0] - min[0]);
-    const dy = Math.max(1e-6, max[1] - min[1]);
-    const fit = Math.min(usableW / dx, usableH / dy);
-    if (fit < maxFittingScale) maxFittingScale = fit;
   }
+
+  const computeMaxFitForRect = (rect: SheetRect, colCount: number, rowCount: number): number => {
+    const gap = 6;
+    const cellW = (rect.width - (colCount - 1) * gap) / colCount;
+    const cellH = (rect.height - (rowCount - 1) * gap) / rowCount;
+    const cellPad = Math.min(8, Math.min(cellW, cellH) * 0.08);
+    const uW = Math.max(10, cellW - 2 * cellPad);
+    const uH = Math.max(10, cellH - cellPad - labelReserve);
+    let fit = Infinity;
+    for (const v of ordered) {
+      const dx = Math.max(1e-6, v.projection.max[0] - v.projection.min[0]);
+      const dy = Math.max(1e-6, v.projection.max[1] - v.projection.min[1]);
+      const f = Math.min(uW / dx, uH / dy);
+      if (f < fit) fit = f;
+    }
+    return fit;
+  };
+
+  const cols = ordered.length === 1 ? 1 : ordered.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(ordered.length / cols);
+
+  // Single-view beside-title-block auto-scale optimization (SolidCraft #30741):
+  // When placing a single view with no PMI table occupying the bottom-left zone, compare the
+  // full-width rect above the title block against the full-height rect to the left of the title block
+  // and choose beside-title-block whenever it unlocks a strictly larger standard scale (e.g. A4 1:1 vs 1:2/1:4).
+  let drawingRect: SheetRect = aboveDrawingRect;
+  let maxFittingScale = computeMaxFitForRect(aboveDrawingRect, cols, rows);
+
+  if (ordered.length === 1 && pmiTableRect === null && titleBlockRect !== null) {
+    const rightEdgeX = bomRect ? Math.min(titleBlockRect.x, bomRect.x) : titleBlockRect.x;
+    const besideW = rightEdgeX - borderRect.x - 12;
+    const besideH = borderRect.height - 12;
+    if (besideW >= 30 && besideH >= 30) {
+      const besideRect: SheetRect = {
+        x: borderRect.x + 6,
+        y: borderRect.y + 6,
+        width: besideW,
+        height: besideH,
+      };
+      const besideFit = computeMaxFitForRect(besideRect, 1, 1);
+      if (typeof options.scale === 'number') {
+        if (maxFittingScale < options.scale && besideFit >= options.scale) {
+          drawingRect = besideRect;
+          maxFittingScale = besideFit;
+        }
+      } else if (pickStandardScale(besideFit) > pickStandardScale(maxFittingScale)) {
+        drawingRect = besideRect;
+        maxFittingScale = besideFit;
+      }
+    }
+  }
+
+  const cellGap = 6;
+  const cw = (drawingRect.width - (cols - 1) * cellGap) / cols;
+  const ch = (drawingRect.height - (rows - 1) * cellGap) / rows;
+  const pad = Math.min(8, Math.min(cw, ch) * 0.08);
+  const usableW = Math.max(10, cw - 2 * pad);
 
   let scale: number;
   if (typeof options.scale === 'number') {

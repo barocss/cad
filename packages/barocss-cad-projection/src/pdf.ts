@@ -13,6 +13,7 @@ import {
   formatDisplayMass,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
   type DrawingBomRow,
@@ -47,6 +48,7 @@ export {
   formatScaleLabel,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveLinearDrawingDimension,
   resolveSheetSizeMm,
   type CustomSheetSize,
   type DrawingBomRow,
@@ -61,6 +63,7 @@ export {
   type DrawingTitleBlock,
   type DrawingTitleBlockCustomField,
   type DrawingTitleBlockFieldToggles,
+  type ResolvedLinearDimension,
   type SheetDimensionsMm,
   type SheetLayout,
   type SheetLayoutOptions,
@@ -668,24 +671,43 @@ function drawDimension(
   stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim);
   stream.setFill(PDF_COLORS.dim);
 
-  if (dim.kind === 'linear') {
-    const a = transformViewPoint(view, dim.p1);
-    const b = transformViewPoint(view, dim.p2);
-    const axis = dim.axis ?? 'aligned';
+  const resolvedLinear = resolveLinearDrawingDimension(dim);
+  if (resolvedLinear) {
+    // Draw ISO center-mark crosshairs for circle-to-circle dimensions
+    if (resolvedLinear.centerMarks) {
+      stream.setStroke(PDF_COLORS.center, PDF_LINE_WIDTHS_MM.center);
+      for (const mark of resolvedLinear.centerMarks) {
+        const cm = transformViewPoint(view, mark.center);
+        const arm = Math.max(1.8, Math.min(4.5, mark.radius > 0 ? mark.radius * view.scale + 1.0 : 2.2));
+        stream.lineMm(cm[0] - arm, cm[1], cm[0] + arm, cm[1]);
+        stream.lineMm(cm[0], cm[1] - arm, cm[0], cm[1] + arm);
+      }
+      stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim);
+    }
+
+    // Draw thin reference-line extension to off-segment orthogonal foot for point-to-line dimensions
+    if (resolvedLinear.referenceExtension) {
+      const refA = transformViewPoint(view, resolvedLinear.referenceExtension[0]);
+      const refB = transformViewPoint(view, resolvedLinear.referenceExtension[1]);
+      stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim, DASH_PATTERNS_PT.hidden);
+      stream.lineMm(refA[0], refA[1], refB[0], refB[1]);
+      stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim);
+    }
+
+    const a = transformViewPoint(view, resolvedLinear.p1);
+    const b = transformViewPoint(view, resolvedLinear.p2);
+    const axis = resolvedLinear.axis;
+    const measuredModel = resolvedLinear.measuredModel;
     let ux = b[0] - a[0];
     let uy = b[1] - a[1];
-    let measuredModel: number;
 
     if (axis === 'horizontal') {
-      measuredModel = Math.abs(dim.p2[0] - dim.p1[0]);
       ux = b[0] >= a[0] ? 1 : -1;
       uy = 0;
     } else if (axis === 'vertical') {
-      measuredModel = Math.abs(dim.p2[1] - dim.p1[1]);
       ux = 0;
       uy = b[1] >= a[1] ? 1 : -1;
     } else {
-      measuredModel = Math.hypot(dim.p2[0] - dim.p1[0], dim.p2[1] - dim.p1[1]);
       const d = Math.hypot(ux, uy);
       if (!(d > 1e-6)) return;
       ux /= d;
@@ -694,7 +716,7 @@ function drawDimension(
 
     const nx = -uy;
     const ny = ux;
-    const offsetMm = (dim.offset ?? 10) * view.scale;
+    const offsetMm = resolvedLinear.offset * view.scale;
     const sign = offsetMm >= 0 ? 1 : -1;
     const extOver = 1.8 * sign;
     const extGap = 1.2 * sign;
@@ -752,13 +774,15 @@ function drawDimension(
       let angleRad = Math.atan2(dyu, dxu);
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
-      const label = dim.label ?? formatDisplayLength(measuredModel, displayUnit);
+      const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
       stream.textMm(label, midX, midY, 7, { align: 'center', color: PDF_COLORS.dim, angleRad });
     }
     return;
   }
+
+  if (dim.kind !== 'diameter' && dim.kind !== 'radius') return;
 
   // Diameter or Radius leader dimension
   const c = transformViewPoint(view, dim.center);
