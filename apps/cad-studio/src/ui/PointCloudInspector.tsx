@@ -14,6 +14,7 @@ import { FIELD } from './panelStyles';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 interface PointCloudInspectorProps {
   doc: StudioDoc;
   body: BodyResult;
@@ -224,18 +225,18 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
             onKeyDown={e => { if (e.key === 'Enter') applyFilter(); e.stopPropagation(); }}
             onChange={e => setFilterMaxText(e.currentTarget.value)}
           />
-          <button type="button" className="ghost small" onClick={applyFilter}>Apply</button>
-          <button type="button" className="ghost small" onClick={clearFilter}>Clear</button>
+          <Button type="button" variant="outline" size="xs" onClick={applyFilter}>Apply</Button>
+          <Button type="button" variant="outline" size="xs" onClick={clearFilter}>Clear</Button>
         </div>
       )}
 
       <div className="kv">
         <span>Actions</span>
         <span style={{ display: 'inline-flex', gap: 6 }}>
-          {onFit && <button type="button" className="ghost small" onClick={() => onFit(body.mesh.bounds)}>Fit</button>}
-          <button
+          {onFit && <Button type="button" variant="outline" size="xs" onClick={() => onFit(body.mesh.bounds)}>Fit</Button>}
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             onClick={() => {
               setFilterMinText('');
               setFilterMaxText('');
@@ -251,7 +252,7 @@ export function PointCloudInspector({ doc, body, commit, onFit }: PointCloudInsp
             }}
           >
             Reset
-          </button>
+          </Button>
         </span>
       </div>
     </div>

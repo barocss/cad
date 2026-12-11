@@ -100,11 +100,17 @@ for (const file of tsxFiles) {
 }
 
 const MAX_RAW_SELECTS = 0;
-const MAX_INLINE_STYLES = 760;
+const MAX_RAW_BUTTONS = 340;
+const MAX_INLINE_STYLES = 755;
 
 if (rawSelects > MAX_RAW_SELECTS) {
   errors.push(
     `Raw <select> count regressed (${rawSelects} > ${MAX_RAW_SELECTS}). Use <Select> from @/components/ui/select (Radix) or <NativeSelect> from @/components/ui/native-select (see packages/barocss-studio-ui/DESIGN_SYSTEM.md).`,
+  );
+}
+if (rawButtons > MAX_RAW_BUTTONS) {
+  errors.push(
+    `Raw <button> count regressed (${rawButtons} > ${MAX_RAW_BUTTONS}). Use <Button> from @/components/ui/button or <ToolIconButton> from @/components/ui/tool-button.`,
   );
 }
 if (inlineStyles > MAX_INLINE_STYLES) {

@@ -11,6 +11,7 @@ import {
   type ProfileSimilarityMode,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface ProfileSimilarityPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -64,9 +65,9 @@ export function ProfileSimilarityPanel({ doc, onCommit }: ProfileSimilarityPanel
         <div className="card-title"><span>PROFILE SIMILARITY</span></div>
         <div className="muted small">Load the active bracket similarity fixture to run closed 2D profile retrieval and provenance-preserving part reuse.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildActiveBracketSimilarityDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildActiveBracketSimilarityDoc())}>
             Load Profile Similarity demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -199,13 +200,13 @@ export function ProfileSimilarityPanel({ doc, onCommit }: ProfileSimilarityPanel
               >
                 Inspect (Read-only)
               </button>
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 onClick={() => handleInsertCopy(m)}
               >
                 Insert Copy
-              </button>
+              </Button>
             </div>
           </div>
         ))}

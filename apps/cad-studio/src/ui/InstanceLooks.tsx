@@ -9,6 +9,7 @@ import { CONTROL, FIELD } from './panelStyles';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 // Roadmap 10 ① (#2233): the Appearance of one occurrence of a placed part. By default each body (or the whole part, when it has one)
 // shows a Colour row and a Material row; a field this occurrence overrides carries a small accent dot and a Reset, an inherited one
 // shows nothing. Visible, face colours, where each field comes from and held looks are under Details, closed. One edit is one undo step.
@@ -21,7 +22,7 @@ function Overridden({ source, label, onReset }: { source: LookSource | undefined
   if (source !== 'occurrence') return null;
   return <span className="inline-flex items-center gap-0.5">
     <i className="inline-block size-1.5 rounded-full bg-[var(--accent)]" data-overridden="true" role="img" aria-label={`${label}: this occurrence; Reset`} title="This occurrence's own: Reset puts back the definition's" />
-    {onReset && <button className="tool tiny" aria-label={`Reset ${label} to the definition`} title="Reset to the definition" onClick={onReset}><Icon name="restart_alt" small /></button>}
+    {onReset && <ToolIconButton size="tiny" aria-label={`Reset ${label} to the definition`} title="Reset to the definition" onClick={onReset}><Icon name="restart_alt" small /></ToolIconButton>}
   </span>;
 }
 
@@ -93,7 +94,7 @@ export function InstanceLooksControls({ occurrence, rows, held = [], readOnly = 
           }} />
           {held.map(h => <div key={typeof h === 'string' ? h : h.body} className="empty warn" role="alert">
             {typeof h === 'string' ? h : h.problem}
-            {typeof h !== 'string' && <button className="tool tiny" disabled={readOnly} aria-label={`Reset held appearance for ${h.body}`} title="Remove all saved appearance overrides for this body on this occurrence" onClick={() => onReset(h.body)}>Reset held appearance</button>}
+            {typeof h !== 'string' && <ToolIconButton size="tiny" disabled={readOnly} aria-label={`Reset held appearance for ${h.body}`} title="Remove all saved appearance overrides for this body on this occurrence" onClick={() => onReset(h.body)}>Reset held appearance</ToolIconButton>}
           </div>)}
         </CollapsibleContent>
       </Collapsible>

@@ -9,6 +9,7 @@ import {
   type StudioNonManifoldConfig,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface NonManifoldBooleanPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -32,9 +33,9 @@ export function NonManifoldBooleanPanel({ doc, onCommit }: NonManifoldBooleanPan
         <div className="card-title"><span>NON-MANIFOLD BOOLEAN</span></div>
         <div className="muted small">Load the Non-Manifold Boolean qualification fixture to inspect cellular/sheet-solid splitting and non-manifold audits.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildNonManifoldDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildNonManifoldDemoDoc())}>
             Load Non-Manifold demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -108,13 +109,13 @@ export function NonManifoldBooleanPanel({ doc, onCommit }: NonManifoldBooleanPan
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setAudit(runStudioNonManifoldAudit(doc))}
         >
           Run General/STEP Audit
-        </button>
+        </Button>
       </div>
 
       {audit && (

@@ -5,6 +5,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { rotateOutline } from '../sketch/rotateOutline';
 
+import { Button } from '@/components/ui/button';
 type Draft = { owner: SketchState; doc: StudioDoc; angle: string; pivot: 'first' | 'custom'; x: string; y: string };
 
 /** Explicit one-step coordinate edit. Draft numbers never enter document or solver state. */
@@ -17,8 +18,8 @@ export function SketchOutlineRotation({ sketch, doc, onApply }: {
   if (shape?.kind !== 'polygon' || !shape.closed || shape.pending || (sketch.tool !== 'select' && sketch.tool !== 'dimension')) return null;
   const draft = stored?.owner === sketch && stored.doc === doc ? stored : null;
   const begin = () => setStored({ owner: sketch, doc, angle: '90', pivot: 'first', x: String(shape.points[0]?.[0] ?? 0), y: String(shape.points[0]?.[1] ?? 0) });
-  if (!draft) return <button type="button" className="ghost" data-sketch-action onClick={begin}
-    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Rotate outline…</button>;
+  if (!draft) return <Button type="button" variant="outline" size="sm" data-sketch-action onClick={begin}
+    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Rotate outline…</Button>;
   const update = (patch: Partial<Draft>) => setStored({ ...draft, ...patch });
   const finite = (text: string) => text.trim() !== '' && Number.isFinite(Number(text));
   const pivot = draft.pivot === 'first' ? shape.points[0] : [Number(draft.x), Number(draft.y)] as [number, number];

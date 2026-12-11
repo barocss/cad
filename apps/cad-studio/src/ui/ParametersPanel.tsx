@@ -41,6 +41,7 @@ import { cadContractAttrs } from './cadContract';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 const without = <T,>(o: Record<string, T>, key: string): Record<string, T> =>
   Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 
@@ -676,9 +677,9 @@ export function ParametersPanel({
         <span className="cad-scope-row">
           PARAMETERS <InfoTip title="Using parameters" desc="Bind any feature field via ƒ in the feature editor, or reference parameters inside formulas." auditId="parameters-usage-help" />
         </span>
-        <button className="tool tiny" aria-label="Close parameters" onClick={onClose}>
+        <ToolIconButton size="tiny" aria-label="Close parameters" onClick={onClose}>
           <Icon name="close" small />
-        </button>
+        </ToolIconButton>
       </div>
 
       {hasAny && (

@@ -68,6 +68,7 @@ import { detachNodeToFixedPlane, inspectPlaneAttachment } from '@barocss/cad-mod
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 export interface InlineParameterBatchItem {
   assignments: { name: string; value: number; expr: string | null }[];
   promotions: StagedDimensionPromotion[];
@@ -374,8 +375,8 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
         <div className="small">{sharedHolePair.first.id} · Ø{Number(sharedHolePair.first.radius) * 2} through + {sharedHolePair.second.id} · Ø{Number(sharedHolePair.second.radius) * 2}, depth {String(sharedHolePair.second.depth)} mm.</div>
         <div className="small">Centre [{sharedHolePair.first.center.map(String).join(', ')}] · {sharedHolePair.first.pattern ? <>Copies {sharedHolePair.first.pattern.count} · {'step' in sharedHolePair.first.pattern ? 'Step [' + sharedHolePair.first.pattern.step.join(', ') + ']' : 'Circle centre [' + sharedHolePair.first.pattern.about.join(', ') + ']'}</> : 'One hole'}</div>
         <div className="cad-scope-row">
-          <button type="button" className="ghost" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
-            onClick={onEditSharedHoleLayout}>Edit shared layout…</button>
+          <Button type="button" variant="outline" size="sm" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
+            onClick={onEditSharedHoleLayout}>Edit shared layout…</Button>
           <InfoTip title="Shared layout" desc="One-time edit of both centres/patterns; diameters and depths stay independent." auditId="shared-hole-layout-help" />
         </div>
       </div>}
@@ -384,7 +385,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       {node?.kind === 'extrude' && node.cutDepth === 'through' && !fieldKeySet.has('cutDepthMode') && <div className="field"><span>Depth</span><span>Through all</span></div>}
       {node?.kind === 'fillet' && node.radii && <FilletEndpointNotice locations={filletEndpoints ?? {reason:'Endpoint locations are unavailable in this editing context.'}} />}
       {filletType && <FilletTypeFields type={filletType} mode={draft[index]?.kind === 'fillet' && draft[index].radii ? 'varying' : 'constant'} section={node?.kind === 'fillet' ? node.section : undefined} hideSection={fieldKeySet.has('filletSection')} hideMode={fieldKeySet.has('filletRadiusMode')} fixed />}
-      {onEditSketch && <button className="ghost" aria-label="Edit sketch" title="Reopen source sketch" onClick={() => { retireEvaluation(); onEditSketch(); }}><Icon name="draw" small /> Edit sketch</button>}
+      {onEditSketch && <Button variant="outline" size="sm" aria-label="Edit sketch" title="Reopen source sketch" onClick={() => { retireEvaluation(); onEditSketch(); }}><Icon name="draw" small /> Edit sketch</Button>}
       {insetBinding && insetTarget !== undefined && insetTargetNode && <div role="group" aria-label="Linked inset">
         <div className="field"><span>Inset source face</span><span className="break-all">{insetBinding.face}</span></div>
         <div className="field"><span>Sketch target</span><span>{featureLabel(insetTargetNode, insetTarget, nodes)} ({featureId(nodes, insetTarget)})</span></div>
@@ -392,10 +393,10 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
         {insetRelinkProblem && !draftingInsetDistance && <p className="small muted">{insetRelinkProblem}</p>}
         {onRelinkInset && <p className="small muted">Replace the source with an earlier planar face. Shape edits in Edit sketch detach the link.</p>}
       </div>}
-      {onRelinkInset && <button className="ghost" type="button" disabled={pending || changed || hasInsetDraft || onRelinkInset.reviewing}
-        onClick={event => { retireEvaluation(); onRelinkInset.start(event.currentTarget); }}>Replace inset source</button>}
-      {onDetachInset && <button className="ghost" type="button" disabled={pending || changed || incompleteInset}
-        onClick={() => { retireEvaluation(); onDetachInset(); }}>Detach inset</button>}
+      {onRelinkInset && <Button variant="outline" size="sm" type="button" disabled={pending || changed || hasInsetDraft || onRelinkInset.reviewing}
+        onClick={event => { retireEvaluation(); onRelinkInset.start(event.currentTarget); }}>Replace inset source</Button>}
+      {onDetachInset && <Button variant="outline" size="sm" type="button" disabled={pending || changed || incompleteInset}
+        onClick={() => { retireEvaluation(); onDetachInset(); }}>Detach inset</Button>}
       {insetSourceWidth !== undefined && <div className="field"><span>Source width</span><span className="num">
         <input type="number" step="any" aria-label="Source width" value={typed.sourceWidth ?? insetSourceWidth} disabled={pending}
           onChange={event => { retireEvaluation(); setTyped(values => ({ ...values, sourceWidth: event.target.value })); }} /><em>mm</em>
@@ -412,47 +413,47 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       {node?.kind === 'face-end-extrude' && <div className="field">
         <span>End face</span><span>{node.target.face}</span>
       </div>}
-      {node?.kind === 'face-end-extrude' && readFaceEndDistance && <button className="ghost" type="button" disabled={pending || readingEnd || !!node.suppressed}
-        onClick={() => void detach()}>Detach to Distance</button>}
+      {node?.kind === 'face-end-extrude' && readFaceEndDistance && <Button variant="outline" size="sm" type="button" disabled={pending || readingEnd || !!node.suppressed}
+        onClick={() => void detach()}>Detach to Distance</Button>}
       {planeAttachment && <div role="group" aria-label="Plane attachment" data-plane-attachment-status={planeAttachment.status}>
         <div className="field"><span>Plane</span><span>{planeAttachment.sourceLabel}</span></div>
         {planeAttachment.status !== 'ok' && <div className="hud-error" role="status">{planeAttachment.reason}</div>}
         <div className="row-actions">
-          {planeAttachment.canFreezeFixedPlane && <button className="ghost" type="button" data-action="use-fixed-plane" disabled={ordinaryLocked || changed}
-            onClick={() => applyFixedPlane()}>Use fixed plane</button>}
-          {planeAttachment.status !== 'ok' && !planeAttachment.canFreezeFixedPlane && <button className="ghost" type="button" data-action="rebind-xy-plane" disabled={ordinaryLocked || changed}
-            onClick={() => applyFixedPlane({ origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] })}>Use XY fixed plane</button>}
+          {planeAttachment.canFreezeFixedPlane && <Button variant="outline" size="sm" type="button" data-action="use-fixed-plane" disabled={ordinaryLocked || changed}
+            onClick={() => applyFixedPlane()}>Use fixed plane</Button>}
+          {planeAttachment.status !== 'ok' && !planeAttachment.canFreezeFixedPlane && <Button variant="outline" size="sm" type="button" data-action="rebind-xy-plane" disabled={ordinaryLocked || changed}
+            onClick={() => applyFixedPlane({ origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] })}>Use XY fixed plane</Button>}
         </div>
       </div>}
-      {savedFeatureEdit && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); savedFeatureEdit.start(); }}>{savedFeatureEdit.label}</button>}
-      {savedPathEdit && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); savedPathEdit.start(); }}>{savedPathEdit.label}</button>}
-      {savedPartialRadiusSourceEdit && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); savedPartialRadiusSourceEdit.start(); }}>{savedPartialRadiusSourceEdit.label}</button>}
-      {savedReliefShapeEdit && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); savedReliefShapeEdit.start(); }}>{savedReliefShapeEdit.label}</button>}
-      {onEditDraft && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); onEditDraft(); }}>{node?.kind === 'draft' && node.hingeEdge !== undefined ? 'Edit pivot face' : 'Edit draft'}</button>}
-      {onEditOffset && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); onEditOffset(); }}>Edit offset</button>}
-      {onReplaceAxis && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); onReplaceAxis(); }}>Replace axis</button>}
-      {onPickEndFace && <button className="ghost" type="button" disabled={pending || changed}
-        onClick={() => { retireEvaluation(); onPickEndFace(); }}>{nodes[index]?.kind === 'face-end-extrude' ? 'Change end face' : 'Set end face'}</button>}
+      {savedFeatureEdit && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); savedFeatureEdit.start(); }}>{savedFeatureEdit.label}</Button>}
+      {savedPathEdit && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); savedPathEdit.start(); }}>{savedPathEdit.label}</Button>}
+      {savedPartialRadiusSourceEdit && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); savedPartialRadiusSourceEdit.start(); }}>{savedPartialRadiusSourceEdit.label}</Button>}
+      {savedReliefShapeEdit && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); savedReliefShapeEdit.start(); }}>{savedReliefShapeEdit.label}</Button>}
+      {onEditDraft && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); onEditDraft(); }}>{node?.kind === 'draft' && node.hingeEdge !== undefined ? 'Edit pivot face' : 'Edit draft'}</Button>}
+      {onEditOffset && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); onEditOffset(); }}>Edit offset</Button>}
+      {onReplaceAxis && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); onReplaceAxis(); }}>Replace axis</Button>}
+      {onPickEndFace && <Button variant="outline" size="sm" type="button" disabled={pending || changed}
+        onClick={() => { retireEvaluation(); onPickEndFace(); }}>{nodes[index]?.kind === 'face-end-extrude' ? 'Change end face' : 'Set end face'}</Button>}
       {draftFaceReplacement && (draftFaceReplacement.view ? <>
         <div role="status" className="small break-all">{draftFaceReplacement.view.kind === 'picking'
           ? draftFaceReplacement.view.error ?? 'Select the cut face on the held Draft body. If it is hidden behind the other half, cancel, hide that half, and restart.'
           : draftFaceReplacement.view.kind === 'pending' ? 'Checking the replacement Draft preview…'
           : `Draft replacement preview: ${draftFaceReplacement.view.name}`}</div>
         <div className="row-actions">
-          <button type="button" className="primary" disabled={draftFaceReplacement.view.kind !== 'ready'}
-            onClick={() => draftFaceReplacement.apply()}>Apply face replacement</button>
-          <button type="button" className="ghost" onClick={draftFaceReplacement.repick}>Choose face again</button>
-          <button type="button" className="ghost" onClick={draftFaceReplacement.cancel}>Cancel face replacement</button>
+          <Button type="button" variant="default" size="sm" className="primary" disabled={draftFaceReplacement.view.kind !== 'ready'}
+            onClick={() => draftFaceReplacement.apply()}>Apply face replacement</Button>
+          <Button type="button" variant="outline" size="sm" onClick={draftFaceReplacement.repick}>Choose face again</Button>
+          <Button type="button" variant="outline" size="sm" onClick={draftFaceReplacement.cancel}>Cancel face replacement</Button>
         </div>
-      </> : <button type="button" className="ghost" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
-        onClick={() => { retireEvaluation(); draftFaceReplacement.start(); }}>Replace face</button>)}
+      </> : <Button type="button" variant="outline" size="sm" disabled={ordinaryLocked || changed || hasInvalidNumber || Object.keys(typed).length > 0 || !sameDraftScope}
+        onClick={() => { retireEvaluation(); draftFaceReplacement.start(); }}>Replace face</Button>)}
       {shellFaceReplacement && (shellFaceReplacement.draft ? <>
         <div role="status" className="small break-all">
           {shellFaceReplacement.draft.error
@@ -461,21 +462,21 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
               : 'Select the verified planar candidate opening face on this feature’s body.')}
         </div>
         <div className="row-actions">
-          <button type="button" className="primary" aria-label="Apply face replacement"
+          <Button type="button" variant="default" size="sm" className="primary" aria-label="Apply face replacement"
             disabled={changed || shellFaceReplacement.draft.pending || !shellFaceReplacement.draft.name}
-            onClick={shellFaceReplacement.apply}>Apply face</button>
-          <button type="button" className="ghost" aria-label="Cancel face replacement"
-            onClick={shellFaceReplacement.cancel}>Cancel</button>
+            onClick={shellFaceReplacement.apply}>Apply face</Button>
+          <Button type="button" variant="outline" size="sm" aria-label="Cancel face replacement"
+            onClick={shellFaceReplacement.cancel}>Cancel</Button>
         </div>
-      </> : <button type="button" className="ghost" disabled={ordinaryLocked || changed || hasInvalidNumber || !sameDraftScope}
-        onClick={() => { retireEvaluation(); shellFaceReplacement.start(); }}>Replace face</button>)}
+      </> : <Button type="button" variant="outline" size="sm" disabled={ordinaryLocked || changed || hasInvalidNumber || !sameDraftScope}
+        onClick={() => { retireEvaluation(); shellFaceReplacement.start(); }}>Replace face</Button>)}
       {edgeReplacement && (edgeReplacement.draft ? <>
         {edgeReplacement.group ? <div role="group" aria-label={node?.kind === 'chamfer' ? 'Chamfer edge replacements' : 'Fillet edge replacements'}>
           {edgeReplacement.group.references.map((name, slot) => <div className="row-actions" key={name}>
-            <button className="ghost" type="button" aria-pressed={edgeReplacement.group?.slot === slot}
+            <Button variant="outline" size="sm" type="button" aria-pressed={edgeReplacement.group?.slot === slot}
               disabled={edgeReplacement.draft?.pending} onClick={() => edgeReplacement.selectSlot?.(slot)}>
               {['Pick first edge', 'Pick second edge', 'Pick third edge'][slot]}
-            </button>
+            </Button>
             <span className="small break-all" role="status">{edgeReplacement.group?.picks[slot] ?? name}</span>
           </div>)}
         </div> : <span className="small break-all" role="status">{edgeReplacement.draft.name ?? 'Select an edge on the feature body.'}</span>}
@@ -486,13 +487,13 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           <div>End R{heldFinishRadiusText(node.radii.at(-1)!.radius,parameters)} → ({edgeReplacement.draft.endpoints.end.join(', ')})</div>
         </div>}
         <div className="row-actions">
-          <button className="primary" type="button" aria-label={edgeReplacement.grouped ? 'Apply edge replacements' : 'Apply edge replacement'}
+          <Button variant="default" size="sm" className="primary" type="button" aria-label={edgeReplacement.grouped ? 'Apply edge replacements' : 'Apply edge replacement'}
             disabled={changed || edgeReplacement.draft.pending || (edgeReplacement.group
               ? !edgeReplacement.group.picks.every(Boolean) : !edgeReplacement.draft.name)}
-            onClick={edgeReplacement.apply}>{edgeReplacement.grouped ? 'Apply edges' : 'Apply edge'}</button>
-          <button className="ghost" type="button" aria-label="Cancel edge replacement" onClick={edgeReplacement.cancel}>Cancel</button>
+            onClick={edgeReplacement.apply}>{edgeReplacement.grouped ? 'Apply edges' : 'Apply edge'}</Button>
+          <Button variant="outline" size="sm" type="button" aria-label="Cancel edge replacement" onClick={edgeReplacement.cancel}>Cancel</Button>
         </div>
-      </> : <button className="ghost" type="button" disabled={pending || changed || hasInvalidNumber || !sameDraftScope} onClick={() => { retireEvaluation(); edgeReplacement.start(); }}>{edgeReplacement.grouped ? 'Replace edges' : 'Replace edge'}</button>)}
+      </> : <Button variant="outline" size="sm" type="button" disabled={pending || changed || hasInvalidNumber || !sameDraftScope} onClick={() => { retireEvaluation(); edgeReplacement.start(); }}>{edgeReplacement.grouped ? 'Replace edges' : 'Replace edge'}</Button>)}
       {readingEnd && <div className="empty" role="status">Reading exact distance…</div>}
       {node?.kind === 'shaft' && node.steps.some(step => (step.grooves?.length ?? 0) > 1) && <p className="empty" role="status">Groove positions are editable only on steps with one groove. Moving multiple grooves past one another can change named references.</p>}
       {hasMissingNumber && <div className="hud-error" role="status">Enter a number for {missingNumbers.map(field => field.label).join(', ')}.</div>}
@@ -684,15 +685,15 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
               </button>
             )}
             {parsedLabel.zeroMeaning && !ordinaryLocked && !boundParamName && !isZeroAuto && (
-              <button
+              <Button
                 type="button"
-                className="ghost tiny"
+                variant="outline" size="xs"
                 title={`Reset to 0 (${parsedLabel.zeroMeaning})`}
                 aria-label={`Reset ${parsedLabel.displayLabel} to ${parsedLabel.zeroMeaning}`}
                 onClick={() => { setFieldExpr(null); changeNumber(f, '0'); }}
               >
                 {parsedLabel.zeroMeaning === 'none' ? 'None' : 'Auto'}
-              </button>
+              </Button>
             )}
             {names.length > 0 && 'bind' in f && <NativeSelect className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={boundParamName ?? ''}
               onChange={e => {
@@ -794,7 +795,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           setTyped({});
           onDiagnosticError?.(null);
         }} />}
-        {fields.length > 0 && <div className="row-actions"><button ref={applyButton} className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</button><button ref={resetButton} className="ghost" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setExprDrafts({}); setPendingParams({}); setPendingPromos([]); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</button></div>}
+        {fields.length > 0 && <div className="row-actions"><Button ref={applyButton} variant="default" size="sm" className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</Button><Button ref={resetButton} variant="outline" size="sm" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setExprDrafts({}); setPendingParams({}); setPendingPromos([]); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</Button></div>}
       </div>
     </div>
   );

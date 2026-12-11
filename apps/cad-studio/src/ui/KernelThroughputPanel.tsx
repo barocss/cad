@@ -9,6 +9,7 @@ import {
   type StudioThroughputScene,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface KernelThroughputPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function KernelThroughputPanel({ doc, onCommit }: KernelThroughputPanelPr
         <div className="card-title"><span>KERNEL THROUGHPUT</span></div>
         <div className="muted small">Load the Kernel Throughput benchmark fixture to measure high-feature evaluation speed and hole-plate scaling.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildThroughputDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildThroughputDemoDoc())}>
             Load Kernel Throughput demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -85,13 +86,13 @@ export function KernelThroughputPanel({ doc, onCommit }: KernelThroughputPanelPr
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setFull(runStudioThroughputFullSuite(doc))}
         >
           Run Full 2000-Hole Suite
-        </button>
+        </Button>
       </div>
 
       {full && p2000 && (

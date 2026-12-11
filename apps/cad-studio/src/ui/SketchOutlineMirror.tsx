@@ -5,6 +5,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { mirrorOutline } from '../sketch/mirrorOutline';
 
+import { Button } from '@/components/ui/button';
 type Draft = { owner: SketchState; doc: StudioDoc; axis: 'x' | 'y'; offset: string };
 
 /** Reflection replaces the active outline; this is deliberately not a copy/pattern. */
@@ -16,9 +17,9 @@ export function SketchOutlineMirror({ sketch, doc, onApply }: {
   const shape = sketch.shape;
   if (shape?.kind !== 'polygon' || !shape.closed || shape.pending || (sketch.tool !== 'select' && sketch.tool !== 'dimension')) return null;
   const draft = stored?.owner === sketch && stored.doc === doc ? stored : null;
-  if (!draft) return <button type="button" className="ghost" data-sketch-action
+  if (!draft) return <Button type="button" variant="outline" size="sm" data-sketch-action
     onClick={() => setStored({ owner: sketch, doc, axis: 'x', offset: '0' })}
-    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Mirror outline in place…</button>;
+    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>Mirror outline in place…</Button>;
   const update = (patch: Partial<Draft>) => setStored({ ...draft, ...patch });
   const result = draft.offset.trim() === '' || !Number.isFinite(Number(draft.offset))
     ? { error: 'Enter a finite mirror line coordinate.' }

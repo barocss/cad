@@ -33,6 +33,7 @@ import { HISTORY_CHIP_STRIDE_PX, useHorizontalVirtualWindow, VIRTUALIZATION_THRE
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 export type HistoryMenuTarget = { at: { x: number; y: number }; index: number; focus?: HTMLElement | null; opener: HTMLButtonElement };
 
 /** A busy bar's clicks stop at the bar: it stays hit-testable, so they reach neither its steps nor the viewport under it (not `inert`, which lets them through). */
@@ -358,7 +359,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
         <div className="card history-group-popover" role="dialog" aria-label="History display groups">
           <div className="history-group-popover-head">
             <span>HISTORY GROUPS (DISPLAY ONLY)</span>
-            <button type="button" className="ghost small" aria-label="Close history groups" onClick={() => setGroupPanelOpen(false)}>Close</button>
+            <Button type="button" variant="outline" size="xs" aria-label="Close history groups" onClick={() => setGroupPanelOpen(false)}>Close</Button>
           </div>
           <div className="history-group-row">
             <input
@@ -370,7 +371,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
               onChange={e => setFilterQuery(e.target.value)}
             />
             {filterQuery && (
-              <button type="button" className="ghost small" onClick={() => setFilterQuery('')}>Clear</button>
+              <Button type="button" variant="outline" size="xs" onClick={() => setFilterQuery('')}>Clear</Button>
             )}
           </div>
           {visibleNodeIndices.length > 0 && (
@@ -405,7 +406,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
                   <option key={idx} value={idx}>{`${pos + 1}. ${featureLabel(doc.nodes[idx], idx, doc.nodes)}`}</option>
                 ))}
               </NativeSelect>
-              <button type="button" className="ghost small" onClick={handleCreateGroup}>Add Group</button>
+              <Button type="button" variant="outline" size="xs" onClick={handleCreateGroup}>Add Group</Button>
             </div>
           )}
           {groups.length > 0 && (
@@ -414,30 +415,30 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
                 <div key={g.id} className="history-group-list-row">
                   <span className="history-group-list-name">{g.name} ({g.featureIds.length})</span>
                   <div className="history-group-list-actions">
-                    <button
+                    <Button
                       type="button"
-                      className="ghost small"
+                      variant="outline" size="xs"
                       onClick={() => setGroups(prev => toggleHistoryDisplayGroupCollapsed(prev, g.id))}
                     >
                       {g.collapsed ? 'Expand' : 'Collapse'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="ghost small"
+                      variant="outline" size="xs"
                       onClick={() => { setRenamingGroupId(g.id); setRenameDraft(g.name); }}
                     >
                       Rename
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="ghost small"
+                      variant="outline" size="xs"
                       onClick={() => {
                         setGroups(prev => ungroupHistoryDisplayGroup(prev, g.id));
                         setGroupNotice(`Ungrouped "${g.name}" (features unchanged).`);
                       }}
                     >
                       Ungroup
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -448,14 +449,14 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
               <div className="muted">Jump to held / suppressed step:</div>
               <div className="history-group-issue-pills">
                 {projected.issueTargets.map(target => (
-                  <button
+                  <Button
                     key={target.featureId}
                     type="button"
-                    className="ghost small"
+                    variant="outline" size="xs"
                     onClick={() => jumpToFeature(target.index)}
                   >
                     {`${target.label} (${target.reason}${target.groupName ? ` · ${target.groupName}` : ''})`}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>

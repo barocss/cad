@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 type Choice = 'bought' | 'made' | 'default';
 const valueOf = (c: Choice) => c === 'bought' ? true : c === 'made' ? false : null;
 const fmt = (x: number) => `${+x.toFixed(1)}`;
@@ -66,7 +67,7 @@ export function BomPanel({ doc, name, evaluate, onCommit, onError, onClose }: {
       <option value="bought">bought</option><option value="made">made</option><option value="default">default</option></NativeSelect>);
   const csv = () => { if (data && current.current === key) downloadBytes(new TextEncoder().encode(purchaseCsv(data, withMade)), `${name} purchase list.csv`, 'text/csv'); };
   return <aside className="card props bom-panel" aria-label="BOM panel">
-    <div className="card-title">BILL OF MATERIALS <button className="tool tiny" aria-label="Close BOM" onClick={onClose}><Icon name="close" small /></button></div>
+    <div className="card-title">BILL OF MATERIALS <ToolIconButton size="tiny" aria-label="Close BOM" onClick={onClose}><Icon name="close" small /></ToolIconButton></div>
     {!data && error === null && <div className="empty" role="status">Working out the BOM…</div>}
     {error !== null && <div className="empty warn" role="alert">Could not work out the BOM: {error}</div>}
     {!data && <div className="row-actions"><Button variant="ghost" aria-label="Export purchase list" disabled>Export purchase list</Button></div>}

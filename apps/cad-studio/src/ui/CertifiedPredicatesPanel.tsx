@@ -9,6 +9,7 @@ import {
   type StudioCertifiedPredPolicyProbeResult,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface CertifiedPredicatesPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function CertifiedPredicatesPanel({ doc, onCommit }: CertifiedPredicatesP
         <div className="card-title"><span>CERTIFIED PREDICATES</span></div>
         <div className="muted small">Load the Certified Predicates fixture to inspect exact geometric predicates and tolerance policy probes.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildCertifiedPredDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildCertifiedPredDemoDoc())}>
             Load Certified Predicates demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -114,13 +115,13 @@ export function CertifiedPredicatesPanel({ doc, onCommit }: CertifiedPredicatesP
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setAudit(runStudioCertifiedPredPolicyAudit(doc))}
         >
           Test Refuse &amp; Ledger Audit
-        </button>
+        </Button>
       </div>
 
       {audit && (

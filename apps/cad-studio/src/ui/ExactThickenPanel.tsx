@@ -9,6 +9,7 @@ import {
   type StudioExactThickenRefusalAudit,
 } from '@barocss/cad-model/app';
 
+import { Button } from '@/components/ui/button';
 interface ExactThickenPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -31,9 +32,9 @@ export function ExactThickenPanel({ doc, onCommit }: ExactThickenPanelProps) {
         <div className="card-title"><span>EXACT THICKEN</span></div>
         <div className="muted small">Load the Exact Thicken fixture to verify analytical offset-surface thickening and fold-refusal audits.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildExactThickenDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildExactThickenDemoDoc())}>
             Load Exact Thicken demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -100,13 +101,13 @@ export function ExactThickenPanel({ doc, onCommit }: ExactThickenPanelProps) {
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           onClick={() => setFoldAudit(runStudioOffsetFoldAudit(doc))}
         >
           Test OFFSET_FOLDS Refusals
-        </button>
+        </Button>
       </div>
 
       {foldAudit && (

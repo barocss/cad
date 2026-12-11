@@ -10,6 +10,7 @@ import {
 } from '@barocss/cad-model/sketch';
 import { buildRigidBlockDemoDoc } from '../app/kernelLabDemos';
 
+import { Button } from '@/components/ui/button';
 export interface RigidBlockPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -29,9 +30,9 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
         <div className="card-title"><span>RIGID SKETCH BLOCKS</span></div>
         <div className="muted small">Load the 3-hole bolt-triad plate fixture to preview and apply rigid-body sketch block transforms.</div>
         <div style={{ marginTop: 6 }}>
-          <button type="button" className="ghost small" onClick={() => onCommit(buildRigidBlockDemoDoc())}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onCommit(buildRigidBlockDemoDoc())}>
             Load Rigid Block demo
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -124,9 +125,9 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
             )}
 
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 onClick={() => {
                   const res = previewRigidBlockTransform(doc, sketchNodeIndex, block.blockId, parseReq());
                   setPreview({ blockId: block.blockId, result: res });
@@ -134,19 +135,19 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
                 }}
               >
                 Preview
-              </button>
+              </Button>
               {activePreview && (
-                <button
+                <Button
                   type="button"
-                  className="ghost small"
+                  variant="outline" size="xs"
                   onClick={() => { setPreview(null); setStatus('Preview cancelled (document unchanged).'); }}
                 >
                   Cancel
-                </button>
+                </Button>
               )}
-              <button
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 onClick={() => {
                   const res = applyRigidBlockTransform(doc, sketchNodeIndex, block.blockId, parseReq());
                   if (!res.ok) {
@@ -159,10 +160,10 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
                 }}
               >
                 Apply
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="ghost small"
+                variant="outline" size="xs"
                 onClick={() => {
                   const res = ungroupSketchRigidBlock(doc, sketchNodeIndex, block.blockId);
                   if (!res.ok) {
@@ -175,7 +176,7 @@ export function RigidBlockPanel({ doc, onCommit }: RigidBlockPanelProps) {
                 }}
               >
                 Ungroup
-              </button>
+              </Button>
             </div>
           </div>
         );

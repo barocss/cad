@@ -8,6 +8,7 @@ import type { DrawingReferenceLabel } from './DrawingWorkspace';
 import { AuditDisclosure } from './AuditDisclosure';
 import { cadContractAttrs } from './cadContract';
 
+import { Button } from '@/components/ui/button';
 interface ReferenceDecisionsProps {
   doc: StudioDoc;
   referenceLabels: readonly DrawingReferenceLabel[];
@@ -47,15 +48,15 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
       return <div key={'m' + m.index} role="group" aria-label={caption} style={referenceRowStyle}>
       <p style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{caption}<br /><span className="muted">{affected > 0 && `${affected} affected dimension(s) · `}Matched again</span></p>
       <div style={referenceActionsStyle}>
-      {referenceDimension(m.where) && <button className="ghost small" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(m.where)}>Show dimension</button>}
-      {m.edge && <button className="ghost small" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(m.where, { edge: m.now, inModel: true })}>Preview in model</button>}
-      <button className="ghost small" style={referenceButtonStyle} data-reference-next aria-label={m.node === null ? undefined : `Confirm reference for ${caption}`} onClick={event => void choose(event, m.index)}>Confirm reference</button>
-      <button className="ghost small" style={referenceButtonStyle} onClick={() => void showRefChoices(m.index)}>Show alternatives</button>
+      {referenceDimension(m.where) && <Button variant="outline" size="xs" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(m.where)}>Show dimension</Button>}
+      {m.edge && <Button variant="outline" size="xs" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(m.where, { edge: m.now, inModel: true })}>Preview in model</Button>}
+      <Button variant="outline" size="xs" style={referenceButtonStyle} data-reference-next aria-label={m.node === null ? undefined : `Confirm reference for ${caption}`} onClick={event => void choose(event, m.index)}>Confirm reference</Button>
+      <Button variant="outline" size="xs" style={referenceButtonStyle} onClick={() => void showRefChoices(m.index)}>Show alternatives</Button>
       </div>
       {refChoices?.index === m.index && refChoices.names.filter(n => n !== m.now).map((n, i) => <div key={n} style={referenceActionsStyle}>
         <span>Candidate {i + 1} </span>
-        <button className="ghost small" style={referenceButtonStyle} onClick={() => previewReference(m.where, { edge: n, candidateNumber: i + 1 })}>Preview candidate {i + 1}</button>
-        <button className="ghost small" style={referenceButtonStyle} onClick={event => void choose(event, m.index, n)}>Use candidate {i + 1}</button>
+        <Button variant="outline" size="xs" style={referenceButtonStyle} onClick={() => previewReference(m.where, { edge: n, candidateNumber: i + 1 })}>Preview candidate {i + 1}</Button>
+        <Button variant="outline" size="xs" style={referenceButtonStyle} onClick={event => void choose(event, m.index, n)}>Use candidate {i + 1}</Button>
       </div>)}
       <AuditDisclosure auditId={`ref-mark-${m.index}`} kind="provenance" summary="Technical details">
         <div className="cad-audit-item" style={{ overflowWrap: 'anywhere' }}>{m.where}: {m.was} → {m.now}{refChoices?.index === m.index && refChoices.names.filter(n => n !== m.now).map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div>
@@ -68,17 +69,17 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
       return <div key={'p' + p.index} role="group" aria-label={caption} style={referenceRowStyle}>
       <p style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{caption}<br /><span className="muted">{affected > 0 && `${affected} affected dimension(s) · `}{p.candidates.length ? 'Choose a reference' : p.reason === 'ambiguous-fillet-endpoints' ? 'Fillet endpoints cannot be matched' : p.reason === 'ambiguous-split-cap' ? 'Reference ambiguous' : 'Reference missing'}{p.node !== null ? ' · Feature held' : ''}</span></p>
       <div style={referenceActionsStyle}>
-      {drawing && <button className="ghost small" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(p.where)}>Show dimension</button>}
+      {drawing && <Button variant="outline" size="xs" style={referenceButtonStyle} data-reference-next onClick={() => previewReference(p.where)}>Show dimension</Button>}
       </div>
       {p.candidates.map((n, i) => <div key={n} style={referenceActionsStyle}>
         <span>Candidate {i + 1} </span>
-        <button className="ghost small" style={referenceButtonStyle} data-reference-next
+        <Button variant="outline" size="xs" style={referenceButtonStyle} data-reference-next
           aria-label={p.node === null ? undefined : `Preview candidate ${i + 1} for ${caption} in model`}
-          onClick={() => previewReference(p.where, { edge: n, candidateNumber: i + 1, inModel: !drawing, ...(shell ? { shellCandidate: { problem: p, name: n } } : {}) })}>Preview candidate {i + 1}</button>
-        {drawing && <button className="ghost small" style={referenceButtonStyle} onClick={() => previewReference(p.where, { edge: n, inModel: true })}>Preview in model</button>}
-        <button className="ghost small" style={referenceButtonStyle}
+          onClick={() => previewReference(p.where, { edge: n, candidateNumber: i + 1, inModel: !drawing, ...(shell ? { shellCandidate: { problem: p, name: n } } : {}) })}>Preview candidate {i + 1}</Button>
+        {drawing && <Button variant="outline" size="xs" style={referenceButtonStyle} onClick={() => previewReference(p.where, { edge: n, inModel: true })}>Preview in model</Button>}
+        <Button variant="outline" size="xs" style={referenceButtonStyle}
           aria-label={p.node === null ? undefined : `Use candidate ${i + 1} for ${caption}`}
-          onClick={event => void choose(event, p.index, n)}>Use candidate {i + 1}</button>
+          onClick={event => void choose(event, p.index, n)}>Use candidate {i + 1}</Button>
       </div>)}
       <AuditDisclosure auditId={`ref-problem-${p.index}`} kind="provenance" summary="Technical details">
         <div className="cad-audit-item" style={{ overflowWrap: 'anywhere' }}>{p.where}: {p.name}{p.candidates.map((n, i) => <div key={n}>Candidate {i + 1}: {n}</div>)}</div>

@@ -5,6 +5,7 @@ import type { Evaluate } from '@barocss/cad-model/chat/tools';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { missingFaceDiagnosis, type FaceDiagnosisSelection } from '../chat/faceDiagnosis';
 
+import { Button } from '@/components/ui/button';
 type Report = Awaited<ReturnType<typeof requirementEvidenceOf>>;
 type Scope = { doc: StudioDoc; part: string; evaluate: Evaluate };
 export type AttachFaceDiagnosis = (selection: FaceDiagnosisSelection) => void;
@@ -46,7 +47,7 @@ export function NestedRequirementReadout({ doc, part, evaluate, onAttachFaceDiag
           <div className="muted">{requirement.source}</div>
           {measured !== undefined && <div>{measured} <span className="muted">(want {expectedOf(requirement.check)})</span></div>}
           {why && <div className="muted">{why}</div>}
-          {diagnosis && <button type="button" className="ghost small" onClick={() => onAttachFaceDiagnosis?.(diagnosis)}>Attach face diagnosis to chat</button>}
+          {diagnosis && <Button type="button" variant="outline" size="xs" onClick={() => onAttachFaceDiagnosis?.(diagnosis)}>Attach face diagnosis to chat</Button>}
         </div>;
       })}
   </section>;

@@ -7,6 +7,7 @@ import type { ModelExportController } from './useModelExports';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 const bodyCount = (count: number, label: string) => `${count} ${label} ${count === 1 ? 'body' : 'bodies'}`;
 const roleLabels: Record<StepFaceAssociation['role'], string> = {
   'x-min': '−X side', 'x-max': '+X side', 'y-min': '−Y side', 'y-max': '+Y side',
@@ -43,8 +44,8 @@ function EditableStepCopyPanel({ controller, preview }: { controller: ModelExpor
         </label>}
       </>}
       <div className="row-actions">
-        <button type="submit" className="primary" disabled={preview.stage !== 'ready'}>Save copy</button>
-        <button type="button" className="ghost" onClick={clearStepAsk}>Cancel</button>
+        <Button type="submit" variant="default" size="sm" className="primary" disabled={preview.stage !== 'ready'}>Save copy</Button>
+        <Button type="button" variant="outline" size="sm" onClick={clearStepAsk}>Cancel</Button>
       </div>
     </form>
   </section>;
@@ -67,7 +68,7 @@ export function StepExportPanel({ controller }: { controller: ModelExportControl
     ...(step.hasMeshes ? ['mesh-bodies'] : []),
   ];
   return <section className="card" aria-label="STEP export" {...cadContractAttrs({ status: step.stage === 'ready' ? 'ready' : step.stage === 'error' ? 'invalid' : 'busy', scope: step.rootScope, compatIds })} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); clearStepAsk(); } }}>
-    <div className="card-title">STEP EXPORT {step.stage === 'ready' && <span className="muted">{step.profile}</span>} <button className="ghost small" aria-label="Close STEP export" onClick={clearStepAsk}>Close</button></div>
+    <div className="card-title">STEP EXPORT {step.stage === 'ready' && <span className="muted">{step.profile}</span>} <Button variant="outline" size="xs" aria-label="Close STEP export" onClick={clearStepAsk}>Close</Button></div>
     <div className="kv"><span>File</span><b>{step.name}.step</b></div>
     <div className="kv"><span>Units</span><b>mm · embedded (ISO 10303-21)</b></div>
     <label className="kv"><span>Root bodies</span><NativeSelect aria-label="STEP root body scope" value={step.rootScope} onChange={e => void exportStepFile(step.meshes, e.target.value as typeof step.rootScope)}>
@@ -102,6 +103,6 @@ export function StepExportPanel({ controller }: { controller: ModelExportControl
         <p className="cad-audit-item" aria-label="STEP continuity inspection">{stepContinuityNotice}</p>
       </AuditDisclosure>
     </>}
-    <div className="row-actions"><button className="primary" disabled={step.stage !== 'ready'} onClick={downloadStep}>Export</button><button className="ghost" onClick={clearStepAsk}>Cancel</button></div>
+    <div className="row-actions"><Button variant="default" size="sm" className="primary" disabled={step.stage !== 'ready'} onClick={downloadStep}>Export</Button><Button variant="outline" size="sm" onClick={clearStepAsk}>Cancel</Button></div>
   </section>;
 }

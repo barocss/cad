@@ -27,6 +27,7 @@ import { emptySel, PALETTE_EXTRA } from '../studioConstants';
 import { shouldShow3dStageChrome, shouldShowContextualActionChips } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
+import { Button } from '@/components/ui/button';
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
 const CutListModal = lazy(() => import('../../ui/CutListDialog').then(m => ({ default: m.CutListModal })));
 const DeleteDependentsDialog = lazy(() => import('../../ui/DeleteDependentsDialog').then(m => ({ default: m.DeleteDependentsDialog })));
@@ -262,7 +263,7 @@ export function StudioStageOverlays({
           <div className="card work-bar" role="status" aria-label="Working">
             <span className="mono">Working… {stage}{pct !== null ? ` (${pct}%)` : ''}</span>
             <progress className="work-progress" max={100} value={pct ?? undefined} aria-label="Operation progress" />
-            <button className="ghost small" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</button>
+            <Button variant="outline" size="xs" aria-label="Cancel the computation" title="Stop it: nothing changes" onClick={stopStage}>Cancel</Button>
           </div>
         );
       })() : busy && slow && (() => {
@@ -271,7 +272,7 @@ export function StudioStageOverlays({
           <div className="card work-bar" role="status" aria-label="Working">
             <span className="mono">Working…{evalProgress?.stage ? ` ${evalProgress.stage}` : ''}{pct !== null ? ` (${pct}%)` : ''}</span>
             <progress className="work-progress" max={100} value={pct ?? undefined} aria-label="Operation progress" />
-            <button className="ghost small" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</button>
+            <Button variant="outline" size="xs" aria-label="Cancel the computation" title="Stop this computation and take the change back" onClick={cancelWork}>Cancel</Button>
           </div>
         );
       })()}

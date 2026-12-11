@@ -7,6 +7,7 @@ import { FIELD } from './panelStyles';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 // Roadmap 10 ⑤ (#2180): the Assembly cut's HUD — a hole or pocket across placed parts, in the assembly's frame. The primary fields are
 // the profile and its size, the centre, the direction, the depth and the parts; the name is under Details, closed. The viewport shows
 // the cut parts as the draft would leave them; Apply is one undo step.
@@ -48,7 +49,7 @@ export function AssemblyCutHud({ draft, instances, problem, onChange, onAddSelec
             <Button variant="ghost" title="Add the parts selected in the Browser or the view" onClick={onAddSelected}>Add selected</Button></div>
           <div className="flex flex-wrap gap-1">
             {draft.targets.length ? draft.targets.map(id => <span key={id} className="inline-flex items-center gap-0.5 rounded-full border border-border px-1.5 py-px text-[11px]" data-target={id}>
-              {nameOf(id)}<button className="tool tiny" aria-label={`Do not cut ${nameOf(id)}`} onClick={() => set('targets', draft.targets.filter(t => t !== id))}><Icon name="close" small /></button></span>)
+              {nameOf(id)}<ToolIconButton size="tiny" aria-label={`Do not cut ${nameOf(id)}`} onClick={() => set('targets', draft.targets.filter(t => t !== id))}><Icon name="close" small /></ToolIconButton></span>)
               : <span className="text-[11px] text-muted-foreground">None: select a part in the Browser or view, then Add selected.</span>}
           </div>
         </div>

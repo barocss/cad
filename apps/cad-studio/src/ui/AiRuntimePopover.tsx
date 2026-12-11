@@ -17,6 +17,7 @@ import './quickstart.css';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface AiRuntimePopoverProps {
   settings: StoredAiRuntimeSettings;
   resolved: ResolvedAiRuntime;
@@ -134,9 +135,9 @@ export function AiRuntimePopover({
               <div className="ai-runtime-title">AI Runtime</div>
               <div className="muted small">{resolved.label}{resolved.model ? ` · ${resolved.model}` : ''}</div>
             </div>
-            <button type="button" className="tool tiny" aria-label="Close AI runtime settings" onClick={() => setOpen(false)}>
+            <ToolIconButton type="button" size="tiny" aria-label="Close AI runtime settings" onClick={() => setOpen(false)}>
               <Icon name="close" small />
-            </button>
+            </ToolIconButton>
           </div>
 
           <div className="ai-runtime-modes" role="radiogroup" aria-label="AI Runtime mode">

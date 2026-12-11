@@ -6,6 +6,7 @@ import { Icon, Kbd } from './atoms';
 import { ProposalDrawingCallouts } from './ProposalDrawingCallouts';
 import { computeProposalDelta } from './proposalDelta';
 
+import { Button } from '@/components/ui/button';
 export type FloatingProposalController = Pick<
   ReturnType<typeof useProposalPreview>,
   | 'ghost'
@@ -319,14 +320,14 @@ export function FloatingProposalBar({
         </button>
 
         {screwChangesAvailable && (
-          <button
+          <Button
             type="button"
-            className="ghost small"
+            variant="outline" size="xs"
             aria-label={ghost.changesShown ? 'Show shape' : 'Show changes'}
             onClick={toggleScrewChanges}
           >
             {ghost.changesShown ? 'Shape' : 'Changes'}
-          </button>
+          </Button>
         )}
 
         {canSelectParts && (
@@ -377,35 +378,35 @@ export function FloatingProposalBar({
 
         <span className="floating-proposal-sep" aria-hidden="true" />
 
-        <button
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           disabled={proposalBusy || stale}
           onClick={() => void showProposal(proposal)}
         >
           Hide
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="ghost small"
+          variant="outline" size="xs"
           disabled={proposalBusy}
           onClick={() => rejectIt(proposal)}
         >
           Reject
-        </button>
+        </Button>
 
         {stale && proposal.follow_up_repair ? (
           <span className="muted floating-proposal-note">Attach saved follow-up to recheck.</span>
         ) : stale ? (
-          <button
+          <Button
             type="button"
-            className="primary small"
+            variant="default" size="xs" className="primary"
             disabled={proposalBusy || reviewBlocked}
             aria-describedby={blockedId}
             onClick={() => void rebaseIt(proposal)}
           >
             Rebase &amp; preview
-          </button>
+          </Button>
         ) : (
           <button
             type="button"

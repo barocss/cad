@@ -50,6 +50,7 @@ import './chat.css';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface ChatOutboxMessage {
   id: number;
   text: string;
@@ -490,7 +491,7 @@ export function ChatPanel(props: ChatPanelProps) {
           </div>
         )}
       </div>
-      {!!rowFiles.length && <div className="chat-thumbs pending" aria-label="Attached row files">{rowFiles.map((file, index) => <span key={index}>{file.name}<button type="button" className="tool tiny" aria-label={`Remove row file ${index + 1}`} onClick={() => setRowFiles(list => list.filter((_, k) => k !== index))}><Icon name="close" small /></button></span>)}</div>}
+      {!!rowFiles.length && <div className="chat-thumbs pending" aria-label="Attached row files">{rowFiles.map((file, index) => <span key={index}>{file.name}<ToolIconButton type="button" size="tiny" aria-label={`Remove row file ${index + 1}`} onClick={() => setRowFiles(list => list.filter((_, k) => k !== index))}><Icon name="close" small /></ToolIconButton></span>)}</div>}
       {!!images.length && <div className="chat-thumbs pending" aria-label="Attached images">{images.map((img, k) => <span key={k} className="chat-thumb">
         <img src={imageUrl(img)} alt={img.name} title={`${img.name} · ${img.width}×${img.height}`} />
         <button type="button" aria-label={`Remove ${img.name}`} onClick={() => setImages(list => list.filter((_, j) => j !== k))}><Icon name="close" small /></button></span>)}</div>}
@@ -807,50 +808,50 @@ function TaskRunActions({ plan, initialRun, actions, blocked, statuses, repair =
         const requested = target.heightMm ?? target.widthMm ?? target.depthMm ?? target.diameterMm;
         return <li key={target.id}>{target.id} · {label}{current} → {requested} mm</li>;
       })}</ul>
-      {(!plan.replaces || result?.replacement) && <button className="ghost" type="button" disabled={blocked || startBlocked} onClick={() => void actions.export(plan)}>Export task run</button>}
-      {isLocalTaskRunHost(window.location.hostname) && <button className="ghost" type="button" disabled={disabled || startBlocked} onClick={() => void start()}>{working === 'start' ? 'Starting local run…' : plan.replaces ? 'Start replacement' : repair ? 'Start repair' : 'Start local run'}</button>}
+      {(!plan.replaces || result?.replacement) && <Button variant="outline" size="sm" type="button" disabled={blocked || startBlocked} onClick={() => void actions.export(plan)}>Export task run</Button>}
+      {isLocalTaskRunHost(window.location.hostname) && <Button variant="outline" size="sm" type="button" disabled={disabled || startBlocked} onClick={() => void start()}>{working === 'start' ? 'Starting local run…' : plan.replaces ? 'Start replacement' : repair ? 'Start repair' : 'Start local run'}</Button>}
     </>}
     {startBlocked && !result && <div role="status">Check the saved working model and prepare the repair again.</div>}
     {error && <div role="status">{error}</div>}
     {result && <div role="status">
       <span>{(initialRun ? 'Reopened local run' : result.reused ? 'Existing local run' : 'Local run started') + ' · ' + result.phase}</span>
-      <button className="ghost" type="button" aria-label="Refresh local run status" disabled={refreshDisabled} onClick={() => void refresh(true)}>
+      <Button variant="outline" size="sm" type="button" aria-label="Refresh local run status" disabled={refreshDisabled} onClick={() => void refresh(true)}>
         {refreshPending ? 'Refreshing…' : 'Refresh status'}
-      </button>
-      {(showStop || stopping) && <button className="ghost" type="button" disabled={stopDisabled} onClick={() => void stop()}>
+      </Button>
+      {(showStop || stopping) && <Button variant="outline" size="sm" type="button" disabled={stopDisabled} onClick={() => void stop()}>
         {stopping ? 'Stopping…' : 'Stop local run'}
-      </button>}
-      {initialRun && <button className="ghost" type="button" aria-label="Open run baseline"
+      </Button>}
+      {initialRun && <Button variant="outline" size="sm" type="button" aria-label="Open run baseline"
         disabled={disabled || actions.modelViewBlocked} onClick={() => void openRunFile('baseline')}>
         {working === 'baseline' ? 'Verifying baseline…' : 'Open run baseline'}
-      </button>}
-      {result.checkpoint && <button className="ghost" type="button" aria-label="Open approved checkpoint"
+      </Button>}
+      {result.checkpoint && <Button variant="outline" size="sm" type="button" aria-label="Open approved checkpoint"
         disabled={disabled || actions.modelViewBlocked} onClick={() => void openRunFile('checkpoint')}>
         {working === 'checkpoint' ? 'Verifying checkpoint…' : 'Open approved checkpoint'}
-      </button>}
-      {result.tasks.length === 2 && result.tasks.every(task => task.review) && <button className="ghost" type="button"
-        disabled={disabled || actions.modelViewBlocked} onClick={() => void review(result.tasks[0], result.tasks[1])}>Review both candidates</button>}
+      </Button>}
+      {result.tasks.length === 2 && result.tasks.every(task => task.review) && <Button variant="outline" size="sm" type="button"
+        disabled={disabled || actions.modelViewBlocked} onClick={() => void review(result.tasks[0], result.tasks[1])}>Review both candidates</Button>}
       <ul>{result.tasks.map(task => <li key={task.id}><span>{task.id + ' · ' + task.phase.replaceAll('-', ' ') + (task.reason ? ' · ' + task.reason : '')}</span>
-        {task.review && <button className="ghost" type="button" aria-label={`Review candidate ${task.id}`}
+        {task.review && <Button variant="outline" size="sm" type="button" aria-label={`Review candidate ${task.id}`}
           disabled={disabled || actions.modelViewBlocked}
           title={actions.modelViewBlocked ? 'Return to the current model view to review the candidate.' : undefined}
-          onClick={() => void review(task)}>{typeof working === 'object' && working.taskId === task.id && working.action === 'review' ? 'Checking…' : 'Review'}</button>}
-        {task.rebuild && <button className="ghost" type="button" aria-label={`Rebuild candidate ${task.id}`}
+          onClick={() => void review(task)}>{typeof working === 'object' && working.taskId === task.id && working.action === 'review' ? 'Checking…' : 'Review'}</Button>}
+        {task.rebuild && <Button variant="outline" size="sm" type="button" aria-label={`Rebuild candidate ${task.id}`}
           disabled={disabled} onClick={() => void rebuild(task)}>
           {typeof working === 'object' && working.taskId === task.id && working.action === 'rebuild' ? 'Rebuilding…' : 'Rebuild'}
-        </button>}
-        {task.replan && <button className="ghost" type="button" aria-label={`Prepare replacement for ${task.id}`}
+        </Button>}
+        {task.replan && <Button variant="outline" size="sm" type="button" aria-label={`Prepare replacement for ${task.id}`}
           disabled={disabled} onClick={() => void replan(task)}>
           {typeof working === 'object' && working.taskId === task.id && working.action === 'replan' ? 'Preparing…' : 'Prepare replacement'}
-        </button>}
+        </Button>}
         {task.nativeFailure && <details>
           <summary>{task.nativeFailure.verdict === 'fail' ? 'Failed native check' : 'Unresolved native check'} · {task.nativeFailure.code}</summary>
           <div>{task.nativeFailure.message}</div>
           <div>{task.nativeFailure.occurrence} / {task.nativeFailure.feature} · {task.nativeFailure.gate} · Attempt {task.nativeFailure.attemptId}</div>
           <div>Checked model revision <code>{task.nativeFailure.baselineDigest}</code></div>
-          {statuses.selectFinding && <button className="ghost" type="button" disabled={disabled} aria-label={'Use failed check for ' + task.id + ' in chat'}
+          {statuses.selectFinding && <Button variant="outline" size="sm" type="button" disabled={disabled} aria-label={'Use failed check for ' + task.id + ' in chat'}
             onClick={() => statuses.selectFinding?.({ runKey: result.runKey, runId: result.runId, taskId: task.id,
-              attemptId: task.nativeFailure!.attemptId, baselineDigest: task.nativeFailure!.baselineDigest })}>Use in chat</button>}
+              attemptId: task.nativeFailure!.attemptId, baselineDigest: task.nativeFailure!.baselineDigest })}>Use in chat</Button>}
         </details>}
       </li>)}</ul>
       {result.replacement && <details>

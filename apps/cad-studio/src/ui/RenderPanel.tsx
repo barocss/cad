@@ -14,6 +14,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { StatusBanner } from '@/components/ui/panel';
 import { Textarea } from '@/components/ui/textarea';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 /** Validate the complete candidate before the document's undoable render change. */
 export function changeRenderLights(render: RenderSettings, lights: readonly RenderLight[], onChange: (next: RenderSettings) => void): void {
   validateRenderShadowLights(lights);
@@ -529,10 +530,10 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, inherite
       <div className="card-title">RENDER
         <span className="flex items-center gap-1">
           {shots && <>
-            <button type="button" className="tool tiny" aria-label="Save render shot" title="Capture shot into session history" disabled={!available || !geometryReady || shots.capturing || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void saveTraceShot(false); else shots.onCapture(); }}><Icon name="add_to_photos" small /></button>
+            <ToolIconButton type="button" size="tiny" aria-label="Save render shot" title="Capture shot into session history" disabled={!available || !geometryReady || shots.capturing || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void saveTraceShot(false); else shots.onCapture(); }}><Icon name="add_to_photos" small /></ToolIconButton>
             <button type="button" className={'tool tiny' + (shots.compareActive ? ' on' : '')} aria-label="Toggle render compare" aria-pressed={shots.compareActive} title="Compare shots with wipe slider" disabled={shots.count === 0 && !shots.compareActive} onClick={shots.onToggleCompare}><Icon name="compare" small /></button>
           </>}
-          <button className="tool tiny" aria-label="Export image" title={`Export the view as ${imageName}`} aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void exportStill(); else { onExport(); showExportNotice(`Saved ${imageName}`); } }}><Icon name="photo_camera" small /></button>
+          <ToolIconButton size="tiny" aria-label="Export image" title={`Export the view as ${imageName}`} aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void exportStill(); else { onExport(); showExportNotice(`Saved ${imageName}`); } }}><Icon name="photo_camera" small /></ToolIconButton>
         </span>
       </div>
       {exportNotice && <StatusBanner tone="ok" data-render-export-status>{exportNotice}</StatusBanner>}

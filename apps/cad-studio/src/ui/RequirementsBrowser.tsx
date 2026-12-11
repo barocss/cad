@@ -8,6 +8,7 @@ import { expectedOf } from '@barocss/cad-model/chat';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { useOptionalViewportSelector } from '../state/store';
 import { Icon } from './atoms';
+import { Button } from '@/components/ui/button';
 type RequirementReport = { summary: { pass: number; fail: number; unknown: number }; outcomes: Record<string, Outcome> };
 interface RequirementsBrowserProps {
   doc: StudioDoc;
@@ -53,7 +54,7 @@ export function RequirementsBrowser({ doc, bodies, spec, specRunning, specStale,
             {editable && <span className="req-edit"><span className="muted">{q.basis}</span>
               <input aria-label={`${q.id} value`} type="number" step="any" defaultValue={'kind' in q.check ? (q.check.minMarginMm ?? 0) : (q.check.value ?? q.check.max ?? q.check.min)}
                 onKeyDown={e => { if (e.key === 'Enter') setRequirement(q.id, Number(e.currentTarget.value)); e.stopPropagation(); }} />
-              <button className="ghost small" aria-label={`Confirm ${q.id}`} onClick={e => { const v = (e.currentTarget.previousSibling as HTMLInputElement).value; setRequirement(q.id, Number(v)); }}>Confirm</button></span>}
+              <Button variant="outline" size="xs" aria-label={`Confirm ${q.id}`} onClick={e => { const v = (e.currentTarget.previousSibling as HTMLInputElement).value; setRequirement(q.id, Number(v)); }}>Confirm</Button></span>}
           </div>;
         })}</>}
   </>;

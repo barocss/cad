@@ -54,7 +54,7 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
   return (
     <aside className="card props direct-panel" aria-label="Direct geometry">
       <div className="card-title">{one ? (g?.kind === 'surface' ? 'SURFACE' : 'CURVE') : `${objs.length} OBJECTS`}
-        <button className="ghost tiny" onClick={() => onHide(selected)}>Hide</button></div>
+        <Button variant="outline" size="xs" onClick={() => onHide(selected)}>Hide</Button></div>
       {one ? <Rename key={one.id} direct={direct} id={one.id} name={one.name} onRename={n => run(() => directOps.rename(direct, one.id, n))} />
         : objs.map(o => <div key={o.id} className="kv">Name <b>{o.name}</b></div>)}
       {one && g?.kind === 'curve' && children}

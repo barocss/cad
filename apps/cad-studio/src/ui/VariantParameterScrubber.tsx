@@ -7,6 +7,7 @@ import { formatDeltaPct, formatMassGrams, dfmBadgeInfo, specBadgeInfo } from './
 import { Icon } from './atoms';
 import './variantExplorer.css';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface VariantParameterScrubberProps {
   controller: Pick<
     VariantExplorerController,
@@ -64,25 +65,25 @@ export function VariantParameterScrubber({ controller }: VariantParameterScrubbe
         </span>
         <div className="variant-explorer-head-actions">
           {scrubDirty && (
-            <button
+            <ToolIconButton
               type="button"
-              className="tool tiny"
+              size="tiny"
               aria-label="Reset variant parameters"
               title="Reset to variant preset"
               onClick={resetScrub}
             >
               <Icon name="restart_alt" small />
-            </button>
+            </ToolIconButton>
           )}
-          <button
+          <ToolIconButton
             type="button"
-            className="tool tiny"
+            size="tiny"
             aria-label="Close parameter scrubber"
             title="Hide sliders"
             onClick={closeCustomize}
           >
             <Icon name="close" small />
-          </button>
+          </ToolIconButton>
         </div>
       </div>
 

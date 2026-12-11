@@ -8,6 +8,8 @@ import {
 } from '../app/spatialPins';
 import { Icon, Kbd } from './atoms';
 
+import { Button } from '@/components/ui/button';
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface SpatialPinSubmitPayload {
   readonly rawText: string;
   readonly prompt: string;
@@ -186,24 +188,24 @@ export function SpatialPinPrompt({
             )}
             <span className="grow" />
             {canPinSelection && onPinSelection && (
-              <button
+              <Button
                 type="button"
-                className="ghost tiny"
+                variant="outline" size="xs"
                 aria-label="Pin current selection"
                 onClick={onPinSelection}
               >
                 + Pin selection
-              </button>
+              </Button>
             )}
-            <button
+            <ToolIconButton
               type="button"
-              className="tool tiny"
+              size="tiny"
               aria-label="Dismiss inline AI prompt"
               title="Dismiss (Esc)"
               onClick={onClose}
             >
               <Icon name="close" small />
-            </button>
+            </ToolIconButton>
           </div>
 
           <form className="spatial-pin-form" onSubmit={handleSubmit}>
@@ -237,13 +239,13 @@ export function SpatialPinPrompt({
                 <Icon name="photo_camera" small />
               </button>
             )}
-            <button
+            <Button
               type="submit"
-              className="primary small"
+              variant="default" size="xs" className="primary"
               disabled={!text.trim()}
             >
               Send
-            </button>
+            </Button>
           </form>
 
           <div className="spatial-pin-footer muted">

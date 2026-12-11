@@ -8,6 +8,7 @@ import { AiRuntimePopover } from './AiRuntimePopover';
 import { Icon } from './atoms';
 import './quickstart.css';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 export interface QuickstartOverlayProps {
   runtimeSettings: StoredAiRuntimeSettings;
   resolvedRuntime: ResolvedAiRuntime;
@@ -93,15 +94,15 @@ export function QuickstartOverlay({
               onUpdateSettings={onUpdateRuntime}
               onRefreshLocal={onRefreshLocal}
             />
-            <button
+            <ToolIconButton
               type="button"
-              className="tool tiny"
+              size="tiny"
               aria-label="Dismiss quickstart"
               title="Dismiss quickstart (Esc)"
               onClick={onDismiss}
             >
               <Icon name="close" small />
-            </button>
+            </ToolIconButton>
           </div>
         </div>
 

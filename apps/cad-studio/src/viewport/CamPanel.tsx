@@ -6,6 +6,7 @@ import { CAM_TOOL_NOSE_RINGS, CAM_TOOL_SECTORS } from './camToolGeometry';
 
 import { NativeSelect } from '@/components/ui/native-select';
 
+import { Button } from '@/components/ui/button';
 // G23 CNC (G-R3): the material-removal preview's controls. Session only: nothing here is saved; the program comes from
 // the document's machining stock and geometry, so Save and Open give the same preview. NOT FOR PRODUCTION stays shown.
 
@@ -59,7 +60,7 @@ export function CamPanel({ options, onOptions, state, reason }: {
       {setups.map((s, i) => <option key={s.setup} value={i}>{s.setup} · {s.moves.length} moves</option>)}</NativeSelect></label>}
     <div><label>Progress <input aria-label="CNC progress" type="range" min={0} max={count} step={0.05} value={Math.min(options.progress, count)} disabled={!count || !!reason}
       onChange={e => onOptions({ progress: e.target.valueAsNumber })} /></label>
-      <button className="ghost small" aria-label="CNC progress to the end" disabled={!count || !!reason} onClick={() => onOptions({ progress: count })}>End</button></div>
+      <Button variant="outline" size="xs" aria-label="CNC progress to the end" disabled={!count || !!reason} onClick={() => onOptions({ progress: count })}>End</Button></div>
     <label>Grid <input aria-label="CNC grid pitch (mm)" type="number" min="0.05" step="0.1" value={options.cellPitch} style={{ width: 64 }}
       onChange={e => { const n = e.target.valueAsNumber; if (Number.isFinite(n) && n > 0) onOptions({ cellPitch: n }); }} /> mm asked</label>
     <div>

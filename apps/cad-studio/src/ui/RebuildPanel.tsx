@@ -16,6 +16,7 @@ import { Icon } from './atoms';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
+import { ToolIconButton } from '@/components/ui/tool-button';
 /** The last evaluation of the part, as App sets it (a store, so an evaluation renders only this panel). */
 export type RebuildStore = ValueStore<{ doc: StudioDoc; result: EvalResult } | null>;
 export const rebuildStoreOf = (): RebuildStore => createValueStore<{ doc: StudioDoc; result: EvalResult } | null>(null);
@@ -52,7 +53,7 @@ export function RebuildPanel({ store, evaluated, busy, problems, mode, viewport,
     return () => { clearInterval(t); viewport.current?.trackFrameCost(false); };
   }, [viewport, mode]);
   return <aside className="card props bom-panel" aria-label="Rebuild panel">
-    <div className="card-title">REBUILD <button className="tool tiny" aria-label="Close Rebuild" onClick={onClose}><Icon name="close" small /></button></div>
+    <div className="card-title">REBUILD <ToolIconButton size="tiny" aria-label="Close Rebuild" onClick={onClose}><Icon name="close" small /></ToolIconButton></div>
     {!report && <div className="empty" role="status">{status}</div>}
     {report && <>
       <div className="muted small" aria-label="Rebuild totals">
