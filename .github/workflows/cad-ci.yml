@@ -131,7 +131,7 @@ jobs:
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
-            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts" \
+            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts" \
             "physics::pnpm --filter @barocss/physics test" \
             "starters::pnpm test:starters" \
             "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs"

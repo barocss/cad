@@ -102,7 +102,8 @@ export function offsetSurfaceNodeProblem(
 }
 
 const SURFACE_EXTRUDE_ALLOWED = new Set([
-  'kind', 'version', 'sketch', 'distance', 'direction', 'distance2', 'draftAngle', 'flip', ...NODE_EXTRA_FIELDS,
+  'kind', 'version', 'sketch', 'edgeIndices', 'parent', 'edges', 'directionAxis', 'referenceFace',
+  'distance', 'direction', 'distance2', 'draftAngle', 'flip', ...NODE_EXTRA_FIELDS,
 ]);
 
 export function surfaceExtrudeNodeProblem(
@@ -114,12 +115,47 @@ export function surfaceExtrudeNodeProblem(
   const u = unknownFieldsProblem(input, SURFACE_EXTRUDE_ALLOWED, 'Surface extrude');
   if (u) return u;
   if (input.version !== 1) return 'Surface extrude: version must be 1.';
-  if (typeof input.sketch !== 'number' || !Number.isInteger(input.sketch) || input.sketch < 0 || input.sketch >= nodes.length) {
-    return 'Surface extrude: sketch must reference an existing sketch node.';
+  const hasSketch = input.sketch !== undefined;
+  const hasEdges = input.parent !== undefined || input.edges !== undefined;
+  if (hasSketch === hasEdges) {
+    return 'Surface extrude: give either sketch (with optional edgeIndices) or { parent, edges } (3D body edges).';
   }
-  const sk = nodes[input.sketch];
-  if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
-    return 'Surface extrude: referenced node is not a sketch.';
+  if (hasSketch) {
+    if (typeof input.sketch !== 'number' || !Number.isInteger(input.sketch) || input.sketch < 0 || input.sketch >= nodes.length) {
+      return 'Surface extrude: sketch must reference an existing sketch node.';
+    }
+    const sk = nodes[input.sketch];
+    if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch' && sk.kind !== 'fit-mesh-section')) {
+      return 'Surface extrude: referenced node is not a sketch.';
+    }
+    if (input.edgeIndices !== undefined) {
+      if (
+        !Array.isArray(input.edgeIndices)
+        || input.edgeIndices.length === 0
+        || input.edgeIndices.some(idx => typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0)
+      ) {
+        return 'Surface extrude: edgeIndices must be a non-empty array of non-negative integer edge indices.';
+      }
+    }
+  } else {
+    const parent = input.parent;
+    if (!textRecord(parent) || typeof parent.node !== 'number' || !Number.isInteger(parent.node) || parent.node < 0 || parent.node >= nodes.length || typeof parent.side !== 'string' || !parent.side.length) {
+      return 'Surface extrude: parent must be a valid body reference { node, side }.';
+    }
+    if (!Array.isArray(input.edges) || input.edges.length === 0 || input.edges.some(e => typeof e !== 'string' || !e.length)) {
+      return 'Surface extrude: edges must be a non-empty array of persistent 3D edge names.';
+    }
+    if (input.referenceFace !== undefined && (typeof input.referenceFace !== 'string' || !input.referenceFace.length)) {
+      return 'Surface extrude: referenceFace must be a non-empty face name.';
+    }
+    if (input.directionAxis !== undefined) {
+      const da = input.directionAxis;
+      const validAxis = da === 'x' || da === 'y' || da === 'z'
+        || (Array.isArray(da) && da.length === 3 && da.every(v => typeof v === 'number' && Number.isFinite(v)) && Math.hypot(da[0], da[1], da[2]) > 1e-9);
+      if (!validAxis) {
+        return 'Surface extrude: directionAxis must be "x", "y", "z", or a non-zero [dx, dy, dz] vector.';
+      }
+    }
   }
   const dist = textDimension(input.distance, parameters);
   if (dist === null || !Number.isFinite(dist) || !(dist > 0) || dist > 10000) {

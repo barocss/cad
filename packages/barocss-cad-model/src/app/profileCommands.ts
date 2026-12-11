@@ -28,6 +28,7 @@ import type { Command, Ctx, Field, Values } from './commands';
 import { refOf } from './bodyRef';
 import { lookKey, rootOf } from './lookKey';
 import { refusal } from '../engine/refusal';
+import { sketchEdgeSelectionMidpoint, type SketchEdgeSource } from '../engine/sketchEdgeExtract';
 import { captureExtrudeRegion, resolveExtrudeRegion } from '../engine/regionExtrude';
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
 import { currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
@@ -1403,14 +1404,23 @@ function thinTargetRef(ctx: Ctx, p: ReturnType<typeof extrudeProfile>, v: Values
   return picked ? refOf(picked) : null;
 }
 
+function thinSketchEdges(ctx: Ctx): { index: number; node: SketchNode; indices: number[] } | null {
+  const se = ctx.selection.sketchEdges;
+  if (!se || !Array.isArray(se.indices) || se.indices.length === 0) return null;
+  const node = ctx.doc.nodes[se.sketch];
+  if (!node || node.kind !== 'sketch') return null;
+  return { index: se.sketch, node, indices: [...se.indices] };
+}
+
 export const thinExtrudeCommand: Command = {
   id: 'thin-extrude',
   label: 'Thin extrude',
   icon: 'cad-thin-extrude',
   group: 'create',
-  keywords: 'thin wall rib flange shell offset open closed extrude',
-  hint: 'Extrude a constant-thickness wall from open or closed sketch curves (line, arc, polyline, spline, loop)',
+  keywords: 'thin wall rib flange shell offset open closed extrude edge',
+  hint: 'Extrude a constant-thickness wall from open/closed sketch curves or selected sketch edge(s)',
   available: ctx => {
+    if (thinSketchEdges(ctx)) return ok;
     const p = extrudeProfile(ctx);
     const direct = thinDirectCurves(ctx);
     if (p) {
@@ -1422,9 +1432,10 @@ export const thinExtrudeCommand: Command = {
     return THIN_EXTRUDE_NO_PROFILE_NO;
   },
   fields: (ctx, values) => {
-    const p = extrudeProfile(ctx);
+    const se = thinSketchEdges(ctx);
+    const p = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
     const direct = thinDirectCurves(ctx);
-    const isOpen = !!direct?.length || (!!p && (isOpenSketch(p.node) || p.node.profile === 'curve'));
+    const isOpen = !!se || !!direct?.length || (!!p && (isOpenSketch(p.node) || p.node.profile === 'curve'));
     const hasBodies = ctx.bodies.some(isSolidThinTarget);
     const fields: Field[] = [
       THIN_EXTRUDE_WALL_THICKNESS_FIELD,
@@ -1438,7 +1449,8 @@ export const thinExtrudeCommand: Command = {
     return fields;
   },
   defaults: ctx => {
-    const p = extrudeProfile(ctx);
+    const se = thinSketchEdges(ctx);
+    const p = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
     const base = p ? baseOf(ctx, p.node) : null;
     return {
       wallThickness: 2,
@@ -1471,11 +1483,14 @@ export const thinExtrudeCommand: Command = {
     return null;
   },
   steps: (ctx, v) => {
-    const p = extrudeProfile(ctx);
+    const se = thinSketchEdges(ctx);
+    const p = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
     const direct = thinDirectCurves(ctx);
     const steps = [{
       label: 'Profile',
-      text: direct?.length ? `${direct.length} curve(s)` : p?.fresh ? 'the picked face' : p ? `Sketch ${p.index + 1}${isOpenSketch(p.node) ? ' (open)' : ''}` : 'pick an open/closed sketch or curve',
+      text: se
+        ? `Sketch ${se.index + 1} (${se.indices.length} ${se.indices.length === 1 ? 'edge' : 'edges'})`
+        : direct?.length ? `${direct.length} curve(s)` : p?.fresh ? 'the picked face' : p ? `Sketch ${p.index + 1}${isOpenSketch(p.node) ? ' (open)' : ''}` : 'pick an open/closed sketch, sketch edge(s), or curve',
       done: !!p || !!direct?.length,
     }];
     if (v.extent === 'to-object') {
@@ -1486,9 +1501,10 @@ export const thinExtrudeCommand: Command = {
     return steps;
   },
   build: (ctx, v) => {
-    const direct = thinDirectCurves(ctx);
-    const raw = extrudeProfile(ctx);
-    if (!raw && !direct?.length) throw refusal('VALUE', 'Thin extrude needs a sketch or curve.');
+    const se = thinSketchEdges(ctx);
+    const direct = !se ? thinDirectCurves(ctx) : null;
+    const raw = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
+    if (!raw && !direct?.length) throw refusal('VALUE', 'Thin extrude needs a sketch, sketch edge(s), or curve.');
     const p = raw ? (raw.fresh ? { ...raw, node: nativeExtrudeFace(ctx, raw.node) } : raw) : null;
     const doc = p?.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
 
@@ -1534,6 +1550,7 @@ export const thinExtrudeCommand: Command = {
     const node: ModelNode = {
       kind: 'thin-extrude',
       ...(p ? { sketch: p.index } : { curves: direct! }),
+      ...(se ? { edgeIndices: [...se.indices] } : {}),
       wallThickness,
       wallSide,
       endCap,
@@ -1551,11 +1568,15 @@ export const thinExtrudeCommand: Command = {
   },
   handles: (ctx, v) => {
     if (v.extent === 'to-object') return [];
-    const p = extrudeProfile(ctx);
+    const se = thinSketchEdges(ctx);
+    const p = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
     if (!p) return [];
     try {
       const n = planeOf(p.node).normal;
-      const midPt = toWorld(planeOf(p.node), profileMiddle(p.node, ctx.doc.parameters));
+      const mid2 = se
+        ? sketchEdgeSelectionMidpoint(se.node as SketchEdgeSource, se.indices, ctx.doc.parameters)
+        : profileMiddle(p.node, ctx.doc.parameters);
+      const midPt = toWorld(planeOf(p.node), mid2);
       const h = Number(v.h ?? 10);
       const from = Number(v.from ?? 0);
       const base = baseOf(ctx, p.node);

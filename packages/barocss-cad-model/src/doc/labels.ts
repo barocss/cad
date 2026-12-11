@@ -125,7 +125,9 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'surface-patch': return `Surface patch${node.continuity === 'G1' ? ' · G1' : ''}`;
     case 'surface-extrude': {
       const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${n(node.distance2 ?? node.distance)}` : '';
-      return `Extrude surface ${n(node.distance)}${dirTag}`;
+      const edgeCount = node.edges?.length ?? node.edgeIndices?.length ?? 0;
+      const edgeTag = edgeCount > 0 ? ` (${edgeCount} ${edgeCount === 1 ? 'edge' : 'edges'})` : '';
+      return `Extrude surface ${n(node.distance)}${dirTag}${edgeTag}`;
     }
     case 'surface-revolve': {
       const a = node.angle ?? 360;

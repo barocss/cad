@@ -20,6 +20,7 @@ export * from './engine/references';
 export * from './engine/direct';
 export * from './engine/directManipulation';
 export { registerDirectMoveEdgeOperation } from './engine/directMoveEdgeOp';
+export * from './engine/sketchEdgeExtract';
 export { directOpenProblems } from './engine/directModel';
 export { supportsSewTrim } from './engine/sewTrim';
 export * from './engine/flatten';

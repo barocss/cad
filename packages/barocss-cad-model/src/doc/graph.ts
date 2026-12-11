@@ -119,7 +119,8 @@ export function parentsOf(node: ModelNode): number[] {
     }
     case 'network-surface': return [...new Set([...(node.uSides ?? []), ...(node.vSides ?? [])].map(s => s.parent.node))];
     case 'surface-patch': return [...new Set((node.sides ?? []).map(s => s.parent.node))];
-    case 'surface-extrude': case 'surface-revolve': return [node.sketch];
+    case 'surface-extrude': return node.sketch !== undefined ? [node.sketch] : node.parent ? [node.parent.node] : [];
+    case 'surface-revolve': return [node.sketch];
     case 'surface-loft': return [...node.sections];
     case 'surface-sweep': return [node.profile, node.path];
     case 'ruled-surface': return node.parent ? [node.parent.node] : [];

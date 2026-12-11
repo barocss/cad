@@ -164,7 +164,14 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.uSides ? { uSides: node.uSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
       ...(node.vSides ? { vSides: node.vSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
     };
-    case 'surface-extrude': case 'surface-revolve': return { ...node, sketch: node.sketch + k };
+    case 'surface-extrude': return {
+      ...node,
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+      ...(node.parent ? { parent: ref(node.parent) } : {}),
+      ...(node.edges ? { edges: node.edges.map(name) } : {}),
+      ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}),
+    };
+    case 'surface-revolve': return { ...node, sketch: node.sketch + k };
     case 'surface-loft': return { ...node, sections: node.sections.map(s => s + k) };
     case 'surface-sweep': return { ...node, profile: node.profile + k, path: node.path + k };
     case 'offset-surface': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };

@@ -193,6 +193,7 @@ const ThinExtrudeToObjectSchema = z.discriminatedUnion('kind', [
 export const ThinExtrudeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('thin-extrude'),
   sketch: NonNegativeIntSchema.optional(),
+  edgeIndices: z.array(NonNegativeIntSchema).min(1).max(256).optional(),
   curves: z.array(ThinExtrudeCurveSchema).min(1).max(64).optional(),
   path: z.array(Dim2Schema).min(2).max(1024).optional(),
   plane: DocPlaneSchema.optional(),

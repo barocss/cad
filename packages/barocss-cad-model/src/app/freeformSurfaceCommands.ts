@@ -5,9 +5,10 @@ import {
   surfacePatchNodeProblem, surfaceExtrudeNodeProblem, surfaceRevolveNodeProblem, surfaceLoftNodeProblem, surfaceSweepNodeProblem, offsetSurfaceNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, capSurfaceNodeProblem, reverseSurfaceNodeProblem, unstitchSurfaceNodeProblem, untrimSurfaceNodeProblem, boundaryFillNodeProblem,
 } from '../doc/validate';
-import type { BoundaryFillToolNode, ModelNode, StudioDoc, SurfacePatchSide } from '../doc/types';
+import type { Axis, BoundaryFillToolNode, ModelNode, SketchNode, StudioDoc, SurfacePatchSide } from '../doc/types';
 import { captureSignatures } from '../engine/references';
 import { refusal } from '../engine/refusal';
+import { sketchEdgeSelectionMidpoint, type SketchEdgeSource } from '../engine/sketchEdgeExtract';
 import type { BodyResult } from '../engine/evaluate';
 import { toWorld } from '../sketch/plane';
 import { planeOf, profileMiddle } from './profiles';
@@ -41,7 +42,7 @@ const NO_UNTRIM_SURFACE = no('Select an open sheet surface body, or pick one or 
 const EMPTY_FIELDS: readonly Field[] = [];
 const EMPTY_DEFAULTS: Values = {};
 const SURFACE_PATCH_DEFAULTS: Values = { continuity: 'G1', bulge: 0 };
-const SURFACE_EXTRUDE_DEFAULTS: Values = { distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal' };
+const SURFACE_EXTRUDE_DEFAULTS: Values = { distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal', axis: 'auto' };
 const SURFACE_REVOLVE_DEFAULTS: Values = { axis: 'y', axisOffset: 0, direction: 'one', angle: 360, angle2: 90, flip: 'normal' };
 const SURFACE_LOFT_DEFAULTS: Values = { smooth: 'smooth', closed: 'open' };
 const SURFACE_SWEEP_DEFAULTS: Values = { order: 'ab', orientation: 'perpendicular', twistAngle: 0, endScale: 1 };
@@ -77,6 +78,21 @@ const SURFACE_EXTRUDE_FIELDS: readonly Field[] = [
     ],
     when: (v: Values) => (v.direction ?? 'one') === 'one',
   },
+];
+const SURFACE_EXTRUDE_EDGE_AXIS_FIELD: Field = {
+  key: 'axis',
+  label: 'Extrude axis',
+  kind: 'choice',
+  options: [
+    { value: 'auto', label: 'Auto (face normal)' },
+    { value: 'x', label: '+X' },
+    { value: 'y', label: '+Y' },
+    { value: 'z', label: '+Z' },
+  ],
+};
+const SURFACE_EXTRUDE_EDGE_FIELDS: readonly Field[] = [
+  SURFACE_EXTRUDE_EDGE_AXIS_FIELD,
+  ...SURFACE_EXTRUDE_FIELDS,
 ];
 const OFFSET_SURFACE_FIELDS: readonly Field[] = [
   { key: 'distance', label: 'Distance', kind: 'mm', min: -1000, max: 1000, step: 0.5 },
@@ -312,14 +328,53 @@ export const surfacePatchCommand: Command = {
   },
 };
 
+function selectedSketchEdges(ctx: Ctx): { index: number; node: SketchNode; indices: number[] } | null {
+  const se = ctx.selection.sketchEdges;
+  if (!se || !Array.isArray(se.indices) || se.indices.length === 0) return null;
+  const node = ctx.doc.nodes[se.sketch];
+  if (!node || node.kind !== 'sketch') return null;
+  return { index: se.sketch, node, indices: [...se.indices] };
+}
+
+function selected3dEdgesForSurfaceExtrude(ctx: Ctx): { side: SurfacePatchSide; body: BodyResult; edgeIndex: number } | null {
+  if (ctx.selection.edges.length === 0) return null;
+  const sides = collectSidesFromSelection(ctx);
+  if (sides.length !== 1 || sides[0].edges.length === 0) return null;
+  const eSel = ctx.selection.edges[0];
+  const body = ctx.bodies[eSel.body];
+  if (!body) return null;
+  return { side: sides[0], body, edgeIndex: eSel.edge };
+}
+
+function edgeExtrudeDirection(body: BodyResult, edgeIndex: number, axisChoice: unknown): [number, number, number] {
+  if (axisChoice === 'x') return [1, 0, 0];
+  if (axisChoice === 'y') return [0, 1, 0];
+  if (axisChoice === 'z') return [0, 0, 1];
+  const edge = body.mesh.edges[edgeIndex] ?? body.mesh.edges[0];
+  if (!edge) return [0, 0, 1];
+  const validAdj = edge.faces
+    .map(fi => (fi >= 0 ? body.mesh.faces[fi] : undefined))
+    .filter((f): f is NonNullable<typeof f> => !!f && Math.hypot(f.normal[0], f.normal[1], f.normal[2]) > 1e-6);
+  const face = validAdj.find(f => f.kind === 'plane') ?? validAdj[0];
+  const raw: [number, number, number] = face
+    ? [face.normal[0], face.normal[1], face.normal[2]]
+    : edge.nativeCircle
+      ? [...edge.nativeCircle.normal]
+      : [0, 0, 1];
+  const len = Math.hypot(raw[0], raw[1], raw[2]);
+  return len > 1e-6 ? [raw[0] / len, raw[1] / len, raw[2] / len] : [0, 0, 1];
+}
+
 export const surfaceExtrudeCommand: Command = {
   id: 'surface-extrude',
   label: 'Extrude surface',
   icon: 'cad-surface-extrude',
   group: 'create',
-  hint: 'Extrude a closed or open sketch (or planar face boundary) into an open zero-thickness sheet surface.',
-  keywords: 'extrude surface sheet open hollow tube shroud shell wall sketch draft symmetric',
+  hint: 'Extrude a closed/open sketch, selected sketch edge(s), planar face boundary, or 3D body edge(s) into an open zero-thickness sheet surface.',
+  keywords: 'extrude surface sheet open hollow tube shroud shell wall sketch edge draft symmetric',
   available: ctx => {
+    if (selectedSketchEdges(ctx)) return OK;
+    if (selected3dEdgesForSurfaceExtrude(ctx)) return OK;
     const p = extrudeProfile(ctx);
     if (p) return OK;
     if ((ctx.selection.sketches?.length ?? 0) > 1) {
@@ -328,27 +383,61 @@ export const surfaceExtrudeCommand: Command = {
     return NO_SURFACE_SKETCH_OR_FACE;
   },
   steps(ctx) {
+    const se = selectedSketchEdges(ctx);
+    if (se) {
+      return [{
+        label: 'Profile',
+        text: `Sketch ${se.index + 1} (${se.indices.length} ${se.indices.length === 1 ? 'edge' : 'edges'})`,
+        done: true,
+      }];
+    }
+    const e3d = selected3dEdgesForSurfaceExtrude(ctx);
+    if (e3d) {
+      return [{
+        label: 'Edges',
+        text: `${e3d.side.edges.length} 3D ${e3d.side.edges.length === 1 ? 'edge' : 'edges'}`,
+        done: true,
+      }];
+    }
     const p = extrudeProfile(ctx);
     return [{
       label: 'Profile',
-      text: p ? (p.fresh ? '1 planar face boundary' : `Sketch ${p.index + 1}`) : 'Pick a sketch or planar face',
+      text: p ? (p.fresh ? '1 planar face boundary' : `Sketch ${p.index + 1}`) : 'Pick a sketch, sketch edge(s), planar face, or 3D edge(s)',
       done: !!p,
     }];
   },
-  fields: () => SURFACE_EXTRUDE_FIELDS,
+  fields: ctx => (selected3dEdgesForSurfaceExtrude(ctx) && !selectedSketchEdges(ctx) ? SURFACE_EXTRUDE_EDGE_FIELDS : SURFACE_EXTRUDE_FIELDS),
   defaults: () => SURFACE_EXTRUDE_DEFAULTS,
   handles(ctx, values: Values): HandleSpec[] {
-    const p = extrudeProfile(ctx);
-    if (!p) return [];
-    const plane = planeOf(p.node);
-    const nLen = Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2]);
-    if (nLen <= 1e-6) return [];
-    const nx = plane.normal[0] / nLen, ny = plane.normal[1] / nLen, nz = plane.normal[2] / nLen;
-    const mid2 = profileMiddle(p.node);
-    const base = toWorld(plane, mid2);
     const dist = Number(values.distance ?? 20);
     if (!Number.isFinite(dist) || !(dist > 0)) return [];
     const mode = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
+    const se = selectedSketchEdges(ctx);
+    const e3d = !se ? selected3dEdgesForSurfaceExtrude(ctx) : null;
+
+    let base: [number, number, number];
+    let nx: number, ny: number, nz: number;
+
+    if (e3d) {
+      const edge = e3d.body.mesh.edges[e3d.edgeIndex] ?? e3d.body.mesh.edges[0];
+      if (!edge) return [];
+      base = [(edge.a[0] + edge.b[0]) / 2, (edge.a[1] + edge.b[1]) / 2, (edge.a[2] + edge.b[2]) / 2];
+      [nx, ny, nz] = edgeExtrudeDirection(e3d.body, e3d.edgeIndex, values.axis);
+    } else {
+      const p = se ? { index: se.index, node: se.node, fresh: false } : extrudeProfile(ctx);
+      if (!p) return [];
+      const plane = planeOf(p.node);
+      const nLen = Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2]);
+      if (nLen <= 1e-6) return [];
+      nx = plane.normal[0] / nLen;
+      ny = plane.normal[1] / nLen;
+      nz = plane.normal[2] / nLen;
+      const mid2 = se
+        ? sketchEdgeSelectionMidpoint(se.node as SketchEdgeSource, se.indices, ctx.doc.parameters)
+        : profileMiddle(p.node);
+      base = toWorld(plane, mid2);
+    }
+
     if (mode === 'one') {
       const sign = values.flip === 'flip' ? -1 : 1;
       const dir: [number, number, number] = [nx * sign, ny * sign, nz * sign];
@@ -400,15 +489,58 @@ export const surfaceExtrudeCommand: Command = {
     return out;
   },
   build(ctx, values: Values) {
-    const p = extrudeProfile(ctx);
-    if (!p) throw refusal('VALUE', 'Extrude surface: finish a sketch or select a planar face first.');
-    const docWithSketch = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
-    const sketchIndex = p.fresh ? docWithSketch.nodes.length - 1 : p.index;
     const distance = Number(values.distance ?? 20);
     const direction = values.direction === 'symmetric' || values.direction === 'two' ? values.direction : 'one';
     const distance2 = Number(values.distance2 ?? 10);
     const draftAngle = Number(values.draftAngle ?? 0);
     const flip = direction === 'one' && values.flip === 'flip';
+
+    const se = selectedSketchEdges(ctx);
+    if (se) {
+      const node: Extract<ModelNode, { kind: 'surface-extrude' }> = {
+        kind: 'surface-extrude',
+        version: 1,
+        sketch: se.index,
+        edgeIndices: [...se.indices],
+        distance,
+        ...(direction !== 'one' ? { direction } : {}),
+        ...(direction === 'two' ? { distance2 } : {}),
+        ...(draftAngle !== 0 ? { draftAngle } : {}),
+        ...(flip ? { flip: true } : {}),
+      };
+      const problem = surfaceExtrudeNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+      if (problem) throw refusal('VALUE', problem);
+      return withNode(ctx.doc, node);
+    }
+
+    const e3d = selected3dEdgesForSurfaceExtrude(ctx);
+    if (e3d) {
+      const axisChoice = values.axis;
+      const directionAxis: Axis | undefined = axisChoice === 'x' || axisChoice === 'y' || axisChoice === 'z'
+        ? axisChoice
+        : undefined;
+      const node: Extract<ModelNode, { kind: 'surface-extrude' }> = {
+        kind: 'surface-extrude',
+        version: 1,
+        parent: e3d.side.parent,
+        edges: [...e3d.side.edges],
+        ...(directionAxis ? { directionAxis } : {}),
+        ...(e3d.side.face ? { referenceFace: e3d.side.face } : {}),
+        distance,
+        ...(direction !== 'one' ? { direction } : {}),
+        ...(direction === 'two' ? { distance2 } : {}),
+        ...(draftAngle !== 0 ? { draftAngle } : {}),
+        ...(flip ? { flip: true } : {}),
+      };
+      const problem = surfaceExtrudeNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
+      if (problem) throw refusal('VALUE', problem);
+      return captureSignatures(withNode(ctx.doc, node), ctx.bodies);
+    }
+
+    const p = extrudeProfile(ctx);
+    if (!p) throw refusal('VALUE', 'Extrude surface: finish a sketch, select sketch edge(s), select a planar face, or pick 3D edge(s) first.');
+    const docWithSketch = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+    const sketchIndex = p.fresh ? docWithSketch.nodes.length - 1 : p.index;
     const node: Extract<ModelNode, { kind: 'surface-extrude' }> = {
       kind: 'surface-extrude',
       version: 1,

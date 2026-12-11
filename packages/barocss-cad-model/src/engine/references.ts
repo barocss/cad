@@ -81,7 +81,7 @@ const bandGroups = (node: ModelNode): { parent: BodyRef; list: string[]; edge: b
       ? [{ parent: node.plateA, list: node.edges, edge: true }, { parent: node.plateB, list: node.faces, edge: false }]
       : node.kind === 'surface-patch' && node.sides?.length
         ? node.sides.map(s => ({ parent: s.parent, list: s.edges, edge: true }))
-        : node.kind === 'ruled-surface' && node.parent && node.edges?.length
+        : (node.kind === 'ruled-surface' || node.kind === 'surface-extrude') && node.parent && node.edges?.length
           ? [{ parent: node.parent, list: node.edges, edge: true }]
           : node.kind === 'extend-surface' && node.edges?.length
             ? [{ parent: node.parent, list: node.edges, edge: true }]
@@ -103,7 +103,7 @@ function writable(d: StudioDoc): StudioDoc {
     if (n.kind === 'band-surface' || n.kind === 'blend-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } };
     if (n.kind === 'tab-and-slot') return { ...n, edges: [n.edges[0]], faces: [n.faces[0]] };
     if (n.kind === 'surface-patch' && n.sides) return { ...n, sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) };
-    if (n.kind === 'ruled-surface' && n.edges) return { ...n, edges: [...n.edges] };
+    if ((n.kind === 'ruled-surface' || n.kind === 'surface-extrude') && n.edges) return { ...n, edges: [...n.edges] };
     if (n.kind === 'extend-surface' && n.edges) return { ...n, edges: [...n.edges] };
     if (n.kind === 'shell-walls' && 'version' in n && n.version === 2) return { ...n, open: [...n.open], walls: { ...n.walls } };
     const key = refKey(n); return key ? { ...n, [key]: [...(n as unknown as Record<string, string[]>)[key]] } as ModelNode : n;
