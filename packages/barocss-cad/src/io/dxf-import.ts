@@ -1364,7 +1364,11 @@ function parseEntityStream(
           }
         }
         if (!(height > 0)) throw dxfImportError('BAD_ENTITY', `MTEXT height must be positive, got ${height}`);
-        const rotDeg = hasDir && Math.hypot(x11, y11) > 1e-12 ? normDeg(Math.atan2(y11, x11) * RAD_TO_DEG) : normDeg(rotation);
+        // Per AutoCAD DXF spec (AcDbMText), group 50 is in radians (unlike TEXT group 50 which is in degrees);
+        // group 11/21 X-axis direction vector takes precedence when present.
+        const rotDeg = hasDir && Math.hypot(x11, y11) > 1e-12
+          ? normDeg(Math.atan2(y11, x11) * RAD_TO_DEG)
+          : normDeg(rotation * RAD_TO_DEG);
         const text = decodeDxfText(chunks.join('') + tail, true);
         parsed = withBase(common, {
           type: 'mtext' as const,
