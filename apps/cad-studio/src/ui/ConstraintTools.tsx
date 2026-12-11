@@ -21,6 +21,8 @@ import { SketchCornerTools } from './SketchCornerTools';
 import { selectedSavedCorners, sketchCornerTargets } from '../sketch/cornerDraft';
 import './constraints.css';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 const TOOLS: { kind: ConstraintKind; sym: string; label: string; short: string }[] = [
   { kind: 'horizontal', sym: 'H', label: 'Horizontal', short: 'Horiz' }, { kind: 'vertical', sym: 'V', label: 'Vertical', short: 'Vert' },
   { kind: 'parallel', sym: '∥', label: 'Parallel', short: 'Parallel' }, { kind: 'perpendicular', sym: '⊥', label: 'Perpendicular', short: 'Perp' },
@@ -265,7 +267,7 @@ export function ConstraintTools({ shape: s, owner, solved, conflictIds, document
       <div className="card-title" style={{ marginTop: 10 }}>LINEAR PATTERNS · {s.patterns?.length ?? 0}</div>
       {canAddPatternForCircle && (
         <div className="cons-tools" role="group" aria-label="Add linear circle pattern" style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-          <select
+          <NativeSelect
             aria-label="Linear pattern direction"
             value={`${patternDraft.sign > 0 ? '+' : '-'}${patternDraft.axis}`}
             onChange={e => {
@@ -277,7 +279,7 @@ export function ConstraintTools({ shape: s, owner, solved, conflictIds, document
             <option value="-x">−X</option>
             <option value="+y">+Y</option>
             <option value="-y">−Y</option>
-          </select>
+          </NativeSelect>
           <input
             aria-label="Linear pattern spacing mm"
             type="number"

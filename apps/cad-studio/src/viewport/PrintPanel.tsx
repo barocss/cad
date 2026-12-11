@@ -178,7 +178,7 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
                   </label>
                   <label style={{ flex: '0 0 92px', fontSize: 11 }}>
                     Process
-                    <select
+                    <NativeSelect
                       aria-label="Printer process"
                       value={newProcess}
                       onChange={e => setNewProcess(e.target.value)}
@@ -186,7 +186,7 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
                       {ADDITIVE_PROCESSES.map(p => (
                         <option key={p.id} value={p.id}>{p.id.toUpperCase()}</option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </label>
                 </div>
                 <div className="print-printer-grid">

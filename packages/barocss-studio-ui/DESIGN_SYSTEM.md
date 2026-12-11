@@ -42,8 +42,9 @@ Designed specifically for **high-density professional 3D CAD workbenches** where
 ## 4. Primitive Usage Rules (`@barocss/studio-ui`)
 Always prefer `@barocss/studio-ui` primitives over raw HTML tags (`<button>`, `<input>`, `<select>`):
 
-1. **`Input` / `UnitInput` / `NativeSelect`**:
+1. **`Input` / `UnitInput` / `Select` (Radix) / `NativeSelect`**:
    - Unified **`28px` (`h-7`)** height, recessed `bg-[var(--studio-field)]` surface, `border-input` resting border, `--studio-border-strong` hover, and `ring-2 ring-ring/35` focus ring.
+   - Prefer **`Select`** (`@barocss/studio-ui/select`, `@radix-ui/react-select`) for custom-themed dropdown popups matching Precision Graphite & Cobalt. Use **`NativeSelect`** (`@barocss/studio-ui/native-select`) only when native `<select>` semantics or Playwright `.selectOption()` compatibility is required. Never use raw `<select>` tags.
    - Never use `bg-transparent` on form inputs or selects inside panels.
 2. **`Button`**:
    - Primary CTA (`variant="default"`): Cobalt fill + white text; disabled state automatically transitions to calm neutral secondary surface (never faded accent).

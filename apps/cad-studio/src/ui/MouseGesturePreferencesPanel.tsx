@@ -25,6 +25,8 @@ import {
 } from '../viewport/mouseGestureRing';
 import { presetDefinitionOf, type NavigationPreferencesState } from '../viewport/navigationPreferences';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface MouseGesturePreferencesPanelProps {
   readonly mouseGestures: MouseGesturePreferencesState;
   readonly navigation: NavigationPreferencesState;
@@ -149,7 +151,7 @@ export function MouseGesturePreferencesPanel({
 
           <div className="gesture-field-row">
             <label htmlFor="gesture-trigger-select" className="muted small">Trigger</label>
-            <select
+            <NativeSelect
               id="gesture-trigger-select"
               className="nav-action-select gesture-trigger-select"
               aria-label="Gesture ring trigger"
@@ -159,7 +161,7 @@ export function MouseGesturePreferencesPanel({
               {TRIGGER_OPTIONS.map(opt => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           {!mouseGestures.persistent && (
             <p className="muted small">Browser storage blocked; gesture settings apply for this session only.</p>
@@ -313,7 +315,7 @@ export function MouseGesturePreferencesPanel({
                   <span className="gesture-dir-badge mono">{dir.compass}</span>
                   <span className="gesture-dir-label">{dir.label}</span>
                   {boundDesc && <Icon name={boundDesc.icon} small />}
-                  <select
+                  <NativeSelect
                     className="nav-action-select gesture-slot-select"
                     aria-label={`${dir.label} (${contextTab}) command`}
                     value={boundId}
@@ -326,7 +328,7 @@ export function MouseGesturePreferencesPanel({
                         ))}
                       </optgroup>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
               );
             })}

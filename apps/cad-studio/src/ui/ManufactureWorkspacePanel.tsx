@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { CheckboxField, FieldRow } from '@/components/ui/fields';
 import { NativeSelect } from '@/components/ui/native-select';
 import { PanelCard, PanelHeader, StatusBanner } from '@/components/ui/panel';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { MANUFACTURE_TABS, type ManufactureTab } from '../app/workspaceIa';
 import {
   SLICER_PRESETS,
@@ -198,30 +199,39 @@ export function ManufactureWorkspacePanel({
               <PanelCard aria-label="Send to Slicer">
                 <PanelHeader title="Send to Slicer" />
                 <FieldRow label="Slicer app">
-                  <NativeSelect
-                    className="w-full max-w-[168px] min-w-0"
-                    aria-label="Slicer target"
+                  <Select
                     value={config.slicer}
                     disabled={slicerBusy}
-                    onChange={e => onConfig({ slicer: e.target.value as SlicerId })}
+                    onValueChange={value => onConfig({ slicer: value as SlicerId })}
                   >
-                    {SLICER_PRESETS.map(preset => (
-                      <option key={preset.id} value={preset.id}>{preset.label}</option>
-                    ))}
-                  </NativeSelect>
+                    <SelectTrigger className="w-full max-w-[168px]" aria-label="Slicer target">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {SLICER_PRESETS.map(preset => (
+                        <SelectItem key={preset.id} value={preset.id}>{preset.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </FieldRow>
                 <FieldRow label="Package">
-                  <NativeSelect
-                    className="w-full max-w-[168px] min-w-0"
-                    aria-label="Slicer package format"
-                    title="Multi-material component 3MF (.3mf) or oriented STL (.stl)"
+                  <Select
                     value={config.format}
                     disabled={slicerBusy}
-                    onChange={e => onConfig({ format: e.target.value as SlicerHandoffFormat })}
+                    onValueChange={value => onConfig({ format: value as SlicerHandoffFormat })}
                   >
-                    <option value="3mf">Component 3MF (.3mf)</option>
-                    <option value="stl">Oriented STL (.stl)</option>
-                  </NativeSelect>
+                    <SelectTrigger
+                      className="w-full max-w-[168px]"
+                      aria-label="Slicer package format"
+                      title="Multi-material component 3MF (.3mf) or oriented STL (.stl)"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="3mf">Component 3MF (.3mf)</SelectItem>
+                      <SelectItem value="stl">Oriented STL (.stl)</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </FieldRow>
                 <CheckboxField
                   label="Auto-launch URI"

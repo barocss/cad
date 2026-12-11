@@ -15,6 +15,8 @@ import {
 } from '@barocss/cad-model/mfg';
 import { buildFitCouponDemoDoc } from '../app/kernelLabDemos';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export interface FitCouponPanelProps {
   readonly doc: StudioDoc;
   readonly onCommit: (next: StudioDoc) => void;
@@ -94,10 +96,10 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
             </label>
             <label>
               Orientation
-              <select aria-label="Coupon orientation" value={orientationZ} onChange={e => { setOrientationZ(e.target.value); setConfirmed(false); }} style={{ width: '100%' }}>
+              <NativeSelect aria-label="Coupon orientation" value={orientationZ} onChange={e => { setOrientationZ(e.target.value); setConfirmed(false); }} style={{ width: '100%' }}>
                 <option value="upright">Z-up [0,0,1]</option>
                 <option value="side">X-side [1,0,0]</option>
-              </select>
+              </NativeSelect>
             </label>
           </div>
 

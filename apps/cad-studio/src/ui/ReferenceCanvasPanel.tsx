@@ -2,6 +2,8 @@ import { useRef } from 'react';
 import type { CanvasTraceChannelSummary, ReferenceCanvasesController } from '../state/useReferenceCanvases';
 import { Icon } from './atoms';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 function traceChannelLabel(channel: 'alpha' | 'luminance'): string {
   return channel === 'alpha' ? 'Transparency' : 'Brightness';
 }
@@ -70,7 +72,7 @@ export function ReferenceCanvasPanel({
       {canvases.length > 1 && (
         <label className="text-xs">
           Canvas
-          <select
+          <NativeSelect
             aria-label="Active reference canvas"
             value={activeCanvas.id}
             onChange={e => setSelectedId(e.target.value)}
@@ -78,7 +80,7 @@ export function ReferenceCanvasPanel({
             {canvases.map(c => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
       )}
 
@@ -90,7 +92,7 @@ export function ReferenceCanvasPanel({
       {!inSketch && (
         <label className="flex flex-col gap-1 text-xs">
           <span>Placement plane</span>
-          <select
+          <NativeSelect
             aria-label="Reference canvas plane"
             value={currentPlaneKey}
             onChange={e => setPlaneChoice(activeCanvas.id, e.target.value)}
@@ -104,7 +106,7 @@ export function ReferenceCanvasPanel({
             {currentPlaneKey === 'custom-face' && (
               <option value="custom-face">Saved Planar Face</option>
             )}
-          </select>
+          </NativeSelect>
           {activeCanvas.planeRef !== undefined && (
             <button
               type="button"
@@ -322,7 +324,7 @@ export function ReferenceCanvasPanel({
           <div className="grid grid-cols-2 gap-1.5">
             <label className="col-span-2 flex flex-col gap-0.5">
               <span>Channel</span>
-              <select
+              <NativeSelect
                 aria-label="Trace channel"
                 value={traceSession.options.channel}
                 onChange={e => {
@@ -334,18 +336,18 @@ export function ReferenceCanvasPanel({
                 <option value="auto">Auto</option>
                 <option value="alpha">Transparency</option>
                 <option value="luminance">Brightness</option>
-              </select>
+              </NativeSelect>
             </label>
             <label>
               Curve mode
-              <select
+              <NativeSelect
                 aria-label="Trace curve mode"
                 value={traceSession.options.curveMode}
                 onChange={e => updateTraceOptions({ curveMode: e.target.value === 'spline' ? 'spline' : 'polyline' })}
               >
                 <option value="polyline">Polylines</option>
                 <option value="spline">Splines</option>
-              </select>
+              </NativeSelect>
             </label>
             <label>
               Simplify (px)

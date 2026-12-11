@@ -23,6 +23,11 @@ import {
   PanelHeader,
   PropertyRow,
   ReportExportBar,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   SliderField,
   StatusBanner,
   Table,
@@ -215,4 +220,28 @@ test('CAD Field, Panel, and KPI primitives render accessible controls, status ro
   assert.match(html, /data-kpi-card="sf" data-kpi-tone="ok"/);
   assert.match(html, /data-slot="report-export-bar" data-workspace-report-export="simulate"/);
   assert.equal(formatReportCsv([{ metric: 'SF', value: '2.45,ok' }]), 'metric,value\nSF,"2.45,ok"\n');
+});
+
+test('Radix Select renders accessible combobox trigger and custom-chevron NativeSelect matches tokens', () => {
+  const html = renderToStaticMarkup(
+    <div>
+      <Select defaultValue="3mf">
+        <SelectTrigger aria-label="Slicer package format">
+          <SelectValue placeholder="Choose format">Component 3MF (.3mf)</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="3mf">Component 3MF (.3mf)</SelectItem>
+          <SelectItem value="stl">Oriented STL (.stl)</SelectItem>
+        </SelectContent>
+      </Select>
+      <NativeSelect aria-label="Material" defaultValue="al6061">
+        <option value="al6061">Aluminum 6061-T6</option>
+      </NativeSelect>
+    </div>,
+  );
+  assert.match(html, /role="combobox"/);
+  assert.match(html, /data-slot="select-trigger"/);
+  assert.match(html, /aria-label="Slicer package format"/);
+  assert.match(html, /Component 3MF \(\.3mf\)/);
+  assert.match(html, /data-slot="native-select"/);
 });

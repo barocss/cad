@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { Button } from '@/components/ui/button';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 /** Explicit, atomic static-assembly changes; constrained placement and mate editing stay single-owner. */
 export function SelectedInstancesPanel({ doc, instances, moveBlocked, onGround, onTranslate, onRotate, onDuplicate, onAlign, onDistribute }: {
   doc: StudioDoc; moveBlocked: string | null; instances: readonly PartInstance[]; onGround(on: boolean): void; onTranslate(delta: readonly number[]): boolean; onDuplicate(delta: readonly number[]): boolean; onRotate(value: {axis: 'X' | 'Y' | 'Z'; angle: number; pivot: readonly number[]}): boolean; onAlign?(): void; onDistribute?(): void;
@@ -57,9 +59,9 @@ function GroupRotation({doc,selection,blocked,onRotate}: {
   return <section aria-label="Rotate selected parts together">
     <div className="card-title" style={{marginTop:12}}>ROTATE TOGETHER · WORLD</div>
     <p className="small muted">Rotate positions and orientations around one explicit world pivot, not each part’s centre. The same free-part restrictions as Move apply. One Undo restores the group.</p>
-    <label className="kv">Axis<select aria-label="Selected parts rotation axis" disabled={!!blocked} value={value.axis} onChange={e=>setDraft({...draft,axis:e.target.value as 'X'|'Y'|'Z'})} onKeyDown={escape}>
+    <label className="kv">Axis<NativeSelect aria-label="Selected parts rotation axis" disabled={!!blocked} value={value.axis} onChange={e=>setDraft({...draft,axis:e.target.value as 'X'|'Y'|'Z'})} onKeyDown={escape}>
       {['X','Y','Z'].map(axis=><option key={axis}>{axis}</option>)}
-    </select></label>
+    </NativeSelect></label>
     <label className="kv">Angle °<input aria-label="Selected parts rotation angle" type="text" inputMode="decimal" disabled={!!blocked} value={value.angle} onChange={e=>setDraft({...draft,angle:e.target.value})} onKeyDown={escape}/></label>
     {(['X','Y','Z'] as const).map((axis,k)=><label className="kv" key={axis}>Pivot {axis} mm<input aria-label={`Selected parts pivot ${axis}`} type="text" inputMode="decimal" disabled={!!blocked} value={value.pivot[k]} onChange={e=>setDraft({...draft,pivot:value.pivot.map((v,j)=>j===k?e.target.value:v)})} onKeyDown={escape}/></label>)}
     {!valid && <p className="small" role="alert">Enter a finite angle in degrees and world pivot coordinates in mm.</p>}

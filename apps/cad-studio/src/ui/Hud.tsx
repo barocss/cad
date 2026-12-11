@@ -304,7 +304,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
             ={committedBinding}
           </button>
         )}
-        {paramNames.length > 0 && <select className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill or bind a parameter" value=""
+        {paramNames.length > 0 && <NativeSelect className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill or bind a parameter" value=""
           onChange={e => {
             const name = e.target.value;
             if (!name || !Object.hasOwn(docParams, name)) return;
@@ -312,7 +312,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
             if (Number.isFinite(pv)) onChange(field.key, field.kind === 'count' ? Math.round(pv) : pv, active, { expr: name });
           }}>
           <option value="">ƒ</option>{paramNames.map(n => <option key={n} value={n}>{n} ({docParams[n]})</option>)}
-        </select>}</span>;
+        </NativeSelect>}</span>;
     }
     return <label key={field.key} className="field"><span>{field.label}</span>
       <span className="min-w-0">{control}{range && <span id={rangeId} role={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'status' : undefined} className={(radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? 'hud-error small block' : 'muted small block'}>{range}</span>}</span>

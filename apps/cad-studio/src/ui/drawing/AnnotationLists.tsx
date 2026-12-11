@@ -13,6 +13,8 @@ import { Icon } from '../atoms';
 import { FIELD, TICK, withTable } from './sheetShared';
 import type { EdgeConditionDraft, Tool } from './workspaceTypes';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 type BuiltSheet = ReturnType<typeof buildSheet>;
 type ResolvedInspectionItem = ReturnType<typeof resolveAllInspectionItems>[number];
 
@@ -129,10 +131,10 @@ export function AnnotationLists({
 
     {((settings.centerOfMass?.length ?? 0) > 0 || (tool === 'center-of-mass' && comBodyList.length > 1)) && <div role="group" aria-label="Center of mass">
       <div className="card-title" style={{ marginTop: 8 }}>CENTER OF MASS <span className="muted">{settings.centerOfMass?.length ?? 0}</span></div>
-      {comBodyList.length > 1 && <label className="field"><span>Body</span><select aria-label="Center of mass body" value={activeComBodyKey} onChange={e => setComBodyChoice(e.target.value)}>
+      {comBodyList.length > 1 && <label className="field"><span>Body</span><NativeSelect aria-label="Center of mass body" value={activeComBodyKey} onChange={e => setComBodyChoice(e.target.value)}>
         <option value="">Choose body…</option>
         {comBodyList.map(b => <option key={b.key} value={b.key}>{b.name ? `${b.name} (${b.key})` : b.key}</option>)}
-      </select></label>}
+      </NativeSelect></label>}
       <div className="dw-dims">
         {(sheet?.centerOfMass ?? []).map(r => <div key={r.item.id} className={'dw-dim' + (selected?.kind === 'center-of-mass' && selected.id === r.item.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `${r.item.bodyKey} · ${r.geometry.massMethod}` : r.reason}>
           <button type="button" className="dw-annotation-select" aria-pressed={selected?.kind === 'center-of-mass' && selected.id === r.item.id}
@@ -223,9 +225,9 @@ export function AnnotationLists({
     {((settings.revisionMarkers?.length ?? 0) > 0 || tool === 'revision-marker') && <div role="group" aria-label="Revision markers">
       <div className="card-title" style={{ marginTop: 8 }}>REVISION MARKERS <span className="muted">{settings.revisionMarkers?.length ?? 0}</span></div>
       {tool === 'revision-marker' && (recordedRevisions.length > 0
-        ? <label className="field"><span>Revision</span><select aria-label="Revision marker revision" value={activeMarkerRevision} onChange={e => setRevMarkerChoice(e.target.value)}>
+        ? <label className="field"><span>Revision</span><NativeSelect aria-label="Revision marker revision" value={activeMarkerRevision} onChange={e => setRevMarkerChoice(e.target.value)}>
           {recordedRevisions.map(r => <option key={r.revision} value={r.revision}>{r.revision} — {r.description}</option>)}
-        </select></label>
+        </NativeSelect></label>
         : <div className="empty">Record a revision in Revision history before placing markers.</div>)}
       <div className="dw-dims">
         {(sheet?.revisionMarkers ?? []).map(r => <div key={r.marker.id} className={'dw-dim' + (selected?.kind === 'revision-marker' && selected.id === r.marker.id ? ' sel' : '') + (r.ok ? '' : ' lost')} title={r.ok ? `Sheet ${r.sheetNumber} · Zone ${r.zone}` : r.reason}>
@@ -285,12 +287,12 @@ export function AnnotationLists({
     {((settings.edgeConditions?.length ?? 0) > 0 || tool === 'edge-condition') && <div role="group" aria-label="Edge conditions">
       <div className="card-title" style={{ marginTop: 8 }}>EDGE CONDITIONS <span className="muted">{settings.edgeConditions?.length ?? 0}</span></div>
       {tool === 'edge-condition' && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 4 }}>
-        <label className={FIELD}><span>Sign</span><select aria-label="Edge condition sign" value={ecDraft.sign} onChange={e => setEcDraft(d => ({ ...d, sign: e.target.value as EdgeConditionSign }))}>
+        <label className={FIELD}><span>Sign</span><NativeSelect aria-label="Edge condition sign" value={ecDraft.sign} onChange={e => setEcDraft(d => ({ ...d, sign: e.target.value as EdgeConditionSign }))}>
           {EDGE_CONDITION_SIGNS.map(s => <option key={s} value={s}>{s === '-' ? '− (removal)' : s === '+' ? '+ (burr/excess)' : s === '±' ? '± (either)' : '? (unspecified)'}</option>)}
-        </select></label>
-        <label className={FIELD}><span>Direction</span><select aria-label="Edge condition direction" value={ecDraft.direction} onChange={e => setEcDraft(d => ({ ...d, direction: e.target.value as EdgeConditionDirection }))}>
+        </NativeSelect></label>
+        <label className={FIELD}><span>Direction</span><NativeSelect aria-label="Edge condition direction" value={ecDraft.direction} onChange={e => setEcDraft(d => ({ ...d, direction: e.target.value as EdgeConditionDirection }))}>
           {EDGE_CONDITION_DIRECTIONS.map(dir => <option key={dir} value={dir}>{dir}</option>)}
-        </select></label>
+        </NativeSelect></label>
         {ecDraft.sign !== 'unspecified' && <>
           <label className={FIELD}><span>Upper (mm)</span><input aria-label="Edge condition upper mm" type="number" step="any" min="0" style={{ width: 64 }} value={ecDraft.upper} onChange={e => setEcDraft(d => ({ ...d, upper: e.target.value }))} /></label>
           <label className={FIELD}><span>Lower (mm)</span><input aria-label="Edge condition lower mm" type="number" step="any" min="0" style={{ width: 64 }} value={ecDraft.lower} onChange={e => setEcDraft(d => ({ ...d, lower: e.target.value }))} /></label>

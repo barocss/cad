@@ -31,6 +31,8 @@ import { buildHistoryChipSummary } from './historyChipSummary';
 import { rollbackMarkerFromPointerX, type HistoryChipSpan } from './historyRollbackDrag';
 import { HISTORY_CHIP_STRIDE_PX, useHorizontalVirtualWindow, VIRTUALIZATION_THRESHOLD } from './useVirtualWindow';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export type HistoryMenuTarget = { at: { x: number; y: number }; index: number; focus?: HTMLElement | null; opener: HTMLButtonElement };
 
 /** A busy bar's clicks stop at the bar: it stays hit-testable, so they reach neither its steps nor the viewport under it (not `inert`, which lets them through). */
@@ -382,7 +384,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
                 onChange={e => setGroupNameInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleCreateGroup(); } }}
               />
-              <select
+              <NativeSelect
                 aria-label="Group start step"
                 className="history-group-select"
                 value={rangeStart}
@@ -391,9 +393,9 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
                 {visibleNodeIndices.map((idx, pos) => (
                   <option key={idx} value={idx}>{`${pos + 1}. ${featureLabel(doc.nodes[idx], idx, doc.nodes)}`}</option>
                 ))}
-              </select>
+              </NativeSelect>
               <span className="muted">→</span>
-              <select
+              <NativeSelect
                 aria-label="Group end step"
                 className="history-group-select"
                 value={rangeEnd}
@@ -402,7 +404,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
                 {visibleNodeIndices.map((idx, pos) => (
                   <option key={idx} value={idx}>{`${pos + 1}. ${featureLabel(doc.nodes[idx], idx, doc.nodes)}`}</option>
                 ))}
-              </select>
+              </NativeSelect>
               <button type="button" className="ghost small" onClick={handleCreateGroup}>Add Group</button>
             </div>
           )}

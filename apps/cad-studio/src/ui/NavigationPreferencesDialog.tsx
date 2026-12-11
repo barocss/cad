@@ -20,6 +20,8 @@ import {
   type ViewAngleLock,
 } from '../viewport/navigationPreferences';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 export type PreferencesDialogTab = 'navigation' | 'gestures';
 
 export interface NavigationPreferencesDialogProps {
@@ -229,7 +231,7 @@ export function NavigationPreferencesPanel({
                   {comboLabel}
                   {overridden && <em className="nav-override-tag">Custom</em>}
                 </span>
-                <select
+                <NativeSelect
                   className="nav-action-select"
                   aria-label={`Action for ${comboLabel}`}
                   value={rule.action}
@@ -241,7 +243,7 @@ export function NavigationPreferencesPanel({
                   {ACTION_OPTIONS.map(opt => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
-                </select>
+                </NativeSelect>
                 <button
                   type="button"
                   className="ghost tiny"
@@ -257,7 +259,7 @@ export function NavigationPreferencesPanel({
         </div>
 
         <div className="nav-override-builder" aria-label="Add custom button override">
-          <select
+          <NativeSelect
             aria-label="Override mouse button"
             value={draftButton}
             onChange={e => setDraftButton(e.target.value as MouseButtonName)}
@@ -265,7 +267,7 @@ export function NavigationPreferencesPanel({
             <option value="left">Left</option>
             <option value="middle">Middle</option>
             <option value="right">Right</option>
-          </select>
+          </NativeSelect>
           <label className="nav-mod-check">
             <input type="checkbox" checked={draftShift} onChange={e => setDraftShift(e.target.checked)} />
             <span>Shift</span>
@@ -278,7 +280,7 @@ export function NavigationPreferencesPanel({
             <input type="checkbox" checked={draftAlt} onChange={e => setDraftAlt(e.target.checked)} />
             <span>Alt</span>
           </label>
-          <select
+          <NativeSelect
             aria-label="Override action"
             value={draftAction}
             onChange={e => setDraftAction(e.target.value as NavigationAction)}
@@ -286,7 +288,7 @@ export function NavigationPreferencesPanel({
             {ACTION_OPTIONS.map(opt => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
-          </select>
+          </NativeSelect>
           <Button
             variant="outline"
             size="xs"

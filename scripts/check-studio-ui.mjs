@@ -20,6 +20,7 @@ const requiredFiles = [
   'packages/barocss-studio-ui/src/fields.tsx',
   'packages/barocss-studio-ui/src/panel.tsx',
   'packages/barocss-studio-ui/src/kpi.tsx',
+  'packages/barocss-studio-ui/src/select.tsx',
   'packages/barocss-studio-ui/DESIGN_SYSTEM.md',
   'apps/cad-studio/src/tailwind.css',
   'apps/cad-viewer/tailwind.css',
@@ -88,12 +89,12 @@ for (const file of tsxFiles) {
   inlineStyles += (text.match(/style=\{\{/g) ?? []).length;
 }
 
-const MAX_RAW_SELECTS = 53;
+const MAX_RAW_SELECTS = 0;
 const MAX_INLINE_STYLES = 760;
 
 if (rawSelects > MAX_RAW_SELECTS) {
   errors.push(
-    `Raw <select> count regressed (${rawSelects} > ${MAX_RAW_SELECTS}). Use <NativeSelect> from @/components/ui/native-select (see packages/barocss-studio-ui/DESIGN_SYSTEM.md).`,
+    `Raw <select> count regressed (${rawSelects} > ${MAX_RAW_SELECTS}). Use <Select> from @/components/ui/select (Radix) or <NativeSelect> from @/components/ui/native-select (see packages/barocss-studio-ui/DESIGN_SYSTEM.md).`,
   );
 }
 if (inlineStyles > MAX_INLINE_STYLES) {

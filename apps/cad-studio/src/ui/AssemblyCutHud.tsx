@@ -5,6 +5,8 @@ import { CUT_DIRS, CUT_TARGETS_REQUIRED, type CutAxis, type CutDraft } from '../
 import { Icon } from './atoms';
 import { FIELD } from './panelStyles';
 
+import { NativeSelect } from '@/components/ui/native-select';
+
 // Roadmap 10 ⑤ (#2180): the Assembly cut's HUD — a hole or pocket across placed parts, in the assembly's frame. The primary fields are
 // the profile and its size, the centre, the direction, the depth and the parts; the name is under Details, closed. The viewport shows
 // the cut parts as the draft would leave them; Apply is one undo step.
@@ -29,15 +31,15 @@ export function AssemblyCutHud({ draft, instances, problem, onChange, onAddSelec
       <div className="card-title">{draft.editing ? `CUT · ${draft.editing}` : 'ASSEMBLY CUT'}</div>
       <div className="flex flex-col gap-1 p-2">
         <label className={FIELD}><span>Profile</span>
-          <select aria-label="Cut profile" value={draft.profile} onChange={e => set('profile', e.target.value as CutDraft['profile'])}><option value="circle">Circle</option><option value="rectangle">Rectangle</option></select></label>
+          <NativeSelect aria-label="Cut profile" value={draft.profile} onChange={e => set('profile', e.target.value as CutDraft['profile'])}><option value="circle">Circle</option><option value="rectangle">Rectangle</option></NativeSelect></label>
         {draft.profile === 'circle' ? num('Radius mm', 'radius') : <>{num('Width mm', 'w')}{num('Depth mm', 'd')}</>}
         <div className={FIELD}><span>Centre mm</span>
           <span className="flex gap-1">{(['X', 'Y', 'Z'] as const).map((axis, k) => <input key={axis} aria-label={`Centre ${axis}`} className="w-14 min-w-0 text-right" type="number" step="any" value={draft.at[k]}
             onChange={e => set('at', draft.at.map((v, j) => j === k ? e.target.value : v) as CutDraft['at'])} />)}</span></div>
         <label className={FIELD}><span>Direction</span>
-          <select aria-label="Cut direction" value={draft.dir} onChange={e => set('dir', e.target.value as CutAxis)}>
+          <NativeSelect aria-label="Cut direction" value={draft.dir} onChange={e => set('dir', e.target.value as CutAxis)}>
             {draft.dir === 'Custom' && <option value="Custom">Custom (as made)</option>}
-            {(Object.keys(CUT_DIRS) as CutAxis[]).map(a => <option key={a} value={a}>{a.replace('-', '−')}</option>)}</select></label>
+            {(Object.keys(CUT_DIRS) as CutAxis[]).map(a => <option key={a} value={a}>{a.replace('-', '−')}</option>)}</NativeSelect></label>
         <div className={FIELD}><span>{draft.through ? 'Extent' : 'Depth mm'}</span>
           <span className="flex items-center gap-1.5">{!draft.through && <input aria-label="Cut depth" className={NUMBER} type="number" step="any" value={draft.depth} onChange={e => set('depth', e.target.value)} />}
             <label className="flex items-center gap-0.5"><input type="checkbox" className="size-3.5" aria-label="Through" checked={draft.through} onChange={e => set('through', e.target.checked)} />Through</label></span></div>
