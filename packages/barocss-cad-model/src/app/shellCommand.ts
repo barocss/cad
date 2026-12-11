@@ -4,6 +4,7 @@ import { refusal } from '../engine/refusal';
 import { canonicalizeShellCornerNode } from '../engine/shellCornerPolicy';
 import { oneBody, refOf, selectedBodies } from './bodyRef';
 import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';
+import { shellOpenFaceProblem } from './commandQualification';
 import { buildPerFaceWallShell, perFaceShellSelection } from './perFaceShellSelection';
 import type { Command, Field, Values } from './commands';
 import { canSetClosedShellCaps, canSetClosedShellCorner, canSetShellCorner, separateShellCap, shellCornerOptions, shellOpenFaces } from './shellCorner';
@@ -28,8 +29,18 @@ export const shellCommand: Command = {
   available: ctx => {
     const picked = selectedBodies(ctx.selection);
     if (picked.length !== 1) return NO_SHELL_SELECTION;
-    if (ctx.bodies[picked[0]]?.topology?.kind === 'sheet') {
+    const body = ctx.bodies[picked[0]];
+    if (body?.topology?.kind === 'sheet') {
       return NO_SHELL_SHEET;
+    }
+    if (body) {
+      for (const faceSel of ctx.selection.faces) {
+        if (faceSel.body !== picked[0]) continue;
+        const meshFace = body.mesh.faces[faceSel.face];
+        if (!meshFace) continue;
+        const why = shellOpenFaceProblem(ctx.doc, body, meshFace);
+        if (why) return { ok: false as const, reason: why };
+      }
     }
     return OK;
   },

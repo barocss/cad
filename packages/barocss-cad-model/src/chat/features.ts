@@ -195,9 +195,9 @@ const SPECS: Record<string, Spec> = {
   'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
   'base-feature': { name: 'text', brep: 'any', 'units?': 'enum:mm' },
   'fit-mesh-section': { target: 'ref', 'plane?': 'any', 'planeRef?': 'any', 'offset?': 'dim', 'lineTolerance?': 'num', 'arcTolerance?': 'num', 'minCircleVertices?': 'count' },
-  chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
+  chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool', 'overflow?': 'enum:auto|none' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
-  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool' },
+  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool', 'overflow?': 'enum:auto|none' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text', 'pointAngle?': 'num' },
   hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'thread?': 'text', 'pattern?': 'any', 'face?': 'text', 'countersink?': 'num', 'csk?': 'num', 'plane?': 'plane', 'planeRef?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)

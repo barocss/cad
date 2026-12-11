@@ -892,6 +892,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.distance2 !== undefined ? { distance2: node.distance2 } : {}),
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...(node.flip ? { flip: true } : {}),
+      ...(node.overflow ? { overflow: node.overflow } : {}),
       ...expectOf(node, node.edges),
     };
     case 'sheet-base': return { ...at, kind: 'sheet-base', sketch: id(node.sketch), thickness: node.thickness, bendRadius: node.bendRadius, ...sheetK(node), ...(node.reverse ? { reverse: true } : {}) };
@@ -1784,7 +1785,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,
       ...(node.curveNode !== undefined ? { projectedCurve: id(node.curveNode) } : node.curves !== undefined ? { curves: structuredClone(node.curves) } : { pull: node.pull }),
       ...(node.names ? { names: node.names } : {}) } as CadPartFeature;
-    case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...(node.keepTopEdge ? { keepTopEdge: true } : {}), ...(node.rollOver ? { rollOver: true } : {}), ...expectOf(node, node.edges) };
+    case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...(node.keepTopEdge ? { keepTopEdge: true } : {}), ...(node.rollOver ? { rollOver: true } : {}), ...(node.overflow ? { overflow: node.overflow } : {}), ...expectOf(node, node.edges) };
   }
 }
 
