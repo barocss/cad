@@ -16,8 +16,8 @@ import {
   type AssemblySolveResult3D,
   type Quat4,
   type RigidPose3D,
-} from './assembly-mate-solver.js';
-import { CadAssemblyDiagnosticCode, CadAssemblyError } from './cad-assembly.js';
+} from '../document/assembly-mate-solver.js';
+import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
 
 export type PartAnchorKind =
   | 'explicit'

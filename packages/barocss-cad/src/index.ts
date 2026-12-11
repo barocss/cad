@@ -1069,7 +1069,7 @@ export {
   type AssemblyInterferenceReport,
   type SolvedAnchoredAssembly,
   type ClearanceOptions,
-} from './document/assembly-anchors.js';
+} from './analysis/assembly-anchors.js';
 
 export {
   evaluateTpmsField,
