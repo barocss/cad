@@ -2,6 +2,7 @@ export { cn } from './utils';
 export { Badge, badgeVariants } from './badge';
 export { Button, buttonVariants } from './button';
 export { Collapsible, CollapsibleTrigger, CollapsibleContent } from './collapsible';
+export { ColorSwatchGrid, type ColorSwatchGridProps, type ColorSwatchOption } from './color-swatch-grid';
 export { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from './command';
 export { Dialog, DialogContent, DialogTitle, DialogDescription, DialogClose } from './dialog';
 export {
@@ -27,6 +28,7 @@ export {
   type SliderFieldProps,
   type ColorFieldProps,
 } from './fields';
+export { FloatingBar, type FloatingBarProps, type FloatingBarTone } from './floating-bar';
 export { Input } from './input';
 export {
   DockTabs,
@@ -85,4 +87,6 @@ export { Textarea, type TextareaProps } from './textarea';
 export { ToggleGroup, ToggleGroupItem, toggleVariants } from './toggle-group';
 export { ToolIconButton, toolButtonVariants } from './tool-button';
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
+export { TreeRow, type TreeRowProps } from './tree-row';
 export { UnitInput, type UnitInputProps } from './unit-input';
+export { Vec3Input, type Vec3InputProps, type Vec3Tuple } from './vec3-input';

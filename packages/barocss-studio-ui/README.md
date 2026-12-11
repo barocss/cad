@@ -18,6 +18,10 @@ Shared accessible React + Radix + Tailwind v4 UI primitives for BaroCSS CAD Stud
 | `@barocss/studio-ui/search-input` | `SearchInput` (28px search input with inline clear button and shortcut hint) |
 | `@barocss/studio-ui/textarea` | `Textarea` (`default` and monospace `code` variants) |
 | `@barocss/studio-ui/kbd` | `Kbd` (compact keyboard shortcut keycap chip) |
+| `@barocss/studio-ui/vec3-input` | `Vec3Input` (X/Y/Z axis-colored 3D CAD vector/coordinate input) |
+| `@barocss/studio-ui/tree-row` | `TreeRow` (hierarchical Outliner / Assembly Tree row with Cobalt selection rail) |
+| `@barocss/studio-ui/color-swatch-grid` | `ColorSwatchGrid` (CAD palette swatch strip with custom picker & reset) |
+| `@barocss/studio-ui/floating-bar` | `FloatingBar` (translucent backdrop-blur viewport HUD / floating action bar) |
 | `@barocss/studio-ui/button` | `Button`, `buttonVariants` |
 | `@barocss/studio-ui/tool-button` | `ToolIconButton`, `toolButtonVariants` |
 | `@barocss/studio-ui/unit-input` | `UnitInput` (tabular-nums CAD dimension input with accessible inline unit badge) |

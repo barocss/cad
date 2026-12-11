@@ -62,6 +62,7 @@ Always prefer `@barocss/studio-ui` primitives over raw HTML tags (`<button>`, `<
      - `@barocss/studio-ui/panel`: `PanelCard` (`default` | `inset`), `PanelHeader` (uppercase title + badge + actions), `StatusBanner` (`info` | `ok` | `warn` | `danger`).
      - `@barocss/studio-ui/kpi`: `KpiGrid` (engineering KPI summary cards), `ReportExportBar` (1-click JSON + CSV export with transient status banner).
      - Foundation blocks: `@barocss/studio-ui/popover` (`Popover*` via Radix), `/textarea` (`Textarea` `default`/`code`), `/kbd` (`Kbd`), `/search-input` (`SearchInput` with clear + shortcut), `/empty-state` (`EmptyState`), `/status-pill` (`StatusPill` with optional live dot).
+     - CAD Workbench blocks: `@barocss/studio-ui/vec3-input` (`Vec3Input` with X/Y/Z axis colors), `/tree-row` (`TreeRow` with Cobalt selection rail), `/color-swatch-grid` (`ColorSwatchGrid`), `/floating-bar` (`FloatingBar` translucent HUD surface).
    - Keep CAD kernel/document-coupled components (`SelectionInspector`, `ModelBrowser`, `NodeEditor`, `PrintPanel`, etc.) inside `apps/cad-studio` while composing them from `@barocss/studio-ui` blocks.
 
 ---

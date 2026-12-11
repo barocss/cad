@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { offsetsAt, withKey, type RenderAnimation } from '@barocss/cad-model/engine/render';
 import { Button } from '@/components/ui/button';
+import { FloatingBar } from '@/components/ui/floating-bar';
 import { Input } from '@/components/ui/input';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { Vec3Input } from '@/components/ui/vec3-input';
 import { Icon } from './atoms';
 
 /**
@@ -40,7 +42,7 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
   };
   if (collapsed) {
     return (
-      <div className="card timeline timeline-collapsed" aria-label="Timeline">
+      <FloatingBar density="compact" className="card timeline timeline-collapsed" aria-label="Timeline">
         <ToolIconButton aria-label="Expand timeline" title="Show animation & turntable timeline" onClick={() => setCollapsed(false)}>
           <Icon name="expand_less" />
         </ToolIconButton>
@@ -50,11 +52,11 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
         <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} onClick={handlePlayToggle}>
           <Icon name={playing ? 'pause' : 'play_arrow'} />
         </ToolIconButton>
-      </div>
+      </FloatingBar>
     );
   }
   return (
-    <div className={'card timeline' + (!bodyKey ? ' timeline-compact' : '')} aria-label="Timeline">
+    <FloatingBar density="compact" className={'card timeline' + (!bodyKey ? ' timeline-compact' : '')} aria-label="Timeline">
       <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause animation' : animated === 0 && !animation.turntable ? 'Play 360° turntable' : 'Play animation'} onClick={handlePlayToggle}><Icon name={playing ? 'pause' : 'play_arrow'} /></ToolIconButton>
       <input className="scrub" type="range" aria-label="Time" min={0} max={animation.duration} step={0.01} value={time} onChange={e => onTime(Number(e.target.value))} />
       <span className="mono">{time.toFixed(2)} / </span>
@@ -65,8 +67,14 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
       {(bodyKey || animated > 0) && <div className="sep" />}
       {bodyKey ? <>
         <span className="muted small">{bodyLabel}</span>
-        {(['X', 'Y', 'Z'] as const).map((a, k) => <Input key={a} className={'off ' + NUM} type="number" step="any" aria-label={`Offset ${a}`} title={`Offset ${a} (mm)`} placeholder={a} value={offset[k]}
-          onChange={e => { const v = Number(e.target.value); if (Number.isFinite(v)) setOffset(o => o.map((x, j) => j === k ? v : x) as [number, number, number]); }} />)}
+        <Vec3Input
+          compact
+          ariaLabelPrefix="Offset"
+          unit="mm"
+          value={offset}
+          onChange={setOffset}
+          className="w-[186px]"
+        />
         <Button variant="outline" size="xs" onClick={setKey}>Set key</Button>
         {keys.map(k => <span key={k.t} className="key-chip"><button className="link" title="Go to this key" onClick={() => onTime(k.t)}>{k.t}s</button>
           <button className="link" aria-label={`Remove key at ${k.t}s`} onClick={() => removeKey(k.t)}>×</button></span>)}
@@ -74,7 +82,7 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
       <ToolIconButton aria-label="Collapse timeline" title="Hide timeline for an unobstructed render view" onClick={() => setCollapsed(true)}>
         <Icon name="expand_more" />
       </ToolIconButton>
-    </div>
+    </FloatingBar>
   );
 }
 
