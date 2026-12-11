@@ -749,7 +749,7 @@ const WEDGE_FIELDS: readonly Field[] = [
   { key: 'w', label: 'Width X', kind: 'mm', min: 1 }, { key: 'd', label: 'Depth Y', kind: 'mm', min: 1 }, { key: 'h', label: 'Height Z', kind: 'mm', min: 1 },
   { key: 'x', label: 'At X', kind: 'mm' }, { key: 'y', label: 'At Y', kind: 'mm' }, { key: 'z', label: 'At Z', kind: 'mm' },
 ];
-const PRISM_FIELDS: readonly Field[] = [{ key: 'n', label: 'Sides', kind: 'count', min: 3, max: 12 }, { key: 's', label: 'Across flats', kind: 'mm', min: 1 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
+const PRISM_FIELDS: readonly Field[] = [{ key: 'n', label: 'Sides', kind: 'count', min: 3, max: 64 }, { key: 's', label: 'Across flats', kind: 'mm', min: 1 }, { key: 'h', label: 'Height', kind: 'mm', min: 0.5 }, ...at];
 const COIL_FIELDS: readonly Field[] = [
   { key: 'section', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'square', label: 'Square' }, { value: 'triangular', label: 'Triangular' }] },
   { key: 'd', label: 'Coil diameter', kind: 'mm', min: 4 },

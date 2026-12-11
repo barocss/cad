@@ -12,6 +12,14 @@ Use this skill when building or modifying 3D solid parts (`box`, `cylinder`, `sp
 4. **Concurrency safety**: pass `expectedRevision` from `export_snapshot` / `doc_open` when editing an existing part so concurrent Studio edits never silently overwrite each other.
 5. **Verify**: run `check` (`exitCode === 0`) and `render_preview` (`iso`, `front`, `top`, `right`).
 
+## Direct Manipulation & Instant3D Parametric Reverse-Edit
+- **Inspect before editing (`inspect_entity_provenance`)**: pass `{ face }` or `{ edge }` (optionally with `dragVector`) to see which upstream feature/sketch/parameter created that 3D entity and preview drag intent (`fillet`, `chamfer`, `slide-face`, `tilt-face`, `maxSafeDistance`).
+- **Edit upstream IN PLACE (`edit_upstream_feature`)**: when adjusting an existing extrude height, sketch boundary, hole radius, fillet/chamfer size, or shell wall thickness, call `edit_upstream_feature` with `{ face | edge, value | delta }` (or `{ nodeIndex, path }`). It mutates the upstream node or bound document parameter in place without appending extra history nodes.
+- **Direct modeling commits**:
+  - `move_edge`: commit an undoable `direct-move-edge` node (`translate`, `slide`, `tilt`, `fillet`, `chamfer`, or auto-classified `dragVector`), supporting `propagation: "tangent-chain" | "face-loop"`, G2 fillets, and `autoReblend: true` to preserve adjacent blends automatically.
+  - `move_face`: push/pull a planar face along its normal (`distance`) or translate faces (`offset: [dx, dy, dz]`).
+  - `resize_cylinder`: resize cylindrical hole or boss faces directly to a new exact `radius`.
+
 ## Common Refusal Recovery
 - `FILLET_RADIUS_TOO_LARGE` / `CHAMFER_ANGLE_EXCEEDS_CORNER`: reduce radius/distance or reorder finish after Boolean cuts.
 - `SHELL_SELF_INTERSECT`: keep `thickness` below minimum concave curvature radius or shell before adding internal ribs.

@@ -1037,6 +1037,24 @@ export function editFieldsCore(
         number('angle', 'Angle', '°', (n, ctx) => ctx.num((n as typeof node).angle ?? 0), (n, angle) => ({ ...(n as typeof node), angle }));
       }
       break;
+    case 'direct-move-edge':
+      if (node.mode === 'fillet') {
+        number('radius', 'Fillet radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius ?? 1), (n, radius) => ({ ...(n as typeof node), radius }));
+      } else if (node.mode === 'chamfer') {
+        number('distance', 'Chamfer distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance ?? 1), (n, distance) => ({ ...(n as typeof node), distance }));
+        if (node.distance2 !== undefined) {
+          number('distance2', 'Second distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance2 ?? 1), (n, distance2) => ({ ...(n as typeof node), distance2 }));
+        }
+      } else if (node.mode === 'slide') {
+        number('distance', 'Slide distance', 'mm', (n, ctx) => ctx.num((n as typeof node).distance ?? 0), (n, distance) => ({ ...(n as typeof node), distance }));
+      } else if (node.mode === 'tilt') {
+        number('angle', 'Tilt angle', '°', (n, ctx) => ctx.num((n as typeof node).angle ?? 0), (n, angle) => ({ ...(n as typeof node), angle }));
+      } else {
+        number('dx', 'Offset X', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[0]), (n, x) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [x, cur[1], cur[2]] }; });
+        number('dy', 'Offset Y', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[1]), (n, y) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [cur[0], y, cur[2]] }; });
+        number('dz', 'Offset Z', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[2]), (n, z) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [cur[0], cur[1], z] }; });
+      }
+      break;
     case 'profile-relief':
       out.push({
         kind: 'choice', key: 'mode', label: 'Operation',

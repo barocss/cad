@@ -29,10 +29,12 @@ import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluat
 import { registerCadFramesOperations } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
 import { registerCadPartsOperations } from '@barocss/cad-parts';
+import { registerDirectMoveEdgeOperation } from './directMoveEdgeOp';
 
 registerCadFramesOperations();
 registerCadSheetOperations();
 registerCadPartsOperations();
+registerDirectMoveEdgeOperation();
 import { readFontSource } from './font/source';
 import { explodeSketchTextItemsToLoops } from './font/explode';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
@@ -323,6 +325,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.radius !== undefined ? { radius: node.radius } : {}),
       ...expectOf(node, node.faces),
     };
+    case 'direct-move-edge': return {
+      ...at,
+      kind: 'direct-move-edge',
+      target: ref(node.parent),
+      edges: [...node.edges],
+      mode: node.mode,
+      ...(node.offset !== undefined ? { offset: [...node.offset] as [Dim, Dim, Dim] } : {}),
+      ...(node.distance !== undefined ? { distance: node.distance } : {}),
+      ...(node.distance2 !== undefined ? { distance2: node.distance2 } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.radius !== undefined ? { radius: node.radius } : {}),
+      ...(node.targetFace !== undefined ? { targetFace: node.targetFace } : {}),
+      ...(node.along !== undefined ? { along: [...node.along] as [Dim, Dim, Dim] } : {}),
+      ...(node.pivot !== undefined ? { pivot: [...node.pivot] as [Dim, Dim, Dim] } : {}),
+      ...(node.axis !== undefined ? { axis: [...node.axis] as [Dim, Dim, Dim] } : {}),
+      ...(node.propagation !== undefined ? { propagation: node.propagation } : {}),
+      ...(node.autoReblend ? { autoReblend: true } : {}),
+      ...(node.shape ? { shape: { ...node.shape } } : {}),
+    } as unknown as CadPartFeature;
     case 'replace-face': throw refusal('BAD_REFERENCE', 'Replace face requires the current native document prefix.');
     case 'offset-face': {
       if (node.target) throw refusal('BAD_REFERENCE', 'Offset face to plane requires the current native document prefix.');

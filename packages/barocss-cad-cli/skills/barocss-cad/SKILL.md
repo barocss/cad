@@ -27,9 +27,10 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
      - `exchange` — STEP, STL, GLB, DXF, SVG, PDF export/import & timeline script replay
      - `checking` — strict `check` gate, `expectedRevision` safety, `compare_picture`, Safe Save
 
-3. **Model Parametrically (Never Hardcode Critical Dimensions)**
+3. **Model Parametrically & Edit Directly (Never Hardcode Critical Dimensions)**
    - Define named design variables first using `parameter_set` (e.g., `width`, `depth`, `height`, `wall`, `hole_d`, `fillet_r`).
    - Build features using `feature_add`, `feature_modify`, or deterministic scripts via `replay_script` referencing those named parameters so downstream edits propagate cleanly.
+   - For Instant3D-style edits on an existing 3D face or edge, call `inspect_entity_provenance` then `edit_upstream_feature` to mutate the upstream feature or bound parameter **in place** without growing history. For direct push/pull, edge slide/tilt/fillet/chamfer (including `autoReblend`), or hole resizing, call `move_edge`, `move_face`, or `resize_cylinder`.
    - Call `commands_schemas` whenever you need exact input schemas for a modeling command.
 
 4. **Run the Strict B-rep & Manufacturing Gate (`check`)**

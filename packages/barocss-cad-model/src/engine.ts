@@ -18,6 +18,8 @@ export * from './engine/mesh';
 export * from './engine/pointCloud';
 export * from './engine/references';
 export * from './engine/direct';
+export * from './engine/directManipulation';
+export { registerDirectMoveEdgeOperation } from './engine/directMoveEdgeOp';
 export { directOpenProblems } from './engine/directModel';
 export { supportsSewTrim } from './engine/sewTrim';
 export * from './engine/flatten';
