@@ -54,13 +54,13 @@ Always prefer `@barocss/studio-ui` primitives over raw HTML tags (`<button>`, `<
    - Prerequisite hints use calm neutral slate (`--ui-secondary` + `--muted`, `10px`), transitioning to Cobalt on hover.
 4. **Segmented Controls (`ToggleGroup`)**:
    - Use recessed `--studio-field` track with single-line `flex-nowrap` items (`flex-1` when placed inside narrow docks) so segments never wrap onto two uneven rows.
-5. **CAD Inspector Primitives (`@barocss/studio-ui/inspector`)**:
-   - Build Right Dock inspectors and properties panels out of composable primitives instead of ad-hoc inline `style={{}}` grids:
-     - `DockTabs` / `DockTab`: segmented tab bar (`role="tablist"` / `role="tab"`) with optional active badge (`Properties` · `Display` · `Labs`).
-     - `InspectorSection`: clean uppercase section wrapper (`11px` `--studio-ink-muted` header + optional right action slot).
-     - `MetricGrid` / `MetricCard`: 2-column (or `span="full"`) tabular-nums CAD telemetry cards (`Mass`, `Volume`, `Surface`, `COM`, `Bounds`).
-     - `TogglePillBar` / `TogglePill`: inline multi-toggle pill strip (`Visible`, `Ghost`, `Box`) with `aria-pressed` semantics.
-     - `InspectorAccordion`: bordered progressive-disclosure `<details>` / `<summary>` card with chevron indicator for secondary diagnostics (`Inertia details`, `Diagnostics`, `Edge continuity`).
+5. **CAD Inspector & Workspace Block Primitives (`@barocss/studio-ui/inspector`, `/fields`, `/panel`, `/kpi`)**:
+   - Build Right Dock inspectors, Simulation/Manufacture/Render panels, and Verification Labs out of shared composable primitives instead of ad-hoc `<div className="kv">`, raw `<input type="range|checkbox|color">`, or inline `style={{}}` cards:
+     - `@barocss/studio-ui/inspector`: `DockTabs` / `DockTab`, `InspectorSection`, `MetricGrid` / `MetricCard`, `TogglePillBar` / `TogglePill`, `InspectorAccordion`.
+     - `@barocss/studio-ui/fields`: `FieldRow` (label + overflow-safe control slot), `PropertyRow` (tabular-nums key/value readout), `CheckboxField`, `SliderField` (slider + unit readout), `ColorField` (recessed colour swatch).
+     - `@barocss/studio-ui/panel`: `PanelCard` (`default` | `inset`), `PanelHeader` (uppercase title + badge + actions), `StatusBanner` (`info` | `ok` | `warn` | `danger`).
+     - `@barocss/studio-ui/kpi`: `KpiGrid` (engineering KPI summary cards), `ReportExportBar` (1-click JSON + CSV export with transient status banner).
+   - Keep CAD kernel/document-coupled components (`SelectionInspector`, `ModelBrowser`, `NodeEditor`, `PrintPanel`, etc.) inside `apps/cad-studio` while composing them from `@barocss/studio-ui` blocks.
 
 ---
 

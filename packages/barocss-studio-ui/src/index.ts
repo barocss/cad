@@ -13,6 +13,19 @@ export {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from './dropdown-menu';
+export {
+  FieldRow,
+  PropertyRow,
+  CheckboxField,
+  SliderField,
+  ColorField,
+  type FieldRowProps,
+  type PropertyRowProps,
+  type PropertyTone,
+  type CheckboxFieldProps,
+  type SliderFieldProps,
+  type ColorFieldProps,
+} from './fields';
 export { Input } from './input';
 export {
   DockTabs,
@@ -29,7 +42,26 @@ export {
   type TogglePillProps,
   type InspectorAccordionProps,
 } from './inspector';
+export {
+  KpiGrid,
+  ReportExportBar,
+  formatReportCsv,
+  downloadTextReport,
+  type KpiTone,
+  type KpiMetric,
+  type KpiGridProps,
+  type ReportExportBarProps,
+} from './kpi';
 export { NativeSelect } from './native-select';
+export {
+  PanelCard,
+  PanelHeader,
+  StatusBanner,
+  type PanelCardProps,
+  type PanelHeaderProps,
+  type StatusBannerProps,
+  type StatusBannerTone,
+} from './panel';
 export { ScrollArea, ScrollBar } from './scroll-area';
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './table';
 export { ToggleGroup, ToggleGroupItem, toggleVariants } from './toggle-group';

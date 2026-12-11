@@ -4,7 +4,9 @@ import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import type { ThreeMfObjectsMode } from '@barocss/cad-model/mfg';
 import { Button } from '@/components/ui/button';
+import { CheckboxField, FieldRow } from '@/components/ui/fields';
 import { NativeSelect } from '@/components/ui/native-select';
+import { PanelCard, PanelHeader, StatusBanner } from '@/components/ui/panel';
 import { MANUFACTURE_TABS, type ManufactureTab } from '../app/workspaceIa';
 import {
   SLICER_PRESETS,
@@ -165,12 +167,11 @@ export function ManufactureWorkspacePanel({
             </Button>
           </div>
           {(exports.onThreeMfObjectsMode || exports.onThreeMfEmbedThumbnail) && (
-            <div className="card" aria-label="3MF options" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <PanelCard aria-label="3MF options">
               {exports.onThreeMfObjectsMode && (
-                <label className="kv" style={{ alignItems: 'center' }}>
-                  <span>3MF objects</span>
+                <FieldRow label="3MF objects">
                   <NativeSelect
-                    className="w-[152px] max-w-[62%] min-w-0"
+                    className="w-full max-w-[168px] min-w-0"
                     aria-label="3MF object structure"
                     value={exports.threeMfObjectsMode ?? 'body'}
                     onChange={e => exports.onThreeMfObjectsMode!(e.target.value as ThreeMfObjectsMode)}
@@ -178,31 +179,27 @@ export function ManufactureWorkspacePanel({
                     <option value="body">Per body</option>
                     <option value="component">Component (multi-material)</option>
                   </NativeSelect>
-                </label>
+                </FieldRow>
               )}
               {exports.onThreeMfEmbedThumbnail && (
-                <label className="kv" style={{ alignItems: 'center' }}>
-                  <span>3MF thumbnail</span>
-                  <input
-                    type="checkbox"
-                    aria-label="Embed PNG thumbnail in 3MF"
-                    checked={exports.threeMfEmbedThumbnail ?? true}
-                    onChange={e => exports.onThreeMfEmbedThumbnail!(e.target.checked)}
-                  />
-                </label>
+                <CheckboxField
+                  label="3MF thumbnail"
+                  aria-label="Embed PNG thumbnail in 3MF"
+                  checked={exports.threeMfEmbedThumbnail ?? true}
+                  onChange={e => exports.onThreeMfEmbedThumbnail!(e.target.checked)}
+                />
               )}
-            </div>
+            </PanelCard>
           )}
           {exports.slicer && (() => {
             const { config, busy: slicerBusy, lastHandoff, fileName, onConfig, onSend } = exports.slicer!;
             const uriPreview = buildSlicerHandoffUri(config, `${fileName}.${config.format}`);
             return (
-              <div className="card" aria-label="Send to Slicer" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div className="card-title" style={{ marginBottom: 0 }}>SEND TO SLICER</div>
-                <label className="kv" style={{ alignItems: 'center' }}>
-                  <span>Slicer app</span>
+              <PanelCard aria-label="Send to Slicer">
+                <PanelHeader title="Send to Slicer" />
+                <FieldRow label="Slicer app">
                   <NativeSelect
-                    className="w-[152px] max-w-[62%] min-w-0"
+                    className="w-full max-w-[168px] min-w-0"
                     aria-label="Slicer target"
                     value={config.slicer}
                     disabled={slicerBusy}
@@ -212,11 +209,10 @@ export function ManufactureWorkspacePanel({
                       <option key={preset.id} value={preset.id}>{preset.label}</option>
                     ))}
                   </NativeSelect>
-                </label>
-                <label className="kv" style={{ alignItems: 'center' }}>
-                  <span>Package</span>
+                </FieldRow>
+                <FieldRow label="Package">
                   <NativeSelect
-                    className="w-[164px] max-w-[66%] min-w-0"
+                    className="w-full max-w-[168px] min-w-0"
                     aria-label="Slicer package format"
                     title="Multi-material component 3MF (.3mf) or oriented STL (.stl)"
                     value={config.format}
@@ -226,32 +222,30 @@ export function ManufactureWorkspacePanel({
                     <option value="3mf">Component 3MF (.3mf)</option>
                     <option value="stl">Oriented STL (.stl)</option>
                   </NativeSelect>
-                </label>
-                <label className="kv" title="Attempt custom protocol URI launch in addition to downloading the oriented file">
-                  <span>Auto-launch URI</span>
-                  <input
-                    type="checkbox"
-                    aria-label="Auto-launch external slicer URI"
-                    checked={config.autoLaunchUri}
-                    disabled={slicerBusy}
-                    onChange={e => onConfig({ autoLaunchUri: e.target.checked })}
-                  />
-                </label>
-                <div className="muted" style={{ fontSize: 11, overflowWrap: 'anywhere' }} aria-label="Slicer URI preview">
+                </FieldRow>
+                <CheckboxField
+                  label="Auto-launch URI"
+                  title="Attempt custom protocol URI launch in addition to downloading the oriented file"
+                  aria-label="Auto-launch external slicer URI"
+                  checked={config.autoLaunchUri}
+                  disabled={slicerBusy}
+                  onChange={e => onConfig({ autoLaunchUri: e.target.checked })}
+                />
+                <div className="muted text-[11px] break-all" aria-label="Slicer URI preview">
                   {uriPreview}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div className="flex items-center gap-1.5">
                   <Button size="sm" variant="default" disabled={slicerBusy} onClick={onSend}>
                     <Icon name="print" small /> {slicerBusy ? 'Preparing…' : 'Send to Slicer'}
                   </Button>
                 </div>
                 {lastHandoff && (
-                  <div className="muted" role="status" aria-label="Last slicer handoff" style={{ fontSize: 12 }}>
+                  <StatusBanner tone="ok" aria-label="Last slicer handoff">
                     Prepared {lastHandoff.fileName} for {lastHandoff.slicerLabel}
                     {lastHandoff.orientedToBed ? ' · Z=0 oriented' : ''}
-                  </div>
+                  </StatusBanner>
                 )}
-              </div>
+              </PanelCard>
             );
           })()}
           <PrintPanel {...print} />
