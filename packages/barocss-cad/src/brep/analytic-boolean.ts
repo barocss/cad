@@ -1572,7 +1572,10 @@ function clearWhere(f: GFace, region: CurveRegion2, faces: readonly GFace[], tol
   for (let i = 1; i <= 6; i++) for (let j = 1; j <= 6; j++) {
     const q: XY = [u0 + (u1 - u0) * (i - 0.5) / 6, v0 + (v1 - v0) * (j - 0.5) / 6];
     if (locateInRegion(q, region, tols.curveSnapTol) !== 'in') continue;
-    const x = to3(f, q), w = classify(x, normalOut(f, x), faces, tols, bvh);
+    const x = to3(f, q);
+    let w: Where;
+    try { w = classify(x, normalOut(f, x), faces, tols, bvh); }
+    catch (e) { if (e instanceof DegenerateRays) continue; throw e; }
     if (w === 'in' || w === 'out') return w;
   }
   return null;
@@ -1697,6 +1700,20 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     }
     return false;
   };
+  const atSkippedPole = (p0: number, p1: number, p2: number) => {
+    if (!s.poles.length) return false;
+    for (let pi = 0; pi < s.poles.length; pi++) {
+      const pole = s.poles[pi];
+      if (Math.hypot(p0 - pole.point[0], p1 - pole.point[1], p2 - pole.point[2]) > solveTolerance) continue;
+      // If the ray misses this pole (or only approaches it strictly behind the origin), the vanishing Jacobian
+      // is a collapsed-pole chart artifact from clamping a neighbouring pole triangle, not a forward graze.
+      const rx = pole.point[0] - x0, ry = pole.point[1] - x1, rz = pole.point[2] - x2;
+      const tPole = rx * dx + ry * dy + rz * dz;
+      const px = rx - tPole * dx, py = ry - tPole * dy, pz = rz - tPole * dz;
+      if (tPole < -curveSnapTol || px * px + py * py + pz * pz > curveSnapTol * curveSnapTol) return true;
+    }
+    return false;
+  };
   const grid = s.grid, boxes = macroBoxesOf(grid), out: number[] = [];
   const x0 = x[0], x1 = x[1], x2 = x[2];
   const dx = dir[0], dy = dir[1], dz = dir[2];
@@ -1763,7 +1780,7 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
       const c20 = sv0 * m12 - m02 * sv1;
       const det = su0 * c00 + su1 * c10 + su2 * c20;
       if (det === 0 || Math.abs(det) < 1e-12 * Math.hypot(su0, su1, su2) * Math.hypot(sv0, sv1, sv2)) {
-        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv)) break;
+        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv) || atSkippedPole(p0, p1, p2)) break;
         return false; // grazing
       }
       const invDet = 1 / det;
@@ -1777,7 +1794,7 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
       const dv = (c01 * f0 + c11 * f1 + c21 * f2) * invDet;
       const dt = (c02 * f0 + c12 * f1 + c22 * f2) * invDet;
       if (!Number.isFinite(du) || !Number.isFinite(dv) || !Number.isFinite(dt)) {
-        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv)) break;
+        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv) || atSkippedPole(p0, p1, p2)) break;
         return false;
       }
       pu = Math.min(uMax, Math.max(uMin, pu - du));
@@ -2186,7 +2203,15 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     for (const region of regions) {
       const p2 = regionInteriorPoint(region); if (!p2 || Math.abs(regionArea(region)) <= tol * tol) continue;
       const x = to3(f, p2), other = f.solid === 0 ? B : A, otherBvh = f.solid === 0 ? bvhB : bvhA;
-      let where = classify(x, normalOut(f, x), other, tols, otherBvh);
+      let where: Where;
+      try { where = classify(x, normalOut(f, x), other, tols, otherBvh); }
+      catch (e) {
+        if (!(e instanceof DegenerateRays)) throw e;
+        const recovered = clearWhere(f, region, other, tols, otherBvh);
+        if (!recovered) throw e;
+        where = recovered;
+        if (rejudge) touches.push({ x, n: normalOut(f, x) });
+      }
       // A narrow blend piece can fall between the sampled rays used for a fitted stock wall.
       // Only reclassify an affected tool face when its actual region witness is certified inside the original shell.
       if (where === 'out' && f.solid === 1 && finite?.clippedOwners.has(f.id)
@@ -3539,17 +3564,25 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const sign = inward ? -1 : 1;
     return { members: m, volume: sign * tol, unsure: false, getVolume: () => sign * Math.max(Math.abs(rawVol()), tol) };
   });
+  const shellContainsPiece = (pi: number, idx: { faces: readonly GFace[]; bvh: Bvh3 }): boolean => {
+    const p = pieces[pi];
+    try { return classify(p.key, null, idx.faces, tols, idx.bvh) === 'in'; }
+    catch (e) {
+      if (!(e instanceof DegenerateRays)) throw e;
+      return clearWhere(p.face, p.region, idx.faces, tols, idx.bvh) === 'in';
+    }
+  };
   // A shell without a sure sign is a cavity when an odd number of the other shells enclose it, else an outer one.
   for (const g of groups) {
     if (!g.unsure) continue;
-    const x = pieces[g.members[0]].key, depth = groups.filter(o => { if (o === g) return false; const idx = shellIndex(o.members); return classify(x, null, idx.faces, tols, idx.bvh) === 'in'; }).length;
+    const depth = groups.filter(o => { if (o === g) return false; return shellContainsPiece(g.members[0], shellIndex(o.members)); }).length;
     g.volume = (depth % 2 ? -1 : 1) * Math.max(Math.abs(g.volume), tol * tol * tol);
   }
   const volumeOfGroup = (g: ShellGroup) => g.getVolume ? g.getVolume() : g.volume;
   const bodies = groups.filter(g => g.volume > 0).map(g => ({ outer: g, cavities: [] as ShellGroup[] }));
   for (const c of groups.filter(g => g.volume <= 0)) {
-    const x = pieces[c.members[0]].key; let best = -1;
-    bodies.forEach((bd, k) => { const idx = shellIndex(bd.outer.members); if (classify(x, null, idx.faces, tols, idx.bvh) === 'in' && (best < 0 || volumeOfGroup(bd.outer) < volumeOfGroup(bodies[best].outer))) best = k; });
+    let best = -1;
+    bodies.forEach((bd, k) => { if (shellContainsPiece(c.members[0], shellIndex(bd.outer.members)) && (best < 0 || volumeOfGroup(bd.outer) < volumeOfGroup(bodies[best].outer))) best = k; });
     if (best < 0) throw new BrepError('TOPOLOGY', 'analytic Boolean: a cavity lies in no outer shell');
     bodies[best].cavities.push(c);
   }
