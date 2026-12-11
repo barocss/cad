@@ -302,8 +302,74 @@ export function solveStation(A: Sheet, sA: number, B: Sheet, sB: number, r: numb
   return { X, t, c: add(pA, scale(nA, sA * r)), pA, pB, uvA, uvB, nA, nB };
 }
 
+/**
+ * Solve one chamfer contact p = S(u, v) in the normal plane through X square to t at exact chord distance d from X:
+ * f0 = (S(u, v) − X)·t = 0, f1 = |S(u, v) − X| − d = 0, by damped 2×2 analytic Newton from `seed`.
+ */
+function solveChamferContact(S: Sheet, d: number, X: Point, t: Point, seed: XY, size: number): { p: Point; uv: XY; n: Point } | null {
+  if (!(d > 0)) return null;
+  let u = clampU(S, seed[0]), v = clampV(S, seed[1]);
+  const x0 = X[0], x1 = X[1], x2 = X[2], t0 = t[0], t1 = t[1], t2 = t[2];
+  sheetD1Into(S, u, v, _rbD1);
+  const sdx = _rbD1[0] - x0, sdy = _rbD1[1] - x1, sdz = _rbD1[2] - x2;
+  const seedLen = Math.hypot(sdx, sdy, sdz);
+  let dx = sdx, dy = sdy, dz = sdz, dist = seedLen;
+  if (!(dist > 1e-12 * d)) return null;
+  let f0 = dx * t0 + dy * t1 + dz * t2;
+  let f1 = dist - d;
+  let fNorm = Math.hypot(f0, f1);
+  const tol = 1e-12 * size;
+  for (let it = 0; it < 40 && fNorm > tol; it++) {
+    const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
+    const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];
+    const invD = 1 / dist;
+    const j00 = sux * t0 + suy * t1 + suz * t2;
+    const j01 = svx * t0 + svy * t1 + svz * t2;
+    const j10 = (dx * sux + dy * suy + dz * suz) * invD;
+    const j11 = (dx * svx + dy * svy + dz * svz) * invD;
+    const det = j00 * j11 - j01 * j10;
+    if (!(Math.abs(det) > 1e-30)) return null;
+    const du = (-f0 * j11 + f1 * j01) / det;
+    const dv = (-j00 * f1 + j10 * f0) / det;
+    if (!Number.isFinite(du) || !Number.isFinite(dv)) return null;
+    let lambda = 1, nu = u, nv = v, ndx = dx, ndy = dy, ndz = dz, ndist = dist, nf0 = f0, nf1 = f1, nfNorm = fNorm;
+    for (let k = 0; k < 20; k++) {
+      nu = clampU(S, u + lambda * du); nv = clampV(S, v + lambda * dv);
+      sheetD1Into(S, nu, nv, _rbD1);
+      ndx = _rbD1[0] - x0; ndy = _rbD1[1] - x1; ndz = _rbD1[2] - x2;
+      ndist = Math.hypot(ndx, ndy, ndz);
+      if (ndist > 1e-12 * d) {
+        nf0 = ndx * t0 + ndy * t1 + ndz * t2;
+        nf1 = ndist - d;
+        nfNorm = Math.hypot(nf0, nf1);
+        if (nfNorm < fNorm) break;
+      }
+      lambda *= 0.5;
+    }
+    if (!(nfNorm < fNorm)) break;
+    u = nu; v = nv; dx = ndx; dy = ndy; dz = ndz; dist = ndist; f0 = nf0; f1 = nf1; fNorm = nfNorm;
+  }
+  if (!(fNorm <= 1e-9 * size)) return null;
+  if (seedLen > 1e-9 * d && dx * sdx + dy * sdy + dz * sdz <= 0) return null;
+  const uv: XY = [u, v], p = pointOn(S, u, v), n = normalOn(S, u, v);
+  return { p, uv, n };
+}
+
+/**
+ * A chamfer station at (X, t): contacts pA on A at distance dA and pB on B at distance dB in the normal plane through X
+ * square to t. Returns null when either surface solve fails to converge or flips branch.
+ */
+export function solveChamferStation(A: Sheet, B: Sheet, dA: number, dB: number, X: Point, t: Point, seedA: XY, seedB: XY, size: number): Station | null {
+  const cA = solveChamferContact(A, dA, X, t, seedA, size);
+  if (!cA) return null;
+  const cB = solveChamferContact(B, dB, X, t, seedB, size);
+  if (!cB) return null;
+  const mid = scale(add(cA.p, cB.p), 0.5);
+  return { X, t, c: mid, pA: cA.p, pB: cB.p, uvA: cA.uv, uvB: cB.uv, nA: cA.n, nB: cB.n };
+}
+
 /** A station's section: its five corners (T1, T1 grown, the grown corner, T2 grown, T2) and the arc's middle pole and weight. */
-export interface Section { readonly corners: Point[]; readonly mid: Point; readonly w: number; readonly c: Point; /** The fillet's inner poles, from T2 (corner 4) to T1 (corner 0), weights 1, when it is not a conic of `mid` and `w` (a G2 section, R10.5b). */ readonly poles?: readonly Point[] }
+export interface Section { readonly corners: Point[]; readonly mid: Point; readonly w: number; readonly c: Point; /** The fillet's inner poles, from T2 (corner 4) to T1 (corner 0), weights 1, when it is not a conic of `mid` and `w` (a G2 section, R10.5b). */ readonly poles?: readonly Point[]; /** True for a straight ruled bevel (chamfer) from T2 (corner 4) to T1 (corner 0). */ readonly linear?: boolean }
 /**
  * The fillet's section shape (R10.5b, D103): the ball's arc (circular, the default); a conic between the same contacts,
  * tangent there to the faces, its shape ρ ∈ (0, 1) (weight ρ/(1 − ρ) at the faces' corner; 0.5 a parabola; a circle at
@@ -346,6 +412,35 @@ export function sectionOf(st: Station, sA: number, sB: number, r: number, g: num
   }
   return { corners: [T1, T1o, O, T2o, T2], mid, w, c };
 }
+/**
+ * The planar bevel section of a chamfer station, strictly coplanar in the normal plane through X square to st.t:
+ * five corners [T1, T1o, O, T2o, T2] grown g outside the corner along the projected face normals, with a degree-1
+ * ruled bevel from T2 to T1 and `c` placed g outside the bevel face along its outward normal (for `facesOut` & caps).
+ */
+export function chamferSectionOf(st: Station, sA: number, sB: number, g: number, growA?: Point, growB?: Point): Section | null {
+  const T1 = st.pA, T2 = st.pB, mz = unit(st.t), chord = sub(T1, T2), chordLen = len(chord);
+  if (!(chordLen > 1e-9 * g)) return null;
+  const nAProj = sub(st.nA, scale(mz, dot(st.nA, mz))), nBProj = sub(st.nB, scale(mz, dot(st.nB, mz)));
+  if (!(len(nAProj) > 1e-6 && len(nBProj) > 1e-6)) return null;
+  const nAp = unit(nAProj), nBp = unit(nBProj);
+  const gA = growA ? unit(sub(growA, scale(mz, dot(growA, mz)))) : scale(nAp, -sA);
+  const gB = growB ? unit(sub(growB, scale(mz, dot(growB, mz)))) : scale(nBp, -sB);
+  const T1o = add(T1, scale(gA, g)), T2o = add(T2, scale(gB, g));
+  let d1 = unit(cross(mz, nAp)), d2 = unit(cross(mz, nBp));
+  if (dot(d1, sub(T2, T1)) < 0) d1 = scale(d1, -1);
+  if (dot(d2, sub(T1, T2)) < 0) d2 = scale(d2, -1);
+  const w0 = sub(T1o, T2o), A11 = dot(d1, d1), A12 = -dot(d1, d2), A22 = dot(d2, d2), b1 = -dot(d1, w0), b2 = dot(d2, w0), det = A11 * A22 - A12 * A12;
+  if (!(Math.abs(det) > 1e-9)) return null;
+  const s1 = (b1 * A22 - A12 * b2) / det, s2 = (A11 * b2 - b1 * A12) / det;
+  if (!(s1 > 0 && s2 > 0)) return null;
+  const O = add(T1o, scale(d1, s1));
+  const mid = scale(add(T1, T2), 0.5);
+  let nBevel = unit(cross(mz, unit(chord)));
+  if (dot(nBevel, sub(O, mid)) > 0) nBevel = scale(nBevel, -1);
+  if (!(dot(sub(O, mid), nBevel) < -1e-9 * g && dot(sub(T1o, T1), nBevel) < -1e-9 * g && dot(sub(T2o, T2), nBevel) < -1e-9 * g)) return null;
+  const c = add(mid, scale(nBevel, g));
+  return { corners: [T1, T1o, O, T2o, T2], mid, w: 1, c, linear: true };
+}
 /** A station's shape terms: a conic's weight, or G2's normal curvatures of the faces across its contacts. */
 export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: Station, A: Sheet | null, B: Sheet | null, r: number): ShapeAt {
   if (shape.kind === 'conic') return { kind: 'conic', w: shape.rho / (1 - shape.rho) };
@@ -358,8 +453,9 @@ export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: 
     kB: B ? normalCurvature(B, st.uvB, unit(b), across(st.pB, unit(b))) : 0,
   };
 }
-/** The fillet's section curve at t (0 at T2, 1 at T1): the quartic of its poles, or the conic of mid and w. */
+/** The fillet's section curve at t (0 at T2, 1 at T1): the quartic of its poles, linear bevel, or the conic of mid and w. */
 export function sectionAt(s: Section, t: number): Point {
+  if (s.linear) return add(scale(s.corners[4], 1 - t), scale(s.corners[0], t));
   if (s.poles) { let pts: Point[] = [s.corners[4], ...s.poles, s.corners[0]]; while (pts.length > 1) { const prev = pts; pts = prev.slice(1).map((q, i) => add(scale(prev[i], 1 - t), scale(q, t))); } return pts[0]; }
   const b0 = (1 - t) * (1 - t), b1 = 2 * t * (1 - t) * s.w, b2 = t * t, d = b0 + b1 + b2;
   return scale(add(add(scale(s.corners[4], b0), scale(s.mid, b1)), scale(s.corners[0], b2)), 1 / d);

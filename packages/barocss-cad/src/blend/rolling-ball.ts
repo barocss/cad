@@ -16,10 +16,10 @@ import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit,
 import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
 export type { QuarterSweepContactProof } from './rolling-contact-fit.js';
 import {
-  clampU, clampV, invertOn, norm, normalCurvature, normalOn, offsetPoint, pointOn, sectionAt, sectionOf, shapeAt, sheetOf, solveStation,
+  chamferSectionOf, clampU, clampV, invertOn, norm, normalCurvature, normalOn, offsetPoint, pointOn, sectionAt, sectionOf, shapeAt, sheetOf, solveChamferStation, solveStation,
   type Section, type SectionShape, type ShapeAt, type Sheet, type Station,
 } from './rolling-ball-sheet.js';
-export { invertOn, normalCurvature, normalOn, pointOn, sectionOf, sheetOf, solveStation, type Section, type SectionShape, type ShapeAt, type Sheet, type Station };
+export { chamferSectionOf, invertOn, normalCurvature, normalOn, pointOn, sectionOf, sheetOf, solveChamferStation, solveStation, type Section, type SectionShape, type ShapeAt, type Sheet, type Station };
 
 
 /**
@@ -136,7 +136,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   for (let b = 0; b < nb; b++) {
     const sc = used[bounds[b] % n];
     for (let k = 0; k < 4; k++) edges.push({ id: `s${k}_${b}`, curve: { kind: 'curve', id: `s${k}_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[k], sc.corners[k + 1]], weights: [1, 1] }, vertices: [vid(k, b), vid(k + 1, b)] });
-    edges.push({ id: `s4_${b}`, curve: sc.poles ? { kind: 'curve', id: `s4_${b}`, degree: sc.poles.length + 1, knots: bezierKnots(sc.poles.length + 1), controlPoints: [sc.corners[4], ...sc.poles, sc.corners[0]], weights: [1, ...sc.poles.map(() => 1), 1] } : { kind: 'curve', id: `s4_${b}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [sc.corners[4], sc.mid, sc.corners[0]], weights: [1, sc.w, 1] }, vertices: [vid(4, b), vid(0, b)] });
+    edges.push({ id: `s4_${b}`, curve: sc.linear ? { kind: 'curve', id: `s4_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[4], sc.corners[0]], weights: [1, 1] } : sc.poles ? { kind: 'curve', id: `s4_${b}`, degree: sc.poles.length + 1, knots: bezierKnots(sc.poles.length + 1), controlPoints: [sc.corners[4], ...sc.poles, sc.corners[0]], weights: [1, ...sc.poles.map(() => 1), 1] } : { kind: 'curve', id: `s4_${b}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [sc.corners[4], sc.mid, sc.corners[0]], weights: [1, sc.w, 1] }, vertices: [vid(4, b), vid(0, b)] });
   }
   for (let p = 0; p < patches; p++) {
     const i0 = bounds[p], i1 = bounds[p + 1], spans = i1 - i0, knots = splineKnots(spans);
@@ -146,10 +146,10 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
     const hm = splinePoles(mid, ends(mid), i0, i1), midPoles = hm.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), midW = hm.map(h => h[3]);
     for (let k = 0; k < 5; k++) {
       // Face k: corner k to corner k+1 across (the fillet: corner 4 → mid → corner 0), along the patch.
-      const fillet = k === 4, next = (k + 1) % 5;
-      const innerRows = fillet && inner ? inner.map(rowsJ => splinePoles(rowsJ, ends(rowsJ), i0, i1) as Point[]) : null;
-      const cps = fillet ? (innerRows ? [along[4], ...innerRows, along[0]] : [along[4], midPoles, along[0]]) : [along[k], along[next]];
-      const wts = fillet ? (innerRows ? cps.map(r => r.map(() => 1)) : [along[4].map(() => 1), midW, along[0].map(() => 1)]) : [along[k].map(() => 1), along[next].map(() => 1)];
+      const fillet = k === 4, next = (k + 1) % 5, linear = !!used[0].linear;
+      const innerRows = fillet && !linear && inner ? inner.map(rowsJ => splinePoles(rowsJ, ends(rowsJ), i0, i1) as Point[]) : null;
+      const cps = fillet ? (linear ? [along[4], along[0]] : innerRows ? [along[4], ...innerRows, along[0]] : [along[4], midPoles, along[0]]) : [along[k], along[next]];
+      const wts = fillet ? (linear ? [along[4].map(() => 1), along[0].map(() => 1)] : innerRows ? cps.map(r => r.map(() => 1)) : [along[4].map(() => 1), midW, along[0].map(() => 1)]) : [along[k].map(() => 1), along[next].map(() => 1)];
       const du = fillet ? cps.length - 1 : 1;
       const surface: Surface = { kind: 'surface', id: `f${k}_${p}`, degreeU: du, degreeV: 3, knotsU: bezierKnots(du), knotsV: knots, controlPoints: cps, weights: wts };
       // Its loop: along corner k, the section edge at the patch's end, back along corner k+1, the section edge at its
@@ -219,7 +219,7 @@ type FirstStation = { st: Station; a: number; b: number; s: number };
  * plane (the body ends there; the Boolean trims the tool). The stations go into `first` (before its start, or after its
  * end); returns where the run stops. Refused where the ball no longer touches both faces first.
  */
-function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As: readonly Side[]; Bs: readonly Side[]; first: FirstStation[]; solveAt: (x: number, prev: FirstStation | undefined, check: Check) => { st: Station; a: number; b: number } | null; sigma: number; r: number; g: number; h: number; N0: number; scaleMM: number; name: string; leaves: (x: number) => Error }): number {
+function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As: readonly Side[]; Bs: readonly Side[]; first: FirstStation[]; solveAt: (x: number, prev: FirstStation | undefined, check: Check) => { st: Station; a: number; b: number } | null; sigma: number; r: number; g: number; h: number; N0: number; scaleMM: number; name: string; leaves: (x: number) => Error; sectionOfSt?: (st: Station) => Section | null }): number {
   const { path, ext, As, Bs, first, sigma, r, g, h, scaleMM } = o, L = path.length;
   // (The plane's side away from the chain: past it the section is clear of the body.)
   const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : scale(plane.n, -1), clear = (sec: Section) => [...sec.corners, sec.mid].every(p => dot(sub(p, plane.o), away) > 1e-9 * scaleMM);
@@ -233,7 +233,7 @@ function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As
     for (const A of As) { for (const B of Bs) { j0 = solveStation(A.sheet, 1, B.sheet, 1, 0, guess, last.t, invertOn(A.sheet, guess), invertOn(B.sheet, guess), scaleMM); if (j0) break; } if (j0) break; }
     const tj = j0 && unit(cross(j0.nA, j0.nB)), t1 = tj && (dot(tj, last.t) < 0 ? scale(tj, -1) : tj);
     if (j0 && t1) ext[k].push({ s: x, X: j0.c, t: t1 });
-    const got = j0 && o.solveAt(x, prev, false), sec = got && sectionOf(got.st, sigma, sigma, r, g);
+    const got = j0 && o.solveAt(x, prev, false), sec = got && (o.sectionOfSt ? o.sectionOfSt(got.st) : sectionOf(got.st, sigma, sigma, r, g));
     if (!got || !sec) {
       const loc = pastAt(path, false, ext, x).X;
       throw new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${o.name}: past its end the fillet's faces part before its section clears the body's end (near ${loc.map(q => +q.toFixed(3)).join(', ')}); ending it there arrives with R10.4`, undefined, undefined, {
@@ -422,10 +422,27 @@ function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Side {
   const rings: XY[][] = [];
   const ringBoxes: (readonly [number, number, number, number])[] = [];
   for (const lid of face.loops) {
-    const ring: XY[] = []; let hint: XY | undefined;
+    const ring: XY[] = [];
     for (const cid of loops.get(lid)!.coedges) {
       const c = coedges.get(cid)!, e = edges.get(c.edge)!, { ev, t0, t1 } = cachedCurve(e.curve);
-      for (let i = 0; i < 48; i++) { const t = c.sense === 'forward' ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48, uv = invertOn(sheet, ev(t), hint); ring.push(uv); hint = uv; }
+      const tAt = (i: number) => c.sense === 'forward' ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48;
+      // Invert from each coedge's interior midpoint outward so a singular pole vertex (sphere/cone apex) never traps
+      // Gauss-Newton or leaks the previous coedge's degenerate longitude across the pole.
+      const pts: XY[] = new Array(48);
+      pts[24] = invertOn(sheet, ev(tAt(24)));
+      const tolInv = 1e-4 * Math.max(1, scaleMM);
+      const stepInv = (p: Point, prev: XY): XY => {
+        const uv = invertOn(sheet, p, prev);
+        const err = len(sub(pointOn(sheet, uv[0], uv[1]), p));
+        if (err <= tolInv) return uv;
+        const fresh = invertOn(sheet, p);
+        return len(sub(pointOn(sheet, fresh[0], fresh[1]), p)) < err ? fresh : uv;
+      };
+      for (let i = 25; i < 48; i++) pts[i] = stepInv(ev(tAt(i)), pts[i - 1]);
+      for (let i = 23; i >= 0; i--) pts[i] = stepInv(ev(tAt(i)), pts[i + 1]);
+      const endUv = stepInv(ev(tAt(48)), pts[47]);
+      for (let i = 0; i < 48; i++) ring.push(pts[i]);
+      ring.push(endUv);
     }
     rings.push(ring);
     ringBoxes.push(ringBox2D(ring));
@@ -612,8 +629,15 @@ function radiusOn(p: RadiusProfile, s: number): number {
  * the loop's curve `after` and the next, which meet at an inside corner of the face they share. The edge (`edge`, not
  * finished) joins the faces `before` and `next` on side `side`; the ball keeps touching `shared`, on the other side.
  */
+/** General curved-face chamfer legs along side A and side B (or distance + bevel angle in degrees). */
+export interface RingChamfer {
+  readonly dA: number;
+  readonly dB: number;
+  readonly angle?: number;
+  readonly firstIsA?: boolean;
+}
 export interface CornerInput { readonly after: number; readonly side: 'A' | 'B'; readonly shared: Face; readonly edge: Curve; readonly before: Face; readonly next: Face }
-export interface RingInput { readonly loop: readonly { curve: Curve; reversed: boolean }[]; readonly facesOf?: readonly (readonly string[])[]; readonly noCliffs?: boolean; readonly names: readonly string[]; readonly sideA: readonly Face[]; readonly sideB: readonly Face[]; readonly start: { wA: Point; wB: Point }; readonly convex: boolean; readonly r: number; readonly id: string; readonly scaleMM: number; readonly tolMM: number; readonly closed?: boolean; readonly past?: readonly (EndPlane | null)[]; readonly corners?: readonly CornerInput[]; /** A variable radius (R10.5, D100): the radius at points of the chain, `r` their largest. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103): circular when absent. */ readonly shape?: SectionShape; /** Which ends run past are cut by their plane (a clipped tool), not trimmed by the Boolean. */ readonly clipped?: readonly [boolean, boolean]; /** Exact along-chain tangents where the end sections are already in the stock end planes. */ readonly endTangents?: readonly [Point, Point]; /** Optional continuity refinement of an already supported complete quarter-Sweep rim. */ readonly quarterSweepContact?: QuarterSweepContactProof }
+export interface RingInput { readonly loop: readonly { curve: Curve; reversed: boolean }[]; readonly facesOf?: readonly (readonly string[])[]; readonly noCliffs?: boolean; readonly names: readonly string[]; readonly sideA: readonly Face[]; readonly sideB: readonly Face[]; readonly start: { wA: Point; wB: Point }; readonly convex: boolean; readonly r: number; readonly id: string; readonly scaleMM: number; readonly tolMM: number; readonly closed?: boolean; readonly past?: readonly (EndPlane | null)[]; readonly corners?: readonly CornerInput[]; /** A variable radius (R10.5, D100): the radius at points of the chain, `r` their largest. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103): circular when absent. */ readonly shape?: SectionShape; /** General curved-face chamfer specification (ruled bevel instead of rolling-ball fillet). */ readonly chamfer?: RingChamfer; /** Which ends run past are cut by their plane (a clipped tool), not trimmed by the Boolean. */ readonly clipped?: readonly [boolean, boolean]; /** Exact along-chain tangents where the end sections are already in the stock end planes. */ readonly endTangents?: readonly [Point, Point]; /** Optional continuity refinement of an already supported complete quarter-Sweep rim. */ readonly quarterSweepContact?: QuarterSweepContactProof }
 export function ringFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
   if (!input.quarterSweepContact) return fitRingFillet(body, input);
   try {
@@ -625,14 +649,15 @@ export function ringFillet(body: Brep, input: RingInput): { brep: Brep; report: 
   }
 }
 function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
-  const shaped = input.shape && input.shape.kind !== 'circular' ? input.shape : null;
+  const chamfer = input.chamfer;
+  const shaped = !chamfer && input.shape && input.shape.kind !== 'circular' ? input.shape : null;
   if (input.corners?.length) return cornerFillet(body, input);
-  const { r, id, scaleMM, tolMM } = input, closed = input.closed !== false, sigma = input.convex ? -1 : 1, name = input.names[0];
-  const quarterContact = input.quarterSweepContact && closed && input.convex && !input.radii && !shaped
+  const { r, id, scaleMM, tolMM } = input, closed = input.closed !== false, sigma = input.convex ? -1 : 1, name = input.names[0], kindLabel = chamfer ? 'chamfer' : 'fillet';
+  const quarterContact = !chamfer && input.quarterSweepContact && closed && input.convex && !input.radii && !shaped
     ? input.quarterSweepContact : undefined;
   const solveSide = (face: Face): Side => {
     let side = sideOf(body, face, !closed, scaleMM);
-    if (!closed && input.convex && input.loop.length === 1 && !input.radii && !shaped && !input.clipped?.some(Boolean)) {
+    if (!chamfer && !closed && input.convex && input.loop.length === 1 && !input.radii && !shaped && !input.clipped?.some(Boolean)) {
       const chart = finiteRuledContactChart(body, face);
       const rim = chart?.rims.find(r => r.edge.curve === input.loop[0].curve
         && (input.sideA.includes(r.cap) || input.sideB.includes(r.cap)));
@@ -647,31 +672,77 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   if (alpha > Math.PI - 1e-6) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const exactPath = quarterContact ? quarterSweepRimPath(quarterContact, input.loop) : undefined;
   if (quarterContact && !exactPath) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the complete quarter-Sweep contact path is not admitted`);
-  const path = exactPath ?? chainPath(input.loop, closed, input.endTangents), L = path.length, prof = input.radii ? radiusProfile(path, closed, input.radii, scaleMM, name) : null;
+  const path = exactPath ?? chainPath(input.loop, closed, input.endTangents), L = path.length, prof = !chamfer && input.radii ? radiusProfile(path, closed, input.radii, scaleMM, name) : null;
+  const chamferDistancesAt = (A: Sheet, B: Sheet, X: Point, seedA?: XY, seedB?: XY): [number, number] => {
+    if (!chamfer || chamfer.angle === undefined) return [chamfer?.dA ?? r, chamfer?.dB ?? r];
+    const nAX = normalOn(A, ...invertOn(A, X, seedA)), nBX = normalOn(B, ...invertOn(B, X, seedB));
+    const localAlpha = Math.acos(Math.max(-1, Math.min(1, -dot(nAX, nBX))));
+    const theta = chamfer.angle * Math.PI / 180;
+    if (!(localAlpha + theta < Math.PI - 1e-6)) {
+      throw new BrepError(
+        'INPUT',
+        `PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${name}: chamfer angle ${+chamfer.angle.toFixed(6)}° cannot meet the adjacent face across a ${+(localAlpha * 180 / Math.PI).toFixed(6)}° corner`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'CHAMFER_ANGLE_EXCEEDS_CORNER',
+          entityIds: [name],
+          measured: chamfer.angle,
+          limit: +Math.max(0, 180 - localAlpha * 180 / Math.PI).toFixed(6),
+          unit: 'deg',
+          recoveryHint: 'Use a smaller chamfer angle so the bevel intersects the second face.',
+        },
+      );
+    }
+    const primary = chamfer.firstIsA ? chamfer.dA : chamfer.dB;
+    const secondary = primary * Math.sin(theta) / Math.sin(localAlpha + theta);
+    return chamfer.firstIsA ? [primary, secondary] : [secondary, primary];
+  };
   // (The radius at arc length x along the chain: the profile's, or the one radius.)
-  const rAt = (x: number) => prof ? radiusOn(prof, x) : r, back = rAt(0) / Math.tan(alpha / 2), rMin = prof ? prof.min : r;
+  const rAt = (x: number) => prof ? radiusOn(prof, x) : r;
+  const [backA, backB] = chamfer ? chamferDistancesAt(As[0].sheet, Bs[0].sheet, path.at(0).X) : (() => { const b = rAt(0) / Math.tan(alpha / 2); return [b, b] as [number, number]; })();
+  const back = Math.max(backA, backB), rMin = chamfer ? Math.min(backA, backB) : (prof ? prof.min : r);
   // Past an end the chain goes on along the faces' own junction (their extended surfaces), marched a step at a time:
   // a straight run would leave it where it bends (an ellipse's tip) and the tool would miss the corner there.
   const ext: Ext = [[], []], at = (x: number) => pastAt(path, closed, ext, x);
   const leaves = (x: number) => {
     const loc = at(x).X;
-    return new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${loc.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
+    return new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a ${kindLabel} of ${r} mm runs off its faces near (${loc.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
       diagnosticCode: 'CONTACT_LEAVES_FACE',
       entityIds: [name],
       measured: r,
       unit: 'mm',
       location: [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)],
-      recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
+      recoveryHint: chamfer
+        ? 'At this distance the bevel runs past the adjacent face. Use a smaller chamfer distance.'
+        : 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
     });
   };
   // 1. Along the chain: on which faces the contacts fall, and where they cross from one face to the next — found by
   //    bisection to rounding, so the tool's patches break there with the contacts on the seam. An open chain run past
   //    an end goes on, a step at a time, until the section there lies beyond that end's plane (the body ends there; the
   //    Boolean trims the tool), refused where the ball no longer touches both faces first.
-  const g = 0.5 * r, N0 = Math.max(64, 2 * Math.ceil(L / (rMin / 4) / 2)), h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
+  const g = 0.5 * (chamfer ? Math.max(backA, backB) : r), N0 = Math.max(64, 2 * Math.ceil(L / (Math.max(rMin, 1e-3) / 4) / 2)), h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
+  const solvePair = (A: Sheet, B: Sheet, x: number, X: Point, t: Point, seedA: XY, seedB: XY): Station | null => {
+    if (!chamfer) return solveStation(A, sigma, B, sigma, rAt(x), X, t, seedA, seedB, scaleMM);
+    const [dA, dB] = chamferDistancesAt(A, B, X, seedA, seedB);
+    return solveChamferStation(A, B, dA, dB, X, t, seedA, seedB, scaleMM);
+  };
+  const makeSection = (st: Station, x: number, sA?: Sheet, sB?: Sheet): Section | null =>
+    chamfer
+      ? chamferSectionOf(st, sigma, sigma, g)
+      : sectionOf(st, sigma, sigma, rAt(x), g, undefined, undefined, shaped && sA && sB ? shapeAt(shaped, st, sA, sB, rAt(x)) : undefined);
   const solveAt = (x: number, prev: { st: Station; a: number; b: number } | undefined, check: Check) => {
     const { X, t } = at(x);
-    return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, prev ? prev.st.pA : add(X, scale(input.start.wA, back)), prev ? prev.st.pB : add(X, scale(input.start.wB, back)), prev?.st.uvA, prev?.st.uvB, scaleMM, check);
+    const gA = prev ? prev.st.pA : add(X, scale(input.start.wA, backA)), gB = prev ? prev.st.pB : add(X, scale(input.start.wB, backB));
+    if (!chamfer) return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, gA, gB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
+    const last: [number, number] = prev ? [prev.a, prev.b] : [0, 0];
+    for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
+      const a = (last[0] + i) % As.length, b = (last[1] + j) % Bs.length, A = As[a], B = Bs[b];
+      const st = solvePair(A.sheet, B.sheet, x, X, t, invertOn(A.sheet, gA, i === 0 ? prev?.st.uvA : undefined), invertOn(B.sheet, gB, j === 0 ? prev?.st.uvB : undefined));
+      if (st && contactOk(A, st.uvA, st.pA, check) && contactOk(B, st.uvB, st.pB, check)) return { st, a, b };
+    }
+    return null;
   };
   // (Within reach of an end run past, a contact may run off its face across that end — beyond it, it is not checked —
   // but not off across the face's side, D97.)
@@ -688,13 +759,13 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     for (let k = 0; !got && k < 3 && growSides(body, As, Bs, first.at(-1) ?? { a: 0, b: 0 }, !closed, scaleMM); k++) got = solveAt(x, first.at(-1), beside(x));
     // (Still off them: perhaps at a sharp edge of a face, where the ball rolls on along that edge — the span machinery's,
     // R10.4b, D96.)
-    if (!got && input.facesOf && !input.noCliffs) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
+    if (!got && !chamfer && input.facesOf && !input.noCliffs) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
     if (!got) throw leaves(x);
     first.push({ ...got, s: x });
   }
   let s0 = 0, s1 = L;
   if (!closed) for (const [k, plane] of (input.past ?? []).entries()) if (plane) {
-    const x = marchPast(k as 0 | 1, plane, { path, ext, As, Bs, first, solveAt, sigma, r: rAt(k ? L : 0), g, h, N0, scaleMM, name, leaves });
+    const x = marchPast(k as 0 | 1, plane, { path, ext, As, Bs, first, solveAt, sigma, r: rAt(k ? L : 0), g, h, N0, scaleMM, name, leaves, sectionOfSt: st => makeSection(st, k ? L : 0) });
     if (k) s1 = x; else s0 = x;
   }
   const span = s1 - s0, M0 = first.length, N1 = closed ? N0 : M0 - 1;
@@ -706,17 +777,17 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     if (closed ? p.a === q.a && p.b === q.b : key === state(q)) continue;
     let lo = p.s, hi = closed && j + 1 === M0 ? L : q.s;
     for (let k = 0; k < 60; k++) {
-      const m = (lo + hi) / 2, { X, t } = at(m), st = solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, rAt(m), X, t, p.st.uvA, p.st.uvB, scaleMM);
+      const m = (lo + hi) / 2, { X, t } = at(m), st = solvePair(As[p.a].sheet, Bs[p.b].sheet, m, X, t, p.st.uvA, p.st.uvB);
       if (st && (closed ? strictlyInside(As[p.a], st.uvA) && strictlyInside(Bs[p.b], st.uvB) : state({ st, a: p.a, b: p.b }) === key)) lo = m; else hi = m;
     }
     // (Where a contact leaves its face across an end run past — the face's edge in that end's plane — the break is put
     // in the plane itself: found on the face's sampled outline it lay up to 1e-5 off, and the plane that clips the tool
     // there then passed a hair beside the tool's vertex, cutting a corner of 1e-4 off a patch, R10.B, D99.)
-    if (!closed) hi = breakOnEnd(clippedEnds, hi, p.s, q.s, x => solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, rAt(x), at(x).X, at(x).t, p.st.uvA, p.st.uvB, scaleMM), scaleMM);
+    if (!closed) hi = breakOnEnd(clippedEnds, hi, p.s, q.s, x => solvePair(As[p.a].sheet, Bs[p.b].sheet, x, at(x).X, at(x).t, p.st.uvA, p.st.uvB), scaleMM);
     // (Near an end the Boolean trims, the break's section is moved on until it lies wholly beyond that end's plane: where
     // the chain meets the end face nearly square, a section across it lies a hair beside the face, and the cut leaves a
     // lens of the patch beyond — a two-vertex face, D102.)
-    if (!closed && trimmedEnds.length) hi = breakBeyond(trimmedEnds, hi, h, x => { const st = solveStation(As[q.a].sheet, sigma, Bs[q.b].sheet, sigma, rAt(x), at(x).X, at(x).t, q.st.uvA, q.st.uvB, scaleMM); return st && sectionOf(st, sigma, sigma, rAt(x), g); });
+    if (!closed && trimmedEnds.length) hi = breakBeyond(trimmedEnds, hi, h, x => { const st = solvePair(As[q.a].sheet, Bs[q.b].sheet, x, at(x).X, at(x).t, q.st.uvA, q.st.uvB); return st && makeSection(st, x); });
     breaks.push({ s: hi, a: q.a, b: q.b });
   }
   // (An open chain's first stretch starts at its start, on the first station's faces; where it runs past an end, the
@@ -727,7 +798,7 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     for (const [x, on] of [[0, input.past?.[0]], [L, input.past?.[1]]] as const) if (on && !breaks.some(b => Math.abs(b.s - x) < 2 * h)) {
       const f = first.reduce((best, c) => Math.abs(c.s - x) < Math.abs(best.s - x) ? c : best);
       // (Moved on past a trimmed end's plane as the breaks above are, where its section lies a hair beside it, D102.)
-      const at1 = trimmedEnds.length ? breakBeyond(trimmedEnds, x, h, y => { const st = solveStation(As[f.a].sheet, sigma, Bs[f.b].sheet, sigma, rAt(y), at(y).X, at(y).t, f.st.uvA, f.st.uvB, scaleMM); return st && sectionOf(st, sigma, sigma, rAt(y), g); }) : x;
+      const at1 = trimmedEnds.length ? breakBeyond(trimmedEnds, x, h, y => { const st = solvePair(As[f.a].sheet, Bs[f.b].sheet, y, at(y).X, at(y).t, f.st.uvA, f.st.uvB); return st && makeSection(st, y); }) : x;
       breaks.push({ s: at1, a: f.a, b: f.b });
     }
     breaks.sort((p, q) => p.s - q.s);
@@ -753,8 +824,8 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   // 2. Stations evenly within each stretch between breaks (an even count, about N in all by length; an open chain ends
   //    with one more at its end), each solved on its stretch's faces; refined as the h⁴ rate predicts.
   for (let N = fixedStations ?? N0, tries = 0; ; tries++) {
-    if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
-    const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
+    if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+    const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = Math.max(4, 2 * Math.round(N * (a1 - a0) / span / 2));
       const A = As[breaks[k].a], B = Bs[breaks[k].b], last = !closed && k === breaks.length - 1;
@@ -764,16 +835,16 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
         // (Seeded by the last station in the stretch; its first by the previous contact, inverted afresh on this face —
         // the last one's (u, v) belong to the face across the seam.)
         const near = prev ?? first.reduce((best, c) => Math.abs(c.s - x) < Math.abs(best.s - x) ? c : best).st, seedA = j ? invertOn(A.sheet, near.pA, near.uvA) : invertOn(A.sheet, near.pA), seedB = j ? invertOn(B.sheet, near.pB, near.uvB) : invertOn(B.sheet, near.pB);
-        const st = solveStation(A.sheet, sigma, B.sheet, sigma, rAt(x), X, t, seedA, seedB, scaleMM);
+        const st = solvePair(A.sheet, B.sheet, x, X, t, seedA, seedB);
         if (!st || !contactOk(A, st.uvA, st.pA, beside(x)) || !contactOk(B, st.uvB, st.pB, beside(x))) {
           throw leaves(x);
         }
-        sols.push(st); radiusOf.push(rAt(x)); sheetsOf.push([A.sheet, B.sheet]); ownersOf.push([A.face.id, B.face.id]);
+        sols.push(st); radiusOf.push(rAt(x)); sOf.push(x); sheetsOf.push([A.sheet, B.sheet]); ownersOf.push([A.face.id, B.face.id]);
       }
     }
-    const sections = sols.map((st, j) => sectionOf(st, sigma, sigma, radiusOf[j], g, undefined, undefined, shaped ? shapeAt(shaped, st, sheetsOf[j][0], sheetsOf[j][1], radiusOf[j]) : undefined));
+    const sections = sols.map((st, j) => makeSection(st, sOf[j], sheetsOf[j][0], sheetsOf[j][1]));
     if (sections.some(x => !x)) {
-      throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
+      throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the ${kindLabel}'s section degenerates (its faces nearly tangent)`);
     }
     const { brep, report, contactFaces, contactStations } = loftTool(sections as Section[], id, cuts, closed);
     const patchSupportFaces = crossedSupport ? contactStations.map(index => ownersOf[index]) : undefined;
@@ -782,7 +853,15 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     const fit = quarterContact ? quarterSweepContactFit(brep, id, quarterContact, contactStations.map(index => ownersOf[index])) : undefined;
     if (quarterContact && !fit) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM, contactTangent: fit?.tangent });
-    let ball = 0; sols.forEach((st, j) => { ball = Math.max(ball, Math.abs(len(sub(st.c, st.pA)) - radiusOf[j]), Math.abs(len(sub(st.c, st.pB)) - radiusOf[j])); });
+    let ball = 0;
+    if (chamfer) {
+      sols.forEach((st, j) => {
+        const [dA, dB] = chamferDistancesAt(sheetsOf[j][0], sheetsOf[j][1], st.X, st.uvA, st.uvB);
+        ball = Math.max(ball, Math.abs(len(sub(st.pA, st.X)) - dA), Math.abs(len(sub(st.pB, st.X)) - dB));
+      });
+    } else {
+      sols.forEach((st, j) => { ball = Math.max(ball, Math.abs(len(sub(st.c, st.pA)) - radiusOf[j]), Math.abs(len(sub(st.c, st.pB)) - radiusOf[j])); });
+    }
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));

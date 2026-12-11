@@ -40,7 +40,7 @@ import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { isCliffEndConcave, solveCliffSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingInput, type SectionShape } from './rolling-ball.js';
+import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
@@ -542,9 +542,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const straightOf = (e: Brep['edges'][number]) => isStraightCurve(e.curve);
     // (A chain rolling round an edge at a corner is the rolling ball's whole, whatever its edges' own classes.)
     const rolls = comp.some(e => comp.some(o => cornerOf.has(`${e.id}|${o.id}`)));
-    const general = (options.general || rolls || comp.some(e => options.generalEdges?.includes(e.id))) && kind === 'fillet' && (closedLoop(comp) || openChain(comp)) ? comp : comp.filter(e => !(straightOf(e) && usesOf.get(e.id)!.every(u => u.geometry.kind === 'plane')) && pairOf(e, usesOf.get(e.id)!, straightOf(e), kind, tol, true) === 'general');
+    const general = (options.general || (kind === 'fillet' && (rolls || comp.some(e => options.generalEdges?.includes(e.id))))) && (closedLoop(comp) || openChain(comp)) ? comp : comp.filter(e => !(straightOf(e) && usesOf.get(e.id)!.every(u => u.geometry.kind === 'plane')) && pairOf(e, usesOf.get(e.id)!, straightOf(e), kind, tol, true) === 'general');
     if (!general.length) continue;
-    if (kind === 'chamfer') refuse('CAPABILITY', `edge ${general[0].name}: chamfers between general faces are not supported yet`);
     // A closed loop makes a ring; an open chain (R10.2b) a capped tool, run on past an end where the body ends there
     // (a convex finish) or into a wall (a concave one), else stopped at it.
     const loop = closedLoop(comp), open = loop ? null : openChain(comp);
@@ -614,7 +613,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           // (A cylinder there — a general fillet ending on a round plate's rim — not yet: the analytic Boolean cutting a
           // lofted tool by a cylinder fails on the cases tried, D94; R10.B (D99) tried it again — cut near that end as
           // R10.3c's are, the rim's cut of the rod no longer meets the clipped contact.)
-          if (!g || g.kind !== 'plane') refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general fillet there is not supported yet`);
+          if (!g || g.kind !== 'plane') refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
           const pl = g as Extract<FaceGeometry, { kind: 'plane' }>;
           // (An end plane square to the chain: the tool's end section lies in it, partly on the end face and on along a
           // side face's continuation. Built since R10.B (D99); where the analytic Boolean still cannot close it, refused
@@ -634,11 +633,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (options.radii && !radiiHere!.length) refuse('SELECTION', `edge ${comp[0].name}: no radius point lies on its chain; give the radius at a point of it`);
     const ring = generalRing(body, (loop ?? open)!, usesOf, ends, size, id, scaleMM, {
       closed: !!loop, past, cornerOf, radii: radiiHere, clipped, shape: options.shape, endTangents, quarterSweepContact: quarterRim,
+      ...(kind === 'chamfer' ? { chamferProfile: options.chamfer ?? {} } : {}),
     });
+    const clipDepth = kind === 'chamfer' ? 4 * Math.max(size, options.chamfer?.distance2 ?? size) : 4 * size;
     try {
       for (const c of clips) {
         // The end face's side away from the chain (the fillet lies on the chain's side) is cut from the tool.
-        ring.brep = clipTool(ring.brep, c, ring.mid, 4 * scaleMM + 10, 4 * size, id, id);
+        ring.brep = clipTool(ring.brep, c, ring.mid, 4 * scaleMM + 10, clipDepth, id, id);
         ring.contactFaces = contactFacesOf(ring.brep, id);
       }
     } catch (cause) { throw squareEnd ? squareRefusal(cause, squareEnd) : cause; }
@@ -1191,14 +1192,15 @@ function closedLoop(comp: readonly Edge[]): { e: Edge; reversed: boolean }[] | n
   return out.length === comp.length && back === (comp[0].vertices[0]) ? out : null;
 }
 type GeneralRingOptions = Pick<RingInput, 'closed' | 'past' | 'radii' | 'clipped' | 'shape' | 'endTangents' | 'quarterSweepContact'>
-  & { readonly cornerOf: ReadonlyMap<string, CornerJoin> };
+  & { readonly cornerOf: ReadonlyMap<string, CornerJoin>; readonly chamferProfile?: ChamferProfile };
 
 /**
- * The rolling-ball tool of a closed loop (R10.2a): its faces sorted to the loop's two sides (by the first edge's,
- * then by a shared face or by the normals where consecutive edges meet), its convexity from the first edge.
+ * The rolling-ball (or ruled-bevel chamfer) tool of a closed loop or open chain: its faces sorted to the loop's two
+ * sides (by the first edge's, then by a shared face or by the normals where consecutive edges meet), its convexity
+ * from the first edge.
  */
 function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf: Map<string, Use[]>, ends: Ends,
-  r: number, id: string, scaleMM: number, { cornerOf, ...options }: GeneralRingOptions) {
+  r: number, id: string, scaleMM: number, { cornerOf, chamferProfile, ...options }: GeneralRingOptions) {
   const normalAt = (f: Brep['faces'][number], x: Point) => { const s = sheetOf(f.surface as Surface, f.sense); return normalOn(s, ...invertOn(s, x)); };
   const first = loop[0], u0 = usesOf.get(first.e.id)!, A = new Set([u0[0].face.id]), B = new Set([u0[1].face.id]), sideA = [u0[0].face], sideB = [u0[1].face];
   // Into each face at the loop's start, square to the edge (the face left of its coedge seen from outside).
@@ -1217,6 +1219,15 @@ function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf:
     if (!B.has(toB.id)) { B.add(toB.id); sideB.push(toB); }
   }
   const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM), names = loop.map(l => l.e.name ?? l.e.id);
+  let chamfer: RingChamfer | undefined;
+  if (chamferProfile) {
+    const alpha = Math.acos(Math.max(-1, Math.min(1, dot(into[0].w, into[1].w))));
+    if (alpha > Math.PI - 1e-6) refuse('SELECTION', `[TANGENT_FACES] edge ${names[0]}: its faces meet tangentially; there is no corner to finish`);
+    const [dA, dB] = chamferLegs(sideA[0].name, sideB[0].name, alpha, r, chamferProfile, names[0]);
+    const baseA = (sideA[0].name ?? '').replace(/#\d+$/, ''), baseB = (sideB[0].name ?? '').replace(/#\d+$/, '');
+    const firstIsA = chamferProfile.flip ? !(baseA <= baseB) : baseA <= baseB;
+    chamfer = chamferProfile.angle !== undefined ? { dA, dB, angle: chamferProfile.angle, firstIsA } : { dA, dB };
+  }
   // (The corners where the ball rolls round an edge: after which of the loop's edges, and on which side that edge stands.)
   const faceOf = new Map(body.faces.map(f => [f.id, f])), corners: CornerInput[] = [];
   for (let k = 0; k < (options.closed === false ? loop.length - 1 : loop.length); k++) {
@@ -1226,7 +1237,7 @@ function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf:
     corners.push({ after: k, side: B.has(before) ? 'B' : 'A', shared: faceOf.get(c.shared)!, edge: c.edge.curve, before: faceOf.get(before)!, next: faceOf.get(next)! });
   }
   const { brep, report, contactFaces, sides } = ringFillet(body, {
-    ...options, loop: loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), facesOf: loop.map(l => usesOf.get(l.e.id)!.map(u => u.face.id)),
+    ...options, chamfer, loop: loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), facesOf: loop.map(l => usesOf.get(l.e.id)!.map(u => u.face.id)),
     names, sideA, sideB, start: { wA: into[0].w, wB: into[1].w }, convex, r, id, scaleMM, tolMM, corners,
   });
   // (A point of the chain halfway along it: the side of an end plane the fillet lies on.)

@@ -142,8 +142,12 @@ test('R10.1 typed refusals: TANGENT_FACES, RADIUS_EXCEEDS_FACE (planes, translat
   refused([...dShaft, fillet('d', [flat], 5)], 'PARAMETER', 'RADIUS_EXCEEDS_CURVATURE');
   // (NOT_ANALYTIC_PAIR's cases — two crossing rods' saddle, an oblique groove's rim — are built since by the rolling ball,
   // R10.2a and R10.2b, D89 and D90: test/r10-2.test.mjs and r10-2b.test.mjs.)
-  assert.throws(() => evaluateCadPart(D([...rodOnPlate, { id: 'f', kind: 'chamfer', target: 'u', edges: [junction], distance: 1 }])), e => (e.details?.category ?? e.code) === 'CAPABILITY' && /chamfers along horizontal edges need planar faces/.test(e.message));
-  // Coaxial curved-face chamfers (e.g. cylinder x cone) are now supported with strict B-rep validity.
+  // Both translational curved-face chamfers (rod on plate) and coaxial curved-face chamfers (cylinder x cone) are supported.
+  const rodChamfered = out([...rodOnPlate, { id: 'f', kind: 'chamfer', target: 'u', edges: [junction], distance: 1 }]);
+  assert.equal(checkOutput(rodChamfered).valid, true);
+  const thetaRod = 1 / 5;
+  const expectedRodDv = 40 * (0.5 * 1 * (5 * Math.sin(thetaRod)) - 0.5 * 25 * (thetaRod - Math.sin(thetaRod)));
+  assert.ok(Math.abs((massPropertiesOf(rodChamfered).volume - vol(rodOnPlate)) - expectedRodDv) < 1e-9, 'translational rod-on-plate chamfer matches exact analytical volume');
   const coneChamfered = out([...coneBody, { id: 'f', kind: 'chamfer', target: 'r', edges: [ringEdge(coneBody, 'r.side1#1', 'r.side2#1')], distance: 1 }]);
   assert.equal(checkOutput(coneChamfered).valid, true);
   assert.ok(massPropertiesOf(coneChamfered).volume < vol(coneBody), 'convex cylinder x cone chamfer removes material');
