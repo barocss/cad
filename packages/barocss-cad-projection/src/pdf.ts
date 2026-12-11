@@ -14,6 +14,7 @@ import {
   formatDisplayMass,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
@@ -35,20 +36,26 @@ import {
 } from './sheet-layout.js';
 
 export {
+  DEFAULT_DIMENSION_TEXT_HEIGHT_MM,
   DEFAULT_SHEET_VIEW_LABELS,
   GRAMS_PER_POUND,
+  MAX_DIMENSION_TEXT_HEIGHT_MM,
+  MIN_DIMENSION_TEXT_HEIGHT_MM,
   MM_PER_INCH,
   SHEET_SIZES_MM,
   STANDARD_SCALES,
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
+  detectSilhouetteExtrema,
   drawingPmiFromStepSemanticReport,
   formatDisplayLength,
   formatDisplayMass,
   formatScaleLabel,
+  overallHeightDimensionForProjection,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveDimensionTextHeightMm,
   resolveLinearDrawingDimension,
   resolveSheetSizeMm,
   type CustomSheetSize,
@@ -72,6 +79,8 @@ export {
   type SheetRect,
   type SheetSize,
   type SheetSizeName,
+  type SilhouetteExtremaReport,
+  type SilhouetteExtremum,
   type StepSemanticPmiLike,
   type SheetViewPlacement,
 } from './sheet-layout.js';
@@ -670,7 +679,13 @@ function drawDimension(
   view: SheetViewPlacement,
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
+  sheetDimensionTextHeightMm: number,
 ): void {
+  const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const fontSizePt = textHeightMm * MM_TO_PT;
+  const labelClearanceMm = Math.max(1.2, textHeightMm * 0.45);
+  const arrowLenMm = Math.max(2.0, Math.min(8.0, textHeightMm * 0.85));
+  const arrowHalfW = arrowLenMm * 0.34;
   stream.setStroke(PDF_COLORS.dim, PDF_LINE_WIDTHS_MM.dim);
   stream.setFill(PDF_COLORS.dim);
 
@@ -771,16 +786,16 @@ function drawDimension(
     if (span > 1e-6) {
       const dxu = dirX / span;
       const dyu = dirY / span;
-      stream.arrowHeadMm(d1[0], d1[1], -dxu, -dyu);
-      stream.arrowHeadMm(d2[0], d2[1], dxu, dyu);
+      stream.arrowHeadMm(d1[0], d1[1], -dxu, -dyu, arrowLenMm, arrowHalfW);
+      stream.arrowHeadMm(d2[0], d2[1], dxu, dyu, arrowLenMm, arrowHalfW);
 
       let angleRad = Math.atan2(dyu, dxu);
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
       const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
-      const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
-      const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
-      stream.textMm(label, midX, midY, 7, { align: 'center', color: PDF_COLORS.dim, angleRad });
+      const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * labelClearanceMm;
+      const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * labelClearanceMm;
+      stream.textMm(label, midX, midY, fontSizePt, { align: 'center', color: PDF_COLORS.dim, angleRad });
     }
     return;
   }
@@ -803,17 +818,17 @@ function drawDimension(
     const oppX = c[0] - dx * rSheet;
     const oppY = c[1] - dy * rSheet;
     stream.lineMm(oppX, oppY, leaderEndX, leaderEndY);
-    stream.arrowHeadMm(rimX, rimY, dx, dy);
-    stream.arrowHeadMm(oppX, oppY, -dx, -dy);
+    stream.arrowHeadMm(rimX, rimY, dx, dy, arrowLenMm, arrowHalfW);
+    stream.arrowHeadMm(oppX, oppY, -dx, -dy, arrowLenMm, arrowHalfW);
   } else {
     stream.lineMm(c[0], c[1], leaderEndX, leaderEndY);
-    stream.arrowHeadMm(rimX, rimY, dx, dy);
+    stream.arrowHeadMm(rimX, rimY, dx, dy, arrowLenMm, arrowHalfW);
   }
   stream.lineMm(leaderEndX, leaderEndY, landingX, leaderEndY);
   const defaultVal = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
   const label = dim.label ?? `${prefix}${formatDisplayLength(defaultVal, displayUnit)}`;
-  stream.textMm(label, landingX + (dx >= 0 ? 1 : -1), leaderEndY - 0.8, 7, {
+  stream.textMm(label, landingX + (dx >= 0 ? 1 : -1), leaderEndY - textHeightMm * 0.3, fontSizePt, {
     align: dx >= 0 ? 'left' : 'right',
     color: PDF_COLORS.dim,
   });
@@ -1311,7 +1326,7 @@ function buildDrawingPdfContent(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    drawDimension(stream, target, dim, resolved.displayUnit);
+    drawDimension(stream, target, dim, resolved.displayUnit, resolved.dimensionTextHeightMm);
     dimensionCount++;
   }
   for (const pmiItem of resolved.pmi) {

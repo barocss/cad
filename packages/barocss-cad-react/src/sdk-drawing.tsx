@@ -6,6 +6,10 @@
  */
 import * as React from 'react';
 import type { Brep, CadPartSnapshot, HiddenLineView } from '@barocss/cad';
+import type {
+  DrawingDimension,
+  DrawingDisplayUnit,
+} from '@barocss/cad-projection/pdf';
 import {
   applyBreakViewToDocument,
   type BreakViewOptions,
@@ -86,6 +90,12 @@ export interface CadDrawingRenderInput {
   readonly details?: readonly DetailRenderSpec[];
   /** Optional ISO/ASME break view applied to shorten long parts (supports curved edges & multi-breaks). */
   readonly breakView?: CadDrawingBreakViewSpec;
+  /** Optional engineering dimensions overlaid on SVG view(s). */
+  readonly dimensions?: readonly DrawingDimension[];
+  /** Default dimension text height in mm (clamped `[1, 50]`, default `3.5`). */
+  readonly dimensionTextHeightMm?: number;
+  /** Display unit for SVG dimension labels (`'mm'` default, or `'in'`). */
+  readonly displayUnit?: DrawingDisplayUnit;
   readonly fills?: readonly SceneFillSelection[];
   readonly segmentsPerQuarter?: number;
   readonly chordTolerance?: number;
@@ -274,7 +284,7 @@ function projectCadDrawingDocument(input: CadDrawingRenderInput): GeometryProjec
 
 function buildRenderOptions(input: Pick<
   CadDrawingRenderInput,
-  'width' | 'height' | 'padding' | 'hiddenLines' | 'faceGuideStyle' | 'compactFills' | 'semanticMetadata' | 'details'
+  'width' | 'height' | 'padding' | 'hiddenLines' | 'faceGuideStyle' | 'compactFills' | 'semanticMetadata' | 'details' | 'dimensions' | 'dimensionTextHeightMm' | 'displayUnit'
 >): RenderOptions {
   return {
     ...(input.width !== undefined ? { width: input.width } : {}),
@@ -285,6 +295,9 @@ function buildRenderOptions(input: Pick<
     ...(input.compactFills !== undefined ? { compactFills: input.compactFills } : {}),
     ...(input.semanticMetadata !== undefined ? { semanticMetadata: input.semanticMetadata } : {}),
     ...(input.details !== undefined ? { details: input.details } : {}),
+    ...(input.dimensions !== undefined ? { dimensions: input.dimensions } : {}),
+    ...(input.dimensionTextHeightMm !== undefined ? { dimensionTextHeightMm: input.dimensionTextHeightMm } : {}),
+    ...(input.displayUnit !== undefined ? { displayUnit: input.displayUnit } : {}),
   };
 }
 
@@ -347,6 +360,9 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
   semanticMetadata,
   details,
   breakView,
+  dimensions,
+  dimensionTextHeightMm,
+  displayUnit,
   fills,
   segmentsPerQuarter,
   chordTolerance,
@@ -435,6 +451,9 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
           compactFills,
           semanticMetadata: effectiveSemanticMetadata,
           details,
+          dimensions,
+          dimensionTextHeightMm,
+          displayUnit,
         }),
       );
       return { status: 'ready', result: { document, svg } };
@@ -453,6 +472,9 @@ export const CadDrawing: React.NamedExoticComponent<CadDrawingProps> = /*#__PURE
     compactFills,
     effectiveSemanticMetadata,
     details,
+    dimensions,
+    dimensionTextHeightMm,
+    displayUnit,
   ]);
 
   const onProjectedRef = React.useRef(onProjected);

@@ -81,8 +81,10 @@ export interface CadExportOptions {
   readonly scale?: number | 'auto';
   /** Engineering title block metadata for PDF/DXF exports. */
   readonly titleBlock?: DrawingTitleBlock;
-  /** Optional 2D dimensions for PDF/DXF exports. */
+  /** Optional 2D dimensions for SVG/PDF/DXF exports. */
   readonly dimensions?: readonly DrawingDimension[];
+  /** Default dimension text height in mm (clamped `[1, 50]`, default `3.5`) across SVG/PDF/DXF. */
+  readonly dimensionTextHeightMm?: number;
   /** Optional BOM table rows for PDF/DXF exports. */
   readonly bom?: readonly DrawingBomRow[];
   /** DXF mode: `'sheet'` (default) or `'model'` (1:1 CAM). */
@@ -219,6 +221,7 @@ function mergeSheetOptions(options: CadExportOptions): {
   readonly scale?: number | 'auto';
   readonly titleBlock?: DrawingTitleBlock;
   readonly dimensions?: readonly DrawingDimension[];
+  readonly dimensionTextHeightMm?: number;
   readonly bom?: readonly DrawingBomRow[];
   readonly hiddenLines: boolean;
 } {
@@ -229,6 +232,7 @@ function mergeSheetOptions(options: CadExportOptions): {
     ...(options.scale !== undefined ? { scale: options.scale } : {}),
     ...(options.titleBlock !== undefined ? { titleBlock: options.titleBlock } : {}),
     ...(options.dimensions !== undefined ? { dimensions: options.dimensions } : {}),
+    ...(options.dimensionTextHeightMm !== undefined ? { dimensionTextHeightMm: options.dimensionTextHeightMm } : {}),
     ...(options.bom !== undefined ? { bom: options.bom } : {}),
     hiddenLines: options.hiddenLines ?? true,
   };
@@ -304,6 +308,8 @@ export function buildCadExportArtifact(
     const doc = buildProjectionDoc(input, options.fourViews ?? false, view, options.breakView);
     const svg = renderSvg(doc, {
       hiddenLines: options.hiddenLines ?? true,
+      ...(options.dimensions !== undefined ? { dimensions: options.dimensions } : {}),
+      ...(options.dimensionTextHeightMm !== undefined ? { dimensionTextHeightMm: options.dimensionTextHeightMm } : {}),
       ...options.svgOptions,
     });
     return {

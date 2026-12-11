@@ -25,6 +25,26 @@ export type DrawingDisplayUnit = 'mm' | 'in';
 
 export const MM_PER_INCH = 25.4;
 export const GRAMS_PER_POUND = 453.59237;
+/** Default ISO 3098 dimension text height on engineering drawings (mm). */
+export const DEFAULT_DIMENSION_TEXT_HEIGHT_MM = 3.5;
+/** Minimum supported dimension text height (mm). */
+export const MIN_DIMENSION_TEXT_HEIGHT_MM = 1;
+/** Maximum supported dimension text height (mm). */
+export const MAX_DIMENSION_TEXT_HEIGHT_MM = 50;
+
+/**
+ * Resolves effective drawing dimension text height in mm, honoring an optional per-dimension
+ * override first, then the sheet default, falling back to `3.5 mm`, and clamping to `[1, 50]`.
+ */
+export function resolveDimensionTextHeightMm(overrideMm?: number, sheetDefaultMm?: number): number {
+  const candidate =
+    typeof overrideMm === 'number' && Number.isFinite(overrideMm)
+      ? overrideMm
+      : typeof sheetDefaultMm === 'number' && Number.isFinite(sheetDefaultMm)
+        ? sheetDefaultMm
+        : DEFAULT_DIMENSION_TEXT_HEIGHT_MM;
+  return Math.min(MAX_DIMENSION_TEXT_HEIGHT_MM, Math.max(MIN_DIMENSION_TEXT_HEIGHT_MM, candidate));
+}
 
 export interface DrawingTitleBlockCustomField {
   readonly label: string;
@@ -156,6 +176,8 @@ export type DrawingDimension =
       readonly offset?: number;
       readonly axis?: 'aligned' | 'horizontal' | 'vertical';
       readonly label?: string;
+      /** Per-dimension text height override in sheet mm (clamped `[1, 50]`; default inherits sheet `dimensionTextHeightMm`). */
+      readonly textHeightMm?: number;
     }
   | {
       readonly kind: 'diameter' | 'radius';
@@ -165,6 +187,8 @@ export type DrawingDimension =
       /** Leader angle in degrees (default: 45). */
       readonly angleDeg?: number;
       readonly label?: string;
+      /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
+      readonly textHeightMm?: number;
     }
   | {
       /** Perpendicular distance from a 2D point to a reference line segment (SolidCraft #30739). */
@@ -176,6 +200,8 @@ export type DrawingDimension =
       /** Signed offset along the reference line direction (view model mm, default: 10). */
       readonly offset?: number;
       readonly label?: string;
+      /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
+      readonly textHeightMm?: number;
     }
   | {
       /** Center-to-center (or min/max rim) distance between two circles/holes (SolidCraft #30739). */
@@ -192,6 +218,8 @@ export type DrawingDimension =
       /** Measure `'center'` (default center-to-center), `'min'` (nearest rims), or `'max'` (outermost rims). */
       readonly mode?: 'center' | 'min' | 'max';
       readonly label?: string;
+      /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
+      readonly textHeightMm?: number;
     };
 
 export interface ResolvedLinearDimension {
@@ -201,6 +229,7 @@ export interface ResolvedLinearDimension {
   readonly offset: number;
   readonly measuredModel: number;
   readonly label?: string;
+  readonly textHeightMm?: number;
   /** Optional thin extension from nearest reference line endpoint to off-segment orthogonal foot (`point-to-line`). */
   readonly referenceExtension?: readonly [readonly [number, number], readonly [number, number]];
   /** Optional circle center marks `[center, radius]` (`circle-to-circle`). */
@@ -228,6 +257,7 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
       offset: dim.offset ?? 10,
       measuredModel,
       ...(dim.label !== undefined ? { label: dim.label } : {}),
+      ...(dim.textHeightMm !== undefined ? { textHeightMm: dim.textHeightMm } : {}),
     };
   }
 
@@ -248,6 +278,7 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
       offset: dim.offset ?? 10,
       measuredModel,
       ...(dim.label !== undefined ? { label: dim.label } : {}),
+      ...(dim.textHeightMm !== undefined ? { textHeightMm: dim.textHeightMm } : {}),
       ...(referenceExtension ? { referenceExtension } : {}),
     };
   }
@@ -299,6 +330,7 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
       offset: dim.offset ?? 10,
       measuredModel,
       ...(dim.label !== undefined ? { label: dim.label } : {}),
+      ...(dim.textHeightMm !== undefined ? { textHeightMm: dim.textHeightMm } : {}),
       centerMarks: [
         { center: dim.c1, radius: r1 },
         { center: dim.c2, radius: r2 },
@@ -453,6 +485,8 @@ export interface DrawingSheetInput {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
+  /** Default dimension text height in sheet mm (clamped `[1, 50]`, default `3.5`). */
+  readonly dimensionTextHeightMm?: number;
 }
 
 export interface SheetLayoutOptions {
@@ -468,6 +502,8 @@ export interface SheetLayoutOptions {
   readonly projectionAngle?: DrawingProjectionAngle;
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial formatting). */
   readonly displayUnit?: DrawingDisplayUnit;
+  /** Default dimension text height in sheet mm (clamped `[1, 50]`, default `3.5`). */
+  readonly dimensionTextHeightMm?: number;
   /** Draw sheet border frame. Default: `true`. */
   readonly border?: boolean;
   /** Draw ISO/ANSI title block in bottom-right corner. Default: `true`. */
@@ -529,6 +565,7 @@ export interface ResolvedSheetInput {
   readonly bom: readonly DrawingBomRow[];
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly displayUnit: DrawingDisplayUnit;
+  readonly dimensionTextHeightMm: number;
 }
 
 export function isDrawingSheetInput(
@@ -543,6 +580,7 @@ export function resolveSheetInput(
     readonly titleBlock?: DrawingTitleBlock | boolean;
     readonly customFields?: readonly DrawingTitleBlockCustomField[];
     readonly displayUnit?: DrawingDisplayUnit;
+    readonly dimensionTextHeightMm?: number;
     readonly dimensions?: readonly DrawingDimension[];
     readonly centerlines?: readonly DrawingCenterline[];
     readonly sectionHatches?: readonly DrawingSectionHatch[];
@@ -554,6 +592,10 @@ export function resolveSheetInput(
   const baseDoc = isDrawingSheetInput(input) ? input.projection : input;
   const displayUnit: DrawingDisplayUnit =
     options?.displayUnit ?? (isDrawingSheetInput(input) ? input.displayUnit : undefined) ?? 'mm';
+  const dimensionTextHeightMm = resolveDimensionTextHeightMm(
+    options?.dimensionTextHeightMm,
+    isDrawingSheetInput(input) ? input.dimensionTextHeightMm : undefined,
+  );
   const inputTb = isDrawingSheetInput(input) ? input.titleBlock : undefined;
   const optTb = options?.titleBlock;
   let titleBlock: DrawingTitleBlock | null;
@@ -594,7 +636,7 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.pmi ? input.pmi : []),
     ...(options?.pmi ?? []),
   ];
-  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, pmi, displayUnit };
+  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, pmi, displayUnit, dimensionTextHeightMm };
 }
 
 export function resolveSheetSizeMm(
@@ -978,5 +1020,175 @@ export function projectionSymbolGeometry(
     outerCircle: { cx: circleCx, cy, r: rOuter },
     innerCircle: { cx: circleCx, cy, r: rInner },
     centerlines,
+  };
+}
+
+export interface SilhouetteExtremum {
+  readonly point: readonly [number, number];
+  readonly edgeName: string;
+  readonly kind: BrepProjection['edges'][number]['kind'];
+  readonly isCurved: boolean;
+}
+
+export interface SilhouetteExtremaReport {
+  readonly top: SilhouetteExtremum;
+  readonly bottom: SilhouetteExtremum;
+  readonly left: SilhouetteExtremum;
+  readonly right: SilhouetteExtremum;
+  /** Distinct local vertical/horizontal curved-edge or silhouette apex snap points (e.g. dome & sphere poles). */
+  readonly curvedApexes: readonly SilhouetteExtremum[];
+}
+
+function refineParabolicPeak(
+  prev: readonly [number, number],
+  curr: readonly [number, number],
+  next: readonly [number, number],
+  axis: 0 | 1,
+): [number, number] {
+  const cross: 0 | 1 = axis === 0 ? 1 : 0;
+  const x0 = prev[cross];
+  const x1 = curr[cross];
+  const x2 = next[cross];
+  const y0 = prev[axis];
+  const y1 = curr[axis];
+  const y2 = next[axis];
+  const denom = (x0 - x1) * (x0 - x2) * (x1 - x2);
+  if (Math.abs(denom) <= 1e-12) return [curr[0], curr[1]];
+  const a = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / denom;
+  const b = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / denom;
+  if (Math.abs(a) <= 1e-12) return [curr[0], curr[1]];
+  const xPeak = -b / (2 * a);
+  const lo = Math.min(x0, x2);
+  const hi = Math.max(x0, x2);
+  if (xPeak < lo - 1e-9 || xPeak > hi + 1e-9) return [curr[0], curr[1]];
+  const c = y1 - a * x1 * x1 - b * x1;
+  const yPeak = a * xPeak * xPeak + b * xPeak + c;
+  if (!Number.isFinite(xPeak) || !Number.isFinite(yPeak)) return [curr[0], curr[1]];
+  return axis === 0 ? [yPeak, xPeak] : [xPeak, yPeak];
+}
+
+/**
+ * Extracts exact 2D silhouette and curve extrema (`top`, `bottom`, `left`, `right`, and local
+ * `curvedApexes`) from a `BrepProjection` (#30807), using closed-form harmonic extrema for
+ * circular/elliptical arcs and 3-point parabolic apex refinement on curved silhouette polylines
+ * so overall height dimensions snap cleanly to true sphere and dome apexes.
+ */
+export function detectSilhouetteExtrema(projection: BrepProjection): SilhouetteExtremaReport | null {
+  let top: SilhouetteExtremum | null = null;
+  let bottom: SilhouetteExtremum | null = null;
+  let left: SilhouetteExtremum | null = null;
+  let right: SilhouetteExtremum | null = null;
+  const curvedApexes: SilhouetteExtremum[] = [];
+
+  const recordApex = (cand: SilhouetteExtremum) => {
+    for (const existing of curvedApexes) {
+      if (Math.hypot(existing.point[0] - cand.point[0], existing.point[1] - cand.point[1]) <= 1e-3) return;
+    }
+    curvedApexes.push(cand);
+  };
+
+  const consider = (
+    point: readonly [number, number],
+    edgeName: string,
+    kind: BrepProjection['edges'][number]['kind'],
+    isCurved: boolean,
+  ) => {
+    const [x, y] = point;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const ext: SilhouetteExtremum = { point: [x, y], edgeName, kind, isCurved };
+    if (!top || y > top.point[1] + 1e-9 || (Math.abs(y - top.point[1]) <= 1e-9 && isCurved && !top.isCurved)) top = ext;
+    if (!bottom || y < bottom.point[1] - 1e-9 || (Math.abs(y - bottom.point[1]) <= 1e-9 && isCurved && !bottom.isCurved)) bottom = ext;
+    if (!left || x < left.point[0] - 1e-9 || (Math.abs(x - left.point[0]) <= 1e-9 && isCurved && !left.isCurved)) left = ext;
+    if (!right || x > right.point[0] + 1e-9 || (Math.abs(x - right.point[0]) <= 1e-9 && isCurved && !right.isCurved)) right = ext;
+  };
+
+  for (const edge of projection.edges) {
+    if (edge.faceGuide) continue;
+    for (const piece of edge.pieces) {
+      if (!piece.visible || piece.ink === false) continue;
+      const curve = piece.curve;
+      if (curve.kind === 'line') {
+        consider(curve.a, edge.name, edge.kind, false);
+        consider(curve.b, edge.name, edge.kind, false);
+      } else if (curve.kind === 'arc') {
+        const { center, u, v, t0, t1 } = curve;
+        const evalArc = (t: number): [number, number] => [
+          center[0] + u[0] * Math.cos(t) + v[0] * Math.sin(t),
+          center[1] + u[1] * Math.cos(t) + v[1] * Math.sin(t),
+        ];
+        consider(evalArc(t0), edge.name, edge.kind, true);
+        consider(evalArc(t1), edge.name, edge.kind, true);
+        const lo = Math.min(t0, t1);
+        const hi = Math.max(t0, t1);
+        for (const axis of [0, 1] as const) {
+          const theta = Math.atan2(v[axis], u[axis]);
+          const k0 = Math.floor((lo - theta) / Math.PI) - 1;
+          const k1 = Math.ceil((hi - theta) / Math.PI) + 1;
+          for (let k = k0; k <= k1; k++) {
+            const t = theta + k * Math.PI;
+            if (t >= lo - 1e-9 && t <= hi + 1e-9) {
+              const pt = evalArc(Math.max(lo, Math.min(hi, t)));
+              consider(pt, edge.name, edge.kind, true);
+              recordApex({ point: pt, edgeName: edge.name, kind: edge.kind, isCurved: true });
+            }
+          }
+        }
+      } else {
+        const pts = curve.points;
+        const isCurved = edge.kind === 'silhouette' || edge.kind === 'curve' || edge.kind === 'circle';
+        for (let i = 0; i < pts.length; i++) {
+          consider(pts[i], edge.name, edge.kind, isCurved);
+          if (isCurved && i > 0 && i + 1 < pts.length) {
+            const prev = pts[i - 1];
+            const curr = pts[i];
+            const next = pts[i + 1];
+            for (const axis of [0, 1] as const) {
+              const isLocalMax = curr[axis] >= prev[axis] && curr[axis] >= next[axis] && (curr[axis] > prev[axis] + 1e-9 || curr[axis] > next[axis] + 1e-9);
+              const isLocalMin = curr[axis] <= prev[axis] && curr[axis] <= next[axis] && (curr[axis] < prev[axis] - 1e-9 || curr[axis] < next[axis] - 1e-9);
+              if (isLocalMax || isLocalMin) {
+                const refined = refineParabolicPeak(prev, curr, next, axis);
+                consider(refined, edge.name, edge.kind, true);
+                recordApex({ point: refined, edgeName: edge.name, kind: edge.kind, isCurved: true });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!top || !bottom || !left || !right) return null;
+  return { top, bottom, left, right, curvedApexes };
+}
+
+/**
+ * Creates a vertical overall-height `DrawingDimension` snapped cleanly from the projected
+ * bottom extremum to the true top extremum (including sphere and dome silhouette apexes).
+ */
+export function overallHeightDimensionForProjection(
+  projection: BrepProjection,
+  options: {
+    readonly viewId?: string;
+    readonly offset?: number;
+    readonly label?: string;
+    readonly textHeightMm?: number;
+  } = {},
+): DrawingDimension | null {
+  const extrema = detectSilhouetteExtrema(projection);
+  if (!extrema) return null;
+  const h = extrema.top.point[1] - extrema.bottom.point[1];
+  if (!(h > 1e-6)) return null;
+  const clearance = options.offset ?? Math.max(8, (projection.max[0] - projection.min[0]) * 0.22);
+  const refX = Math.max(extrema.bottom.point[0], extrema.top.point[0]);
+  const externalOffset = Math.max(0, projection.max[0] - refX) + clearance;
+  return {
+    kind: 'linear',
+    ...(options.viewId !== undefined ? { viewId: options.viewId } : {}),
+    p1: extrema.bottom.point,
+    p2: extrema.top.point,
+    axis: 'vertical',
+    offset: externalOffset,
+    ...(options.label !== undefined ? { label: options.label } : {}),
+    ...(options.textHeightMm !== undefined ? { textHeightMm: options.textHeightMm } : {}),
   };
 }

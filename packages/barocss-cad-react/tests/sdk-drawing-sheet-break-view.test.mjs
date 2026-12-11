@@ -32,7 +32,12 @@ test('#162 <DrawingSheet breakView={...} /> renders SSR broken SVG and exports b
     style: 'curved',
   };
 
-  // 1. SSR renderToString with zero DOM globals
+  const dims = [
+    { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [152, 0], axis: 'horizontal', offset: -12 },
+    { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [0, 24], axis: 'vertical', offset: -10, textHeightMm: 7.5 },
+  ];
+
+  // 1. SSR renderToString with zero DOM globals (incl. dimensionTextHeightMm + per-dim textHeightMm)
   const html = renderToString(
     h(sdk.DrawingSheet, {
       snapshot,
@@ -42,12 +47,16 @@ test('#162 <DrawingSheet breakView={...} /> renders SSR broken SVG and exports b
       orientation: 'landscape',
       semanticMetadata: true,
       breakView,
+      dimensions: dims,
+      dimensionTextHeightMm: 5.5,
       titleBlock: { title: 'Drive Shaft', partNumber: 'SHF-300' },
     }),
   );
   assert.ok(html.includes('data-cad-drawing-sheet="root"'));
   assert.ok(html.includes('data-break-view="vertical"'));
   assert.ok(html.includes('data-edge-kind="break-line"'), 'expected break-line strokes in SSR SVG');
+  assert.ok(html.includes('data-dimension-text-height-mm="5.5"'), 'expected sheet dimensionTextHeightMm forwarded to SVG');
+  assert.ok(html.includes('data-dimension-text-height-mm="7.5"'), 'expected per-dimension textHeightMm override in SVG');
 
   // 2. renderCadDrawingSvg compresses projected width cleanly
   const unbroken = sdk.renderCadDrawingSvg({ snapshot, fourViews: false, view: 'front' });
