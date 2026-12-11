@@ -40,9 +40,20 @@ test('R10.3c a rod across a round plate, its feet filleted (R10.1\'s translation
   assert.ok(got > exact && got < 1.02 * exact, `${got} vs ${exact}`);
 });
 
-test('R10.3c refusals kept: a general fillet ending at a curved face (a tilted rod\'s foot ending at a round plate\'s rim), or square on a plane (r10-2b) — the analytic Boolean fails there on the cases tried', () => {
+test('R10.3c general fillet and chamfer ending at a curved cylinder rim (tilted rod foot on a round plate) succeed with strict manifold validity', () => {
   const disc = [{ id: 'p', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 }, { id: 'pe', kind: 'extrude', sketch: 'p', height: 10 }];
   const body = [...disc, ...rod(-30), { id: 'c', kind: 'rotate', target: 'c0', axis: 'y', angle: 5, pivot: [0, 0, 10] }, { id: 'g', kind: 'union', target: 'pe', tool: 'c' }];
-  const foot = out(body).brep.edges.find(e => /c0\.side0/.test(e.name) && /pe\.top/.test(e.name)).name;
-  assert.throws(() => out([...body, { id: 'f', kind: 'fillet', target: 'g', edges: [foot], radius: 1 }]), e => e.code === 'CAPABILITY' && /meets a curved face/.test(e.message));
+  const o0 = out(body);
+  const foot = o0.brep.edges.find(e => /c0\.side0/.test(e.name) && /pe\.top/.test(e.name)).name;
+  const v0 = massPropertiesOf(o0).volume;
+
+  const filleted = out([...body, { id: 'f', kind: 'fillet', target: 'g', edges: [foot], radius: 1 }]);
+  assert.equal(checkOutput(filleted).valid, true);
+  const dvFillet = massPropertiesOf(filleted).volume - v0;
+  assert.ok(dvFillet > 5 && dvFillet < 9, `unexpected fillet volume delta ${dvFillet}`);
+
+  const chamfered = out([...body, { id: 'ch', kind: 'chamfer', target: 'g', edges: [foot], distance: 1 }]);
+  assert.equal(checkOutput(chamfered).valid, true);
+  const dvChamfer = massPropertiesOf(chamfered).volume - v0;
+  assert.ok(dvChamfer > dvFillet, `concave chamfer delta (${dvChamfer}) should exceed fillet delta (${dvFillet})`);
 });

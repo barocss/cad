@@ -40,7 +40,7 @@ import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { isCliffEndConcave, solveCliffSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
+import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
@@ -563,11 +563,14 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // would add material beyond the end) is clipped by the end face's plane; into a wall a concave tool's run adds
     // nothing, a convex one's (it would cut the wall) is clipped by the wall's plane. A clip needs one plane there.
     let past: (EndPlane | null)[] = [null, null];
-    const clips: EndClip[] = [], clipped: [boolean, boolean] = [false, false];
+    const clips: { readonly clip: EndClip; readonly kept?: Point; readonly end?: { readonly x: Point; readonly out: Point; readonly back: number } }[] = [];
+    const clipped: [boolean, boolean] = [false, false];
     let squareEnd: string | null = null;
     let endTangents: readonly [Point, Point] | undefined;
     if (open) {
       const sideFaces = new Set(comp.flatMap(facesOf)), sides = generalInto(open[0], usesOf, ends), convex0 = convexAt(sides);
+      const chainChord = open.reduce((acc, item) => { const es = ends(item.e); return acc + len(sub(es[1].x, es[0].x)); }, 0);
+      const maxSize = kind === 'chamfer' ? Math.max(size, options.chamfer?.distance2 ?? size) : size;
       if (options.singleConvexEdge && (!convex0 || len(sub(sides[0].n, sides[1].n)) < 1e-9))
         refuse('SELECTION', 'two interior fillet stations need a convex edge.');
       // A radial stock face already lies in the circle's end section plane. Use it as the
@@ -605,27 +608,95 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         for (const f of others) worst = Math.min(worst, -dot(nOf(f), end.out));
         if (worst === Infinity) return null;
         const clip = convex0 ? worst <= 1e-6 : worst >= -1e-6;
+        const sphereOf = (h: Geo): { c: Point; r: number } | null => {
+          if (h.kind !== 'revolution' || h.R.profile.kind !== 'arc') return null;
+          if (Math.abs(h.R.profile.c[0]) > 1e-6 * scaleMM) return null;
+          return { c: add(h.R.c, scale(unit(h.R.a), h.R.profile.c[1])), r: h.R.profile.r };
+        };
+        const curvedSurfaceOf = (gs: readonly Geo[]): { surface: EndSurface; radUnit: Point; kept: Point; clipSpec: EndClip } | null => {
+          if (!gs.length) return null;
+          const epsBase = Math.min(0.05 * Math.max(len(sub(E[1].x, E[0].x)), 1e-3 * scaleMM), 0.1 * maxSize);
+          if (gs.every(h => h.kind === 'cylinder')) {
+            const c0 = gs[0] as Extract<FaceGeometry, { kind: 'cylinder' }>, ax = unit(c0.a);
+            const sameCyl = gs.every(h => {
+              const b = h as Extract<FaceGeometry, { kind: 'cylinder' }>;
+              return len(cross(unit(b.a), ax)) < 1e-9 && Math.abs(b.r - c0.r) < 1e3 * tol && len(cross(sub(b.c, c0.c), ax)) < 1e3 * tol;
+            });
+            if (!sameCyl) return null;
+            const dEnd = sub(end.x, c0.c), radEnd = sub(dEnd, scale(ax, dot(dEnd, ax)));
+            const radUnit = unit(radEnd);
+            const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * c0.r)));
+            const dk = sub(kept, c0.c), inside = len(sub(dk, scale(ax, dot(dk, ax)))) < c0.r;
+            return {
+              surface: { kind: 'cylinder', c: c0.c, a: ax, r: c0.r, inside },
+              radUnit,
+              kept,
+              clipSpec: { kind: 'cylinder', c: c0.c, a: c0.a, r: c0.r, seams: seamsOf(c0) },
+            };
+          }
+          const sp0 = sphereOf(gs[0]);
+          if (sp0 && gs.every(h => { const s = sphereOf(h); return !!s && len(sub(s.c, sp0.c)) < 1e3 * tol && Math.abs(s.r - sp0.r) < 1e3 * tol; })) {
+            const radUnit = unit(sub(end.x, sp0.c));
+            const kept = add(end.x, scale(end.out, Math.min(epsBase, 0.05 * sp0.r)));
+            const inside = len(sub(kept, sp0.c)) < sp0.r;
+            return {
+              surface: { kind: 'sphere', c: sp0.c, r: sp0.r, inside },
+              radUnit,
+              kept,
+              clipSpec: { kind: 'sphere', c: sp0.c, r: sp0.r },
+            };
+          }
+          return null;
+        };
+        const g0 = others.map(geom);
         if (clip) {
-          // (One plane — square to the chain too since R10.3c, D94 — or one cylinder: the tool runs past and is cut by it.)
-          // (Several faces there in one plane — a step's two blocks' ends — are one end plane, D100.)
-          const g0 = others.map(geom), oneplane = g0.every(h => h.kind === 'plane') && g0.every(h => { const a = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>, b = h as Extract<FaceGeometry, { kind: 'plane' }>; return len(sub(a.n, b.n)) < 1e-9 && Math.abs(dot(sub(b.o, a.o), a.n)) < 1e3 * tol; });
-          const g = others.length === 1 || (others.length > 1 && oneplane) ? g0[0] : null;
-          // (A cylinder there — a general fillet ending on a round plate's rim — not yet: the analytic Boolean cutting a
-          // lofted tool by a cylinder fails on the cases tried, D94; R10.B (D99) tried it again — cut near that end as
-          // R10.3c's are, the rim's cut of the rod no longer meets the clipped contact.)
-          if (!g || g.kind !== 'plane') refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
-          const pl = g as Extract<FaceGeometry, { kind: 'plane' }>;
-          // (An end plane square to the chain: the tool's end section lies in it, partly on the end face and on along a
-          // side face's continuation. Built since R10.B (D99); where the analytic Boolean still cannot close it, refused
-          // as before, D90, D94.)
-          if (Math.abs(dot(pl.n, end.out)) > 1 - 1e-9) squareEnd = o.e.name ?? o.e.id;
-          clips.push({ kind: 'plane', o: pl.o, n: pl.n }); clipped[i] = true;
-          return { o: pl.o, n: pl.n };
+          // One plane (or coplanar split faces), one cylinder (or coaxial split faces), or one sphere:
+          // the lofted tool runs past the end and is trimmed analytically against the terminating carrier.
+          const oneplane = g0.length > 0 && g0.every(h => h.kind === 'plane') && g0.every(h => {
+            const a = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>, b = h as Extract<FaceGeometry, { kind: 'plane' }>;
+            return len(sub(a.n, b.n)) < 1e-9 && Math.abs(dot(sub(b.o, a.o), a.n)) < 1e3 * tol;
+          });
+          if (oneplane) {
+            const pl = g0[0] as Extract<FaceGeometry, { kind: 'plane' }>;
+            if (Math.abs(dot(pl.n, end.out)) > 1 - 1e-9) squareEnd = o.e.name ?? o.e.id;
+            clips.push({ clip: { kind: 'plane', o: pl.o, n: pl.n } });
+            clipped[i] = true;
+            return { o: pl.o, n: pl.n };
+          }
+          const curved = curvedSurfaceOf(g0);
+          if (curved) {
+            const back = Math.min(0.45 * Math.max(chainChord, 1e-3 * scaleMM), 4 * maxSize);
+            if (curved.clipSpec.kind === 'cylinder') usedCylinder = true;
+            // Deduplicate identical inside-carrier clips (e.g. both ends of a chain terminating on the same outer cylinder
+            // or sphere) and intersect directly with the carrier when `inside` so no auxiliary half-space cuts the tool.
+            const dupInside = curved.surface.inside && clips.some(prev => {
+              if (prev.clip.kind !== curved.clipSpec.kind) return false;
+              if (prev.clip.kind === 'cylinder' && curved.clipSpec.kind === 'cylinder') {
+                const pa = unit(prev.clip.a), ca = unit(curved.clipSpec.a);
+                return len(cross(pa, ca)) < 1e-9 && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol && len(cross(sub(prev.clip.c, curved.clipSpec.c), ca)) < 1e3 * tol;
+              }
+              if (prev.clip.kind === 'sphere' && curved.clipSpec.kind === 'sphere') {
+                return len(sub(prev.clip.c, curved.clipSpec.c)) < 1e3 * tol && Math.abs(prev.clip.r - curved.clipSpec.r) < 1e3 * tol;
+              }
+              return false;
+            });
+            if (!dupInside) {
+              clips.push({
+                clip: curved.clipSpec,
+                kept: curved.kept,
+                ...(curved.surface.inside ? {} : { end: { x: end.x, out: end.out, back } }),
+              });
+            }
+            return { o: end.x, n: curved.radUnit, surface: curved.surface };
+          }
+          refuse('CAPABILITY', `edge ${o.e.name}: its end meets ${others.length === 1 ? 'a curved face' : 'more than one face'}; ending a general ${kind} there is not supported yet`);
         }
-        // (Run past where the body ends: until the section clears the end — its one plane, or the end face's tangent
-        // plane at the vertex.)
-        const g = others.length === 1 ? geom(others[0]) : null;
-        return g?.kind === 'plane' ? { o: g.o, n: g.n } : { o: end.x, n: nOf(others[0]) };
+        // (Run past where the body ends: until the section clears the end — its one plane, or its exact curved carrier.)
+        const g = others.length === 1 ? g0[0] : null;
+        if (g?.kind === 'plane') return { o: g.o, n: g.n };
+        const curved = curvedSurfaceOf(g0);
+        if (curved) return { o: end.x, n: curved.radUnit, surface: curved.surface };
+        return { o: end.x, n: nOf(others[0]) };
       });
     }
     // (A variable radius: the points on this chain's edges.)
@@ -639,7 +710,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     try {
       for (const c of clips) {
         // The end face's side away from the chain (the fillet lies on the chain's side) is cut from the tool.
-        ring.brep = clipTool(ring.brep, c, ring.mid, 4 * scaleMM + 10, clipDepth, id, id);
+        ring.brep = clipTool(ring.brep, c.clip, c.kept ?? ring.mid, 4 * scaleMM + 10, clipDepth, id, id, c.end);
         ring.contactFaces = contactFacesOf(ring.brep, id);
       }
     } catch (cause) { throw squareEnd ? squareRefusal(cause, squareEnd) : cause; }
@@ -1111,17 +1182,46 @@ function openChain(comp: readonly Edge[]): { e: Edge; reversed: boolean }[] | nu
   return out.length === comp.length ? out : null;
 }
 /** The half-space beyond the plane through o (outward n) as a box of side `size`, its face on the plane. */
-/** Where an end face cuts a tool that runs past it (D90, D94): a plane, or a cylinder (its axis point, unit axis, radius). */
-type EndClip = { readonly kind: 'plane'; readonly o: Point; readonly n: Point } | { readonly kind: 'cylinder'; readonly c: Point; readonly a: Point; readonly r: number; readonly seams: readonly Point[] };
+/** Where an end face cuts a tool that runs past it (D90, D94): a plane, a cylinder, or a sphere. */
+type EndClip =
+  | { readonly kind: 'plane'; readonly o: Point; readonly n: Point }
+  | { readonly kind: 'cylinder'; readonly c: Point; readonly a: Point; readonly r: number; readonly seams: readonly Point[] }
+  | { readonly kind: 'sphere'; readonly c: Point; readonly r: number };
 /**
  * The tool less the end face's side away from `kept` (a point on the fillet's side): beyond a plane, or — keeping
- * `kept`'s side of a cylinder — inside or outside it. Kept outside a cylinder (a hole's wall, a boss's), the tool's run
- * past must not reach across it: refused when the cylinder is narrower than twice the run.
+ * `kept`'s side of a cylinder or sphere — inside or outside it. Kept outside a cylinder or sphere (a hole's wall,
+ * a boss's), the tool's run past must not reach across it: refused when narrower than twice the run.
  */
 function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: number, id: string, opId: string, end?: { x: Point; out: Point; back: number }): Brep {
   if (clip.kind === 'plane') {
     const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : scale(clip.n, -1);
     return booleanAnalytic(tool, halfSpace(clip.o, away, size, `${id}_clip`), 'difference', { id: opId });
+  }
+  if (clip.kind === 'sphere') {
+    const inside = len(sub(kept, clip.c)) < clip.r;
+    if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a sphere of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
+    const refDir = sub(end?.x ?? kept, clip.c);
+    const e1 = len(refDir) > 1e-12 ? unit(refDir) : ([1, 0, 0] as Point);
+    const axis = unit(Math.abs(e1[2]) < 0.9 ? cross(e1, [0, 0, 1]) : cross(e1, [1, 0, 0]));
+    const e3 = cross(e1, axis); // right-handed: det([e1, axis, e3]) = +1
+    const r = clip.r;
+    const rawSphere = revolveProfile({
+      id: `${id}_sph`,
+      profile: [
+        { kind: 'line', start: [0, -r] },
+        { kind: 'arc', start: [0, r], center: [0, 0], direction: 'cw' },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    const sph = transformBrep(rawSphere, {
+      matrix: [e1[0], axis[0], e3[0], e1[1], axis[1], e3[1], e1[2], axis[2], e3[2]],
+      offset: [clip.c[0], clip.c[1], clip.c[2]],
+    });
+    if (!end) return booleanAnalytic(tool, sph, inside ? 'intersection' : 'difference', { id: opId });
+    const beyond = halfSpace(add(end.x, scale(end.out, end.back)), scale(end.out, -1), size, `${id}_near`);
+    const remove = booleanAnalytic(beyond, sph, inside ? 'difference' : 'intersection', { id: `${id}_rm` });
+    return booleanAnalytic(tool, remove, 'difference', { id: opId });
   }
   const a = unit(clip.a), d = sub(kept, clip.c), inside = len(sub(d, scale(a, dot(d, a)))) < clip.r;
   if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
