@@ -29,7 +29,7 @@ import { LINEAGE_PART_FEATURE_KINDS, PATTERN_PART_FEATURE_KINDS, resolvePartBrep
 import { brepFromPrismatic, prismaticFromProfile, isPrismaticSolidError, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { unitNamedField } from '../document/unit-named.js';
 import { sampleRing, isCurvedArrangementError, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
-import { faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from '../brep/analytic-boolean.js';
+import { booleanAnalyticBatch, faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from '../brep/analytic-boolean.js';
 import { retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { cylindricalWrapFeature } from '../features/cylindrical-wrap-feature.js';
 import { transformOperation } from './part-transform.js';
@@ -364,6 +364,111 @@ const FEATURE_STAGE_LABEL: Readonly<Record<string, string>> = {
   thicken: 'Shell',
 };
 const featureStageLabel = (kind: string): string => FEATURE_STAGE_LABEL[kind] ?? kind;
+const MIN_BATCH_BOOLEAN_CHAIN = 3;
+
+interface PlannedBooleanBatchNode {
+  readonly chainId: string;
+  readonly op: 'union' | 'difference';
+  readonly index: number;
+  readonly length: number;
+}
+
+interface ActiveBooleanBatchChain {
+  readonly op: 'union' | 'difference';
+  readonly basePart: Part;
+  readonly baseBrep: Brep;
+  readonly toolParts: Part[];
+  readonly toolBreps: Brep[];
+  lastStepId: string;
+  aborted: boolean;
+}
+
+const hasSpecialPartMetadata = (p: Part): boolean =>
+  !!(p.sheet || p.gear || p.gearPlace || p.internalGear || p.internalPlace);
+
+/**
+ * Detect pure linear single-consumer `union`/`difference` chains (length >= 3) that can be
+ * evaluated in conflict-free batches via `booleanAnalyticBatch` without altering observable
+ * feature outputs, persistent face names, or dependencies.
+ */
+function planBooleanBatchChains(features: readonly CadPartFeature[]): Map<string, PlannedBooleanBatchNode> | null {
+  if (features.length < MIN_BATCH_BOOLEAN_CHAIN + 2) return null;
+  const idSet = new Set<string>();
+  for (let i = 0; i < features.length; i++) idSet.add(features[i].id);
+  const refCount = new Map<string, number>();
+  const patternReferenced = new Set<string>();
+  const scanRefs = (val: unknown, isPatternFeature: boolean): void => {
+    if (typeof val === 'string') {
+      const base = val.includes('/') ? val.slice(0, val.indexOf('/')) : val;
+      if (idSet.has(base)) {
+        refCount.set(base, (refCount.get(base) ?? 0) + 1);
+        if (isPatternFeature) patternReferenced.add(base);
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) scanRefs(val[i], isPatternFeature);
+      return;
+    }
+    if (val && typeof val === 'object' && !ArrayBuffer.isView(val)) {
+      for (const [k, v] of Object.entries(val)) {
+        if (k === 'id') continue;
+        scanRefs(v, isPatternFeature);
+      }
+    }
+  };
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    const isPattern = PATTERN_PART_FEATURE_KINDS.has(feat.kind) || feat.kind === 'mirror';
+    scanRefs(feat, isPattern);
+  }
+  const isEligibleBool = (feat: CadPartFeature): feat is (CadPartFeature & { kind: 'union' | 'difference'; target: string; tool: string }) => {
+    if (feat.kind !== 'union' && feat.kind !== 'difference') return false;
+    const rec = feat as unknown as Record<string, unknown>;
+    if (typeof rec.target !== 'string' || rec.target.includes('/')) return false;
+    if (typeof rec.tool !== 'string' || rec.tool.includes('/')) return false;
+    if (rec.expect !== undefined) return false;
+    if (rec.keepTool !== undefined && rec.keepTool !== false) return false;
+    if (rec.suppressed === true) return false;
+    return true;
+  };
+  // Map predecessor id -> unique successor chain node for same-op eligible Booleans.
+  const nextByTarget = new Map<string, { id: string; op: 'union' | 'difference' }>();
+  const eligible = new Map<string, { id: string; op: 'union' | 'difference'; target: string }>();
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    if (!isEligibleBool(feat)) continue;
+    eligible.set(feat.id, { id: feat.id, op: feat.kind, target: feat.target });
+    if (!nextByTarget.has(feat.target)) nextByTarget.set(feat.target, { id: feat.id, op: feat.kind });
+  }
+  const planned = new Map<string, PlannedBooleanBatchNode>();
+  const visited = new Set<string>();
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    const start = eligible.get(feat.id);
+    if (!start || visited.has(start.id)) continue;
+    // Start only at chain heads (where target is not a single-consumer same-op eligible predecessor).
+    const pred = eligible.get(start.target);
+    if (pred && pred.op === start.op && refCount.get(pred.id) === 1) continue;
+    const chain: string[] = [start.id];
+    visited.add(start.id);
+    let cur = start.id;
+    while (refCount.get(cur) === 1 && !patternReferenced.has(cur)) {
+      const nxt = nextByTarget.get(cur);
+      if (!nxt || nxt.op !== start.op || visited.has(nxt.id)) break;
+      chain.push(nxt.id);
+      visited.add(nxt.id);
+      cur = nxt.id;
+    }
+    if (chain.length < MIN_BATCH_BOOLEAN_CHAIN) continue;
+    if (patternReferenced.has(chain[chain.length - 1])) continue;
+    for (let j = 0; j < chain.length; j++) {
+      planned.set(chain[j], { chainId: chain[0], op: start.op, index: j, length: chain.length });
+    }
+  }
+  return planned.size > 0 ? planned : null;
+}
+
 function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): Generator<void, CadPartSnapshot, void> {
   const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
@@ -372,6 +477,8 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
   const featureKind: Tools['featureKind'] = id => featureKinds.get(id);
   const consumed = new Map<string, Set<number> | 'all'>(), features: { id: string; kind: CadPartFeature['kind']; dependencies: string[] }[] = [];
   const evaluated: string[] = [], reusedIds: string[] = [], profile: Record<string, CadPartFeatureProfile> | null = options.profile === true ? {} : null;
+  const plannedBatchChains = !previous && !profile ? planBooleanBatchChains(doc.features) : null;
+  const activeBatchChains = plannedBatchChains ? new Map<string, ActiveBooleanBatchChain>() : null;
   // One frame plan per evaluation. A participant cannot escape a peer's refusal through the result cache.
   const beadPlans = new Map<string, Map<string, Result | CadPartError>>();
   const endpointBead: Tools['endpointBead'] = (f, byMember, frame) => {
@@ -938,16 +1045,87 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
           const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, inputs) ?? sketch; remember(key, inputs, result);
           if (f.planeRef === undefined) pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
       } else {
-        const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
-        // (O19: stored names checked against what they named before the feature builds on them, D277.)
-        const shellChecksOwnReferences = f.kind === 'shell' || (f.kind === 'shell-walls' && Array.isArray(f.open));
-        const expect = shellChecksOwnReferences ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'blend-surface' && f.kind !== 'project-curve' && f.kind !== 'surface-patch' && f.kind !== 'ruled-surface' && f.kind !== 'offset-surface' ? expectedThen(f, tools, expect, run) : run;
-        // Named results belong to their feature: equal geometry under another id has different persistent names.
-        const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
-        const reused = lookup(key, inputs);
-        result = reused ?? attachPartLineageSpec(f, deps, results, compute());
-        (reused ? reusedIds : evaluated).push(at);
-        remember(key, inputs, result);
+        const batchNode = plannedBatchChains?.get(at);
+        let batchedResult: Result | undefined;
+        if (batchNode && activeBatchChains) {
+          const isHead = batchNode.index === 0;
+          const isTail = batchNode.index === batchNode.length - 1;
+          const existingChain = activeBatchChains.get(batchNode.chainId);
+          if (isHead) {
+            const targetRef = ref(f.target, 'target');
+            const targetParts = solids(f.target, 'target', true);
+            const toolParts = solids(f.tool, 'tool', true);
+            if (targetParts.length === 1 && targetParts[0].solid.kind === 'brep'
+              && !hasSpecialPartMetadata(targetParts[0])
+              && targetRef.author?.kind !== 'sweep-curve'
+              && toolParts.length <= 1
+              && (!toolParts.length || !hasSpecialPartMetadata(toolParts[0]))) {
+              const chain: ActiveBooleanBatchChain = {
+                op: batchNode.op,
+                basePart: targetParts[0],
+                baseBrep: targetParts[0].solid.brep,
+                toolParts: toolParts.length ? [toolParts[0]] : [],
+                toolBreps: toolParts.length ? [brepOf(toolParts[0], at)] : [],
+                lastStepId: at,
+                aborted: false,
+              };
+              activeBatchChains.set(batchNode.chainId, chain);
+              batchedResult = { kind: 'solid', parts: [targetParts[0]] };
+              evaluated.push(at);
+            }
+          } else if (existingChain && !existingChain.aborted) {
+            solids(f.target, 'target', true);
+            const toolParts = solids(f.tool, 'tool', true);
+            const toolOk = toolParts.length <= 1 && (!toolParts.length || !hasSpecialPartMetadata(toolParts[0]));
+            if (toolOk) {
+              if (toolParts.length === 1) {
+                existingChain.toolParts.push(toolParts[0]);
+                existingChain.toolBreps.push(brepOf(toolParts[0], at));
+              }
+              existingChain.lastStepId = at;
+              if (!isTail) {
+                batchedResult = { kind: 'solid', parts: [existingChain.basePart] };
+                evaluated.push(at);
+              } else {
+                activeBatchChains.delete(batchNode.chainId);
+                const finalBrep = existingChain.toolBreps.length
+                  ? booleanAnalyticBatch(existingChain.baseBrep, existingChain.toolBreps, existingChain.op, { id: at })
+                  : existingChain.baseBrep;
+                const finalPart: Part = {
+                  solid: { kind: 'brep', brep: finalBrep },
+                  lineageOp: { opId: at, opKind: f.kind, inputs: [existingChain.basePart, ...existingChain.toolParts] },
+                };
+                batchedResult = { kind: 'solid', parts: [finalPart] };
+                evaluated.push(at);
+              }
+            } else {
+              // Flush accumulated tools cleanly onto the previous step before running this step normally.
+              existingChain.aborted = true;
+              activeBatchChains.delete(batchNode.chainId);
+              const flushedBrep = existingChain.toolBreps.length
+                ? booleanAnalyticBatch(existingChain.baseBrep, existingChain.toolBreps, existingChain.op, { id: existingChain.lastStepId })
+                : existingChain.baseBrep;
+              results.set(existingChain.lastStepId, {
+                kind: 'solid',
+                parts: [{ solid: { kind: 'brep', brep: flushedBrep } }],
+              });
+            }
+          }
+        }
+        if (batchedResult !== undefined) {
+          result = batchedResult;
+        } else {
+          const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
+          // (O19: stored names checked against what they named before the feature builds on them, D277.)
+          const shellChecksOwnReferences = f.kind === 'shell' || (f.kind === 'shell-walls' && Array.isArray(f.open));
+          const expect = shellChecksOwnReferences ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'blend-surface' && f.kind !== 'project-curve' && f.kind !== 'surface-patch' && f.kind !== 'ruled-surface' && f.kind !== 'offset-surface' ? expectedThen(f, tools, expect, run) : run;
+          // Named results belong to their feature: equal geometry under another id has different persistent names.
+          const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
+          const reused = lookup(key, inputs);
+          result = reused ?? attachPartLineageSpec(f, deps, results, compute());
+          (reused ? reusedIds : evaluated).push(at);
+          remember(key, inputs, result);
+        }
       }
     } catch (cause) {
       if (isAbortError(cause)) throw cause;

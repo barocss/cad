@@ -391,6 +391,31 @@ function checkCoincidentShellVertices(
 
 /** Returns the first closed-shell coincident non-adjacent vertex self-touch detail, or null if manifold. */
 export function coincidentShellVertexIssue(brep: Brep): string | null {
+  if (brep.shells.length === 1 && brep.shells[0].closed) {
+    const verts = brep.vertices;
+    const n = verts.length;
+    if (n < 2) return null;
+    const sorted = verts.slice().sort((a, b) => a.point[0] - b.point[0]);
+    let hasCoincident = false;
+    outer: for (let i = 0; i < n; i++) {
+      const va = sorted[i];
+      const ax = va.point[0], ay = va.point[1], az = va.point[2], ta = va.tolerance;
+      for (let j = i + 1; j < n; j++) {
+        const vb = sorted[j];
+        const dx = vb.point[0] - ax;
+        if (dx > ta) break;
+        const tol = ta < vb.tolerance ? ta : vb.tolerance;
+        if (dx <= tol) {
+          const dy = vb.point[1] - ay, dz = vb.point[2] - az;
+          if (dx * dx + dy * dy + dz * dz <= tol * tol) {
+            hasCoincident = true;
+            break outer;
+          }
+        }
+      }
+    }
+    if (!hasCoincident) return null;
+  }
   const loops = new Map<string, Brep['loops'][number]>();
   for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
   const coedges = new Map<string, Brep['coedges'][number]>();

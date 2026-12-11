@@ -16,6 +16,57 @@ export interface SurfaceSeedGrid {
   /** The surface it was built for, and its derivatives validated once (K8, D185): a query on that surface uses them. */
   readonly surface?: Surface; readonly evaluators?: SurfaceEvaluators;
 }
+const DEFAULT_GRID_N = 24;
+const CLOSEST_CACHE_BITS = 10;
+const CLOSEST_CACHE_SIZE = 1 << CLOSEST_CACHE_BITS;
+const CLOSEST_CACHE_MASK = CLOSEST_CACHE_SIZE - 1;
+const _hashBuf = new ArrayBuffer(24);
+const _hashF64 = new Float64Array(_hashBuf);
+const _hashU32 = new Uint32Array(_hashBuf);
+
+function hashPoint3Slot(x: number, y: number, z: number): number {
+  _hashF64[0] = x === 0 ? 0 : x;
+  _hashF64[1] = y === 0 ? 0 : y;
+  _hashF64[2] = z === 0 ? 0 : z;
+  let h = _hashU32[0] ^ Math.imul(_hashU32[1], 0x85ebca6b);
+  h = Math.imul(h ^ _hashU32[2], 0x9e3779b1) ^ Math.imul(_hashU32[3], 0xc2b2ae35);
+  h = Math.imul(h ^ _hashU32[4], 0x27d4eb2f) ^ _hashU32[5];
+  return (Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> (32 - CLOSEST_CACHE_BITS)) & CLOSEST_CACHE_MASK;
+}
+
+interface SurfaceClosestCache {
+  readonly qx: Float64Array;
+  readonly qy: Float64Array;
+  readonly qz: Float64Array;
+  readonly results: (SurfaceClosestPoint | undefined)[];
+}
+
+const defaultGridCache = new WeakMap<Surface, SurfaceSeedGrid>();
+const surfaceClosestCache = new WeakMap<Surface, SurfaceClosestCache>();
+
+function defaultSeedGridOf(surface: Surface): SurfaceSeedGrid {
+  let g = defaultGridCache.get(surface);
+  if (!g) {
+    g = surfaceSeedGrid(surface, DEFAULT_GRID_N);
+    defaultGridCache.set(surface, g);
+  }
+  return g;
+}
+
+function closestCacheOf(surface: Surface): SurfaceClosestCache {
+  let c = surfaceClosestCache.get(surface);
+  if (!c) {
+    c = {
+      qx: new Float64Array(CLOSEST_CACHE_SIZE),
+      qy: new Float64Array(CLOSEST_CACHE_SIZE),
+      qz: new Float64Array(CLOSEST_CACHE_SIZE),
+      results: new Array<SurfaceClosestPoint | undefined>(CLOSEST_CACHE_SIZE),
+    };
+    surfaceClosestCache.set(surface, c);
+  }
+  return c;
+}
+
 /** A surface's first derivatives, validated once, and its second, admitted on first use. */
 interface SurfaceEvaluators { readonly d1: (u: number, v: number) => SurfaceD1Result; d2: ((u: number, v: number) => SurfaceD2Result) | null | undefined }
 const evaluatorsOf = (surface: Surface): SurfaceEvaluators => ({ d1: surfaceD1Evaluator(surface), d2: undefined });
@@ -69,10 +120,24 @@ const dist2 = (q: Point, x: number, y: number, z: number) => (q[0] - x) ** 2 + (
 /** The point of `surface` nearest `p`, by Gauss–Newton from a seed (see the options). */
 export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, options: SurfaceClosestOptions = {}): SurfaceClosestPoint {
   const x = p[0], y = p[1], z = p[2];
+  const steps = options.iterations ?? 30;
+  const cacheable = !options.seed && steps === 30
+    && (options.grid === undefined || options.grid === DEFAULT_GRID_N || (typeof options.grid === 'object' && options.grid.surface === surface));
+  let cache: SurfaceClosestCache | undefined;
+  let slot = 0;
+  if (cacheable) {
+    cache = closestCacheOf(surface);
+    slot = hashPoint3Slot(x, y, z);
+    const hit = cache.results[slot];
+    if (hit && cache.qx[slot] === x && cache.qy[slot] === y && cache.qz[slot] === z) return hit;
+  }
   let U: readonly [number, number], V: readonly [number, number], u: number, v: number, E: SurfaceEvaluators | undefined;
   if (options.seed) { const D = surfaceDomain(surface); U = D.u; V = D.v; u = options.seed[0]; v = options.seed[1]; }
   else {
-    const G = typeof options.grid === 'object' ? options.grid : surfaceSeedGrid(surface, options.grid ?? 24), P = G.points;
+    const G = typeof options.grid === 'object'
+      ? options.grid
+      : (options.grid === undefined || options.grid === DEFAULT_GRID_N ? defaultSeedGridOf(surface) : surfaceSeedGrid(surface, options.grid));
+    const P = G.points;
     if (G.surface === surface && G.evaluators) E = G.evaluators;
     U = G.u; V = G.v;
     let best = 0, bd = Infinity;
@@ -81,7 +146,7 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
   }
   // (The derivatives validated once: the grid's, built for this surface, else this query's own. K8, D185.)
   const Ev = E ?? evaluatorsOf(surface), d1 = Ev.d1;
-  const steps = options.iterations ?? 30, scale = 1 + x * x + y * y + z * z;
+  const scale = 1 + x * x + y * y + z * z;
   let it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0;
   for (; it < steps; it++) {
     const rx = e.point[0] - x, ry = e.point[1] - y, rz = e.point[2] - z;
@@ -141,5 +206,12 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
   }
   const nx = e.du[1] * e.dv[2] - e.du[2] * e.dv[1], ny = e.du[2] * e.dv[0] - e.du[0] * e.dv[2], nz = e.du[0] * e.dv[1] - e.du[1] * e.dv[0], l = Math.hypot(nx, ny, nz);
   const normal: Point = l > 0 ? [nx / l, ny / l, nz / l] : [0, 0, 0];
-  return { u, v, point: e.point, distance: Math.hypot(e.point[0] - x, e.point[1] - y, e.point[2] - z), normal, iterations: it };
+  const result: SurfaceClosestPoint = { u, v, point: e.point, distance: Math.hypot(e.point[0] - x, e.point[1] - y, e.point[2] - z), normal, iterations: it };
+  if (cache) {
+    cache.qx[slot] = x;
+    cache.qy[slot] = y;
+    cache.qz[slot] = z;
+    cache.results[slot] = result;
+  }
+  return result;
 }

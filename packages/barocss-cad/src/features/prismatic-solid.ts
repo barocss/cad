@@ -315,35 +315,61 @@ function hypotWithin2(dx: number, dy: number, eps: number): boolean {
   }
   return Math.hypot(dx, dy) <= eps;
 }
+const PS_SMI_BIAS = 16384;
 class PointSet {
   readonly points: XY[] = [];
-  private readonly grid = new Map<number, number[]>();
-  private readonly fallbackGrid = new Map<string, number[]>();
+  private readonly smiGrid = new Map<number, number>();
+  private readonly grid = new Map<number, number>();
+  private readonly fallbackGrid = new Map<string, number>();
+  private readonly overflow: number[][] = [];
   private readonly cell: number;
   constructor(readonly eps: number) { this.cell = eps * 64; }
+  private findRaw(raw: number | undefined, px: number, py: number): number {
+    if (raw === undefined) return -1;
+    const pts = this.points, eps = this.eps;
+    if (raw >= 0) {
+      const q = pts[raw];
+      return hypotWithin2(q[0] - px, q[1] - py, eps) ? raw : -1;
+    }
+    const g = this.overflow[-raw - 1];
+    for (let k = 0; k < g.length; k++) {
+      const v = g[k], q = pts[v];
+      if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
+    }
+    return -1;
+  }
+  private putSmi(key: number, v: number): void {
+    const prev = this.smiGrid.get(key);
+    if (prev === undefined) { this.smiGrid.set(key, v); return; }
+    if (prev >= 0) { this.smiGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
+    else this.overflow[-prev - 1].push(v);
+  }
+  private putBig(key: number, v: number): void {
+    const prev = this.grid.get(key);
+    if (prev === undefined) { this.grid.set(key, v); return; }
+    if (prev >= 0) { this.grid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
+    else this.overflow[-prev - 1].push(v);
+  }
+  private putFallback(key: string, v: number): void {
+    const prev = this.fallbackGrid.get(key);
+    if (prev === undefined) { this.fallbackGrid.set(key, v); return; }
+    if (prev >= 0) { this.fallbackGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
+    else this.overflow[-prev - 1].push(v);
+  }
   find(p: XY): number {
-    const px = p[0], py = p[1], cell = this.cell, eps = this.eps, r = 2 * eps;
+    const px = p[0], py = p[1], cell = this.cell, r = 2 * this.eps;
     const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
     const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
     const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
-    const pts = this.points;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
-      const g = this.grid.get((gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS));
-      if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = pts[v];
-        if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
-      }
-      return -1;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
+      return this.findRaw(this.smiGrid.get(((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS)), px, py);
     }
-    if (gx + x0 >= -PS_GRID_BIAS && gx + x1 < PS_GRID_BIAS && gy + y0 >= -PS_GRID_BIAS && gy + y1 < PS_GRID_BIAS) {
+    if (gx + x0 >= -PS_SMI_BIAS && gx + x1 < PS_SMI_BIAS && gy + y0 >= -PS_SMI_BIAS && gy + y1 < PS_SMI_BIAS) {
       for (let i = x0; i <= x1; i++) {
-        const base = (gx + i + PS_GRID_BIAS) * PS_GRID_STRIDE + gy + PS_GRID_BIAS;
+        const bx = (gx + i + PS_SMI_BIAS) << 15;
         for (let j = y0; j <= y1; j++) {
-          const g = this.grid.get(base + j);
-          if (g) for (let k = 0; k < g.length; k++) {
-            const v = g[k], q = pts[v];
-            if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
-          }
+          const hit = this.findRaw(this.smiGrid.get(bx | (gy + j + PS_SMI_BIAS)), px, py);
+          if (hit >= 0) return hit;
         }
       }
       return -1;
@@ -352,46 +378,45 @@ class PointSet {
       const cx = gx + i;
       for (let j = y0; j <= y1; j++) {
         const cy = gy + j;
-        const g = (cx >= -PS_GRID_BIAS && cx < PS_GRID_BIAS && cy >= -PS_GRID_BIAS && cy < PS_GRID_BIAS)
-          ? this.grid.get((cx + PS_GRID_BIAS) * PS_GRID_STRIDE + (cy + PS_GRID_BIAS))
-          : this.fallbackGrid.get(cx + ',' + cy);
-        if (g) for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = pts[v];
-          if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
-        }
+        const raw = (cx >= -PS_SMI_BIAS && cx < PS_SMI_BIAS && cy >= -PS_SMI_BIAS && cy < PS_SMI_BIAS)
+          ? this.smiGrid.get(((cx + PS_SMI_BIAS) << 15) | (cy + PS_SMI_BIAS))
+          : (cx >= -PS_GRID_BIAS && cx < PS_GRID_BIAS && cy >= -PS_GRID_BIAS && cy < PS_GRID_BIAS)
+            ? this.grid.get((cx + PS_GRID_BIAS) * PS_GRID_STRIDE + (cy + PS_GRID_BIAS))
+            : this.fallbackGrid.get(cx + ',' + cy);
+        const hit = this.findRaw(raw, px, py);
+        if (hit >= 0) return hit;
       }
     }
     return -1;
   }
   add(p: XY): number {
-    const px = p[0], py = p[1], cell = this.cell, eps = this.eps, r = 2 * eps;
+    const px = p[0], py = p[1], cell = this.cell, r = 2 * this.eps;
     const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
     const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
     const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
     const pts = this.points;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
-      const key = (gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS);
-      const g = this.grid.get(key);
-      if (g) {
-        for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = pts[v];
-          if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
-        }
-        const v = pts.length; pts.push([px, py]); g.push(v); return v;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
+      const key = ((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS);
+      const raw = this.smiGrid.get(key);
+      if (raw !== undefined) {
+        const hit = this.findRaw(raw, px, py);
+        if (hit >= 0) return hit;
+        const v = pts.length; pts.push([px, py]);
+        if (raw >= 0) { this.smiGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([raw, v]); }
+        else this.overflow[-raw - 1].push(v);
+        return v;
       }
-      const v = pts.length; pts.push([px, py]); this.grid.set(key, [v]); return v;
+      const v = pts.length; pts.push([px, py]); this.smiGrid.set(key, v); return v;
     }
     const f = this.find(p); if (f >= 0) return f;
     const v = pts.length;
     pts.push([px, py]);
-    if (gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
-      const key = (gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS);
-      const list = this.grid.get(key);
-      if (list) list.push(v); else this.grid.set(key, [v]);
+    if (gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
+      this.putSmi(((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS), v);
+    } else if (gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
+      this.putBig((gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS), v);
     } else {
-      const k = gx + ',' + gy;
-      const list = this.fallbackGrid.get(k);
-      if (list) list.push(v); else this.fallbackGrid.set(k, [v]);
+      this.putFallback(gx + ',' + gy, v);
     }
     return v;
   }

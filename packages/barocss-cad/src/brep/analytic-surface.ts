@@ -152,6 +152,35 @@ function gridOf(at: (u: number, v: number) => P3, U: readonly number[], V: reado
   for (const g of grid) g.pole = poles.some(o => len(sub(o.point, g.x)) <= 1e-12 * (size + 1));
   return grid;
 }
+const NURBS_PARAM_CACHE_BITS = 10;
+const NURBS_PARAM_CACHE_SIZE = 1 << NURBS_PARAM_CACHE_BITS;
+const NURBS_PARAM_CACHE_MASK = NURBS_PARAM_CACHE_SIZE - 1;
+const _npHashBuf = new ArrayBuffer(24);
+const _npHashF64 = new Float64Array(_npHashBuf);
+const _npHashU32 = new Uint32Array(_npHashBuf);
+
+function nurbsParamSlot(x0: number, x1: number, x2: number): number {
+  _npHashF64[0] = x0 === 0 ? 0 : x0;
+  _npHashF64[1] = x1 === 0 ? 0 : x1;
+  _npHashF64[2] = x2 === 0 ? 0 : x2;
+  let h = _npHashU32[0] ^ Math.imul(_npHashU32[1], 0x85ebca6b);
+  h = Math.imul(h ^ _npHashU32[2], 0x9e3779b1) ^ Math.imul(_npHashU32[3], 0xc2b2ae35);
+  h = Math.imul(h ^ _npHashU32[4], 0x27d4eb2f) ^ _npHashU32[5];
+  return (Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> (32 - NURBS_PARAM_CACHE_BITS)) & NURBS_PARAM_CACHE_MASK;
+}
+
+interface NurbsParamCache {
+  queries: number;
+  qx?: Float64Array;
+  qy?: Float64Array;
+  qz?: Float64Array;
+  cu?: Float64Array;
+  cv?: Float64Array;
+  valid?: Uint8Array;
+}
+
+const nurbsParamCaches = new WeakMap<Nurbs, NurbsParamCache>();
+
 /**
  * Surface parameters of the point of a NURBS patch nearest x. Newton from the last answer; a point it
  * puts on the surface is accepted at once (the parameters of a surface point are unique), anything
@@ -159,6 +188,27 @@ function gridOf(at: (u: number, v: number) => P3, U: readonly number[], V: reado
  */
 export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
   const x0 = x[0], x1 = x[1], x2 = x[2];
+  let pc = nurbsParamCaches.get(s);
+  if (!pc) { pc = { queries: 0 }; nurbsParamCaches.set(s, pc); }
+  pc.queries++;
+  let slot = -1;
+  if (pc.queries > 4) {
+    if (!pc.valid) {
+      pc.qx = new Float64Array(NURBS_PARAM_CACHE_SIZE);
+      pc.qy = new Float64Array(NURBS_PARAM_CACHE_SIZE);
+      pc.qz = new Float64Array(NURBS_PARAM_CACHE_SIZE);
+      pc.cu = new Float64Array(NURBS_PARAM_CACHE_SIZE);
+      pc.cv = new Float64Array(NURBS_PARAM_CACHE_SIZE);
+      pc.valid = new Uint8Array(NURBS_PARAM_CACHE_SIZE);
+    }
+    slot = nurbsParamSlot(x0, x1, x2);
+    if (pc.valid[slot] && pc.qx![slot] === x0 && pc.qy![slot] === x1 && pc.qz![slot] === x2) {
+      const hit: XY = [pc.cu![slot], pc.cv![slot]];
+      if (hint) hint.p = hit;
+      s.last.p = hit;
+      return hit;
+    }
+  }
   const u0 = s.U[0], u1 = s.U[1], v0 = s.V[0], v1 = s.V[1];
   const tolU = 1e-14 * (u1 - u0), tolV = 1e-14 * (v1 - v0);
   const acceptDist = 1e-9 * s.size;
@@ -248,6 +298,14 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
     }
   }
   from.p = bestP; if (hint) s.last.p = bestP;
+  if (slot >= 0) {
+    pc.qx![slot] = x0;
+    pc.qy![slot] = x1;
+    pc.qz![slot] = x2;
+    pc.cu![slot] = bestP[0];
+    pc.cv![slot] = bestP[1];
+    pc.valid![slot] = 1;
+  }
   return bestP;
 }
 export const nurbsNormal = (s: Nurbs, p: XY): P3 => {

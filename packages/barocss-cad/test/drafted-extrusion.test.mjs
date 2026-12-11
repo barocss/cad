@@ -137,8 +137,10 @@ test('drafted extrusions: sloping planes and cones, exact volumes, upright names
   // Non-tangent line-arc joint (3-segment D-like loop) is now supported with exact parabolic seam:
   const nonTangentLineArc = draftedExtrusion({ profile: [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [10, 0], center: [10, 5], direction: 'ccw' }, { kind: 'line', start: [10, 10] }], z0: 0, z1: 5, draft: 3, tag: 'e' });
   assert.equal(checkBrep(nonTangentLineArc, { strict: true }).valid, true);
-  // Non-tangent arc-arc joint remains refused:
-  assert.throws(() => draftedExtrusion({ profile: [{ kind: 'arc', start: [0, -5], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [0, 5], center: [-3, 0], direction: 'ccw' }], z0: 0, z1: 5, draft: 3, tag: 'e' }), /not tangent/);
+  // Non-tangent arc-arc joint (2-arc lens) is now supported with exact rational conic seam:
+  const nonTangentArcArc = draftedExtrusion({ profile: [{ kind: 'arc', start: [0, -5], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [0, 5], center: [-3, 0], direction: 'ccw' }], z0: 0, z1: 5, draft: 3, tag: 'e' });
+  assert.equal(checkBrep(nonTangentArcArc, { strict: true }).valid, true);
+  assert.ok(mesh(nonTangentArcArc).watertight, 'non-tangent arc-arc lens must be watertight');
 });
 
 test('extrude with draft in the part model: up and down, then holes and fillets on it', () => {

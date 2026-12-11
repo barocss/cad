@@ -3,16 +3,17 @@
 // shrinks by (z1 − z0)·tan θ, each hole grows by (z1 − z0)·tan θ). A straight wall becomes a sloping
 // plane, an arc a cone patch about the arc's centre. Tangent joints stay tangent; two straight walls
 // meet in a sloping edge through their offset lines' meeting point; non-tangent line–arc joints meet
-// along exact degree-2 parabolic plane × cone curves. One circular arc and its chord have exact
-// parabolic joints in either draft direction when their original circle and stable chord frame can be
-// proved. Qualified original minor and major circular sectors have exact joins at their two radial
-// walls. Non-tangent arc–arc joints, self-intersections, hole collisions and drafts steep enough to
-// collapse a wall are refused.
+// along exact degree-2 parabolic plane × cone curves; non-tangent arc–arc joints meet along exact
+// rational degree-2 conic (hyperbola / ellipse / parabola) cone × cone curves in the radical plane.
+// One circular arc and its chord have exact parabolic joints in either draft direction when their
+// original circle and stable chord frame can be proved. Qualified original minor and major circular
+// sectors have exact joins at their two radial walls. Self-intersections, hole collisions and drafts
+// steep enough to collapse a wall are refused.
 import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
@@ -35,13 +36,113 @@ export interface DraftedExtrusionInput {
 }
 
 const fail = (detail: string): never => { throw new BrepError('GEOMETRY', 'drafted extrusion: ' + detail); };
-const QUADRATIC = [0, 0, 0, 1, 1, 1];
+const QUADRATIC = Object.freeze([0, 0, 0, 1, 1, 1] as const);
+const CONIC_ENV_SAMPLES = Object.freeze([0.25, 0.5, 0.75] as const);
 
 type DraftProfileSegment = Extract<ProfileSegment, { kind: 'line' | 'arc' }>;
 
 type SeamKind =
   | { readonly kind: 'line' }
-  | { readonly kind: 'parabola'; readonly mid: Point };
+  | { readonly kind: 'parabola'; readonly mid: Point }
+  | { readonly kind: 'conic'; readonly mid: Point; readonly weight: number };
+
+/** Evaluate a degree-2 rational Bézier curve `(p0, p1, p2)` with weights `(1, w, 1)` at `t ∈ [0, 1]`. */
+function evalRationalQuadratic(p0: Point, p1: Point, p2: Point, w: number, t: number): Point {
+  const mt = 1 - t, b0 = mt * mt, b1 = 2 * mt * t * w, b2 = t * t, inv = 1 / (b0 + b1 + b2);
+  return [
+    (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) * inv,
+    (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) * inv,
+    (b0 * p0[2] + b1 * p1[2] + b2 * p2[2]) * inv,
+  ];
+}
+
+/**
+ * Exact closed-form cone × cone intersection seam for two equal-slope drafted circular arcs (`d = (z1 - z0) * tan θ`).
+ * Because both cones share slope |k| = |d/h|, the s² terms cancel in r₁(s)² − r₂(s)², so the intersection lies
+ * strictly in the radical plane u(s) = u₀ + m·s with w(s)² = A·s² + B·s + C — an exact conic represented to
+ * machine precision by a single rational quadratic Bézier (P0, Q, P1; 1, wt, 1).
+ */
+function solveArcArcDraftSeam(
+  a: Extract<ProfileSegment, { kind: 'arc' }>,
+  b: Extract<ProfileSegment, { kind: 'arc' }>,
+  v: XY,
+  d: number,
+  z0: number,
+  z1: number,
+  linTol: number,
+): { readonly topCorner: XY; readonly seam: SeamKind } {
+  const h = z1 - z0, k = d / h;
+  const cx1 = a.center[0], cy1 = a.center[1], r10 = a.radius, s1 = Math.sign(a.sweep);
+  const cx2 = b.center[0], cy2 = b.center[1], r20 = b.radius, s2 = Math.sign(b.sweep);
+  const r11 = r10 - s1 * d, r21 = r20 - s2 * d;
+  if (!(r11 > linTol && r21 > linTol)) {
+    fail('the draft closes an arc before the top (steeper than the profile allows)');
+  }
+  const dx = cx2 - cx1, dy = cy2 - cy1, L = Math.hypot(dx, dy);
+  const scaleR = Math.max(1, r10, r20);
+  if (!(L > 1e-9 * scaleR)) {
+    fail(`the joint at (${+v[0].toFixed(6)}, ${+v[1].toFixed(6)}) between two concentric arcs is degenerate`);
+  }
+  const ex = dx / L, ey = dy / L;
+  const fx = -ey, fy = ex;
+  const dvx = v[0] - cx1, dvy = v[1] - cy1;
+  const u0 = dvx * ex + dvy * ey;
+  const w0 = dvx * fx + dvy * fy;
+  if (!(Math.abs(w0) > 1e-9 * scaleR)) {
+    fail(`the joint at (${+v[0].toFixed(6)}, ${+v[1].toFixed(6)}) between a curve and another wall is degenerate`);
+  }
+  const wSign = Math.sign(w0);
+  // Radical-plane linear abscissa u(s) = u0 + m*s and exact quadratic w(s)^2 = A*s^2 + B*s + C:
+  const m = -k * (s1 * r10 - s2 * r20) / L;
+  const A = k * k - m * m;
+  const B = -2 * (s1 * r10 * k + u0 * m);
+  const C = w0 * w0;
+  const w2At = (s: number) => A * s * s + B * s + C;
+  const w2End = w2At(h);
+  if (!(w2End > linTol * linTol)) {
+    fail('the draft closes an arc-arc joint before the top (steeper than the profile allows)');
+  }
+  if (A > 0) {
+    const sCrit = -B / (2 * A);
+    if (sCrit > 0 && sCrit < h && !(w2At(sCrit) > linTol * linTol)) {
+      fail('the draft separates or pinches an arc-arc joint before the top (steeper than the profile allows)');
+    }
+  }
+  const u1 = u0 + m * h;
+  const w1 = wSign * Math.sqrt(w2End);
+  const topCorner: XY = [cx1 + u1 * ex + w1 * fx, cy1 + u1 * ey + w1 * fy];
+
+  // Construct exact rational quadratic Bézier (P0, Q, P1; 1, wt, 1) in the (s, w) radical plane.
+  const dw0 = B / (2 * w0);
+  const dw1 = (2 * A * h + B) / (2 * w1);
+  const denom = dw0 - dw1;
+  if (Math.abs(denom) <= 1e-12 * (1 + Math.abs(dw0) + Math.abs(dw1))) {
+    return { topCorner, seam: { kind: 'line' } };
+  }
+  const sQ = (w1 - w0 - dw1 * h) / denom;
+  const wQ = w0 + dw0 * sQ;
+  const sMid = 0.5 * h, wMid = 0.5 * (w0 + w1);
+  const ds = sMid - sQ, dw = wMid - wQ;
+  const c2 = dw * dw - A * ds * ds;
+  const c1 = 2 * wQ * dw - 2 * A * sQ * ds - B * ds;
+  const c0 = wQ * wQ - w2At(sQ);
+  let lam: number;
+  if (Math.abs(c2) <= 1e-12 * (Math.abs(c1) + Math.abs(c0) + 1e-30)) {
+    lam = -c0 / c1;
+  } else {
+    const disc = Math.max(0, c1 * c1 - 4 * c2 * c0);
+    const sq = Math.sqrt(disc);
+    const rA = (-c1 + sq) / (2 * c2), rB = (-c1 - sq) / (2 * c2);
+    lam = rA > 0 && rA < 1 ? rA : rB;
+  }
+  if (!(lam > 1e-9 && lam < 1 - 1e-9)) {
+    fail('the draft produces a degenerate arc-arc conic seam');
+  }
+  const weight = (1 - lam) / lam;
+  const uQ = u0 + m * sQ;
+  const mid: Point = [cx1 + uQ * ex + wQ * fx, cy1 + uQ * ey + wQ * fy, z0 + sQ];
+  return { topCorner, seam: { kind: 'conic', mid, weight } };
+}
 
 interface OffsetLoopResult {
   readonly top: DraftProfileSegment[];
@@ -122,8 +223,15 @@ function offsetLoop(loop: readonly DraftProfileSegment[], d: number, z0: number,
       seams.push({ kind: 'line' });
       continue;
     }
-    if (!allowNonTangentLineArc || (a.kind === 'arc' && b.kind === 'arc')) {
-      fail(`the joint at (${+v[0].toFixed(6)}, ${+v[1].toFixed(6)}) between a curve and another wall is not tangent (not supported yet)`);
+    if (!allowNonTangentLineArc) {
+      fail(`the joint at (${+v[0].toFixed(6)}, ${+v[1].toFixed(6)}) between a curve and another wall is not tangent`);
+    }
+    if (a.kind === 'arc' && b.kind === 'arc') {
+      hasNonTangent = true;
+      const solved = solveArcArcDraftSeam(a, b, v, d, z0, z1, linTol);
+      corners.push(solved.topCorner);
+      seams.push(solved.seam);
+      continue;
     }
     // Exact plane x cone intersection for a non-tangent line-arc joint: both surfaces share the same
     // draft slope |d/h|, so the sloping plane is parallel to a cone generator and meets it in a parabola.
@@ -570,8 +678,11 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
     if (collapsed) return collapsed;
   }
   const bottom = splitSingleCircle(built);
-  // Preserve legacy dyadic refusal on 2-segment off-circle chords and 3-segment off-circle radial sectors when unholed.
-  const allowNonTangentOuter = holesInput.length > 0 || (built.length >= 3 && !isRadialSectorProfile(built));
+  // Preserve legacy dyadic refusal on 2-segment off-circle chords and 3-segment off-circle radial sectors when unholed;
+  // admit all non-tangent arc-arc profiles (including 2-arc lenses/crescents) and general >=3-segment profiles.
+  const allowNonTangentOuter = holesInput.length > 0
+    || (built.length === 2 && built.every(s => s.kind === 'arc'))
+    || (built.length >= 3 && !isRadialSectorProfile(built));
   const outerOffset = offsetLoop(bottom, d, z0, z1, allowNonTangentOuter);
   const top = outerOffset.top;
 
@@ -638,8 +749,10 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
       const p = vertices[vStart + 2 * i].point, q = vertices[vStart + 2 * i + 1].point;
       const seam = seams[i];
       const curve: Curve = seam.kind === 'parabola'
-        ? { kind: 'curve', id: `${prefix}se${i}`, degree: 2, knots: QUADRATIC, controlPoints: [p, seam.mid, q], weights: [1, 1, 1] }
-        : { kind: 'curve', id: `${prefix}se${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [p, q], weights: [1, 1] };
+        ? { kind: 'curve', id: `${prefix}se${i}`, degree: 2, knots: [...QUADRATIC], controlPoints: [p, seam.mid, q], weights: [1, 1, 1] }
+        : seam.kind === 'conic'
+          ? { kind: 'curve', id: `${prefix}se${i}`, degree: 2, knots: [...QUADRATIC], controlPoints: [p, seam.mid, q], weights: [1, seam.weight, 1] }
+          : { kind: 'curve', id: `${prefix}se${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [p, q], weights: [1, 1] };
       edges.push({ id: `${prefix}se${i}`, curve, vertices: [`${prefix}b${i}`, `${prefix}t${i}`] });
     }
     return { n, bc, tc, origBuilt, reversed, botSegs, topSegs, seams, isHole, nameBase, sideTags, prefix };
@@ -678,25 +791,25 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
       // Outward points away from material: right of CCW for outer, left of CCW for hole.
       const outward: Point = [outSign * tangent[1], -outSign * tangent[0], 0];
       const seam0 = seams[i], seam1 = seams[(i + 1) % n];
-      const hasParabola = seam0.kind === 'parabola' || seam1.kind === 'parabola';
+      const hasCurvedSeam = seam0.kind !== 'line' || seam1.kind !== 'line';
 
       let surface: Surface;
       if (s.kind === 'line') {
-        if (!hasParabola) {
+        if (!hasCurvedSeam) {
           surface = {
             kind: 'surface', id: `${prefix}f${i}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
             controlPoints: [[b.controlPoints[0], t.controlPoints[0]], [b.controlPoints[1], t.controlPoints[1]]],
             weights: [[1, 1], [1, 1]],
           };
         } else {
-          // Cover both ends and adjacent parabola midpoints so concave outward parabolas stay inside [0,1]^2.
+          // Cover both ends and adjacent curved-seam control points so concave outward seams stay inside [0,1]^2.
           const tx = (s.end[0] - s.start[0]) / s.length, ty = (s.end[1] - s.start[1]) / s.length;
           const lx = -ty, ly = tx;
           const ox = s.start[0], oy = s.start[1];
           const uOf = (pt: Point) => (pt[0] - ox) * tx + (pt[1] - oy) * ty;
           const us = [uOf(b.controlPoints[0]), uOf(b.controlPoints[1]), uOf(t.controlPoints[0]), uOf(t.controlPoints[1])];
-          if (seam0.kind === 'parabola') us.push(uOf(seam0.mid));
-          if (seam1.kind === 'parabola') us.push(uOf(seam1.mid));
+          if (seam0.kind !== 'line') us.push(uOf(seam0.mid));
+          if (seam1.kind !== 'line') us.push(uOf(seam1.mid));
           const uMin = Math.min(...us), uMax = Math.max(...us);
           const p00: Point = [ox + uMin * tx, oy + uMin * ty, z0];
           const p01: Point = [ox + uMin * tx + loopOffsetD * lx, oy + uMin * ty + loopOffsetD * ly, z1];
@@ -709,22 +822,33 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
         }
       } else {
         const tArc = topSegs[i] as Extract<ProfileSegment, { kind: 'arc' }>;
-        if (!hasParabola) {
+        if (!hasCurvedSeam) {
           surface = {
             kind: 'surface', id: `${prefix}f${i}`, degreeU: b.degree, degreeV: 1, knotsU: b.knots, knotsV: [0, 0, 1, 1],
             controlPoints: b.controlPoints.map((p, k) => [p, t.controlPoints[k]]),
             weights: b.weights.map(w => [w, w]),
           };
         } else {
-          // Exact right circular cone ruled at constant azimuth over the angular union of bottom and top arcs.
+          // Exact right circular cone ruled at constant azimuth over the angular union of bottom arc, top arc, and curved seams.
+          const [cx, cy] = s.center;
+          const angSamples = (seam: SeamKind, p0: Point, p1: Point, refAngle: number): number[] => {
+            if (seam.kind === 'line') return [];
+            const wt = seam.kind === 'conic' ? seam.weight : 1;
+            return CONIC_ENV_SAMPLES.map(u => {
+              const pt = evalRationalQuadratic(p0, seam.mid, p1, wt, u);
+              return refAngle + wrapPi(Math.atan2(pt[1] - cy, pt[0] - cx) - refAngle);
+            });
+          };
+          const s0Angles = angSamples(seam0, b.controlPoints[0], t.controlPoints[0], s.startAngle);
+          const s1Angles = angSamples(seam1, b.controlPoints[b.controlPoints.length - 1], t.controlPoints[t.controlPoints.length - 1], s.startAngle + s.sweep);
           let envStart: number, envSweep: number;
           if (s.sweep > 0) {
-            const lo = Math.min(s.startAngle, tArc.startAngle);
-            const hi = Math.max(s.startAngle + s.sweep, tArc.startAngle + tArc.sweep);
+            const lo = Math.min(s.startAngle, tArc.startAngle, ...s0Angles, ...s1Angles);
+            const hi = Math.max(s.startAngle + s.sweep, tArc.startAngle + tArc.sweep, ...s0Angles, ...s1Angles);
             envStart = lo; envSweep = hi - lo;
           } else {
-            const hi = Math.max(s.startAngle, tArc.startAngle);
-            const lo = Math.min(s.startAngle + s.sweep, tArc.startAngle + tArc.sweep);
+            const hi = Math.max(s.startAngle, tArc.startAngle, ...s0Angles, ...s1Angles);
+            const lo = Math.min(s.startAngle + s.sweep, tArc.startAngle + tArc.sweep, ...s0Angles, ...s1Angles);
             envStart = hi; envSweep = -(hi - lo);
           }
           if (!(Math.abs(envSweep) > 1e-12 && Math.abs(envSweep) < 2 * Math.PI - 1e-9)) {
@@ -737,7 +861,7 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
             end: [Math.cos(envEnd), Math.sin(envEnd)],
             startAngle: envStart, sweep: envSweep, length: Math.abs(envSweep),
           }, 0, `${prefix}cone_ref_${i}`);
-          const [cx, cy] = s.center, r0 = s.radius, r1 = tArc.radius;
+          const r0 = s.radius, r1 = tArc.radius;
           surface = {
             kind: 'surface', id: `${prefix}f${i}`, degreeU: unitArc.degree, degreeV: 1, knotsU: unitArc.knots, knotsV: [0, 0, 1, 1],
             controlPoints: unitArc.controlPoints.map(([ux, uy]) => [

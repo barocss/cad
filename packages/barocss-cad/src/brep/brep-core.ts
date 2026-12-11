@@ -398,6 +398,26 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   for (let ei = 0; ei < brep.edges.length; ei++) {
     const e = brep.edges[ei];
     const pv0 = vertices.get(e.vertices[0]), pv1 = vertices.get(e.vertices[1]);
+    // Fast path for clamped unit-weight 2-point straight edges: direct O(1) validation avoids curve hashing + map lookup.
+    if (pv0 && pv1) {
+      const c = e.curve;
+      if (c.kind === 'curve' && c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && c.knots.length === 4
+        && c.weights[0] === 1 && c.weights[1] === 1
+        && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2]) {
+        const p0 = c.controlPoints[0], p1 = c.controlPoints[1];
+        if (p0.length === 3 && p1.length === 3
+          && Number.isFinite(p0[0]) && Number.isFinite(p0[1]) && Number.isFinite(p0[2])
+          && Number.isFinite(p1[0]) && Number.isFinite(p1[1]) && Number.isFinite(p1[2])) {
+          const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
+          if (g0 > maximumVertexGap) maximumVertexGap = g0;
+          if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
+          const g1 = Math.hypot(p1[0] - pv1.point[0], p1[1] - pv1.point[1], p1[2] - pv1.point[2]);
+          if (g1 > maximumVertexGap) maximumVertexGap = g1;
+          if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+          continue;
+        }
+      }
+    }
     let eCacheKey: string | undefined;
     if (pv0 && pv1) {
       eCacheKey = edgeEndpointKey(getCurveHash(e.curve), pv0.point, pv1.point);
@@ -670,12 +690,13 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!validSurfaces.has(surf)) continue;
     const oc = outer.coedges;
     const isPlanar = planarSurface(surf);
-    let maxTol = 0, extent = 0, validUses = true;
+    let maxTol = 0, extent = 0, validUses = true, allStraight = true;
     for (let ci = 0; ci < oc.length; ci++) {
       const ce = coedges.get(oc[ci]);
       const e = ce ? edges.get(ce.edge) : undefined;
       if (!ce || !e) { validUses = false; break; }
       if (e.tolerance > maxTol) maxTol = e.tolerance;
+      if (e.curve.degree !== 1) allStraight = false;
       const pts = e.curve.controlPoints;
       for (let pi = 0; pi < pts.length; pi++) {
         const p = pts[pi];
@@ -686,9 +707,12 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       }
     }
     if (!validUses) continue;
-    const reachForKey = isPlanar ? 0 : Math.max(100 * maxTol, 1e-6 * Math.max(1, extent));
-    const wKey = faceWindingKey(f, getSurfaceHash(surf), outer, coedges, edges, reachForKey, getCurveHash);
-    if (hasCachedFaceWinding(wKey)) continue;
+    let wKey: string | undefined;
+    if (!(isPlanar && allStraight)) {
+      const reachForKey = isPlanar ? 0 : Math.max(100 * maxTol, 1e-6 * Math.max(1, extent));
+      wKey = faceWindingKey(f, getSurfaceHash(surf), outer, coedges, edges, reachForKey, getCurveHash);
+      if (hasCachedFaceWinding(wKey)) continue;
+    }
     const uses: { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[] = [];
     for (let ci = 0; ci < oc.length; ci++) {
       const ce = coedges.get(oc[ci])!;
@@ -702,7 +726,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     const winds = disagree || (!isPlanar && wrapsWithoutPolesWith(surf, reach, getSurfEv(surf))) ? loopWindsInDomain(surf, uses, reach) : undefined;
     const windingMismatch = winds === undefined ? disagree : winds !== (f.sense === 'forward');
     if (windingMismatch) add('orientation', `face ${f.id} sense disagrees with its outer loop`);
-    else if (!isPlanar || !disagree) setCachedFaceWinding(wKey);
+    else if (wKey !== undefined) setCachedFaceWinding(wKey);
   }
 
   // Euler–Poincaré per body.
