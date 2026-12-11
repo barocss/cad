@@ -358,6 +358,7 @@ export const FilletNodeSchema = NodeExtrasSchema.extend({
   section: FilletSectionSchema.optional(),
   keepTopEdge: z.boolean().optional(),
   rollOver: z.boolean().optional(),
+  overflow: z.enum(['auto', 'none']).optional(),
 }).refine(
   node => node.radius !== undefined || node.radii !== undefined,
   { message: 'Fillet requires either radius or radii.' },
@@ -371,6 +372,7 @@ export const ChamferNodeSchema = NodeExtrasSchema.extend({
   distance2: DimSchema.optional(),
   angle: FiniteNumberSchema.optional(),
   flip: z.boolean().optional(),
+  overflow: z.enum(['auto', 'none']).optional(),
 });
 
 export const ShellNodeSchema = NodeExtrasSchema.extend({

@@ -614,7 +614,15 @@ export const offsetFaceCommand: Command = {
     if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return OFFSET_FACE_UNSUPPORTED_NO;
     let matches = 0;
     for (const candidate of ctx.bodies) if (candidate.key === body.key) matches++;
-    return matches === 1 ? ok : OFFSET_FACE_UNSUPPORTED_NO;
+    if (matches !== 1) return OFFSET_FACE_UNSUPPORTED_NO;
+    try {
+      if (resolveDirectOffsetFace(ctx)) return ok;
+      resolveNativeOffsetFace(ctx);
+      return ok;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message.replace(/^\[[A-Z0-9_]+\]\s*/, '') : OFFSET_FACE_UNSUPPORTED_NO.reason;
+      return no(msg || OFFSET_FACE_UNSUPPORTED_NO.reason);
+    }
   },
   fields: ctx => offsetFields(offsetPlaneAvailable(ctx)),
   defaults: ctx => {

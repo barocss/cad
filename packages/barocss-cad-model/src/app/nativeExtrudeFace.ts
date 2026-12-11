@@ -5,20 +5,6 @@ import { isRefusal } from '../engine/refusal';
 import type { Ctx } from './commands';
 import { resolveNativeOffsetFace } from './nativeOffsetFace';
 
-// These are shape limits, not missing ownership, broken incidence or invalid native geometry.
-const unsupportedProfiles = new Set([
-  'pick a native cardinal planar cap with an affine support.',
-  'only native cardinal prism or cylinder caps are supported.',
-  'holes and multiple face loops are not supported.',
-  'the bounded native cap profile has at most 16 edges per face.',
-  'a simple native right prism with 3 to 16 cap corners is required; partitioned faces are unsupported.',
-  'the current native topology is outside the unpartitioned cap profile.',
-  'the native cap must be strictly convex.',
-  'the other cap is not a congruent native right-prism cap.',
-  'the right prism must have native straight edges.',
-  'drafted or slanted neighbouring faces are not supported.',
-  'every prism support must be a native affine plane.',
-]);
 function finitePoint(point: readonly number[], physical = true): boolean {
   if (point.length !== 3) return false;
   for (const value of point) if (!Number.isFinite(value) || physical && Math.abs(value) > CadNumericPolicy.coordinateAbs) return false;
@@ -82,8 +68,8 @@ export function nativeExtrudeFace(ctx: Ctx, fallback: SketchNode): SketchNode {
     if (native.axis !== 2 || native.sign !== 1 || native.kind !== (arc ? 'circle' : 'polygon')) return fallback;
     return structuredClone(native.sketch);
   } catch (error) {
-    // Unsupported current geometry keeps the generic face profile. Stale identity must still refuse.
-    if (isRefusal(error, 'VALUE') && unsupportedProfiles.has(error.message.replace(/^\[VALUE\] Offset face: /, '')) && currentUnsupportedProfile(ctx)) return fallback;
+    // Unsupported current geometry keeps the generic face profile. Stale identity (BAD_REFERENCE) must still refuse.
+    if (isRefusal(error, 'VALUE') && currentUnsupportedProfile(ctx)) return fallback;
     throw error;
   }
 }

@@ -1163,7 +1163,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'shell-corner'; version: 1; parent: BodyRef; thickness: Dim; open: string[]; join: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
   | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
   | { kind: 'shell-walls'; version: 2; parent: BodyRef; open: string[]; walls: Record<string, number>; join?: 'sharp' | 'arc'; sigs: Record<string, Sig> }
-  | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
+  | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim; distance2?: Dim; angle?: number; flip?: boolean; overflow?: 'auto' | 'none' }
   | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
@@ -1475,7 +1475,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'face-knurl'; parent: BodyRef; face: string; pattern?: 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left'; mode?: 'raised' | 'cut'; count?: number; depth?: Dim; helixAngle?: number; length?: Dim; startOffset?: Dim; end?: '+' | '-' }
   | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate' | 'normal-offset' | 'resize-cylinder'; distance?: Dim; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim; radius?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
-  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean } & (
+  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean; overflow?: 'auto' | 'none' } & (
       | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
       | { radius?: Dim; radii: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
     ))

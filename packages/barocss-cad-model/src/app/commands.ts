@@ -85,6 +85,7 @@ import type { DisplayEdge } from '../engine/mesh';
 import { centreOf, oneBody, refOf, selectedBodies } from './bodyRef';
 import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { roundFaceAxis } from './measure';
+import { qualifyDraftFaces, smartHoleCenter2D } from './commandQualification';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
 import { isHollowed, planLattice, type TpmsKind } from '../print/lattice';
@@ -487,7 +488,7 @@ function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
 }
 
 /** The side faces picked for a draft (one body, flat or ruled/curved side walls, square to pull), and the extrusion they all are the sides of, if so. */
-function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true): { body: BodyResult; faces: string[]; extrude: number | null } | string {
+function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true, strictChain = false): { body: BodyResult; faces: string[]; extrude: number | null } | string {
   const picks = ctx.selection.faces; if (!picks.length) return 'Pick side faces of one body to draft (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   if (new Set(picks.map(f => f.face)).size !== picks.length) return 'Pick each side face once.';
@@ -510,13 +511,16 @@ function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true): { body: B
     if (faces.some(f => !faceSquareToPull(f, u))) {
       return 'A draft takes flat side faces, square to the pull direction.';
     }
-    const names = faces.flatMap(f => f.name.split('+'));
-    return { body, faces: names, extrude: null };
+    const qualified = qualifyDraftFaces(ctx.doc, body, faces as BodyResult['mesh']['faces'], u, strictChain);
+    if (!qualified.ok) return qualified.reason;
+    return { body, faces: qualified.faces, extrude: null };
   }
   const axis = 'xyz'.indexOf(pull.slice(-1));
   const cardinalU: [number, number, number] = axis === 0 ? [1, 0, 0] : axis === 1 ? [0, 1, 0] : [0, 0, 1];
   if (faces.some(f => !faceSquareToPull(f, cardinalU))) return `A draft takes flat side faces, square to ${pull.toUpperCase()} (the pull).`;
-  const names = faces.flatMap(f => f.name.split('+'));
+  const qualified = qualifyDraftFaces(ctx.doc, body, faces as BodyResult['mesh']['faces'], cardinalU, strictChain);
+  if (!qualified.ok) return qualified.reason;
+  const names = qualified.faces;
   // Every side of the extrusion that is the body (nothing after it): that extrusion's own draft.
   const top = refOf(body).node, ex = ctx.doc.nodes[top], sides = body.mesh.faces.filter(f => new RegExp(`^${featureId(ctx.doc.nodes, top)}\\.side(\\d+|\\[[A-Za-z0-9_-]+\\])$`).test(f.name)).map(f => f.name);
   if (legacy && ex?.kind === 'extrude' && !ex.draft && sides.length && sides.length === names.length && sides.every(n => names.includes(n))) return { body, faces: names, extrude: top };
@@ -788,8 +792,8 @@ const LATTICE_FIELDS: readonly Field[] = [
 
 const FACE_FILLET_DEFAULTS: Values = { r: 2 };
 const FULL_ROUND_DEFAULTS: Values = { along: 'auto' };
-const CHAMFER_DEFAULTS: Values = { profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no' };
-const FILLET_DEFAULTS: Values = { radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no' };
+const CHAMFER_DEFAULTS: Values = { profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', overflow: 'none' };
+const FILLET_DEFAULTS: Values = { radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no', overflow: 'none' };
 const CONVERT_MESH_TO_CAD_DEFAULTS: Values = { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' };
 const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count: 3 };
 const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
@@ -1006,11 +1010,18 @@ const CHAMFER_STD_FIELDS: Field[] = [
   { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
   { key: 'flip', label: 'Direction', kind: 'choice', options: CHAMFER_FLIP_OPTIONS, when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
 ];
-const CHAMFER_TWO_DIST_FIELDS: Field[] = [
+const EDGE_OVERFLOW_OPTIONS = Object.freeze([
+  { value: 'none', label: 'Strict' },
+  { value: 'auto', label: 'Auto consume' },
+]);
+const CHAMFER_STD_FIELDS_OVERFLOW: Field = { key: 'overflow', label: 'Face overflow', kind: 'choice', options: EDGE_OVERFLOW_OPTIONS };
+const CHAMFER_EQUAL_FIELDS: readonly Field[] = Object.freeze([...CHAMFER_STD_FIELDS, CHAMFER_STD_FIELDS_OVERFLOW]);
+const CHAMFER_TWO_DIST_FIELDS: readonly Field[] = Object.freeze([
   CHAMFER_STD_FIELDS[0],
   { key: 'distance', label: 'Distance 1', kind: 'mm', min: 0 },
   ...CHAMFER_STD_FIELDS.slice(2),
-];
+  CHAMFER_STD_FIELDS_OVERFLOW,
+]);
 
 const FILLET_STATION_MODE_OPTIONS = [
   { value: 'ends', label: 'Ends' },
@@ -1030,6 +1041,7 @@ const FILLET_TAIL_FIELDS: readonly Field[] = [
   { key: 'tension', label: 'Tension', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'g2' },
   { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: FILLET_ROLLOVER_OPTIONS },
   { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: FILLET_KEEP_TOP_OPTIONS },
+  { key: 'overflow', label: 'Face overflow', kind: 'choice', options: EDGE_OVERFLOW_OPTIONS },
 ];
 const FILLET_SIMPLE_FIELDS: Field[] = [
   { key: 'radius', label: 'Radius', kind: 'mm', min: 0.1 },
@@ -1224,13 +1236,14 @@ const allCommands: Command[] = [
         { key: 'x', label: 'Centre ' + a.toUpperCase(), kind: 'mm' }, { key: 'y', label: 'Centre ' + b.toUpperCase(), kind: 'mm' }];
     },
     defaults: ctx => {
-      const f = ctx.selection.faces[0]; const face = ctx.bodies[f.body].mesh.faces[f.face];
-      const p = ctx.pick ?? face.centroid, [a, b] = HOLE_PLANE[holeAxis(face.normal)!.axis].map(k => 'xyz'.indexOf(k));
+      const f = ctx.selection.faces[0]; const body = ctx.bodies[f.body]; const face = body.mesh.faces[f.face];
+      const [a, b] = HOLE_PLANE[holeAxis(face.normal)!.axis].map(k => 'xyz'.indexOf(k));
+      const [px, py] = ctx.pick ? [ctx.pick[a], ctx.pick[b]] : smartHoleCenter2D(body.mesh, f.face, a, b);
       const snap = ctx.pick && typeof ctx.holeSnapStep === 'number' && Number.isFinite(ctx.holeSnapStep) && ctx.holeSnapStep >= 0
         ? ctx.holeSnapStep : 1;
       const coordinate = (value: number) => snap === 0 ? value : Math.round(value / snap) * snap;
       // (A bolt circle about the face's middle, a row along its first axis.)
-      return { type: 'through', d: 8, depth: 6, drillDepth: 6, pointAngle: 118, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(p[a]), y: coordinate(p[b]), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
+      return { type: 'through', d: 8, depth: 6, drillDepth: 6, pointAngle: 118, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(px), y: coordinate(py), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
     },
     // Tapped: the diameter is the thread's tap drill.
     derive: (ctx, v, changed) => {
@@ -1319,8 +1332,12 @@ const allCommands: Command[] = [
     id: 'draft', label: 'Draft', icon: 'cad-draft', hint: 'Taper the picked side faces for a pull along an axis (+Z unless you choose another): each turns about the body\'s end facing away from the pull (every side of an extrusion, pulled along +Z: its own draft)', group: 'modify', keywords: 'taper draft angle mould mold release pull',
     // (A face square to some pull axis or tilted plane normal can be drafted; +Z keeps the extrusion's own draft and legacy node.)
     available: ctx => {
-      const d = draftOf(ctx);
-      return typeof d !== 'string' || draftPulls.some(p => typeof draftOf(ctx, p, false) !== 'string') || inferredTiltedPull(ctx) !== undefined ? ok : no(d);
+      const d = draftOf(ctx, 'z', true, true);
+      if (typeof d !== 'string') return ok;
+      if (draftPulls.some(p => typeof draftOf(ctx, p, false, true) !== 'string')) return ok;
+      const tilted = inferredTiltedPull(ctx);
+      if (tilted !== undefined && typeof draftOf(ctx, tilted, false, true) !== 'string') return ok;
+      return no(d);
     },
     fields: ctx => {
       const cardinal = draftPulls.some(p => typeof draftOf(ctx, p, false) !== 'string');
@@ -1609,7 +1626,7 @@ const allCommands: Command[] = [
       if (sel.body.topology?.kind === 'sheet') return NO_CHAMFER_SHEET;
       const why = ellipseSideRefusal(ctx, sel.edges); return why ? no(why) : ok;
     },
-    fields: (_ctx, values) => (values?.profile === 'two-distance' ? CHAMFER_TWO_DIST_FIELDS : CHAMFER_STD_FIELDS),
+    fields: (_ctx, values) => (values?.profile === 'two-distance' ? CHAMFER_TWO_DIST_FIELDS : CHAMFER_EQUAL_FIELDS),
     defaults: () => CHAMFER_DEFAULTS,
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'distance', Number(v.distance), 'chamfer'),
@@ -1620,17 +1637,18 @@ const allCommands: Command[] = [
       const profile = v.profile === 'two-distance' || v.profile === 'distance-angle' ? v.profile : 'equal';
       const distance = Number(v.distance);
       if (!(Number.isFinite(distance) && distance > 0)) throw refusal('VALUE', 'Chamfer distance must be greater than 0 mm.');
+      const overflow = v.overflow === 'auto' ? ({ overflow: 'auto' as const }) : {};
       if (profile === 'two-distance') {
         const distance2 = Number(v.distance2);
         if (!(Number.isFinite(distance2) && distance2 > 0)) throw refusal('VALUE', 'Chamfer distance 2 must be greater than 0 mm.');
-        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, distance2, ...(v.flip === 'yes' ? { flip: true } : {}) });
+        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, distance2, ...(v.flip === 'yes' ? { flip: true } : {}), ...overflow });
       }
       if (profile === 'distance-angle') {
         const angle = Number(v.angle);
         if (!(Number.isFinite(angle) && angle > 0 && angle < 90)) throw refusal('VALUE', 'Chamfer angle must be strictly between 0° and 90°.');
-        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, angle, ...(v.flip === 'yes' ? { flip: true } : {}) });
+        return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, angle, ...(v.flip === 'yes' ? { flip: true } : {}), ...overflow });
       }
-      return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance });
+      return withNode(ctx.doc, { kind: 'chamfer', parent: refOf(body), edges: edges.flatMap(e => e.names), distance, ...overflow });
     },
   },
   {
@@ -1679,7 +1697,8 @@ const allCommands: Command[] = [
       const section = sectionOf(v), shaped = section ? { section } : {};
       const keepTopEdge = (v as Record<string, unknown>).keepTopEdge === true || v.keepTopEdge === 'yes';
       const rollOver = (v as Record<string, unknown>).rollOver === true || v.rollOver === 'yes';
-      const cliff = { ...(keepTopEdge ? { keepTopEdge: true } : {}), ...(rollOver ? { rollOver: true } : {}) };
+      const overflow = v.overflow === 'auto' ? 'auto' as const : undefined;
+      const cliff = { ...(keepTopEdge ? { keepTopEdge: true } : {}), ...(rollOver ? { rollOver: true } : {}), ...(overflow ? { overflow } : {}) };
       if (v.stationMode === 'interior' || v.stationMode === 'two-interior') {
         const [edge] = edges;
         if (ctx.selection.edges.length !== 1 || edges.length !== 1 || names.length !== 1 || !(edge.nativeLine || edge.nativeFinishLine))

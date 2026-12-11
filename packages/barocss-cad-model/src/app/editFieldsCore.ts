@@ -65,6 +65,7 @@ const BEND_TOWARD_OPTIONS = [
 const FILLET_RADIUS_MODE_OPTIONS = [{ value: 'constant', label: 'Constant' }, { value: 'varying', label: 'Varying' }] as const;
 const OVERFLOW_ROLL_OPTIONS = [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }] as const;
 const KEEP_EDGE_OPTIONS = [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] as const;
+const OVERFLOW_MODE_OPTIONS = Object.freeze([{ value: 'none', label: 'Strict' }, { value: 'auto', label: 'Auto consume' }]);
 const CHAMFER_PROFILE_OPTIONS = [
   { value: 'equal', label: 'Equal (45°)' },
   { value: 'two-distance', label: 'Two distances' },
@@ -809,6 +810,16 @@ export function editFieldsCore(
           return replace(ns, i, next);
         },
       });
+      out.push({
+        kind: 'choice', key: 'overflow', label: 'Face overflow',
+        options: OVERFLOW_MODE_OPTIONS,
+        get: ns => self<typeof node>(ns).overflow ?? 'none',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'auto') next.overflow = 'auto'; else delete next.overflow;
+          return replace(ns, i, next);
+        },
+      });
       break;
     case 'keyway': {
       const k = (n: ModelNode) => n as typeof node;
@@ -864,6 +875,16 @@ export function editFieldsCore(
           },
         });
       }
+      out.push({
+        kind: 'choice', key: 'overflow', label: 'Face overflow',
+        options: OVERFLOW_MODE_OPTIONS,
+        get: ns => self<typeof node>(ns).overflow ?? 'none',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'auto') next.overflow = 'auto'; else delete next.overflow;
+          return replace(ns, i, next);
+        },
+      });
       break;
     }
     case 'thicken':

@@ -3,6 +3,7 @@ import type { BodyRef, Dim, ModelNode } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { featureId } from '../doc/ids';
 import type { Ctx } from './commands';
+import { resolveShellOpenFaceNames } from './commandQualification';
 
 export const shellCornerOptions = [
   { value: 'default', label: 'Default' },
@@ -15,10 +16,7 @@ export function shellOpenFaces(ctx: Ctx, body: BodyResult): string[] {
   return [...new Set(ctx.selection.faces.filter(face => face.body === index).flatMap(face => {
     const meshFace = body.mesh.faces[face.face];
     if (!meshFace) return [];
-    if (meshFace.nativeFaces?.length) {
-      return meshFace.nativeFaces.map(nf => nf.name);
-    }
-    return meshFace.name.split('+');
+    return resolveShellOpenFaceNames(ctx.doc, body, meshFace);
   }))];
 }
 
