@@ -92,6 +92,7 @@ jobs:
           name: barocss/cad ${{ steps.notes.outputs.tag }}
           body_path: RELEASE_NOTES.md
           files: release-tarballs/*.tgz
+          prerelease: ${{ contains(steps.notes.outputs.tag, '-') }}
           generate_release_notes: false
 
       - name: Notify downstream repositories (repository_dispatch)
