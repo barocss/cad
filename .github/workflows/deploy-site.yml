@@ -13,7 +13,6 @@ on:
       - 'apps/cad-viewer/index.html'
       - 'apps/cad-viewer/package.json'
       - 'apps/cad-viewer/vite.config.*'
-      - 'packages/*/src/**'
       - 'scripts/build-static-site.mjs'
       - '.github/workflows/deploy-site.yml'
   release:

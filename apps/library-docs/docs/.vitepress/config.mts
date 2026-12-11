@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type DefaultTheme } from 'vitepress';
 import { sidebarByRoute } from './sidebar.mjs';
@@ -129,6 +130,9 @@ const siteOrigin = (
 const siteUrl = `${siteOrigin}${siteBase}`;
 const ogImageUrl = `${siteUrl}og-card.jpg`;
 
+const workspaceCadApi = resolve(import.meta.dirname, '../../../../packages/barocss-cad/src/api/index.ts');
+const viteAlias = existsSync(workspaceCadApi) ? { '@barocss/cad/api': workspaceCadApi } : {};
+
 export default defineConfig({
   base: siteBase,
   title: 'BaroCSS CAD',
@@ -157,9 +161,7 @@ export default defineConfig({
   markdown: { languageAlias: { mjs: 'js' } },
   vite: {
     resolve: {
-      alias: {
-        '@barocss/cad/api': resolve(import.meta.dirname, '../../../../packages/barocss-cad/src/api/index.ts'),
-      },
+      alias: viteAlias,
     },
   },
   themeConfig: {

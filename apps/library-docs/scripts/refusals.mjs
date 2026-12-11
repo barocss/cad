@@ -7,13 +7,21 @@
 // The kernel CAD_ERROR_CODES array also supplies declared codes without a literal message. Such entries have no
 // invented example. Generated text must be refreshed on the matching assembled consumer aggregate.
 //   node scripts/refusals.mjs [--check]
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { readRefusalSource } from './refusal-source.mjs';
 
 const docs = resolve(import.meta.dirname, '..'), repo = resolve(docs, '../..');
 const target = join(docs, 'docs/reference/_refusals.md');
+const standalone = process.argv.includes('--standalone') || !existsSync(join(repo, 'packages/barocss-cad/src'));
+if (standalone) {
+  if (!existsSync(target) || readFileSync(target, 'utf8').trim().length === 0) {
+    console.error('Standalone mode: missing snapshot docs/reference/_refusals.md');
+    process.exit(1);
+  }
+  process.exit(0);
+}
 const ts = createRequire(join(repo, 'package.json'))('typescript');
 const AREAS = [
   ['The kernel (`@barocss/cad`)', 'packages/barocss-cad/src'],

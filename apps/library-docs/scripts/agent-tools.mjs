@@ -3,13 +3,21 @@
 // which agent/tools.md includes. `--check` writes nothing and exits 1 when the file differs from the code.
 //   node scripts/agent-tools.mjs [--check]
 // (Node 22 strips groups.ts's types itself; the file imports nothing.)
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const docs = resolve(import.meta.dirname, '..');
 const source = resolve(docs, '../../packages/barocss-cad-model/src/chat/groups.ts');
 const target = join(docs, 'docs/agent/_tools.md');
+const standalone = process.argv.includes('--standalone') || !existsSync(source);
+if (standalone) {
+  if (!existsSync(target) || readFileSync(target, 'utf8').trim().length === 0) {
+    console.error('Standalone mode: missing snapshot docs/agent/_tools.md');
+    process.exit(1);
+  }
+  process.exit(0);
+}
 const { GROUPS, V2_ALIASES } = await import(pathToFileURL(source).href);
 
 /** A hint as a reader reads it: the roadmap's step codes in brackets ("(FRb)", "(D155)") left out, pipes escaped. */
