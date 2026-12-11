@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -60,6 +60,19 @@ export interface McpOptions {
   docPath?: string;
   workspaceDir?: string;
   bridgeUrl?: string;
+  /** Optional path to a JSONL file appending 1 structured audit entry per MCP tool call (#29050). */
+  stepLogPath?: string;
+}
+
+export interface McpStepLogEntry {
+  readonly ts: string;
+  readonly tool: string;
+  readonly args: Record<string, unknown>;
+  readonly revBefore: string;
+  readonly revAfter: string;
+  readonly ok: boolean;
+  readonly refusalCode: string | null;
+  readonly elapsedMs: number;
 }
 
 export interface JsonRpcRequest {
@@ -1141,6 +1154,17 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
       ? dirname(resolve(options.docPath))
       : null;
   const bridgeUrl = options.bridgeUrl?.trim() || null;
+  const stepLogPath = options.stepLogPath?.trim() ? resolve(options.stepLogPath.trim()) : null;
+  let stepLogDirReady = false;
+
+  const appendStepLog = (entry: McpStepLogEntry): void => {
+    if (!stepLogPath) return;
+    if (!stepLogDirReady) {
+      mkdirSync(dirname(stepLogPath), { recursive: true });
+      stepLogDirReady = true;
+    }
+    appendFileSync(stepLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+  };
 
   if (options.docPath) {
     const abs = resolve(options.docPath);
@@ -1219,7 +1243,32 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
         if (typeof toolName !== 'string' || !toolName) {
           return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tools/call requires "name".' } };
         }
-        const callResult = await handleToolCall(session, toolName, req.params?.arguments);
+        const rawArgs = req.params?.arguments;
+        const safeArgs: Record<string, unknown> =
+          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+        const revBefore = revisionOf(session.doc);
+        const startMs = performance.now();
+        const callResult = await handleToolCall(session, toolName, rawArgs);
+        const elapsedMs = Number((performance.now() - startMs).toFixed(3));
+        const revAfter = revisionOf(session.doc);
+        const ok = callResult.isError !== true;
+        const structured = callResult.structuredContent as { refusal?: { code?: unknown } } | undefined;
+        const refusalCode =
+          !ok && typeof structured?.refusal?.code === 'string' && structured.refusal.code.length > 0
+            ? structured.refusal.code
+            : null;
+        appendStepLog({
+          ts: new Date().toISOString(),
+          tool: toolName,
+          args: safeArgs,
+          revBefore,
+          revAfter,
+          ok,
+          refusalCode,
+          elapsedMs,
+        });
         return { jsonrpc: '2.0', id, result: callResult };
       }
 

@@ -16,7 +16,8 @@
     "check:api": "node scripts/check-api-surface.mjs --check",
     "check:api:write": "node scripts/check-api-surface.mjs --write",
     "check:release": "node scripts/check-release-pack.mjs",
-    "check:release:pack": "node scripts/check-release-pack.mjs --pack"
+    "check:release:pack": "node scripts/check-release-pack.mjs --pack",
+    "check:bundle-size": "node scripts/check-bundle-size.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.35.0",

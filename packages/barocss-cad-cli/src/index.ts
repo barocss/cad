@@ -44,6 +44,7 @@ export {
   type JsonRpcResponse,
   type McpDispatcher,
   type McpOptions,
+  type McpStepLogEntry,
 } from './mcp.ts';
 export {
   FALLBACK_SKILL_MD,
