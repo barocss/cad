@@ -128,7 +128,7 @@ pnpm dev
 ## Documentation & Governance
 
 - **Public documentation & guides**: [`apps/library-docs/`](apps/library-docs/docs/index.md)
-- **Versioning, SemVer policy & release runbook**: [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **Versioning, SemVer policy & release runbook**: [`VERSIONING.md`](VERSIONING.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`Multi-Agent Repo Topology`](docs/engineering/multi-agent-repo-topology.md)
 - **Kernel benchmarks & capability contracts**: [`packages/barocss-cad/BENCHMARKS.md`](packages/barocss-cad/BENCHMARKS.md) · [`fillet-shell-capabilities.md`](packages/barocss-cad/docs/fillet-shell-capabilities.md) · [`boolean-capabilities.md`](packages/barocss-cad/docs/boolean-capabilities.md)
 - **Internal engineering archives**: [`docs/engineering/`](docs/engineering/studio-app-boundaries.md), [`docs/migration/`](docs/migration/README.md)
 - **Issues**: [CAD Issues](https://github.com/barocss/cad/issues)

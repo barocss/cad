@@ -82,3 +82,15 @@ jobs:
           name: barocss/cad ${{ steps.notes.outputs.tag }}
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
+
+      - name: Notify downstream docs repository (repository_dispatch)
+        if: ${{ vars.CAD_DOCS_REPO != '' && secrets.REPO_DISPATCH_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
+          DOCS_REPO: ${{ vars.CAD_DOCS_REPO }}
+          RELEASE_TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          gh api "repos/${DOCS_REPO}/dispatches" \
+            -f event_type=sdk-released \
+            -f "client_payload[tag]=${RELEASE_TAG}" \
+            -f "client_payload[version]=${RELEASE_TAG#v}"

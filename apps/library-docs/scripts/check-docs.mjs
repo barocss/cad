@@ -70,48 +70,58 @@ for (const f of shots) {
   if (bytes > SHOT_MAX) problems.push(`${link}: ${Math.round(bytes / 1024)} KB, over the 250 KB a shot`);
   if (!shown.has(link)) problems.push(`${link}: no page shows it`);
 }
-for (const script of ['agent-tools.mjs', 'refusals.mjs', 'generate-llms.mjs']) {
-  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), script), '--check'], { encoding: 'utf8' });
-  if (r.status !== 0) problems.push((r.stderr || r.stdout || `${script} --check failed`).trim());
-}
-// (The .bcad page names every field the document model lists: doc/types.ts's STUDIO_DOC_FIELDS.)
-const docSource = readFileSync(resolve(docs, '../../../packages/barocss-cad-model/src/doc/types.ts'), 'utf8');
-const fields = /export const STUDIO_DOC_FIELDS = \[([^\]]*)\]/.exec(docSource)?.[1].match(/'[^']+'/g)?.map(f => f.slice(1, -1)) ?? [];
-if (!fields.length) problems.push('doc/types.ts: STUDIO_DOC_FIELDS not found');
-const documentPage = readFileSync(join(docs, 'reference/document.md'), 'utf8');
-for (const f of fields) if (!documentPage.includes(`\`${f}\``)) problems.push(`reference/document.md: the field \`${f}\` is not named`);
-// (The cad-model page's module map names every top-level folder of the package's src.)
-const modelSrc = resolve(docs, '../../../packages/barocss-cad-model/src'), modelPage = readFileSync(join(docs, 'packages/cad-model/index.md'), 'utf8');
-for (const name of readdirSync(modelSrc)) if (statSync(join(modelSrc, name)).isDirectory() && !modelPage.includes(`\`${name}/\``)) problems.push(`packages/cad-model/index.md: the module \`${name}/\` is not in the map`);
-// (UI labels: every bold span on the studio, agent and Getting started pages names something the studio shows, so it is
-// found in the studio's or the document model's sources, case aside and &amp; read as &. A span ending in . : or , is a
-// lead phrase, and a code span is code; scripts/labels-allow.json lists the rest that are not labels as written, and why.)
-const sourceText = [
+const standalone =
+  process.argv.includes('--standalone') ||
+  !existsSync(resolve(docs, '../../../packages/barocss-cad-model/src/doc/types.ts'));
+const GENERATOR_SCRIPTS = Object.freeze(['agent-tools.mjs', 'refusals.mjs', 'generate-llms.mjs']);
+const LABEL_SOURCE_DIRS = Object.freeze([
   'apps/cad-studio/src',
   'apps/cad-studio/server',
   'apps/cad-viewer/src',
   'apps/library-docs/docs/.vitepress/theme',
   'packages/barocss-cad-model/src',
   'packages/barocss-studio-ui/src',
-].flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.(?:tsx?|vue)$/.test(n)))
-  .map(f => readFileSync(f, 'utf8')).join('\n').replace(/&amp;/g, '&').replace(/\\u2019/g, '’').toLowerCase();
-// (Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
-const iaSource = readFileSync(resolve(docs, '../../../apps/cad-studio/src/app/workspaceIa.ts'), 'utf8');
-const wsBlock = /export const STUDIO_WORKSPACES[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(iaSource)?.[1] ?? '';
-const wsLabels = [...wsBlock.matchAll(/\{\s*id:\s*'([^']+)',\s*label:\s*'([^']+)'/g)].map(m => m[2]);
-const tourPage = readFileSync(join(docs, 'studio/tour.md'), 'utf8');
-for (const ws of wsLabels) if (!tourPage.includes(`**${ws}**`)) problems.push(`studio/tour.md: workspace **${ws}** from workspaceIa.ts is missing`);
-const allowed = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'labels-allow.json'), 'utf8'));
-const allow = new Set([...Object.keys(allowed.emphasis), ...Object.keys(allowed.composed)]);
-const labelPages = [...pagesUnder(join(docs, 'studio')), ...pagesUnder(join(docs, 'agent')), join(docs, 'guide/getting-started.md')];
-let labels = 0;
-for (const page of labelPages) for (const [, label] of readFileSync(page, 'utf8').matchAll(/\*\*([^*\n]+?)\*\*/g)) {
-  if (/[.:,]$/.test(label.trim()) || /^`.*`$/.test(label) || allow.has(label)) continue;
-  labels++;
-  if (![label, label.replace(/'/g, '’')].some(l => sourceText.includes(l.toLowerCase()))) problems.push(`${relative(docs, page)}: the label **${label}** is not in the studio's sources`);
+]);
+for (const script of GENERATOR_SCRIPTS) {
+  const scriptArgs = [join(dirname(fileURLToPath(import.meta.url)), script), '--check'];
+  if (standalone && script !== 'generate-llms.mjs') scriptArgs.push('--standalone');
+  const r = spawnSync(process.execPath, scriptArgs, { encoding: 'utf8' });
+  if (r.status !== 0) problems.push((r.stderr || r.stdout || `${script} --check failed`).trim());
 }
-for (const label of allow) if (!labelPages.some(p => readFileSync(p, 'utf8').includes(`**${label}**`))) problems.push(`scripts/labels-allow.json: ${label} is no longer used on a page`);
+let labels = 0;
+if (!standalone) {
+  // (The .bcad page names every field the document model lists: doc/types.ts's STUDIO_DOC_FIELDS.)
+  const docSource = readFileSync(resolve(docs, '../../../packages/barocss-cad-model/src/doc/types.ts'), 'utf8');
+  const fields = /export const STUDIO_DOC_FIELDS = \[([^\]]*)\]/.exec(docSource)?.[1].match(/'[^']+'/g)?.map(f => f.slice(1, -1)) ?? [];
+  if (!fields.length) problems.push('doc/types.ts: STUDIO_DOC_FIELDS not found');
+  const documentPage = readFileSync(join(docs, 'reference/document.md'), 'utf8');
+  for (const f of fields) if (!documentPage.includes(`\`${f}\``)) problems.push(`reference/document.md: the field \`${f}\` is not named`);
+  // (The cad-model page's module map names every top-level folder of the package's src.)
+  const modelSrc = resolve(docs, '../../../packages/barocss-cad-model/src'), modelPage = readFileSync(join(docs, 'packages/cad-model/index.md'), 'utf8');
+  for (const name of readdirSync(modelSrc)) if (statSync(join(modelSrc, name)).isDirectory() && !modelPage.includes(`\`${name}/\``)) problems.push(`packages/cad-model/index.md: the module \`${name}/\` is not in the map`);
+  // (UI labels: every bold span on the studio, agent and Getting started pages names something the studio shows, so it is
+  // found in the studio's or the document model's sources, case aside and &amp; read as &. A span ending in . : or , is a
+  // lead phrase, and a code span is code; scripts/labels-allow.json lists the rest that are not labels as written, and why.)
+  const sourceText = LABEL_SOURCE_DIRS
+    .flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.(?:tsx?|vue)$/.test(n)))
+    .map(f => readFileSync(f, 'utf8')).join('\n').replace(/&amp;/g, '&').replace(/\\u2019/g, '’').toLowerCase();
+  // (Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
+  const iaSource = readFileSync(resolve(docs, '../../../apps/cad-studio/src/app/workspaceIa.ts'), 'utf8');
+  const wsBlock = /export const STUDIO_WORKSPACES[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(iaSource)?.[1] ?? '';
+  const wsLabels = [...wsBlock.matchAll(/\{\s*id:\s*'([^']+)',\s*label:\s*'([^']+)'/g)].map(m => m[2]);
+  const tourPage = readFileSync(join(docs, 'studio/tour.md'), 'utf8');
+  for (const ws of wsLabels) if (!tourPage.includes(`**${ws}**`)) problems.push(`studio/tour.md: workspace **${ws}** from workspaceIa.ts is missing`);
+  const allowed = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'labels-allow.json'), 'utf8'));
+  const allow = new Set([...Object.keys(allowed.emphasis), ...Object.keys(allowed.composed)]);
+  const labelPages = [...pagesUnder(join(docs, 'studio')), ...pagesUnder(join(docs, 'agent')), join(docs, 'guide/getting-started.md')];
+  for (const page of labelPages) for (const [, label] of readFileSync(page, 'utf8').matchAll(/\*\*([^*\n]+?)\*\*/g)) {
+    if (/[.:,]$/.test(label.trim()) || /^`.*`$/.test(label) || allow.has(label)) continue;
+    labels++;
+    if (![label, label.replace(/'/g, '’')].some(l => sourceText.includes(l.toLowerCase()))) problems.push(`${relative(docs, page)}: the label **${label}** is not in the studio's sources`);
+  }
+  for (const label of allow) if (!labelPages.some(p => readFileSync(p, 'utf8').includes(`**${label}**`))) problems.push(`scripts/labels-allow.json: ${label} is no longer used on a page`);
+}
 if (shotBytes > TOTAL_MAX) problems.push(`shots: ${Math.round(shotBytes / 1024)} KB in all, over the 20 MB`);
 const writing = [...listed].filter(p => readFileSync(p, 'utf8').includes('::: warning Being written')).length;
 if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
-console.log(JSON.stringify({ pages: listed.size, beingWritten: writing, shots: shots.length, shotKB: Math.round(shotBytes / 1024), labels }));
+console.log(JSON.stringify({ mode: standalone ? 'standalone' : 'workspace', pages: listed.size, beingWritten: writing, shots: shots.length, shotKB: Math.round(shotBytes / 1024), labels }));
