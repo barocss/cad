@@ -82,6 +82,13 @@ export {
 } from './registry.js';
 
 export {
+  buildSheetConvert,
+  recognizeSheetBends,
+  type SheetConvertInput,
+  type SheetConvertResult,
+} from './sheet-convert.js';
+
+export {
   buildSheetBendTree,
   mapFlatPointToFolded,
   mapFoldedPointToFlat,

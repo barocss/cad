@@ -24,6 +24,7 @@ import {
   formatDisplayMass,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
   type DrawingBomRow,
@@ -572,24 +573,36 @@ function appendDimensionEntities(
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
 ): void {
-  if (dim.kind === 'linear') {
-    const a = transformViewPoint(view, dim.p1);
-    const b = transformViewPoint(view, dim.p2);
-    const axis = dim.axis ?? 'aligned';
+  const resolvedLinear = resolveLinearDrawingDimension(dim);
+  if (resolvedLinear) {
+    if (resolvedLinear.centerMarks) {
+      for (const mark of resolvedLinear.centerMarks) {
+        const cm = transformViewPoint(view, mark.center);
+        const arm = Math.max(1.8, Math.min(4.5, mark.radius > 0 ? mark.radius * view.scale + 1.0 : 2.2));
+        out.push({ type: 'line', a: [cm[0] - arm, cm[1]], b: [cm[0] + arm, cm[1]], layer: 'CENTER' });
+        out.push({ type: 'line', a: [cm[0], cm[1] - arm], b: [cm[0], cm[1] + arm], layer: 'CENTER' });
+      }
+    }
+    if (resolvedLinear.referenceExtension) {
+      const refA = transformViewPoint(view, resolvedLinear.referenceExtension[0]);
+      const refB = transformViewPoint(view, resolvedLinear.referenceExtension[1]);
+      out.push({ type: 'line', a: refA, b: refB, layer: 'DIM' });
+    }
+
+    const a = transformViewPoint(view, resolvedLinear.p1);
+    const b = transformViewPoint(view, resolvedLinear.p2);
+    const axis = resolvedLinear.axis;
+    const measuredModel = resolvedLinear.measuredModel;
     let ux = b[0] - a[0];
     let uy = b[1] - a[1];
-    let measuredModel: number;
 
     if (axis === 'horizontal') {
-      measuredModel = Math.abs(dim.p2[0] - dim.p1[0]);
       ux = b[0] >= a[0] ? 1 : -1;
       uy = 0;
     } else if (axis === 'vertical') {
-      measuredModel = Math.abs(dim.p2[1] - dim.p1[1]);
       ux = 0;
       uy = b[1] >= a[1] ? 1 : -1;
     } else {
-      measuredModel = Math.hypot(dim.p2[0] - dim.p1[0], dim.p2[1] - dim.p1[1]);
       const d = Math.hypot(ux, uy);
       if (!(d > 1e-6)) return;
       ux /= d;
@@ -598,7 +611,7 @@ function appendDimensionEntities(
 
     const nx = -uy;
     const ny = ux;
-    const offsetMm = (dim.offset ?? 10) * view.scale;
+    const offsetMm = resolvedLinear.offset * view.scale;
     const sign = offsetMm >= 0 ? 1 : -1;
     let d1: DxfXY;
     let d2: DxfXY;
@@ -640,7 +653,7 @@ function appendDimensionEntities(
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
       const rotationDeg = (angleRad * 180) / Math.PI;
-      const label = dim.label ?? formatDisplayLength(measuredModel, displayUnit);
+      const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * 1.6;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * 1.6;
       out.push({
@@ -655,6 +668,8 @@ function appendDimensionEntities(
     }
     return;
   }
+
+  if (dim.kind !== 'diameter' && dim.kind !== 'radius') return;
 
   // Diameter or Radius leader on DIM layer
   const c = transformViewPoint(view, dim.center);
