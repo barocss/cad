@@ -217,6 +217,25 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     for (let i = 0; i < P.length; i += 3) if (!check(P[i], P[i + 1], P[i + 2])) return false;
     return true;
   };
+  const boundsHoleWedge = (c: Point, a: Point, e1: Point, e2: Point, r: number, th0: number, span: number, z0: number, z1: number): boolean => {
+    if (openCylinders.some(oc => Math.abs(oc.r - r) < 1e-5 * size && len(cross(oc.a, a)) < 1e-6 && len(cross(sub(oc.c, c), a)) < 1e-5 * size)) return false;
+    const btol = 1e-5 * size, full = span >= TAU - 1e-6;
+    const check = (px: number, py: number, pz: number): boolean => {
+      const dx = px - c[0], dy = py - c[1], dz = pz - c[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      if (h < z0 + btol || h > z1 - btol) return true;
+      const rx = dx - h * a[0], ry = dy - h * a[1], rz = dz - h * a[2];
+      const rho = Math.hypot(rx, ry, rz);
+      if (rho >= r - btol) return true;
+      if (full) return false;
+      const th = wrap(Math.atan2(rx * e2[0] + ry * e2[1] + rz * e2[2], rx * e1[0] + ry * e1[1] + rz * e1[2]));
+      return wrap(th - th0 + 1e-5) > span + 2e-5;
+    };
+    for (const v of body.vertices) if (!check(v.point[0], v.point[1], v.point[2])) return false;
+    const P = bodyPoints();
+    for (let i = 0; i < P.length; i += 3) if (!check(P[i], P[i + 1], P[i + 2])) return false;
+    return true;
+  };
   const boundsSphereCone = (sc: Point, sr: number, halfSpaces: readonly Point[]): boolean => {
     if (openSpheres.some(os => len(sub(os.c, sc)) < 1e-5 * size && Math.abs(os.r - sr) < 1e-5 * size)) return false;
     const btol = 1e-5 * size;
@@ -311,33 +330,45 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       const angle = (p: Point) => { const d = sub(p, cc); return Math.atan2(dot(d, e2), dot(d, e1)); }, height = (p: Point) => dot(sub(p, cc), a);
       const pts: Point[] = [], sides: { along: boolean; at: Point; stop: boolean; edge: string }[] = [];
       const obliqueSides: { edgePts: Point[]; edgeHs: number[]; stop: boolean; tanA: number }[] = [];
-      for (const l of usesOf(f)) for (const u of l.uses) {
-        const c = u.curve, [t0, t1] = curveDomain(c), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(c, t0 + (t1 - t0) * x));
-        const straight = c.degree === 1 && c.controlPoints.length === 2, circ = straight ? null : circleOf(c);
-        const along = straight && len(cross(unit(sub(P[4], P[0])), a)) < 1e-9, across = circ && Math.abs(Math.abs(dot(unit(cross(circ.e1, circ.e2)), a)) - 1) < 1e-9 && len(sub(sub(circ.c, cc), scale(a, dot(sub(circ.c, cc), a)))) < 1e-7 * size;
-        if (!along && !across) {
-          if (!(C.out > 0 && f.loops.length === 1 && meets.get(u.edge)?.kind !== 'concave')) {
-            refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+      for (const l of usesOf(f)) {
+        if (!l.outer && C.out > 0) {
+          // Inner loop on a convex outer cylinder (e.g. transverse bore punched through a pipe):
+          // if none of its edges are concave (not a boss), intersecting with `body` trims the opening automatically.
+          if (l.uses.every(u => meets.get(u.edge)?.kind !== 'concave')) {
+            usedObliqueGeometry = true;
+            continue;
           }
-          const edgePts: Point[] = [];
-          for (let i = 0; i <= 16; i++) edgePts.push(evaluateCurve(c, t0 + (t1 - t0) * i / 16));
-          let tanA = 1;
-          const nf = otherFace(u.edge, f);
-          if (nf) {
-            const ns = shapes.get(nf.id) ?? shapeOf(nf, size);
-            if (ns.plane) {
-              const cosA = Math.abs(dot(a, unit(ns.plane.n)));
-              if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
-            } else if (ns.cylinder) {
-              const cosA = Math.sqrt((1 + Math.abs(dot(a, ns.cylinder.a))) / 2);
-              if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
-            }
-          }
-          for (const ep of edgePts) pts.push(ep);
-          obliqueSides.push({ edgePts, edgeHs: edgePts.map(height), stop: stops(u.edge), tanA });
-          continue;
+          refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
         }
-        pts.push(...P); sides.push({ along: !!along, at: P[2], stop: stops(u.edge), edge: u.edge });
+        for (const u of l.uses) {
+          const c = u.curve, [t0, t1] = curveDomain(c), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(c, t0 + (t1 - t0) * x));
+          const straight = c.degree === 1 && c.controlPoints.length === 2, circ = straight ? null : circleOf(c);
+          const along = straight && len(cross(unit(sub(P[4], P[0])), a)) < 1e-9, across = circ && Math.abs(Math.abs(dot(unit(cross(circ.e1, circ.e2)), a)) - 1) < 1e-9 && len(sub(sub(circ.c, cc), scale(a, dot(sub(circ.c, cc), a)))) < 1e-7 * size;
+          if (!along && !across) {
+            const allowOblique = meets.get(u.edge)?.kind !== 'concave' && (C.out > 0 || f.loops.length === 1);
+            if (!allowOblique) {
+              refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+            }
+            const edgePts: Point[] = [];
+            for (let i = 0; i <= 16; i++) edgePts.push(evaluateCurve(c, t0 + (t1 - t0) * i / 16));
+            let tanA = 1;
+            const nf = otherFace(u.edge, f);
+            if (nf) {
+              const ns = shapes.get(nf.id) ?? shapeOf(nf, size);
+              if (ns.plane) {
+                const cosA = Math.abs(dot(a, unit(ns.plane.n)));
+                if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
+              } else if (ns.cylinder) {
+                const cosA = Math.sqrt((1 + Math.abs(dot(a, ns.cylinder.a))) / 2);
+                if (cosA > 1e-3) tanA = Math.sqrt(Math.max(0, 1 - cosA * cosA)) / cosA;
+              }
+            }
+            for (const ep of edgePts) pts.push(ep);
+            obliqueSides.push({ edgePts, edgeHs: edgePts.map(height), stop: stops(u.edge), tanA });
+            continue;
+          }
+          pts.push(...P); sides.push({ along: !!along, at: P[2], stop: stops(u.edge), edge: u.edge });
+        }
       }
       const hs = pts.map(height), angs = [...new Set(pts.map(p => wrap(angle(p))))].sort((x, y) => x - y);
       const gaps = angs.map((x, i) => ({ size: i ? x - angs[i - 1] : x + TAU - angs[angs.length - 1], start: x })).sort((x, y) => y.size - x.size);
@@ -366,7 +397,10 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
             if (os.edgePts.every(p => wrap(angle(p) - (R.th0 + R.span) + 1e-4) < 2e-4)) R.stop[1] = true;
           }
         }
-        if (!boundsCylinderWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0 - (R.stop[2] ? 0 : growLow), R.z1 + (R.stop[3] ? 0 : growHigh))) {
+        const boundsOk = C.out > 0
+          ? boundsCylinderWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0 - (R.stop[2] ? 0 : growLow), R.z1 + (R.stop[3] ? 0 : growHigh))
+          : boundsHoleWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0, R.z1);
+        if (!boundsOk) {
           refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
         }
         R.growLow = growLow; R.growHigh = growHigh;

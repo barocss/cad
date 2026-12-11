@@ -180,27 +180,40 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
       return { ...props, centroid: [props.centroid[0] + Q.origin[0], props.centroid[1] + Q.origin[1], props.centroid[2] + Q.origin[2]] };
     }
   }
-  const segments = curved ? options.segmentsPerQuarter ?? 64 : 1, I = meshIntegrals(brep, segments);
-  if (!curved) return solidMassFromIntegrals(I, density, 'planar-exact');
+  const segments = curved ? options.segmentsPerQuarter ?? 64 : 1, M = meshIntegrals(brep, segments);
+  const translateCentroid = (props: MassProperties, origin: Point): MassProperties =>
+    origin[0] === 0 && origin[1] === 0 && origin[2] === 0
+      ? props
+      : { ...props, centroid: [props.centroid[0] + origin[0], props.centroid[1] + origin[1], props.centroid[2] + origin[2]] };
+  if (!curved) return translateCentroid(solidMassFromIntegrals(M.integrals, density, 'planar-exact'), M.origin);
   // (Not silently: the chord error is the mesh's, and it is stated — the volume's change from half the segments, some
   // three times its error as the error falls with the square of the step. L4 fuzz 171, D200.)
   const half = meshIntegrals(brep, Math.max(1, Math.floor(segments / 2)));
-  const mass = solidMassFromIntegrals(I, density, 'tessellated');
-  return { ...mass, volumeBound: Math.abs(I[0] - half[0]) };
+  const mass = translateCentroid(solidMassFromIntegrals(M.integrals, density, 'tessellated'), M.origin);
+  return { ...mass, volumeBound: Math.abs(M.integrals[0] - half.integrals[0]) };
 }
-/** Volume integrals over a B-rep's watertight tessellation: tetrahedra from the origin (divergence theorem). */
-function meshIntegrals(brep: Brep, segmentsPerQuarter: number): number[] {
+/** Volume integrals over a B-rep's watertight tessellation, anchored at the first vertex to avoid far-from-origin cancellation. */
+function meshIntegrals(brep: Brep, segmentsPerQuarter: number): { integrals: number[]; origin: Point } {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter }), p = mesh.positions, ix = mesh.indices;
   const I = Array(10).fill(0) as number[];
+  const ox = p.length >= 3 ? p[0] : 0, oy = p.length >= 3 ? p[1] : 0, oz = p.length >= 3 ? p[2] : 0;
   for (let t = 0; t < ix.length; t += 3) {
-    const a = [p[ix[t] * 3], p[ix[t] * 3 + 1], p[ix[t] * 3 + 2]], b = [p[ix[t + 1] * 3], p[ix[t + 1] * 3 + 1], p[ix[t + 1] * 3 + 2]], c = [p[ix[t + 2] * 3], p[ix[t + 2] * 3 + 1], p[ix[t + 2] * 3 + 2]];
-    const D = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
-    const s = [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]];
-    const second = (i: number, j: number) => D / 120 * (a[i] * a[j] + b[i] * b[j] + c[i] * c[j] + s[i] * s[j]);
-    I[0] += D / 6; I[1] += D / 24 * s[0]; I[2] += D / 24 * s[1]; I[3] += D / 24 * s[2];
-    I[4] += second(0, 0); I[5] += second(1, 1); I[6] += second(2, 2); I[7] += second(0, 1); I[8] += second(0, 2); I[9] += second(1, 2);
+    const i0 = ix[t] * 3, i1 = ix[t + 1] * 3, i2 = ix[t + 2] * 3;
+    const ax = p[i0] - ox, ay = p[i0 + 1] - oy, az = p[i0 + 2] - oz;
+    const bx = p[i1] - ox, by = p[i1 + 1] - oy, bz = p[i1 + 2] - oz;
+    const cx = p[i2] - ox, cy = p[i2 + 1] - oy, cz = p[i2 + 2] - oz;
+    const D = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const sx = ax + bx + cx, sy = ay + by + cy, sz = az + bz + cz;
+    const d120 = D / 120;
+    I[0] += D / 6; I[1] += D / 24 * sx; I[2] += D / 24 * sy; I[3] += D / 24 * sz;
+    I[4] += d120 * (ax * ax + bx * bx + cx * cx + sx * sx);
+    I[5] += d120 * (ay * ay + by * by + cy * cy + sy * sy);
+    I[6] += d120 * (az * az + bz * bz + cz * cz + sz * sz);
+    I[7] += d120 * (ax * ay + bx * by + cx * cy + sx * sy);
+    I[8] += d120 * (ax * az + bx * bz + cx * cz + sx * sz);
+    I[9] += d120 * (ay * az + by * bz + cy * cz + sy * sz);
   }
-  return I;
+  return { integrals: I, origin: [ox, oy, oz] };
 }
 
 /**

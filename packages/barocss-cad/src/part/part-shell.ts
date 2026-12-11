@@ -687,8 +687,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const side = Math.sign(ring.reduce((acc, g) => { const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)]; return acc + (p[0] - A[0]) * nrm[0] + (p[1] - A[1]) * nrm[1]; }, 0)) || 1;
   const refl = (p: readonly number[]): XY => { const v = [p[0] - A[0], p[1] - A[1]], u = v[0] * d[0] + v[1] * d[1]; return [A[0] + 2 * u * d[0] - v[0], A[1] + 2 * u * d[1] - v[1]]; };
   const phi = Math.atan2(d[1], d[0]);
-  const mirror: LineArc[] = [...ring].reverse().map((g): LineArc => g.kind === 'line' ? { kind: 'line', a: refl(g.b), b: refl(g.a), tag: g.tag } : { kind: 'arc', c: refl(g.c), r: g.r, t0: 2 * phi - g.t0 - g.sweep, sweep: g.sweep, tag: g.tag });
-  const whole = booleanCurveRegions([ring], [mirror], 'union', tol);
+  const mirrorOf = (r: readonly LineArc[]): LineArc[] => [...r].reverse().map((g): LineArc => g.kind === 'line' ? { kind: 'line', a: refl(g.b), b: refl(g.a), tag: g.tag } : { kind: 'arc', c: refl(g.c), r: g.r, t0: 2 * phi - g.t0 - g.sweep, sweep: g.sweep, tag: g.tag });
+  const mirror = mirrorOf(ring);
+  let whole = booleanCurveRegions([ring], [mirror], 'union', tol);
+  const holeRings = (input.holes ?? []).map((h, i) => sectionRing(h, input.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+  if (holeRings.length) {
+    const holeMirrors = holeRings.map(mirrorOf);
+    whole = booleanCurveRegions(ringsOfRegions(whole), [...holeRings, ...holeMirrors], 'difference', tol);
+  }
   let inner: CurveRegion2[] = [];
   try { inner = erodeSection(whole, t, tag => !!tag && openTags.has(tag), () => 'wall', tol); }
   catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
@@ -697,7 +703,7 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const at2 = (u: number, w: number): XY => [A[0] + u * d[0] + w * side * nrm[0], A[1] + u * d[1] + w * side * nrm[1]];
   const corners = [at2(-L, 0), at2(L, 0), at2(L, L), at2(-L, L)], halfPlane: CurveSegment2[] = corners.map((p, k) => ({ kind: 'line', a: p, b: corners[(k + 1) % 4] }));
   const area = (rs: CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
-  const orient = (ring: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: ring, holes: [] }]) < 0 ? [...ring].reverse().map(segReverse) : [...ring];
+  const orient = (r: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: r, holes: [] }]) < 0 ? [...r].reverse().map(segReverse) : [...r];
   const half = booleanCurveRegions(ringsOfRegions(inner), [orient(halfPlane)], 'intersection', tol);
   if (!half.length || area(half) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
     diagnosticCode: 'SHELL_NO_HOLLOW',
@@ -705,11 +711,11 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
     unit: 'mm',
     recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
   });
-  if (half.some(r => r.holes.length)) fail('CAPABILITY', 'shell of a revolved body whose hollow section has islands is not supported yet');
-  const pieces = half.map((r, k) => ({ id: `${at}_in${k}`, profile: profileOfRing(r.outer), axis: input.axis, angle: 360 }));
+  const pieces = half.map((r, k) => ({ id: `${at}_in${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
   const hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
   // The hollow inside the body: the eroded half within the profile (an opening runs out past it).
-  const inside = booleanCurveRegions(ringsOfRegions(half), [orient(ring)], 'intersection', tol).map((r, k) => ({ id: `${at}_m${k}`, profile: profileOfRing(r.outer), axis: input.axis, angle: 360 }));
+  const baseProfileRings = holeRings.length ? [orient(ring), ...holeRings.map(h => [...orient(h)].reverse().map(segReverse))] : [orient(ring)];
+  const inside = booleanCurveRegions(ringsOfRegions(half), baseProfileRings, 'intersection', tol).map((r, k) => ({ id: `${at}_m${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
   // Nothing opened: the hollow lies inside, apart from the walls — a cavity, no Boolean needed.
   const solid: Solid = openTags.size ? boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at) : { kind: 'brep', brep: withCavities(brepOf(part, 'target'), hollow, { family: 'shell', id: at }) };
   return { solid, mass: d => massLess(revolveMassProperties(input, d), inside.map(pc => revolveMassProperties(pc, d))) };

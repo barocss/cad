@@ -58,8 +58,10 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   tris.forEach(([a, b, c], t) => { for (const [p, q] of [[a, b], [b, c], [c, a]]) { const k = ek(p, q); if (directed.has(k)) throw meshBrepError('the mesh is not consistently wound (two triangles run one edge the same way) or an edge has more than two triangles'); directed.set(k, t); } });
   let open = 0; for (const k of directed.keys()) { const [p, q] = k.split('>'); if (!directed.has(`${q}>${p}`)) open++; }
   if (open) throw meshBrepError(`the mesh is not closed: ${open} edge${open === 1 ? '' : 's'} with a triangle on one side only`);
-  // Outward: a positive enclosed volume (else every triangle is turned over).
-  let vol = 0; for (const [a, b, c] of tris) vol += dot(points[a], cross(points[b], points[c]));
+  // Outward: a positive enclosed volume anchored at points[0] to prevent far-from-origin cancellation (else every triangle is turned over).
+  const p0 = points[tris[0][0]];
+  let vol = 0;
+  for (const [a, b, c] of tris) vol += dot(sub(points[a], p0), cross(sub(points[b], p0), sub(points[c], p0)));
   const flip = vol < 0;
   if (flip) for (let t = 0; t < tris.length; t++) { const [a, b, c] = tris[t]; tris[t] = [a, c, b]; normals[t] = [-normals[t][0], -normals[t][1], -normals[t][2]]; }
   if (flip) { directed.clear(); tris.forEach(([a, b, c], t) => { for (const [p, q] of [[a, b], [b, c], [c, a]]) directed.set(ek(p, q), t); }); }
