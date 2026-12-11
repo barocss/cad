@@ -16,7 +16,8 @@
 //
 // Faces: planes bounded by lines and arcs (any region, holes included) and cylinders whose domain is a
 // rectangle (bounded by lines along the axis and circles across it). Others are refused by name.
-import { BrepError, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { withCavities } from '../brep/brep-glue.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
@@ -156,22 +157,274 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   }
 }
 
+/**
+ * Exact analytic cavity shell for multi-cylinder pipe manifolds (tees, crosses, Y-junctions) where
+ * convex cylinders meet along sharp concave cylinder×cylinder curves and all end caps are planar
+ * and perpendicular to their cylinder axes. Builds the exact inner bore cavity `∪ Cyl_k(r_k - t)`
+ * (extended past opened caps, inset by `t` from closed caps, and extended to the parent axis at
+ * concave branch ends) and subtracts it (or nests it as an internal cavity when closed).
+ */
+function tryCylinderManifoldShell(
+  body: Brep,
+  allShapes: ReadonlyMap<string, Shape>,
+  open: ReadonlySet<string>,
+  t: number,
+  out: number,
+  size: number,
+  tol: number,
+  id: string,
+  join: ShellJoin,
+): Brep | null {
+  if (join !== 'sharp') return null;
+  if (body.bodies.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed) return null;
+  if (body.faces.length < 4 || body.faces.length > MAX_GENERAL_SHELL_SLABS) return null;
+
+  // Every face must be either a convex cylinder or a plane; opened faces must be planar caps only.
+  for (const f of body.faces) {
+    const sh = allShapes.get(f.id);
+    if (!sh) return null;
+    if (sh.cylinder) {
+      if (!(sh.cylinder.out > 0)) return null;
+      if (f.name && open.has(f.name)) return null;
+      if (!(sh.cylinder.r - t > Math.max(0.01, tol * 10))) return null;
+    } else if (!sh.plane) {
+      return null;
+    }
+  }
+
+  // Group coaxial convex cylinder faces of matching radius.
+  interface CylGroup {
+    readonly c: Point;
+    readonly a: Point;
+    readonly r: number;
+    readonly name: string;
+    readonly faces: BrepFace[];
+    readonly faceIds: Set<string>;
+  }
+  const groups: CylGroup[] = [];
+  for (const f of body.faces) {
+    const sh = allShapes.get(f.id)!;
+    if (!sh.cylinder) continue;
+    const cy = sh.cylinder;
+    const axis = unit(cy.a);
+    let g = groups.find(q =>
+      len(cross(q.a, axis)) < 1e-6
+      && len(cross(sub(cy.c, q.c), q.a)) < 1e-5 * size
+      && Math.abs(q.r - cy.r) < 1e-5 * size,
+    );
+    if (!g) {
+      // Canonicalize axis direction so origin/projection is deterministic.
+      const k = Math.abs(axis[0]) > 1e-9 ? 0 : Math.abs(axis[1]) > 1e-9 ? 1 : 2;
+      const canonA = axis[k] < 0 ? scale(axis, -1) : axis;
+      g = { c: cy.c, a: canonA, r: cy.r, name: sh.name.replace(/#\d+$/, ''), faces: [], faceIds: new Set() };
+      groups.push(g);
+    }
+    g.faces.push(f);
+    g.faceIds.add(f.id);
+  }
+  if (groups.length < 2) return null;
+  // Require at least one pair of non-parallel cylinder groups.
+  let hasNonParallel = false;
+  for (let i = 0; i < groups.length && !hasNonParallel; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      if (len(cross(groups[i].a, groups[j].a)) > 1e-4) { hasNonParallel = true; break; }
+    }
+  }
+  if (!hasNonParallel) return null;
+
+  const loops = new Map(body.loops.map(l => [l.id, l]));
+  const coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const verts = new Map(body.vertices.map(v => [v.id, v.point]));
+  const facesOfEdge = new Map<string, BrepFace[]>();
+  for (const f of body.faces) {
+    for (const lid of f.loops) {
+      for (const cid of loops.get(lid)!.coedges) {
+        const eid = coedges.get(cid)!.edge;
+        const list = facesOfEdge.get(eid);
+        if (list) list.push(f); else facesOfEdge.set(eid, [f]);
+      }
+    }
+  }
+
+  // Verify at least one concave cylinder×cylinder intersection exists, and every planar face caps a cylinder perpendicularly.
+  const allMeets = edgeMeets(body, allShapes);
+  let hasConcaveCylCyl = false;
+  const groupOfFace = new Map<string, CylGroup>();
+  for (const g of groups) for (const fid of g.faceIds) groupOfFace.set(fid, g);
+
+  const adjGroups = new Map<CylGroup, Set<CylGroup>>(groups.map(g => [g, new Set()]));
+  for (const [eid, m] of allMeets) {
+    if (m.kind === 'concave' && m.a.cylinder && m.b.cylinder) {
+      const ga = groupOfFace.get(m.a.face.id);
+      const gb = groupOfFace.get(m.b.face.id);
+      if (ga && gb && ga !== gb) {
+        hasConcaveCylCyl = true;
+        adjGroups.get(ga)!.add(gb);
+        adjGroups.get(gb)!.add(ga);
+      }
+    }
+    void eid;
+  }
+  if (!hasConcaveCylCyl) return null;
+
+  // Map every planar face to the cylinder group(s) it caps perpendicularly.
+  interface CapInfo { readonly face: BrepFace; readonly plane: { readonly n: Point; readonly o: Point }; readonly isOpen: boolean }
+  const capsOfGroup = new Map<CylGroup, CapInfo[]>(groups.map(g => [g, []]));
+  for (const f of body.faces) {
+    const sh = allShapes.get(f.id)!;
+    if (!sh.plane) continue;
+    const pN = unit(sh.plane.n);
+    const touchedGroups = new Set<CylGroup>();
+    for (const lid of f.loops) {
+      for (const cid of loops.get(lid)!.coedges) {
+        const eid = coedges.get(cid)!.edge;
+        for (const nf of facesOfEdge.get(eid) ?? []) {
+          if (nf === f) continue;
+          const ng = groupOfFace.get(nf.id);
+          if (ng) touchedGroups.add(ng);
+        }
+      }
+    }
+    if (!touchedGroups.size) return null;
+    for (const ng of touchedGroups) {
+      if (Math.abs(Math.abs(dot(pN, ng.a)) - 1) > 1e-5) return null;
+      capsOfGroup.get(ng)!.push({ face: f, plane: { n: pN, o: sh.plane.o }, isOpen: !!(f.name && open.has(f.name)) });
+    }
+  }
+
+  // Build exact inner cavity cylinder for each cylinder group.
+  const cavities: Brep[] = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    const hOf = (p: Point) => dot(sub(p, g.c), g.a);
+    let hMin = Infinity, hMax = -Infinity;
+    for (const f of g.faces) {
+      for (const lid of f.loops) {
+        for (const cid of loops.get(lid)!.coedges) {
+          const e = edges.get(coedges.get(cid)!.edge)!;
+          for (const vid of e.vertices) {
+            const h = hOf(verts.get(vid)!);
+            if (h < hMin) hMin = h;
+            if (h > hMax) hMax = h;
+          }
+          const [t0, t1] = curveDomain(e.curve);
+          for (const u of QUARTERS) {
+            const h = hOf(evaluateCurve(e.curve, t0 + (t1 - t0) * u));
+            if (h < hMin) hMin = h;
+            if (h > hMax) hMax = h;
+          }
+        }
+      }
+    }
+    if (!(hMax > hMin + tol)) return null;
+
+    const gCaps = capsOfGroup.get(g)!;
+    const lowCap = gCaps.find(c => dot(c.plane.n, g.a) < -1 + 1e-5 && Math.abs(hOf(c.plane.o) - hMin) < 1e-3 * size);
+    const highCap = gCaps.find(c => dot(c.plane.n, g.a) > 1 - 1e-5 && Math.abs(hOf(c.plane.o) - hMax) < 1e-3 * size);
+
+    const branchAxisReach = (isLow: boolean): number | null => {
+      let best: number | null = null;
+      for (const parent of adjGroups.get(g)!) {
+        const w = sub(g.c, parent.c);
+        const dap = dot(g.a, parent.a);
+        const denom = 1 - dap * dap;
+        if (denom <= 1e-6) continue;
+        // Closest point along g's axis to parent's axis.
+        const hAxis = (dot(w, parent.a) * dap - dot(w, g.a)) / denom;
+        // Ensure moving to hAxis stays strictly inside parent's inner bore radius (never poking out the opposite wall).
+        const sParent = (dot(w, parent.a) - dot(w, g.a) * dap) / denom;
+        const pOnG = add(g.c, scale(g.a, hAxis));
+        const pOnP = add(parent.c, scale(parent.a, sParent));
+        const axisSep = len(sub(pOnG, pOnP));
+        if (axisSep > parent.r - t + tol) continue;
+        if (isLow) {
+          if (hAxis <= hMin + parent.r + tol) best = best === null ? hAxis : Math.min(best, hAxis);
+        } else {
+          if (hAxis >= hMax - parent.r - tol) best = best === null ? hAxis : Math.max(best, hAxis);
+        }
+      }
+      return best;
+    };
+
+    let zLow: number;
+    if (lowCap) {
+      const hCap = hOf(lowCap.plane.o);
+      zLow = lowCap.isOpen ? hCap - out : hCap + t;
+    } else {
+      const reach = branchAxisReach(true);
+      if (reach === null) return null;
+      zLow = reach;
+    }
+
+    let zHigh: number;
+    if (highCap) {
+      const hCap = hOf(highCap.plane.o);
+      zHigh = highCap.isOpen ? hCap + out : hCap - t;
+    } else {
+      const reach = branchAxisReach(false);
+      if (reach === null) return null;
+      zHigh = reach;
+    }
+
+    if (!(zHigh > zLow + tol)) return null;
+    const e1 = unit(cross(g.a, Math.abs(dot(g.a, X_AXIS)) < 0.9 ? X_AXIS : Y_AXIS));
+    const e2 = cross(g.a, e1);
+    const rIn = g.r - t;
+    const cylPrism = brepFromPrismatic(
+      prismaticExtrude([disc([0, 0], rIn).map(s => ({ ...s, tag: `${id}.in.${g.name}` }))], zLow, zHigh),
+      { id: `${id}_cav${gi}` },
+    );
+    const cyl3d = transformBrep(cylPrism, {
+      matrix: [e1[0], e2[0], g.a[0], e1[1], e2[1], g.a[1], e1[2], e2[2], g.a[2]],
+      offset: g.c,
+    });
+    cavities.push(cyl3d);
+  }
+
+  try {
+    let cavity = cavities[0];
+    for (let i = 1; i < cavities.length; i++) {
+      cavity = booleanAnalytic(cavity, cavities[i], 'union', { id: `${id}_cav_u${i}`, exactEdges: true });
+    }
+    const result = open.size > 0
+      ? booleanAnalytic(body, cavity, 'difference', { id, exactEdges: true })
+      : withCavities(body, cavity, { family: 'shell', id });
+    const report = checkBrep(result, { strict: true });
+    if (!report.valid || result.bodies.length !== 1) return null;
+    return attachOperationLineage(result, [body], id, 'shell');
+  } catch {
+    return null;
+  }
+}
+
 function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin): Brep {
   throwIfCancelled();
   const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs))), tol = 1e-9 * size, out = 1.37 * t;
   const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
   const shapes = new Map<string, Shape>();
+  const allShapes = new Map<string, Shape>();
   const faceTotal = Math.max(1, body.faces.length);
   for (let fi = 0; fi < body.faces.length; fi++) {
     const f = body.faces[fi];
     if ((fi & 7) === 0) reportStageProgress('Shell', fi, faceTotal, id);
-    if (!(f.name && open.has(f.name))) shapes.set(f.id, shapeOf(f, size));
+    const sh = shapeOf(f, size);
+    allShapes.set(f.id, sh);
+    if (!(f.name && open.has(f.name))) shapes.set(f.id, sh);
   }
   // A convex round face whose radius the wall all but reaches: its offset a circle of less than 0.01 mm, the kernel's
   // least arc — refused by name rather than made with a sliver core (D108).
   for (const sh of shapes.values()) {
     const r = sh.cylinder && sh.cylinder.out > 0 ? sh.cylinder.r : sh.rev && sh.rev.R.profile.kind === 'arc' && (sh.rev.m0[0] - sh.rev.R.profile.c[0]) * sh.rev.nm[0] + (sh.rev.m0[1] - sh.rev.R.profile.c[1]) * sh.rev.nm[1] > 0 ? sh.rev.R.profile.r : NaN;
     if (r - t > tol && r - t < 0.01) refuse(`[WALL_NEAR_RADIUS] a wall of ${t} mm on ${sh.name} (radius ${+r.toFixed(6)} mm) leaves a core ${+(r - t).toExponential(2)} mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less`);
+  }
+  // Multi-cylinder pipe manifolds (tees, crosses, Y-junctions) shell exactly via analytic bore cavity subtraction.
+  const manifoldShell = tryCylinderManifoldShell(body, allShapes, open, t, out, size, tol, id, join);
+  if (manifoldShell) return manifoldShell;
+  // Fail closed BEFORE running edgeMeets / growSection on >MAX_GENERAL_SHELL_SLABS analytic (planar/biarc) faces
+  // (preserve freeform-face refusal so >64-face SubD bodies still route to smooth offsetShell/offsetCavity).
+  if (shapes.size > MAX_GENERAL_SHELL_SLABS && [...shapes.values()].every(sh => sh.plane || sh.cylinder || sh.rev)) {
+    refuse(`[SHELL_WALL_UNION] shelling a solid with ${shapes.size} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
   }
   const meets = edgeMeets(body, shapes);
   const facesOfEdge = new Map<string, BrepFace[]>();
@@ -594,7 +847,7 @@ export function joined(slabs: readonly Brep[], id: string): Brep {
   };
   const inOrder = (xs: readonly Brep[]) => xs.slice(1).reduce(union, xs[0]);
   const byHalves = (xs: readonly Brep[]): Brep => xs.length === 1 ? xs[0] : union(byHalves(xs.slice(0, xs.length >> 1)), byHalves(xs.slice(xs.length >> 1)));
-  const ways = slabs.length > 8
+  const ways = slabs.length > 16
     ? [byHalves, inOrder, (xs: readonly Brep[]) => inOrder([...xs].reverse())]
     : [inOrder, byHalves, (xs: readonly Brep[]) => inOrder([...xs].reverse())];
   let first: unknown;
@@ -676,13 +929,13 @@ export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | 
     return (gs === 0 || gs === t) && !(gs > 0 && gn > 0 && s.kind === 'line' && n.kind === 'line' && (mitre(s.tag) || mitre(n.tag)) && turnsLeft(s, n));
   }));
   if (simple) {
-    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? stripBeyondFlush(ring, i, 1.5 * t, g) : [])), grown = growSection(regions, t, tol);
+    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? (mitre(s.tag) ? stripBeyond(s, 1.5 * t) : stripBeyondFlush(ring, i, 1.5 * t, g)) : [])), grown = growSection(regions, t, tol);
     return cut.length ? booleanCurveRegions(ringsOf(booleanCurveRegions(ringsOf(grown), cut, 'difference', tol)), rings, 'union', tol) : grown;
   }
   const add: CurveSegment2[][] = [], cut: CurveSegment2[][] = [];
   for (const ring of ringsOf(regions)) ring.forEach((s, i) => {
     const gs = g(s.tag);
-    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...stripBeyondFlush(ring, i, 1.5 * Math.max(t, gs), g));
+    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...(mitre(s.tag) ? stripBeyond(s, 1.5 * Math.max(t, gs)) : stripBeyondFlush(ring, i, 1.5 * Math.max(t, gs), g)));
     const n = ring[(i + 1) % ring.length], gn = g(n.tag);
     if (!(gs > 0 || gn > 0)) return;
     const d1 = tangentAt(s, 1), d2 = tangentAt(n, 0), v = endOf(s, 1);
