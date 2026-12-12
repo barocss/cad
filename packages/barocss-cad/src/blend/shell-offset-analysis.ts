@@ -252,10 +252,14 @@ function faceNormalQuick(face: BrepFace, pt: Point): Point | null {
       const d = sub(pt, g.c);
       return scale(unit(sub(d, scale(g.a, dot(d, g.a)))), g.out);
     }
-  } catch { /* fall back to surface D1 */ }
+  } catch { /* fall back to analytic / surface D1 */ }
+  if (face.analytic?.kind === 'sphere') {
+    const d = sub(pt, face.analytic.center);
+    if (len(d) > 1e-12) return scale(unit(d), face.analytic.outward);
+  }
   if (face.surface.kind !== 'surface') return null;
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(face.surface as Surface);
-  return unitSurfaceNormal(face.surface as Surface, face.sense, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
+  return safeUnitSurfaceNormal(face.surface as Surface, face.sense, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
 }
 
 /**
