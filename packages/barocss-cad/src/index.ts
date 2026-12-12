@@ -1825,3 +1825,25 @@ export {
   type SetbackVertexBlendOptions,
   type SetbackVertexBlendResult,
 } from './blend/advanced-fillets.js';
+
+export {
+  inspectTolerantBrep,
+  healTolerantBrep,
+  setEntityTolerance,
+  solveUnifiedSSI,
+  solveFacePairSSI,
+  booleanTolerant,
+  type EntityToleranceViolation,
+  type TolerantBrepInspection,
+  type HealTolerantBrepOptions,
+  type TolerantBrepHealResult,
+  type SSISurfacePairKind,
+  type SSIContactType,
+  type UnifiedSSISingularity,
+  type UnifiedSSIBranch,
+  type UnifiedSSIOptions,
+  type UnifiedSSIResult,
+  type TolerantBooleanOptions,
+  type TolerantBooleanStrategy,
+  type TolerantBooleanResult,
+} from './brep/tolerant-ssi-boolean.js';
