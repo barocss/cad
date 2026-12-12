@@ -1,9 +1,9 @@
-// Trim-free Multi-Region Auto-Profile Detection & Source Boundary Identity (#2173 Part 2).
+// Trim-free Multi-Region Auto-Profile Detection & Source Boundary Identity (#2173 Part 2, #3513).
 //
-// Builds an exact 2D planar curve arrangement over all non-construction sketch entities (closed shapes
-// AND open dividing lines/arcs) without requiring manual Trim:
-// - Splits all pairwise intersections (line-line, line-arc, arc-arc) while carrying each originating
-//   sketch side ID (`e1`, `e2`, ...) onto every split boundary piece.
+// Builds an exact 2D planar curve arrangement over all non-construction sketch entities (closed shapes,
+// open dividing lines/arcs, and quadratic/cubic Bézier curves) without requiring manual Trim:
+// - Splits all pairwise intersections (line-line, line-arc, arc-arc, bezier-line, bezier-arc, bezier-bezier)
+//   while carrying each originating sketch side ID (`e1`, `e2`, ...) onto every split boundary piece.
 // - Prunes dangling open spurs automatically.
 // - Assigns each minimal enclosed elementary face a persistent source-boundary identity (`reg[e1,e2,...]`),
 //   exact Green's theorem area/centroid, interior pick point, and `LoopSegment[]` + `sideTags`.
@@ -15,10 +15,13 @@ import {
   mergeCurveRegions,
   regionInteriorPoint,
   regionMoments,
+  segAt,
   type CurveRegion2,
   type CurveSegment2,
+  type NurbsCurve2,
 } from '@barocss/cad';
 import type { LoopSegment as DocLoopSegment, SketchNode } from '../doc/types';
+import { bezierError, bezierPoint } from './bezier';
 import { withIds } from './entityIds';
 import { derivedPatternCircles } from './linearPattern';
 import { arcOf, slotSegments, type LoopSegment, type P2 } from './profile';
@@ -53,6 +56,54 @@ export interface AutoRegionProfileResult {
   readonly selectedIds: readonly string[];
 }
 
+interface AutoRegDraftRegion {
+  readonly baseId: string;
+  readonly sourceEntityIds: readonly string[];
+  readonly area: number;
+  readonly centroid: P2;
+  readonly interiorPoint: P2;
+  readonly curveRegion: CurveRegion2;
+}
+
+/**
+ * Converts a 2D quadratic (3 poles) or cubic (4 poles) Bézier curve into an exact tagged
+ * kernel `CurveSegment2` backed by a polynomial `NurbsCurve2` so curved-arrangement uses
+ * exact analytic derivatives for intersection refinement and Green's theorem moments (#3513).
+ */
+export function bezierPolesToCurveSegment(
+  poles: readonly P2[],
+  tag?: string,
+): CurveSegment2 | null {
+  if (bezierError(poles) !== null) return null;
+  const degree = poles.length - 1;
+  const controlPoints: readonly (readonly [number, number])[] = poles.map(p => [p[0], p[1]] as const);
+  const knots: number[] = [];
+  for (let i = 0; i <= degree; i++) knots.push(0);
+  for (let i = 0; i <= degree; i++) knots.push(1);
+  const weights: number[] = poles.map(() => 1);
+  const nurbs: NurbsCurve2 = { degree, knots, controlPoints, weights };
+  const evalFn = (t: number): [number, number] => bezierPoint(poles, t);
+  return {
+    kind: 'curve',
+    f: evalFn,
+    t0: 0,
+    t1: 1,
+    nurbs,
+    ...(tag ? { tag } : {}),
+  };
+}
+
+function autoReg_uniqueTag(base: string, usedTags: Set<string>): string {
+  let unique = base;
+  if (usedTags.has(unique)) {
+    let suffix = 1;
+    while (usedTags.has(`${base}_${suffix}`)) suffix++;
+    unique = `${base}_${suffix}`;
+  }
+  usedTags.add(unique);
+  return unique;
+}
+
 function addCircleSegments(out: CurveSegment2[], c: P2, r: number, tag: string | undefined): void {
   if (!(r > 1e-9)) return;
   out.push({ kind: 'arc', c: [c[0], c[1]], r, t0: 0, sweep: Math.PI, ...(tag ? { tag } : {}) });
@@ -60,16 +111,23 @@ function addCircleSegments(out: CurveSegment2[], c: P2, r: number, tag: string |
 }
 
 /**
- * Converts all non-construction sketch shapes (closed profiles AND open dividing lines/arcs/polylines)
- * into tagged kernel `CurveSegment2[]`, preserving every side's stable `e<k>` ID.
+ * Converts all non-construction sketch shapes (closed profiles, open dividing lines/arcs/polylines,
+ * and quadratic/cubic Bézier curves) into tagged kernel `CurveSegment2[]`, preserving every side's
+ * stable `e<k>` ID.
  */
 export function sketchShapesToCurveSegments(
   all: readonly SketchShape[],
 ): CurveSegment2[] {
-  const tagged = withIds(all).filter(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text' && s.kind !== 'equation-curve');
+  const tagged = withIds(all).filter(s => !s.construction && s.kind !== 'text' && s.kind !== 'equation-curve');
   const out: CurveSegment2[] = [];
 
   for (const s of tagged) {
+    if (s.kind === 'bezier') {
+      const seg = bezierPolesToCurveSegment(s.poles, s.ids?.[0]);
+      if (seg) out.push(seg);
+      continue;
+    }
+
     if (s.kind === 'rectangle') {
       const x0 = Math.min(s.a[0], s.b[0]), x1 = Math.max(s.a[0], s.b[0]);
       const y0 = Math.min(s.a[1], s.b[1]), y1 = Math.max(s.a[1], s.b[1]);
@@ -146,8 +204,10 @@ function curveRingToLoopSegments(
   const tags: string[] = [];
   for (let i = 0; i < ring.length; i++) {
     const seg = ring[i];
+    const base = seg.tag || `${fallbackPrefix}_${i}`;
     if (seg.kind === 'line') {
       segments.push({ kind: 'line', start: [seg.a[0], seg.a[1]] });
+      tags.push(autoReg_uniqueTag(base, usedTags));
     } else if (seg.kind === 'arc') {
       const sx = seg.c[0] + seg.r * Math.cos(seg.t0);
       const sy = seg.c[1] + seg.r * Math.sin(seg.t0);
@@ -157,20 +217,16 @@ function curveRingToLoopSegments(
         center: [seg.c[0], seg.c[1]],
         direction: seg.sweep >= 0 ? 'ccw' : 'cw',
       });
+      tags.push(autoReg_uniqueTag(base, usedTags));
     } else {
-      const p0 = seg.f(seg.t0);
-      segments.push({ kind: 'line', start: [p0[0], p0[1]] });
+      // Smoothly sample parametric/Bézier curves into chord-accurate loop pieces while preserving source tag.
+      const steps = 16;
+      for (let k = 0; k < steps; k++) {
+        const p = segAt(seg, k / steps);
+        segments.push({ kind: 'line', start: [p[0], p[1]] });
+        tags.push(autoReg_uniqueTag(base, usedTags));
+      }
     }
-
-    const base = seg.tag || `${fallbackPrefix}_${i}`;
-    let unique = base;
-    if (usedTags.has(unique)) {
-      let suffix = 1;
-      while (usedTags.has(`${base}_${suffix}`)) suffix++;
-      unique = `${base}_${suffix}`;
-    }
-    usedTags.add(unique);
-    tags.push(unique);
   }
   return { segments, tags };
 }
@@ -183,28 +239,15 @@ function sourceBoundaryIdsOfRegion(region: CurveRegion2): string[] {
 }
 
 /**
- * Automatically detects all minimal enclosed regions formed by arbitrary overlapping shapes and
- * dividing lines/arcs in a sketch — without requiring manual Trim (#2173 Part 2).
+ * Packages raw kernel `CurveRegion2[]` into deterministically ordered, persistently identified
+ * `DetectedSketchRegion[]` with exact Green's theorem moments and `LoopSegment[]`.
  */
-export function detectSketchRegions(
-  shapes: readonly SketchShape[],
-  tolerance?: number,
+export function buildDetectedRegionsFromCurveRegions(
+  rawRegions: readonly CurveRegion2[],
 ): readonly DetectedSketchRegion[] {
-  const segments = sketchShapesToCurveSegments(shapes);
-  if (segments.length === 0) return [];
-  const rawRegions = extractMinimalCurveRegions(segments, tolerance);
   if (rawRegions.length === 0) return [];
 
-  interface DraftRegion {
-    readonly baseId: string;
-    readonly sourceEntityIds: readonly string[];
-    readonly area: number;
-    readonly centroid: P2;
-    readonly interiorPoint: P2;
-    readonly curveRegion: CurveRegion2;
-  }
-
-  const drafts: DraftRegion[] = [];
+  const drafts: AutoRegDraftRegion[] = [];
   for (let i = 0; i < rawRegions.length; i++) {
     const cr = rawRegions[i];
     const m = regionMoments(cr);
@@ -219,13 +262,13 @@ export function detectSketchRegions(
   }
 
   // Group by baseId to deterministically disambiguate ties (e.g. a chord splitting a circle into 2 halves).
-  const byBase = new Map<string, DraftRegion[]>();
+  const byBase = new Map<string, AutoRegDraftRegion[]>();
   for (const d of drafts) {
     let list = byBase.get(d.baseId);
     if (!list) { list = []; byBase.set(d.baseId, list); }
     list.push(d);
   }
-  const idOfDraft = new Map<DraftRegion, string>();
+  const idOfDraft = new Map<AutoRegDraftRegion, string>();
   for (const [baseId, group] of byBase) {
     if (group.length === 1) {
       idOfDraft.set(group[0], baseId);
@@ -272,6 +315,72 @@ export function detectSketchRegions(
 }
 
 /**
+ * Builds a canonical, side-tagged `SketchNode` from one or more kernel `CurveRegion2` faces.
+ */
+export function curveRegionsToSketchNode(
+  regions: readonly CurveRegion2[],
+): SketchNode | null {
+  if (regions.length === 0) return null;
+  const ordered = [...regions].sort((a, b) => regionMoments(b)[0] - regionMoments(a)[0]);
+  const usedTags = new Set<string>();
+  const built = ordered.map((cr, idx) => {
+    const outer = curveRingToLoopSegments(cr.outer, usedTags, `m${idx}`);
+    const holes = cr.holes.map((h, hi) => curveRingToLoopSegments(h, usedTags, `m${idx}h${hi}`));
+    return { outer, holes };
+  });
+
+  const [main, ...rest] = built;
+  const regionsLoops: DocLoopSegment[][] = rest.map(r => r.outer.segments as DocLoopSegment[]);
+  const regionsTags: string[][] = rest.map(r => r.outer.tags);
+  const holesLoops: DocLoopSegment[][] = [];
+  const holesTags: string[][] = [];
+  for (const item of built) {
+    for (const h of item.holes) {
+      holesLoops.push(h.segments as DocLoopSegment[]);
+      holesTags.push(h.tags);
+    }
+  }
+
+  return {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: main.outer.segments as DocLoopSegment[],
+    ...(regionsLoops.length > 0 ? { regions: regionsLoops } : {}),
+    ...(holesLoops.length > 0 ? { holes: holesLoops } : {}),
+    sideTags: {
+      outer: main.outer.tags,
+      ...(regionsTags.length > 0 ? { regions: regionsTags } : {}),
+      ...(holesTags.length > 0 ? { holes: holesTags } : {}),
+    },
+  };
+}
+
+/**
+ * Automatically detects all minimal enclosed regions from raw tagged `CurveSegment2[]`
+ * (lines, arcs, and quadratic/cubic Bézier curves) without requiring manual Trim (#3513).
+ */
+export function detectCurveRegions(
+  segments: readonly CurveSegment2[],
+  tolerance?: number,
+): readonly DetectedSketchRegion[] {
+  if (segments.length === 0) return [];
+  const rawRegions = extractMinimalCurveRegions(segments, tolerance);
+  return buildDetectedRegionsFromCurveRegions(rawRegions);
+}
+
+/**
+ * Automatically detects all minimal enclosed regions formed by arbitrary overlapping shapes and
+ * dividing lines/arcs/Béziers in a sketch — without requiring manual Trim (#2173 Part 2, #3513).
+ */
+export function detectSketchRegions(
+  shapes: readonly SketchShape[],
+  tolerance?: number,
+): readonly DetectedSketchRegion[] {
+  const segments = sketchShapesToCurveSegments(shapes);
+  return detectCurveRegions(segments, tolerance);
+}
+
+/**
  * Exact curve-aware hit-test returning the smallest detected enclosed region containing `point`,
  * or `null` if `point` lies outside all enclosed regions.
  */
@@ -301,7 +410,7 @@ export function profileOfRegions(
 ): AutoRegionProfileResult | { readonly error: string } {
   const detected = detectSketchRegions(shapes, tolerance);
   if (detected.length === 0) {
-    return { error: 'No enclosed sketch regions detected. Close at least one loop with lines, arcs, rectangles, circles, or slots.' };
+    return { error: 'No enclosed sketch regions detected. Close at least one loop with lines, arcs, rectangles, circles, slots, or Béziers.' };
   }
 
   let chosen: readonly DetectedSketchRegion[];
@@ -316,43 +425,10 @@ export function profileOfRegions(
   }
 
   const merged = mergeCurveRegions(chosen.map(r => r.curveRegion), tolerance);
-  if (merged.length === 0) {
+  const node = curveRegionsToSketchNode(merged);
+  if (!node) {
     return { error: 'Selected sketch regions produced an empty profile.' };
   }
-
-  // Order merged outer regions deterministically (largest area first) so main profile is canonical.
-  const ordered = [...merged].sort((a, b) => regionMoments(b)[0] - regionMoments(a)[0]);
-  const usedTags = new Set<string>();
-  const built = ordered.map((cr, idx) => {
-    const outer = curveRingToLoopSegments(cr.outer, usedTags, `m${idx}`);
-    const holes = cr.holes.map((h, hi) => curveRingToLoopSegments(h, usedTags, `m${idx}h${hi}`));
-    return { outer, holes };
-  });
-
-  const [main, ...rest] = built;
-  const regionsLoops: DocLoopSegment[][] = rest.map(r => r.outer.segments as DocLoopSegment[]);
-  const regionsTags: string[][] = rest.map(r => r.outer.tags);
-  const holesLoops: DocLoopSegment[][] = [];
-  const holesTags: string[][] = [];
-  for (const item of built) {
-    for (const h of item.holes) {
-      holesLoops.push(h.segments as DocLoopSegment[]);
-      holesTags.push(h.tags);
-    }
-  }
-
-  const node: SketchNode = {
-    kind: 'sketch',
-    profile: 'loop',
-    segments: main.outer.segments as DocLoopSegment[],
-    ...(regionsLoops.length > 0 ? { regions: regionsLoops } : {}),
-    ...(holesLoops.length > 0 ? { holes: holesLoops } : {}),
-    sideTags: {
-      outer: main.outer.tags,
-      ...(regionsTags.length > 0 ? { regions: regionsTags } : {}),
-      ...(holesTags.length > 0 ? { holes: holesTags } : {}),
-    },
-  };
 
   return {
     node,
