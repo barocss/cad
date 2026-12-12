@@ -2875,7 +2875,6 @@
             "SharedArenaOptions",
             "SharedArenaStats",
             "SharedCommandPacket",
-            "SharedGeometryArena",
             "SharedMeshDescriptor",
             "SharedMeshInput",
             "SharedSliceHandle",
