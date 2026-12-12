@@ -36,6 +36,7 @@ import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.j
 // A face once round with holes is cut where no hole is. Other entities (general offsets, vertex loops,
 // holes across a seam) are refused by name.
 import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { kernelRefusal } from '../core/barocss-error.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
@@ -1152,7 +1153,13 @@ export interface StepImportOptions {
   readonly splitPatches?: 'gpu' | 'viewer' | StepPatchSplitProfile;
   readonly onPatchSplit?: (split: StepPatchSplitEntry) => void;
   readonly onPatchSplitReport?: (report: StepPatchSplitReport) => void;
+  /** Maximum STEP input byte length accepted (default: 64 MiB, #30836). */
+  readonly maxBytes?: number;
+  /** Maximum Part 21 entity instances accepted (default: 250,000, #30836). */
+  readonly maxEntities?: number;
 }
+const DEFAULT_STEP_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_STEP_MAX_ENTITIES = 250_000;
 interface ResolvedPatchSplitProfile {
   readonly profile: 'gpu' | 'viewer' | 'custom';
   readonly maxDegree: number;
@@ -1215,6 +1222,37 @@ export function importStepWithReport(
   readonly pmiReport: StepPmiInspectionReport;
   readonly semanticPmi: StepSemanticPmiReport;
 } {
+  const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
+  const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw kernelRefusal('step-import', 'BUDGET', `STEP maxBytes must be a positive integer (got ${maxBytes}).`, undefined, {
+      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxBytes option to importStep / importStepWithReport.',
+      context: { howToRaise: 'Pass { maxBytes: <bytes> } in StepImportOptions.' },
+    });
+  }
+  if (!Number.isInteger(maxEntities) || maxEntities < 1) {
+    throw kernelRefusal('step-import', 'BUDGET', `STEP maxEntities must be a positive integer (got ${maxEntities}).`, undefined, {
+      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxEntities option to importStep / importStepWithReport.',
+      context: { howToRaise: 'Pass { maxEntities: <count> } in StepImportOptions.' },
+    });
+  }
+  const sourceBytes = typeof source === 'string' ? source.length : 0;
+  if (sourceBytes > maxBytes) {
+    throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${sourceBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
+      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
+      measured: sourceBytes,
+      limit: maxBytes,
+      unit: 'count',
+      recoveryHint: `Reduce STEP payload size or raise maxBytes above ${sourceBytes}.`,
+      context: { howToRaise: `Pass { maxBytes: ${sourceBytes} } in StepImportOptions.` },
+    });
+  }
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
   const offsetApproximations: StepOffsetApproximationEntry[] = [];
@@ -1243,6 +1281,16 @@ export function importStepWithReport(
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source), id = options.id ?? 'step';
+    if (data.size > maxEntities) {
+      throw kernelRefusal('step-import', 'BUDGET', `STEP entity count ${data.size} exceeds limit ${maxEntities}.`, undefined, {
+        diagnosticCode: 'STEP_BUDGET_EXCEEDED',
+        measured: data.size,
+        limit: maxEntities,
+        unit: 'count',
+        recoveryHint: `Reduce STEP entity count or raise maxEntities above ${data.size}.`,
+        context: { howToRaise: `Pass { maxEntities: ${data.size} } in StepImportOptions.` },
+      });
+    }
     presentationLosses = stepPresentationLosses(data);
     if (hasStepAssemblyStructure(data)) {
       const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);

@@ -7,6 +7,12 @@
 // its area moments are polynomials of degree ≤ 4 in λ: the mass integrals are exact by three-point
 // Gauss quadrature across, and to rounding along the (rational) edges by 24-point quadrature.
 import { buildBrep, checkBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import {
+  assertNoCrossingGuideRails,
+  assertNoSelfIntersectingRailPoints,
+  sampleGuideControlPoints,
+  sampleNurbsCurve,
+} from '../brep/rail-validation-internal.js';
 import { buildProfileLoop, capSurface, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { classifyNestedProfileLoops, validateLoftSlice2D, validateProfileHoles2D } from './holed-profile.js';
 import { brepMassProperties, combineMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
@@ -314,6 +320,40 @@ function at(b: Bezier, s: number): [XY, XY] {
 }
 
 export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
+  if (input.guide && 'controlPoints' in input.guide && Array.isArray(input.guide.controlPoints)) {
+    const g = input.guide as { readonly controlPoints: readonly (readonly [number, number, number])[]; readonly degree?: number; readonly knots?: readonly number[]; readonly weights?: readonly number[] };
+    const pts = typeof g.degree === 'number' && Array.isArray(g.knots)
+      ? sampleNurbsCurve({
+          kind: 'curve',
+          id: '_loft_guide',
+          degree: g.degree,
+          knots: [...g.knots],
+          controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as Point),
+          weights: Array.isArray(g.weights) ? [...g.weights] : g.controlPoints.map(() => 1),
+        }, 48)
+      : sampleGuideControlPoints(g.controlPoints, 48);
+    assertNoSelfIntersectingRailPoints(pts, 'loft guide rail', false);
+  }
+  if (Array.isArray(input.guides) && input.guides.length >= 2) {
+    const sampledRails: Point[][] = [];
+    for (let gi = 0; gi < input.guides.length; gi++) {
+      const g = input.guides[gi] as { readonly controlPoints?: readonly (readonly [number, number, number])[]; readonly degree?: number; readonly knots?: readonly number[]; readonly weights?: readonly number[] };
+      if (!g || !Array.isArray(g.controlPoints) || g.controlPoints.length < 2) continue;
+      const pts = typeof g.degree === 'number' && Array.isArray(g.knots)
+        ? sampleNurbsCurve({
+            kind: 'curve',
+            id: `_loft_guide_${gi}`,
+            degree: g.degree,
+            knots: [...g.knots],
+            controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as Point),
+            weights: Array.isArray(g.weights) ? [...g.weights] : g.controlPoints.map(() => 1),
+          }, 48)
+        : sampleGuideControlPoints(g.controlPoints, 48);
+      assertNoSelfIntersectingRailPoints(pts, `loft guide rail #${gi + 1}`, false);
+      sampledRails.push(pts);
+    }
+    assertNoCrossingGuideRails(sampledRails, 'loft guide rails');
+  }
   const hasFrames = input.sections.some(s => s.frame !== undefined);
   const allZ = !hasFrames && input.sections.every(s => typeof s.z === 'number');
   const zPath = allZ && !input.sections.some(s => !Array.isArray(s.profile));

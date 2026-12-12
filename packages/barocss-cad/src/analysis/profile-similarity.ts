@@ -467,6 +467,13 @@ function computeExactLoopMetrics(segs: readonly CanonicalSeg[]): {
   perimeter: number;
   centroid: readonly [number, number];
 } {
+  if (segs.length === 0) {
+    return { signedArea: 0, perimeter: 0, centroid: [0, 0] };
+  }
+  // Anchor all coordinates to the first vertex p0 so shoelace area and cubic moments stay
+  // free of catastrophic cancellation even for profiles placed 1e6+ mm from the origin (#29898).
+  const ox = segs[0].ax;
+  const oy = segs[0].ay;
   let area2 = 0;
   let cxNum = 0;
   let cyNum = 0;
@@ -474,32 +481,29 @@ function computeExactLoopMetrics(segs: readonly CanonicalSeg[]): {
 
   for (const s of segs) {
     perimeter += s.length;
-    // Chord contribution (shoelace triangle with origin)
-    const cross = s.ax * s.by - s.bx * s.ay;
+    const ax = s.ax - ox;
+    const ay = s.ay - oy;
+    const bx = s.bx - ox;
+    const by = s.by - oy;
+    // Chord contribution (shoelace triangle anchored at p0)
+    const cross = ax * by - bx * ay;
     area2 += cross;
-    cxNum += (s.ax + s.bx) * cross;
-    cyNum += (s.ay + s.by) * cross;
+    cxNum += (ax + bx) * cross;
+    cyNum += (ay + by) * cross;
 
     if (s.kind === 'arc') {
       // Exact circular segment correction between chord (a->b) and circular arc (a->b)
-      // For a circular arc of radius r and signed sweep dTheta:
-      // Area_seg = 0.5 * r^2 * (dTheta - sin(dTheta))
       const r = s.radius;
       const dTheta = s.sweep;
       const segArea = 0.5 * r * r * (dTheta - Math.sin(dTheta));
       area2 += 2 * segArea;
 
-      // Exact centroid of circular segment relative to circle center:
-      // Along bisector angle midAngle = startAngle + dTheta/2:
-      // d = (4 * r * sin^3(dTheta / 2)) / (3 * (dTheta - sin(dTheta)))
-      // So segArea * offset = (2/3) * r^3 * sin^3(dTheta / 2) * [cos(mid), sin(mid)]
-      // Note: handle full circle (|dTheta| = 2*pi) where sin(dTheta/2) = 0 -> centroid = center!
       const half = 0.5 * dTheta;
       const sinHalf = Math.sin(half);
       const mid = s.startAngle + half;
       const momentScale = (2 / 3) * r * r * r * sinHalf * sinHalf * sinHalf;
-      const segMomentX = segArea * s.cx + momentScale * Math.cos(mid);
-      const segMomentY = segArea * s.cy + momentScale * Math.sin(mid);
+      const segMomentX = segArea * (s.cx - ox) + momentScale * Math.cos(mid);
+      const segMomentY = segArea * (s.cy - oy) + momentScale * Math.sin(mid);
       cxNum += 6 * segMomentX;
       cyNum += 6 * segMomentY;
     }
@@ -507,8 +511,8 @@ function computeExactLoopMetrics(segs: readonly CanonicalSeg[]): {
 
   const signedArea = 0.5 * area2;
   const denom = 6 * signedArea;
-  const cx = Math.abs(denom) > 1e-12 ? cxNum / denom : 0;
-  const cy = Math.abs(denom) > 1e-12 ? cyNum / denom : 0;
+  const cx = Math.abs(denom) > 1e-12 ? ox + cxNum / denom : ox;
+  const cy = Math.abs(denom) > 1e-12 ? oy + cyNum / denom : oy;
   return { signedArea, perimeter, centroid: [cx, cy] };
 }
 

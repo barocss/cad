@@ -2,6 +2,7 @@
 // path's start, square to it, and is carried along with a rotation-minimising frame (double reflection),
 // so it does not twist about the path; the ends are capped flat. Holes in the profile run through as
 // bores (a tube). Built as one closed mesh, sampled every so often along the path and round each loop.
+import { assertNoSelfIntersectingRailPoints } from './rail-validation-internal.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -307,6 +308,7 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
   if (!(length > 1e-9)) throw new RangeError('the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
+  assertNoSelfIntersectingRailPoints(probe, 'sweep path', isClosed);
   const N = req.samples ?? Math.max(32, Math.min(512, Math.ceil(length / Math.max(size / 3, length / 512))));
   const corners = findCornerKnots(req.path, t0, t1);
   if (corners.length > 0) {
