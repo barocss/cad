@@ -38,3 +38,6 @@ export {
 export * from './sketch/mirror';
 export * from './sketch/project3d';
 export * from './sketch/clipboard';
+export * from './sketch/circularPattern';
+export * from './sketch/parametricConstraints';
+export * from './sketch/masterSketch';

@@ -18,6 +18,7 @@ import {
   type StepNamedCoordinateSystemReport,
 } from './step-ucs.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
+import { healBrep, type HealBrepOptions, type HealBrepResult } from '../brep/brep-heal.js';
 // STEP (ISO 10303-21) import of B-rep solids into the shared B-rep, where every face is a bounded
 // NURBS patch without seams and every edge has two vertices.
 //
@@ -1172,6 +1173,8 @@ export interface StepImportOptions {
   readonly maxBytes?: number;
   /** Maximum Part 21 entity instances accepted (default: 2,000,000 — room for a 32 MiB B-rep file, D49, #30836). */
   readonly maxEntities?: number;
+  /** Optional automated B-Rep healing & analytic surface simplification pass on import (#3494). */
+  readonly autoHeal?: boolean | HealBrepOptions;
 }
 // The importer's own ceilings must never be stricter than the part layer's owner caps (CadPartLimits, D49): a mesh
 // file reads up to `stepTessellatedBytes` (128 MiB), a B-rep file up to `stepBytes` (32 MiB) of ~17+ byte entities.
@@ -1248,6 +1251,7 @@ export function importStepWithReport(
   readonly pmiReport: StepPmiInspectionReport;
   readonly semanticPmi: StepSemanticPmiReport;
   readonly validation: StepImportValidationReport;
+  readonly healReport: HealBrepResult | null;
 } {
   const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
   const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
@@ -1371,15 +1375,19 @@ export function importStepWithReport(
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  const checkReport = checkBrep(brep);
-  const failingEdgeIndices = extractFailingEdgeIndices(brep, checkReport, 8);
+  const healReport: HealBrepResult | null = options.autoHeal
+    ? healBrep(brep, options.autoHeal === true ? {} : options.autoHeal)
+    : null;
+  const finalBrep = healReport ? healReport.brep : brep;
+  const checkReport = healReport ? healReport.checkReport : checkBrep(finalBrep);
+  const failingEdgeIndices = extractFailingEdgeIndices(finalBrep, checkReport, 8);
   const validation: StepImportValidationReport = {
     valid: checkReport.valid,
     issues: checkReport.issues,
     failingEdgeIndices,
-    diagnostic: buildStepBrepCheckDiagnostic(brep, checkReport),
+    diagnostic: buildStepBrepCheckDiagnostic(finalBrep, checkReport),
   };
-  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi, validation };
+  return { brep: finalBrep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi, validation, healReport };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */

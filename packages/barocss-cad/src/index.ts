@@ -577,6 +577,21 @@ export {
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
 } from './brep/boundary-fill.js';
 export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew-solid.js';
+export {
+  classifyNurbsAnalyticSurface,
+  simplifyAnalyticFaces,
+  inspectBrepHealth,
+  healBrep,
+  type AnalyticSimplificationOptions,
+  type AnalyticSurfaceFit,
+  type SplitCylinderPair,
+  type SimplifyAnalyticFacesResult,
+  type BrepHealthSummary,
+  type HealBrepOptions,
+  type StitchedEdgePair,
+  type MergedVertexRecord,
+  type HealBrepResult,
+} from './brep/brep-heal.js';
 export { CadNurbsLimits, CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
 export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lineCurve, mergeBreps, nurbsOf, BrepError } from './brep/brep-core.js';
 export type { BrepErrorReason } from './brep/brep-core.js';
@@ -1841,6 +1856,28 @@ export {
   type CurvedRevolveOptions,
   type CurvedRevolveResult,
 } from './features/curved-surface-extrude.js';
+
+export {
+  inspectTolerantBrep,
+  healTolerantBrep,
+  setEntityTolerance,
+  solveUnifiedSSI,
+  solveFacePairSSI,
+  booleanTolerant,
+  type EntityToleranceViolation,
+  type TolerantBrepInspection,
+  type HealTolerantBrepOptions,
+  type TolerantBrepHealResult,
+  type SSISurfacePairKind,
+  type SSIContactType,
+  type UnifiedSSISingularity,
+  type UnifiedSSIBranch,
+  type UnifiedSSIOptions,
+  type UnifiedSSIResult,
+  type TolerantBooleanOptions,
+  type TolerantBooleanStrategy,
+  type TolerantBooleanResult,
+} from './brep/tolerant-ssi-boolean.js';
 
 export {
   analyzeDraftTangentChain,
