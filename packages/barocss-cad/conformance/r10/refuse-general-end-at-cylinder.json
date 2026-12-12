@@ -1,5 +1,6 @@
 {
   "id": "r10-refuse-general-end-at-cylinder",
+  "supersededBy": "R10.4+",
   "step": "R10",
   "decisions": [
     "D94"

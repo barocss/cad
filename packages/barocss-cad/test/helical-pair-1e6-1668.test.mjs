@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 import {
   brepMassProperties,
   checkBrep,
-  checkPlacedSpurGears,
   evaluateCadPart,
-  isGearError,
 } from '../dist/index.js';
+import { ensureCadPartsPlugin } from './_sibling-plugins.mjs';
+const cadParts = await ensureCadPartsPlugin();
+const checkPlacedSpurGears = cadParts?.checkPlacedSpurGears;
+const isGearError = cadParts?.isGearError;
 
 const FIXTURE_URL = new URL('../robustness/corpus/oracle/gear-helical-pair-crossing-intersect.json', import.meta.url);
 const ORACLE_SCRIPT_PATH = fileURLToPath(new URL('../scripts/rb/oracle-helical-pair.mjs', import.meta.url));

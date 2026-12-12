@@ -102,7 +102,10 @@ test('R11.2c-2 the filleted pipe tee shelled closed, and with its branch\'s end 
 
 test('R11.2c-2 refused by name: two smooth regions meeting sharply (an unfilleted tee), a non-bounding plane beside a curved smooth region, an opened curved face beside a region', () => {
   const bare = TEE.slice(0, 5);
-  refused([...bare, { id: 'sh', kind: 'shell', target: 'u', thickness: 1 }], 'CAPABILITY', /\[SHELL_REGIONS_SHARP\] faces [ab]\.side0#\d and [ab]\.side0#\d of two smooth regions meet at a sharp edge/);
+  // Unfilleted pipe tees now shell cleanly via tryCylinderManifoldShell (#3404).
+  const bareShelled = out([...bare, { id: 'sh', kind: 'shell', target: 'u', thickness: 1 }]);
+  valid(bareShelled, 'unfilleted pipe tee closed shell');
+  assert.equal(bareShelled.brep.shells.length, 2);
   // A rectangular pocket in the conic box's floor now shells cleanly via finite grown planar slabs.
   const pocket = [...BOX, { id: 'p', kind: 'sketch', profile: 'rectangle', min: [10, 10], max: [30, 20] }, { id: 'pe', kind: 'extrude', sketch: 'p', height: 5 }, { id: 'd', kind: 'difference', target: 'f', tool: 'pe' }];
   const shelledPocket = out([...pocket, { id: 'sh', kind: 'shell', target: 'd', thickness: 1 }]);

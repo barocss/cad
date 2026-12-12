@@ -1129,6 +1129,21 @@ export {
 } from './features/direct-modeling.js';
 
 export {
+  analyzeSurfaceCurvature,
+  checkEdgeContinuity,
+  type SurfaceDiagnosticsKind,
+  type SurfaceCurvatureAnalysisOptions,
+  type SurfaceCurvatureSample,
+  type SurfaceCurvatureCombSample,
+  type SurfaceCurvatureAnalysisResult,
+  type EdgeContinuityLevel,
+  type EdgeContinuityCheckOptions,
+  type EdgeContinuityFaceRef,
+  type EdgeContinuitySample,
+  type EdgeContinuityCheckResult,
+} from './analysis/surface-diagnostics.js';
+
+export {
   analyzeCurveContinuity,
   matchCurveContinuity,
   analyzeSurfaceContinuity,
