@@ -146,7 +146,7 @@ function validateConicRho(rho: number): void {
     };
     throw new BrepError(
       'INPUT',
-      `PARAMETER: [INVALID_CONIC_RHO] conic rho must lie in [${CONIC_RHO_MIN}, ${CONIC_RHO_MAX}] (got ${rho})`,
+      `PARAMETER: [INVALID_INPUT] conic rho must lie in [${CONIC_RHO_MIN}, ${CONIC_RHO_MAX}] (got ${rho})`,
       undefined,
       undefined,
       diag,
