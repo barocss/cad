@@ -2079,3 +2079,31 @@ export {
   type MatchSurfaceContinuityOptions,
   type MatchSurfaceContinuityResult,
 } from "./features/surface-repair-match.js";
+
+export {
+  createSharedGeometryArena,
+  allocateArenaFaceTessellation,
+  createCowBrepSnapshot,
+  commitCowBrepDelta,
+  materializeBrepFromCow,
+  createCowRollmarkTimeline,
+  commitRollmark,
+  undoRollmark,
+  redoRollmark,
+  scrubToRollmark,
+  diffRollmarks,
+  measureCowMemoryProfile,
+  exportArenaTransferDescriptor,
+  attachSharedGeometryArena,
+} from './brep/cow-brep-rollmark.js';
+export type {
+  CowFaceTessellationHandle,
+  CowSharedGeometryArena,
+  CowSharedGeometryArenaTransferDescriptor,
+  CowBrepSnapshot,
+  CowBrepDelta,
+  CowRollmark,
+  CowRollmarkTimeline,
+  CowRollmarkDiff,
+  CowMemoryProfile,
+} from './brep/cow-brep-rollmark.js';
