@@ -2026,3 +2026,14 @@ export {
   type WatertightVerificationReport,
   type WatertightCoTessellationResult,
 } from './brep/watertight-cotessellation.js';
+
+export {
+  createNSidedFillPatch,
+  sewNSidedFillIntoSolid,
+  type NSidedFillContinuity,
+  type NSidedBoundaryEdgeInput,
+  type NSidedFillPatchRequest,
+  type NSidedFillPatchResult,
+  type SewNSidedFillRequest,
+  type SewNSidedFillResult,
+} from './features/nsided-fill-patch.js';
