@@ -2007,3 +2007,14 @@ export {
   type PointInMeshSoSResult,
   type PointVsPlaneAdaptiveResult,
 } from './exact-proof/adaptive-predicates-sos.js';
+
+export {
+  createNSidedFillPatch,
+  sewNSidedFillIntoSolid,
+  type NSidedFillContinuity,
+  type NSidedBoundaryEdgeInput,
+  type NSidedFillPatchRequest,
+  type NSidedFillPatchResult,
+  type SewNSidedFillRequest,
+  type SewNSidedFillResult,
+} from './features/nsided-fill-patch.js';
