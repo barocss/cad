@@ -236,6 +236,15 @@ export {
 } from './engine/planeRepair';
 
 export {
+  captureFeatureReferenceBinding,
+  healFeatureTreeReferences,
+  acceptSemanticHealItem,
+  type FeatureReferenceBinding,
+  type FeatureReferenceHealItem,
+  type FeatureTreeTnpHealReport,
+} from './engine/semanticTnpHeal';
+
+export {
   migrateLegacyConfigurations,
   validateConfigurationTable,
   resolveConfigurationRow,

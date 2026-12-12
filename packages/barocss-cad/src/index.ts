@@ -599,6 +599,19 @@ export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdg
 export { analyticPlane, analyticCylinder, analyticCone, analyticSphere, analyticTorus, analyticOfFace, flipAnalyticDescriptor, transformAnalyticDescriptor, validateAnalyticDescriptor } from './brep/analytic-descriptor.js';
 export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, attachSketchSegmentLineage, LINEAGE_PART_FEATURE_KINDS, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage, captureEntitySignature, resolveEntityV3, compactLineageTable, buildMergeAliasTable, resolveFaceAlias, resolveEdgeAlias, resolveMergedEntityAlias, formatSplitQualifiedFaceId, qualifySplitFaceNeighborhoods, disambiguateSplitByNeighborhood } from './brep/brep-lineage.js';
 export type { BrepFaceSignature, BrepEdgeSignature, BrepVertexSignature, BrepEntitySignature, TnpV3Candidate, TnpV3Resolution, TnpV3ResolveOptions, BrepMergeAliasTable, SplitFaceNeighborhood, SplitNeighborhoodDisambiguation } from './brep/brep-lineage.js';
+export {
+  captureSemanticEntitySignature,
+  healBrokenSemanticReference,
+  healBrokenSemanticReferencesBatch,
+  type SemanticTnpEntityKind,
+  type SemanticTnpHealStatus,
+  type SemanticEntityInvariantSignature,
+  type SemanticTnpScoreBreakdown,
+  type SemanticTnpRebindCandidate,
+  type SemanticTnpHealOptions,
+  type SemanticTnpHealReceipt,
+  type SemanticTnpBatchHealResult,
+} from './brep/semantic-tnp-heal.js';
 export { measureBrepEdgeContinuity } from './brep/edge-continuity.js';
 export type { BrepEdgeContinuityRefusal, BrepEdgeContinuityResult, BrepEdgeCurvatureResult, BrepEdgeContinuityOptions } from './brep/edge-continuity.js';
 export { BrepEditor, BrepEulerError } from './brep/brep-euler.js';
@@ -1912,3 +1925,38 @@ export {
   type PreFilletedWallDraftOptions,
   type PreFilletedWallDraftResult,
 } from './features/general-draft-engine.js';
+
+export {
+  computeTwistFreeSync,
+  productionLoftSolid,
+  productionSweepSolid,
+  type LoftEndContinuityKind,
+  type ProductionLoftEndCondition,
+  type ProductionLoftSectionInput,
+  type LoftVertexSyncPin,
+  type TwistSyncOptions,
+  type TwistSyncSectionSummary,
+  type LoftSelfIntersectionDiagnostic,
+  type TwistAndSelfIntersectionReport,
+  type ProductionLoftOptions,
+  type ProductionLoftResult,
+  type ProductionSweepOptions,
+  type ProductionSweepResult,
+} from './features/production-loft-sweep.js';
+
+export {
+  imprintCurvesOnFace,
+  imprintCurvesOnFaces,
+  imprintContactFootprint,
+  type ImprintProjectionMode,
+  type ImprintRegionPurpose,
+  type ImprintRegionRole,
+  type ImprintFaceOptions,
+  type ImprintSubFaceRecord,
+  type ImprintFaceResult,
+  type ImprintMultiFaceOptions,
+  type ImprintMultiFaceResult,
+  type ImprintContactFootprintOptions,
+  type ImprintContactPairRecord,
+  type ImprintContactFootprintResult,
+} from './features/face-imprint.js';

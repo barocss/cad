@@ -1,0 +1,737 @@
+import { cross, dist, dot, len, sub, unit } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
+import type { Point } from '../types.js';
+import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
+
+export type SemanticTnpEntityKind = 'face' | 'edge';
+
+export type SemanticTnpHealStatus =
+  | 'exact-match'
+  | 'auto-healed'
+  | 'needs-review'
+  | 'unrecoverable';
+
+export interface SemanticEntityInvariantSignature {
+  readonly kind: SemanticTnpEntityKind;
+  readonly entityId: string;
+  readonly entityName?: string;
+  readonly centroid: Point;
+  readonly relativeCentroid: Point;
+  readonly normalOrAxis?: Point;
+  readonly surfaceKind: string;
+  readonly areaOrLengthMM: number;
+  readonly radiusMM?: number;
+  readonly outward?: 1 | -1;
+  readonly neighborKinds: readonly string[];
+  readonly neighborNormals: readonly Point[];
+  readonly adjacentEntityIds: readonly string[];
+}
+
+export interface SemanticTnpScoreBreakdown {
+  readonly centroidProximity: number;
+  readonly normalAxisAlignment: number;
+  readonly surfaceTypeMatch: number;
+  readonly areaRadiusRatio: number;
+  readonly neighborSignature: number;
+  readonly totalScore: number;
+}
+
+export interface SemanticTnpRebindCandidate {
+  readonly entityId: string;
+  readonly entityName?: string;
+  readonly score: number;
+  readonly breakdown: SemanticTnpScoreBreakdown;
+  readonly centroidDistanceMM: number;
+}
+
+export interface SemanticTnpHealOptions {
+  readonly autoAcceptConfidence?: number;
+  readonly reviewConfidence?: number;
+  readonly minMargin?: number;
+  readonly maxCandidates?: number;
+  readonly scaleMM?: number;
+}
+
+export interface SemanticTnpHealReceipt {
+  readonly originalRef: string;
+  readonly kind: SemanticTnpEntityKind;
+  readonly status: SemanticTnpHealStatus;
+  readonly reboundEntityId: string | null;
+  readonly reboundEntityName: string | null;
+  readonly confidence: number;
+  readonly margin: number;
+  readonly topCandidates: readonly SemanticTnpRebindCandidate[];
+  readonly diagnostic: KernelDiagnostic;
+}
+
+export interface SemanticTnpBatchHealResult {
+  readonly receipts: readonly SemanticTnpHealReceipt[];
+  readonly diagnostics: readonly KernelDiagnostic[];
+  readonly summary: {
+    readonly total: number;
+    readonly exactMatch: number;
+    readonly autoHealed: number;
+    readonly needsReview: number;
+    readonly unrecoverable: number;
+  };
+}
+
+interface BrepTopologyIndex {
+  readonly min: Point;
+  readonly max: Point;
+  readonly diagonalMM: number;
+  readonly loopById: ReadonlyMap<string, BrepLoop>;
+  readonly coedgeById: ReadonlyMap<string, BrepCoedge>;
+  readonly edgeById: ReadonlyMap<string, BrepEdge>;
+  readonly faceById: ReadonlyMap<string, BrepFace>;
+  readonly edgeToFaceIds: ReadonlyMap<string, readonly string[]>;
+  readonly faceAdjacency: ReadonlyMap<string, readonly string[]>;
+}
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+function safeUnitPoint(v: Point): Point | undefined {
+  const length = len(v);
+  if (!Number.isFinite(length) || length <= 1e-12) return undefined;
+  return unit(v);
+}
+
+function buildBrepTopologyIndex(brep: Brep): BrepTopologyIndex {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < brep.vertices.length; i++) {
+    const p = brep.vertices[i].point;
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[2] < minZ) minZ = p[2];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
+    if (p[2] > maxZ) maxZ = p[2];
+  }
+  const min: Point = Number.isFinite(minX) ? [minX, minY, minZ] : [0, 0, 0];
+  const max: Point = Number.isFinite(maxX) ? [maxX, maxY, maxZ] : [1, 1, 1];
+  const diagonalMM = Math.max(dist(min, max), 1e-3);
+
+  const loopById = new Map<string, BrepLoop>();
+  for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
+  const coedgeById = new Map<string, BrepCoedge>();
+  for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
+  const edgeById = new Map<string, BrepEdge>();
+  for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
+  const faceById = new Map<string, BrepFace>();
+  for (let i = 0; i < brep.faces.length; i++) faceById.set(brep.faces[i].id, brep.faces[i]);
+
+  const edgeToFaceSet = new Map<string, Set<string>>();
+  for (let i = 0; i < brep.coedges.length; i++) {
+    const coedge = brep.coedges[i];
+    const loop = loopById.get(coedge.loop);
+    if (!loop) continue;
+    let set = edgeToFaceSet.get(coedge.edge);
+    if (!set) {
+      set = new Set<string>();
+      edgeToFaceSet.set(coedge.edge, set);
+    }
+    set.add(loop.face);
+  }
+
+  const edgeToFaceIds = new Map<string, readonly string[]>();
+  const faceAdjSets = new Map<string, Set<string>>();
+  for (let i = 0; i < brep.faces.length; i++) faceAdjSets.set(brep.faces[i].id, new Set<string>());
+
+  for (const [edgeId, faceSet] of edgeToFaceSet.entries()) {
+    const list = Array.from(faceSet);
+    edgeToFaceIds.set(edgeId, list);
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        faceAdjSets.get(list[i])?.add(list[j]);
+        faceAdjSets.get(list[j])?.add(list[i]);
+      }
+    }
+  }
+
+  const faceAdjacency = new Map<string, readonly string[]>();
+  for (const [fid, adjSet] of faceAdjSets.entries()) {
+    faceAdjacency.set(fid, Array.from(adjSet));
+  }
+
+  return {
+    min,
+    max,
+    diagonalMM,
+    loopById,
+    coedgeById,
+    edgeById,
+    faceById,
+    edgeToFaceIds,
+    faceAdjacency,
+  };
+}
+
+function normalizePointToBox(p: Point, min: Point, max: Point): Point {
+  const dx = Math.max(max[0] - min[0], 1e-6);
+  const dy = Math.max(max[1] - min[1], 1e-6);
+  const dz = Math.max(max[2] - min[2], 1e-6);
+  return [(p[0] - min[0]) / dx, (p[1] - min[1]) / dy, (p[2] - min[2]) / dz];
+}
+
+function estimateEdgeLengthMM(edge: BrepEdge): number {
+  const [t0, t1] = curveDomain(edge.curve);
+  const steps = 8;
+  let total = 0;
+  let prev = evaluateCurve(edge.curve, t0);
+  for (let i = 1; i <= steps; i++) {
+    const t = t0 + ((t1 - t0) * i) / steps;
+    const curr = evaluateCurve(edge.curve, t);
+    total += dist(prev, curr);
+    prev = curr;
+  }
+  return total;
+}
+
+function estimateFaceAreaAndCentroid(
+  face: BrepFace,
+  index: BrepTopologyIndex,
+): { readonly centroid: Point; readonly areaMM2: number } {
+  const polygon: Point[] = [];
+  if (face.loops.length > 0) {
+    const outer = index.loopById.get(face.loops[0]);
+    if (outer) {
+      for (let ci = 0; ci < outer.coedges.length; ci++) {
+        const coedge = index.coedgeById.get(outer.coedges[ci]);
+        if (!coedge) continue;
+        const edge = index.edgeById.get(coedge.edge);
+        if (!edge) continue;
+        const [t0, t1] = curveDomain(edge.curve);
+        const startT = coedge.sense === 'forward' ? t0 : t1;
+        const midT = 0.5 * (t0 + t1);
+        polygon.push(evaluateCurve(edge.curve, startT));
+        polygon.push(evaluateCurve(edge.curve, midT));
+      }
+    }
+  }
+  let areaMM2 = 0;
+  if (polygon.length >= 3) {
+    const anchor = polygon[0];
+    for (let i = 1; i < polygon.length - 1; i++) {
+      areaMM2 += 0.5 * len(cross(sub(polygon[i], anchor), sub(polygon[i + 1], anchor)));
+    }
+  }
+
+  let centroid: Point;
+  if (face.surface.kind === 'facets') {
+    const pos = face.surface.positions;
+    const count = Math.floor(pos.length / 3);
+    if (count > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let i = 0; i < count; i++) {
+        sx += pos[i * 3];
+        sy += pos[i * 3 + 1];
+        sz += pos[i * 3 + 2];
+      }
+      centroid = [sx / count, sy / count, sz / count];
+    } else {
+      centroid = [0, 0, 0];
+    }
+  } else {
+    const dom = surfaceDomain(face.surface);
+    centroid = evaluateSurface(face.surface, 0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]));
+  }
+  return { centroid, areaMM2 };
+}
+
+function descriptorNormalOrAxis(desc: AnalyticSurfaceDescriptor | null | undefined): Point | undefined {
+  if (!desc) return undefined;
+  if (desc.kind === 'plane') return desc.normal;
+  if (desc.kind === 'cylinder' || desc.kind === 'cone' || desc.kind === 'torus') return desc.axis;
+  return undefined;
+}
+
+function descriptorRadius(desc: AnalyticSurfaceDescriptor | null | undefined): number | undefined {
+  if (!desc) return undefined;
+  if (desc.kind === 'cylinder' || desc.kind === 'cone' || desc.kind === 'sphere') return desc.radius;
+  if (desc.kind === 'torus') return desc.minorRadius;
+  return undefined;
+}
+
+function descriptorOutward(desc: AnalyticSurfaceDescriptor | null | undefined): (1 | -1) | undefined {
+  if (!desc || desc.kind === 'plane') return undefined;
+  return desc.outward;
+}
+
+function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
+  const desc = analyticOfFace(face);
+  const { centroid, areaMM2 } = estimateFaceAreaAndCentroid(face, index);
+  const relativeCentroid = normalizePointToBox(centroid, index.min, index.max);
+  const surfaceKind = desc ? desc.kind : (face.surface.kind === 'facets' ? 'facet' : 'nurbs');
+  const normalOrAxis = descriptorNormalOrAxis(desc);
+  const radiusMM = descriptorRadius(desc);
+  const outward = descriptorOutward(desc);
+
+  const adjIds = index.faceAdjacency.get(face.id) ?? [];
+  const neighborKinds: string[] = [];
+  const neighborNormals: Point[] = [];
+  for (let i = 0; i < adjIds.length; i++) {
+    const neighbor = index.faceById.get(adjIds[i]);
+    if (!neighbor) continue;
+    const nd = analyticOfFace(neighbor);
+    neighborKinds.push(nd ? nd.kind : (neighbor.surface.kind === 'facets' ? 'facet' : 'nurbs'));
+    const nn = descriptorNormalOrAxis(nd);
+    if (nn) neighborNormals.push(nn);
+  }
+  neighborKinds.sort();
+
+  return {
+    kind: 'face',
+    entityId: face.id,
+    entityName: face.name,
+    centroid,
+    relativeCentroid,
+    normalOrAxis,
+    surfaceKind,
+    areaOrLengthMM: areaMM2,
+    radiusMM,
+    outward,
+    neighborKinds,
+    neighborNormals,
+    adjacentEntityIds: adjIds,
+  };
+}
+
+function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
+  const [t0, t1] = curveDomain(edge.curve);
+  const p0 = evaluateCurve(edge.curve, t0);
+  const pMid = evaluateCurve(edge.curve, 0.5 * (t0 + t1));
+  const p1 = evaluateCurve(edge.curve, t1);
+  const lengthMM = estimateEdgeLengthMM(edge);
+  const chordDir = safeUnitPoint(sub(p1, p0));
+  const surfaceKind = edge.curve.degree === 1 ? 'line' : 'curve';
+
+  const adjFaceIds = index.edgeToFaceIds.get(edge.id) ?? [];
+  const neighborKinds: string[] = [];
+  const neighborNormals: Point[] = [];
+  for (let i = 0; i < adjFaceIds.length; i++) {
+    const nf = index.faceById.get(adjFaceIds[i]);
+    if (!nf) continue;
+    const nd = analyticOfFace(nf);
+    neighborKinds.push(nd ? nd.kind : (nf.surface.kind === 'facets' ? 'facet' : 'nurbs'));
+    const nn = descriptorNormalOrAxis(nd);
+    if (nn) neighborNormals.push(nn);
+  }
+  neighborKinds.sort();
+
+  return {
+    kind: 'edge',
+    entityId: edge.id,
+    entityName: edge.name,
+    centroid: pMid,
+    relativeCentroid: normalizePointToBox(pMid, index.min, index.max),
+    normalOrAxis: chordDir,
+    surfaceKind,
+    areaOrLengthMM: lengthMM,
+    neighborKinds,
+    neighborNormals,
+    adjacentEntityIds: adjFaceIds,
+  };
+}
+
+/**
+ * Captures a geometric-invariant signature for a B-Rep face or edge (centroid, normalized centroid,
+ * normal/axis, analytic surface kind, area/length, radius, and neighbor surface/normal multiset).
+ */
+export function captureSemanticEntitySignature(
+  brep: Brep,
+  kind: SemanticTnpEntityKind,
+  entityRef: string,
+): SemanticEntityInvariantSignature | null {
+  const index = buildBrepTopologyIndex(brep);
+  if (kind === 'face') {
+    for (let i = 0; i < brep.faces.length; i++) {
+      const f = brep.faces[i];
+      if (f.id === entityRef || f.name === entityRef) {
+        return captureFaceSignatureFromIndex(f, index);
+      }
+    }
+    return null;
+  }
+  for (let i = 0; i < brep.edges.length; i++) {
+    const e = brep.edges[i];
+    if (e.id === entityRef || e.name === entityRef) {
+      return captureEdgeSignatureFromIndex(e, index);
+    }
+  }
+  return null;
+}
+
+function multisetJaccard(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 && b.length === 0) return 1;
+  if (a.length === 0 || b.length === 0) return 0;
+  const countsA = new Map<string, number>();
+  for (let i = 0; i < a.length; i++) countsA.set(a[i], (countsA.get(a[i]) ?? 0) + 1);
+  const countsB = new Map<string, number>();
+  for (let i = 0; i < b.length; i++) countsB.set(b[i], (countsB.get(b[i]) ?? 0) + 1);
+
+  const keys = new Set<string>([...countsA.keys(), ...countsB.keys()]);
+  let intersection = 0;
+  let union = 0;
+  for (const k of keys) {
+    const ca = countsA.get(k) ?? 0;
+    const cb = countsB.get(k) ?? 0;
+    intersection += Math.min(ca, cb);
+    union += Math.max(ca, cb);
+  }
+  return union > 0 ? intersection / union : 1;
+}
+
+function neighborNormalSimilarity(a: readonly Point[], b: readonly Point[]): number {
+  if (a.length === 0 && b.length === 0) return 1;
+  if (a.length === 0 || b.length === 0) return 0.5;
+  let sumA = 0;
+  for (let i = 0; i < a.length; i++) {
+    let best = 0;
+    for (let j = 0; j < b.length; j++) {
+      const sim = 0.5 * (dot(a[i], b[j]) + 1);
+      if (sim > best) best = sim;
+    }
+    sumA += best;
+  }
+  return sumA / a.length;
+}
+
+function ratioSimilarity(a: number, b: number): number {
+  const maxVal = Math.max(a, b);
+  if (maxVal <= 1e-9) return 1;
+  return clamp01(Math.min(a, b) / maxVal);
+}
+
+function scoreSemanticCandidate(
+  expected: SemanticEntityInvariantSignature,
+  candidate: SemanticEntityInvariantSignature,
+  scaleMM: number,
+): SemanticTnpRebindCandidate {
+  const centroidDistanceMM = dist(expected.centroid, candidate.centroid);
+  const metricProx = Math.exp(-centroidDistanceMM / Math.max(scaleMM, 1e-3));
+  const relDist = dist(expected.relativeCentroid, candidate.relativeCentroid);
+  const relProx = Math.exp(-relDist * 3.0);
+  const centroidProximity = 0.55 * relProx + 0.45 * metricProx;
+
+  let normalAxisAlignment = 0.5;
+  if (expected.normalOrAxis && candidate.normalOrAxis) {
+    const d = dot(expected.normalOrAxis, candidate.normalOrAxis);
+    // Planes carry signed outward normals; edges & cylinder axes are orientation-invariant on sign.
+    normalAxisAlignment = expected.kind === 'face' && expected.surfaceKind === 'plane'
+      ? clamp01(0.5 * (d + 1))
+      : clamp01(Math.abs(d));
+  }
+
+  let surfaceTypeMatch = expected.surfaceKind === candidate.surfaceKind ? 1.0 : 0.0;
+  if (surfaceTypeMatch === 1.0 && expected.outward !== undefined && candidate.outward !== undefined && expected.outward !== candidate.outward) {
+    surfaceTypeMatch = 0.25;
+  }
+
+  const areaLenSim = ratioSimilarity(expected.areaOrLengthMM, candidate.areaOrLengthMM);
+  let areaRadiusRatio = areaLenSim;
+  if (expected.radiusMM !== undefined && candidate.radiusMM !== undefined) {
+    const radSim = ratioSimilarity(expected.radiusMM, candidate.radiusMM);
+    areaRadiusRatio = 0.35 * areaLenSim + 0.65 * radSim;
+  } else if (expected.radiusMM !== undefined || candidate.radiusMM !== undefined) {
+    areaRadiusRatio = 0.4 * areaLenSim;
+  }
+
+  const kindJaccard = multisetJaccard(expected.neighborKinds, candidate.neighborKinds);
+  const normSim = neighborNormalSimilarity(expected.neighborNormals, candidate.neighborNormals);
+  const neighborSignature = 0.5 * kindJaccard + 0.5 * normSim;
+
+  const totalScore = clamp01(
+    0.26 * centroidProximity +
+    0.26 * normalAxisAlignment +
+    0.20 * surfaceTypeMatch +
+    0.14 * areaRadiusRatio +
+    0.14 * neighborSignature,
+  );
+
+  return {
+    entityId: candidate.entityId,
+    entityName: candidate.entityName,
+    score: totalScore,
+    breakdown: {
+      centroidProximity,
+      normalAxisAlignment,
+      surfaceTypeMatch,
+      areaRadiusRatio,
+      neighborSignature,
+      totalScore,
+    },
+    centroidDistanceMM,
+  };
+}
+
+function buildHealingDiagnostic(
+  originalRef: string,
+  kind: SemanticTnpEntityKind,
+  status: SemanticTnpHealStatus,
+  reboundEntityId: string | null,
+  reboundEntityName: string | null,
+  confidence: number,
+  margin: number,
+  autoAcceptConfidence: number,
+  location: Point,
+  topCandidates: readonly SemanticTnpRebindCandidate[],
+): KernelDiagnostic {
+  const diagnosticCode =
+    status === 'exact-match'
+      ? 'TNP_REF_EXACT'
+      : status === 'auto-healed'
+        ? 'TNP_REF_AUTO_HEALED'
+        : status === 'needs-review'
+          ? 'TNP_REF_NEEDS_REVIEW'
+          : 'TNP_REF_UNRECOVERABLE';
+
+  const recoveryHint =
+    status === 'exact-match'
+      ? `Reference '${originalRef}' matched existing ${kind} directly.`
+      : status === 'auto-healed'
+        ? `Auto-healed broken ${kind} reference '${originalRef}' to '${reboundEntityName ?? reboundEntityId}' (confidence ${(confidence * 100).toFixed(1)}%). Review or accept in 1 click.`
+        : status === 'needs-review'
+          ? `Broken ${kind} reference '${originalRef}' has candidate '${reboundEntityName ?? reboundEntityId}' (confidence ${(confidence * 100).toFixed(1)}%, margin ${(margin * 100).toFixed(1)}%). Confirm or re-pick in Studio.`
+          : `Could not recover broken ${kind} reference '${originalRef}' above minimum geometric confidence. Re-select target ${kind} manually.`;
+
+  const entityIds = reboundEntityId ? [originalRef, reboundEntityId] : [originalRef];
+  return {
+    diagnosticCode,
+    entityIds,
+    measured: Number(confidence.toFixed(6)),
+    limit: autoAcceptConfidence,
+    unit: 'ratio',
+    location: [location[0], location[1], location[2]],
+    recoveryHint,
+    context: {
+      tnpHeal: {
+        originalRef,
+        kind,
+        status,
+        reboundEntityId,
+        reboundEntityName,
+        confidence,
+        margin,
+        candidateCount: topCandidates.length,
+        topBreakdown: topCandidates[0]?.breakdown ?? null,
+      },
+    },
+  };
+}
+
+function healSingleReferenceWithIndex(
+  brep: Brep,
+  index: BrepTopologyIndex,
+  signature: SemanticEntityInvariantSignature,
+  options: SemanticTnpHealOptions,
+  reservedIds?: ReadonlySet<string>,
+): SemanticTnpHealReceipt {
+  const autoAcceptConfidence = options.autoAcceptConfidence ?? 0.80;
+  const reviewConfidence = options.reviewConfidence ?? 0.50;
+  const minMargin = options.minMargin ?? 0.06;
+  const maxCandidates = options.maxCandidates ?? 3;
+  const scaleMM = options.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
+  const originalRef = signature.entityName ?? signature.entityId;
+
+  // 1. Check exact ID/name match first
+  if (signature.kind === 'face') {
+    for (let i = 0; i < brep.faces.length; i++) {
+      const f = brep.faces[i];
+      if (f.id === signature.entityId || (signature.entityName && f.name === signature.entityName)) {
+        const candSig = captureFaceSignatureFromIndex(f, index);
+        const scored = scoreSemanticCandidate(signature, candSig, scaleMM);
+        if (scored.score >= reviewConfidence) {
+          const diagnostic = buildHealingDiagnostic(
+            originalRef,
+            'face',
+            'exact-match',
+            f.id,
+            f.name ?? null,
+            scored.score,
+            1.0,
+            autoAcceptConfidence,
+            candSig.centroid,
+            [scored],
+          );
+          return {
+            originalRef,
+            kind: 'face',
+            status: 'exact-match',
+            reboundEntityId: f.id,
+            reboundEntityName: f.name ?? null,
+            confidence: scored.score,
+            margin: 1.0,
+            topCandidates: [scored],
+            diagnostic,
+          };
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < brep.edges.length; i++) {
+      const e = brep.edges[i];
+      if (e.id === signature.entityId || (signature.entityName && e.name === signature.entityName)) {
+        const candSig = captureEdgeSignatureFromIndex(e, index);
+        const scored = scoreSemanticCandidate(signature, candSig, scaleMM);
+        if (scored.score >= reviewConfidence) {
+          const diagnostic = buildHealingDiagnostic(
+            originalRef,
+            'edge',
+            'exact-match',
+            e.id,
+            e.name ?? null,
+            scored.score,
+            1.0,
+            autoAcceptConfidence,
+            candSig.centroid,
+            [scored],
+          );
+          return {
+            originalRef,
+            kind: 'edge',
+            status: 'exact-match',
+            reboundEntityId: e.id,
+            reboundEntityName: e.name ?? null,
+            confidence: scored.score,
+            margin: 1.0,
+            topCandidates: [scored],
+            diagnostic,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Score all geometric candidates
+  const candidates: SemanticTnpRebindCandidate[] = [];
+  if (signature.kind === 'face') {
+    for (let i = 0; i < brep.faces.length; i++) {
+      const f = brep.faces[i];
+      if (reservedIds?.has(f.id)) continue;
+      const candSig = captureFaceSignatureFromIndex(f, index);
+      candidates.push(scoreSemanticCandidate(signature, candSig, scaleMM));
+    }
+  } else {
+    for (let i = 0; i < brep.edges.length; i++) {
+      const e = brep.edges[i];
+      if (reservedIds?.has(e.id)) continue;
+      const candSig = captureEdgeSignatureFromIndex(e, index);
+      candidates.push(scoreSemanticCandidate(signature, candSig, scaleMM));
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.centroidDistanceMM - b.centroidDistanceMM);
+  const topCandidates = candidates.slice(0, maxCandidates);
+  const best = topCandidates[0] ?? null;
+  const second = topCandidates[1] ?? null;
+  const confidence = best ? best.score : 0;
+  const margin = best ? (second ? best.score - second.score : best.score) : 0;
+
+  let status: SemanticTnpHealStatus = 'unrecoverable';
+  if (best && confidence >= autoAcceptConfidence && margin >= minMargin) {
+    status = 'auto-healed';
+  } else if (best && confidence >= reviewConfidence) {
+    status = 'needs-review';
+  }
+
+  const reboundEntityId = status === 'unrecoverable' ? null : best?.entityId ?? null;
+  const reboundEntityName = status === 'unrecoverable' ? null : best?.entityName ?? null;
+  const diagnostic = buildHealingDiagnostic(
+    originalRef,
+    signature.kind,
+    status,
+    reboundEntityId,
+    reboundEntityName,
+    confidence,
+    margin,
+    autoAcceptConfidence,
+    signature.centroid,
+    topCandidates,
+  );
+
+  return {
+    originalRef,
+    kind: signature.kind,
+    status,
+    reboundEntityId,
+    reboundEntityName,
+    confidence,
+    margin,
+    topCandidates,
+    diagnostic,
+  };
+}
+
+/**
+ * Rebinds a single broken downstream face/edge reference onto `targetBrep` using geometric-invariant
+ * scoring (centroid proximity, normal/axis alignment, surface type, area/radius ratio, neighbor signature)
+ * and emits a structured `KernelDiagnostic` healing receipt.
+ */
+export function healBrokenSemanticReference(
+  targetBrep: Brep,
+  signature: SemanticEntityInvariantSignature,
+  options: SemanticTnpHealOptions = {},
+): SemanticTnpHealReceipt {
+  const index = buildBrepTopologyIndex(targetBrep);
+  return healSingleReferenceWithIndex(targetBrep, index, signature, options);
+}
+
+/**
+ * Batch-heals multiple broken downstream face/edge references onto `targetBrep` while preventing
+ * duplicate bindings across distinct references, returning all receipts and `KernelDiagnostic` entries.
+ */
+export function healBrokenSemanticReferencesBatch(
+  targetBrep: Brep,
+  signatures: readonly SemanticEntityInvariantSignature[],
+  options: SemanticTnpHealOptions = {},
+): SemanticTnpBatchHealResult {
+  const index = buildBrepTopologyIndex(targetBrep);
+  const reservedFaceIds = new Set<string>();
+  const reservedEdgeIds = new Set<string>();
+  const receipts: SemanticTnpHealReceipt[] = [];
+  const diagnostics: KernelDiagnostic[] = [];
+
+  let exactMatch = 0;
+  let autoHealed = 0;
+  let needsReview = 0;
+  let unrecoverable = 0;
+
+  for (let i = 0; i < signatures.length; i++) {
+    const sig = signatures[i];
+    const reserved = sig.kind === 'face' ? reservedFaceIds : reservedEdgeIds;
+    const receipt = healSingleReferenceWithIndex(targetBrep, index, sig, options, reserved);
+    if (receipt.reboundEntityId && (receipt.status === 'exact-match' || receipt.status === 'auto-healed')) {
+      reserved.add(receipt.reboundEntityId);
+    }
+    receipts.push(receipt);
+    diagnostics.push(receipt.diagnostic);
+    if (receipt.status === 'exact-match') exactMatch++;
+    else if (receipt.status === 'auto-healed') autoHealed++;
+    else if (receipt.status === 'needs-review') needsReview++;
+    else unrecoverable++;
+  }
+
+  return {
+    receipts,
+    diagnostics,
+    summary: {
+      total: signatures.length,
+      exactMatch,
+      autoHealed,
+      needsReview,
+      unrecoverable,
+    },
+  };
+}
