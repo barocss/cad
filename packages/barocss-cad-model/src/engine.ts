@@ -234,3 +234,12 @@ export {
   type InspectPlaneAttachmentOptions,
   type DetachFixedPlaneResult,
 } from './engine/planeRepair';
+
+export {
+  captureFeatureReferenceBinding,
+  healFeatureTreeReferences,
+  acceptSemanticHealItem,
+  type FeatureReferenceBinding,
+  type FeatureReferenceHealItem,
+  type FeatureTreeTnpHealReport,
+} from './engine/semanticTnpHeal';
