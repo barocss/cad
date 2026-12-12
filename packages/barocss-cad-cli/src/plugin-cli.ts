@@ -528,8 +528,9 @@ function resolveCadPackagePaths(pluginDir: string): {
   readonly cadMainUrl: string;
   readonly cadPluginUrl: string;
 } {
-  // 1. Check built workspace dist/ walking up from module location, pluginDir, and process.cwd()
+  // 1. Check built workspace dist/ walking up from CLI root, module location, pluginDir, and process.cwd()
   const roots = [
+    ...(process.env.BAROCSS_CAD_CLI_ROOT ? [process.env.BAROCSS_CAD_CLI_ROOT] : []),
     dirname(new URL(import.meta.url).pathname),
     process.cwd(),
     pluginDir,

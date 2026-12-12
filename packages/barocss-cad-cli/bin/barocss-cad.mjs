@@ -5,6 +5,9 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
+if (!process.env.BAROCSS_CAD_CLI_ROOT) {
+  process.env.BAROCSS_CAD_CLI_ROOT = root;
+}
 const distCli = join(root, 'dist/cli.mjs');
 const srcBin = join(root, 'src/bin.ts');
 

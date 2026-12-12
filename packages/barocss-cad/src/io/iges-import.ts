@@ -4,7 +4,7 @@ import { validateCurve, validateSurface, curveDomain, surfaceDomain } from '../c
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
-import { KernelError } from '../core/barocss-error.js';
+import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 
 export const IGESImportDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', IDENTITY: 'IDENTITY', FILE: 'FILE', RECORD: 'RECORD', GLOBAL: 'GLOBAL',
@@ -14,8 +14,13 @@ export const IGESImportDiagnosticCode = Object.freeze({
 export type IGESImportDiagnosticCode = typeof IGESImportDiagnosticCode[keyof typeof IGESImportDiagnosticCode];
 export class IGESImportError extends KernelError {
   readonly code: IGESImportDiagnosticCode;
-  constructor(code: IGESImportDiagnosticCode, detail: string, cause?: unknown) {
-    super(('Native IGES import: ' + detail).slice(0, 1024), cause === undefined ? undefined : { cause });
+  constructor(code: IGESImportDiagnosticCode, detail: string, cause?: unknown, diagnostic?: KernelDiagnostic) {
+    super(
+      ('Native IGES import: ' + detail).slice(0, 1024),
+      diagnostic !== undefined
+        ? { code, details: { source: 'iges-import', diagnostic }, ...(cause === undefined ? {} : { cause }) }
+        : cause === undefined ? undefined : { cause },
+    );
     this.name = 'IGESImportError';
     this.code = code;
   }
@@ -446,6 +451,23 @@ function globalFields(sections: Sections, counts: Counts): GlobalField[] {
     CODE.GLOBAL, 'Declared maximum Cartesian coordinate must fit the native profile');
   return fields;
 }
+function rejectTrimmedSurfaceDirectory(sections: Sections): void {
+  for (let index = 0; index < sections.D.length; index += 2) {
+    const rawType = Number.parseInt(sections.D[index].body.slice(0, 8).trim(), 10);
+    if (rawType === 142 || rawType === 144) {
+      throw new IGESImportError(
+        CODE.UNSUPPORTED,
+        `IGES entity type ${rawType} (trimmed parametric surface / curve on surface) is not supported by strict native 126/128 import.`,
+        undefined,
+        {
+          diagnosticCode: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+          measured: rawType,
+          recoveryHint: 'Export as STEP AP214/AP242 for exact trimmed B-Rep solids, or parse trimmed IGES 5.3 surfaces with importGeneralIGES().',
+        },
+      );
+    }
+  }
+}
 function directories(sections: Sections, counts: Counts): Directory[] {
   const values: Directory[] = [];
   let nextParameter = 1;
@@ -454,6 +476,18 @@ function directories(sections: Sections, counts: Counts): Directory[] {
     const a = Array.from({ length: 8 }, (_, field) => integerField(first.body.slice(field * 8, field * 8 + 8), counts, CODE.DIRECTORY));
     const b = Array.from({ length: 5 }, (_, field) => integerField(second.body.slice(field * 8, field * 8 + 8), counts, CODE.DIRECTORY));
     const subscript = integerField(second.body.slice(64, 72), counts, CODE.DIRECTORY);
+    if (a[0] === 142 || a[0] === 144) {
+      throw new IGESImportError(
+        CODE.UNSUPPORTED,
+        `IGES entity type ${a[0]} (trimmed parametric surface / curve on surface) is not supported by strict native 126/128 import.`,
+        undefined,
+        {
+          diagnosticCode: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+          measured: a[0],
+          recoveryHint: 'Export as STEP AP214/AP242 for exact trimmed B-Rep solids, or parse trimmed IGES 5.3 surfaces with importGeneralIGES().',
+        },
+      );
+    }
     check(a[0] === 126 || a[0] === 128, CODE.UNSUPPORTED, 'Only actual untransformed126/128 entities are supported');
     check(b[0] === a[0], CODE.DIRECTORY, 'Both Directory rows must declare the same entity type');
     check(a.slice(2).every(value => value === 0) && first.body.slice(64) === '00000000' &&
@@ -653,7 +687,9 @@ export function importIGES(igesInput: string, optionsInput: IGESImportOptions): 
     numericParseCount: 0, hollerithParseCount: 0, nativeCurveValidationCount: 0, nativeSurfaceValidationCount: 0,
     curveDomainQueryCount: 0, surfaceDomainQueryCount: 0, fullSourceCompileCount: 1, decimalEmissionCount: 0,
     curveD0Count: 0, curveD1AttemptCount: 0, surfaceD0Count: 0, surfaceD1AttemptCount: 0, rationalOperationCount: 0 };
-  const sections = physicalRecords(request.iges, counts), globals = globalFields(sections, counts), entries = directories(sections, counts);
+  const sections = physicalRecords(request.iges, counts);
+  rejectTrimmedSurfaceDirectory(sections);
+  const globals = globalFields(sections, counts), entries = directories(sections, counts);
   const entities: IGESImportEntity[] = [], objects: (Curve | Surface)[] = [];
   let fileNegativeZeroTokenCount = globals.filter(field => field.kind === 'number' && Object.is(field.value, -0)).length;
   let actualMaximumCoordinate = 0;

@@ -7,6 +7,7 @@ import {
   validateDetailRegion,
   type DetailRegion,
 } from './detail.js';
+import { projectionDiagnosticError } from './projection-error.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
 
@@ -1122,7 +1123,11 @@ export function resolveSheetSizeMm(
   if (typeof sheet === 'string') {
     const preset = SHEET_SIZES_MM[sheet];
     if (!preset) {
-      throw new Error(`Unknown sheet size "${sheet}".`);
+      throw projectionDiagnosticError(
+        'SHEET_SIZE_UNKNOWN',
+        `Unknown sheet size "${sheet}".`,
+        `Choose a supported preset (${Object.keys(SHEET_SIZES_MM).join(', ')}) or pass { widthMm, heightMm }.`,
+      );
     }
     w = preset.widthMm;
     h = preset.heightMm;
@@ -1130,7 +1135,12 @@ export function resolveSheetSizeMm(
     w = sheet.widthMm;
     h = sheet.heightMm;
     if (!Number.isFinite(w) || !Number.isFinite(h) || w < 50 || h < 50 || w > 5000 || h > 5000) {
-      throw new Error(`Custom sheet dimensions must be finite numbers in [50, 5000] mm (got ${w} x ${h}).`);
+      throw projectionDiagnosticError(
+        'SHEET_SIZE_OUT_OF_RANGE',
+        `Custom sheet dimensions must be finite numbers in [50, 5000] mm (got ${w} x ${h}).`,
+        'Provide finite custom widthMm and heightMm between 50 mm and 5000 mm.',
+        { limit: 5000, unit: 'mm' },
+      );
     }
   }
   if (orientation === 'portrait' && w > h) return { widthMm: h, heightMm: w };
@@ -1148,38 +1158,68 @@ const SCALE_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
 export function parseDrawingScale(input: number | string): number {
   if (typeof input === 'number') {
     if (!Number.isFinite(input) || input <= 0) {
-      throw new Error(`Drawing scale must be a finite positive number (got ${input}).`);
+      throw projectionDiagnosticError(
+        'DRAWING_SCALE_INVALID',
+        `Drawing scale must be a finite positive number (got ${input}).`,
+        'Pass a positive finite number (e.g. 0.5, 1, 2) or a ratio string like "1:2" or "2:1".',
+        Number.isFinite(input) ? { measured: input, limit: 0, unit: 'ratio' } : undefined,
+      );
     }
     return input;
   }
   if (typeof input !== 'string') {
-    throw new Error(`Invalid drawing scale: expected a positive number or ratio string.`);
+    throw projectionDiagnosticError(
+      'DRAWING_SCALE_INVALID',
+      `Invalid drawing scale: expected a positive number or ratio string.`,
+      'Pass a positive number or ratio string like "1:4", "1/4", or "2:1".',
+    );
   }
   const trimmed = input.trim();
   if (!trimmed) {
-    throw new Error('Drawing scale string cannot be empty.');
+    throw projectionDiagnosticError(
+      'DRAWING_SCALE_EMPTY',
+      'Drawing scale string cannot be empty.',
+      'Pass "auto", a positive number, or a ratio string like "1:2".',
+    );
   }
   const ratioMatch = SCALE_RATIO_RE.exec(trimmed);
   if (ratioMatch) {
     const num = Number(ratioMatch[1]);
     const den = Number(ratioMatch[2]);
     if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) {
-      throw new Error(`Invalid drawing scale ratio "${input}": numerator and denominator must be positive finite numbers.`);
+      throw projectionDiagnosticError(
+        'DRAWING_SCALE_RATIO_INVALID',
+        `Invalid drawing scale ratio "${input}": numerator and denominator must be positive finite numbers.`,
+        'Use positive finite numerator and denominator values such as "1:4" or "2:1".',
+      );
     }
     const val = num / den;
     if (!Number.isFinite(val) || val <= 0) {
-      throw new Error(`Invalid drawing scale ratio "${input}".`);
+      throw projectionDiagnosticError(
+        'DRAWING_SCALE_RATIO_INVALID',
+        `Invalid drawing scale ratio "${input}".`,
+        'Use a finite positive ratio such as "1:4" or "2:1".',
+      );
     }
     return val;
   }
   if (SCALE_NUMBER_RE.test(trimmed)) {
     const val = Number(trimmed);
     if (!Number.isFinite(val) || val <= 0) {
-      throw new Error(`Drawing scale must be a finite positive number (got "${input}").`);
+      throw projectionDiagnosticError(
+        'DRAWING_SCALE_INVALID',
+        `Drawing scale must be a finite positive number (got "${input}").`,
+        'Pass a strictly positive finite scale value.',
+        Number.isFinite(val) ? { measured: val, limit: 0, unit: 'ratio' } : undefined,
+      );
     }
     return val;
   }
-  throw new Error(`Invalid drawing scale "${input}": expected a positive number or ratio like "1:4", "1/4", or "2:1".`);
+  throw projectionDiagnosticError(
+    'DRAWING_SCALE_INVALID',
+    `Invalid drawing scale "${input}": expected a positive number or ratio like "1:4", "1/4", or "2:1".`,
+    'Pass a positive number or ratio string like "1:4", "1/4", or "2:1".',
+  );
 }
 
 export function formatScaleLabel(scale: number): string {
@@ -1221,7 +1261,12 @@ export function computeSheetLayout(
   options: SheetLayoutOptions = {},
 ): SheetLayout {
   if (!doc.views.length || doc.views.length > 6) {
-    throw new Error('Drawing sheet supports 1 to 6 projected views.');
+    throw projectionDiagnosticError(
+      'SHEET_VIEW_COUNT_INVALID',
+      'Drawing sheet supports 1 to 6 projected views.',
+      'Provide a ProjectionDocument containing between 1 and 6 views.',
+      { measured: doc.views.length, limit: 6, unit: 'count' },
+    );
   }
   const { widthMm: sheetWidthMm, heightMm: sheetHeightMm } = resolveSheetSizeMm(
     options.sheet ?? 'A3',
@@ -1229,7 +1274,16 @@ export function computeSheetLayout(
   );
   const marginMm = options.marginMm ?? 10;
   if (!Number.isFinite(marginMm) || marginMm < 0 || marginMm * 2 >= Math.min(sheetWidthMm, sheetHeightMm) - 20) {
-    throw new Error(`Invalid sheet margin ${marginMm} mm for ${sheetWidthMm} x ${sheetHeightMm} mm sheet.`);
+    throw projectionDiagnosticError(
+      'SHEET_MARGIN_INVALID',
+      `Invalid sheet margin ${marginMm} mm for ${sheetWidthMm} x ${sheetHeightMm} mm sheet.`,
+      'Reduce marginMm so 2 * marginMm + 20 mm fits inside the shorter sheet side.',
+      {
+        ...(Number.isFinite(marginMm) ? { measured: marginMm } : {}),
+        limit: Math.max(0, (Math.min(sheetWidthMm, sheetHeightMm) - 20) / 2),
+        unit: 'mm',
+      },
+    );
   }
   const borderRect: SheetRect = {
     x: marginMm,
@@ -1314,7 +1368,12 @@ export function computeSheetLayout(
   for (const v of ordered) {
     const { min, max } = v.projection;
     if (![min[0], min[1], max[0], max[1]].every(Number.isFinite) || max[0] < min[0] || max[1] < min[1]) {
-      throw new Error(`View "${v.id}" has invalid projection bounds.`);
+      throw projectionDiagnosticError(
+        'SHEET_VIEW_BOUNDS_INVALID',
+        `View "${v.id}" has invalid projection bounds.`,
+        'Ensure every projected view has finite min/max bounds with max >= min.',
+        { entityIds: [v.id] },
+      );
     }
   }
 
@@ -1427,7 +1486,12 @@ export function computeSheetLayout(
       const parentPlacement = viewPlacementById.get(parentId);
       const parentDocView = docViewById.get(parentId);
       if (!parentPlacement || !parentDocView) {
-        throw new Error(`Detail view "${spec.id}" references unknown parent view "${String(parentId)}".`);
+        throw projectionDiagnosticError(
+          'DETAIL_PARENT_VIEW_NOT_FOUND',
+          `Detail view "${spec.id}" references unknown parent view "${String(parentId)}".`,
+          `Set parentId to one of the projected views on the sheet (${views.map(v => v.id).join(', ')}).`,
+          { entityIds: [spec.id, String(parentId)] },
+        );
       }
       validateDetailRegion(spec.region);
       const requestedFactor = spec.scale !== undefined ? parseDrawingScale(spec.scale) : 2;

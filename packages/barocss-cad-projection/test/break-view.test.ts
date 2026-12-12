@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  BarocssError,
   evaluateCadPart,
+  kernelDiagnosticOf,
   parseDxf,
   revolveProfile,
   type BrepProjection,
@@ -14,10 +16,13 @@ import {
   applyBreakView,
   applyBreakViewToDocument,
   clipCurveToAxisSlab,
+  computeSheetLayout,
   exportDrawingDxf,
   isBreakLineEdge,
+  parseDrawingScale,
   projectBreps,
   renderPdf,
+  validateDetailRegion,
   renderSvg,
 } from '../src/index.js';
 
@@ -335,4 +340,41 @@ test('#30740 applyBreakView validates invalid options and supports raw BrepProje
   assert.throws(() => applyBreakView(proj, { start: 30, end: 50, gap: 20 }), /0 <= gap < \(end - start\)/i);
   assert.throws(() => applyBreakView(proj, { breaks: [{ start: 20, end: 50 }, { start: 45, end: 70 }] }), /non-overlapping/i);
   assert.throws(() => applyBreakViewToDocument({ views: [{ id: 'front', projection: proj }], diagnostics: [] }, 'top', { start: 20, end: 50 }), /not found/i);
+});
+
+test('Top-14 #8: projection validation errors throw BarocssError with structured KernelDiagnostic and recoveryHint', () => {
+  const proj: BrepProjection = {
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+    toward: [0, 0, 1],
+    min: [0, 0],
+    max: [100, 20],
+    edges: [
+      { name: 'e0', kind: 'line', ends: null, circle: null, pieces: [{ visible: true, curve: { kind: 'line', a: [0, 0], b: [100, 0] } }] },
+    ],
+  };
+
+  const cases: Array<{ label: string; run: () => unknown; expectedCode: string }> = [
+    { label: 'break orientation', run: () => applyBreakView(proj, { orientation: 'diagonal' as 'vertical', start: 20, end: 50 }), expectedCode: 'BREAK_VIEW_ORIENTATION_INVALID' },
+    { label: 'break gap', run: () => applyBreakView(proj, { start: 30, end: 50, gap: 25 }), expectedCode: 'BREAK_VIEW_GAP_INVALID' },
+    { label: 'break missing target', run: () => applyBreakViewToDocument({ views: [{ id: 'front', projection: proj }], diagnostics: [] }, 'rear', { start: 20, end: 50 }), expectedCode: 'BREAK_VIEW_TARGET_NOT_FOUND' },
+    { label: 'detail radius', run: () => validateDetailRegion({ shape: 'circle', center: [10, 10], radius: -4 }), expectedCode: 'DETAIL_REGION_RADIUS_INVALID' },
+    { label: 'drawing scale', run: () => parseDrawingScale('1:0'), expectedCode: 'DRAWING_SCALE_RATIO_INVALID' },
+    { label: 'sheet empty views', run: () => computeSheetLayout({ views: [], diagnostics: [] }), expectedCode: 'SHEET_VIEW_COUNT_INVALID' },
+  ];
+
+  for (const c of cases) {
+    let caught: unknown;
+    try {
+      c.run();
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof BarocssError, `${c.label}: expected BarocssError`);
+    assert.equal(caught.code, c.expectedCode, `${c.label}: unexpected code`);
+    const diag = kernelDiagnosticOf(caught);
+    assert.ok(diag, `${c.label}: expected KernelDiagnostic`);
+    assert.equal(diag.diagnosticCode, c.expectedCode, `${c.label}: unexpected diagnosticCode`);
+    assert.ok(typeof diag.recoveryHint === 'string' && diag.recoveryHint.length > 10, `${c.label}: expected actionable recoveryHint`);
+  }
 });

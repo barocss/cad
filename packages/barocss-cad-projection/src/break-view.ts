@@ -2,6 +2,7 @@ import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } fr
 import { arcPointAt as arcAt } from './curves.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
+import { projectionDiagnosticError } from './projection-error.js';
 
 export type XY2 = readonly [number, number];
 export type BreakOrientation = 'vertical' | 'horizontal';
@@ -350,11 +351,19 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
 } {
   const orientation: BreakOrientation = options.orientation ?? 'vertical';
   if (orientation !== 'vertical' && orientation !== 'horizontal') {
-    throw new Error(`Unsupported break orientation "${String(orientation)}". Expected "vertical" or "horizontal".`);
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_ORIENTATION_INVALID',
+      `Unsupported break orientation "${String(orientation)}". Expected "vertical" or "horizontal".`,
+      'Pass orientation: "vertical" or "horizontal" to applyBreakView().',
+    );
   }
   const style: BreakLineStyle = options.style ?? 'zigzag';
   if (style !== 'zigzag' && style !== 'curved' && style !== 'straight') {
-    throw new Error(`Unsupported break line style "${String(style)}". Expected "zigzag", "curved", or "straight".`);
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_STYLE_INVALID',
+      `Unsupported break line style "${String(style)}". Expected "zigzag", "curved", or "straight".`,
+      'Pass style: "zigzag", "curved", or "straight" to applyBreakView().',
+    );
   }
 
   const axis: 0 | 1 = orientation === 'vertical' ? 0 : 1;
@@ -366,19 +375,36 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
       : []);
 
   if (!rawList.length) {
-    throw new Error('Break view requires at least one break interval (`start`/`end` or non-empty `breaks`).');
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_INTERVAL_REQUIRED',
+      'Break view requires at least one break interval (`start`/`end` or non-empty `breaks`).',
+      'Supply either { start, end } or a non-empty breaks array in BreakViewOptions.',
+    );
   }
 
   const normalized: NormalizedBand[] = rawList.map((entry, index) => {
     if (!Number.isFinite(entry.start) || !Number.isFinite(entry.end) || entry.end <= entry.start) {
-      throw new Error(`Break band #${index} must have finite coordinates with end > start.`);
+      throw projectionDiagnosticError(
+        'BREAK_VIEW_BAND_INVALID',
+        `Break band #${index} must have finite coordinates with end > start.`,
+        'Ensure every break interval uses finite numbers with end strictly greater than start.',
+      );
     }
     const removedWidth = entry.end - entry.start;
     const rawGap = entry.gap ?? options.gap;
     let gap: number;
     if (rawGap !== undefined) {
       if (!Number.isFinite(rawGap) || rawGap < 0 || rawGap >= removedWidth) {
-        throw new Error(`Break band #${index} gap (${String(rawGap)}) must satisfy 0 <= gap < (end - start).`);
+        throw projectionDiagnosticError(
+          'BREAK_VIEW_GAP_INVALID',
+          `Break band #${index} gap (${String(rawGap)}) must satisfy 0 <= gap < (end - start).`,
+          'Set gap to a finite non-negative value strictly smaller than (end - start), or omit gap for auto-sizing.',
+          {
+            ...(Number.isFinite(rawGap) ? { measured: rawGap } : {}),
+            limit: removedWidth,
+            unit: 'mm',
+          },
+        );
       }
       gap = rawGap;
     } else {
@@ -391,7 +417,11 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
   normalized.sort((a, b) => a.start - b.start);
   for (let i = 1; i < normalized.length; i++) {
     if (normalized[i].start <= normalized[i - 1].end + EPS) {
-      throw new Error('Break bands must be strictly non-overlapping.');
+      throw projectionDiagnosticError(
+        'BREAK_VIEW_BANDS_OVERLAP',
+        'Break bands must be strictly non-overlapping.',
+        'Separate or merge overlapping break intervals so each band starts strictly after the previous band ends.',
+      );
     }
   }
 
@@ -712,7 +742,12 @@ export function applyBreakViewToDocument(
 ): ProjectionDocument {
   const idx = doc.views.findIndex(v => v.id === viewId);
   if (idx < 0) {
-    throw new Error(`Break view target "${viewId}" not found in projection document.`);
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_TARGET_NOT_FOUND',
+      `Break view target "${viewId}" not found in projection document.`,
+      `Pass one of the existing view ids (${doc.views.map(v => v.id).join(', ') || 'none'}) to applyBreakViewToDocument().`,
+      { entityIds: [viewId] },
+    );
   }
   const nextViews = doc.views.map((v, i) => (i === idx ? applyBreakView(v, options) : v));
   return { ...doc, views: nextViews };

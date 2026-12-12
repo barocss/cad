@@ -208,6 +208,21 @@ function resolveUnitFromContext(
       }
     }
   }
+  // Prefer active units referenced by a GLOBAL_UNIT_ASSIGNED_CONTEXT before scanning raw unit entities
+  // (imperial STEP files define the helper SI MILLI basis before the active CONVERSION_BASED_UNIT('INCH')).
+  for (const entity of data.values()) {
+    const parts = entity.parts ?? [{ type: entity.type, args: entity.args }];
+    const uac = parts.find(p => p.type === 'GLOBAL_UNIT_ASSIGNED_CONTEXT');
+    const list = uac?.args[0];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const rid = refIdOf(item);
+      if (rid !== null) {
+        const resolved = resolveUnitEntity(rid);
+        if (resolved) return resolved;
+      }
+    }
+  }
   for (const [id] of data) {
     const resolved = resolveUnitEntity(id);
     if (resolved) return resolved;
@@ -327,6 +342,10 @@ export function readNamedCoordinateSystemsFromData(
         unitScaleToMM: unitInfo.toMM,
       });
     }
+  }
+
+  if (!fileUnit) {
+    fileUnit = resolveUnitFromContext(data, null);
   }
 
   return {

@@ -107,7 +107,12 @@ function resolveCadPackageUrls(baseDir: string): {
   readonly cadMainUrl: string;
   readonly cadPluginUrl: string;
 } | null {
-  const roots = [dirname(new URL(import.meta.url).pathname), process.cwd(), baseDir];
+  const roots = [
+    ...(process.env.BAROCSS_CAD_CLI_ROOT ? [process.env.BAROCSS_CAD_CLI_ROOT] : []),
+    dirname(new URL(import.meta.url).pathname),
+    process.cwd(),
+    baseDir,
+  ];
   for (const start of roots) {
     let cur = resolve(start);
     for (let depth = 0; depth < 6; depth++) {
