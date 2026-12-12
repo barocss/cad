@@ -3,7 +3,8 @@
 // certifies solid-interior occupancy via exact Möller-Trumbore ray parity (rejecting air gaps),
 // computes mid-plane geometry & thickness, and classifies 3D wall intersections into L, T, and X joints
 // with exact 3D joint line segments. Zero node:* imports.
-import { faceGeometry, tessellateBrep, type Brep, type BrepFace, type Vec3 } from '@barocss/cad';
+import { faceGeometry, tessellateBrep } from '@barocss/cad/brep';
+import type { Brep, BrepFace, Vec3 } from '@barocss/cad';
 
 export type MidsurfaceJointKind = 'L' | 'T' | 'X';
 

@@ -9,7 +9,15 @@ if (!existsSync(cadDts)) {
 }
 const config = JSON.parse(readFileSync(resolve(root, 'tsconfig.json'), 'utf8'));
 config.compilerOptions.rootDir = './src';
-config.compilerOptions.paths = { '@barocss/cad': ['../barocss-cad/dist/index.d.ts'] };
+config.compilerOptions.paths = {
+  '@barocss/cad': ['../barocss-cad/dist/index.d.ts'],
+  '@barocss/cad/api': ['../barocss-cad/dist/api/index.d.ts'],
+  '@barocss/cad/assembly': ['../barocss-cad/dist/assembly/index.d.ts'],
+  '@barocss/cad/brep': ['../barocss-cad/dist/brep/index.d.ts'],
+  '@barocss/cad/io': ['../barocss-cad/dist/io/index.d.ts'],
+  '@barocss/cad/mesh': ['../barocss-cad/dist/mesh/index.d.ts'],
+  '@barocss/cad/plugin': ['../barocss-cad/dist/plugin/index.d.ts'],
+};
 const file = resolve(root, '.build-tsconfig.json');
 writeFileSync(file, JSON.stringify(config));
 try {

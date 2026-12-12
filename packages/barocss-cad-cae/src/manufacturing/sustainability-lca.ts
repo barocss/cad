@@ -12,8 +12,8 @@
 // plus multi-alternative Cost-vs-CO2e-vs-Mass Pareto frontier optimization.
 
 import type { Brep } from '@barocss/cad';
-import { brepMassProperties, brepSurfaceArea } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
+import { brepMassProperties, brepSurfaceArea } from '@barocss/cad/brep';
+import { tessellateBrep } from '@barocss/cad/brep';
 import {
   DFM_MATERIALS,
   estimateAdditiveCost,

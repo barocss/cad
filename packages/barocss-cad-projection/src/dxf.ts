@@ -1,15 +1,5 @@
-import {
-  writeDxf,
-  type DxfDocument,
-  type DxfEntity,
-  type DxfLayer,
-  type DxfLinetype,
-  type DxfUnits,
-  type DxfVersion,
-  type DxfWriteReport,
-  type DxfXY,
-  type ProjectedCurve,
-} from '@barocss/cad';
+import { writeDxf } from '@barocss/cad/io';
+import type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfUnits, DxfVersion, DxfWriteReport, DxfXY, ProjectedCurve } from '@barocss/cad';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
