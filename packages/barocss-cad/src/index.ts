@@ -577,6 +577,21 @@ export {
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
 } from './brep/boundary-fill.js';
 export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew-solid.js';
+export {
+  classifyNurbsAnalyticSurface,
+  simplifyAnalyticFaces,
+  inspectBrepHealth,
+  healBrep,
+  type AnalyticSimplificationOptions,
+  type AnalyticSurfaceFit,
+  type SplitCylinderPair,
+  type SimplifyAnalyticFacesResult,
+  type BrepHealthSummary,
+  type HealBrepOptions,
+  type StitchedEdgePair,
+  type MergedVertexRecord,
+  type HealBrepResult,
+} from './brep/brep-heal.js';
 export { CadNurbsLimits, CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
 export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lineCurve, mergeBreps, nurbsOf, BrepError } from './brep/brep-core.js';
 export type { BrepErrorReason } from './brep/brep-core.js';
