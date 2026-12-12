@@ -1780,3 +1780,18 @@ export {
   type ResilientShellOptions,
   type ResilientShellResult,
 } from './blend/shell-resilient.js';
+
+export {
+  healPostBooleanFilletChains,
+  analyzeFilletOverflow,
+  filletEdgesResilient,
+  type FilletSeamKind,
+  type FilletOverflowStrategy,
+  type PostBooleanChainHealOptions,
+  type PostBooleanFilletChain,
+  type PostBooleanChainHealReport,
+  type FilletOverflowEdgeAnalysis,
+  type FilletOverflowAnalysisReport,
+  type ResilientFilletOptions,
+  type ResilientFilletResult,
+} from './blend/rollover-fillet.js';
