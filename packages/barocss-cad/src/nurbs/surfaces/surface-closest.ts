@@ -147,7 +147,8 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
   // (The derivatives validated once: the grid's, built for this surface, else this query's own. K8, D185.)
   const Ev = E ?? evaluatorsOf(surface), d1 = Ev.d1;
   const scale = 1 + x * x + y * y + z * z;
-  let it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0;
+  const domSpan = (U[1] - U[0]) + (V[1] - V[0]);
+  let it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0, stalledSteps = 0;
   for (; it < steps; it++) {
     const rx = e.point[0] - x, ry = e.point[1] - y, rz = e.point[2] - z;
     const a = e.du[0] * e.du[0] + e.du[1] * e.du[1] + e.du[2] * e.du[2], b = e.du[0] * e.dv[0] + e.du[1] * e.dv[1] + e.du[2] * e.dv[2], c = e.dv[0] * e.dv[0] + e.dv[1] * e.dv[1] + e.dv[2] * e.dv[2];
@@ -198,11 +199,16 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
     // (At the rounding floor — a small step larger than the last, the distance not falling — it is done, at the point
     // before: there Gauss–Newton's step, where distance × curvature exceeds 1, grows from the rounding noise each time and
     // the step test never held. K11, D211.)
-    if (ratio > 1 && n2 >= f2 && Math.abs(su) + Math.abs(sv) < 1e-8 * (U[1] - U[0] + V[1] - V[0])) { it++; break; }
+    if (ratio > 1 && n2 >= f2 && Math.abs(su) + Math.abs(sv) < 1e-8 * domSpan) { it++; break; }
+    // Stalled-Newton short-step early exit (cadrs#685): stop once two consecutive short steps fail to improve distance.
+    const stepMag = Math.abs(su) + Math.abs(sv);
+    const stalled = stepMag <= 1e-9 * domSpan && (n2 >= f2 * (1 - 1e-12) || Math.abs(f2 - n2) <= 1e-24 * scale);
+    stalledSteps = stalled ? stalledSteps + 1 : 0;
     last = size; lastRatio = ratio;
     u = nu; v = nv; e = next; f2 = n2;
+    if (stalledSteps >= 2) { it++; break; }
     // (Done when the step is below rounding: 1e-15 of the parameters' own size.)
-    if (Math.abs(su) + Math.abs(sv) < 1e-15 * (1 + Math.abs(u) + Math.abs(v))) { it++; break; }
+    if (stepMag < 1e-15 * (1 + Math.abs(u) + Math.abs(v))) { it++; break; }
   }
   const nx = e.du[1] * e.dv[2] - e.du[2] * e.dv[1], ny = e.du[2] * e.dv[0] - e.du[0] * e.dv[2], nz = e.du[0] * e.dv[1] - e.du[1] * e.dv[0], l = Math.hypot(nx, ny, nz);
   const normal: Point = l > 0 ? [nx / l, ny / l, nz / l] : [0, 0, 0];

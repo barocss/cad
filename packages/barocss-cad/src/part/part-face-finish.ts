@@ -330,6 +330,39 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           if (nominal === null) fail('INPUT', 'a thread in a hole needs its nominal diameter: the hole is its tap drill');
           const d = nominal!;
           if (!(d / 2 > R + tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] an M${d} thread is no wider than the ${+(2 * R).toPrecision(9)} mm hole`);
+          // #30943: Refuse internal threads whose groove penetrates an opposing outer wall (thin-walled boss/tube).
+          const grooveOuterR = d / 2;
+          let minOuterWallR = Infinity;
+          for (const other of brep.faces) {
+            if (inGroup.has(other.id)) continue;
+            const oh = faceGeometry(other);
+            if (oh.kind === 'cylinder' && oh.out === 1
+              && Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) <= 1e-6
+              && len(cross(sub(oh.c, g.c), a)) <= 1e-4 * Math.max(1, R)) {
+              const ov = faceVertices(brep, other.id);
+              const tsO = ov.map(tOf);
+              const oLo = Math.min(...tsO), oHi = Math.max(...tsO);
+              if (oHi > r0 + tol && oLo < r1 - tol && oh.r > R + tol && oh.r < minOuterWallR) {
+                minOuterWallR = oh.r;
+              }
+            }
+          }
+          if (minOuterWallR <= grooveOuterR + tol) {
+            const wallThickness = minOuterWallR - R;
+            const grooveDepth = grooveOuterR - R;
+            fail(
+              'GEOMETRY',
+              `[THREAD_WALL_BREAKTHROUGH] internal M${d} thread groove (depth ${+grooveDepth.toPrecision(6)} mm) breaks through the ${+wallThickness.toPrecision(6)} mm wall around ${name}`,
+              {
+                diagnosticCode: 'THREAD_WALL_BREAKTHROUGH',
+                entityIds: [name],
+                measured: wallThickness,
+                limit: grooveDepth,
+                unit: 'mm',
+                recoveryHint: 'Increase outer wall thickness or reduce thread nominal diameter/pitch so the internal thread does not break through the wall.',
+              },
+            );
+          }
           // Fill the hole over the length (a plug a pitch wider, in the wall), then cut the thread.
           const filled = boolean(source, ring(d / 2 + p, null, r0, r1, `${at}.plug`), 'union', at), added = exactVolume(filled) - before;
           if (!close(added, Math.PI * R * R * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the wall round ${name} is thinner than the thread needs (${+(d / 2 + p - R).toPrecision(9)} mm past the hole)`);
@@ -343,6 +376,38 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const H = threadFundamentalHeight(p, flankAngle), rMin = R - (5 * H) / 8 - shaftClear;
         const core = Math.min(R - 0.8 * p - shaftClear, rMin - 0.25 * p);
         if (!(core > 0)) fail('PARAMETER', `[FACE_THREAD_SIZE] a ${p} mm pitch is too coarse for a ${+(2 * R).toPrecision(9)} mm shaft`);
+        // #30943: Refuse external threads on hollow tubes/sleeves whose helical groove cuts through into the inner bore.
+        let maxInnerBoreR = -Infinity;
+        for (const other of brep.faces) {
+          if (inGroup.has(other.id)) continue;
+          const oh = faceGeometry(other);
+          if (oh.kind === 'cylinder' && oh.out === -1
+            && Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) <= 1e-6
+            && len(cross(sub(oh.c, g.c), a)) <= 1e-4 * Math.max(1, R)) {
+            const ov = faceVertices(brep, other.id);
+            const tsO = ov.map(tOf);
+            const oLo = Math.min(...tsO), oHi = Math.max(...tsO);
+            if (oHi > r0 + tol && oLo < r1 - tol && oh.r < R - tol && oh.r > maxInnerBoreR) {
+              maxInnerBoreR = oh.r;
+            }
+          }
+        }
+        if (maxInnerBoreR >= rMin - tol) {
+          const wallThickness = R - maxInnerBoreR;
+          const grooveDepth = R - rMin;
+          fail(
+            'GEOMETRY',
+            `[THREAD_WALL_BREAKTHROUGH] external thread groove (depth ${+grooveDepth.toPrecision(6)} mm) breaks through the ${+wallThickness.toPrecision(6)} mm hollow wall of ${name} into its inner bore`,
+            {
+              diagnosticCode: 'THREAD_WALL_BREAKTHROUGH',
+              entityIds: [name],
+              measured: wallThickness,
+              limit: grooveDepth,
+              unit: 'mm',
+              recoveryHint: 'Increase tube wall thickness (reduce inner bore radius) or choose a finer thread pitch so the groove does not sever the wall into a detached spiral coil.',
+            },
+          );
+        }
         // A flat free end takes the thread to it; any other end leaves a relief groove at the core.
         const free = ends.map(e => !e.outward && e.flat), w = free.map(x => x ? 0 : relief);
         if (w.some((x, i) => !free[i] && !(x > 0))) fail('CAPABILITY', `[FACE_THREAD_RELIEF] the thread on ${name} ends at a shoulder or inside the face: it needs a relief groove (relief > 0)`);
