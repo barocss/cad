@@ -124,17 +124,88 @@ export function periodicCoords(
   return [u, Math.atan2(h, rho - sd.R)];
 }
 
+/** An empty arc of a periodic coordinate: `size` radians wide, ending (the face starting again) at `start`. */
+export interface PeriodicGap {
+  readonly size: number;
+  readonly start: number;
+}
+
+/** Below this a gap is no gap: the boundary covers the whole turn (a face once round, or a seam split elsewhere). */
+const COVERAGE_FULL_TURN_EPS = 1e-6;
+
+/**
+ * The empty arcs left by a face's boundary in one periodic coordinate (#30287), widest first. Each ring is the loop's
+ * boundary samples in walking order (`null` where the coordinate is undefined — on the axis, at a pole); consecutive
+ * samples cover the shorter arc between them, so a long arc sampled more coarsely than the true gap (a 330° wall with
+ * 9 samples per edge leaves 41° between samples but only a 30° gap) is still read as covered. A pair exactly half a
+ * turn apart is ambiguous and covers nothing. Returns `[]` when no sample is defined, and one zero-size gap when the
+ * boundary covers the whole turn.
+ */
+export function periodicCoverageGaps(angleRings: readonly (readonly (number | null)[])[]): PeriodicGap[] {
+  const iv: [number, number][] = [];
+  for (const ring of angleRings) {
+    const n = ring.length;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i];
+      if (a === null || !Number.isFinite(a)) continue;
+      iv.push([wrapAngle(a), 0]);
+      const b = ring[(i + 1) % n];
+      if (b === null || b === undefined || !Number.isFinite(b)) continue;
+      let d = wrapAngle(b - a);
+      if (d > Math.PI) d -= TAU;
+      if (Math.abs(Math.abs(d) - Math.PI) < 1e-9) continue;
+      iv.push(d >= 0 ? [wrapAngle(a), d] : [wrapAngle(b), -d]);
+    }
+  }
+  if (!iv.length) return [];
+  iv.sort((x, y) => x[0] - y[0]);
+  const merged: [number, number][] = [];
+  for (const [s, l] of iv) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1] + 1e-12) last[1] = Math.max(last[1], s + l);
+    else merged.push([s, s + l]);
+  }
+  // Only the last merged arc can run past a full turn (an earlier one doing so would have swallowed every later start).
+  const tail = merged[merged.length - 1];
+  while (merged.length > 1 && merged[0][0] <= tail[1] - TAU) {
+    tail[1] = Math.max(tail[1], merged[0][1] + TAU);
+    merged.shift();
+  }
+  if (merged.length === 1 && merged[0][1] - merged[0][0] >= TAU - COVERAGE_FULL_TURN_EPS) return [{ size: 0, start: merged[0][0] }];
+  const gaps: PeriodicGap[] = merged.map((m, i) => {
+    const next = i + 1 < merged.length ? merged[i + 1][0] : merged[0][0] + TAU;
+    return { size: next - m[1], start: wrapAngle(next) };
+  });
+  return gaps.sort((x, y) => y.size - x.size);
+}
+
+/**
+ * The gaps to read a face's angular extent from: the boundary's coverage (#30287) when it leaves a gap, else the
+ * empty arcs between the sample points themselves (the previous reading, kept for boundaries covering the whole turn).
+ */
+export function periodicGapsOf(
+  angles: readonly number[],
+  angleRings?: readonly (readonly (number | null)[])[],
+): PeriodicGap[] {
+  if (angleRings) {
+    const covered = periodicCoverageGaps(angleRings);
+    if (covered.length && covered[0].size > COVERAGE_FULL_TURN_EPS) return covered;
+  }
+  const unique = [...new Set(angles.map(wrapAngle))].sort((a, b) => a - b);
+  return unique
+    .map((a, i) => ({ size: i ? a - unique[i - 1] : a + TAU - unique[unique.length - 1], start: a }))
+    .sort((x, y) => y.size - x.size);
+}
+
 /** Break angular ties (`gap0 ≈ gap1 ≈ π`) via loop vector area dotted against probe surface normal. */
 export function resolveCircularGap(
   angles: readonly number[],
   rings: readonly (readonly Point[])[],
   same: boolean,
   probeNormal: (start: number, span: number) => Point,
+  angleRings?: readonly (readonly (number | null)[])[],
 ): { start: number; span: number; size: number; ties: boolean } {
-  const unique = [...new Set(angles.map(wrapAngle))].sort((a, b) => a - b);
-  const gaps = unique
-    .map((a, i) => ({ size: i ? a - unique[i - 1] : a + TAU - unique[unique.length - 1], start: a }))
-    .sort((x, y) => y.size - x.size);
+  const gaps = periodicGapsOf(angles, angleRings);
   let pick = gaps[0];
   const ties = gaps.length > 1 && gaps[0].size - gaps[1].size < 1e-6;
   if (ties) {

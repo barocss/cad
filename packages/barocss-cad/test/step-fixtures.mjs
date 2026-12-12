@@ -65,6 +65,39 @@ export function holedBoxStep(a = 40, b = 30, h = 10, r = 4) {
   return w.finish(faces, 'holed box');
 }
 
+/**
+ * A D-shaft r × h (#30287): a cylinder wall from angle a0 to a1 (ccw, degrees) closed by a flat chord face. The rims'
+ * CIRCLE frames have their x axis at circlePhi and the wall's surface frame at surfPhi (degrees), so the wall's trim can
+ * cross the surface's periodic seam just after an edge's start. `wall` picks the wall's surface entity: 'cylinder'
+ * (CYLINDRICAL_SURFACE), 'extrusion' (SURFACE_OF_LINEAR_EXTRUSION of a CIRCLE) or 'revolution' (SURFACE_OF_REVOLUTION
+ * of a LINE about z).
+ */
+export function dShaftStep(r = 5, h = 10, a0 = -0.5, a1 = 180, { circlePhi = 0, surfPhi = 0, wall = 'cylinder' } = {}) {
+  const w = writer(), A0 = a0 * Math.PI / 180, A1 = a1 * Math.PI / 180, P = circlePhi * Math.PI / 180, S = surfPhi * Math.PI / 180;
+  const at = (a, z) => [r * Math.cos(a), r * Math.sin(a), z];
+  const xd = [Math.cos(P), Math.sin(P), 0], sx = [Math.cos(S), Math.sin(S), 0];
+  const v00 = w.vtx(at(A0, 0)), v10 = w.vtx(at(A1, 0)), v01 = w.vtx(at(A0, h)), v11 = w.vtx(at(A1, h));
+  const arc0 = w.edge(v00, v10, w.e(`CIRCLE('',${w.ax([0, 0, 0], [0, 0, 1], xd)},${r}.)`));
+  const arc1 = w.edge(v01, v11, w.e(`CIRCLE('',${w.ax([0, 0, h], [0, 0, 1], xd)},${r}.)`));
+  const p0 = at(A0, 0), p1 = at(A1, 0), cd = [p0[0] - p1[0], p0[1] - p1[1], 0], cl = Math.hypot(...cd), cu = cd.map(x => x / cl);
+  const ch0 = w.edge(v10, v00, w.line(at(A1, 0), cu)), ch1 = w.edge(v11, v01, w.line(at(A1, h), cu));
+  const up0 = w.edge(v00, v01, w.line(at(A0, 0), [0, 0, 1])), up1 = w.edge(v10, v11, w.line(at(A1, 0), [0, 0, 1]));
+  const plane = (o, z, x) => w.e(`PLANE('',${w.ax(o, z, x)})`);
+  const n = [cu[1], -cu[0], 0];
+  const wallSurface = wall === 'extrusion'
+    ? w.e(`SURFACE_OF_LINEAR_EXTRUSION('',${w.e(`CIRCLE('',${w.ax([0, 0, 0], [0, 0, 1], sx)},${r}.)`)},${w.e(`VECTOR('',${w.dir([0, 0, 1])},1.)`)})`)
+    : wall === 'revolution'
+      ? w.e(`SURFACE_OF_REVOLUTION('',${w.line([r * sx[0], r * sx[1], 0], [0, 0, 1])},${w.e(`AXIS1_PLACEMENT('',${w.pt([0, 0, 0])},${w.dir([0, 0, 1])})`)})`)
+      : w.e(`CYLINDRICAL_SURFACE('',${w.ax([0, 0, 0], [0, 0, 1], sx)},${r}.)`);
+  const faces = [
+    w.face([w.outer(w.loop(w.oe(arc0, true), w.oe(up1, true), w.oe(arc1, false), w.oe(up0, false)))], wallSurface, true, 'wall'),
+    w.face([w.outer(w.loop(w.oe(ch0, true), w.oe(up0, true), w.oe(ch1, false), w.oe(up1, false)))], plane(at(A1, 0), n, cu), true, 'flat'),
+    w.face([w.outer(w.loop(w.oe(arc1, true), w.oe(ch1, true)))], plane([0, 0, h], [0, 0, 1], [1, 0, 0]), true, 'top'),
+    w.face([w.outer(w.loop(w.oe(ch0, false), w.oe(arc0, false)))], plane([0, 0, 0], [0, 0, 1], [1, 0, 0]), false, 'bottom'),
+  ];
+  return w.finish(faces, 'd shaft');
+}
+
 /** A closed tetrahedron with perpendicular edges of 4, 6 and 8 mm. */
 export function tetrahedronStep({ tessellated = false, cm = false } = {}) {
   const vertices = [[0, 0, 0], [4, 0, 0], [0, 6, 0], [0, 0, 8]].map(point => point.map(x => cm ? x / 10 : x));

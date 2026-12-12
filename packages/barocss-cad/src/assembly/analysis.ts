@@ -1,9 +1,9 @@
 // Assembly Interference Analysis (with exact Boolean intersection volume), Minimum Clearance,
 // Hierarchical BOM (indented / flat / per-parent #30863), Exploded Transforms & STEP AP242 Export.
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import type { Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
+import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
 import {
@@ -34,6 +34,7 @@ import type {
   AssemblyBomRow,
   AssemblyClearancePair,
   AssemblyClearanceSummary,
+  AssemblyIntentionalInterference,
   AssemblyInterferenceOptions,
   AssemblyInterferencePairDetail,
   AssemblyInterferenceSummary,
@@ -59,17 +60,46 @@ function aabbOverlapVolume(
   return dx > 0 && dy > 0 && dz > 0 ? dx * dy * dz : 0;
 }
 
-function exactIntersectionVolumeMm3(bodyA: ResolvedAssemblyBody, bodyB: ResolvedAssemblyBody): number {
+/** The overlap of two bodies: its exact volume and mean depth 2·V/A (#29179); the AABB overlap when the Boolean fails. */
+function exactIntersectionMm3(bodyA: ResolvedAssemblyBody, bodyB: ResolvedAssemblyBody): { readonly volume: number; readonly depth: number } {
   const boxVol = aabbOverlapVolume(bodyA.bounds, bodyB.bounds);
-  if (!(boxVol > 0)) return 0;
+  if (!(boxVol > 0)) return NO_OVERLAP;
   try {
     const inter = booleanAnalytic(bodyA.brep, bodyB.brep, 'intersection', { id: 'asm_inter' });
-    if (!inter.bodies.length || !inter.faces.length) return 0;
+    if (!inter.bodies.length || !inter.faces.length) return NO_OVERLAP;
     const vol = brepMassProperties(inter, 1).volume;
-    return Number.isFinite(vol) && vol > 0 ? vol : 0;
+    if (!(Number.isFinite(vol) && vol > 0)) return NO_OVERLAP;
+    let area = 0;
+    try { area = brepSurfaceArea(inter); } catch { area = 0; }
+    return { volume: vol, depth: Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bodyA, bodyB) };
   } catch {
-    return boxVol;
+    return { volume: boxVol, depth: boxDepth(bodyA, bodyB) };
   }
+}
+
+const NO_OVERLAP = Object.freeze({ volume: 0, depth: 0 });
+
+/** The smallest extent of the two bounds' overlap box: an upper bound on any overlap's depth. */
+function boxDepth(a: ResolvedAssemblyBody, b: ResolvedAssemblyBody): number {
+  let d = Infinity;
+  for (let k = 0; k < 3; k++) d = Math.min(d, Math.min(a.bounds.max[k], b.bounds.max[k]) - Math.max(a.bounds.min[k], b.bounds.min[k]));
+  return Math.max(0, d);
+}
+
+const pairKey = (a: string, b: string): string => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+
+function intentionalIndex(list: readonly AssemblyIntentionalInterference[] | undefined): ReadonlyMap<string, AssemblyIntentionalInterference> {
+  const out = new Map<string, AssemblyIntentionalInterference>();
+  for (const it of list ?? []) {
+    if (typeof it.idA !== 'string' || typeof it.idB !== 'string' || it.idA === it.idB) {
+      throw new BrepError('INPUT', `checkAssemblyInterference: an intentional interference needs two distinct part ids (got ${String(it.idA)}, ${String(it.idB)})`);
+    }
+    for (const [name, v] of [['maxVolumeMm3', it.maxVolumeMm3], ['maxDepthMm', it.maxDepthMm]] as const) {
+      if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw new BrepError('INPUT', `checkAssemblyInterference: ${name} of ${it.idA}/${it.idB} must be a finite number >= 0 (got ${v})`);
+    }
+    out.set(pairKey(it.idA, it.idB), it);
+  }
+  return out;
 }
 
 /**
@@ -91,26 +121,38 @@ export function checkAssemblyInterference(
   );
   const touchTol = options.touchToleranceMm ?? 1e-3;
   const computeExactVolume = options.computeExactVolume !== false;
+  const intended = intentionalIndex(options.intentional);
+  const inferDepth = options.inferPressFitMaxDepthMm;
+  if (inferDepth !== undefined && !(Number.isFinite(inferDepth) && inferDepth > 0)) {
+    throw new BrepError('INPUT', `checkAssemblyInterference: inferPressFitMaxDepthMm must be a finite number > 0 (got ${inferDepth})`);
+  }
   const pairs: AssemblyInterferencePairDetail[] = [];
   let totalInterferenceVolumeMm3 = 0;
   let interferingPairCount = 0;
   let minClearanceMm = Infinity;
+  let collisionPairCount = 0;
+  let intentionalPairCount = 0;
+  let totalCollisionVolumeMm3 = 0;
 
   for (const p of rawReport.pairs) {
     let interferenceVolumeMm3 = 0;
+    let interferenceDepthMm = 0;
     let interfering = p.interfering;
     const bA = bodyById.get(p.idA);
     const bB = bodyById.get(p.idB);
     const hasAabbOverlap = bA && bB ? aabbOverlapVolume(bA.bounds, bB.bounds) > 1e-6 : false;
     if ((interfering || (p.minClearanceMm <= touchTol && hasAabbOverlap)) && computeExactVolume && bA && bB) {
-      interferenceVolumeMm3 = exactIntersectionVolumeMm3(bA, bB);
+      const overlap = exactIntersectionMm3(bA, bB);
       // Ground-truth solid penetration: positive Boolean intersection volume separates true interference from flush contact.
-      if (interferenceVolumeMm3 > 1e-6) {
+      if (overlap.volume > 1e-6) {
         interfering = true;
+        interferenceVolumeMm3 = overlap.volume;
+        interferenceDepthMm = overlap.depth;
       } else {
         interfering = false;
-        interferenceVolumeMm3 = 0;
       }
+    } else if (interfering && bA && bB) {
+      interferenceDepthMm = boxDepth(bA, bB);
     }
     if (interfering) {
       interferingPairCount++;
@@ -118,6 +160,25 @@ export function checkAssemblyInterference(
     }
     const pairClearance = interfering ? 0 : p.minClearanceMm;
     if (pairClearance < minClearanceMm) minClearanceMm = pairClearance;
+    // How the pair meets (#29179): a declared overlap within its allowance, or an inferred thin press-fit shell, is
+    // intentional; any other overlap is a collision.
+    const declared = intended.get(pairKey(p.idA, p.idB));
+    let classification: AssemblyInterferencePairDetail['classification'];
+    let extra: Pick<AssemblyInterferencePairDetail, 'intentionalKind' | 'inferred' | 'allowanceExceeded'> = {};
+    if (!interfering) classification = pairClearance <= touchTol ? 'contact' : 'clear';
+    else if (declared) {
+      const within = (declared.maxVolumeMm3 === undefined || interferenceVolumeMm3 <= declared.maxVolumeMm3)
+        && (declared.maxDepthMm === undefined || interferenceDepthMm <= declared.maxDepthMm);
+      classification = within ? 'intentional' : 'collision';
+      extra = within ? { intentionalKind: declared.kind ?? 'press-fit' } : { intentionalKind: declared.kind ?? 'press-fit', allowanceExceeded: true };
+    } else if (inferDepth !== undefined && interferenceVolumeMm3 > 0 && interferenceDepthMm <= inferDepth) {
+      classification = 'intentional';
+      extra = { intentionalKind: 'press-fit', inferred: true };
+    } else classification = 'collision';
+    if (classification === 'collision') {
+      collisionPairCount++;
+      totalCollisionVolumeMm3 += interferenceVolumeMm3;
+    } else if (classification === 'intentional') intentionalPairCount++;
     pairs.push({
       idA: p.idA,
       idB: p.idB,
@@ -126,6 +187,9 @@ export function checkAssemblyInterference(
       minClearanceMm: pairClearance,
       closestPointA: p.closestPointA,
       closestPointB: p.closestPointB,
+      classification,
+      interferenceDepthMm,
+      ...extra,
     });
   }
 
@@ -135,6 +199,10 @@ export function checkAssemblyInterference(
     totalInterferenceVolumeMm3,
     minClearanceMm: pairs.length === 0 ? Infinity : minClearanceMm,
     pairs,
+    hasCollision: collisionPairCount > 0,
+    collisionPairCount,
+    intentionalPairCount,
+    totalCollisionVolumeMm3,
   };
 }
 

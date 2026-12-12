@@ -1767,24 +1767,42 @@ function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): boolean
   const tol = tols.baseTol, faces = facesOf(result, 0, tol), body = new Map(result.shells.map(s => [s.id, s.body])), step = tols.broadPhasePadTol;
   const of = result.faces.map(f => body.get(f.shell)), bodies = [...new Set(of)];
   const bodyEntries = bodies.map(bd => { const fs = faces.filter((_, k) => of[k] === bd); return { bd, fs, bvh: buildFaceBvh(fs) }; });
-  let boundaryProbe: DegenerateRays | undefined;
-  const sideIn = (p: P3) => bodyEntries.filter(e => {
-    try { return classify(p, null, e.fs, tols, e.bvh) === 'in'; }
-    catch (error) {
-      if (!(error instanceof DegenerateRays) || bodies.length !== 2 || boundaryProbe) throw error;
-      // At a clipped tangent tip the normal probe may lie inside one planar face
-      // (20261024:27). Its body owns the boundary. Require clearance from every
-      // other support and a strict interior witness in the other body opposite it.
-      const near = e.fs.filter(f => offSurface(f, p, tols.curveSnapTol) <= tols.curveSnapTol);
-      if (near.length !== 1 || near[0].surf.kind !== 'plane'
-        || locateInRegion(to2(near[0], p), near[0].region, tols.curveSnapTol) !== 'in') throw error;
-      boundaryProbe = error;
-      return true;
+  const touchAt = (x: P3, shifted = false): boolean | null => {
+    let boundaryProbe: DegenerateRays | undefined;
+    const sideIn = (p: P3) => bodyEntries.filter(e => {
+      try { return classify(p, null, e.fs, tols, e.bvh) === 'in'; }
+      catch (error) {
+        if (!(error instanceof DegenerateRays) || bodies.length !== 2 || boundaryProbe) throw error;
+        // At a clipped tangent tip the normal probe may lie inside one planar face
+        // (20261024:27). Its body owns the boundary. Require clearance from every
+        // other support and a strict interior witness in the other body opposite it.
+        const near = e.fs.filter(f => offSurface(f, p, tols.curveSnapTol) <= tols.curveSnapTol);
+        if (near.length !== 1 || near[0].surf.kind !== 'plane'
+          || locateInRegion(to2(near[0], p), near[0].region, tols.curveSnapTol) !== 'in') throw error;
+        boundaryProbe = error;
+        return true;
+      }
+    }).map(e => e.bd);
+    const a = sideIn(add(x, scale(n, step))), b = sideIn(sub(x, scale(n, step)));
+    if (boundaryProbe && !(a.length === 1 && b.length === 1 && a[0] !== b[0])) throw boundaryProbe;
+    // (A shifted point with nothing either side may have left the boundary: it decides nothing.)
+    if (shifted && !a.length && !b.length) return null;
+    return (!a.length && !b.length) || a.some(bd => b.includes(bd));
+  };
+  try { return touchAt(x) === true; }
+  catch (error) {
+    if (!(error instanceof DegenerateRays)) throw error;
+    // (A touch on another face's edge — a tangent graze within tolerance crossing a rim, #30866 — sends a probe along
+    // that face's wall, on its boundary, where every ray is degenerate. The touch runs on along the surface: it is
+    // judged a quarter step along it instead, by the first of four directions there whose probes are clear and find a
+    // body on at least one side.)
+    const e1 = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), e2 = cross(n, e1);
+    for (const d of [e1, scale(e1, -1), e2, scale(e2, -1)]) {
+      try { const got = touchAt(add(x, scale(d, step / 4)), true); if (got !== null) return got; }
+      catch (retry) { if (!(retry instanceof DegenerateRays)) throw retry; }
     }
-  }).map(e => e.bd);
-  const a = sideIn(add(x, scale(n, step))), b = sideIn(sub(x, scale(n, step)));
-  if (boundaryProbe && !(a.length === 1 && b.length === 1 && a[0] !== b[0])) throw boundaryProbe;
-  return (!a.length && !b.length) || a.some(bd => b.includes(bd));
+    throw error;
+  }
 }
 /** Mesh edges (by position) not used exactly twice within one body's triangles, at 8 segments a quarter: how many. */
 function openByBody(brep: Brep): number {
@@ -3763,6 +3781,50 @@ function clusterSortAxis(
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
 export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
 type BrepFaceRecord = Brep['faces'][number];
+/** Interior fractions at which the two sides of a lens are checked against each other, both ways (#30866). */
+const LENS_SAMPLES: readonly number[] = Object.freeze([0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]);
+const LENS_KEY_STRIDE = 67108864;
+
+/**
+ * Collapses each thin lens left open by a Boolean (#30866): two edges between the same two vertices, each used once, by
+ * two different faces, run opposite ways, and within `lensTol` (tolA + tolB) of each other at every sample both ways,
+ * become one edge used once each way. A pair apart by more is left (the rollback guard). Returns how many collapsed.
+ */
+function collapseThinLensEdges(
+  edges: readonly { readonly id: string; readonly v: readonly [number, number] }[],
+  loops: readonly (readonly { edge: string; sense: 'forward' | 'reversed'; index: number }[][])[],
+  useCount: Int32Array, usePiece0: Int32Array, usePiece1: Int32Array, useSense0: Int8Array, useSense1: Int8Array,
+  fwdCount: Int32Array, revCount: Int32Array,
+  curveOf: (e: number) => Curve3, lensTol: number,
+): number {
+  const once = new Map<number, number[]>();
+  for (let e = 0; e < edges.length; e++) {
+    if (useCount[e] !== 1) continue;
+    const a = edges[e].v[0], b = edges[e].v[1];
+    if (a === b) continue;
+    const key = (a < b ? a : b) * LENS_KEY_STRIDE + (a < b ? b : a), list = once.get(key);
+    if (list) list.push(e); else once.set(key, [e]);
+  }
+  const from = (e: number) => (useSense0[e] > 0 ? edges[e].v[0] : edges[e].v[1]);
+  let n = 0;
+  for (const list of once.values()) {
+    if (list.length !== 2) continue;
+    const keep = list[0], drop = list[1];
+    if (usePiece0[keep] === usePiece0[drop] || from(keep) === from(drop)) continue;
+    const kk = curveOf(keep), kd = curveOf(drop);
+    if (!LENS_SAMPLES.every(u => onCurve(kk, pointOf(kd, u), lensTol) !== null && onCurve(kd, pointOf(kk, u), lensTol) !== null)) continue;
+    // drop's one use, from its start to keep's start, onto keep: keep is then run once each way.
+    const pi = usePiece0[drop], start = from(drop), sense: 'forward' | 'reversed' = edges[keep].v[0] === start ? 'forward' : 'reversed';
+    for (const ring of loops[pi]) for (let k = 0; k < ring.length; k++) if (ring[k].index === drop) ring[k] = { edge: edges[keep].id, sense, index: keep };
+    const sgn = sense === 'forward' ? 1 : -1;
+    usePiece1[keep] = pi; useSense1[keep] = sgn; useCount[keep] = 2;
+    if (sgn > 0) fwdCount[keep]++; else revCount[keep]++;
+    useCount[drop] = 0; fwdCount[drop] = 0; revCount[drop] = 0;
+    n++;
+  }
+  return n;
+}
+
 export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode = 'refuse'): Brep {
   // (Frozen faces — far from the other operand, kept whole — keep their input loops; their edges are put in first, and a
   // neighbour's boundary along one finds it as a copy of a curve is found. If that does not close up, the whole is rebuilt.)
@@ -4003,6 +4065,12 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
+  // (#30866: the two sides of a lens thinner than the two operands' curve tolerances together — two edges between the
+  // same two vertices, each used once, by two faces, run opposite ways, and lying within tolA + tolB of each other all
+  // along — are collapsed into one edge used both ways, rather than refused as an open edge. The rollback guard: a pair
+  // apart anywhere by more than that is left as it is (and refused below), and a collapsed result is checked strictly
+  // before it is returned, as the merged slivers above are.)
+  if (!keepNonManifold) collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
   let hasNonManifoldEdge = false;
   for (let e = 0; e < edgeLen; e++) {
     const cnt = useCount[e];
