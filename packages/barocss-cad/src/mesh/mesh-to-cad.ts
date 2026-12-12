@@ -2464,8 +2464,8 @@ function buildComponentBrep(
   const ptOf = new Map(vertices.map(v => [v.id, v.point]));
   for (const e of namedEdges) {
     const cp = e.curve.controlPoints as Point[];
-    cp[0] = [...ptOf.get(e.vertices[0])!];
-    cp[cp.length - 1] = [...ptOf.get(e.vertices[1])!];
+    cp[0] = ptOf.get(e.vertices[0])!.slice() as Point;
+    cp[cp.length - 1] = ptOf.get(e.vertices[1])!.slice() as Point;
   }
 
   const brep = buildBrep({
@@ -2498,7 +2498,7 @@ function explodeFacetRegionsToPlanes(mesh: TriMesh, geom: TriGeom, regions: read
   const out: RegionInfo[] = [];
   for (const r of regions) {
     if (r.model.kind !== 'facets') {
-      out.push({ ...r, id: out.length });
+      out.push(Object.assign({}, r, { id: out.length }));
       continue;
     }
     for (const t of r.tris) {
@@ -2617,7 +2617,7 @@ export function convertMeshToCad(
         }
         if (badRegionIds.size > 0) {
           const demoted: RegionInfo[] = regions.map(r => (
-            badRegionIds.has(r.id) ? { ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 } : r
+            badRegionIds.has(r.id) ? Object.assign({}, r, { model: { kind: 'facets' as const }, maxErr: 0, rmsErr: 0 }) : r
           ));
           try {
             const retried = buildComponentBrep(compId, mesh, geom, demoted, residualTol, false);

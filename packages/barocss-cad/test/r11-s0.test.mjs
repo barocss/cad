@@ -53,7 +53,7 @@ test('R11 S0 today: the hollow sphere exact; freeform, saddle-trimmed, conic-bou
   assert.equal(out([{ id: 'c', kind: 'subd', cage: CUBE }, { id: 'sh', kind: 'shell', target: 'c', thickness: 1 }]).brep.shells.length, 2);
   // A pipe tee filleted (R10.2a): refused at S0 at its branch, a cylinder trimmed by the junction's saddle, before its fillet
   // face. (R11.2c-2, D113, shells it: its regions' slabs and its caps' bands — r11-2c2.test.mjs.)
-  const tee = [{ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(0) }, { id: 'a', kind: 'extrude', sketch: 'as', height: 60 }, { id: 'bs', kind: 'sketch', profile: 'circle', center: [30, 0], radius: 5 }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 25 }, { id: 'u', kind: 'union', target: 'a', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['a.side0#1|b.side0#2#4'], radius: 2 }];
+  const tee = [{ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(0) }, { id: 'a', kind: 'extrude', sketch: 'as', height: 60 }, { id: 'bs', kind: 'sketch', profile: 'circle', center: [30, 0], radius: 5 }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 25 }, { id: 'u', kind: 'union', target: 'a', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['a.side0#2|b.side0#2#4'], radius: 2 }];
   assert.equal(out([...tee, { id: 'sh', kind: 'shell', target: 'f', thickness: 1 }]).brep.shells.length, 2);
   // A box edge with a conic fillet (R10.5b, no shell history recorded): refused at S0, its end faces bounded by the conic.
   // (R11.2c-2, D113, shells it: the end faces' bands need no outline.)

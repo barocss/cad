@@ -72,7 +72,7 @@
           "kind": "fillet",
           "target": "u",
           "edges": [
-            "a.side0#1|b.side0#2#4"
+            "a.side0#2|b.side0#2#4"
           ],
           "radius": 3
         }

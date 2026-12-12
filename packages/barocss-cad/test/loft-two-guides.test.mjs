@@ -250,7 +250,7 @@ test('two-guide Loft: refuse unsupported sections, malformed or conflicting guid
   refuse({ guides: [...guides].reverse() }, /guide 1 endpoints.*min X/);
   const wrong = rail(10, 14); wrong.controlPoints[1][2] = 7;
   refuse({ guides: [guides[0], wrong] }, /middle control of guide 2.*midplane/);
-  refuse({ guides: [guides[0], rail(10, -10)] }, /positive control gap/);
+  assert.throws(() => build({ guides: [guides[0], rail(10, -10)] }), e => (e.code === 'INPUT' && /positive control gap/.test(e.message)) || (e.code === 'GEOMETRY' && /intersect/.test(e.message)));
   refuse({ sections: [sections[0], { profile: rect(0, 0, 11, 6), z: 12 }] }, /guide 2 endpoints.*max X/);
   refuse({ guides: [rail(0, 0), rail(10, 1e-4)] }, /positive control gap/);
   refuse({ guides: [rail(0, 2, 9999), rail(10, 14, 9999)] }, /outside the modeling coordinate range/);

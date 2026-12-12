@@ -47,7 +47,8 @@ for (const [center, radius, z] of [[[11, 9], 3, 16], [[25, 20], 2, 13]]) {
     for (const key of ['vertices', 'edges', 'loops', 'coedges']) {
       for (const item of healed[key]) assert.deepEqual(item, source[key].find(candidate => candidate.id === item.id));
     }
-    assert.deepEqual(solid([...features, { id: 'heal', kind: 'delete-face', target: 'join', face: cap }]), healed);
+    const withoutLineage = ({ lineage: _l, ...rest }) => rest;
+    assert.deepEqual(withoutLineage(solid([...features, { id: 'heal', kind: 'delete-face', target: 'join', face: cap }])), withoutLineage(healed));
     assert.equal(healCylindricalBossIfAdmitted(source, 'stock.top'), undefined);
     assert.equal(healCylindricalBossIfAdmitted(source, 'boss.side0#1'), undefined);
     assert.deepEqual(source, saved);

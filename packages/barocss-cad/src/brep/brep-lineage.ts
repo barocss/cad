@@ -645,7 +645,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     }
     if (allExclusiveToDst) {
       for (let s = 0; s < srcs.length; s++) mergedSrcKeys.add(srcs[s]);
-      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [...srcs], relation: 'merged', targetEntityIds: [dstKey] });
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: srcs.slice(), relation: 'merged', targetEntityIds: [dstKey] });
     }
   }
 
@@ -1419,7 +1419,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
     }
   }
   const adjacentFacesByFaceKey = new Map<string, readonly string[]>();
-  for (const [fk, set] of adjSets) adjacentFacesByFaceKey.set(fk, [...set].sort());
+  for (const [fk, set] of adjSets) adjacentFacesByFaceKey.set(fk, Array.from(set).sort());
   const vertexById = new Map<string, Brep['vertices'][number]>();
   for (let i = 0; i < brep.vertices.length; i++) vertexById.set(brep.vertices[i].id, brep.vertices[i]);
   const vEdges = new Map<string, string[]>();
@@ -1441,7 +1441,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
   const incidentByVertexId = new Map<string, { readonly edges: readonly string[]; readonly faces: readonly string[] }>();
   for (const [vid, el] of vEdges) {
     el.sort();
-    incidentByVertexId.set(vid, { edges: el, faces: [...(vFaces.get(vid) ?? [])].sort() });
+    incidentByVertexId.set(vid, { edges: el, faces: Array.from(vFaces.get(vid) ?? []).sort() });
   }
   const index: CachedLineageLookupIndex = {
     fp, box, fpFaceByKey, fpFaceById, rawFaceById, fpEdgeByKey, fpEdgeById,

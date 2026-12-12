@@ -319,40 +319,64 @@ function at(b: Bezier, s: number): [XY, XY] {
   return [[x, y], [(dX - x * dW) / W, (dY - y * dW) / W]];
 }
 
+function trySampleGuideRail(raw: unknown, curveId: string): Point[] | null {
+  if (!raw || typeof raw !== 'object' || !('controlPoints' in raw)) return null;
+  const g = raw as { readonly controlPoints?: unknown; readonly degree?: unknown; readonly knots?: unknown; readonly weights?: unknown };
+  if (!Array.isArray(g.controlPoints) || g.controlPoints.length < 2 || g.controlPoints.length > 64) return null;
+  const cps: Point[] = [];
+  for (let i = 0; i < g.controlPoints.length; i++) {
+    const p = g.controlPoints[i];
+    if (!Array.isArray(p) || p.length !== 3) return null;
+    const x = p[0], y = p[1], z = p[2];
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    if (Math.abs(x) > 10000 || Math.abs(y) > 10000 || Math.abs(z) > 10000) return null;
+    cps.push([x, y, z]);
+  }
+  if (typeof g.degree === 'number' && Array.isArray(g.knots)) {
+    if (!Number.isInteger(g.degree) || g.degree < 1 || g.knots.length !== cps.length + g.degree + 1) return null;
+    const knots: number[] = [];
+    for (let i = 0; i < g.knots.length; i++) {
+      const kv = g.knots[i];
+      if (typeof kv !== 'number' || !Number.isFinite(kv) || (i > 0 && kv < knots[i - 1])) return null;
+      knots.push(kv);
+    }
+    if (!(knots[knots.length - 1] > knots[0])) return null;
+    let weights: number[];
+    if (g.weights !== undefined) {
+      if (!Array.isArray(g.weights) || g.weights.length !== cps.length) return null;
+      weights = [];
+      for (let i = 0; i < g.weights.length; i++) {
+        const w = g.weights[i];
+        if (typeof w !== 'number' || !Number.isFinite(w) || !(w > 0)) return null;
+        weights.push(w);
+      }
+    } else {
+      weights = cps.map(() => 1);
+    }
+    try {
+      return sampleNurbsCurve({ kind: 'curve', id: curveId, degree: g.degree, knots, controlPoints: cps, weights }, 48);
+    } catch {
+      return null;
+    }
+  }
+  return sampleGuideControlPoints(cps, 48);
+}
+
 export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
-  if (input.guide && 'controlPoints' in input.guide && Array.isArray(input.guide.controlPoints)) {
-    const g = input.guide as { readonly controlPoints: readonly (readonly [number, number, number])[]; readonly degree?: number; readonly knots?: readonly number[]; readonly weights?: readonly number[] };
-    const pts = typeof g.degree === 'number' && Array.isArray(g.knots)
-      ? sampleNurbsCurve({
-          kind: 'curve',
-          id: '_loft_guide',
-          degree: g.degree,
-          knots: [...g.knots],
-          controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as Point),
-          weights: Array.isArray(g.weights) ? [...g.weights] : g.controlPoints.map(() => 1),
-        }, 48)
-      : sampleGuideControlPoints(g.controlPoints, 48);
-    assertNoSelfIntersectingRailPoints(pts, 'loft guide rail', false);
+  if (input.guide !== undefined) {
+    const pts = trySampleGuideRail(input.guide, '_loft_guide');
+    if (pts) assertNoSelfIntersectingRailPoints(pts, 'loft guide rail', false);
   }
   if (Array.isArray(input.guides) && input.guides.length >= 2) {
     const sampledRails: Point[][] = [];
     for (let gi = 0; gi < input.guides.length; gi++) {
-      const g = input.guides[gi] as { readonly controlPoints?: readonly (readonly [number, number, number])[]; readonly degree?: number; readonly knots?: readonly number[]; readonly weights?: readonly number[] };
-      if (!g || !Array.isArray(g.controlPoints) || g.controlPoints.length < 2) continue;
-      const pts = typeof g.degree === 'number' && Array.isArray(g.knots)
-        ? sampleNurbsCurve({
-            kind: 'curve',
-            id: `_loft_guide_${gi}`,
-            degree: g.degree,
-            knots: [...g.knots],
-            controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as Point),
-            weights: Array.isArray(g.weights) ? [...g.weights] : g.controlPoints.map(() => 1),
-          }, 48)
-        : sampleGuideControlPoints(g.controlPoints, 48);
+      const pts = trySampleGuideRail(input.guides[gi], `_loft_guide_${gi}`);
+      if (!pts) continue;
       assertNoSelfIntersectingRailPoints(pts, `loft guide rail #${gi + 1}`, false);
       sampledRails.push(pts);
     }
-    assertNoCrossingGuideRails(sampledRails, 'loft guide rails');
+    if (sampledRails.length >= 2) assertNoCrossingGuideRails(sampledRails, 'loft guide rails');
   }
   const hasFrames = input.sections.some(s => s.frame !== undefined);
   const allZ = !hasFrames && input.sections.every(s => typeof s.z === 'number');

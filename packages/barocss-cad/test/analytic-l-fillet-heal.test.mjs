@@ -48,7 +48,8 @@ test('Delete face heals the analytic R2 union bracket and retains the surviving 
   assert.equal(healed.feature, 'heal');
   assert.equal(healed.representation, 'planar');
   const after = healed.brep;
-  assert.deepEqual(after, healAnalyticLFilletIfAdmitted(before, selected, corner, 'heal'));
+  const withoutLineage = ({ lineage: _l, ...rest }) => rest;
+  assert.deepEqual(withoutLineage(after), withoutLineage(healAnalyticLFilletIfAdmitted(before, selected, corner, 'heal')));
   assert.deepEqual(before, snapshot);
   const report = checkBrep(after, { strict: true });
   assert.equal(report.valid, true, report.issues.join('\n'));

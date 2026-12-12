@@ -200,6 +200,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
   const sLen = s.length;
   const zeroOffsetArgs = new WeakSet<Value[]>();
   let i = 0;
+  const isWsCode = (c: number) => c <= 32 || c > 127;
   const ws = () => {
     while (i < sLen) {
       const c = s.charCodeAt(i);
@@ -280,18 +281,18 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
     return Number(s.slice(start, p));
   };
   const value = (offsetArgs = false): Value => {
-    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
     const ch = s.charCodeAt(i);
     if (ch === 40) { // '('
       i++; const list: Value[] = [];
-      if (i < sLen && s.charCodeAt(i) <= 32) ws();
+      if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
       if (s.charCodeAt(i) === 41) { i++; return list; }
       for (;;) {
-        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
         const start = i, item = value();
         if (offsetArgs && list.length === 2 && typeof item === 'number' && zeroMantissa(s.slice(start, i))) zeroOffsetArgs.add(list);
         list.push(item);
-        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
         const sep = s.charCodeAt(i);
         if (sep === 44) { i++; continue; } // ','
         if (sep === 41) { i++; return list; } // ')'
@@ -352,7 +353,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
     const num = readNumber();
     if (num !== undefined) return num;
     const word = readWord();
-    if (word !== null) { if (i < sLen && s.charCodeAt(i) <= 32) ws(); const args = value(); return { type: word, args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
+    if (word !== null) { if (i < sLen && isWsCode(s.charCodeAt(i))) ws(); const args = value(); return { type: word, args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
     return refuse(`unexpected ${s.slice(i, i + 20)}`);
   };
   const tryFastVec3 = (): Value[] | null => {
@@ -384,21 +385,21 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
       throwIfCancelled();
       reportStageProgress('Parsing STEP', i, Math.max(1, sLen));
     }
-    if (s.charCodeAt(i) <= 32) ws();
+    if (isWsCode(s.charCodeAt(i))) ws();
     if (i >= sLen) break;
     if (s.charCodeAt(i) !== 35) refuse(`expected an instance near ${s.slice(i, i + 30)}`);
     const headStart = i++;
     const entId = readDigits();
     if (entId < 0) refuse(`expected an instance near ${s.slice(headStart, headStart + 30)}`);
-    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
     if (s.charCodeAt(i) !== 61) refuse(`expected an instance near ${s.slice(headStart, headStart + 30)}`);
     i++;
     if (strictRecords && out.has(entId)) refuse('duplicate instance number');
-    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
     if (s.charCodeAt(i) === 40) { // '('
       i++; const parts: { type: string; args: Value[] }[] = [];
       for (;;) {
-        if (i < sLen && s.charCodeAt(i) <= 32) ws();
+        if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
         if (s.charCodeAt(i) === 41) { i++; break; }
         const w = readWord(); if (w === null) refuse('bad complex instance');
         parts.push({ type: w!, args: value() as Value[] });
@@ -410,7 +411,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
         const fast = tryFastVec3();
         if (fast !== null) {
           out.set(entId, { type: w, args: fast });
-          if (i < sLen && s.charCodeAt(i) <= 32) ws();
+          if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
           if (s.charCodeAt(i) === 59) i++;
           else if (strictRecords) refuse('expected an instance terminator');
           continue;
@@ -419,7 +420,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
       const args = value(w === 'OFFSET_SURFACE') as Value[];
       out.set(entId, { type: w!, args, ...(zeroOffsetArgs.has(args) ? { zeroOffsetDistance: true as const } : {}) });
     }
-    if (i < sLen && s.charCodeAt(i) <= 32) ws();
+    if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
     if (s.charCodeAt(i) === 59) i++; // ';'
     else if (strictRecords) refuse('expected an instance terminator');
   }

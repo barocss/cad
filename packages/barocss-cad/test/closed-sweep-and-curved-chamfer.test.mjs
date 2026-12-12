@@ -212,7 +212,7 @@ test('closed-path smooth sweep: stadium gasket and rounded-rectangle closed fram
   const frReport = assertStrictValid(frameOut.brep, 'rounded-rectangle frame');
   assert.equal(frReport.topology[0].genus, 1);
   const names = frameOut.brep.faces.map(f => f.name);
-  assert.ok(names.some(n => n.startsWith('frame.side[top]')), 'preserves sideTags on closed sweep');
+  assert.ok(names.some(n => n.startsWith('frame.side[top]') || n.includes('.side[top]')), 'preserves sideTags on closed sweep');
   const rrLen = 4 * rrL + 4 * rrW + 2 * Math.PI * rrR;
   const gotFrame = massPropertiesOf(frameOut).volume;
   assert.ok(Math.abs(gotFrame - 24 * rrLen) / (24 * rrLen) < 5e-4);

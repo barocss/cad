@@ -1037,14 +1037,15 @@ function edgeNormals(before: Sheet, next: Sheet, p: Point, hints: [XY | undefine
  * with the faces' normals at the foot held, then updated, until the foot settles. Null when it does not converge, or
  * the ball lies on the wrong side of the edge.
  */
-export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
+export const ZERO_JACOBIAN_ROW = () => [0, 0, 0];
+function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
   const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size;
   let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], frame = edgeNormals(before, next, ev(q[2]), [undefined, undefined]);
   const hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   for (let outer = 0; outer < 4; outer++) {
     let f = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, q);
     for (let it = 0; it < 40 && norm(f) > tol; it++) {
-      const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      const J = [ZERO_JACOBIAN_ROW(), ZERO_JACOBIAN_ROW(), ZERO_JACOBIAN_ROW()];
       for (let k = 0; k < 3; k++) {
         const qp = [k === 0 ? q[0] + hs[0] : q[0], k === 1 ? q[1] + hs[1] : q[1], k === 2 ? q[2] + hs[2] : q[2]], qm = [k === 0 ? q[0] - hs[0] : q[0], k === 1 ? q[1] - hs[1] : q[1], k === 2 ? q[2] - hs[2] : q[2]];
         qp[0] = clampU(S, qp[0]); qp[1] = clampV(S, qp[1]); qp[2] = clampT(qp[2]); qm[0] = clampU(S, qm[0]); qm[1] = clampV(S, qm[1]); qm[2] = clampT(qm[2]);
@@ -1572,7 +1573,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));
-    if (worst <= 1 || fixedStations) return { brep, contactFaces, sides: [...As, ...Bs].map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
+    if (worst <= 1 || fixedStations) return { brep, contactFaces, sides: As.concat(Bs).map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
     if (tries >= 6) N = 8192;
     else N = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * worst ** 0.25) / 2);
   }
