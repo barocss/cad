@@ -4,9 +4,10 @@
 // non-overlapping exploded-view offsets & trail lines.
 import type { Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
-import { brepMassProperties } from '@barocss/cad';
-import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import { brepMassProperties } from '@barocss/cad/brep';
+import { rayHit, triangleBvh } from '@barocss/cad/mesh';
+import type { TriangleBvh } from '@barocss/cad';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface AssemblyBodyTransform {

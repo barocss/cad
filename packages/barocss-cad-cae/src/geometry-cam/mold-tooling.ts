@@ -4,8 +4,10 @@
 // 3. Optimal Mold Pull-Direction Search minimizing undercut area, sliders & parting step (findOptimalMoldPullDirection)
 import type { Point } from '@barocss/cad';
 import type { Brep, BrepEdge } from '@barocss/cad';
-import { tessellateBrep, type BrepMesh } from '@barocss/cad';
-import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import type { BrepMesh } from '@barocss/cad';
+import { rayHit, triangleBvh } from '@barocss/cad/mesh';
+import type { TriangleBvh } from '@barocss/cad';
 import { cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export type MoldFaceDraftClass =

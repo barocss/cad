@@ -4,7 +4,7 @@
 // and CalculiX (.dat / .frd) outputting normalized ExternalSolverResult ready for renderEngineeringReportPdf.
 // Zero node:* imports, zero Docker/shell dependencies — runs identically in browser, Web Worker, and Node.
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
 import {
   FEA_MATERIALS,
   type FeaFixedConstraint,

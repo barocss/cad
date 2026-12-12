@@ -3,8 +3,9 @@
 // and Marching-Triangles Geodesic Isoline Extraction on 3D Triangle & B-rep Meshes.
 
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep, type BrepTessellationOptions } from '@barocss/cad';
-import { closestPointOnTriangle } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import type { BrepTessellationOptions } from '@barocss/cad';
+import { closestPointOnTriangle } from '@barocss/cad/mesh';
 
 export type GeodesicPoint3 = readonly [number, number, number];
 

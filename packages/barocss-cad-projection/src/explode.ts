@@ -1,4 +1,5 @@
-import { transformBrep, type Brep, type Curve, type Surface } from '@barocss/cad';
+import { transformBrep } from '@barocss/cad/brep';
+import type { Brep, Curve, Surface } from '@barocss/cad';
 import type { ProjectionItem } from './scene-types.js';
 
 export type Vec3 = readonly [number, number, number];

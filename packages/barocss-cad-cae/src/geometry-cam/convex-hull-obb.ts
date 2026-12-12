@@ -4,8 +4,8 @@
 // 3. computeMinimumOrientedBoundingBox (exact hull-face + 2D Rotating Calipers minimum-volume OBB & CNC stock savings)
 import type { Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
-import { brepFromTriangles } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import { brepFromTriangles } from '@barocss/cad/mesh';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export type HullInput = readonly Point[] | Brep | readonly Brep[];
