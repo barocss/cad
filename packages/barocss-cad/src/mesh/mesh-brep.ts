@@ -159,12 +159,13 @@ function planeSurface(id: string, normal: Point, pts: Point[]): Surface {
 }
 
 export interface ReadStlOptions {
-  /** Maximum STL byte length accepted (default: 64 MiB, #30836). */
+  /** Maximum STL byte length accepted (default: 256 MiB — a binary file at the triangle cap is ~95 MiB, #30836). */
   readonly maxBytes?: number;
   /** Maximum STL triangle count accepted (default: 2,000,000, #30836). */
   readonly maxTriangles?: number;
 }
-const DEFAULT_STL_MAX_BYTES = 64 * 1024 * 1024;
+// The byte ceiling must not bind before the triangle ceiling for a binary file (84 + 50·2,000,000 bytes ≈ 95.4 MiB).
+const DEFAULT_STL_MAX_BYTES = 256 * 1024 * 1024;
 const DEFAULT_STL_MAX_TRIANGLES = 2_000_000;
 
 /** An STL file's triangles (binary or ASCII) as positions, three vertices per triangle, in the file's units. */

@@ -258,11 +258,44 @@ export interface AssemblySolveResult {
   readonly assembly: AssemblyLike;
 }
 
+/** What an intended overlap between two parts is (#29179). */
+export type AssemblyIntentionalInterferenceKind = 'press-fit' | 'fastener' | 'thread' | 'weld' | 'other';
+
+/**
+ * A part pair whose solid overlap is designed in (#29179): a press-fit pin, a threaded fastener modelled at its major
+ * diameter, a weld bead. The overlap is still measured; it is classified `'intentional'` while it stays within the
+ * declared allowance, and `'collision'` (with `allowanceExceeded`) past it.
+ */
+export interface AssemblyIntentionalInterference {
+  readonly idA: string;
+  readonly idB: string;
+  /** Default `'press-fit'`. */
+  readonly kind?: AssemblyIntentionalInterferenceKind;
+  /** Largest overlap volume (mm³) still read as intended. Omit for any volume. */
+  readonly maxVolumeMm3?: number;
+  /** Largest mean overlap depth (mm, see `interferenceDepthMm`) still read as intended. Omit for any depth. */
+  readonly maxDepthMm?: number;
+}
+
+/**
+ * How a part pair meets (#29179): `'clear'` (a gap past the touch tolerance), `'contact'` (touching, no overlap volume),
+ * `'intentional'` (a declared or inferred designed overlap within its allowance), `'collision'` (any other overlap).
+ */
+export type AssemblyInterferenceClass = 'clear' | 'contact' | 'intentional' | 'collision';
+
 export interface AssemblyInterferenceOptions extends ClearanceOptions {
   /** Optional part ID pairs to ignore (e.g. intentional press-fit pins or threaded fasteners). */
   readonly ignorePairs?: readonly (readonly [string, string])[];
   /** Compute exact Boolean intersection volume for interfering pairs (default: true). */
   readonly computeExactVolume?: boolean;
+  /** Part pairs whose overlap is designed in, measured and classified rather than ignored (#29179). */
+  readonly intentional?: readonly AssemblyIntentionalInterference[];
+  /**
+   * Infer a press fit (#29179): an undeclared overlap whose mean depth (`interferenceDepthMm`) is at most this many mm
+   * — a thin shell such as a pin's interference band, not a bulk penetration — is classified `'intentional'`
+   * (`intentionalKind: 'press-fit'`, `inferred: true`). Off by default.
+   */
+  readonly inferPressFitMaxDepthMm?: number;
 }
 
 export interface AssemblyInterferencePairDetail {
@@ -273,6 +306,19 @@ export interface AssemblyInterferencePairDetail {
   readonly minClearanceMm: number;
   readonly closestPointA: Point;
   readonly closestPointB: Point;
+  /** How the pair meets (#29179). */
+  readonly classification: AssemblyInterferenceClass;
+  /**
+   * Mean overlap depth (mm): 2·V/A of the overlap solid (V its volume, A its surface area) — a thin shell of thickness
+   * t over area S has V ≈ S·t and A ≈ 2·S. 0 without an overlap volume (#29179).
+   */
+  readonly interferenceDepthMm: number;
+  /** The intended kind, for an `'intentional'` pair or a declared one past its allowance. */
+  readonly intentionalKind?: AssemblyIntentionalInterferenceKind;
+  /** True when the intention was inferred (`inferPressFitMaxDepthMm`) rather than declared. */
+  readonly inferred?: boolean;
+  /** True when a declared intentional pair overlaps past its `maxVolumeMm3` / `maxDepthMm`. */
+  readonly allowanceExceeded?: boolean;
 }
 
 export interface AssemblyInterferenceSummary {
@@ -281,6 +327,14 @@ export interface AssemblyInterferenceSummary {
   readonly totalInterferenceVolumeMm3: number;
   readonly minClearanceMm: number;
   readonly pairs: readonly AssemblyInterferencePairDetail[];
+  /** True when any pair is classified `'collision'` (#29179). */
+  readonly hasCollision: boolean;
+  /** Pairs classified `'collision'`. */
+  readonly collisionPairCount: number;
+  /** Pairs classified `'intentional'`. */
+  readonly intentionalPairCount: number;
+  /** Overlap volume (mm³) summed over `'collision'` pairs only. */
+  readonly totalCollisionVolumeMm3: number;
 }
 
 export interface AssemblyClearancePair {

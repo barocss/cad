@@ -835,7 +835,14 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
     if (d <= eps) { pushIntersectionEnds(s, t, eps, out); return out; } // concentric: overlap only if same radius; ends cover touching
     const a = (s.r * s.r - t.r * t.r + d * d) / (2 * d), h2 = s.r * s.r - a * a, band = 2 * eps * Math.min(s.r, t.r);
     if (h2 < -band) { pushIntersectionEnds(s, t, eps, out); return out; }
-    const h = h2 > band ? Math.sqrt(h2) : 0, mx = s.c[0] + a * dx / d, my = s.c[1] + a * dy / d;
+    // (Inside the tangency band the circles meet at one touching point — unless they truly overlap by half eps or more
+    // with their two crossings more than eps apart: a lens at least eps/2 thick but thinner than 2 eps (#30866). The
+    // surfaces the circles come from cross there along two curves, so the arrangement splits at both and leaves the
+    // zero-area lens to be dropped; collapsed to one point, the circles shared no vertex (the point merged into either
+    // end within eps of it, the ends themselves more than eps apart) and their nesting was decided by a point off by the
+    // lens — a disc kept whole, or the wrong one. A tangency built to rounding, a far thinner lens, stays one point.)
+    const lens = Math.min(Math.abs(s.r + t.r - d), Math.abs(d - Math.abs(s.r - t.r)));
+    const h = h2 > band || (h2 > 0 && 4 * h2 > eps * eps && 2 * lens >= eps) ? Math.sqrt(h2) : 0, mx = s.c[0] + a * dx / d, my = s.c[1] + a * dy / d;
     const x1 = mx + h * dy / d, y1 = my - h * dx / d;
     if (pointWithinSegXY(s, x1, y1, eps) && pointWithinSegXY(t, x1, y1, eps)) out.push([x1, y1]);
     if (h > 0) {

@@ -53,7 +53,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type ConeOffsetSupport, type OffsetSupport, type TorusOffsetSupport } from './step-offset-internal.js';
 import { buildNurbsOffsetSurface, checkNurbsOffsetBoundary, type NurbsOffsetSurfaceResult } from './step-nurbs-offset-internal.js';
-import { periodicCoords, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
+import { periodicCoords, periodicGapsOf, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
 import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepFrameLike } from './step-assembly-graph-internal.js';
 import { chooseSplitParameter, rankSplitCandidates, splitClosedBipolarSurface, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
@@ -629,6 +629,17 @@ function reverseCurve(c: Curve): Curve {
 
 /** A surface's natural coordinates of a point (u: angle about the axis; v: height or latitude). */
 const natural = (sd: SurfDef, p: Point, overrideFrame?: Frame): [number, number] => periodicCoords(sd, p, overrideFrame);
+/** On (within round-off of) the axis of frame f, where an angle about it is undefined: a pole, an apex. */
+const onAxis = (f: Frame, p: Point): boolean => {
+  const d = sub(p, f.o);
+  return Math.hypot(dot(d, f.x), dot(d, f.y)) <= 1e-9 * Math.max(1, Math.abs(dot(d, f.z)), len(f.o));
+};
+/** `flat` (the rings' samples in order) cut back into rings; undefined when the counts disagree. */
+function ringSlices<T>(flat: readonly T[], rings: readonly (readonly unknown[])[]): T[][] | undefined {
+  let k = 0;
+  const out = rings.map(r => { const s = flat.slice(k, k + r.length); k += r.length; return s; });
+  return k === flat.length ? out : undefined;
+}
 
 // Swept curves.
 const sweptAt = (w: Swept, t: number): Point => w.kind === 'curve' ? evaluateCurve(w.c, t) : add(w.f.o, add(scale(w.f.x, w.a * Math.cos(t)), scale(w.f.y, w.b * Math.sin(t))));
@@ -678,6 +689,9 @@ function sweptPatch(
   name: string,
 ): Surface {
   const coords = pts.map(p => sweptCoords(sd, p)), w = sd.swept;
+  // The boundary's samples ring by ring (pts is the rings in order), so the angular extent is read from what the loops
+  // cover rather than from the gaps between their samples (#30287).
+  const ringCoords = ringSlices(coords, rings);
   // The swept curve: a B-spline whole; a conic over the arc holding the face (a little more).
   let K: Curve;
   if (w.kind === 'curve') K = w.c;
@@ -689,7 +703,7 @@ function sweptPatch(
       const p = sweptAt(w, mid), q = sub(p, sd.f.o);
       const revU = cross(sd.f.z, sub(q, scale(sd.f.z, dot(q, sd.f.z))));
       return len(revU) > 1e-12 ? unit(cross(revU, dx)) : unit(dx);
-    });
+    }, ringCoords?.map(r => r.map(c => c[0])));
     const m = Math.min(1e-3, (TAU - h.span) / 4);
     if (h.span > TAU - 1e-6) refuse(`a face once round a swept circle is not supported yet (${name})`);
     K = sweptCurve(w, h.start - m, h.start + h.span + m);
@@ -710,7 +724,7 @@ function sweptPatch(
     const dvRot = add(scale(f.z, dot(dv, f.z)), scale(rhoVec, dot(dv, f.x)));
     const nVec = cross(du, dvRot);
     return len(nVec) > 1e-12 ? unit(nVec) : [0, 0, 0];
-  });
+  }, ringCoords && rings.map((r, i) => r.map((p, j) => (onAxis(f, p) ? null : ringCoords[i][j][1]))));
   if (h.span > TAU - 1e-6) refuse(`a face of revolution going once round without a seam is not supported (${name})`);
   const m = Math.min(1e-3, (TAU - h.span) / 4);
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: h.start - m, sweep: h.span + 2 * m }, 'r');
@@ -1153,13 +1167,15 @@ export interface StepImportOptions {
   readonly splitPatches?: 'gpu' | 'viewer' | StepPatchSplitProfile;
   readonly onPatchSplit?: (split: StepPatchSplitEntry) => void;
   readonly onPatchSplitReport?: (report: StepPatchSplitReport) => void;
-  /** Maximum STEP input byte length accepted (default: 64 MiB, #30836). */
+  /** Maximum STEP input byte length accepted (default: 128 MiB — the part layer's tessellated cap, D49, #30836). */
   readonly maxBytes?: number;
-  /** Maximum Part 21 entity instances accepted (default: 250,000, #30836). */
+  /** Maximum Part 21 entity instances accepted (default: 2,000,000 — room for a 32 MiB B-rep file, D49, #30836). */
   readonly maxEntities?: number;
 }
-const DEFAULT_STEP_MAX_BYTES = 64 * 1024 * 1024;
-const DEFAULT_STEP_MAX_ENTITIES = 250_000;
+// The importer's own ceilings must never be stricter than the part layer's owner caps (CadPartLimits, D49): a mesh
+// file reads up to `stepTessellatedBytes` (128 MiB), a B-rep file up to `stepBytes` (32 MiB) of ~17+ byte entities.
+const DEFAULT_STEP_MAX_BYTES = 128 * 1024 * 1024;
+const DEFAULT_STEP_MAX_ENTITIES = 2_000_000;
 interface ResolvedPatchSplitProfile {
   readonly profile: 'gpu' | 'viewer' | 'custom';
   readonly maxDegree: number;
@@ -2328,15 +2344,18 @@ export function importStepSolidsFromData(
       // Angles: the smallest arc holding every boundary point (by the widest gap between them).
       const effective = f.effectiveFrame ?? sd.f;
       const nat = pts.map(p => natural(sd, p, effective));
+      // What the loops cover, ring by ring (#30287): a long arc sampled more coarsely than the face's true gap must
+      // not open a false gap between its samples. Angles at the axis (a pole, an apex) are undefined and skipped.
+      const rings = loopPoints(f), natRings = ringSlices(nat, rings);
       const angles = dedupPeriodicAngles(nat.map(q => q[0]));
-      const gaps = angles.map((a, i) => ({ size: (i ? a - angles[i - 1] : a + TAU - angles[angles.length - 1]), start: a })).sort((x, y) => y.size - x.size);
+      const gaps = periodicGapsOf(angles, natRings && rings.map((r, i) => r.map((p, j) => (onAxis(effective, p) ? null : natRings[i][j][0]))));
       const an = (effective !== sd.f ? { ...sd, f: effective } : sd) as Analytic;
       const vs = nat.map(q => q[1]);
       let vlo: number, vhi: number, v0: number, v1: number;
       if (sd.kind === 'torus') {
         // Torus tube angle v is periodic mod 2pi; unwrap across the widest empty gap so ±pi seams never flip inside-out.
         const vWrapped = dedupPeriodicAngles(vs);
-        const vGaps = vWrapped.map((a, i) => ({ size: i ? a - vWrapped[i - 1] : a + TAU - vWrapped[vWrapped.length - 1], start: a })).sort((x, y) => y.size - x.size);
+        const vGaps = periodicGapsOf(vWrapped, natRings?.map(r => r.map(q => q[1])));
         let vPick = vGaps[0];
         if (vGaps.length > 1 && vGaps[0].size - vGaps[1].size < 1e-6) {
           const avgSin = pts.reduce((acc, pt) => acc + dot(sub(pt, effective.o), effective.z), 0);
