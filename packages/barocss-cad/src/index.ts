@@ -2079,3 +2079,17 @@ export {
   type MatchSurfaceContinuityOptions,
   type MatchSurfaceContinuityResult,
 } from "./features/surface-repair-match.js";
+
+export {
+  subdivideCatmullClarkWithCreases,
+  evaluateCatmullClarkLimitPoint,
+  convertSubdToMinimalNurbsBrep,
+} from './features/subd-minimal-nurbs.js';
+export type {
+  SubdEdgeCrease,
+  SubdControlCage,
+  SubdToNurbsOptions,
+  SubdLimitVertexEvaluation,
+  SubdNurbsPatchDescriptor,
+  SubdToMinimalNurbsResult,
+} from './features/subd-minimal-nurbs.js';
