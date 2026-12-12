@@ -37,3 +37,4 @@ export {
 } from './doc/materials';
 export * from './print/dfmPins';
 export * from './print/fitCoupon';
+export * from './io/laserCutDxf';
