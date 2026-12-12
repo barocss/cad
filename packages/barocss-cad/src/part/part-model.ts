@@ -2226,6 +2226,58 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         }
         return pieces;
       };
+      const propagateSplitAppearance = (srcPart: Part, piece: Solid): Solid => {
+        if (empty(piece)) return piece;
+        const srcBrep = srcPart.solid.kind === 'brep' ? srcPart.solid.brep : srcPart.brep;
+        if (!srcBrep) return piece;
+        const bodyColor = srcBrep.bodies[0]?.color;
+        const faceColorByName = new Map<string, string>();
+        const faceColorByBase = new Map<string, string>();
+        const coloredPlanes: { readonly n: Point; readonly d: number; readonly color: string }[] = [];
+        for (const sf of srcBrep.faces) {
+          if (!sf.color) continue;
+          if (sf.name) {
+            faceColorByName.set(sf.name, sf.color);
+            const base = sf.name.split('#')[0];
+            if (!faceColorByBase.has(base)) faceColorByBase.set(base, sf.color);
+          }
+          try {
+            const sg = faceGeometry(sf);
+            if (sg.kind === 'plane') {
+              const sn = unit(sg.n);
+              coloredPlanes.push({ n: sn, d: dot(sn, sg.o), color: sf.color });
+            }
+          } catch { /* ignore non-analytic */ }
+        }
+        if (!bodyColor && faceColorByName.size === 0 && coloredPlanes.length === 0) return piece;
+        const pieceBrep = piece.kind === 'brep' ? piece.brep : brepOf({ solid: piece }, at);
+        const coloredBrep: Brep = {
+          ...pieceBrep,
+          bodies: bodyColor
+            ? pieceBrep.bodies.map(b => (b.color ? b : { ...b, color: bodyColor }))
+            : pieceBrep.bodies,
+          faces: (faceColorByName.size > 0 || coloredPlanes.length > 0)
+            ? pieceBrep.faces.map(pf => {
+                if (pf.color) return pf;
+                let c = pf.name ? (faceColorByName.get(pf.name) ?? faceColorByBase.get(pf.name.split('#')[0])) : undefined;
+                if (!c && coloredPlanes.length > 0) {
+                  try {
+                    const pg = faceGeometry(pf);
+                    if (pg.kind === 'plane') {
+                      const pn = unit(pg.n);
+                      const pd = dot(pn, pg.o);
+                      const match = coloredPlanes.find(cp => dot(cp.n, pn) > 1 - 1e-6 && Math.abs(cp.d - pd) < 1e-4);
+                      if (match) c = match.color;
+                    }
+                  } catch { /* ignore */ }
+                }
+                return c ? { ...pf, color: c } : pf;
+              })
+            : pieceBrep.faces,
+        };
+        return { kind: 'brep', brep: coloredBrep };
+      };
+      const wrapSplitPieces = (pieces: Solid[]): Result => many(pieces.map(p => propagateSplitAppearance(target[0], p)));
       if (!normal || along.length === 1) {
         // Across a coordinate plane (a normal along one axis is that axis, below and above as its sign says).
         const a = normal ? along[0] : 'xyz'.indexOf(axisOf(f.axis)), axis = 'xyz'[a], cut = normal ? level / normal[a] : level, flip = !!normal && normal[a] < 0;
@@ -2233,7 +2285,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         return () => {
           const s = target[0].solid, box = bounds(s);
           if (!(cut > box.min[a] && cut < box.max[a])) fail('SELECTION', `the split plane ${axis} = ${cut} does not cross the target (${box.min[a]} to ${box.max[a]})`);
-          if (facetBody(s)) { const e: Point = [0, 0, 0]; e[a] = 1; const pieces = splitFacets(s, e, cut, at); const ordered = flip ? pieces.reverse() : pieces; return many([wantNeg ? ordered[0] : emptySolid, wantPos ? ordered[1] : emptySolid]); }
+          if (facetBody(s)) { const e: Point = [0, 0, 0]; e[a] = 1; const pieces = splitFacets(s, e, cut, at); const ordered = flip ? pieces.reverse() : pieces; return wrapSplitPieces([wantNeg ? ordered[0] : emptySolid, wantPos ? ordered[1] : emptySolid]); }
           const half = (lo: boolean) => { const min = box.min.map(v => v - 1) as Point, max = box.max.map(v => v + 1) as Point; if (lo) max[a] = cut; else min[a] = cut; return boxSolid(min, max, `${at}.cut`); };
           const needed: Solid[] = [];
           const loPiece = needLo ? boolean(s, half(true), 'intersection', at) : emptySolid;
@@ -2241,13 +2293,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           if (needLo) needed.push(loPiece);
           if (needHi) needed.push(hiPiece);
           validateSplitPieces(needed);
-          return many(flip ? [hiPiece, loPiece] : [loPiece, hiPiece]);
+          return wrapSplitPieces(flip ? [hiPiece, loPiece] : [loPiece, hiPiece]);
         };
       }
       return () => {
         // An oblique plane: each side an exact tetrahedron standing on normal · p = level round the target.
         const s = target[0].solid, box = bounds(s), n = unit(normal), d = level / len(normal);
-        if (facetBody(s)) { const pieces = splitFacets(s, n, d, at); return many([wantNeg ? pieces[0] : emptySolid, wantPos ? pieces[1] : emptySolid]); }
+        if (facetBody(s)) { const pieces = splitFacets(s, n, d, at); return wrapSplitPieces([wantNeg ? pieces[0] : emptySolid, wantPos ? pieces[1] : emptySolid]); }
         const corners = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [i & 1 ? box.max[0] : box.min[0], i & 2 ? box.max[1] : box.min[1], i & 4 ? box.max[2] : box.min[2]] as Point).map(c => dot(n, c));
         if (!(d > Math.min(...corners) && d < Math.max(...corners))) fail('SELECTION', 'the split plane does not cross the target');
         const needed: Solid[] = [];
@@ -2256,7 +2308,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         if (wantNeg) needed.push(belowPiece);
         if (wantPos) needed.push(abovePiece);
         validateSplitPieces(needed);
-        return many([belowPiece, abovePiece]);
+        return wrapSplitPieces([belowPiece, abovePiece]);
       };
     }
     case 'chamfer': case 'fillet': return finishOperation(f, t, HELPERS);

@@ -299,6 +299,26 @@ function copyRing(s: State, into: Int32Array): Int32Array {
 // ---- Pricing ---------------------------------------------------------------------------------------------------------
 
 const place = new Float64Array(3);
+/** Find the other feature neighbour of vertex `v` besides `exclude` when `featureDegree(s, v) === 2`. */
+function otherFeatureNeighbour(s: State, v: number, exclude: number): number {
+  featureScan(s, v);
+  for (let i = 0; i < s.ringN; i++) {
+    if (s.fFeat[i] && s.ring[i] !== exclude) return s.ring[i];
+  }
+  return -1;
+}
+
+/** Cosine of angle between incoming crease vector `(v - prev)` and edge vector `(next - v)`. */
+function creaseCollinearityCos(P: Float64Array, prev: number, v: number, next: number): number {
+  const ax = P[3 * v] - P[3 * prev], ay = P[3 * v + 1] - P[3 * prev + 1], az = P[3 * v + 2] - P[3 * prev + 2];
+  const bx = P[3 * next] - P[3 * v], by = P[3 * next + 1] - P[3 * v + 1], bz = P[3 * next + 2] - P[3 * v + 2];
+  const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz);
+  if (!(la > 0 && lb > 0)) return -1;
+  return (ax * bx + ay * by + az * bz) / (la * lb);
+}
+
+const STRAIGHT_CREASE_COS = 0.9999; // ~0.81 deg collinearity threshold for straight sharp creases (#31007)
+
 /** Where u and v would go (into `place`) and its cost; Infinity when the feature rules forbid the collapse. */
 function price(s: State, u: number, v: number): number {
   const fu = featureDegree(s, u), fv = featureDegree(s, v), P = s.P;
@@ -307,6 +327,16 @@ function price(s: State, u: number, v: number): number {
     // Both on feature lines: only along one (the edge itself a feature), and a corner or end stays.
     if (!featureEdge(s, u, v) || (fu !== 2 && fv !== 2)) return Infinity;
     if (fu !== 2) from = u; else if (fv !== 2) from = v;
+    else {
+      // #31007: Preserve straight sharp-crease alignment: if one endpoint is a crease bend and the other
+      // lies strictly on a straight crease continuation, pin the bend vertex so sliding never dents the crease.
+      const uPrev = otherFeatureNeighbour(s, u, v);
+      const vNext = otherFeatureNeighbour(s, v, u);
+      const uStraight = uPrev >= 0 && creaseCollinearityCos(P, uPrev, u, v) >= STRAIGHT_CREASE_COS;
+      const vStraight = vNext >= 0 && creaseCollinearityCos(P, u, v, vNext) >= STRAIGHT_CREASE_COS;
+      if (!uStraight && vStraight) from = u;
+      else if (uStraight && !vStraight) from = v;
+    }
   } else if (fu) from = u; else if (fv) from = v;
   if (from >= 0) { place[0] = P[3 * from]; place[1] = P[3 * from + 1]; place[2] = P[3 * from + 2]; return costAt(s.Q, u, v, place[0], place[1], place[2]); }
   // Sliding along a feature line: on the edge itself (the quadric's least along it), so the line keeps to where it ran.

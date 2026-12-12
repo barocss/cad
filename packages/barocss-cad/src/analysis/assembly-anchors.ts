@@ -1,8 +1,9 @@
 // Named Part Anchors, Derived B-Rep Mate Connectors, Semantic Anchor Placement,
 // Anchored Assembly Solver, and Exact Interference / Minimum Clearance Analysis (#3363, #3382).
 import type { Brep, BrepFace } from '../brep/brep-core.js';
+import { faceGeometry } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
-import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
+import { circleOf, tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
@@ -551,8 +552,51 @@ export function deriveFaceAnchor(
     });
   }
 
-  // Fallback for general NURBS face without explicit analytic descriptor
+  // #30992: Recognize exact NURBS cylindrical/planar/spherical faces without explicit `.analytic` descriptors
+  // (e.g. semicircular slot end faces, split `#1`/`#2` half-cylinders, or STEP/Boolean faces).
   if (face.surface.kind !== 'facets') {
+    let geom: ReturnType<typeof faceGeometry> | null = null;
+    try { geom = faceGeometry(face); } catch { geom = null; }
+    if (geom?.kind === 'cylinder') {
+      const axisUnit = unit(geom.a);
+      const zAxis = cleanPt(scale(axisUnit, flip));
+      let tMin = Infinity;
+      let tMax = -Infinity;
+      for (const p of pts) {
+        const t = dot(sub(p, geom.c), axisUnit);
+        if (t < tMin) tMin = t;
+        if (t > tMax) tMax = t;
+      }
+      const axialPos = options.axialPosition ?? 'mid';
+      const tBase = Number.isFinite(tMin) && Number.isFinite(tMax)
+        ? axialPos === 'start' ? tMin : axialPos === 'end' ? tMax : 0.5 * (tMin + tMax)
+        : 0;
+      const baseOrigin = add(geom.c, scale(axisUnit, tBase));
+      const origin = cleanPt(add(baseOrigin, scale(zAxis, offset)));
+      return definePartAnchor({
+        name,
+        origin,
+        zAxis,
+        kind: 'face-cylindrical',
+        sourceFace: face.name ?? face.id,
+        radius: geom.r,
+      });
+    }
+    if (geom?.kind === 'plane') {
+      const zAxis = cleanPt(scale(unit(geom.n), flip));
+      let cx = 0, cy = 0, cz = 0;
+      if (pts.length > 0) {
+        for (const p of pts) { cx += p[0]; cy += p[1]; cz += p[2]; }
+        const avg: Point = [cx / pts.length, cy / pts.length, cz / pts.length];
+        const distOff = dot(sub(avg, geom.o), unit(geom.n));
+        const onPlane = sub(avg, scale(unit(geom.n), distOff));
+        const origin = cleanPt(add(onPlane, scale(zAxis, offset)));
+        const xHint = longestEdgeDirection(brep, face, zAxis);
+        return definePartAnchor({ name, origin, zAxis, xAxis: xHint, kind: 'face-planar', sourceFace: face.name ?? face.id });
+      }
+      const origin = cleanPt(add(geom.o, scale(zAxis, offset)));
+      return definePartAnchor({ name, origin, zAxis, kind: 'face-planar', sourceFace: face.name ?? face.id });
+    }
     const dom = surfaceDomain(face.surface);
     const uMid = 0.5 * (dom.u[0] + dom.u[1]);
     const vMid = 0.5 * (dom.v[0] + dom.v[1]);
@@ -1351,4 +1395,45 @@ export function lookupScopedFace(
   bodyId?: string,
 ): BrepFace | undefined {
   return createScopedAnchorIndex(assembly).getFace(instanceId, faceSelector, bodyId);
+}
+
+/**
+ * Derive a concentric Mate Connector (`PartAnchor3D`) from a circular or semicircular slot-arc B-Rep edge (#30992).
+ * Extracts the exact arc center (`origin`), arc plane normal (`zAxis`), and exact `radius`.
+ */
+export function deriveEdgeAnchor(
+  brep: Brep,
+  edgeSelector: string,
+  anchorName?: string,
+  options: Pick<DeriveFaceAnchorOptions, 'flipNormal' | 'offset'> = {},
+): PartAnchor3D {
+  const edge = brep.edges.find(e => e.name === edgeSelector || e.id === edgeSelector)
+    ?? brep.edges.find(e => e.name && e.name.split('#')[0] === edgeSelector);
+  if (!edge) {
+    throw new CadAssemblyError(
+      CadAssemblyDiagnosticCode.REFERENCE,
+      `cannot derive edge anchor: no edge matching "${edgeSelector}"`,
+    );
+  }
+  const circ = circleOf(edge.curve);
+  if (!circ) {
+    throw new CadAssemblyError(
+      CadAssemblyDiagnosticCode.INPUT,
+      `cannot derive concentric edge anchor: edge "${edge.name ?? edge.id}" is not a circular or semicircular arc`,
+    );
+  }
+  const flip = options.flipNormal ? -1 : 1;
+  const offset = options.offset ?? 0;
+  const zAxis = cleanPt(scale(unit(cross(circ.e1, circ.e2)), flip));
+  const origin = cleanPt(add(circ.c, scale(zAxis, offset)));
+  const name = anchorName?.trim() || edge.name || edge.id;
+  return definePartAnchor({
+    name,
+    origin,
+    zAxis,
+    xAxis: cleanPt(unit(circ.e1)),
+    kind: 'face-cylindrical',
+    sourceFace: edge.name ?? edge.id,
+    radius: circ.r,
+  });
 }

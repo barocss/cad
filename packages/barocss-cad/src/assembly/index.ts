@@ -36,8 +36,16 @@ export {
 } from './analysis.js';
 
 export {
+  sweepJointContactLimits,
+  type JointContactSweepOptions,
+  type JointContactSweepResult,
+  type JointContactSweepSample,
+} from './contact-sweep.js';
+
+export {
   definePartAnchor,
   deriveFaceAnchor,
+  deriveEdgeAnchor,
   deriveBboxAnchor,
   createScopedAnchorIndex,
   lookupScopedAnchor,
