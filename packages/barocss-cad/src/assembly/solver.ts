@@ -22,8 +22,10 @@ import {
   transformPointByPose,
   type AssemblyBody3D,
   type AssemblyMate3D,
+  type AssemblySolveResult3D,
   type Quat4,
   type RigidPose3D,
+  type SolvedAssemblyBody3D,
 } from '../document/assembly-mate-solver.js';
 import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
 import type { Point } from '../types.js';
@@ -615,24 +617,80 @@ export function solveAssembly(
   });
 
   const seededPoses = seedInitialPoses(flattened.leaves, compiledMates);
-  const solverBodies: AssemblyBody3D[] = flattened.leaves.map(leaf => {
+  const solverMates: AssemblyMate3D[] = compiledMates.flatMap(cm => cm.solverMates);
+
+  // Partition bodies into mate-participating vs unmated leaves: unmated bodies have zero
+  // constraint coupling, so excluding them from the dense SE(3) Jacobian avoids O(N^3) blowup
+  // on 500+ occurrence industrial assemblies while preserving exact poses, DOF, and diagnostics.
+  const matedBodyIds = new Set<string>();
+  for (const cm of compiledMates) {
+    matedBodyIds.add(cm.bodyA);
+    matedBodyIds.add(cm.bodyB);
+  }
+  const activeSolverBodies: AssemblyBody3D[] = [];
+  const unmatedBodyById = new Map<string, SolvedAssemblyBody3D>();
+  const unmatedFreeIds: string[] = [];
+  for (const leaf of flattened.leaves) {
     const pose = seededPoses.get(leaf.id) ?? leaf.initialPose;
-    return {
+    const body: SolvedAssemblyBody3D = {
       id: leaf.id,
       position: pose.position,
       rotation: pose.rotation,
       fixed: leaf.fixed,
     };
-  });
-  const solverMates: AssemblyMate3D[] = compiledMates.flatMap(cm => cm.solverMates);
+    if (matedBodyIds.has(leaf.id)) {
+      activeSolverBodies.push(body);
+    } else {
+      unmatedBodyById.set(leaf.id, body);
+      if (!leaf.fixed) unmatedFreeIds.push(leaf.id);
+    }
+  }
 
-  const solverDetail = solveAssemblyMates3D(
-    { bodies: solverBodies, mates: solverMates },
-    {
-      tolerance: options.tolerance ?? 1e-7,
-      maxIterations: options.maxIterations ?? 120,
-    },
+  const activeDetail: AssemblySolveResult3D = activeSolverBodies.length > 0
+    ? solveAssemblyMates3D(
+      { bodies: activeSolverBodies, mates: solverMates },
+      {
+        tolerance: options.tolerance ?? 1e-7,
+        maxIterations: options.maxIterations ?? 120,
+      },
+    )
+    : {
+      converged: true,
+      status: unmatedFreeIds.length > 0 ? 'under-constrained' : 'fully-constrained',
+      bodies: [],
+      dof: 0,
+      rank: 0,
+      unknownCount: 0,
+      componentCount: 0,
+      iterations: 0,
+      maxResidual: 0,
+      residuals: [],
+      redundantMateIds: [],
+      conflictingMateIds: [],
+      underConstrainedBodyIds: [],
+    };
+
+  const totalDof = activeDetail.dof + unmatedFreeIds.length * 6;
+  const allUnderConstrained = unmatedFreeIds.length > 0
+    ? [...activeDetail.underConstrainedBodyIds, ...unmatedFreeIds]
+    : activeDetail.underConstrainedBodyIds;
+  const combinedStatus: AssemblySolveResult['status'] =
+    activeDetail.status === 'fully-constrained' && unmatedFreeIds.length > 0
+      ? 'under-constrained'
+      : activeDetail.status;
+  const activeSolvedById = new Map(activeDetail.bodies.map(b => [b.id, b]));
+  const combinedBodies: SolvedAssemblyBody3D[] = flattened.leaves.map(
+    leaf => activeSolvedById.get(leaf.id) ?? unmatedBodyById.get(leaf.id)!,
   );
+  const solverDetail: AssemblySolveResult3D = {
+    ...activeDetail,
+    status: combinedStatus,
+    dof: totalDof,
+    unknownCount: activeDetail.unknownCount + unmatedFreeIds.length * 6,
+    componentCount: activeDetail.componentCount + unmatedBodyById.size,
+    bodies: combinedBodies,
+    underConstrainedBodyIds: allUnderConstrained,
+  };
 
   const poseById = new Map<string, RigidPose3D>();
   const posesRecord: Record<string, RigidPose3D> = {};
