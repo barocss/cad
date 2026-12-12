@@ -28,3 +28,6 @@ export { editFilletRadii, savedFilletRadius } from './sketch/filletEdit';
 export * from './sketch/conicBlend';
 export * from './sketch/autoConstrain';
 export * from './sketch/autoRegions';
+export * from './sketch/circularPattern';
+export * from './sketch/parametricConstraints';
+export * from './sketch/masterSketch';
