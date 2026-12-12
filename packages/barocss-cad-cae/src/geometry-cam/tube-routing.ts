@@ -2,7 +2,7 @@
 // Springback Compensation, Clamp/CLR DFM Audit, and Watertight Swept Tube B-rep Builder (#2255 Item 2).
 import type { Curve, Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { sweepSolid } from '@barocss/cad';
+import { sweepSolid } from '@barocss/cad/brep';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export interface LraBendRow {

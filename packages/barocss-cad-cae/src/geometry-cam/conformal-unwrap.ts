@@ -7,7 +7,8 @@
 // and flat 2D boundary contour extraction.
 
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep, type BrepTessellationOptions } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import type { BrepTessellationOptions } from '@barocss/cad';
 
 export interface ConformalUnwrapMeshInput {
   /** Flat XYZ vertex coordinates [x0, y0, z0, ...]. */

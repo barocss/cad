@@ -1,9 +1,5 @@
-import {
-  projectBrepHiddenLines,
-  type Brep,
-  type BrepProjection,
-  type HiddenLineView,
-} from '@barocss/cad';
+import { projectBrepHiddenLines } from '@barocss/cad/brep';
+import type { Brep, BrepProjection, HiddenLineView } from '@barocss/cad';
 import { curvePoints } from './curves.js';
 import { inspectionMeshesFromBreps, type InspectionMesh, type InspectionViewInput } from './inspect.js';
 import { encodePng } from './png.js';

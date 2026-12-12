@@ -5,7 +5,8 @@
 // metric-preserving transforms, polar arrays, finite-difference normals, and watertight
 // Marching-Tetrahedra mesh extraction via `./voxel-field.js`.
 
-import { marchingTetrahedra, type VoxelField } from '@barocss/cad';
+import { marchingTetrahedra } from '@barocss/cad/mesh';
+import type { VoxelField } from '@barocss/cad';
 
 export type SdfVec3 = readonly [number, number, number];
 

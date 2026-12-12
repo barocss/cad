@@ -1,9 +1,10 @@
 // #1566: Robotics URDF/MJCF Parser/Exporter, B-Rep SI Inertia Bridge, Forward Kinematics,
 // Geometric Jacobian, Damped Least-Squares 6-DOF IK, Self-Collision, Gravity Torque & Workspace Analysis.
 import type { Brep } from '@barocss/cad';
-import { brepMassProperties } from '@barocss/cad';
-import { readNativeSIInertia } from '@barocss/cad';
-import { norm3 as normalize3, cross3, type Vec3 } from '@barocss/cad';
+import { brepMassProperties } from '@barocss/cad/brep';
+import { readNativeSIInertia } from '@barocss/cad/brep';
+import { norm3 as normalize3, cross3 } from '../internal/vec3.js';
+import type { Vec3 } from '@barocss/cad';
 
 export type RobotVec3 = Vec3;
 /** Row-major 4x4 homogeneous transformation matrix. */

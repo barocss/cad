@@ -4,7 +4,7 @@
 // radii of gyration, elastic section moduli Sx/Sy, polar moment J).
 import type { Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 
 export type SectionXY2 = readonly [number, number];

@@ -3,9 +3,11 @@
 // (unchanged / modified / added / removed), added/removed material hotspots, and mass/volume/bbox deltas.
 import type { Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep, type BrepMesh } from '@barocss/cad';
-import { brepMassProperties, brepSurfaceArea } from '@barocss/cad';
-import { nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import type { BrepMesh } from '@barocss/cad';
+import { brepMassProperties, brepSurfaceArea } from '@barocss/cad/brep';
+import { nearestDistance2, rayHit, triangleBvh } from '@barocss/cad/mesh';
+import type { TriangleBvh } from '@barocss/cad';
 import { cross, len, sub } from '@barocss/cad/plugin';
 
 export type FaceDiffStatusA = 'unchanged' | 'modified' | 'removed';

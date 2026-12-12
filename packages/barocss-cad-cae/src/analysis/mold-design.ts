@@ -2,11 +2,13 @@
 // Provides draft angle analysis, ray-occluded undercut detection & side-action clustering,
 // parting-line loop extraction, watertight B-Rep Core/Cavity/Slider tooling split (<1e-4 mm gap),
 // polymer shrinkage compensation, optimal pull-direction search, conformal cooling & cross-section SVG.
-import { checkBrep, type Brep, type BrepCheckReport } from '@barocss/cad';
-import { extrudeProfileWithHoles } from '@barocss/cad';
-import { transformBrep } from '@barocss/cad';
+import { checkBrep } from '@barocss/cad/brep';
+import type { Brep, BrepCheckReport } from '@barocss/cad';
+import { extrudeProfileWithHoles } from '@barocss/cad/brep';
+import { transformBrep } from '@barocss/cad/brep';
 import type { ProfileSegmentInput } from '@barocss/cad';
-import { norm3 as normalize3, dot3, cross3, sub3, dist3, type Vec3 } from '@barocss/cad';
+import { norm3 as normalize3, dot3, cross3, sub3, dist3 } from '../internal/vec3.js';
+import type { Vec3 } from '@barocss/cad';
 
 export type MoldVec3 = Vec3;
 

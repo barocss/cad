@@ -1,4 +1,5 @@
-import { checkBrep, meshVolume, tessellateBrep, type Brep, type BrepProjection, type ProjectedXY } from '@barocss/cad';
+import { checkBrep, tessellateBrep } from '@barocss/cad/brep';
+import { meshVolume, type Brep, type BrepProjection, type ProjectedXY } from '@barocss/cad';
 import { polygonAreaSign, roundedZeroAreaHull, removeExactPolygonSpurs } from './polygon-area.js';
 
 /** Opaque final-color unions. Each convex polygon is counter-clockwise in view coordinates.
