@@ -30,11 +30,15 @@ export type SheetSize = SheetSizeName | CustomSheetSize;
 export type SheetOrientation = 'landscape' | 'portrait';
 export type DrawingProjectionAngle = 'third-angle' | 'first-angle';
 export type DrawingDisplayUnit = 'mm' | 'in';
+export type DrawingDimensionFormat = 'decimal' | 'fractional-inch';
+export type FractionalInchDenominator = 16 | 32 | 64;
 
 export const MM_PER_INCH = 25.4;
 export const GRAMS_PER_POUND = 453.59237;
 /** Default ISO 3098 dimension text height on engineering drawings (mm). */
 export const DEFAULT_DIMENSION_TEXT_HEIGHT_MM = 3.5;
+/** Default fractional-inch denominator (`1/16"`). */
+export const DEFAULT_FRACTIONAL_INCH_DENOMINATOR: FractionalInchDenominator = 16;
 /** Minimum supported dimension text height (mm). */
 export const MIN_DIMENSION_TEXT_HEIGHT_MM = 1;
 /** Maximum supported dimension text height (mm). */
@@ -71,6 +75,67 @@ export function formatDisplayLength(mm: number, unit: DrawingDisplayUnit, decima
   const clean = Math.abs(value) < 1e-9 ? 0 : value;
   const formatted = clean.toFixed(precision).replace(/\.?0+$/, '');
   return formatted === '-0' ? '0' : formatted;
+}
+
+function gcdPositive(a: number, b: number): number {
+  let x = a;
+  let y = b;
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+/** Resolve a valid fractional-inch denominator (`16 | 32 | 64`, default `16`). */
+export function resolveFractionalInchDenominator(
+  override?: FractionalInchDenominator,
+  sheetDefault?: FractionalInchDenominator,
+): FractionalInchDenominator {
+  const candidate = override ?? sheetDefault ?? DEFAULT_FRACTIONAL_INCH_DENOMINATOR;
+  return candidate === 16 || candidate === 32 || candidate === 64
+    ? candidate
+    : DEFAULT_FRACTIONAL_INCH_DENOMINATOR;
+}
+
+/**
+ * Format a canonical millimeter length as reduced fractional inches (e.g. `3/8"`, `1-1/16"`, `2"`) (#30978).
+ */
+export function formatFractionalInches(
+  mm: number,
+  denominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
+): string {
+  const denom = resolveFractionalInchDenominator(denominator);
+  const inches = mm / MM_PER_INCH;
+  if (!Number.isFinite(inches) || Math.abs(inches) < 1e-9) return '0"';
+  const sign = inches < 0 ? '-' : '';
+  const totalTicks = Math.round(Math.abs(inches) * denom);
+  if (totalTicks === 0) return '0"';
+  const whole = Math.floor(totalTicks / denom);
+  const rem = totalTicks % denom;
+  if (rem === 0) return `${sign}${whole}"`;
+  const g = gcdPositive(rem, denom);
+  const num = rem / g;
+  const den = denom / g;
+  return whole > 0 ? `${sign}${whole}-${num}/${den}"` : `${sign}${num}/${den}"`;
+}
+
+/**
+ * Format a canonical millimeter dimension value in either decimal (`mm` or `in`) or reduced
+ * fractional inches (`3/8"`, `1-1/16"`, `2"`) (#30978).
+ */
+export function formatDimensionLength(
+  mm: number,
+  unit: DrawingDisplayUnit,
+  format: DrawingDimensionFormat = 'decimal',
+  fractionalDenominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
+  decimals?: number,
+): string {
+  if (format === 'fractional-inch') {
+    return formatFractionalInches(mm, fractionalDenominator);
+  }
+  return formatDisplayLength(mm, unit, decimals);
 }
 
 /** Format canonical mass (grams) for title blocks & reports (`g` in metric, `lb` in imperial). */
@@ -186,6 +251,10 @@ export type DrawingDimension =
       readonly label?: string;
       /** Per-dimension text height override in sheet mm (clamped `[1, 50]`; default inherits sheet `dimensionTextHeightMm`). */
       readonly textHeightMm?: number;
+      /** Per-dimension format override (`'decimal'` or `'fractional-inch'`, default inherits sheet `dimensionFormat`). */
+      readonly format?: DrawingDimensionFormat;
+      /** Per-dimension fractional-inch denominator override (`16 | 32 | 64`, default inherits sheet `fractionalDenominator`). */
+      readonly fractionalDenominator?: FractionalInchDenominator;
     }
   | {
       readonly kind: 'diameter' | 'radius';
@@ -197,6 +266,10 @@ export type DrawingDimension =
       readonly label?: string;
       /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
       readonly textHeightMm?: number;
+      /** Per-dimension format override (`'decimal'` or `'fractional-inch'`). */
+      readonly format?: DrawingDimensionFormat;
+      /** Per-dimension fractional-inch denominator override (`16 | 32 | 64`). */
+      readonly fractionalDenominator?: FractionalInchDenominator;
     }
   | {
       /** Perpendicular distance from a 2D point to a reference line segment (SolidCraft #30739). */
@@ -210,6 +283,10 @@ export type DrawingDimension =
       readonly label?: string;
       /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
       readonly textHeightMm?: number;
+      /** Per-dimension format override (`'decimal'` or `'fractional-inch'`). */
+      readonly format?: DrawingDimensionFormat;
+      /** Per-dimension fractional-inch denominator override (`16 | 32 | 64`). */
+      readonly fractionalDenominator?: FractionalInchDenominator;
     }
   | {
       /** Center-to-center (or min/max rim) distance between two circles/holes (SolidCraft #30739). */
@@ -228,6 +305,10 @@ export type DrawingDimension =
       readonly label?: string;
       /** Per-dimension text height override in sheet mm (clamped `[1, 50]`). */
       readonly textHeightMm?: number;
+      /** Per-dimension format override (`'decimal'` or `'fractional-inch'`). */
+      readonly format?: DrawingDimensionFormat;
+      /** Per-dimension fractional-inch denominator override (`16 | 32 | 64`). */
+      readonly fractionalDenominator?: FractionalInchDenominator;
     };
 
 export interface ResolvedLinearDimension {
@@ -238,6 +319,8 @@ export interface ResolvedLinearDimension {
   readonly measuredModel: number;
   readonly label?: string;
   readonly textHeightMm?: number;
+  readonly format?: DrawingDimensionFormat;
+  readonly fractionalDenominator?: FractionalInchDenominator;
   /** Optional thin extension from nearest reference line endpoint to off-segment orthogonal foot (`point-to-line`). */
   readonly referenceExtension?: readonly [readonly [number, number], readonly [number, number]];
   /** Optional circle center marks `[center, radius]` (`circle-to-circle`). */
@@ -726,6 +809,10 @@ export interface DrawingSheetInput {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
+  /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
+  readonly dimensionFormat?: DrawingDimensionFormat;
+  /** Default fractional-inch denominator (`16 | 32 | 64`, default `16`). */
+  readonly fractionalDenominator?: FractionalInchDenominator;
   /** Default dimension text height in sheet mm (clamped `[1, 50]`, default `3.5`). */
   readonly dimensionTextHeightMm?: number;
 }
@@ -743,6 +830,10 @@ export interface SheetLayoutOptions {
   readonly projectionAngle?: DrawingProjectionAngle;
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial formatting). */
   readonly displayUnit?: DrawingDisplayUnit;
+  /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
+  readonly dimensionFormat?: DrawingDimensionFormat;
+  /** Default fractional-inch denominator (`16 | 32 | 64`, default `16`). */
+  readonly fractionalDenominator?: FractionalInchDenominator;
   /** Default dimension text height in sheet mm (clamped `[1, 50]`, default `3.5`). */
   readonly dimensionTextHeightMm?: number;
   /** Draw sheet border frame. Default: `true`. */
@@ -814,6 +905,8 @@ export interface ResolvedSheetInput {
   readonly details: readonly DrawingDetailView[];
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly displayUnit: DrawingDisplayUnit;
+  readonly dimensionFormat: DrawingDimensionFormat;
+  readonly fractionalDenominator: FractionalInchDenominator;
   readonly dimensionTextHeightMm: number;
 }
 
@@ -829,6 +922,8 @@ export function resolveSheetInput(
     readonly titleBlock?: DrawingTitleBlock | boolean;
     readonly customFields?: readonly DrawingTitleBlockCustomField[];
     readonly displayUnit?: DrawingDisplayUnit;
+    readonly dimensionFormat?: DrawingDimensionFormat;
+    readonly fractionalDenominator?: FractionalInchDenominator;
     readonly dimensionTextHeightMm?: number;
     readonly dimensions?: readonly DrawingDimension[];
     readonly centerlines?: readonly DrawingCenterline[];
@@ -843,6 +938,12 @@ export function resolveSheetInput(
   const baseDoc = isDrawingSheetInput(input) ? input.projection : input;
   const displayUnit: DrawingDisplayUnit =
     options?.displayUnit ?? (isDrawingSheetInput(input) ? input.displayUnit : undefined) ?? 'mm';
+  const dimensionFormat: DrawingDimensionFormat =
+    options?.dimensionFormat ?? (isDrawingSheetInput(input) ? input.dimensionFormat : undefined) ?? 'decimal';
+  const fractionalDenominator = resolveFractionalInchDenominator(
+    options?.fractionalDenominator,
+    isDrawingSheetInput(input) ? input.fractionalDenominator : undefined,
+  );
   const dimensionTextHeightMm = resolveDimensionTextHeightMm(
     options?.dimensionTextHeightMm,
     isDrawingSheetInput(input) ? input.dimensionTextHeightMm : undefined,
@@ -895,7 +996,21 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.pmi ? input.pmi : []),
     ...(options?.pmi ?? []),
   ];
-  return { projection: baseDoc, titleBlock, dimensions, centerlines, sectionHatches, bom, balloons, details, pmi, displayUnit, dimensionTextHeightMm };
+  return {
+    projection: baseDoc,
+    titleBlock,
+    dimensions,
+    centerlines,
+    sectionHatches,
+    bom,
+    balloons,
+    details,
+    pmi,
+    displayUnit,
+    dimensionFormat,
+    fractionalDenominator,
+    dimensionTextHeightMm,
+  };
 }
 
 export function resolveSheetSizeMm(

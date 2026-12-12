@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { evaluateCadPart, exportStep, faceGeometry, importStepWithReport, parseDxf } from '@barocss/cad';
-import { projectBreps, projectFourViews, projectSixViews } from '../src/index.js';
+import {
+  formatDimensionLength,
+  formatFractionalInches,
+  projectBreps,
+  projectFourViews,
+  projectSixViews,
+  renderDrawingSheetSvg,
+  renderSvg,
+} from '../src/index.js';
 import {
   ENGINEERING_REPORT_PDF_VERSION,
   PDF_WRITER_VERSION,
@@ -22,6 +30,7 @@ import {
   DRAWING_DXF_LAYER_NAMES,
   DRAWING_DXF_LAYERS,
   DRAWING_DXF_LINETYPES,
+  buildDrawingDxfDocument,
   exportDrawingDxf,
   type DrawingDxfLayerName,
 } from '../src/dxf.js';
@@ -646,4 +655,107 @@ test('#3371 AP242 semantic PMI renders GD&T Feature Control Frames, datum tags, 
   assert.match(pdf.text, /\(Base Flatness\)/);
   assert.match(pdf.text, /\(Bore Position\)/);
   assert.match(pdf.text, /\(A \| B\)/);
+
+  // Full ISO 10303-242 roundtrip conformance parity on SVG drawing sheet too (100% lossless fields)
+  const svg = renderDrawingSheetSvg(
+    {
+      projection: four,
+      titleBlock: { title: 'PMI Flange Bracket', partNumber: 'PMI-3371', material: imported.semanticPmi.material?.name },
+      pmi: pmiWithAnchors,
+    },
+    { sheet: 'A3', orientation: 'landscape' },
+  );
+  assert.match(svg, /data-role="pmi"/);
+  assert.match(svg, /DATUM A/);
+  assert.match(svg, /DATUM B/);
+  assert.match(svg, /Base Flatness/);
+  assert.match(svg, /Side Perp/);
+  assert.match(svg, /Bore Position/);
+  assert.match(svg, /A \| B/);
+  assert.match(svg, /Center Bore/);
+  assert.match(svg, /16 \+0\.05\/-0\.02/);
+
+  // Exact lossless field parity check on drawingPmiFromStepSemanticReport output
+  const datums = pmiFromStep.filter(p => p.kind === 'datum');
+  const gdts = pmiFromStep.filter(p => p.kind === 'gdt');
+  const dims = pmiFromStep.filter(p => p.kind === 'dimension');
+  assert.deepEqual(datums.map(d => d.label), ['A', 'B']);
+  assert.deepEqual(gdts.map(g => [g.name, g.gdtKind, g.toleranceMM, g.datumRefs ?? []]), [
+    ['Base Flatness', 'flatness', 0.05, []],
+    ['Side Perp', 'perpendicularity', 0.08, ['A']],
+    ['Bore Position', 'position', 0.12, ['A', 'B']],
+  ]);
+  assert.equal(gdts[2].diameterZone, true);
+  assert.equal(gdts[2].materialCondition, 'MMC');
+  assert.equal(dims.length, 1);
+  assert.equal(dims[0].nominalMM, 16);
+  assert.equal(dims[0].plusToleranceMM, 0.05);
+  assert.equal(Math.abs(dims[0].minusToleranceMM ?? 0), 0.02);
+});
+
+test('#30978 fractional-inch dimension formatting (sheet-wide and per-dimension override) across SVG, PDF, and DXF', () => {
+  // Direct formatter unit coverage across 16 / 32 / 64 denominators
+  assert.equal(formatFractionalInches(9.525, 16), '3/8"');
+  assert.equal(formatFractionalInches(26.9875, 16), '1-1/16"');
+  assert.equal(formatFractionalInches(50.8, 16), '2"');
+  assert.equal(formatFractionalInches(25.4 / 32 * 5, 32), '5/32"');
+  assert.equal(formatFractionalInches(25.4 / 64 * 13, 64), '13/64"');
+  assert.equal(formatFractionalInches(0, 16), '0"');
+  assert.equal(formatDimensionLength(9.525, 'mm', 'fractional-inch', 16), '3/8"');
+  assert.equal(formatDimensionLength(9.525, 'mm', 'decimal'), '9.53');
+
+  const four = projectFourViews(makeBracketPart());
+  // Sheet-wide fractional-inch with a single per-dimension decimal override & a 1/32" override
+  const sheetInput: DrawingSheetInput = {
+    projection: four,
+    displayUnit: 'in',
+    dimensionFormat: 'fractional-inch',
+    fractionalDenominator: 16,
+    titleBlock: { title: 'Fractional Inch Bracket', partNumber: 'FRAC-30978' },
+    dimensions: [
+      { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [9.525, 0], axis: 'horizontal', offset: 8 }, // -> 3/8"
+      { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [26.9875, 0], axis: 'horizontal', offset: 16 }, // -> 1-1/16"
+      { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [50.8, 0], axis: 'horizontal', offset: 24, format: 'decimal' }, // per-dim decimal override -> 2
+      { kind: 'diameter', viewId: 'top', center: [0, 0], radius: (25.4 / 32) * 5 / 2, fractionalDenominator: 32 }, // per-dim 32nds -> Ø5/32"
+    ],
+  };
+
+  // 1. SVG Sheet + renderSvg
+  const sheetSvg = renderDrawingSheetSvg(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  assert.match(sheetSvg, />3\/8&quot;</);
+  assert.match(sheetSvg, />1-1\/16&quot;</);
+  assert.match(sheetSvg, />2</);
+  assert.match(sheetSvg, />Ø5\/32&quot;</);
+
+  const quickSvg = renderSvg(four, {
+    displayUnit: 'in',
+    dimensionFormat: 'fractional-inch',
+    fractionalDenominator: 16,
+    dimensions: [
+      { kind: 'linear', viewId: 'front', p1: [0, 0], p2: [9.525, 0], axis: 'horizontal', offset: 8 },
+    ],
+  });
+  assert.match(quickSvg, />3\/8&quot;</);
+
+  // 2. Vector PDF
+  const pdf = renderPdf(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  assertValidPdf14(pdf.bytes, pdf.text);
+  assert.match(pdf.text, /\(3\/8"\)/);
+  assert.match(pdf.text, /\(1-1\/16"\)/);
+  assert.match(pdf.text, /\(2\)/);
+  assert.match(pdf.text, /5\/32"\)/);
+
+  // 3. 2D DXF
+  const dxfDoc = buildDrawingDxfDocument(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  const dxf = exportDrawingDxf(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  const parsed = parseDxf(dxf.text, { strict: true });
+  assert.equal(parsed.warnings.length, 0);
+  const dimTexts = dxfDoc.dxfDocument.entities
+    .filter((e): e is Extract<typeof e, { type: 'text' }> => e.type === 'text' && e.layer === 'DIM')
+    .map(e => e.text);
+  assert.ok(dimTexts.includes('3/8"'), `DXF missing 3/8", got ${JSON.stringify(dimTexts)}`);
+  assert.ok(dimTexts.includes('1-1/16"'), `DXF missing 1-1/16", got ${JSON.stringify(dimTexts)}`);
+  assert.ok(dimTexts.includes('2'), `DXF missing decimal override 2, got ${JSON.stringify(dimTexts)}`);
+  assert.ok(dimTexts.includes('Ø5/32"'), `DXF missing Ø5/32", got ${JSON.stringify(dimTexts)}`);
+  assert.ok(dxf.text.includes('3/8"') && dxf.text.includes('1-1/16"'));
 });

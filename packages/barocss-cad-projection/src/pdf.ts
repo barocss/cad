@@ -5,17 +5,20 @@ import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
 import {
+  DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   MM_PER_INCH,
   computeSheetLayout,
   convertLengthFromMm,
   detectAutoCenterlines,
   formatBomRowCells,
+  formatDimensionLength,
   formatDisplayLength,
   formatDisplayMass,
   generateSectionHatchSegments,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
+  resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
@@ -24,6 +27,7 @@ import {
   type DrawingCenterline,
   type DrawingDetailView,
   type DrawingDimension,
+  type DrawingDimensionFormat,
   type DrawingDisplayUnit,
   type DrawingGdtKind,
   type DrawingPmiAnnotation,
@@ -32,6 +36,7 @@ import {
   type DrawingSheetInput,
   type DrawingTitleBlock,
   type DrawingTitleBlockCustomField,
+  type FractionalInchDenominator,
   type ResolvedDrawingBalloon,
   type SheetDetailPlacement,
   type SheetLayout,
@@ -42,6 +47,7 @@ import {
 
 export {
   DEFAULT_DIMENSION_TEXT_HEIGHT_MM,
+  DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   DEFAULT_SHEET_VIEW_LABELS,
   GRAMS_PER_POUND,
   ISO_128_HATCH_PRESETS,
@@ -56,8 +62,10 @@ export {
   detectSilhouetteExtrema,
   drawingPmiFromStepSemanticReport,
   formatBomRowCells,
+  formatDimensionLength,
   formatDisplayLength,
   formatDisplayMass,
+  formatFractionalInches,
   formatScaleLabel,
   generateSectionHatchSegments,
   layoutDrawingBalloons,
@@ -66,6 +74,7 @@ export {
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
+  resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetSizeMm,
   type CustomSheetSize,
@@ -73,6 +82,8 @@ export {
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDetailView,
+  type DrawingDimensionFormat,
+  type FractionalInchDenominator,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingGdtKind,
@@ -811,8 +822,12 @@ function drawDimension(
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
   sheetDimensionTextHeightMm: number,
+  sheetDimensionFormat: DrawingDimensionFormat = 'decimal',
+  sheetFractionalDenominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
 ): void {
   const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const dimFormat: DrawingDimensionFormat = dim.format ?? sheetDimensionFormat;
+  const dimDenom = resolveFractionalInchDenominator(dim.fractionalDenominator, sheetFractionalDenominator);
   const fontSizePt = textHeightMm * MM_TO_PT;
   const labelClearanceMm = Math.max(1.2, textHeightMm * 0.45);
   const arrowLenMm = Math.max(2.0, Math.min(8.0, textHeightMm * 0.85));
@@ -923,7 +938,7 @@ function drawDimension(
       let angleRad = Math.atan2(dyu, dxu);
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
-      const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
+      const label = resolvedLinear.label ?? formatDimensionLength(measuredModel, displayUnit, dimFormat, dimDenom);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * labelClearanceMm;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * labelClearanceMm;
       stream.textMm(label, midX, midY, fontSizePt, { align: 'center', color: PDF_COLORS.dim, angleRad });
@@ -958,7 +973,7 @@ function drawDimension(
   stream.lineMm(leaderEndX, leaderEndY, landingX, leaderEndY);
   const defaultVal = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
-  const label = dim.label ?? `${prefix}${formatDisplayLength(defaultVal, displayUnit)}`;
+  const label = dim.label ?? `${prefix}${formatDimensionLength(defaultVal, displayUnit, dimFormat, dimDenom)}`;
   stream.textMm(label, landingX + (dx >= 0 ? 1 : -1), leaderEndY - textHeightMm * 0.3, fontSizePt, {
     align: dx >= 0 ? 'left' : 'right',
     color: PDF_COLORS.dim,
@@ -1529,7 +1544,15 @@ function buildDrawingPdfContent(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    drawDimension(stream, target, dim, resolved.displayUnit, resolved.dimensionTextHeightMm);
+    drawDimension(
+      stream,
+      target,
+      dim,
+      resolved.displayUnit,
+      resolved.dimensionTextHeightMm,
+      resolved.dimensionFormat,
+      resolved.fractionalDenominator,
+    );
     dimensionCount++;
   }
   for (const balloon of layout.balloons) {

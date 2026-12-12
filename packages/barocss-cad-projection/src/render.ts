@@ -18,8 +18,11 @@ import type { ProjectionDocument } from './project.js';
 import { rasterFillMeshes, rasterFillPolygons, rasterSegment, type ProjectedRasterFillMesh } from './raster.js';
 import {
   computeSheetLayout,
+  convertLengthFromMm,
+  DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   detectAutoCenterlines,
   formatBomRowCells,
+  formatDimensionLength,
   formatDisplayLength,
   formatDisplayMass,
   generateSectionHatchSegments,
@@ -27,6 +30,7 @@ import {
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
+  resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   type DrawingBalloon,
@@ -34,10 +38,12 @@ import {
   type DrawingCenterline,
   type DrawingDetailView,
   type DrawingDimension,
+  type DrawingDimensionFormat,
   type DrawingDisplayUnit,
   type DrawingPmiAnnotation,
   type DrawingSectionHatch,
   type DrawingSheetInput,
+  type FractionalInchDenominator,
   type ResolvedDrawingBalloon,
   type SheetLayoutOptions,
   type SheetViewPlacement,
@@ -85,6 +91,10 @@ export interface RenderOptions {
   dimensionTextHeightMm?: number;
   /** Display unit for SVG dimension labels (`'mm'` default, or `'in'`). */
   displayUnit?: DrawingDisplayUnit;
+  /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
+  dimensionFormat?: DrawingDimensionFormat;
+  /** Default fractional-inch denominator (`16 | 32 | 64`, default `16`). */
+  fractionalDenominator?: FractionalInchDenominator;
 }
 
 export interface DrawingSheetSvgOptions extends SheetLayoutOptions {
@@ -332,8 +342,12 @@ function renderSvgDimension(
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
   sheetDimensionTextHeightMm: number,
+  sheetDimensionFormat: DrawingDimensionFormat = 'decimal',
+  sheetFractionalDenominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
 ): string {
   const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const dimFormat: DrawingDimensionFormat = dim.format ?? sheetDimensionFormat;
+  const dimDenom = resolveFractionalInchDenominator(dim.fractionalDenominator, sheetFractionalDenominator);
   const fontPx = Number((textHeightMm * 3.4).toFixed(2));
   const mapPt = (p: readonly [number, number]): [number, number] => [
     cell.ox + p[0] * cell.scale,
@@ -379,7 +393,7 @@ function renderSvgDimension(
     if (!(span > 1e-6)) return '';
     const dxu = (d2[0] - d1[0]) / span;
     const dyu = (d2[1] - d1[1]) / span;
-    const label = linear.label ?? formatDisplayLength(linear.measuredModel, displayUnit);
+    const label = linear.label ?? formatDimensionLength(linear.measuredModel, displayUnit, dimFormat, dimDenom);
     const midX = 0.5 * (d1[0] + d2[0]);
     const midY = 0.5 * (d1[1] + d2[1]) - Math.max(4, fontPx * 0.35);
     const angleDeg = (Math.atan2(dyu, dxu) * 180) / Math.PI;
@@ -406,7 +420,7 @@ function renderSvgDimension(
   const landingX = leaderEnd[0] + (dx >= 0 ? 18 : -18);
   const defaultVal = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
-  const label = dim.label ?? `${prefix}${formatDisplayLength(defaultVal, displayUnit)}`;
+  const label = dim.label ?? `${prefix}${formatDimensionLength(defaultVal, displayUnit, dimFormat, dimDenom)}`;
   const startPt: [number, number] = dim.kind === 'diameter' ? [c[0] - dx * rPx, c[1] - dy * rPx] : c;
   return `<g data-dimension="${xml(dim.kind)}" data-dimension-text-height-mm="${textHeightMm}">`
     + `<line x1="${startPt[0]}" y1="${startPt[1]}" x2="${leaderEnd[0]}" y2="${leaderEnd[1]}" stroke="#19573d" stroke-width="0.9"/>`
@@ -535,8 +549,10 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     const cellDims = options.dimensions?.filter(d => (d.viewId ?? defaultViewId) === cell.id) ?? [];
     const dimTextHeightMm = resolveDimensionTextHeightMm(options.dimensionTextHeightMm);
     const dimUnit: DrawingDisplayUnit = options.displayUnit ?? 'mm';
+    const dimFormat: DrawingDimensionFormat = options.dimensionFormat ?? 'decimal';
+    const dimDenom = resolveFractionalInchDenominator(options.fractionalDenominator);
     const dimsSvg = cellDims.length > 0
-      ? `<g data-role="dimensions" data-dimension-text-height-mm="${dimTextHeightMm}">${cellDims.map(d => renderSvgDimension(cell, d, dimUnit, dimTextHeightMm)).join('')}</g>`
+      ? `<g data-role="dimensions" data-dimension-text-height-mm="${dimTextHeightMm}">${cellDims.map(d => renderSvgDimension(cell, d, dimUnit, dimTextHeightMm, dimFormat, dimDenom)).join('')}</g>`
       : '';
     const frameSvg = options.frameCells && base.cells.length > 1
       ? `<rect class="cell-frame" x="${cell.x + 0.5}" y="${cell.y + 0.5}" width="${cell.w - 1}" height="${cell.h - 1}" fill="none" stroke="#c8c8cd" stroke-width="1"/>`
@@ -884,9 +900,122 @@ export function renderDrawingSheetSvg(
         ox: sx(target.originX),
         oy: sy(target.originY),
       };
-      dimParts.push(renderSvgDimension(pseudoCell, dim, resolved.displayUnit, resolved.dimensionTextHeightMm));
+      dimParts.push(
+        renderSvgDimension(
+          pseudoCell,
+          dim,
+          resolved.displayUnit,
+          resolved.dimensionTextHeightMm,
+          resolved.dimensionFormat,
+          resolved.fractionalDenominator,
+        ),
+      );
     }
     if (dimParts.length) parts.push(`<g data-role="dimensions">${dimParts.join('')}</g>`);
+  }
+
+  // 4b. Semantic PMI / GD&T Schedule Table & On-View Callouts
+  if (layout.pmiTableRect && resolved.pmi.length) {
+    const pr = layout.pmiTableRect;
+    const px = sx(pr.x);
+    const py = sy(pr.y + pr.height);
+    const pw = pr.width * ppm;
+    const ph = pr.height * ppm;
+    const visible = resolved.pmi.slice(0, 8);
+    const headerH = 6.5 * ppm;
+    const rowH = (ph - headerH) / Math.max(1, visible.length);
+    const colRatios = [0.1, 0.28, 0.26, 0.14, 0.22];
+    const headers = ['SYM', 'PMI / GD&T', 'SPEC', 'DATUMS', 'TARGET'];
+    const pmiParts: string[] = [
+      `<rect x="${px.toFixed(2)}" y="${py.toFixed(2)}" width="${pw.toFixed(2)}" height="${headerH.toFixed(2)}" fill="#f8fafc"/>`,
+      `<rect x="${px.toFixed(2)}" y="${py.toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}" fill="none" stroke="#1e2026" stroke-width="1.2"/>`,
+      `<line x1="${px.toFixed(2)}" y1="${(py + headerH).toFixed(2)}" x2="${(px + pw).toFixed(2)}" y2="${(py + headerH).toFixed(2)}" stroke="#1e2026" stroke-width="1.0"/>`,
+    ];
+    let cx = px;
+    const colStarts: number[] = [];
+    for (let c = 0; c < colRatios.length; c++) {
+      const colW = pw * colRatios[c];
+      colStarts.push(cx);
+      if (c > 0) {
+        pmiParts.push(`<line x1="${cx.toFixed(2)}" y1="${py.toFixed(2)}" x2="${cx.toFixed(2)}" y2="${(py + ph).toFixed(2)}" stroke="#475569" stroke-width="0.8"/>`);
+      }
+      pmiParts.push(`<text x="${(cx + colW / 2).toFixed(2)}" y="${(py + headerH * 0.68).toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${(2.1 * ppm).toFixed(1)}" font-weight="700" fill="#0f172a">${xml(headers[c])}</text>`);
+      cx += colW;
+    }
+    const fmtTol = (mm: number): string => {
+      const digits = resolved.displayUnit === 'in' ? 4 : 3;
+      const val = convertLengthFromMm(mm, resolved.displayUnit);
+      const s = val.toFixed(digits).replace(/\.?0+$/, '');
+      return s === '' || s === '-0' ? '0' : s;
+    };
+    const gdtGlyph = (kind: string): string => {
+      switch (kind) {
+        case 'flatness': return '⏥';
+        case 'perpendicularity': return '⊥';
+        case 'parallelism': return '∥';
+        case 'position': return '⌖';
+        case 'concentricity': return '◎';
+        case 'cylindricity': return '⌭';
+        case 'circularity': return '○';
+        case 'straightness': return '—';
+        case 'profile-surface': return '⌓';
+        case 'profile-line': return '⌒';
+        case 'runout': return '↗';
+        case 'total-runout': return '⌰';
+        case 'angularity': return '∠';
+        default: return '□';
+      }
+    };
+    for (let r = 0; r < visible.length; r++) {
+      const item = visible[r];
+      const ry = py + headerH + r * rowH;
+      const ty = ry + rowH * 0.68;
+      if (r > 0) {
+        pmiParts.push(`<line x1="${px.toFixed(2)}" y1="${ry.toFixed(2)}" x2="${(px + pw).toFixed(2)}" y2="${ry.toFixed(2)}" stroke="#cbd5e1" stroke-width="0.7"/>`);
+      }
+      const fs = (2.0 * ppm).toFixed(1);
+      if (item.kind === 'datum') {
+        const lbl = item.label.toUpperCase();
+        pmiParts.push(
+          `<text x="${(colStarts[0] + pw * colRatios[0] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#0f172a">${xml(lbl)}</text>`,
+          `<text x="${(colStarts[1] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#0f172a">${xml(`DATUM ${lbl}`)}</text>`,
+          `<text x="${(colStarts[2] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#334155">Reference Datum Feature</text>`,
+          `<text x="${(colStarts[3] + pw * colRatios[3] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" fill="#64748b">-</text>`,
+          `<text x="${(colStarts[4] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#334155">${xml(item.targetFace ?? '-')}</text>`,
+        );
+      } else if (item.kind === 'gdt') {
+        const label = item.name || item.gdtKind.toUpperCase();
+        const mc = item.materialCondition && item.materialCondition !== 'RFS'
+          ? ` (${item.materialCondition === 'MMC' ? 'M' : 'L'})`
+          : '';
+        const spec = `${item.diameterZone ? 'Ø' : ''}${fmtTol(item.toleranceMM)} ${resolved.displayUnit}${mc}`;
+        const datums = item.datumRefs && item.datumRefs.length > 0
+          ? item.datumRefs.map(d => d.toUpperCase()).join(' | ')
+          : '-';
+        pmiParts.push(
+          `<text x="${(colStarts[0] + pw * colRatios[0] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#0f172a">${xml(gdtGlyph(item.gdtKind))}</text>`,
+          `<text x="${(colStarts[1] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#0f172a">${xml(label)}</text>`,
+          `<text x="${(colStarts[2] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#0f172a">${xml(spec)}</text>`,
+          `<text x="${(colStarts[3] + pw * colRatios[3] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#0f172a">${xml(datums)}</text>`,
+          `<text x="${(colStarts[4] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#334155">${xml(item.targetFace ?? '-')}</text>`,
+        );
+      } else {
+        const sym = item.dimKind === 'diameter' ? 'Ø' : item.dimKind === 'radius' ? 'R' : 'L';
+        const label = item.name || `${item.dimKind.toUpperCase()} SIZE`;
+        const plus = item.plusToleranceMM !== undefined ? fmtTol(Math.abs(item.plusToleranceMM)) : null;
+        const minus = item.minusToleranceMM !== undefined ? fmtTol(Math.abs(item.minusToleranceMM)) : plus;
+        const tolPart = plus !== null ? ` +${plus}/-${minus}` : '';
+        const spec = `${formatDisplayLength(item.nominalMM, resolved.displayUnit)}${tolPart}`;
+        pmiParts.push(
+          `<text x="${(colStarts[0] + pw * colRatios[0] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="700" fill="#19573d">${xml(sym)}</text>`,
+          `<text x="${(colStarts[1] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#0f172a">${xml(label)}</text>`,
+          `<text x="${(colStarts[2] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#19573d">${xml(spec)}</text>`,
+          `<text x="${(colStarts[3] + pw * colRatios[3] / 2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" fill="#64748b">-</text>`,
+          `<text x="${(colStarts[4] + 4).toFixed(2)}" y="${ty.toFixed(2)}" font-family="sans-serif" font-size="${fs}" fill="#334155">${xml(item.targetFace ?? '-')}</text>`,
+        );
+      }
+    }
+    parts.push(`<g data-role="pmi">${pmiParts.join('')}</g>`);
   }
 
   // 5. Balloon callouts

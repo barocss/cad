@@ -109,6 +109,15 @@ export function readStepSchema(source: string): StepSchema {
   return 'AP214';
 }
 
+/** Pattern matching opaque auto-generated STEP NAUO occurrence names/serial IDs (#30948). */
+const OPAQUE_NAUO_NAME_RE =
+  /^(?:#?\d+(?:[._-]\d+)*|NAUO[-_ ]?\d+|(?:occ|occurrence|inst|instance|id)[-_ ]?\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+
+function isOpaqueNauoName(candidate: string): boolean {
+  const trimmed = candidate.trim();
+  return trimmed.length === 0 || OPAQUE_NAUO_NAME_RE.test(trimmed);
+}
+
 /** Fast check whether parsed DATA entities contain assembly structure. */
 export function hasStepAssemblyStructure(data: ReadonlyMap<number, StepEntityLike>): boolean {
   for (const e of data.values()) {
@@ -302,7 +311,11 @@ export function resolveStepAssemblyGraph(
     if (!parent || !child) refuse(`NEXT_ASSEMBLY_USAGE_OCCURRENCE #${n} references an unknown PRODUCT_DEFINITION`);
     const rawOccId = strOf(e.args[0]), rawOccName = strOf(e.args[1]);
     const id = rawOccId || rawOccName || `occ_${n}`;
-    const name = rawOccName || rawOccId || id;
+    const name = !isOpaqueNauoName(rawOccName)
+      ? rawOccName
+      : !isOpaqueNauoName(child.name)
+        ? child.name
+        : rawOccName || rawOccId || id;
     const refDes = strOf(e.args[5]) || undefined;
 
     let placement: StepPlacement = STEP_IDENTITY_PLACEMENT;
