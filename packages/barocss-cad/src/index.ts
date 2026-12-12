@@ -1960,3 +1960,25 @@ export {
   type ImprintContactPairRecord,
   type ImprintContactFootprintResult,
 } from './features/face-imprint.js';
+
+export {
+  inspectSurfacePeriodicity,
+  detectSeamCrossings,
+  unwrapPeriodicUVPath,
+  splitAndNormalizePeriodicPcurve,
+  evaluateSurfaceSingularitySafe,
+  evaluateFaceSingularitySafe,
+  normalizeBrepPeriodicSeams,
+  type PeriodicSeamAxis,
+  type PolarSingularityBoundary,
+  type SingularityEvalStrategy,
+  type PolarSingularityInfo,
+  type SurfacePeriodicityInfo,
+  type SeamCrossingEvent,
+  type UnwrappedUVPathResult,
+  type SplitPeriodicPcurveResult,
+  type SingularitySafeEvalResult,
+  type PeriodicFaceReport,
+  type NormalizePeriodicSeamsOptions,
+  type NormalizePeriodicSeamsResult,
+} from './brep/periodic-seam-polar.js';
