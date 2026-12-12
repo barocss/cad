@@ -1153,6 +1153,22 @@ export {
   type DirectMoveEdgeSpec,
   type DirectMoveEdgeResult,
 } from './features/direct-modeling.js';
+export {
+  detectSmartDirectEditGroups,
+  expandSmartDirectEditSelection,
+  applySmartMultiFaceDirectEdit,
+  oneClickDeleteAndPatch,
+  type SmartFaceGroupKind,
+  type SmartSymmetryPlaneSpec,
+  type SmartFaceGroupMatch,
+  type SmartDirectEditDetectionOptions,
+  type SmartDirectEditDetectionResult,
+  type SmartMultiFaceEditAction,
+  type SmartMultiFaceDirectEditRequest,
+  type SmartMultiFaceDirectEditResult,
+  type OneClickDeleteAndPatchOptions,
+  type OneClickDeleteAndPatchResult,
+} from './features/smart-direct-edit.js';
 
 export {
   analyzeSurfaceCurvature,
