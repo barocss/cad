@@ -1878,3 +1878,21 @@ export {
   type TolerantBooleanStrategy,
   type TolerantBooleanResult,
 } from './brep/tolerant-ssi-boolean.js';
+
+export {
+  computeTwistFreeSync,
+  productionLoftSolid,
+  productionSweepSolid,
+  type LoftEndContinuityKind,
+  type ProductionLoftEndCondition,
+  type ProductionLoftSectionInput,
+  type LoftVertexSyncPin,
+  type TwistSyncOptions,
+  type TwistSyncSectionSummary,
+  type LoftSelfIntersectionDiagnostic,
+  type TwistAndSelfIntersectionReport,
+  type ProductionLoftOptions,
+  type ProductionLoftResult,
+  type ProductionSweepOptions,
+  type ProductionSweepResult,
+} from './features/production-loft-sweep.js';
