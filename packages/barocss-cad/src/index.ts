@@ -1764,3 +1764,17 @@ export {
   type StepDefeatureRemovedItem,
   type StepDefeatureReport,
 } from './features/step-direct-edit.js';
+  analyzeCurvatureCollapse,
+  pruneLocalOffsetSelfIntersections,
+  shellSolidResilient,
+  type CurvatureCollapseKind,
+  type CollapseTargetKind,
+  type CurvatureCollapseFaceEntry,
+  type CurvatureCollapseAnalysis,
+  type LocalSelfIntersectionPairReport,
+  type LocalSelfIntersectionTrimOptions,
+  type LocalSelfIntersectionReport,
+  type ResilientShellRoute,
+  type ResilientShellOptions,
+  type ResilientShellResult,
+} from './blend/shell-resilient.js';
