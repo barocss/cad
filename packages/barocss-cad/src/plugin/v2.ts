@@ -147,6 +147,24 @@ export interface PluginMcpSpec {
   readonly idempotent?: boolean;
 }
 
+export type CadPluginTarget = 'universal' | 'studio';
+
+export type StudioUiSlot = 'right-drawer' | 'bottom-panel' | 'modal';
+
+export type StudioBridgeCapability =
+  | 'selection:read'
+  | 'mesh:import'
+  | 'feature:insert'
+  | 'document:export';
+
+export interface CadPluginStudioUi {
+  readonly panelId: string;
+  readonly title: string;
+  readonly slot: StudioUiSlot;
+  readonly capabilities: readonly StudioBridgeCapability[];
+  readonly iframeEntry?: string;
+}
+
 export interface CadPluginManifest {
   readonly spiVersion?: 2;
   readonly id: string;
@@ -158,6 +176,8 @@ export interface CadPluginManifest {
   readonly license?: string;
   readonly permissions?: readonly PluginPermission[];
   readonly integrity?: string;
+  readonly target?: CadPluginTarget;
+  readonly studioUi?: CadPluginStudioUi;
 }
 
 export interface CadPluginOperationDefinition {
@@ -209,7 +229,12 @@ export type PluginParamValidationResult =
   | { readonly ok: false; readonly errors: readonly string[] };
 
 export interface DefinedCadPlugin {
-  readonly manifest: Readonly<CadPluginManifest & { readonly spiVersion: 2 }>;
+  readonly manifest: Readonly<
+    CadPluginManifest & {
+      readonly spiVersion: 2;
+      readonly target: CadPluginTarget;
+    }
+  >;
   readonly operations: readonly DefinedCadPluginOperation[];
   readonly partCatalogs: readonly PartCatalogProvider[];
   readonly profileCatalogs: readonly ProfileCatalogProvider[];
@@ -250,6 +275,75 @@ const VALID_SELECTION_ENTITIES: ReadonlySet<string> = new Set([
   'vertex',
   'sketch',
 ]);
+const VALID_PLUGIN_TARGETS: ReadonlySet<string> = new Set<CadPluginTarget>([
+  'universal',
+  'studio',
+]);
+const VALID_STUDIO_UI_SLOTS: ReadonlySet<string> = new Set<StudioUiSlot>([
+  'right-drawer',
+  'bottom-panel',
+  'modal',
+]);
+const VALID_STUDIO_BRIDGE_CAPABILITIES: ReadonlySet<string> = new Set<StudioBridgeCapability>([
+  'selection:read',
+  'mesh:import',
+  'feature:insert',
+  'document:export',
+]);
+const STUDIO_PANEL_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+const UNSAFE_IFRAME_SCHEME_RE = /^\s*(?:javascript|data|vbscript):/i;
+
+function normalizeStudioUi(id: string, raw: CadPluginStudioUi): CadPluginStudioUi {
+  if (!raw || typeof raw !== 'object') {
+    throw new TypeError(`defineCadPlugin(${id}): manifest.studioUi must be an object`);
+  }
+  const panelId = typeof raw.panelId === 'string' ? raw.panelId.trim() : '';
+  if (!panelId || !STUDIO_PANEL_ID_RE.test(panelId)) {
+    throw new RangeError(
+      `defineCadPlugin(${id}): manifest.studioUi.panelId must match ${STUDIO_PANEL_ID_RE.source}, got "${String(raw.panelId)}"`,
+    );
+  }
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  if (!title) {
+    throw new RangeError(`defineCadPlugin(${id}): manifest.studioUi.title must be non-empty`);
+  }
+  if (typeof raw.slot !== 'string' || !VALID_STUDIO_UI_SLOTS.has(raw.slot)) {
+    throw new RangeError(
+      `defineCadPlugin(${id}): manifest.studioUi.slot must be one of [right-drawer, bottom-panel, modal], got "${String(raw.slot)}"`,
+    );
+  }
+  if (!Array.isArray(raw.capabilities)) {
+    throw new TypeError(`defineCadPlugin(${id}): manifest.studioUi.capabilities must be an array`);
+  }
+  for (const cap of raw.capabilities) {
+    if (typeof cap !== 'string' || !VALID_STUDIO_BRIDGE_CAPABILITIES.has(cap)) {
+      throw new RangeError(
+        `defineCadPlugin(${id}): unsupported manifest.studioUi.capabilities entry "${String(cap)}"`,
+      );
+    }
+  }
+  let iframeEntry: string | undefined;
+  if (raw.iframeEntry !== undefined) {
+    if (typeof raw.iframeEntry !== 'string' || !raw.iframeEntry.trim()) {
+      throw new RangeError(
+        `defineCadPlugin(${id}): manifest.studioUi.iframeEntry must be a non-empty string`,
+      );
+    }
+    iframeEntry = raw.iframeEntry.trim();
+    if (UNSAFE_IFRAME_SCHEME_RE.test(iframeEntry)) {
+      throw new RangeError(
+        `defineCadPlugin(${id}): manifest.studioUi.iframeEntry uses a disallowed URI scheme`,
+      );
+    }
+  }
+  return Object.freeze({
+    panelId,
+    title,
+    slot: raw.slot,
+    capabilities: Object.freeze([...raw.capabilities]),
+    ...(iframeEntry !== undefined ? { iframeEntry } : {}),
+  });
+}
 
 // ── Validation & Schema Helpers ──
 
@@ -721,14 +815,28 @@ export function defineCadPlugin(definition: CadPluginDefinition): DefinedCadPlug
       `defineCadPlugin(${id}): unsupported spiVersion ${String(m.spiVersion)} (expected 2)`,
     );
   }
+  const target: CadPluginTarget = m.target ?? 'universal';
+  if (typeof target !== 'string' || !VALID_PLUGIN_TARGETS.has(target)) {
+    throw new RangeError(
+      `defineCadPlugin(${id}): manifest.target must be "universal" or "studio", got "${String(m.target)}"`,
+    );
+  }
+  const studioUi = m.studioUi !== undefined ? normalizeStudioUi(id, m.studioUi) : undefined;
 
-  const manifest: Readonly<CadPluginManifest & { readonly spiVersion: 2 }> = Object.freeze({
+  const manifest: Readonly<
+    CadPluginManifest & {
+      readonly spiVersion: 2;
+      readonly target: CadPluginTarget;
+    }
+  > = Object.freeze({
     ...m,
     spiVersion: PLUGIN_SPI_VERSION,
     id,
     name,
     version,
+    target,
     permissions: m.permissions ? Object.freeze([...m.permissions]) : EMPTY_PERMISSIONS,
+    ...(studioUi !== undefined ? { studioUi } : {}),
   });
 
   const opSeen = new Set<string>();
