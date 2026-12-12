@@ -2007,3 +2007,22 @@ export {
   type PointInMeshSoSResult,
   type PointVsPlaneAdaptiveResult,
 } from './exact-proof/adaptive-predicates-sos.js';
+
+export {
+  discretizeBrepEdgesFirst,
+  constrainedDelaunayUVTriangulation,
+  coTessellateBrepWatertight,
+  verifyWatertightCoTessellation,
+  type EdgeDiscretizationOptions,
+  type DiscretizedEdgeRecord,
+  type EdgeFirstDiscretizationResult,
+  type ConstrainedDelaunayOptions,
+  type ConstrainedDelaunayUVResult,
+  type WatertightCoTessellationOptions,
+  type WatertightEdgePolyline,
+  type WatertightFaceGroup,
+  type WatertightCoTessellationMesh,
+  type TJunctionDiagnostic,
+  type WatertightVerificationReport,
+  type WatertightCoTessellationResult,
+} from './brep/watertight-cotessellation.js';
