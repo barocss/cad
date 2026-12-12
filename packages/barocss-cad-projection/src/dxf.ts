@@ -16,17 +16,19 @@ import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
 import {
+  DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   ISO_128_HATCH_PRESETS,
   MM_PER_INCH,
   computeSheetLayout,
   detectAutoCenterlines,
   formatBomRowCells,
-  formatDisplayLength,
+  formatDimensionLength,
   formatDisplayMass,
   generateSectionHatchSegments,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
+  resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
@@ -35,11 +37,13 @@ import {
   type DrawingCenterline,
   type DrawingDetailView,
   type DrawingDimension,
+  type DrawingDimensionFormat,
   type DrawingDisplayUnit,
   type DrawingProjectionAngle,
   type DrawingSectionHatch,
   type DrawingSheetInput,
   type DrawingTitleBlock,
+  type FractionalInchDenominator,
   type ResolvedDrawingBalloon,
   type SheetDetailPlacement,
   type SheetLayout,
@@ -49,6 +53,7 @@ import {
 } from './sheet-layout.js';
 
 export {
+  DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   DEFAULT_SHEET_VIEW_LABELS,
   GRAMS_PER_POUND,
   ISO_128_HATCH_PRESETS,
@@ -59,20 +64,25 @@ export {
   convertLengthFromMm,
   detectAutoCenterlines,
   formatBomRowCells,
+  formatDimensionLength,
   formatDisplayLength,
   formatDisplayMass,
+  formatFractionalInches,
   formatScaleLabel,
   generateSectionHatchSegments,
   layoutDrawingBalloons,
   parseDrawingScale,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
+  resolveFractionalInchDenominator,
   resolveSheetSizeMm,
   type CustomSheetSize,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDetailView,
+  type DrawingDimensionFormat,
+  type FractionalInchDenominator,
   type DrawingDimension,
   type DrawingDisplayUnit,
   type DrawingProjectionAngle,
@@ -585,8 +595,12 @@ function appendDimensionEntities(
   dim: DrawingDimension,
   displayUnit: DrawingDisplayUnit,
   sheetDimensionTextHeightMm: number,
+  sheetDimensionFormat: DrawingDimensionFormat = 'decimal',
+  sheetFractionalDenominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
 ): void {
   const textHeightMm = resolveDimensionTextHeightMm(dim.textHeightMm, sheetDimensionTextHeightMm);
+  const dimFormat: DrawingDimensionFormat = dim.format ?? sheetDimensionFormat;
+  const dimDenom = resolveFractionalInchDenominator(dim.fractionalDenominator, sheetFractionalDenominator);
   const labelClearanceMm = Math.max(1.2, textHeightMm * 0.45);
   const resolvedLinear = resolveLinearDrawingDimension(dim);
   if (resolvedLinear) {
@@ -668,7 +682,7 @@ function appendDimensionEntities(
       if (angleRad > Math.PI / 2) angleRad -= Math.PI;
       if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
       const rotationDeg = (angleRad * 180) / Math.PI;
-      const label = resolvedLinear.label ?? formatDisplayLength(measuredModel, displayUnit);
+      const label = resolvedLinear.label ?? formatDimensionLength(measuredModel, displayUnit, dimFormat, dimDenom);
       const midX = 0.5 * (d1[0] + d2[0]) - Math.sin(angleRad) * labelClearanceMm;
       const midY = 0.5 * (d1[1] + d2[1]) + Math.cos(angleRad) * labelClearanceMm;
       out.push({
@@ -705,7 +719,7 @@ function appendDimensionEntities(
   out.push({ type: 'line', a: leaderEnd, b: landing, layer: 'DIM' });
   const val = dim.kind === 'diameter' ? dim.radius * 2 : dim.radius;
   const prefix = dim.kind === 'diameter' ? 'Ø' : 'R';
-  const label = dim.label ?? `${prefix}${formatDisplayLength(val, displayUnit)}`;
+  const label = dim.label ?? `${prefix}${formatDimensionLength(val, displayUnit, dimFormat, dimDenom)}`;
   out.push({
     type: 'text',
     at: [landing[0] + (dx >= 0 ? 1 : -1), landing[1] - textHeightMm * 0.3],
@@ -779,7 +793,15 @@ export function buildDrawingDxfDocument(
       true,
     );
     for (const dim of resolved.dimensions) {
-      appendDimensionEntities(entities, placement, dim, displayUnit, resolved.dimensionTextHeightMm);
+      appendDimensionEntities(
+        entities,
+        placement,
+        dim,
+        displayUnit,
+        resolved.dimensionTextHeightMm,
+        resolved.dimensionFormat,
+        resolved.fractionalDenominator,
+      );
     }
     const dx = view.projection.max[0] - view.projection.min[0];
     const dy = view.projection.max[1] - view.projection.min[1];
@@ -854,7 +876,15 @@ export function buildDrawingDxfDocument(
   for (const dim of resolved.dimensions) {
     const target = dim.viewId ? viewById.get(dim.viewId) : defaultView;
     if (!target) continue;
-    appendDimensionEntities(entities, target, dim, displayUnit, resolved.dimensionTextHeightMm);
+    appendDimensionEntities(
+      entities,
+      target,
+      dim,
+      displayUnit,
+      resolved.dimensionTextHeightMm,
+      resolved.dimensionFormat,
+      resolved.fractionalDenominator,
+    );
   }
 
   for (const balloon of layout.balloons) {

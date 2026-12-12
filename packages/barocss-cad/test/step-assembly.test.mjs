@@ -674,3 +674,42 @@ test('negative controls: cycles, non-orthonormal placements, missing definitions
     ],
   }), e => e instanceof BrepError && /unknown definition/.test(e.message));
 });
+
+test('#30948 STEP NAUO empty or opaque generated serial name falls back to child PRODUCT.name', () => {
+  const boltBrep = buildBoltBrep();
+  const rawStep = exportStepAssembly({
+    rootId: 'Root_Asm',
+    definitions: [
+      {
+        id: 'Root_Asm',
+        name: 'Motor Mount Assembly',
+        breps: [],
+        occurrences: [
+          { id: '1001', name: '1001', definitionId: 'M6_Bolt', placement: STEP_IDENTITY_PLACEMENT },
+          { id: 'NAUO42', name: 'NAUO42', definitionId: 'M6_Bolt', placement: { matrix: STEP_IDENTITY_PLACEMENT.matrix, offset: [20, 0, 0] } },
+          { id: 'occ_3', name: '550e8400-e29b-41d4-a716-446655440000', definitionId: 'M6_Bolt', placement: { matrix: STEP_IDENTITY_PLACEMENT.matrix, offset: [40, 0, 0] } },
+          { id: 'bolt_custom', name: 'Left Mounting Bolt', definitionId: 'M6_Bolt', placement: { matrix: STEP_IDENTITY_PLACEMENT.matrix, offset: [60, 0, 0] } },
+        ],
+      },
+      { id: 'M6_Bolt', name: 'ISO4762 M6 Cap Screw', breps: [boltBrep], occurrences: [] },
+    ],
+  }, { schema: 'AP242', name: 'Motor Mount Assembly', timestamp: '2026-12-12T00:00:00' });
+
+  // Also test a literal empty NAUO name '' in the STEP Part 21 payload
+  const stepWithEmptyName = rawStep.replace(
+    "NEXT_ASSEMBLY_USAGE_OCCURRENCE('1001','1001'",
+    "NEXT_ASSEMBLY_USAGE_OCCURRENCE('1001',''",
+  );
+  const imported = importStepAssembly(stepWithEmptyName);
+  const root = imported.definitions.find(d => d.id === imported.rootId);
+  assert.ok(root);
+  assert.deepEqual(
+    root.occurrences.map(o => [o.id, o.name]),
+    [
+      ['1001', 'ISO4762 M6 Cap Screw'],
+      ['NAUO42', 'ISO4762 M6 Cap Screw'],
+      ['occ_3', 'ISO4762 M6 Cap Screw'],
+      ['bolt_custom', 'Left Mounting Bolt'],
+    ],
+  );
+});
