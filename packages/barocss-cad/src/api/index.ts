@@ -31,6 +31,15 @@ export {
   type BrepStlExportOptions,
 } from './primitives.js';
 export {
+  deriveEdgeAnchor,
+} from '../analysis/assembly-anchors.js';
+export {
+  sweepJointContactLimits,
+  type JointContactSweepOptions,
+  type JointContactSweepResult,
+  type JointContactSweepSample,
+} from '../assembly/contact-sweep.js';
+export {
   importGeneralIGESAsBrep,
   type IGESBrepImportResult,
 } from '../io/iges-general-import.js';

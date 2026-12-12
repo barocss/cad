@@ -428,6 +428,15 @@ export {
   type ThinExtrudeResult,
   type ThinExtrudeDiagnosticCode,
 } from './features/thin-extrude.js';
+export {
+  deriveEdgeAnchor,
+} from './analysis/assembly-anchors.js';
+export {
+  sweepJointContactLimits,
+  type JointContactSweepOptions,
+  type JointContactSweepResult,
+  type JointContactSweepSample,
+} from './assembly/contact-sweep.js';
 export { ExtrudedProfileDiagnosticCode, isExtrudedProfileError, ExtrudedProfileLimits, buildProfileLoop, segmentCurve, extrudedSurface, capSurface, buildExtrudedProfileSolid, measureExtrudedProfileSolid, tessellateExtrudedProfileSolid, exportExtrudedProfileSolidStl } from './features/extruded-profile-solid.js';
 export { ellipseArcLength, ellipse3DArcLength, ellipse3DAxesRadius } from './core/ellipse-arc-length.js';
 export type { XY, ProfileSegmentInput, ProfileSegment, ProfileLoop, ExtrudedProfileVertex, ExtrudedProfileEdge, ExtrudedProfileEdgeUse, ExtrudedProfileFace, ExtrudedProfileSolidResult, ExtrudedProfileSolidOptions, ExtrudedProfileMass, ExtrudedProfileMeshFace, ExtrudedProfileMesh } from './features/extruded-profile-solid.js';
