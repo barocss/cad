@@ -1748,3 +1748,12 @@ export {
   type TopologyDirectEditResult,
   type TopologyDirectPreviewResult,
 } from './features/topology-direct-edit.js';
+
+export {
+  computeLoopSignedArea,
+  evaluateOrientationBarrier,
+  extractClosedPointLoops,
+  extractOrientationBarriers,
+  type GcsInversionReport2,
+  type GcsOrientationBarrier2,
+} from './sketch/gcs-inversion-barrier.js';
