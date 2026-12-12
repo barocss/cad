@@ -1,5 +1,6 @@
 // #1564: Additive Manufacturing TPMS Implicit Lattice Generator (Gyroid / Schwarz-P / Schwarz-D / Lidinoid),
 // Marching-Tetrahedra Extraction, Overhang/Support Printability Analyzer, and 3MF Core Spec XML Builder.
+import { kernelRefusal } from '../core/barocss-error.js';
 
 export type TpmsKind = 'gyroid' | 'schwarz-p' | 'schwarz-d' | 'lidinoid';
 export type TpmsSolidMode = 'sheet' | 'network';
@@ -101,6 +102,10 @@ export interface ThreeMfBuildOptions {
   readonly unit?: 'millimeter' | 'micron' | 'centimeter' | 'inch' | 'foot' | 'meter';
   readonly decimals?: number;
   readonly materials?: readonly ThreeMfBaseMaterial[];
+  /** Maximum total triangle count accepted when assembling 3MF XML (default: 2,000,000, #30836). */
+  readonly maxTriangles?: number;
+  /** Maximum serialized 3MF XML byte budget (default: 64 MiB, #30836). */
+  readonly maxBytes?: number;
 }
 
 export interface ThreeMfPackageFiles {
@@ -490,6 +495,22 @@ export function build3mfModelXml(
   objects: readonly ThreeMfObjectInput[],
   options: ThreeMfBuildOptions = {},
 ): string {
+  const maxTriangles = options.maxTriangles ?? 2_000_000;
+  const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+  let totalTris = 0;
+  for (const obj of objects) {
+    totalTris += Math.floor(obj.mesh.indices.length / 3);
+  }
+  if (totalTris > maxTriangles) {
+    throw kernelRefusal('3mf', 'BUDGET', `3MF triangle count ${totalTris} exceeds limit ${maxTriangles}.`, undefined, {
+      diagnosticCode: 'THREEMF_BUDGET_EXCEEDED',
+      measured: totalTris,
+      limit: maxTriangles,
+      unit: 'count',
+      recoveryHint: `Reduce mesh density or raise maxTriangles above ${totalTris}.`,
+      context: { howToRaise: `Pass { maxTriangles: ${totalTris} } in ThreeMfBuildOptions.` },
+    });
+  }
   const unit = options.unit ?? 'millimeter';
   const decimals = Math.max(1, Math.min(8, Math.floor(options.decimals ?? 4)));
   const fmt = (v: number) => Number(v.toFixed(decimals)).toString();
@@ -564,7 +585,18 @@ export function build3mfModelXml(
   }
   lines.push('  </build>');
   lines.push('</model>');
-  return lines.join('\n') + '\n';
+  const xml = lines.join('\n') + '\n';
+  if (xml.length > maxBytes) {
+    throw kernelRefusal('3mf', 'BUDGET', `3MF XML size ${xml.length} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
+      diagnosticCode: 'THREEMF_BUDGET_EXCEEDED',
+      measured: xml.length,
+      limit: maxBytes,
+      unit: 'count',
+      recoveryHint: `Reduce 3MF object complexity or raise maxBytes above ${xml.length}.`,
+      context: { howToRaise: `Pass { maxBytes: ${xml.length} } in ThreeMfBuildOptions.` },
+    });
+  }
+  return xml;
 }
 
 /**

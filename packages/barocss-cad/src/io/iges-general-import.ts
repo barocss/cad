@@ -37,6 +37,8 @@ export interface IGESGeneralImportOptions {
   /** Alias for `maxEntities` limiting total IGES directory entries accepted. */
   readonly entityBudget?: number;
   readonly maxRecords?: number;
+  /** Maximum IGES input size in bytes accepted (default: 64 MiB, #30836). */
+  readonly maxBytes?: number;
   readonly trimSamplesPerCurve?: number;
 }
 
@@ -759,6 +761,26 @@ export function importGeneralIGES(
     throw igesGeneralError('EMPTY_INPUT', 'IGES input is empty.');
   }
 
+  const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw igesGeneralError('BUDGET', `IGES maxBytes must be a positive integer (got ${maxBytes}).`, {
+      diagnosticCode: 'IGES_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxBytes option to importGeneralIGES.',
+      context: { howToRaise: 'Pass { maxBytes: <bytes> } in IGESGeneralImportOptions.' },
+    });
+  }
+  if (igesInput.length > maxBytes) {
+    throw igesGeneralError('BUDGET', `IGES input size ${igesInput.length} bytes exceeds limit ${maxBytes} bytes.`, {
+      diagnosticCode: 'IGES_BUDGET_EXCEEDED',
+      measured: igesInput.length,
+      limit: maxBytes,
+      unit: 'count',
+      recoveryHint: `Reduce IGES file size or raise maxBytes above ${igesInput.length}.`,
+      context: { howToRaise: `Pass { maxBytes: ${igesInput.length} } in IGESGeneralImportOptions.` },
+    });
+  }
   const maxEntities = options.entityBudget ?? options.maxEntities ?? DEFAULT_MAX_ENTITIES;
   const maxRecords = options.maxRecords ?? DEFAULT_MAX_RECORDS;
   const trimSamples = options.trimSamplesPerCurve ?? DEFAULT_TRIM_SAMPLES;
@@ -863,6 +885,7 @@ export function importGeneralIGES(
       limit: maxEntities,
       unit: 'count',
       recoveryHint: 'Reduce IGES entity count or pass a higher maxEntities/entityBudget option.',
+      context: { howToRaise: `Pass { maxEntities: ${dirOrder.length} } in IGESGeneralImportOptions.` },
     });
   }
 

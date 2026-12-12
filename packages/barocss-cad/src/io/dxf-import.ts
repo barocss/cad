@@ -50,6 +50,8 @@ export interface DxfImportOptions {
   readonly maxPairs?: number;
   /** Maximum entities accepted across model space and blocks. Default 200,000. */
   readonly maxEntities?: number;
+  /** Maximum DXF input size in bytes accepted. Default 64 MiB (#30836). */
+  readonly maxBytes?: number;
 }
 
 export interface DxfImportWarning {
@@ -1108,6 +1110,7 @@ function parseEntityStream(
           limit: ctx.maxEntities,
           unit: 'count',
           recoveryHint: 'Reduce DXF entity count or pass a higher maxEntities budget option.',
+          context: { howToRaise: `Pass { maxEntities: ${ctx.totalEntities} } in DxfImportOptions.` },
         });
       }
       counts.POLYLINE = (counts.POLYLINE ?? 0) + 1;
@@ -1470,6 +1473,7 @@ function parseEntityStream(
           limit: ctx.maxEntities,
           unit: 'count',
           recoveryHint: 'Reduce DXF entity count or pass a higher maxEntities budget option.',
+          context: { howToRaise: `Pass { maxEntities: ${ctx.totalEntities} } in DxfImportOptions.` },
         });
       }
       counts[entityType] = (counts[entityType] ?? 0) + 1;
@@ -1553,6 +1557,27 @@ function checkBlockCycles(blocks: readonly DxfBlock[]): void {
  * structured import report, and non-fatal warnings.
  */
 export function parseDxf(input: string | Uint8Array, options: DxfImportOptions = {}): DxfImportResult {
+  const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw dxfImportError('BUDGET', `maxBytes must be a positive integer, got ${maxBytes}`, {
+      diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxBytes budget option.',
+      context: { howToRaise: 'Pass { maxBytes: <bytes> } in DxfImportOptions.' },
+    });
+  }
+  const inputBytes = typeof input === 'string' ? input.length : input.byteLength;
+  if (inputBytes > maxBytes) {
+    throw dxfImportError('BUDGET', `DXF input size ${inputBytes} bytes exceeds limit ${maxBytes} bytes`, {
+      diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+      measured: inputBytes,
+      limit: maxBytes,
+      unit: 'count',
+      recoveryHint: `Reduce DXF input size or raise maxBytes above ${inputBytes}.`,
+      context: { howToRaise: `Pass { maxBytes: ${inputBytes} } in DxfImportOptions.` },
+    });
+  }
   const maxPairs = options.maxPairs ?? DEFAULT_MAX_PAIRS;
   const maxEntities = options.maxEntities ?? DEFAULT_MAX_ENTITIES;
   if (!Number.isInteger(maxPairs) || maxPairs < 1) {

@@ -15,6 +15,7 @@
 // returns `null` so callers can fall back to the faceted `sweepSolid` builder.
 import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { tryExactClosedPlanarSweep } from '../brep/exact-closed-planar-sweep.js';
+import { assertNoSelfIntersectingRailPoints } from '../brep/rail-validation-internal.js';
 import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
 import { buildProfileLoop, type ProfileLoop, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { chordParameters, plainBasis, plainFindSpan } from './fit-plain.js';
@@ -501,6 +502,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   for (let k = 1; k <= probeN; k++) length += dist3(probeP[k], probeP[k - 1]);
   if (!(length > 1e-9)) throw new RangeError('the path has no length');
   const isClosed = dist3(probeP[0], probeP[probeN]) < 1e-9 * Math.max(1, length);
+  assertNoSelfIntersectingRailPoints(probeP, 'sweep path', isClosed);
 
   // C0 corners (e.g. polylines or kinked splines, or C0 seam corner on a closed loop) fall back to faceted sweepSolid.
   if (hasInteriorKink(req.path, t0, t1)) return null;

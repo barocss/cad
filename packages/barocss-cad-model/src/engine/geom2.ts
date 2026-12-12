@@ -1,8 +1,17 @@
 // 2D helpers for the studio (sketch plane, sheet and screen points): one copy instead of one per module.
 type P = readonly number[];
 
-/** A ring's signed area (anticlockwise positive). */
-export const signedArea = (ring: readonly P[]) => ring.reduce((s, p, i) => { const q = ring[(i + 1) % ring.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+/** A ring's signed area (anticlockwise positive), anchored at ring[0] to avoid far-origin cancellation (#29898). */
+export const signedArea = (ring: readonly P[]) => {
+  const n = ring.length;
+  if (n < 3) return 0;
+  const x0 = ring[0][0], y0 = ring[0][1];
+  let sum = 0;
+  for (let i = 1; i + 1 < n; i++) {
+    sum += (ring[i][0] - x0) * (ring[i + 1][1] - y0) - (ring[i + 1][0] - x0) * (ring[i][1] - y0);
+  }
+  return sum / 2;
+};
 /** Whether a point lies inside a ring (even–odd: crossings of a ray along +x). */
 export function insideRing(p: P, ring: readonly P[]): boolean {
   let c = false;

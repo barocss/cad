@@ -158,14 +158,63 @@ function planeSurface(id: string, normal: Point, pts: Point[]): Surface {
   return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
 }
 
+export interface ReadStlOptions {
+  /** Maximum STL byte length accepted (default: 64 MiB, #30836). */
+  readonly maxBytes?: number;
+  /** Maximum STL triangle count accepted (default: 2,000,000, #30836). */
+  readonly maxTriangles?: number;
+}
+const DEFAULT_STL_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_STL_MAX_TRIANGLES = 2_000_000;
+
 /** An STL file's triangles (binary or ASCII) as positions, three vertices per triangle, in the file's units. */
-export function readStl(bytes: Uint8Array): Float64Array {
+export function readStl(bytes: Uint8Array, options: ReadStlOptions = {}): Float64Array {
+  const maxBytes = options.maxBytes ?? DEFAULT_STL_MAX_BYTES;
+  const maxTriangles = options.maxTriangles ?? DEFAULT_STL_MAX_TRIANGLES;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxBytes must be a positive integer (got ${maxBytes}).`, undefined, {
+      diagnosticCode: 'STL_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxBytes option to readStl.',
+      context: { howToRaise: 'Pass { maxBytes: <bytes> } in ReadStlOptions.' },
+    });
+  }
+  if (!Number.isInteger(maxTriangles) || maxTriangles < 1) {
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxTriangles must be a positive integer (got ${maxTriangles}).`, undefined, {
+      diagnosticCode: 'STL_BUDGET_EXCEEDED',
+      limit: 1,
+      unit: 'count',
+      recoveryHint: 'Pass a positive integer maxTriangles option to readStl.',
+      context: { howToRaise: 'Pass { maxTriangles: <count> } in ReadStlOptions.' },
+    });
+  }
+  if (bytes.byteLength > maxBytes) {
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL input size ${bytes.byteLength} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
+      diagnosticCode: 'STL_BUDGET_EXCEEDED',
+      measured: bytes.byteLength,
+      limit: maxBytes,
+      unit: 'count',
+      recoveryHint: `Decimate the STL mesh or raise maxBytes above ${bytes.byteLength}.`,
+      context: { howToRaise: `Pass { maxBytes: ${bytes.byteLength} } in ReadStlOptions.` },
+    });
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Binary: an 80-byte header, the count, 50 bytes a triangle — when the size says so (ASCII files can start with "solid" too).
   if (bytes.length >= 84) {
     const count = view.getUint32(80, true);
     if (84 + count * 50 === bytes.length) {
       if (count === 0) throw meshBrepError('the binary STL has no triangles');
+      if (count > maxTriangles) {
+        throw kernelRefusal('mesh-brep', 'BUDGET', `Binary STL triangle count ${count} exceeds limit ${maxTriangles}.`, undefined, {
+          diagnosticCode: 'STL_BUDGET_EXCEEDED',
+          measured: count,
+          limit: maxTriangles,
+          unit: 'count',
+          recoveryHint: `Decimate the STL mesh or raise maxTriangles above ${count}.`,
+          context: { howToRaise: `Pass { maxTriangles: ${count} } in ReadStlOptions.` },
+        });
+      }
       const out = new Float64Array(count * 9);
       for (let t = 0; t < count; t++) {
         const base = 84 + t * 50;
@@ -194,6 +243,16 @@ export function readStl(bytes: Uint8Array): Float64Array {
   let facets = 0;
   for (const m of text.matchAll(/\bfacet\s+normal\s+(\S+)\s+(\S+)\s+(\S+)/gi)) {
     facets++;
+    if (facets > maxTriangles) {
+      throw kernelRefusal('mesh-brep', 'BUDGET', `ASCII STL triangle count exceeds limit ${maxTriangles}.`, undefined, {
+        diagnosticCode: 'STL_BUDGET_EXCEEDED',
+        measured: facets,
+        limit: maxTriangles,
+        unit: 'count',
+        recoveryHint: `Decimate the STL mesh or raise maxTriangles above ${maxTriangles}.`,
+        context: { howToRaise: `Pass { maxTriangles: ${facets} } in ReadStlOptions.` },
+      });
+    }
     if (![Number(m[1]), Number(m[2]), Number(m[3])].every(Number.isFinite)) {
       throw meshBrepError('the ASCII STL has a facet with a normal that is not three finite numbers');
     }
