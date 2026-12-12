@@ -1795,3 +1795,19 @@ export {
   type ResilientFilletOptions,
   type ResilientFilletResult,
 } from './blend/rollover-fillet.js';
+
+export {
+  analyzeStartEndConditions,
+  extrudeWithConditions,
+  revolveWithConditions,
+  type CurvedExtrudeStartCondition,
+  type CurvedExtrudeEndCondition,
+  type CurvedExtrudeOperation,
+  type CurvedSurfaceCarrierKind,
+  type SketchPlaneFrame,
+  type CurvedExtrudeOptions,
+  type StartEndConditionAnalysis,
+  type CurvedExtrudeResult,
+  type CurvedRevolveOptions,
+  type CurvedRevolveResult,
+} from './features/curved-surface-extrude.js';
