@@ -1,3 +1,4 @@
+import { isFiniteTuple3 as finite3 } from '../util/math-helpers-internal.js';
 // Tool and sensor frames (O12): named frames on a link — a TCP, a camera — each a pose in its part's own coordinates
 // (mm; degrees about X, then Y, then Z, as a placed part's rotation), kept beside the joints in the robot settings, not
 // made of them. The tree resolves each to its world pose at the solved pose (every joint value 0); FK moves it with its
@@ -16,8 +17,6 @@ export interface ToolFrame { name: string; link: string; kind?: 'tool' | 'sensor
 export type FrameCode = 'FRAME_LINK_MISSING' | 'FRAME_LINK_STALE' | 'FRAME_NAME' | 'FRAME_POSE';
 /** A frame's name is its name in every export: letters, digits and _, not starting with a digit. */
 export const FRAME_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-const finite3 = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 /** A name every export's tools take: letters, digits and _, made unique in the order asked (each format's own rule). */
 export function namer() {
   const used = new Set<string>();

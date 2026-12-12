@@ -1,3 +1,4 @@
+import { nearLinearTolerance as near } from './duct-evidence-helpers-internal.js';
 import {
   brepMassProperties, CadNumericPolicy, checkBrep, curveDomain, evaluateCurve, evaluateSurface, faceGeometry,
   measureBrepEdgeContinuity, type Brep, type BrepFace, type Point,
@@ -16,7 +17,6 @@ interface Wall { face: BrepFace; group: Group; geometry: Geometry }
 const tolerance = CadNumericPolicy.linearTolerance;
 const angularTolerance = CadNumericPolicy.relativeComparison * 180 / Math.PI;
 const fractions = [0, .17, .5, .77, 1];
-const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 
 function dimensionsValid(dimensions: OffsetDuctDimensions, offset: number): boolean {
   const { pathRadius: radius, exterior, interior } = dimensions;

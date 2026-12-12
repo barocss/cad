@@ -1,8 +1,8 @@
+import { makeStressBoxBrep as makeBox, makeStressCylBrep as makeCyl } from './stress-brep-helpers-internal.js';
 import {
   analyzeAmManifoldAndSupports,
   booleanAnalytic,
   build3mfPackageFiles,
-  evaluateCadPart,
   generateTpmsLatticeMesh,
   runSimpTopologyOptimization2D,
   type AmManifoldDfmReport,
@@ -75,32 +75,6 @@ export interface AdditiveTpmsStressReport {
   readonly negativeControlsPassed: number;
   readonly negativeControlsTotal: number;
   readonly summary: string;
-}
-
-function makeBox(id: string, x0: number, y0: number, x1: number, y1: number, z0: number, z1: number): Brep {
-  return evaluateCadPart({
-    format: 'barocss-cad-part',
-    version: 1,
-    units: 'mm',
-    parameters: {},
-    features: [
-      { id: `${id}_sk`, kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1] },
-      { id, kind: 'extrude', sketch: `${id}_sk`, height: z1 - z0, from: z0 },
-    ],
-  }).outputs[0].brep;
-}
-
-function makeCyl(id: string, cx: number, cy: number, r: number, z0: number, z1: number): Brep {
-  return evaluateCadPart({
-    format: 'barocss-cad-part',
-    version: 1,
-    units: 'mm',
-    parameters: {},
-    features: [
-      { id: `${id}_sk`, kind: 'sketch', profile: 'circle', center: [cx, cy], radius: r },
-      { id, kind: 'extrude', sketch: `${id}_sk`, height: z1 - z0, from: z0 },
-    ],
-  }).outputs[0].brep;
 }
 
 /**

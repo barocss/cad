@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // A cut across placed parts (roadmap 10 ⑤): the tool solid of an assembly cut, built in the frame of each part it cuts and
 // taken from every body of that occurrence's placed document. The cut is the assembly's (StudioDoc.assemblyCuts); the part's own
 // document never changes, so every occurrence of one definition can be cut differently. placedBase (engine/doc.ts) applies it,
@@ -21,8 +22,6 @@ export const partBoxOf = (doc: StudioDoc, key: object): PartBox | null => { try 
 /** The cuts of the assembly that cut this placed part. */
 /** (A sub-assembly is not cut in v1: a cut that still names one is kept and reported, never made.) */
 export const cutsOf = (inst: PartInstance, parent: Pick<StudioDoc, 'assemblyCuts'>): AssemblyCut[] => inst.doc.instances?.length ? [] : (parent.assemblyCuts ?? []).filter(c => c.targets.includes(inst.id));
-
-const unit = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 
 /** The profile plane's X axis in the assembly's frame: the assembly's X (Y for a cut along X), made square to the cut direction. */
 export function profileAxis(dir: readonly number[]): V3 {

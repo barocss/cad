@@ -1,3 +1,4 @@
+import { nearLinearTolerance as near } from './duct-evidence-helpers-internal.js';
 import {
   brepMassProperties, CadNumericPolicy, checkBrep, faceGeometry, measureBrepEdgeContinuity,
   type Brep, type BrepShell, type Curve, type Point,
@@ -12,7 +13,6 @@ interface Source {
 }
 type Path = Pick<Curve, 'degree' | 'knots' | 'controlPoints' | 'weights'>;
 const tolerance = CadNumericPolicy.linearTolerance;
-const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 
 /** Read only the four rational quadrants admitted by the D1673 closed-circle producer. */
 export function closedDuctCircle(path: Path) {

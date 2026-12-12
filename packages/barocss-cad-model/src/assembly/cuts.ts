@@ -1,3 +1,4 @@
+import { isFiniteTuple3 as finite3 } from '../util/math-helpers-internal.js';
 // Assembly cuts (roadmap row 10 ⑤): a hole or pocket made across placed parts, in the assembly's context. The cut is the
 // document's (`assemblyCuts`: a profile, a place, a direction, a depth, the parts it cuts); every cut part is its definition with
 // the cut taken in its placed document (engine/assemblyCut.ts), so two occurrences of one definition can differ, and no
@@ -17,7 +18,6 @@ import type { Edited } from './edit';
 export { cutsOf };
 
 type Tuple3 = [number, number, number];
-const finite3 = (v: unknown): v is Tuple3 => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 /** A cut as it is named in words: its name, else its id. */
 const nameOfCut = (c: Pick<AssemblyCut, 'id' | 'name'>) => c.name ? `${c.name} (${c.id})` : c.id;

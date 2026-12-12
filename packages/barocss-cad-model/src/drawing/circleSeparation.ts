@@ -1,3 +1,4 @@
+import { isRoundInView } from './view-round-internal.js';
 // Disjoint circle separation (min / max circumference gap) drawing dimension geometry:
 // resolves two distinct, visible, coplanar, strictly externally disjoint full circles in an
 // ordinary unbroken orthographic view (`front`, `top`, `right`) and measures either:
@@ -102,12 +103,6 @@ const ERR_NOT_TRUE_SEPARATION = {
 
 function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-
-
-function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
-  return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;
 }
 
 /**

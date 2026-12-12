@@ -1,3 +1,4 @@
+import { isRoundInView } from './view-round-internal.js';
 // Concentric radial thickness drawing dimension geometry: resolves two distinct, visible,
 // coplanar, concentric full circular edges in an ordinary unbroken orthographic view (`front`,
 // `top`, `right`) and measures their exact radial wall thickness `R - r` (mm) along the placement ray.
@@ -78,12 +79,6 @@ const ERR_SAME_RADIUS: RadialThicknessResolveResult = {
   ok: false,
   reason: 'Select two distinct concentric circles with different radii.',
 };
-
-
-
-function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
-  return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;
-}
 
 /**
  * True when `edge` is a closed 360° circle OR part of a seam-split full 360° circular rim

@@ -1,3 +1,4 @@
+import { unitVec3 as unitV } from '../util/math-helpers-internal.js';
 import { takenMateIds } from '../assembly/mateIds';
 // Part libraries in the studio (LIB2–LIB4, D62–D64). Libraries are data (packages/barocss-cad library.ts); the studio
 // keeps the built-in ones and those a team or user adds, inserts a part as a `library` node — its features kept in
@@ -333,7 +334,6 @@ export function addLibraryPartToBody(doc: StudioDoc, libraryId: string, part: st
   if (!after.ok) return { error: `${node.name} could not be ${cut ? 'cut from' : 'united with'} the body: ${after.error.title} — ${after.error.hint}` };
   return { doc: next, node: added };
 }
-const unitV = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** A unit vector perpendicular to n: along the world axis least along n, made square to it. */
 function perpendicular(n: Vec3): Vec3 {
   const a: Vec3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = a[0] * n[0] + a[1] * n[1] + a[2] * n[2];

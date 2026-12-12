@@ -1,3 +1,4 @@
+import { unitVec3 as norm } from '../util/math-helpers-internal.js';
 // G23's data side, A (the S0 in decisions-outer.md, with the GPU lane's additions): a print's layers, for display —
 // no slicer, no toolpaths (README §4). The part is turned so its build direction is +Z and set on the bed (its lowest
 // point at z 0): the turn and offset are given as a column-major 4×4 (model → bed). The GPU lane draws "printed up to
@@ -34,8 +35,6 @@ export interface PrintLayers {
   /** A layer, worked out on first asking and kept. */
   layer(k: number): PrintLayer;
 }
-
-const norm = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The bed frame's axes: u, v across the bed, b up (right-handed); +Z stays as it is. */
 function axesOf(b: Vec3): [Vec3, Vec3, Vec3] {
   if (Math.abs(b[0]) < 1e-15 && Math.abs(b[1]) < 1e-15 && b[2] > 0) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];

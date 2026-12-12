@@ -1,4 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
+import { arcPointAt as arcAt } from './curves.js';
 import type { ProjectionView } from './project.js';
 
 export type XY2 = readonly [number, number];
@@ -121,11 +122,6 @@ export function clipSegmentToRect(a: XY2, b: XY2, center: XY2, width: number, he
   }
   return (t1 - t0) * len > SPAN_EPS ? [t0, t1] : null;
 }
-
-const arcAt = (c: Extract<ProjectedCurve, { kind: 'arc' }>, t: number): [number, number] => [
-  c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t),
-  c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t),
-];
 
 function arcCrossingsHarmonic(a: number, b: number, c: number, lo: number, hi: number): number[] {
   const r = Math.hypot(a, b);

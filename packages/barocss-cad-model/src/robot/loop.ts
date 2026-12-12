@@ -1,3 +1,4 @@
+import { unitVec3 as unit3 } from '../util/math-helpers-internal.js';
 // Closing a planar loop (RM8, O43). RM1's tree keeps one pair of a loop out (`Loop`); its pin — a point both parts
 // share at the solved pose — must stay shared as a driver joint moves. Given the driver's value, the two other joints
 // round the loop are solved by Gauss–Newton on the pin's residual (its place on one part minus its place on the
@@ -116,8 +117,6 @@ const ROWS = { line: 6, plane: 1, normal: 3, angle: 1, point: 9 } as const;
 export const termRows = (terms: readonly LoopTerm[]) => terms.reduce((n, t) => n + (t.kind === 'point' ? 3 * t.p.length : ROWS[t.kind]), 0);
 export const LOOP_RESIDUAL_MM = 1e-9;
 const STEP_TURN = (5 * Math.PI) / 180, STEP_SLIDE = 5, MIN_STEP = 1e-3 / 5, LOOP_ITER = 60;
-
-const unit3 = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The loops' terms from the document's own mates (solved), refused where a mate has no term (LOOP_MATE_UNSUPPORTED). */
 export function loopTermsOf(doc: StudioDoc, tree: JointTree): LoopTerm[] {
   const solved = solveDoc(doc).doc, tables = tablesFor(solved), out: LoopTerm[] = [];

@@ -12,6 +12,7 @@ export {
   Assembly,
   createAssembly,
   flattenAssembly,
+  resolveAssemblyOccurrenceId,
   composePoses,
   eulerDegToQuat,
   mat3ToQuat,

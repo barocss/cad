@@ -1,4 +1,4 @@
-import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
+import type { ProjectedCurve } from '@barocss/cad';
 import { isBreakLineEdge } from './break-view.js';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
@@ -15,6 +15,7 @@ import {
   formatDisplayLength,
   formatDisplayMass,
   generateSectionHatchSegments,
+  orderProjectionEdges,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
@@ -22,6 +23,8 @@ import {
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
+  truncateDrawingText,
+  wrapDrawingNoteLines,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
@@ -77,12 +80,14 @@ export {
   resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetSizeMm,
+  wrapDrawingNoteLines,
   type CustomSheetSize,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDetailView,
   type DrawingDimensionFormat,
+  type DrawingNote,
   type FractionalInchDenominator,
   type DrawingDimension,
   type DrawingDisplayUnit,
@@ -528,11 +533,7 @@ function emitProjectedCurve(stream: PdfContentStream, view: SheetViewPlacement, 
   return true;
 }
 
-function inkOrder(edges: BrepProjection['edges']): readonly ProjectedEdge[] {
-  return edges.some(e => e.faceGuide)
-    ? [...edges.filter(e => e.faceGuide), ...edges.filter(e => !e.faceGuide)]
-    : edges;
-}
+const inkOrder = orderProjectionEdges;
 
 function drawTitleBlock(
   stream: PdfContentStream,
@@ -1564,6 +1565,22 @@ function buildDrawingPdfContent(
     if (!target) continue;
     drawPmiCalloutOnView(stream, target, pmiItem, resolved.displayUnit);
   }
+  for (const note of resolved.notes) {
+    const target = note.viewId ? viewById.get(note.viewId) : undefined;
+    const anchorMm = target ? transformViewPoint(target, note.position) : note.position;
+    const textHeightMm = resolveDimensionTextHeightMm(note.textHeightMm, 3.0);
+    const fontSizePt = textHeightMm * MM_TO_PT;
+    const lineStepMm = textHeightMm * (note.lineSpacing && note.lineSpacing > 0 ? note.lineSpacing : 1.35);
+    const lines = wrapDrawingNoteLines(note.text, note.maxWidthMm, textHeightMm);
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
+      stream.textMm(lines[i], anchorMm[0], anchorMm[1] - i * lineStepMm, fontSizePt, {
+        align: note.align ?? 'left',
+        bold: note.bold === true,
+        color: PDF_COLORS.visible,
+      });
+    }
+  }
 
   // 4. Title block, BOM table & Semantic PMI / GD&T schedule table
   if (layout.titleBlockRect && resolved.titleBlock) {
@@ -1760,9 +1777,7 @@ function statusBadgeColors(status: EngineeringVerificationStatus): { readonly bg
   return { bg: PDF_COLORS.infoFill, text: PDF_COLORS.white };
 }
 
-function truncateText(value: string, maxChars: number): string {
-  return value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 3))}...`;
-}
+const truncateText = truncateDrawingText;
 
 function deriveOverallStatus(
   explicit: EngineeringReportInput['overallStatus'],

@@ -1,11 +1,10 @@
+import { isFiniteTuple3 as finite3 } from '../util/math-helpers-internal.js';
 // The rules a pattern of instances keeps (assembly/patterns.ts), without the assembly's solver: the editing ops refuse by
 // them, expandPatterns skips a pattern that breaks them, and Open (engine/migrate.ts) refuses a file whose pattern does.
 import type { InstancePattern, StudioDoc } from '../doc/types';
 
 /** The most occurrences a pattern holds, the seed counted, and the least; the farthest a neighbour is, in mm. */
 export const PATTERN_MAX = 64, PATTERN_MIN = 2, PATTERN_SPACING_MAX = 100000;
-
-const finite3 = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 
 /** Why a pattern's values are not good (naming the part and the bound), or undefined. Takes a pattern read from a file as it is. */
 export function patternProblem(who: string, p: InstancePattern): string | undefined {

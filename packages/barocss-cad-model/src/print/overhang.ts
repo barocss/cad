@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // AM2 (D73): where a part overhangs as it is printed. Against the build direction b (up, +Z by default), a surface
 // whose normal n leans down past the process's limit θ (from the vertical) needs support: −n·b > sin θ. Faces on the
 // bed — facing straight down at the part's lowest point — rest on it and are left out. A planar face is judged by its
@@ -19,7 +20,6 @@ export interface OverhangReport {
   /** The area resting on the bed, left out. */
   readonly contactArea: number;
 }
-const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** An overhang's angle from the vertical, degrees: 0 a vertical wall, 90 a ceiling. */
 const fromVertical = (nb: number) => Math.asin(Math.max(-1, Math.min(1, -nb))) * 180 / Math.PI;
 

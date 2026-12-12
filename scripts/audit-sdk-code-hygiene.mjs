@@ -22,17 +22,29 @@ const PACKAGES_DIR = join(REPO, 'packages');
 const MIN_FUNC_BODY_CHARS = 60;
 const MIN_TYPE_SHAPE_CHARS = 40;
 
+/** Non-regressing workspace hygiene ceilings enforced by `pnpm check:hygiene` (`--check`). */
+const SDK_HYGIENE_CEILINGS = Object.freeze({
+  exactDuplicateFunctionExtraCopies: 559,
+  repeatedInternalFunctionExtraCopies: 3502,
+  exactDuplicateTypeExtraCopies: 580,
+  repeatedInternalTypeExtraCopies: 928,
+  nestedFunctionDeclarations: 133,
+  nestedNamedBlockClosures: 2825,
+});
+
 function parseArgs(argv) {
   let json = false;
+  let check = false;
   let pkgFilter = null;
   let top = 15;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') json = true;
+    else if (a === '--check') check = true;
     else if (a === '--pkg' && argv[i + 1]) pkgFilter = argv[++i];
     else if (a === '--top' && argv[i + 1]) top = Math.max(1, Number(argv[++i]));
   }
-  return { json, pkgFilter, top };
+  return { json, check, pkgFilter, top };
 }
 
 function collectSourceFiles(dir, out = []) {
@@ -373,6 +385,26 @@ function main() {
   console.log(`\nTop Nested-Function Files (top ${args.top}):`);
   for (const item of summary.topNestedFiles) {
     console.log(`  ${String(item.total).padStart(3)} (decl=${item.nestedDecls}, closure=${item.nestedClosures})  ${item.file}`);
+  }
+  if (args.check) {
+    if (args.pkgFilter) {
+      throw new Error('--check applies only to the full 13-package workspace (omit --pkg)');
+    }
+    const violations = [];
+    for (const [metric, ceiling] of Object.entries(SDK_HYGIENE_CEILINGS)) {
+      const actual = summary.totals[metric];
+      if (actual > ceiling) {
+        violations.push(`${metric}: ${actual} > ceiling ${ceiling}`);
+      }
+    }
+    if (violations.length > 0) {
+      console.error(`\nSDK Hygiene Ratchet FAILED:\n  - ${violations.join('\n  - ')}`);
+      process.exitCode = 1;
+    } else if (!args.json) {
+      console.log(
+        `\nSDK Hygiene Ratchet PASSED (dupFn=${summary.totals.exactDuplicateFunctionExtraCopies}/${SDK_HYGIENE_CEILINGS.exactDuplicateFunctionExtraCopies}, dupType=${summary.totals.exactDuplicateTypeExtraCopies}/${SDK_HYGIENE_CEILINGS.exactDuplicateTypeExtraCopies}, nestedDecl=${summary.totals.nestedFunctionDeclarations}/${SDK_HYGIENE_CEILINGS.nestedFunctionDeclarations})`,
+      );
+    }
   }
 }
 

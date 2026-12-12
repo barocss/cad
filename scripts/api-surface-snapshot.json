@@ -3338,6 +3338,7 @@
             "poseToMatrix4",
             "poseToMatrix4Tuple",
             "quatToMat3",
+            "resolveAssemblyOccurrenceId",
             "rotateVecByQuat",
             "solveAssembly",
             "transformDirByPose",
@@ -7465,7 +7466,8 @@
             "trimetricView",
             "validateDetailRegion",
             "viewProjectionMatrix",
-            "viewsFor"
+            "viewsFor",
+            "wrapDrawingNoteLines"
           ],
           "types": [
             "AppliedBreakBand",
@@ -7496,6 +7498,7 @@
             "DrawingDisplayUnit",
             "DrawingDxfLayerName",
             "DrawingGdtKind",
+            "DrawingNote",
             "DrawingPmiAnnotation",
             "DrawingProjectionAngle",
             "DrawingSectionHatch",
@@ -7668,7 +7671,8 @@
             "partitionTitleBlockCustomFields",
             "projectionSymbolGeometry",
             "resolveFractionalInchDenominator",
-            "resolveSheetSizeMm"
+            "resolveSheetSizeMm",
+            "wrapDrawingNoteLines"
           ],
           "types": [
             "CustomSheetSize",
@@ -7680,6 +7684,7 @@
             "DrawingDimensionFormat",
             "DrawingDisplayUnit",
             "DrawingDxfLayerName",
+            "DrawingNote",
             "DrawingProjectionAngle",
             "DrawingSectionHatch",
             "DrawingSheetInput",
@@ -7771,7 +7776,8 @@
             "resolveDimensionTextHeightMm",
             "resolveFractionalInchDenominator",
             "resolveLinearDrawingDimension",
-            "resolveSheetSizeMm"
+            "resolveSheetSizeMm",
+            "wrapDrawingNoteLines"
           ],
           "types": [
             "CustomSheetSize",
@@ -7783,6 +7789,7 @@
             "DrawingDimensionFormat",
             "DrawingDisplayUnit",
             "DrawingGdtKind",
+            "DrawingNote",
             "DrawingPmiAnnotation",
             "DrawingProjectionAngle",
             "DrawingSectionHatch",

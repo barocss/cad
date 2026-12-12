@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // AM3 (D74): printability, rule by rule, from the part's printing process and printer (AM1) and how it lies (the build
 // direction: chosen by AM4 or given). Each rule says pass, warn (recommended, not met), fail (feasible, not met),
 // unknown (what it needs is not there — an orientation, a printer, a set material — said why) or n/a (the process does
@@ -68,8 +69,6 @@ export interface PrintabilityReport {
     readonly undercuts?: readonly { body: string; faces: string[]; area: number; centroid: Vec3; side_action: Vec3 | null; best_share: number }[] };
 }
 type Evaluate = (doc: StudioDoc) => Promise<{ ok: boolean } | null>;
-
-const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 const RANK: Record<RuleStatus, number> = { fail: 4, warn: 3, unknown: 2, pass: 1, 'n/a': 0 };
 /** Two unit vectors across b (the bed's axes). */
 function across(b: Vec3): [Vec3, Vec3] {

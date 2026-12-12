@@ -1,3 +1,4 @@
+import { isRoundInView } from './view-round-internal.js';
 /**
  * Source-bound Drawing Hole Table (D2021, #232).
  *
@@ -135,10 +136,6 @@ function sameCenter2(a: readonly unknown[], b: readonly unknown[]): boolean {
   return typeof a[0] === 'number' && typeof a[1] === 'number'
     && typeof b[0] === 'number' && typeof b[1] === 'number'
     && Math.abs(a[0] - b[0]) <= 1e-6 && Math.abs(a[1] - b[1]) <= 1e-6;
-}
-
-function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
-  return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;
 }
 
 /** True when `edge` is a visible, unclipped 360° circular rim (including 180°+180° seam-split rims). */

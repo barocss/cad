@@ -23,11 +23,13 @@ import {
   createScopedAnchorIndex,
   definePartAnchor,
   exportSolvedAssemblyStep,
+  flattenAssembly,
   generateAssemblyBom,
   importAssemblyFromStep,
   lookupScopedAnchor,
   lookupScopedFace,
   measureMinClearance,
+  resolveAssemblyOccurrenceId,
   solveAssembly,
 } from '../dist/assembly/index.js';
 
@@ -742,4 +744,74 @@ test('T9: Exploded transforms & STEP AP242 multi-level export/import roundtrip',
   const explodedStep = exportSolvedAssemblyStep(solved, { schema: 'AP242', exploded });
   assert.ok(explodedStep.includes('NEXT_ASSEMBLY_USAGE_OCCURRENCE'));
   assert.notEqual(explodedStep, stepText);
+});
+
+test('#31112 hierarchical slash-path occurrence addressing ("Frame:1/Stop:1") resolves in mates and interference', () => {
+  const stopBrep = boxFromOrigin(20, 20, 12);
+  const pinBrep = cylAt(4.02, 16, 10, 10, -2);
+  const stopWithBore = makeBoolean(stopBrep, cylAt(4.0, 20, 10, 10, -4), 'difference');
+
+  const frameSub = createAssembly('Frame')
+    .addPart('stop_block', stopWithBore, {
+      name: 'Stop',
+      anchors: [
+        definePartAnchor({ name: 'bore', origin: [10, 10, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] }),
+      ],
+    });
+
+  const root = createAssembly('RootMachine')
+    .addSubassembly('frame_left', frameSub, {
+      name: 'Frame',
+      fixed: true,
+      transform: { position: [0, 0, 0] },
+    })
+    .addSubassembly('frame_right', frameSub, {
+      name: 'Frame',
+      fixed: true,
+      transform: { position: [60, 0, 0] },
+    })
+    .addPart('press_pin', pinBrep, {
+      name: 'Pin',
+      transform: { position: [25, 25, 30] },
+      anchors: [
+        definePartAnchor({ name: 'axis', origin: [10, 10, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] }),
+      ],
+    })
+    // Mate using hierarchical slash-path occurrence addressing "Frame:1/Stop:1" -> "frame_left/stop_block"
+    .addMate({
+      id: 'pin_in_frame1_stop',
+      kind: 'rigid',
+      orientation: 'aligned',
+      targetA: { part: 'Frame:1/Stop:1', anchor: 'bore' },
+      targetB: { part: 'Pin:1', anchor: 'axis' },
+    });
+
+  const graph = flattenAssembly(root);
+  assert.equal(resolveAssemblyOccurrenceId('Frame:1/Stop:1', graph), 'frame_left/stop_block');
+  assert.equal(resolveAssemblyOccurrenceId('Frame:2/Stop:1', graph), 'frame_right/stop_block');
+  assert.equal(resolveAssemblyOccurrenceId('Pin:1', graph), 'press_pin');
+  // Ambiguous un-indexed "Frame/Stop" must not silently pick one
+  assert.equal(resolveAssemblyOccurrenceId('Frame/Stop', graph), undefined);
+
+  const solved = solveAssembly(root);
+  assert.equal(solved.ok, true);
+
+  // Without intentional declaration, press-fit pin collides with Frame:1/Stop:1
+  const rawInterf = checkAssemblyInterference(solved);
+  assert.equal(rawInterf.hasCollision, true);
+
+  // Declare intentional press-fit using slash-path occurrence addressing ("Frame:1/Stop:1" vs "Pin:1")
+  const classified = checkAssemblyInterference(solved, {
+    intentional: [
+      { idA: 'Frame:1/Stop:1', idB: 'Pin:1', kind: 'press-fit', maxDepthMm: 0.05 },
+    ],
+  });
+  assert.equal(classified.hasCollision, false);
+  assert.equal(classified.intentionalPairCount, 1);
+
+  // Also works with ignorePairs using slash-path occurrence addressing
+  const ignored = checkAssemblyInterference(solved, {
+    ignorePairs: [['Frame:1/Stop:1', 'Pin:1']],
+  });
+  assert.equal(ignored.hasInterference, false);
 });

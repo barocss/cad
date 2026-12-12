@@ -1,3 +1,4 @@
+import { nearLinearTolerance as near } from './duct-evidence-helpers-internal.js';
 import {
   brepMassProperties, CadNumericPolicy, checkBrep, curveDomain, evaluateCurve, evaluateSurface,
   faceGeometry, measureBrepEdgeContinuity, type Brep, type BrepEdge, type Curve, type Point,
@@ -15,7 +16,6 @@ interface Section { radial: number; axial: number; interval: Interval; tags: rea
 const tolerance = CadNumericPolicy.linearTolerance;
 // Existing exact-sweep admission, ExtrudedProfileLimits.minimumLengthMM (not a public export).
 const minimumLengthMM = .0001;
-const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 const pointNear = (a: Point, b: Point) => near(len(sub(a, b)), 0);
 
 /** Independent tangent/chord oracle, with a bounded rational-weight correction in millimetres. */

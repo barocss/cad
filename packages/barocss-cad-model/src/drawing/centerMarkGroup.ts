@@ -1,3 +1,4 @@
+import { isRoundInView } from './view-round-internal.js';
 // Source-bound linear center mark group for 3 to 32 distinct, visible, unclipped, coplanar,
 // equal-radius, strictly collinear full circular holes in an ordinary unbroken orthographic view
 // (`front`, `top`, `right`). Computes ordered center-to-center connecting segments independent of
@@ -77,10 +78,6 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
 
 function isPrincipalOrthoView(view: string): view is SectionViewId {
   return view === 'front' || view === 'top' || view === 'right';
-}
-
-function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
-  return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;
 }
 
 /**

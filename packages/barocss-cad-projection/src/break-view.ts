@@ -1,4 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
+import { arcPointAt as arcAt } from './curves.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
 
@@ -93,11 +94,6 @@ interface KeptSlab {
 const EPS = 1e-9;
 const SPAN_EPS = 1e-7;
 const CURVED_BREAK_SAMPLES = 32;
-
-const arcAt = (c: Extract<ProjectedCurve, { kind: 'arc' }>, t: number): [number, number] => [
-  c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t),
-  c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t),
-];
 
 const shiftXY = (p: XY2, axis: 0 | 1, shift: number): [number, number] =>
   axis === 0 ? [p[0] + shift, p[1]] : [p[0], p[1] + shift];
