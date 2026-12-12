@@ -1982,3 +1982,28 @@ export {
   type NormalizePeriodicSeamsOptions,
   type NormalizePeriodicSeamsResult,
 } from './brep/periodic-seam-polar.js';
+
+export {
+  orient2dAdaptive,
+  orient3dAdaptive,
+  incircleAdaptive,
+  insphereAdaptive,
+  orient2dSoS,
+  orient3dSoS,
+  incircleSoS,
+  insphereSoS,
+  classifySegments2DAdaptive,
+  classifyPointVsPlaneAdaptive,
+  classifyPointInPolygonSoS,
+  classifyPointInTriangleMeshSoS,
+  type ExactSign,
+  type SoSSign,
+  type AdaptiveMethod,
+  type AdaptivePredicateStats,
+  type SoSPredicateResult,
+  type Segment2DRelation,
+  type Segment2DClassification,
+  type PointInPolygonSoSResult,
+  type PointInMeshSoSResult,
+  type PointVsPlaneAdaptiveResult,
+} from './exact-proof/adaptive-predicates-sos.js';
