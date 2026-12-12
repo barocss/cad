@@ -3,8 +3,7 @@ import type { CoplanarFaceBooleanExtrusionMeshResult } from '@barocss/cad';
 import { BufferGeometry, DoubleSide, Float32BufferAttribute, Group, Line, LineBasicMaterial,
   Mesh, MeshNormalMaterial } from 'three';
 
-type FaceRange = CoplanarFaceBooleanExtrusionMeshResult['faceRanges'][number];
-type EdgePath = CoplanarFaceBooleanExtrusionMeshResult['edgePaths'][number];
+import type { BooleanExtrusionEdgePath as EdgePath, BooleanExtrusionFaceRange as FaceRange } from './internal/record-utils.js';
 
 export interface BaroCadBooleanExtrusionThreeMeshOptions {
   unitsPerMillimeter: 0.001;

@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric DIN 950 Spoked Machine Handwheel with optional revolving crank handle (#2838).
 //
 // Builds an exact watertight analytical B-rep handwheel combining a chamfered circular rim,
@@ -31,13 +32,6 @@ const UPRIGHT_FROM_REVOLVE_Y: readonly [number, number, number, number, number, 
   0, 1, 0,
 ];
 const REVOLVE_Y_AXIS = { origin: [0, 0] as XY, direction: [0, 1] as XY };
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function boreWithKeywayProfile(rBore: number, kwW: number, kwD: number): ProfileSegmentInput[] {
   const halfW = kwW / 2;

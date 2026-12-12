@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Multilayer Optical Thin-Film Coating Transfer Matrix Method (TMM)
  *
@@ -82,12 +83,6 @@ function cDiv(a: Complex, b: Complex): Complex {
 
 function cAbsSq(a: Complex): number {
   return a.re * a.re + a.im * a.im;
-}
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
 }
 
 function solvePolarizationTmm(

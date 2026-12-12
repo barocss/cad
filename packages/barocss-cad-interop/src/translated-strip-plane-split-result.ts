@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateTranslatedStripPlaneSplit } from '@barocss/cad';
 import type { TranslatedStripPlaneSplitResult, TranslatedStripPlaneSplitReport } from '@barocss/cad';
 import {
@@ -55,10 +56,6 @@ export interface BaroCadTranslatedStripPlaneSplitResultRead {
   profile: typeof PROFILE;
   /** Entire admitted text, unchanged; null for owned-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Check only after descriptor-safe copying. The discriminator belongs to the report. */

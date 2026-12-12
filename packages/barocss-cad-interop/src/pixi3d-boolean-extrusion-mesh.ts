@@ -3,8 +3,7 @@ import type { CoplanarFaceBooleanExtrusionMeshResult } from '@barocss/cad';
 import { DRAW_MODES } from 'pixi.js';
 import { Color, Container3D, Mesh3D, MeshGeometry3D, StandardMaterial } from 'pixi3d/pixi7';
 
-type FaceRange = CoplanarFaceBooleanExtrusionMeshResult['faceRanges'][number];
-type EdgePath = CoplanarFaceBooleanExtrusionMeshResult['edgePaths'][number];
+import type { BooleanExtrusionEdgePath as EdgePath, BooleanExtrusionFaceRange as FaceRange } from './internal/record-utils.js';
 
 export interface BaroCadBooleanExtrusionPixi3DMeshOptions {
   unitsPerMillimeter: 0.001;

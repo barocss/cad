@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildRoundedBoxAttributes } from './rounded-box-geometry-build-internal.js';
 
 /** Original generic dimensions/radius in scene units; no native CAD fillet claim. */
@@ -23,13 +24,6 @@ export interface PreparedRoundedBoxGeometry {
 
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'sizeXYZ', 'cornerRadius', 'segments'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(label: string, read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', label, cause); }
-}
 
 /** Sample six faces, twelve quarter-cylinder edges and eight spherical octants. */
 export function prepareRoundedBoxGeometry(input: unknown): PreparedRoundedBoxGeometry {

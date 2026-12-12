@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // DIN 6336 ergonomic star / lobed clamping knob builder (#2820).
 //
 // Builds an exact watertight analytical B-rep knob from a revolved grip + hub body,
@@ -36,13 +37,6 @@ const UPRIGHT_FROM_REVOLVE_Y: readonly [number, number, number, number, number, 
 ];
 
 const ZERO_OFFSET: Point = [0, 0, 0];
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function regularHexProfile(acrossFlats: number): ProfileSegmentInput[] {
   const rCirc = acrossFlats / Math.sqrt(3);

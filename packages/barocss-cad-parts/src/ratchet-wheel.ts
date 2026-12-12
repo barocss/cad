@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric asymmetric Ratchet Wheel (escapement / pawl gear) builder (#2828).
 //
 // Builds an exact watertight analytical B-rep ratchet wheel with configurable tooth count,
@@ -26,13 +27,6 @@ export interface RatchetWheelSpec {
 }
 
 const TAU = 2 * Math.PI;
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function ratchetOuterProfile(
   rOut: number,

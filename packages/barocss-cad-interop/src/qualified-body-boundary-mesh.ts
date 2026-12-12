@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateQualifiedTranslatedStripBodyMesh } from '@barocss/cad';
 import type { Point, QualifiedTranslatedStripBodyMeshResult, QualifiedTranslatedStripBodyMeshReport } from '@barocss/cad';
 import { BaroCadQualifiedBodyBoundaryMeshReadError, QUALIFIED_BODY_BOUNDARY_MESH_LIMITS, parseQualifiedBodyBoundaryMeshJson, copyQualifiedBodyBoundaryMeshOwnData } from './qualified-body-boundary-mesh-json.js';
@@ -249,8 +250,6 @@ function projectMesh(native: QualifiedTranslatedStripBodyMeshResult, unitsPerMil
     },
   };
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {
   if (!isRecord(input)) throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Explicit boundary mesh options must be a record');
   const copied = copyQualifiedBodyBoundaryMeshOwnData(input).value;

@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateSourceLineWidthFace } from '@barocss/cad';
 import type { SourceLineWidthFaceResult, SourceLineWidthFaceReport } from '@barocss/cad';
 import {
@@ -56,10 +57,6 @@ export interface BaroCadSourceLineWidthFaceRead {
   profile: typeof PROFILE;
   /** Exact admitted JSON text; null for owned-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Inspect the actual report discriminator only after descriptor-safe copying. */

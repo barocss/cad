@@ -1,3 +1,4 @@
+import { circleHoleProfile } from './profile-helpers.js';
 // Structural weldment bolted splice / fish plate builder (#2837).
 //
 // Builds an exact analytical B-rep rectangular or corner-chamfered structural splice plate
@@ -53,13 +54,6 @@ function chamferedRectProfile(length: number, width: number, chamfer: number): P
     { kind: 'line', start: [-hl + c, hw] },
     { kind: 'line', start: [-hl, hw - c] },
     { kind: 'line', start: [-hl, -hw + c] },
-  ];
-}
-
-function circleHoleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
   ];
 }
 

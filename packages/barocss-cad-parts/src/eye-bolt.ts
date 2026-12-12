@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric DIN 580 Forged Shoulder Lifting Eye Bolt & DIN 582 Lifting Eye Nut (#2846).
 //
 // Builds an exact watertight analytical B-rep lifting eye combining an upright forged ring
@@ -41,13 +42,6 @@ const UPRIGHT_FROM_REVOLVE_Y: readonly [number, number, number, number, number, 
   0, 1, 0,
 ];
 const REVOLVE_Y_AXIS = { origin: [0, 0] as XY, direction: [0, 1] as XY };
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 /**
  * Build an exact watertight analytical B-rep DIN 580 Eye Bolt or DIN 582 Eye Nut seated at Z = 0 (#2846).

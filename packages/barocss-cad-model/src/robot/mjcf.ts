@@ -1,3 +1,4 @@
+import { mulMat3 as mul, applyMat3 as ap } from './mat3-internal.js';
 // MJCF export (RM5, O18): the same robot as the URDF (robotParts: link frames at the joints, RM3 inertials, meshes and
 // convex hulls in metres) as a MuJoCo model. Bodies nest as the tree does, each at its link frame in its parent's
 // (pos, and quat as w x y z); a moving joint is a hinge or a slide at the body's origin along its axis (Z), with a
@@ -17,9 +18,6 @@ export const MJCF_EXPORT_VERSION = 'barocss-mjcf-v1';
 export type MjcfResult =
   | { ok: true; xml: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
-
-const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 /** A rotation's unit quaternion, w x y z (w ≥ 0), by the largest of its four (Shepperd). */
 export function quatOf(R: Mat3): [number, number, number, number] {
   const t = R[0] + R[4] + R[8];

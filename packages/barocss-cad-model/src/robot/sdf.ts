@@ -1,3 +1,4 @@
+import { applyMat3 as ap } from './mat3-internal.js';
 // SDF export (RM9c, O62): the joint tree (RM1) as an SDFormat 1.11 model, the same parts as URDF and MJCF (RM4, RM5;
 // robotParts): each link's frame at its joint (Z on the axis), its inertia about its centre of mass (RM3), its mesh and
 // convex hull as binary STL in metres.
@@ -19,7 +20,6 @@ export const SDF_EXPORT_VERSION = 'barocss-sdf-v1';
 export type SdfResult =
   | { ok: true; sdf: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
-const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 
 /** The robot as an SDF document and its mesh files, or what refuses it. */
 export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | null, modelName: string, closures: readonly MjcfClosure[] = []): SdfResult {

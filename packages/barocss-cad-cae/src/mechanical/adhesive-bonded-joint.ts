@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Structural Adhesive Bonded Lap Joints — Volkersen, Goland-Reissner & Hart-Smith Mechanics
  *
@@ -94,12 +95,6 @@ export interface AdhesiveLapJointResult {
   /** Governing failure mode. */
   readonly governingMode: 'adhesive-shear' | 'adhesive-peel' | 'adherend-yield';
   readonly profile: readonly AdhesiveStressStation[];
-}
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
 }
 
 /**

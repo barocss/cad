@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateSourceCurveKnotInsertion } from '@barocss/cad';
 import type { SourceCurveKnotInsertionResult, SourceCurveKnotInsertionReport } from '@barocss/cad';
 import {
@@ -70,10 +71,6 @@ function codec<T>(action: () => T): T {
     }
     throw cause;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Dispatch only after strict descriptor copying; there is no outer native format field. */

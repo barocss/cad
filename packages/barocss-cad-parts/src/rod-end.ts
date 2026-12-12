@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric ISO 12240-4 Spherical Rod End Bearing / Heim Joint (#2975).
 //
 // Builds an exact watertight analytical B-rep rod end combining a G1-tangent forged eye & neck,
@@ -51,13 +52,6 @@ const Z_FROM_REVOLVE_Y: readonly [number, number, number, number, number, number
   0, 0, -1,
   0, 1, 0,
 ];
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function hexProfile(acrossFlats: number): ProfileSegmentInput[] {
   const r = acrossFlats / Math.sqrt(3);

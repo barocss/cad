@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleLoop } from './profile-helpers.js';
 // Anchored Standard Mechanical Parts (#3363).
 // Wraps standard mechanical part generators (stepped shafts, radial ball bearings,
 // involute spur/helical gears, compression springs, ISO 4017 hex bolts, ISO 4032 hex nuts,
@@ -71,13 +72,6 @@ function hexLoop(acrossFlats: number): ProfileSegmentInput[] {
     const theta = (i * Math.PI) / 3;
     return { kind: 'line' as const, start: [circumRadius * Math.cos(theta), circumRadius * Math.sin(theta)] as XY };
   });
-}
-
-function circleLoop(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
 }
 
 function resolveFastenerDims(nominalDiameter: number, acrossFlats?: number, headHeight?: number, nutHeight?: number): {

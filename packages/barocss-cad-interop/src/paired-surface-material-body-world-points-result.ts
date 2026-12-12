@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import {validatePairedSurfaceMaterialBodyWorldPointClassification} from '@barocss/cad';
 import type {PairedSurfaceMaterialBodyWorldPointResult, PairedSurfaceMaterialBodyWorldPointReport} from '@barocss/cad';
 import {
@@ -61,10 +62,6 @@ export interface BaroCadPairedSurfaceMaterialBodyWorldPointsResultRead {
   validationReport: PairedSurfaceMaterialBodyWorldPointReport;
   profile: typeof PROFILE;
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function requireNativeSchema(value: unknown): asserts value is PairedSurfaceMaterialBodyWorldPointResult {

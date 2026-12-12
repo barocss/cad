@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleProfile } from './profile-helpers.js';
 // Hexagonal PCB & enclosure standoff spacer generator (DIN/ISO M2.5–M10, #2821 Stage 2).
 // Built purely on `@barocss/cad` public APIs and registered via `PartOperationRegistry`.
 import {
@@ -48,13 +49,6 @@ function hexOuterProfile(acrossFlats: number): ProfileSegmentInput[] {
     const a = (i * Math.PI) / 3;
     return { kind: 'line', start: [radius * Math.cos(a), radius * Math.sin(a)] as XY };
   });
-}
-
-function circleProfile(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
 }
 
 /**

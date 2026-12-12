@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateNurbsSourceLoftFeatureGraph, validateNurbsSourceLoftFeatureGraphUpdate } from '@barocss/cad';
 import type {
   NurbsSourceLoftFeatureGraphResult,
@@ -90,10 +91,6 @@ function codec<T>(action: () => T): T {
     }
     throw cause;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Shape dispatch reads only descriptor-checked copied records. */

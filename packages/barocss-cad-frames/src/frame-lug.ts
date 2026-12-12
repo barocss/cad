@@ -1,3 +1,4 @@
+import { circleHoleProfile } from './profile-helpers.js';
 // Structural weldment lifting lug / mounting ear & twin clevis bracket builder (#2801).
 //
 // Builds exact analytical B-rep rounded-tip mounting lugs (single ear or twin-ear clevis bracket with
@@ -48,13 +49,6 @@ function roundedEarOuter(width: number, height: number, zMin: number): ProfileSe
     { kind: 'line', start: [rTip, zMin] },
     { kind: 'arc', start: [rTip, height], center: [0, height], direction: 'ccw' },
     { kind: 'line', start: [-rTip, height] },
-  ];
-}
-
-function circleHoleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
   ];
 }
 

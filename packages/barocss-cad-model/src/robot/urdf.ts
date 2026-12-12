@@ -1,3 +1,4 @@
+import { mulMat3 as mul, applyMat3 as ap, unitV3 as unit } from './mat3-internal.js';
 // URDF export (RM4, O17): the joint tree (RM1) as a URDF robot, its links' inertia (RM3), meshes in each link's frame.
 // Conventions (the URDF spec; onshape-to-robot):
 //   - one <link> a link, the base link the root; a joint chain's dummy links between (a tiny mass and inertia, so
@@ -28,10 +29,6 @@ export interface UrdfFile { path: string; data: Uint8Array }
 export type UrdfResult =
   | { ok: true; urdf: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
-
-const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** URDF's roll, pitch, yaw: R = Rz(yaw) · Ry(pitch) · Rx(roll). */
 export function rpyOf(R: Mat3): V3 {
   const pitch = Math.atan2(-R[6], Math.hypot(R[7], R[8]));

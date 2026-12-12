@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric Bellcrank / Rocker Lever Arm builder (#2858).
 //
 // Builds an exact watertight analytical B-rep 2-arm bellcrank or straight rocker lever (60°–180°)
@@ -54,13 +55,6 @@ function normAngle(a: number): number {
 function ccwSpan(a0: number, a1: number): number {
   const d = normAngle(a1 - a0);
   return d < 1e-9 ? TAU : d;
-}
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
 }
 
 function stadiumProfile(xCenter: number, yCenter: number, length: number, width: number): ProfileSegmentInput[] {

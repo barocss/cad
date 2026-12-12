@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateSourceCurveIntervalExtraction } from '@barocss/cad';
 import type { SourceCurveIntervalExtractionResult, SourceCurveIntervalExtractionReport } from '@barocss/cad';
 import {
@@ -55,10 +56,6 @@ export interface BaroCadSourceCurveIntervalExtractionRead {
   profile: typeof PROFILE;
   /** Exact admitted JSON text; null for owned-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Inspect the actual report discriminator only after descriptor-safe copying. */

@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric External Geneva Wheel (Maltese-cross intermittent indexing wheel) builder (#2830).
 //
 // Builds an exact watertight analytical B-rep Geneva wheel using radial straight-flanked drive slots
@@ -23,13 +24,6 @@ export interface GenevaWheelSpec {
 }
 
 const TAU = 2 * Math.PI;
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function boreWithKeywayProfile(rBore: number, kwW: number, kwD: number): ProfileSegmentInput[] {
   const halfW = kwW / 2;

@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Schelkunoff EMI/EMC Enclosure Shielding Effectiveness & Aperture / Waveguide Attenuation
  *
@@ -96,12 +97,6 @@ export const SHIELD_METAL_PRESETS: Record<ShieldMetalPresetId, ShieldMaterialSpe
   'stainless-304': { name: 'Stainless Steel 304', relativeConductivity: 0.024, relativePermeability: 1.02 },
   'mu-metal': { name: 'Mu-Metal (Low Freq)', relativeConductivity: 0.03, relativePermeability: 20000 },
 };
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
-}
 
 /**
  * Evaluates Schelkunoff solid conductive shield effectiveness SE = A + R + B (dB).
