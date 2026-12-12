@@ -1153,6 +1153,22 @@ export {
   type DirectMoveEdgeSpec,
   type DirectMoveEdgeResult,
 } from './features/direct-modeling.js';
+export {
+  detectSmartDirectEditGroups,
+  expandSmartDirectEditSelection,
+  applySmartMultiFaceDirectEdit,
+  oneClickDeleteAndPatch,
+  type SmartFaceGroupKind,
+  type SmartSymmetryPlaneSpec,
+  type SmartFaceGroupMatch,
+  type SmartDirectEditDetectionOptions,
+  type SmartDirectEditDetectionResult,
+  type SmartMultiFaceEditAction,
+  type SmartMultiFaceDirectEditRequest,
+  type SmartMultiFaceDirectEditResult,
+  type OneClickDeleteAndPatchOptions,
+  type OneClickDeleteAndPatchResult,
+} from './features/smart-direct-edit.js';
 
 export {
   analyzeSurfaceCurvature,
@@ -1878,6 +1894,24 @@ export {
   type TolerantBooleanStrategy,
   type TolerantBooleanResult,
 } from './brep/tolerant-ssi-boolean.js';
+
+export {
+  analyzeDraftTangentChain,
+  draftWallsNeutralPlane,
+  draftFromPartingLine,
+  draftPreFilletedWalls,
+  type DraftPlaneSpec,
+  type DraftTangentChainOptions,
+  type DraftTangentChainReport,
+  type NeutralPlaneDraftOptions,
+  type NeutralPlaneDraftResult,
+  type PartingLineDraftMode,
+  type PartingLineDraftOptions,
+  type PartingLineDraftResult,
+  type PreFilletedDraftBlendRecord,
+  type PreFilletedWallDraftOptions,
+  type PreFilletedWallDraftResult,
+} from './features/general-draft-engine.js';
 
 export {
   computeTwistFreeSync,
