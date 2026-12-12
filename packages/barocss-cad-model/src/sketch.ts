@@ -28,3 +28,13 @@ export { editFilletRadii, savedFilletRadius } from './sketch/filletEdit';
 export * from './sketch/conicBlend';
 export * from './sketch/autoConstrain';
 export * from './sketch/autoRegions';
+export {
+  extendToNext,
+  previewExtendToNext,
+  type ExtendEndSelection,
+  type ExtendToNextOptions,
+  type ExtendToNextResult,
+} from './sketch/extend';
+export * from './sketch/mirror';
+export * from './sketch/project3d';
+export * from './sketch/clipboard';

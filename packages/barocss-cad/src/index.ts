@@ -1797,6 +1797,15 @@ export {
 } from './blend/rollover-fillet.js';
 
 export {
+  computeLoopSignedArea,
+  evaluateOrientationBarrier,
+  extractClosedPointLoops,
+  extractOrientationBarriers,
+  type GcsInversionReport2,
+  type GcsOrientationBarrier2,
+} from './sketch/gcs-inversion-barrier.js';
+
+export {
   analyzeStartEndConditions,
   extrudeWithConditions,
   revolveWithConditions,

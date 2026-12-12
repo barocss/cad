@@ -4,6 +4,21 @@
 // constraints (lines, points, circles, tangency, symmetry, midpoint, angle), connected-component
 // graph decomposition, soft-drag interactive solving, and DOF / redundant / conflicting diagnostics.
 
+import {
+  barrierTouchesPoints,
+  evaluateBarrierPenaltyRow,
+  evaluateOrientationBarrier,
+  extractOrientationBarriers,
+  interpolateHomotopyValue,
+  planDimensionHomotopy,
+  signedCross2,
+  type GcsInversionReport2,
+  type GcsOrientationBarrier2,
+  type HomotopyDimensionEntry,
+} from './gcs-inversion-barrier.js';
+
+export type { GcsInversionReport2, GcsOrientationBarrier2 } from './gcs-inversion-barrier.js';
+
 export interface GcsPoint2 {
   readonly id: string;
   readonly x: number;
@@ -87,6 +102,14 @@ export interface GcsSolveOptions2 {
   readonly tolerance?: number;
   readonly maxIterations?: number;
   readonly drag?: readonly GcsDragTarget2[];
+  /**
+   * Prevent inside-out sketch flips during large dimension edits via signed half-plane,
+   * triangle-orientation, and loop-area barriers plus adaptive homotopy continuation (#3483).
+   * Defaults to `true` when `drag` is empty, and `false` during free interactive drag.
+   */
+  readonly preventInversion?: boolean;
+  /** Optional explicit orientation barriers to enforce in addition to auto-detected ones (#3483). */
+  readonly orientationBarriers?: readonly GcsOrientationBarrier2[];
 }
 
 export type GcsSolveStatus2 = 'fully-constrained' | 'under-constrained' | 'over-constrained' | 'conflicting';
@@ -114,6 +137,7 @@ export interface GcsSolveResult2 {
   readonly redundantConstraintIds: readonly string[];
   readonly conflictingConstraintIds: readonly string[];
   readonly underConstrainedPointIds: readonly string[];
+  readonly inversionReport?: GcsInversionReport2;
 }
 
 function wrapAngle(a: number): number {
@@ -801,11 +825,55 @@ export function decomposeGcsComponents(
  * and rigid 2-distance triangles (circle–circle intersection choosing the branch nearest the current hint)
  * before handing remaining degrees of freedom to Levenberg–Marquardt.
  */
+function applyHomotopyConstraints(
+  constraints: readonly EffectiveConstraint[],
+  homotopyMap: ReadonlyMap<string, HomotopyDimensionEntry>,
+  t: number,
+): EffectiveConstraint[] {
+  if (t >= 1 || homotopyMap.size === 0) return constraints as EffectiveConstraint[];
+  return constraints.map(c => {
+    const entry = homotopyMap.get(c.id);
+    if (!entry) return c;
+    const val = interpolateHomotopyValue(entry, t);
+    if (c.kind === 'distance' || c.kind === 'length' || c.kind === 'radius' || c.kind === 'arc-radius') {
+      return { ...c, value: val };
+    }
+    return c;
+  });
+}
+
+function hasOrientationFlip(
+  barriers: readonly GcsOrientationBarrier2[],
+  curSigns: readonly number[],
+  getCandXY: (id: string) => readonly [number, number],
+): boolean {
+  for (let i = 0; i < barriers.length; i++) {
+    if (curSigns[i] <= 0) continue;
+    const nextVal = evaluateOrientationBarrier(barriers[i], getCandXY).signedValue;
+    if (nextVal <= 0) return true;
+  }
+  return false;
+}
+
+function readPointXY(
+  layout: ReturnType<typeof buildLayout>['layout'],
+  ptMap: ReadonlyMap<string, GcsPoint2>,
+  vec: Float64Array,
+  id: string,
+): [number, number] {
+  const ix = layout.ptX.get(id);
+  if (ix !== undefined) return [vec[ix], vec[ix + 1]];
+  const p = ptMap.get(id);
+  return p ? [p.x, p.y] : [0, 0];
+}
+
 function presolveConstructiveCluster(
   sketch: GcsSketch2,
   constraints: readonly EffectiveConstraint[],
   layout: ReturnType<typeof buildLayout>['layout'],
   x: Float64Array,
+  x0: Float64Array,
+  preserveOrientation: boolean,
 ): number {
   const placed = new Set<string>();
   const ptMap = new Map<string, GcsPoint2>();
@@ -813,12 +881,8 @@ function presolveConstructiveCluster(
     ptMap.set(p.id, p);
     if (p.fixed) placed.add(p.id);
   }
-  const getXY = (id: string): [number, number] => {
-    const ix = layout.ptX.get(id);
-    if (ix !== undefined) return [x[ix], x[ix + 1]];
-    const p = ptMap.get(id)!;
-    return [p.x, p.y];
-  };
+  const getXY = (id: string): [number, number] => readPointXY(layout, ptMap, x, id);
+  const getInitXY = (id: string): [number, number] => readPointXY(layout, ptMap, x0, id);
   const setXY = (id: string, px: number, py: number): boolean => {
     const ix = layout.ptX.get(id);
     if (ix === undefined) return false;
@@ -877,7 +941,7 @@ function presolveConstructiveCluster(
         if (setXY(c.pointA, px, py)) { steps++; progress = true; }
       }
     }
-    // 2. Horizontal/Vertical + Length direct placement (picking direction matching current hint sign).
+    // 2. Horizontal/Vertical + Length direct placement (preserving initial signed direction when enabled).
     for (const [lid, len] of lineLengths) {
       const l = lineMap.get(lid);
       if (!l || !(len > 1e-9)) continue;
@@ -889,11 +953,15 @@ function presolveConstructiveCluster(
       const dstId = aPlaced ? l.endPointId : l.startPointId;
       const [sx, sy] = getXY(srcId);
       const [hx, hy] = getXY(dstId);
+      const [s0x, s0y] = getInitXY(srcId);
+      const [h0x, h0y] = getInitXY(dstId);
       if (isH) {
-        const dir = hx - sx < -1e-9 ? -1 : 1;
+        const refDx = preserveOrientation && Math.abs(h0x - s0x) > 1e-9 ? h0x - s0x : hx - sx;
+        const dir = refDx < -1e-9 ? -1 : 1;
         if (setXY(dstId, sx + dir * len, sy)) { steps++; progress = true; }
       } else {
-        const dir = hy - sy < -1e-9 ? -1 : 1;
+        const refDy = preserveOrientation && Math.abs(h0y - s0y) > 1e-9 ? h0y - s0y : hy - sy;
+        const dir = refDy < -1e-9 ? -1 : 1;
         if (setXY(dstId, sx, sy + dir * len)) { steps++; progress = true; }
       }
     }
@@ -922,10 +990,25 @@ function presolveConstructiveCluster(
           const mx = ax + aLen * ux, my = ay + aLen * uy;
           const c1x = mx - h * uy, c1y = my + h * ux;
           const c2x = mx + h * uy, c2y = my - h * ux;
-          const [hx, hy] = getXY(p.id);
-          const d1 = Math.hypot(c1x - hx, c1y - hy);
-          const d2 = Math.hypot(c2x - hx, c2y - hy);
-          if (d1 <= d2) {
+          let pickFirst = true;
+          if (preserveOrientation) {
+            const [a0x, a0y] = getInitXY(e1.other);
+            const [b0x, b0y] = getInitXY(e2.other);
+            const [p0x, p0y] = getInitXY(p.id);
+            const orient0 = signedCross2(a0x, a0y, b0x, b0y, p0x, p0y);
+            if (Math.abs(orient0) > 1e-6) {
+              const o1 = signedCross2(ax, ay, bx, by, c1x, c1y);
+              const o2 = signedCross2(ax, ay, bx, by, c2x, c2y);
+              pickFirst = o1 * orient0 >= o2 * orient0;
+            } else {
+              const [hx, hy] = getXY(p.id);
+              pickFirst = Math.hypot(c1x - hx, c1y - hy) <= Math.hypot(c2x - hx, c2y - hy);
+            }
+          } else {
+            const [hx, hy] = getXY(p.id);
+            pickFirst = Math.hypot(c1x - hx, c1y - hy) <= Math.hypot(c2x - hx, c2y - hy);
+          }
+          if (pickFirst) {
             if (setXY(p.id, c1x, c1y)) { steps++; progress = true; }
           } else {
             if (setXY(p.id, c2x, c2y)) { steps++; progress = true; }
@@ -949,10 +1032,19 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   const dragMap = new Map<string, GcsDragTarget2>();
   for (const d of options.drag ?? []) dragMap.set(d.pointId, d);
 
+  const preventInversion = options.preventInversion ?? dragMap.size === 0;
+  const barriers = preventInversion ? extractOrientationBarriers(sketch, options.orientationBarriers) : [];
+  const ptFallbackMap = new Map<string, GcsPoint2>();
+  for (const p of sketch.points) ptFallbackMap.set(p.id, p);
+  const makeGetXY = (vec: Float64Array) => (id: string): readonly [number, number] =>
+    readPointXY(layout, ptFallbackMap, vec, id);
+
   const allConstraints = effectiveConstraintsOf(sketch);
   const { componentCount, components } = decomposeEffectiveComponents(sketch, allConstraints);
   let totalIterations = 0;
   let constructiveSteps = 0;
+  let preventedFlips = 0;
+  let maxHomotopySteps = 1;
 
   for (const comp of components) {
     const vars = comp.varIndices;
@@ -960,6 +1052,14 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     if (k === 0) continue;
     const globalToLocal = new Map<number, number>();
     for (let i = 0; i < k; i++) globalToLocal.set(vars[i], i);
+
+    const compPointIds = new Set<string>();
+    for (const [pid, gx] of layout.ptX) {
+      if (globalToLocal.has(gx)) compPointIds.add(pid);
+    }
+    const compBarriers = barriers.length > 0
+      ? barriers.filter(b => barrierTouchesPoints(b, compPointIds))
+      : [];
 
     const compDrags: { readonly lx: number; readonly ly: number; readonly tx: number; readonly ty: number; readonly w: number }[] = [];
     for (const [pid, d] of dragMap) {
@@ -971,90 +1071,82 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     }
     if (comp.constraints.length === 0 && compDrags.length === 0) continue;
 
+    const homotopy = preventInversion && compDrags.length === 0 && compBarriers.length > 0
+      ? planDimensionHomotopy(sketch, comp.constraints as GcsConstraint2[])
+      : { entries: [] as readonly HomotopyDimensionEntry[], steps: 1 };
+    if (homotopy.steps > maxHomotopySteps) maxHomotopySteps = homotopy.steps;
+    const homotopyMap = new Map<string, HomotopyDimensionEntry>();
+    for (const e of homotopy.entries) homotopyMap.set(e.constraintId, e);
+
+    let presolvedCleanly = false;
     if (compDrags.length === 0) {
-      constructiveSteps += presolveConstructiveCluster(sketch, comp.constraints, layout, x);
+      const preX = x.slice();
+      const preSteps = presolveConstructiveCluster(sketch, comp.constraints, layout, preX, x0, preventInversion);
+      const initSigns = compBarriers.map(b => evaluateOrientationBarrier(b, makeGetXY(x)).signedValue);
+      const preFlipped = compBarriers.length > 0 && hasOrientationFlip(compBarriers, initSigns, makeGetXY(preX));
+      if (!preFlipped) {
+        const preRows = evalConstraints(comp.constraints, layout, preX);
+        let preMaxR = 0;
+        for (let i = 0; i < preRows.length; i++) {
+          const ar = Math.abs(preRows[i].residual);
+          if (ar > preMaxR) preMaxR = ar;
+        }
+        if (preMaxR <= tol || homotopy.steps === 1) {
+          for (let i = 0; i < k; i++) x[vars[i]] = preX[vars[i]];
+          constructiveSteps += preSteps;
+          presolvedCleanly = preMaxR <= tol;
+        }
+      }
     }
 
-    const evalComp = (vec: Float64Array) => {
-      const rows = evalConstraints(comp.constraints, layout, vec);
-      let hardObj = 0, maxR = 0;
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i].residual;
-        hardObj += r * r;
-        if (Math.abs(r) > maxR) maxR = Math.abs(r);
-      }
-      let softObj = 0;
-      for (const d of compDrags) {
-        const rx = d.w * (vec[vars[d.lx]] - d.tx);
-        const ry = d.w * (vec[vars[d.ly]] - d.ty);
-        softObj += rx * rx + ry * ry;
-      }
-      return { rows, hardObj, softObj, totalObj: hardObj + softObj, maxR };
-    };
-
-    let cur = evalComp(x);
-    let lambda = 1e-4;
-    for (let it = 0; it < maxIter; it++) {
-      if (cur.maxR <= tol && compDrags.length === 0) break;
-      totalIterations++;
-      // Assemble normal equations H = J^T J + lambda*I, g = -J^T r
-      const H: Float64Array[] = Array.from({ length: k }, () => new Float64Array(k));
-      const g = new Float64Array(k);
-      for (let ri = 0; ri < cur.rows.length; ri++) {
-        const row = cur.rows[ri], r = row.residual, terms = row.terms;
-        for (let a = 0; a < terms.length; a++) {
-          const la = globalToLocal.get(terms[a][0]);
-          if (la === undefined) continue;
-          const va = terms[a][1];
-          g[la] -= va * r;
-          for (let b = 0; b < terms.length; b++) {
-            const lb = globalToLocal.get(terms[b][0]);
-            if (lb === undefined) continue;
-            H[la][lb] += va * terms[b][1];
+    const barrierWeight = 16;
+    const solvePass = (activeConstraints: readonly EffectiveConstraint[], passMaxIter: number) => {
+      const evalComp = (vec: Float64Array) => {
+        const rows = evalConstraints(activeConstraints, layout, vec);
+        let hardObj = 0, maxR = 0;
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i].residual;
+          hardObj += r * r;
+          if (Math.abs(r) > maxR) maxR = Math.abs(r);
+        }
+        let softObj = 0;
+        for (const d of compDrags) {
+          const rx = d.w * (vec[vars[d.lx]] - d.tx);
+          const ry = d.w * (vec[vars[d.ly]] - d.ty);
+          softObj += rx * rx + ry * ry;
+        }
+        let barrierObj = 0;
+        const barrierRows: { readonly residual: number; readonly terms: readonly [number, number][] }[] = [];
+        const barrierSigns: number[] = [];
+        if (compBarriers.length > 0) {
+          const getXY = makeGetXY(vec);
+          for (let bi = 0; bi < compBarriers.length; bi++) {
+            const b = compBarriers[bi];
+            const ev = evaluateOrientationBarrier(b, getXY);
+            barrierSigns.push(ev.signedValue);
+            const pen = evaluateBarrierPenaltyRow(b, ev, barrierWeight);
+            if (pen) {
+              barrierObj += pen.residual * pen.residual;
+              const bTerms: [number, number][] = [];
+              for (const tm of ev.terms) {
+                const gx = layout.ptX.get(tm.pointId);
+                if (gx === undefined) continue;
+                const gIdx = tm.axis === 'x' ? gx : gx + 1;
+                if (globalToLocal.has(gIdx)) bTerms.push([gIdx, pen.scaleFactor * tm.deriv]);
+              }
+              barrierRows.push({ residual: pen.residual, terms: bTerms });
+            }
           }
         }
-      }
-      for (const d of compDrags) {
-        const w2 = d.w * d.w;
-        H[d.lx][d.lx] += w2; g[d.lx] -= w2 * (x[vars[d.lx]] - d.tx);
-        H[d.ly][d.ly] += w2; g[d.ly] -= w2 * (x[vars[d.ly]] - d.ty);
-      }
+        return { rows, barrierRows, barrierSigns, hardObj, softObj, barrierObj, totalObj: hardObj + softObj + barrierObj, maxR };
+      };
 
-      let accepted = false;
-      let stepNorm = 0;
-      for (let tries = 0; tries < 10; tries++) {
-        const Hd = H.map((row, idx) => { const c = row.slice(); c[idx] += lambda * Math.max(1, c[idx]); return c; });
-        const step = solveDense(Hd, g, k);
-        if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
-        const cand = x.slice();
-        stepNorm = 0;
-        for (let i = 0; i < k; i++) {
-          cand[vars[i]] += step[i];
-          stepNorm = Math.max(stepNorm, Math.abs(step[i]));
-        }
-        // Keep circle and arc radii strictly positive.
-        for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-        for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-        const next = evalComp(cand);
-        if (next.totalObj < cur.totalObj - 1e-18 || (next.maxR < cur.maxR && next.hardObj <= cur.hardObj)) {
-          for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
-          cur = next;
-          lambda = Math.max(1e-10, lambda * 0.3);
-          accepted = true;
-          break;
-        }
-        lambda = Math.min(1e10, lambda * 10);
-      }
-      if (!accepted || (cur.maxR <= tol && stepNorm <= tol * 0.1)) break;
-    }
-
-    // Phase B (Hard projection polish): project back strictly onto hard constraints after soft drag.
-    if (compDrags.length > 0 && comp.constraints.length > 0 && cur.maxR > tol) {
-      compDrags.length = 0;
-      cur = evalComp(x);
-      lambda = 1e-6;
-      for (let it = 0; it < 20 && cur.maxR > tol; it++) {
+      let cur = evalComp(x);
+      let lambda = 1e-4;
+      for (let it = 0; it < passMaxIter; it++) {
+        if (cur.maxR <= tol && cur.barrierObj === 0 && compDrags.length === 0) break;
         totalIterations++;
+        // Assemble normal equations H = J^T J + lambda*I, g = -J^T r
         const H: Float64Array[] = Array.from({ length: k }, () => new Float64Array(k));
         const g = new Float64Array(k);
         for (let ri = 0; ri < cur.rows.length; ri++) {
@@ -1071,27 +1163,86 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
             }
           }
         }
+        for (let bi = 0; bi < cur.barrierRows.length; bi++) {
+          const row = cur.barrierRows[bi], r = row.residual, terms = row.terms;
+          for (let a = 0; a < terms.length; a++) {
+            const la = globalToLocal.get(terms[a][0]);
+            if (la === undefined) continue;
+            const va = terms[a][1];
+            g[la] -= va * r;
+            for (let b = 0; b < terms.length; b++) {
+              const lb = globalToLocal.get(terms[b][0]);
+              if (lb === undefined) continue;
+              H[la][lb] += va * terms[b][1];
+            }
+          }
+        }
+        for (const d of compDrags) {
+          const w2 = d.w * d.w;
+          H[d.lx][d.lx] += w2; g[d.lx] -= w2 * (x[vars[d.lx]] - d.tx);
+          H[d.ly][d.ly] += w2; g[d.ly] -= w2 * (x[vars[d.ly]] - d.ty);
+        }
+
         let accepted = false;
-        for (let tries = 0; tries < 8; tries++) {
+        let stepNorm = 0;
+        for (let tries = 0; tries < 10; tries++) {
           const Hd = H.map((row, idx) => { const c = row.slice(); c[idx] += lambda * Math.max(1, c[idx]); return c; });
           const step = solveDense(Hd, g, k);
           if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
-          const cand = x.slice();
-          for (let i = 0; i < k; i++) cand[vars[i]] += step[i];
-          for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-          for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-          const next = evalComp(cand);
-          if (next.hardObj < cur.hardObj) {
-            for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
-            cur = next;
-            lambda = Math.max(1e-10, lambda * 0.3);
-            accepted = true;
+          let alpha = 1;
+          const maxHalvings = compBarriers.length > 0 ? 5 : 1;
+          for (let h = 0; h < maxHalvings; h++) {
+            const cand = x.slice();
+            stepNorm = 0;
+            for (let i = 0; i < k; i++) {
+              const dv = alpha * step[i];
+              cand[vars[i]] += dv;
+              stepNorm = Math.max(stepNorm, Math.abs(dv));
+            }
+            // Keep circle and arc radii strictly positive.
+            for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+            for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+            if (compBarriers.length > 0 && hasOrientationFlip(compBarriers, cur.barrierSigns, makeGetXY(cand))) {
+              preventedFlips++;
+              alpha *= 0.5;
+              continue;
+            }
+            const next = evalComp(cand);
+            if (next.totalObj < cur.totalObj - 1e-18 || (next.maxR < cur.maxR && next.hardObj <= cur.hardObj && next.barrierObj <= cur.barrierObj)) {
+              for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
+              cur = next;
+              lambda = Math.max(1e-10, lambda * 0.3);
+              accepted = true;
+              break;
+            }
             break;
           }
+          if (accepted) break;
           lambda = Math.min(1e10, lambda * 10);
         }
-        if (!accepted) break;
+        if (!accepted || (cur.maxR <= tol && cur.barrierObj === 0 && stepNorm <= tol * 0.1)) break;
       }
+      return cur;
+    };
+
+    let cur;
+    if (presolvedCleanly) {
+      cur = solvePass(comp.constraints, maxIter);
+    } else if (homotopy.steps > 1) {
+      const stepIter = Math.max(25, Math.ceil(maxIter / 2));
+      for (let s = 1; s <= homotopy.steps; s++) {
+        const t = s / homotopy.steps;
+        const stepConstraints = applyHomotopyConstraints(comp.constraints, homotopyMap, t);
+        cur = solvePass(stepConstraints, s === homotopy.steps ? maxIter : stepIter);
+      }
+    } else {
+      cur = solvePass(comp.constraints, maxIter);
+    }
+
+    // Phase B (Hard projection polish): project back strictly onto hard constraints after soft drag.
+    if (compDrags.length > 0 && comp.constraints.length > 0 && cur && cur.maxR > tol) {
+      compDrags.length = 0;
+      solvePass(comp.constraints, 20);
     }
   }
 
@@ -1157,6 +1308,28 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     return ir !== undefined ? { ...a, radius: x[ir] } : a;
   });
 
+  let inversionReport: GcsInversionReport2 | undefined;
+  if (preventInversion) {
+    const finalGetXY = makeGetXY(x);
+    const violatedBarrierIds: string[] = [];
+    let invertedLoopCount = 0;
+    for (const b of barriers) {
+      const ev = evaluateOrientationBarrier(b, finalGetXY);
+      if (ev.signedValue <= 0) {
+        violatedBarrierIds.push(b.id);
+        if (b.kind === 'loop-area') invertedLoopCount++;
+      }
+    }
+    inversionReport = {
+      enabled: true,
+      barrierCount: barriers.length,
+      homotopySteps: maxHomotopySteps,
+      preventedFlips,
+      violatedBarrierIds,
+      invertedLoopCount,
+    };
+  }
+
   return {
     converged,
     status,
@@ -1174,6 +1347,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     redundantConstraintIds: [...redundantSet],
     conflictingConstraintIds: [...conflictingSet],
     underConstrainedPointIds,
+    ...(inversionReport ? { inversionReport } : {}),
   };
 }
 
