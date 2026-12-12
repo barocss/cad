@@ -712,7 +712,7 @@ test('draft: side faces turned about their line on the bottom, in (material off)
   const out = outputOf(evaluateCadPart(D([...box, { id: 'd', kind: 'draft', target: 'e', faces: ['e.side0'], angle: -10 }])), 'd');
   assert.ok(close(volume(out), 4000 + 0.5 * 10 * (10 * t) * 20, 1e-6), String(volume(out)));
   refused(D([...box, { id: 'd', kind: 'draft', target: 'e', faces: ['e.top'], angle: 5 }]), 'CAPABILITY', /square to the pull/);
-  refused(D([...box, { id: 'd', kind: 'draft', target: 'e', faces: ['e.nope'], angle: 5 }]), 'REFERENCE', /no face(?: named)? e\.nope/);
+  refused(D([...box, { id: 'd', kind: 'draft', target: 'e', faces: ['e.nope'], angle: 5 }]), 'REFERENCE', /no face e\.nope/);
 });
 
 const draftPullCases = [
