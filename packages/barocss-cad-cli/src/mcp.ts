@@ -75,6 +75,13 @@ import {
   writeAtomicBytes,
   type CliRefusal,
 } from './refusal.ts';
+import type { DefinedCadPlugin } from '@barocss/cad/plugin';
+import {
+  discoverPluginMcpTools,
+  executePluginMcpTool,
+  loadCadPluginFromSpecifier,
+  parsePluginSpecifiersFromEnv,
+} from './mcp-plugins.ts';
 
 export interface McpOptions {
   structured?: boolean;
@@ -83,6 +90,12 @@ export interface McpOptions {
   bridgeUrl?: string;
   /** Optional path to a JSONL file appending 1 structured audit entry per MCP tool call (#29050). */
   stepLogPath?: string;
+  /** Optional plugin paths or package specifiers to load & register (`--plugin`). */
+  pluginSpecifiers?: readonly string[];
+  /** Optional programmatic `@barocss/cad/plugin` v2 definitions to register on startup. */
+  plugins?: readonly DefinedCadPlugin[];
+  /** Whether to also load specifiers from `BAROCSS_CAD_PLUGINS` env var (default `true`). */
+  loadEnvPlugins?: boolean;
 }
 
 export interface McpStepLogEntry {
@@ -116,6 +129,7 @@ interface McpSession {
   workspaceDir: string | null;
   bridgeUrl: string | null;
   chatState: ChatState;
+  localPlugins: Map<string, DefinedCadPlugin>;
 }
 
 const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
@@ -1507,8 +1521,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         });
       }
 
-      default:
+      default: {
+        const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
+        if (pluginRes) return pluginRes;
         return toolRefusal({ code: 'UNKNOWN_TOOL', message: `Unknown structured MCP tool "${name}".` });
+      }
     }
   } catch (error) {
     return toolRefusal(toCliRefusal(error, 'MCP_TOOL_ERROR'));
@@ -1518,6 +1535,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 export interface McpDispatcher {
   handleMessage(req: JsonRpcRequest): Promise<JsonRpcResponse | null>;
   getSessionState(): { docPath: string | null; workspaceDir: string | null; bridgeUrl: string | null; revision: string };
+  registerPlugin(plugin: DefinedCadPlugin, options?: { readonly replace?: boolean }): () => void;
+  dispose(): void;
 }
 
 /**
@@ -1558,6 +1577,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     }
   }
 
+  const localPlugins = new Map<string, DefinedCadPlugin>();
   const ev = evaluateDoc(doc, 0, 8, false);
   const session: McpSession = {
     doc,
@@ -1565,7 +1585,50 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     workspaceDir,
     bridgeUrl,
     chatState: makeChatState(doc, ev.ok ? ev.bodies : []),
+    localPlugins,
   };
+
+  const pluginDisposers: Array<() => void> = [];
+  const registerPlugin = (
+    plugin: DefinedCadPlugin,
+    regOpts?: { readonly replace?: boolean },
+  ): (() => void) => {
+    const rawDispose = plugin.register(regOpts);
+    localPlugins.set(plugin.manifest.id, plugin);
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      if (localPlugins.get(plugin.manifest.id) === plugin) {
+        localPlugins.delete(plugin.manifest.id);
+      }
+      rawDispose();
+    };
+    pluginDisposers.push(dispose);
+    return dispose;
+  };
+
+  try {
+    for (const plugin of options.plugins ?? []) {
+      registerPlugin(plugin, { replace: true });
+    }
+    const specifiers = [
+      ...(options.loadEnvPlugins !== false ? parsePluginSpecifiersFromEnv() : []),
+      ...(options.pluginSpecifiers ?? []),
+    ];
+    const resolveBase = workspaceDir ?? process.cwd();
+    for (const spec of specifiers) {
+      const loadedPlugin = await loadCadPluginFromSpecifier(spec, resolveBase);
+      registerPlugin(loadedPlugin, { replace: true });
+    }
+  } catch (err) {
+    for (let i = pluginDisposers.length - 1; i >= 0; i--) {
+      pluginDisposers[i]();
+    }
+    throw err;
+  }
+
+  const builtinToolNames = new Set(STRUCTURED_MCP_TOOLS.map((t) => t.name));
 
   const handleMessage = async (req: JsonRpcRequest): Promise<JsonRpcResponse | null> => {
     const id = req.id;
@@ -1600,18 +1663,28 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
 
       case 'tools/list': {
         if (isNotification) return null;
+        const pluginTools = discoverPluginMcpTools(builtinToolNames, localPlugins.values()).map((pt) => ({
+          name: pt.name,
+          title: pt.title,
+          description: pt.description,
+          inputSchema: pt.inputSchema,
+          annotations: pt.annotations,
+        }));
         return {
           jsonrpc: '2.0',
           id,
           result: {
-            tools: STRUCTURED_MCP_TOOLS.map(t => ({
-              name: t.name,
-              title: t.title,
-              description: t.description,
-              inputSchema: t.inputSchema,
-              outputSchema: t.outputSchema,
-              annotations: t.annotations,
-            })),
+            tools: [
+              ...STRUCTURED_MCP_TOOLS.map(t => ({
+                name: t.name,
+                title: t.title,
+                description: t.description,
+                inputSchema: t.inputSchema,
+                outputSchema: t.outputSchema,
+                annotations: t.annotations,
+              })),
+              ...pluginTools,
+            ],
           },
         };
       }
@@ -1666,6 +1739,13 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
       bridgeUrl: session.bridgeUrl,
       revision: revisionOf(session.doc),
     }),
+    registerPlugin,
+    dispose: () => {
+      for (let i = pluginDisposers.length - 1; i >= 0; i--) {
+        pluginDisposers[i]();
+      }
+      pluginDisposers.length = 0;
+    },
   };
 }
 
@@ -1707,5 +1787,6 @@ export async function serveStructuredMcp(options: McpOptions = {}): Promise<numb
     });
   });
 
+  dispatcher.dispose();
   return 0;
 }

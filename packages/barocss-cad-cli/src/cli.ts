@@ -57,8 +57,8 @@ Usage:
   barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Evaluate a parametric build script or timeline script headlessly.
 
-  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>] [--step-log <file.jsonl>]
-      Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
+  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>] [--step-log <file.jsonl>] [--plugin <path-or-specifier>]...
+      Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call; auto-discovers BAROCSS_CAD_PLUGINS & --plugin tools).
 
   barocss-cad mcp --print-config [--client claude|codex|cursor|all] [--command <bin>] [--doc <file.bcad>] [--workspace <dir>]
       Print ready-to-paste MCP client configuration snippets for Claude Code, Cursor, and OpenAI Codex.
@@ -96,6 +96,25 @@ function getFlagValue(argv: readonly string[], names: readonly string[]): string
     }
   }
   return undefined;
+}
+
+function getFlagValues(argv: readonly string[], names: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    for (const flag of names) {
+      if (arg === flag && i + 1 < argv.length) {
+        out.push(argv[i + 1]);
+        i++;
+        break;
+      }
+      if (arg.startsWith(`${flag}=`)) {
+        out.push(arg.slice(flag.length + 1));
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 function firstPositional(argv: readonly string[], valueFlags: ReadonlySet<string>): string | undefined {
@@ -466,12 +485,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 0;
     }
     const structured = rest.includes('--structured') || true;
+    const pluginSpecifiers = getFlagValues(rest, ['--plugin']);
     return serveStructuredMcp({
       structured,
       ...(docPath ? { docPath } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
       ...(bridgeUrl ? { bridgeUrl } : {}),
       ...(stepLogPath ? { stepLogPath } : {}),
+      ...(pluginSpecifiers.length > 0 ? { pluginSpecifiers } : {}),
     });
   }
 
