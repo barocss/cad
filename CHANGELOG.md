@@ -4,64 +4,42 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
-## [0.3.0-beta.2] - 2026-12-12
+## [0.3.0] - 2026-12-12
 
-Pre-release snapshot spanning **14 merged PRs (`#3406`–`#3419`)** across all **13 publishable MIT SDK packages**: completes all **6 / 6 SDK Master Queue items** (Declarative Topology Selector DSL, Parametric Assembly Constraint Solver SDK, 1-Call 6-Process Manufacturing DFM & Quote SDK, Production 2D Engineering Drawings, Three.js & React Three Fiber Zero-Boilerplate CAD Bridge, and `10,000`-Seed Deterministic Kernel Fuzzer + Edge/Cloudflare Workers Multi-Runtime Guard) plus Waves 12–15 B-Rep kernel & TNP hardening.
+Official Milestone 3 stable release spanning **50 merged PRs (`#3370`–`#3421`)** across all **13 publishable MIT SDK packages** (consolidating `0.3.0-beta.1` and `0.3.0-beta.2`): delivers all **6 / 6 SDK Master Queue pillars** (Declarative Topology Selector DSL, Parametric Assembly Constraint Solver SDK, 1-Call 6-Process Manufacturing DFM & Quote SDK, Production 2D Engineering Drawings, Three.js & React Three Fiber Zero-Boilerplate CAD Bridge, and `10,000`-Seed Deterministic Kernel Fuzzer + Edge/Cloudflare Workers Multi-Runtime Guard), Layer 2 Direct Manipulation & Instant3D reverse-edit, `overflow: 'auto'` fillet/chamfer face consumption, 40-geometry engine hardening (`0` hangs, `0` invalid B-Reps, `-91%` false positives), `5.3×` faster multi-tool Booleans, and `-99.8%` tree-shaking bundle budgets.
 
 ### Added
 
 - **Declarative Topology Query & Fluent Selector DSL (`@barocss/cad/api`, Item #1)** (`#3414`):
   - `selectBody`, `selectFaces`, and `selectEdges` with typed `.convex()`, `.concave()`, `.smooth()`, `.sharedBy()`, `.outerLoopOf()`, `.tangentChain()`, and analytic radius/area/length filtering, plus `draft()` and `offsetFace()` on fluent `Part`.
-- **Parametric Assembly Constraint Solver SDK (`@barocss/cad/assembly`, Item #2)** (`#3415`):
+- **Parametric Assembly Constraint Solver SDK (`@barocss/cad/assembly`, Item #2)** (`#3415`, `#3421`):
   - `createAssembly` / `solveAssembly` supporting all 6 core mechanical mates (`rigid`, `coincident`, `concentric`, `distance`, `revolute` with limits, `slider` with travel/spin limits), kinematic `drives`, exact Boolean `checkAssemblyInterference`, `measureMinClearance`, hierarchical `generateAssemblyBom` (`indented` / `flat` / `per-parent` `#30863`), `computeExplodedTransforms`, and AP242 `exportSolvedAssemblyStep` / `importAssemblyFromStep`.
 - **1-Call Manufacturing DFM & Automated Quote SDK (`@barocss/cad-cae/dfm`, Item #3)** (`#3416`):
   - `analyzeDfm(brepOrPart, options)` + `DFM_PROCESS_DEFAULTS` across all 6 processes (`cnc-3axis`, `cnc-5axis`, `injection-mold`, `sheet-metal`, `fdm-3dp`, `sla-3dp`) with rolling-ball inscribed-sphere wall thickness, face/edge/3D-point-localized findings, manufacturability score (`0..100`), and itemized `1 / 10 / 100` quantity pricing tiers.
-- **Production 2D Engineering Drawing Completion (`@barocss/cad-projection`, Item #4 & Wave 13)** (`#3407`, `#3408`, `#3417`):
-  - Circular/rectangular Detail Views (`DETAIL A · SCALE 2:1`), `#30863` Assembly BOM tables, automatic non-overlapping Balloon Callouts, ISO 128 material Section Hatching (`steel`, `aluminum`, `plastic`, `brass`, `generic`) with exact inner-hole clipping, flexible `parseDrawingScale` (`#29972`), configurable `dimensionTextHeightMm` (`#30687`), tangent-arc Break View parity (`#30806`), dome/sphere apex silhouette extrema (`#30807`), `renderDrawingSheetSvg`, and `DrawingSheet breakView` + MCP/CLI export parity.
+- **Production 2D Engineering Drawing Completion (`@barocss/cad-projection`, Item #4 & Waves 11–13)** (`#3384`, `#3388`, `#3396`, `#3403`, `#3407`, `#3408`, `#3417`):
+  - Circular/rectangular Detail Views (`DETAIL A · SCALE 2:1`), `#30863` Assembly BOM tables, automatic non-overlapping Balloon Callouts, ISO 128 material Section Hatching (`steel`, `aluminum`, `plastic`, `brass`, `generic`) with exact inner-hole clipping, flexible `parseDrawingScale` (`#29972`), configurable `dimensionTextHeightMm` (`#30687`), tangent-arc Break Views (`@barocss/cad-projection/break-view`, `#30806`), dome/sphere apex silhouette extrema (`#30807`), `renderDrawingSheetSvg`, `DrawingSheet breakView`, MCP/CLI export parity, AP242 semantic PMI + PDF GD&T Feature Control Frames, and `renderEngineeringReportPdf`.
 - **Three.js & React Three Fiber Zero-Boilerplate CAD Bridge (`@barocss/cad-interop/three`, Item #5)** (`#3418`):
   - `createThreeCadMeshData`, `buildThreeCadGroup`, leak-free `updateThreeCadGroup`, idempotent `disposeThreeCadGroup`, O(log N) `resolveThreeFaceHit` / `resolveThreeEdgeHit`, zero-allocation `highlightThreeFace`, and framework-agnostic `createR3fCadBinding` with crisp B-Rep model edge `LineSegments` and deduplicated R3F pointer handlers.
 - **`v1.0.0 GA` Enterprise Assurance — 10,000-Seed Fuzzer & Edge/Multi-Runtime Guard (Item #6)** (`#3419`):
   - `packages/barocss-cad/scripts/fuzz-kernel.mjs` (`pnpm fuzz:kernel`): `10,000/10,000` deterministic sweep across primitives, Booleans, modifiers, and STEP/IGES/DXF/STL parsers (`0` uncaught crashes, `0` invalid B-Reps, `0` hangs).
   - `scripts/check-edge-runtime.mjs` (`pnpm check:edge-runtime`): verifies `12/12` browser/edge SDKs bundle with `0` `node:*` imports (`--platform=browser --conditions=workerd`) and pass a full 5-stage CAD pipeline inside a strict Worker-like `node:vm` sandbox.
-- **Wave 12–14 Kernel & Audit Expansion** (`#3406`, `#3409`, `#3410`, `#3411`):
-  - IGES open sheets, O(1) scoped anchor/face lookups, `hostUi` SPI, 3+ rail single-wall loft, exact analytic closed sweeps, scaled ellipsoid shells, 3D arc-corner pipes, pointed-cone chamfers, mesh sliver fallback, and Phase 2 exhaustive chain/TNP/unaudited-op audit scripts.
-
-### Fixed
-
-- **Wave 15 Kernel P0/P1 & TNP Regen Hardening** (`#3412`, `#3413`):
-  - Drafted ellipse shell, macro `5,000 mm` shell, surface trim/extend, revolved thicken, grazing/tangent Booleans, Attached Rib TNP survival on upstream XY stock resizes (`chain08`), and non-empty `FriendlyError` detail guarantees.
-- **STEP Parser Crash Hardening** (`#3419`):
-  - Hardened `packages/barocss-cad/src/io/step-import.ts` (`refNo`, `num`, `list`, `flag`, `pointOf`, `dirOf`) so malformed/truncated STEP payloads emit structured `BarocssError` refusals instead of uncaught `TypeError`s.
-
-## [0.3.0-beta.1] - 2026-12-12
-
-Pre-release snapshot spanning **33 merged PRs (`#3370`–`#3404`)** across all **13 publishable MIT SDK packages**: major B-Rep kernel hardening (40-geometry engine matrix at `0` hangs, `0` invalid B-Reps, `-91%` command false positives), `5.3×` faster multi-tool Booleans, Plasticity-style `overflow: 'auto'` fillet/chamfer face consumption, Layer 2 Direct Manipulation & Instant3D reverse-edit, Selective 2D/3D Edge Extrude, ISO Break Views with exact curved-edge clipping, external FEA/CFD solver bridges, AP242 semantic PMI roundtrip, 56 EN/AISC structural frame profiles, and `-99.8%` tree-shaking bundle diet.
-
-### Added
-
 - **Layer 2 Direct Manipulation, Instant3D Provenance & 5 MCP Tools** (`#3395`, `#3398`):
-  - Kernel `classifyEdgeDrag`, `directMoveEdges`, and exact conical frustum direct modeling (`@barocss/cad`).
-  - Document-level `directMoveEdge`, `directMoveFace`, `directResizeCylinder`, `resolveEntityProvenance`, `applyInstant3dEdit`, 64-sided prisms (`@barocss/cad-model`), and 5 headless MCP tools (`move_edge`, `move_face`, `resize_cylinder`, `inspect_entity_provenance`, `edit_upstream_feature`).
-- **Smooth Face-Consumption Overflow (`overflow: 'auto'`) for Fillet & Chamfer** (`#3399`, `#3401`):
-  - Wave 9 Plasticity-style `overflow?: 'auto' | 'none'` (default `'none'`) cleanly consumes narrow adjacent bevels/fillets in kernel, `.bcad` nodes, Zod schemas, commands, edit-fields, and chat/MCP features.
-- **Selective 2D Sketch Edge Extrude & Direct 3D Body Edge Surface Extrude** (`#3400`):
-  - Per-edge `edgeIndices` filtering on `surface-extrude` and `thin-extrude` plus direct 3D body edge extrusion producing seam-free open sheets.
-- **Break View with Curved Edges (`@barocss/cad-projection/break-view`) & Drawing Upgrades** (`#3384`, `#3388`, `#3396`, `#3403`):
-  - `applyBreakView` / `applyBreakViewToDocument` supporting vertical/horizontal single & multi-break bands with exact closed-form analytical clipping of lines, circles, rotated ellipses, polylines, and vector fills across SVG, Vector PDF 1.4, and strict AC1015 DXF.
-  - AP242 semantic PMI roundtrip + PDF GD&T Feature Control Frames, `renderEngineeringReportPdf`, single-view beside-title-block auto-scale, point-to-line/circle-to-circle dimensions, and `mm`/`in` display units with custom title-block fields.
+  - Kernel `classifyEdgeDrag`, `directMoveEdges`, and exact conical frustum direct modeling (`@barocss/cad`); document-level `directMoveEdge`, `directMoveFace`, `directResizeCylinder`, `resolveEntityProvenance`, `applyInstant3dEdit`, 64-sided prisms (`@barocss/cad-model`), and 5 headless MCP tools (`move_edge`, `move_face`, `resize_cylinder`, `inspect_entity_provenance`, `edit_upstream_feature`).
+- **Smooth Face-Consumption Overflow (`overflow: 'auto'`) & Selective 2D/3D Edge Extrude** (`#3399`, `#3400`, `#3401`):
+  - Plasticity-style `overflow?: 'auto' | 'none'` cleanly consuming narrow adjacent bevels/fillets in kernel, `.bcad` nodes, schemas, and MCP, plus per-edge `edgeIndices` filtering on `surface-extrude`/`thin-extrude` and direct 3D body edge extrusion.
 - **External FEA/CFD Solver Bridges, Modal/Buckling FEA, WebGPU PCG & Midsurface Joints** (`#3373`, `#3378`, `#3388`, `#3390`):
   - Pure-TS CalculiX / OpenFOAM / Elmer solver bridge SPI, deterministic Pareto DoE design sweeps, 3D modal & linear buckling FEA, live WebGPU matrix-free structural PCG, midsurface L/T/X joint analysis, and MCP `--step-log` JSONL audit logging.
-- **Standard Parts, 56 EN/AISC Frame Catalogs, Named Assembly Anchors & Stable Plugin SPI** (`#3370`, `#3385`, `#3394`):
-  - Stable `@barocss/cad/plugin` SPI (retiring `./internal/part-kernel`), named assembly anchors & mate connectors, anchored mechanical parts (`@barocss/cad-parts`), 56 EN/AISC structural frame profiles + CSV/JSON cut lists (`@barocss/cad-frames`), and per-bend-radius sheet recognition (`@barocss/cad-sheet`).
-- **Universal Viewer Fallback & Tree-Shaking Bundle Diet** (`#3372`, `#3376`, `#3392`):
-  - WebGL2/2D/SVG fallback + App Router SSR safety in `@barocss/viewer` & `@barocss/cad-react`, consolidated `@barocss/cad-interop` subpaths (`62 → 10`), and verified tree-shaking budgets (`@barocss/cad-react/sdk#controls` `2.4 KB` gzip, `@barocss/cad/api#box-mesh` `46.7 KB` gzip).
+- **Standard Parts, 56 EN/AISC Frame Catalogs, Named Anchors, Plugin SPI & Wave 12–14 Kernel Expansion** (`#3370`, `#3372`, `#3376`, `#3385`, `#3392`, `#3394`, `#3406`, `#3409`, `#3410`, `#3411`):
+  - Stable `@barocss/cad/plugin` SPI, anchored mechanical parts (`@barocss/cad-parts`), 56 EN/AISC structural frame profiles + CSV/JSON cut lists (`@barocss/cad-frames`), per-bend-radius sheet recognition (`@barocss/cad-sheet`), WebGL2/2D/SVG fallback + SSR safety in `@barocss/viewer` & `@barocss/cad-react`, consolidated `@barocss/cad-interop` subpaths (`62 → 10`), IGES open sheets, O(1) scoped anchor/face lookups, `hostUi` SPI, 3+ rail single-wall loft, exact analytic closed sweeps, scaled ellipsoid shells, 3D arc-corner pipes, pointed-cone chamfers, and verified tree-shaking budgets.
 
 ### Fixed & Hardened
 
-- **40-Geometry Engine Matrix Hardening (`0` Hangs, `0` Invalid B-Reps, `-91%` False Positives)** (`#3401`, `#3402`, `#3403`, `#3404`):
-  - **Hangs `3 → 0`**: Compact `open-bezier` biarc walls (`84 → 20` faces), `O(N)` exact analytic smooth-section erosion + prismatic curved-extrusion shell (`192`-arc `sketch:ellipse` shell `>35s → <2 ms`), and early `MAX_GENERAL_SHELL_SLABS` fast-fail (`bool:box+dome` `<8 ms`).
-  - **Invalid B-Reps `33 → 0`**: Zero-sliver `planarBoolean` & single-body upright strict-validity fallbacks, exact multi-cylinder pipe manifold cavity shell (`bool:cyl+cyl-tee` `3/3 PASS`), and pocket-wall same-convexity face-loop fillet wave cohesion (`12/12` blind pockets fixed).
-  - **Command-Layer False Positives `545 → 49` (`-91%`)**: Pre-qualified `Offset Face` (`378 → 0 FP`), `Draft` (`69 → 9 FP`), `Shell`, smart interior `Hole` defaults on annular/pocketed faces, non-extreme Boolean ledge `Extrude`, and thin-wall shelled body `Fillet`/`Chamfer` default radius clamping (`< t/2`).
+- **40-Geometry Engine Matrix & Wave 15 Kernel P0/P1 Hardening (`0` Hangs, `0` Invalid B-Reps, `-91%` False Positives)** (`#3401`, `#3402`, `#3403`, `#3404`, `#3412`, `#3413`):
+  - **Hangs `3 → 0` & Invalid B-Reps `33 → 0`**: Compact `open-bezier` biarc walls (`84 → 20` faces), `O(N)` prismatic curved-extrusion shell (`192`-arc `sketch:ellipse` shell `>35s → <2 ms`), early `MAX_GENERAL_SHELL_SLABS` fast-fail, zero-sliver `planarBoolean` & single-body upright strict-validity fallbacks, exact multi-cylinder pipe manifold cavity shell (`bool:cyl+cyl-tee`), and pocket-wall fillet wave cohesion.
+  - **Wave 15 P0/P1 & TNP Regen**: Drafted ellipse shell, macro `5,000 mm` shell, surface trim/extend, revolved thicken, grazing/tangent Booleans, Attached Rib TNP survival on upstream XY stock resizes (`chain08`), and non-empty `FriendlyError` detail guarantees.
+  - **Command-Layer False Positives `545 → 49` (`-91%`)**: Pre-qualified `Offset Face` (`378 → 0 FP`), `Draft`, `Shell`, smart interior `Hole` defaults, non-extreme Boolean ledge `Extrude`, and thin-wall shelled body `Fillet`/`Chamfer` default radius clamping.
+- **STEP Parser Crash Hardening** (`#3419`):
+  - Hardened `packages/barocss-cad/src/io/step-import.ts` (`refNo`, `num`, `list`, `flag`, `pointOf`, `dirOf`) so malformed/truncated STEP payloads emit structured `BarocssError` refusals instead of uncaught `TypeError`s.
 - **Kernel Performance & Geometric Precision** (`#3374`, `#3375`, `#3377`, `#3379`, `#3380`, `#3383`, `#3386`, `#3387`, `#3389`, `#3391`, `#3393`, `#3397`):
   - `5.3×` multi-tool Boolean batching & 2D BVH speedup, exact near-tangent sphere×cylinder Viviani Booleans, multi-wave DAG mixed-convexity vertex blends, curved-face ruled-bevel chamfers, nested even-odd island extrusions/revolves/lofts, OCCT bi-polar ellipsoid STEP import, and SSI `twoSum` outward error bounds.
 
