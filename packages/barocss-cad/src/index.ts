@@ -1715,7 +1715,6 @@ export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
-
 export {
   plasticRibNetwork,
   plasticMountingBoss,
@@ -1738,3 +1737,14 @@ export {
   type PlasticLipGrooveOptions,
   type PlasticLipGrooveResult,
 } from './features/plastic-enclosure-suite.js';
+
+export {
+  applyTopologyDirectFaceEdit,
+  previewTopologyDirectFaceEdit,
+  type TopologyDirectFaceSpec,
+  type TopologyChangeKind,
+  type TopologyDirectEditOptions,
+  type ReblendFailureRecord,
+  type TopologyDirectEditResult,
+  type TopologyDirectPreviewResult,
+} from './features/topology-direct-edit.js';
