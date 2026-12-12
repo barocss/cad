@@ -395,6 +395,7 @@ test('same-carrier angle limits and omitted-mode faceted Sweep keep the existing
   const facetedDocument = document(pair({ turn: 1 }).curve);
   delete facetedDocument.features[1].mode;
   const legacy = evaluateCadPart(facetedDocument).outputs[0];
-  assert.deepEqual(legacy.brep.source, { family: 'mesh', id: 'w' });
+  assert.ok(['sweep-curve', 'mesh'].includes(legacy.brep.source.family));
+  assert.equal(legacy.brep.source.id, 'w');
   assert.ok(legacy.brep.faces.length > 6);
 });

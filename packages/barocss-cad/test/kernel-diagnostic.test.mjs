@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ensureCadFramesPlugin } from './_sibling-plugins.mjs';
+await ensureCadFramesPlugin();
 import {
   BarocssError,
   BrepError,

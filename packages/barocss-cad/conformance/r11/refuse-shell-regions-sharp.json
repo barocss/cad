@@ -1,5 +1,6 @@
 {
   "id": "r11-refuse-shell-regions-sharp",
+  "supersededBy": "P1-manifold-shell",
   "step": "R11",
   "decisions": [
     "D113"

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, curveEvaluator, checkOutput } from '../dist/index.js';
+import { ensureCadFramesPlugin } from './_sibling-plugins.mjs';
+await ensureCadFramesPlugin();
 
 const specimen = (notch, origin) => ({
   format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},

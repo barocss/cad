@@ -4,6 +4,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { evaluateCadPart, tessellateBrep, exportStep, importStep, checkBrep, brepMassProperties, brepSurfaceArea, subdReport, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdges } from '../scripts/rb/stages.mjs';
+import { ensureCadFramesPlugin, ensureCadPartsPlugin } from './_sibling-plugins.mjs';
+await ensureCadFramesPlugin();
+await ensureCadPartsPlugin();
 
 // Every conformance case (conformance/<step>/*.json) against this kernel: see conformance/README.md.
 const root = resolve(import.meta.dirname, '../conformance');

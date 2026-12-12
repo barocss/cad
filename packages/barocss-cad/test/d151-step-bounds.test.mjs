@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { throatedWormWheel, exportStep, stepValidationProperties, sewSolid, tessellateBrep, evaluateSurface, checkBrep } from '../dist/index.js';
+import { exportStep, stepValidationProperties, sewSolid, tessellateBrep, evaluateSurface, checkBrep } from '../dist/index.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
+import { ensureCadPartsPlugin } from './_sibling-plugins.mjs';
+const cadParts = await ensureCadPartsPlugin();
+const throatedWormWheel = cadParts?.throatedWormWheel;
 
 // D151 (queue item 4, D137): STEP export of the 724-face throated wheel took about 20 s, 14 s of it a tessellation at 16
 // segments a quarter (770k triangles) made only for the bounding-box validation property. The box is now taken without a

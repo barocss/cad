@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, mergeBreps, projectBrepHiddenLines, transformBrep } from '../dist/index.js';
 import { cubicExtrusionSilhouette } from '../dist/brep/brep-hidden-extrusion-support.js';
+import { ensureCadPartsPlugin } from './_sibling-plugins.mjs';
+await ensureCadPartsPlugin();
 const RIGHT = { toward: [1, 0, 0], up: [0, 0, 1] };
 const part = features => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }).outputs[0].brep;
 const cam = () => part([{ id: 'f', kind: 'cam', base: 20, follower: 'flat', thickness: 8, segments: [{ angle: 120, to: 8, law: 'polynomial-345' }, { angle: 60 }, { angle: 120, to: 0, law: 'modified-trapezoid' }, { angle: 60 }] }]);

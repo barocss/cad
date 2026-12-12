@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, massPropertiesOf, checkOutput, outputOf, reevaluate } from '../dist/index.js';
+import { ensureCadFramesPlugin } from './_sibling-plugins.mjs';
+await ensureCadFramesPlugin();
 
 // FR2 (D124): a frame — one member per segment of a skeleton, each its own body. Oracles written here: each member's
 // A·L by the textbook area and its segment's length; its centroidal line on its segment's points (anchored at the
