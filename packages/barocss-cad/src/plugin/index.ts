@@ -160,6 +160,8 @@ export {
   type CadPluginManifest,
   type CadPluginOperationDefinition,
   type CadPluginRegistryApi,
+  type CadPluginStudioUi,
+  type CadPluginTarget,
   type DefinedCadPlugin,
   type DefinedCadPluginOperation,
   type PluginAngleParamSchema,
@@ -183,4 +185,6 @@ export {
   type PluginSelectionParamSchema,
   type PluginStringParamSchema,
   type PluginUiSpec,
+  type StudioBridgeCapability,
+  type StudioUiSlot,
 } from './v2.js';

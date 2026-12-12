@@ -223,6 +223,8 @@ test('defineCadPlugin v2 validates manifest/params, generates MCP JSON schemas, 
   assert.equal(Object.isFrozen(plugin), true);
   assert.equal(Object.isFrozen(plugin.manifest), true);
   assert.equal(plugin.manifest.spiVersion, 2);
+  assert.equal(plugin.manifest.target, 'universal');
+  assert.equal(plugin.manifest.studioUi, undefined);
 
   // Parameter validation & defaults
   const defaultValidated = plugin.validateParams('plugin-v2-flange-blank', {});
@@ -427,5 +429,140 @@ test('defineCadPlugin rejects malformed manifests, invalid param bounds, and inv
         ],
       }),
     /mcp\.toolName/,
+  );
+});
+
+test('defineCadPlugin supports optional target and studioUi Studio extension contract with strict validation', () => {
+  const studioPlugin = defineCadPlugin({
+    manifest: {
+      id: 'com.barocss.studio-mesh-panel',
+      name: 'Studio Mesh Bridge Panel',
+      version: '0.4.0',
+      target: 'studio',
+      studioUi: {
+        panelId: 'mesh-bridge-drawer',
+        title: 'Mesh Importer',
+        slot: 'right-drawer',
+        capabilities: ['selection:read', 'mesh:import', 'feature:insert', 'document:export'],
+        iframeEntry: 'https://plugins.barocss.com/mesh-bridge/index.html',
+      },
+    },
+  });
+
+  assert.equal(studioPlugin.manifest.target, 'studio');
+  assert.ok(studioPlugin.manifest.studioUi);
+  assert.equal(Object.isFrozen(studioPlugin.manifest.studioUi), true);
+  assert.equal(Object.isFrozen(studioPlugin.manifest.studioUi.capabilities), true);
+  assert.equal(studioPlugin.manifest.studioUi.panelId, 'mesh-bridge-drawer');
+  assert.equal(studioPlugin.manifest.studioUi.title, 'Mesh Importer');
+  assert.equal(studioPlugin.manifest.studioUi.slot, 'right-drawer');
+  assert.deepEqual(studioPlugin.manifest.studioUi.capabilities, [
+    'selection:read',
+    'mesh:import',
+    'feature:insert',
+    'document:export',
+  ]);
+  assert.equal(
+    studioPlugin.manifest.studioUi.iframeEntry,
+    'https://plugins.barocss.com/mesh-bridge/index.html',
+  );
+
+  // Universal plugin with optional modal studioUi (no iframeEntry)
+  const hybridPlugin = defineCadPlugin({
+    manifest: {
+      id: 'com.barocss.hybrid-panel',
+      name: 'Hybrid Inspector',
+      version: '1.0.0',
+      studioUi: {
+        panelId: 'hybrid-modal',
+        title: 'Quick Inspector',
+        slot: 'modal',
+        capabilities: ['selection:read'],
+      },
+    },
+  });
+  assert.equal(hybridPlugin.manifest.target, 'universal');
+  assert.equal(hybridPlugin.manifest.studioUi?.iframeEntry, undefined);
+
+  // Reject invalid target
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: { id: 'ok.id', name: 'X', version: '1.0.0', target: 'mobile' },
+      }),
+    /manifest\.target/,
+  );
+
+  // Reject invalid studioUi panelId, title, slot, capability, and unsafe iframeEntry
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: {
+          id: 'ok.id',
+          name: 'X',
+          version: '1.0.0',
+          studioUi: { panelId: 'bad panel!', title: 'T', slot: 'modal', capabilities: [] },
+        },
+      }),
+    /studioUi\.panelId/,
+  );
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: {
+          id: 'ok.id',
+          name: 'X',
+          version: '1.0.0',
+          studioUi: { panelId: 'ok-panel', title: '   ', slot: 'modal', capabilities: [] },
+        },
+      }),
+    /studioUi\.title/,
+  );
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: {
+          id: 'ok.id',
+          name: 'X',
+          version: '1.0.0',
+          studioUi: { panelId: 'ok-panel', title: 'T', slot: 'left-sidebar', capabilities: [] },
+        },
+      }),
+    /studioUi\.slot/,
+  );
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: {
+          id: 'ok.id',
+          name: 'X',
+          version: '1.0.0',
+          studioUi: {
+            panelId: 'ok-panel',
+            title: 'T',
+            slot: 'bottom-panel',
+            capabilities: ['root:shell'],
+          },
+        },
+      }),
+    /studioUi\.capabilities/,
+  );
+  assert.throws(
+    () =>
+      defineCadPlugin({
+        manifest: {
+          id: 'ok.id',
+          name: 'X',
+          version: '1.0.0',
+          studioUi: {
+            panelId: 'ok-panel',
+            title: 'T',
+            slot: 'bottom-panel',
+            capabilities: ['selection:read'],
+            iframeEntry: 'javascript:alert(1)',
+          },
+        },
+      }),
+    /disallowed URI scheme/,
   );
 });

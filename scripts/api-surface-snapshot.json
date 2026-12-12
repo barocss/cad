@@ -3982,6 +3982,8 @@
             "CadPluginManifest",
             "CadPluginOperationDefinition",
             "CadPluginRegistryApi",
+            "CadPluginStudioUi",
+            "CadPluginTarget",
             "CatalogRegistrationOptions",
             "DefinedCadPlugin",
             "DefinedCadPluginOperation",
@@ -4033,7 +4035,9 @@
             "RegisterPartOperationOptions",
             "SheetBendAllowanceResult",
             "SheetBendQuery",
-            "SheetBendTableProvider"
+            "SheetBendTableProvider",
+            "StudioBridgeCapability",
+            "StudioUiSlot"
           ]
         },
         "./worker": {
