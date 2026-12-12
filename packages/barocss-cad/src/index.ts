@@ -1763,6 +1763,8 @@ export {
   type ResilientFilletOptions,
   type ResilientFilletResult,
 } from './blend/rollover-fillet.js';
+
+export {
   analyzeCurvatureCollapse,
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
