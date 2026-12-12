@@ -1764,3 +1764,24 @@ export {
   type ResilientShellOptions,
   type ResilientShellResult,
 } from './blend/shell-resilient.js';
+
+export {
+  CONIC_RHO_MIN,
+  CONIC_RHO_MAX,
+  analyzeFullRoundFillet,
+  fullRoundFillet,
+  filletEdgesChordWidth,
+  filletEdgesConicRho,
+  filletSetbackVertexBlend,
+  type ConicSectionKind,
+  type FullRoundCrossSection,
+  type FullRoundFilletAnalysis,
+  type FullRoundFilletOptions,
+  type FullRoundFilletResult,
+  type ChordWidthFilletOptions,
+  type ChordWidthFilletResult,
+  type ConicRhoFilletOptions,
+  type ConicRhoFilletResult,
+  type SetbackVertexBlendOptions,
+  type SetbackVertexBlendResult,
+} from './blend/advanced-fillets.js';
