@@ -1,3 +1,4 @@
+import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { buildInterpolatingCurve, CurveInterpolationError } from '../nurbs/curves/curve-interpolation.js';
 import type { CurveInterpolationResult } from '../nurbs/curves/curve-interpolation.js';
@@ -22,7 +23,7 @@ export class MultiSectionLoftError extends KernelError {
   }
 }
 export interface MultiSectionLoftOptions { surfaceId: string; degreeV: number; maximumBasisEvaluations: number; maximumEliminationSteps: number; maximumObservations: number }
-type D1State<T> = { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string; nativeErrorName: string };
+
 export interface MultiSectionLoftObservation {
   u: number; v: number; sectionIndex: number; originalPoint: Point; actualPoint: Point; difference: number;
   originalD1: D1State<CurveD1Result>; surfaceD1: D1State<SurfaceD1Result>; representativeVStateIndex: number; relativeDuDifference: number | null;

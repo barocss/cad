@@ -356,8 +356,10 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
     // multi-body touching lumps and skipping >128-seg biarcs).
     if ((solid.slabs.length > 1 || !lineOnly(solid)) && segCount(solid) <= 128) {
       let strictValid = false;
+      let probeBuilt = false;
       try {
         const probe = brepFromPrismatic(solid, { id: at });
+        probeBuilt = probe.bodies.length === 1;
         strictValid = probe.bodies.length > 1 || checkBrep(probe, { strict: true }).valid;
       } catch {
         strictValid = false;
@@ -374,6 +376,17 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
           ),
         };
       } catch (cause) {
+        // Preserve D195 prismatic tangent crescents (1-slab curved difference touching along one tangent line)
+        // when the 3D analytic Boolean refuses the tangent pinch but the upright prismatic B-rep built cleanly.
+        if (
+          probeBuilt
+          && op === 'difference'
+          && solid.slabs.length === 1
+          && cause instanceof BrepError
+          && /the inputs touch along an edge or at a vertex/.test(cause.message)
+        ) {
+          return { kind: 'upright', solid };
+        }
         if (cause instanceof BrepError && /not supported yet/.test(cause.message)) {
           throw new CadPartError('CAPABILITY', at, cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''));
         }

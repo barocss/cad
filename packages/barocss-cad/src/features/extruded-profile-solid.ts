@@ -233,16 +233,67 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
   let reversed = false;
   if (Math.abs(moments.area) < 1e-9 * scale * scale) fail('GEOMETRY', 'The loop encloses no area');
   if (moments.area < 0) { loop = reverseLoop(loop); moments = areaMoments(loop); reversed = true; }
-  const samples = sampleLoop(loop, Math.PI / 36);
-  const min: XY = [Infinity, Infinity], max: XY = [-Infinity, -Infinity];
-  for (const p of samples) for (let k = 0; k < 2; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
+  const bounds = computeProfileLoopBounds(loop);
   const cx = moments.mx / moments.area, cy = moments.my / moments.area;
   return deepFreeze({
     kind: 'extruded-profile-loop', version: 0, segments: loop, reversed,
     area: moments.area, centroid: [cx, cy] as XY, perimeter: loop.reduce((s, g) => s + g.length, 0),
     secondMomentsMM4: [moments.mxx - moments.area * cx * cx, moments.myy - moments.area * cy * cy, moments.mxy - moments.area * cx * cy] as const,
-    bounds: { min, max },
+    bounds,
   });
+}
+
+const CARDINAL_ANGLES = Object.freeze([0, Math.PI / 2, Math.PI, 1.5 * Math.PI] as const);
+
+/**
+ * Exact O(1) analytic bounding box for line and circular-arc profile loops (including full-circle
+ * hole rims `[cx - r, cx + r] x [cy - r, cy + r]`), falling back to curve sampling only for NURBS segments.
+ */
+function computeProfileLoopBounds(loop: readonly ProfileSegment[]): { readonly min: XY; readonly max: XY } {
+  // Fast path: single full-circle segment (e.g. multi-hole plate circular rims).
+  if (loop.length === 1 && loop[0].kind === 'arc' && Math.abs(loop[0].sweep) >= TAU - 1e-9) {
+    const { center, radius } = loop[0];
+    return {
+      min: [center[0] - radius, center[1] - radius],
+      max: [center[0] + radius, center[1] + radius],
+    };
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const expand = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (let i = 0; i < loop.length; i++) {
+    const s = loop[i];
+    if (s.kind === 'line') {
+      expand(s.start[0], s.start[1]);
+      expand(s.end[0], s.end[1]);
+    } else if (s.kind === 'arc') {
+      const absSweep = Math.abs(s.sweep);
+      if (absSweep >= TAU - 1e-9) {
+        expand(s.center[0] - s.radius, s.center[1] - s.radius);
+        expand(s.center[0] + s.radius, s.center[1] + s.radius);
+      } else {
+        expand(s.start[0], s.start[1]);
+        expand(s.end[0], s.end[1]);
+        const lo = s.sweep >= 0 ? s.startAngle : s.startAngle + s.sweep;
+        for (let k = 0; k < 4; k++) {
+          let delta = (CARDINAL_ANGLES[k] - lo) % TAU;
+          if (delta < 0) delta += TAU;
+          if (delta <= absSweep + 1e-12) {
+            const ang = CARDINAL_ANGLES[k];
+            expand(s.center[0] + s.radius * Math.cos(ang), s.center[1] + s.radius * Math.sin(ang));
+          }
+        }
+      }
+    } else {
+      const pts = nurbsSamplesWithNormals(s, Math.PI / 36, true);
+      for (let k = 0; k < pts.length; k++) expand(pts[k].point[0], pts[k].point[1]);
+    }
+  }
+  return { min: [minX, minY], max: [maxX, maxY] };
 }
 
 function reverseLoop(loop: readonly ProfileSegment[]): ProfileSegment[] {

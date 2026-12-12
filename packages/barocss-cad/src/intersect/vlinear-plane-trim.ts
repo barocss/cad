@@ -1,3 +1,4 @@
+import { curveKnotDomain as domain } from '../core/internal-hygiene.js';
 import { validateVLinearSurfacePlaneSection } from './vlinear-plane-section.js';
 import type { VLinearSurfacePlaneSectionResult } from './vlinear-plane-section.js';
 import { extractSurfaceBoundary } from '../core/boundary.js';
@@ -89,7 +90,7 @@ function snapshot(input: unknown, owned = false): unknown {
   };
   try { return copy(input, 0); } catch (cause) { if (cause instanceof VLinearSurfacePlaneTrimError) throw cause; throw new VLinearSurfacePlaneTrimError(code, 'Own snapshot failed', cause); }
 }
-function domain(curve: Curve): [number, number] { return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]]; }
+
 function comb(n: number, k: number): number { return [[1], [1, 1], [1, 2, 1], [1, 3, 3, 1], [1, 4, 6, 4, 1], [1, 5, 10, 10, 5, 1]][n][k]; }
 function finite(value: number): number { check(Number.isFinite(value), CODE.BINDING, 'Native binding arithmetic is not finite'); return value; }
 function gap(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, index) => finite(value - b[index])))); }

@@ -33,14 +33,20 @@ function cardinalPlane(face: BrepFace): Plane | undefined {
   return { surface, u, v, axis, at: origin[axis] };
 }
 
+function axisSpanOfPoints(originVal: number, end: number, points: readonly Point[], axis: Axis): [number, number] {
+  let lo = Math.min(originVal, end), hi = Math.max(originVal, end);
+  for (let i = 0; i < points.length; i++) {
+    const v = points[i][axis];
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return end > originVal ? [lo, hi] : [hi, lo];
+}
+
 function extendPlane(plane: Plane, points: readonly Point[]): Surface {
   const { surface, u, v, at } = plane, [[origin, pv], [pu]] = surface.controlPoints;
-  function span(axis: Axis, end: number): [number, number] {
-    const values = points.map(point => point[axis]);
-    const lo = Math.min(origin[axis], end, ...values), hi = Math.max(origin[axis], end, ...values);
-    return end > origin[axis] ? [lo, hi] : [hi, lo];
-  }
-  const us = span(u, pu[u]), vs = span(v, pv[v]);
+  const us = axisSpanOfPoints(origin[u], pu[u], points, u);
+  const vs = axisSpanOfPoints(origin[v], pv[v], points, v);
   return { ...surface, controlPoints: us.map(x => vs.map(y => {
     const point: Point = [at, at, at];
     point[u] = x;

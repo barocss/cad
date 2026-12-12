@@ -1,4 +1,5 @@
 import type { Brep } from '../brep/brep-core.js';
+import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { curveD1Evaluator } from '../core/derivatives.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -65,7 +66,6 @@ export function quarterSweepContactFit(
   const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
   const faces = new Map(brep.faces.filter(face => face.surface.kind === 'surface').map(face => [(face.surface as Surface).id, face]));
   let contact = 0, tangent = 0, samples = 0;
-  const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
   for (let patch = 0; patch < owners.length; patch++) {
     const face = faces.get(`f4_${patch}`);
     if (!face || face.name !== `${id}.face` || face.surface.kind !== 'surface') return;
@@ -94,11 +94,11 @@ export function quarterSweepContactFit(
     }
   }
   return samples ? { contact, tangent, samples } : undefined;
+}
 
-  function sameBoundary(curve: Curve, surface: Surface, row: number): boolean {
-    return curve.degree === surface.degreeV && same(curve.knots, surface.knotsV)
-      && same(curve.weights, surface.weights[row])
-      && curve.controlPoints.length === surface.controlPoints[row].length
-      && curve.controlPoints.every((point, i) => same(point, surface.controlPoints[row][i]));
-  }
+function sameBoundary(curve: Curve, surface: Surface, row: number): boolean {
+  return curve.degree === surface.degreeV && same(curve.knots, surface.knotsV)
+    && same(curve.weights, surface.weights[row])
+    && curve.controlPoints.length === surface.controlPoints[row].length
+    && curve.controlPoints.every((point, i) => same(point, surface.controlPoints[row][i]));
 }

@@ -1,3 +1,4 @@
+import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
@@ -20,7 +21,7 @@ export class AffineGeometryTransformError extends KernelError {
 }
 export type CadAffineMatrix3x4 = [number, number, number, number, number, number, number, number, number, number, number, number];
 export interface AffineGeometryTransformOptions { geometryId: string; maximumObservations: number }
-type D1State<T> = { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string; nativeErrorName: string };
+
 type PointObservation = { originalPoint: Point; expectedPoint: Point; actualPoint: Point; difference: number };
 export type AffineGeometryTransformObservation =
   PointObservation & { kind: 'curve'; parameter: number; originalD1: D1State<CurveD1Result>; targetD1: D1State<CurveD1Result>;

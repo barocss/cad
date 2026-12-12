@@ -120,14 +120,15 @@
           "pe.side0",
           "pe.side2",
           "pe.top",
-          "sh.ceiling",
-          "sh.floor",
-          "sh.in.ce.side0",
-          "sh.in.f.face",
-          "sh.in.pe.bottom",
-          "sh.in.pe.side0",
-          "sh.in.pe.side2",
-          "sh.in.pe.top"
+          "sh_c0_0.side3",
+          "sh_c1_0.side1",
+          "sh_c2_0.side1",
+          "sh_p0.bottom",
+          "sh_p1.bottom",
+          "sh_p2.bottom",
+          "sh_p3.bottom",
+          "sh_p4.bottom",
+          "sh_p5.bottom"
         ],
         "tessellation": {
           "segmentsPerQuarter": 8,

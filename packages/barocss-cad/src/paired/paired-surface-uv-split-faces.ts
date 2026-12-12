@@ -1,3 +1,4 @@
+import { curveKnotDomain as nativeDomain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateExactPairedVLinearSurfaceIntersection } from '../exact-proof/exact-paired-vlinear-surface-intersection.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { extractSourceCurveInterval } from '../nurbs/source-wide/source-curve-interval-extraction.js';
@@ -39,8 +40,7 @@ type Loop = PairedSurfaceUVSplitLoop;
 type Face = PairedSurfaceUVSplitFace;
 type World = PairedSurfaceUVSplitWorld;
 type Proof = PairedSurfaceUVSplitFacesProof;
-type D1<T> = {status:'evaluated';value:T}|
-  {status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation = {edgeId:string;edgeIndex:number;index:number;parameter:number;
   world:{d0:Point;d1:D1<CurveD1Result>};
   pcurve:{d0:Point;d1:D1<CurveD1Result>};
@@ -228,9 +228,7 @@ function ownValues(state: ErrorContext, input: unknown): number {
   };
   visit(input, 0); return count;
 }
-function nativeDomain(curve: Curve): [number, number] {
-  return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]];
-}
+
 function line(curveId: string, points: [Point, Point], domain: [number, number] = [0, 1]): Curve {
   return { kind: 'curve', id: curveId, degree: 1,
     knots: [domain[0], domain[0], domain[1], domain[1]],

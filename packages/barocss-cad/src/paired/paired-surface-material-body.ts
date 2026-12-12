@@ -1,3 +1,4 @@
+import { curveKnotDomain as nativeDomain } from '../core/internal-hygiene.js';
 import { validatePairedSurfaceUVSplitFaces } from './paired-surface-uv-split-faces.js';
 import { validatePairedSurfaceBUVSplitFaces } from './paired-surface-b-uv-split-faces.js';
 import { buildCompatibleRuledSurface } from '../nurbs/surfaces/compatible-ruled-surface.js';
@@ -251,9 +252,7 @@ function ownValues(state: Context, input: unknown): number {
   };
   visit(input, 0); return count;
 }
-function nativeDomain(curve: Curve): [number, number] {
-  return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]];
-}
+
 function pointCopy(point: Point): Point { return point.slice() as Point; }
 function finite(state: Context, value: number, detail: string): number {
   check(state, Number.isFinite(value), CODE.REPRESENTABILITY, detail); return value;

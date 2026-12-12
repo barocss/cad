@@ -1,3 +1,4 @@
+import { curveKnotDomain as domain, type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { validateMultiSpanVLinearSurfacePlaneSection } from './multispan-vlinear-plane-section.js';
 import type { MultiSpanVLinearSurfacePlaneSectionResult } from './multispan-vlinear-plane-section.js';
 import { extractSurfaceBoundary } from '../core/boundary.js';
@@ -44,7 +45,7 @@ type Proof = {
   cuts: { left: Cut; right: Cut }; restrictions: Restriction[];
   edgeBounds: { edgeId: string; role: Role; kind: 'exact-native-boundary' | 'restriction-and-uv-map' | 'inherited-section'; bound: Bound }[];
 };
-type D1State<T> = { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string; nativeErrorName: string };
+
 type Observation = { edgeId: string; edgeIndex: number; index: number; parameter: number;
   world: { d0: Point; d1: D1State<CurveD1Result> }; pcurve: { d0: Point; d1: D1State<CurveD1Result> }; support: { d0: Point; d1: D1State<SurfaceD1Result> }; chain: Point | null;
   residuals: { pointGapMM: number; worldD0D1PointGapMM: number | null; uvD0D1PointGap: number | null; supportD0D1PointGapMM: number | null; relativeChainGap: number | null } };
@@ -92,7 +93,7 @@ function snapshot(input: unknown, owned = false): unknown {
   };
   try { return copy(input, 0); } catch (cause) { if (cause instanceof MultiSpanVLinearSurfacePlaneTrimError) throw cause; throw new MultiSpanVLinearSurfacePlaneTrimError(code, 'Own snapshot failed', cause); }
 }
-function domain(curve: Curve): [number, number] { return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]]; }
+
 function comb(n: number, k: number): number { return [[1], [1, 1], [1, 2, 1], [1, 3, 3, 1], [1, 4, 6, 4, 1], [1, 5, 10, 10, 5, 1]][n][k]; }
 function finite(value: number): number { check(Number.isFinite(value), CODE.BINDING, 'Native binding arithmetic is not finite'); return value; }
 function gap(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, index) => finite(value - b[index])))); }

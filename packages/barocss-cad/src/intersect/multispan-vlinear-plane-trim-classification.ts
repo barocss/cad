@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateMultiSpanVLinearSurfacePlaneTrimCandidates } from './multispan-vlinear-plane-trim.js';
 import type { MultiSpanVLinearSurfacePlaneTrimResult } from './multispan-vlinear-plane-trim.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
@@ -52,13 +53,7 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<MultiSpanVLinearSurfacePlaneTrimUVDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new MultiSpanVLinearSurfacePlaneTrimUVError(code, detail); }, wrap: (code, detail, cause) => { throw new MultiSpanVLinearSurfacePlaneTrimUVError(code, detail, cause); }, isRefusal: e => e instanceof MultiSpanVLinearSurfacePlaneTrimUVError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
+
 
 /** Query exact stored UV material; unresolved iteration brackets are successful uncertain results. */
 export function classifyMultiSpanVLinearSurfacePlaneTrimUV(trimInput: MultiSpanVLinearSurfacePlaneTrimResult, queriesInput: MultiSpanVLinearSurfacePlaneTrimUVQuery[], optionsInput: MultiSpanVLinearSurfacePlaneTrimUVOptions): MultiSpanVLinearSurfacePlaneTrimUVResult {

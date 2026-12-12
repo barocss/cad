@@ -24,37 +24,40 @@ export function writeSurfaceColours(add: (entity: string) => string, context: st
   if (items.length) add(`MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(${items.join(',')}),${context})`);
 }
 
-export function readSurfaceColours(data: Map<number, StepEntity>): Map<number, string> {
-  const colours = new Map<number, string>();
-  function args(value: StepValue | undefined, type: string) {
-    const entity = value && typeof value === 'object' && 'ref' in value && data.get(value.ref);
-    return entity && entity.type === type ? entity.args : [];
-  }
-  function asList(value: StepValue | undefined): StepValue[] {
-    return Array.isArray(value) ? value : value !== undefined ? [value] : [];
-  }
-  function extractHexFromStyleItem(styleVal: StepValue): string | undefined {
-    const psa = args(styleVal, 'PRESENTATION_STYLE_ASSIGNMENT');
-    const candidates = psa.length > 0 ? asList(psa[0]) : [styleVal];
-    for (const usageVal of candidates) {
-      const [side, style] = args(usageVal, 'SURFACE_STYLE_USAGE');
-      if (!side || typeof side !== 'object' || !('enum' in side)) continue;
-      if (side.enum !== 'BOTH' && side.enum !== 'POSITIVE' && side.enum !== 'NEGATIVE') continue;
-      const [, surfaces] = args(style, 'SURFACE_SIDE_STYLE');
-      for (const surfVal of asList(surfaces)) {
-        const [area] = args(surfVal, 'SURFACE_STYLE_FILL_AREA');
-        const [, fills] = args(area, 'FILL_AREA_STYLE');
-        for (const fillVal of asList(fills)) {
-          const [, colour] = args(fillVal, 'FILL_AREA_STYLE_COLOUR');
-          const rgb = args(colour, 'COLOUR_RGB').slice(1);
-          if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
-            return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
-          }
+function stepEntityArgs(data: Map<number, StepEntity>, value: StepValue | undefined, type: string): StepValue[] {
+  const entity = value && typeof value === 'object' && 'ref' in value && data.get(value.ref);
+  return entity && entity.type === type ? entity.args : [];
+}
+
+function stepValueAsList(value: StepValue | undefined): StepValue[] {
+  return Array.isArray(value) ? value : value !== undefined ? [value] : [];
+}
+
+function extractHexFromStyleItem(data: Map<number, StepEntity>, styleVal: StepValue): string | undefined {
+  const psa = stepEntityArgs(data, styleVal, 'PRESENTATION_STYLE_ASSIGNMENT');
+  const candidates = psa.length > 0 ? stepValueAsList(psa[0]) : [styleVal];
+  for (const usageVal of candidates) {
+    const [side, style] = stepEntityArgs(data, usageVal, 'SURFACE_STYLE_USAGE');
+    if (!side || typeof side !== 'object' || !('enum' in side)) continue;
+    if (side.enum !== 'BOTH' && side.enum !== 'POSITIVE' && side.enum !== 'NEGATIVE') continue;
+    const [, surfaces] = stepEntityArgs(data, style, 'SURFACE_SIDE_STYLE');
+    for (const surfVal of stepValueAsList(surfaces)) {
+      const [area] = stepEntityArgs(data, surfVal, 'SURFACE_STYLE_FILL_AREA');
+      const [, fills] = stepEntityArgs(data, area, 'FILL_AREA_STYLE');
+      for (const fillVal of stepValueAsList(fills)) {
+        const [, colour] = stepEntityArgs(data, fillVal, 'FILL_AREA_STYLE_COLOUR');
+        const rgb = stepEntityArgs(data, colour, 'COLOUR_RGB').slice(1);
+        if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
+          return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
         }
       }
     }
-    return undefined;
   }
+  return undefined;
+}
+
+export function readSurfaceColours(data: Map<number, StepEntity>): Map<number, string> {
+  const colours = new Map<number, string>();
   for (const representation of data.values()) {
     if (representation.type !== 'MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION' || !Array.isArray(representation.args[1])) continue;
     for (const item of representation.args[1]) {
@@ -62,8 +65,8 @@ export function readSurfaceColours(data: Map<number, StepEntity>): Map<number, s
       if (!entity || (entity.type !== 'STYLED_ITEM' && entity.type !== 'OVER_RIDING_STYLED_ITEM')) continue;
       const [, styles, target] = entity.args;
       if (!target || typeof target !== 'object' || !('ref' in target)) continue;
-      for (const styleVal of asList(styles)) {
-        const hex = extractHexFromStyleItem(styleVal);
+      for (const styleVal of stepValueAsList(styles)) {
+        const hex = extractHexFromStyleItem(data, styleVal);
         if (hex) {
           colours.set(target.ref, hex);
           break;

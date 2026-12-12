@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
@@ -18,7 +19,7 @@ export class SectionExactSurfaceBindingError extends KernelError {
 }
 export interface SectionExactSurfaceBindingOptions { evaluationId:string; pcurveId:string; maximumObservations:17 }
 type Bound={exact:SectionFraction;upper:number};
-type D1<T>={status:'evaluated';value:T}|{status:'native-refused';reason:string;nativeErrorName:string};
+
 export interface SectionExactSurfaceBindingSpanProof {
  index:number;domain:[number,number];originalPoleIndices:number[];worldPoleIndices:number[];pcurvePoleIndices:number[];
  uniformSurfaceWeight:SectionFraction;constantDenominator:SectionFraction;degree:number;
@@ -50,13 +51,7 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<SectionExactSurfaceBindingDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new SectionExactSurfaceBindingError(code, detail); }, wrap: (code, detail, cause) => { throw new SectionExactSurfaceBindingError(code, detail, cause); }, isRefusal: e => e instanceof SectionExactSurfaceBindingError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
+
 
 
 function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Finite native comparison arithmetic required');return value}
