@@ -137,3 +137,11 @@ test('DFM Oracle 5 — Structured Manufacturing Quote & Deterministic 1 / 10 / 1
     );
   }
 });
+
+test('DFM Oracle 6 — Unknown material ID throws descriptive RangeError instead of TypeError', () => {
+  const plate = part('mat-guard-plate').box({ w: 40, d: 30, h: 4 });
+  assert.throws(
+    () => analyzeDfm(plate, { process: 'sheet-metal', material: 'unknown-alloy-9999' }),
+    (err) => err instanceof RangeError && /Unknown DFM material/.test(err.message),
+  );
+});

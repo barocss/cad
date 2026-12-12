@@ -655,6 +655,11 @@ function buildQuote(
   },
 ): DfmQuote {
   const mat = typeof materialInput === 'string' ? DFM_MATERIALS[materialInput] : materialInput;
+  if (!mat) {
+    throw new RangeError(
+      `Unknown DFM material "${String(materialInput)}"; expected one of: ${Object.keys(DFM_MATERIALS).join(', ')}`,
+    );
+  }
   const qty = Math.max(1, Math.floor(quantity));
   const [sx, sy, sz] = bbox;
   const allowance = process === 'cnc-3axis' || process === 'cnc-5axis' ? 6 : 0;
