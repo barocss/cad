@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateSectionExactSurfaceBinding } from '../features/section-exact-surface-binding.js';
 import type { SectionExactSurfaceBindingResult } from '../features/section-exact-surface-binding.js';
 import { extractSurfaceBoundary } from '../core/boundary.js';
@@ -28,7 +29,7 @@ type Natural={curveId:string;spans:{index:number;domain:[number,number];original
 type Connector={edgeId:string;originalUIndex:number;worldEndpoints:Point[];uvEndpoints:Point[];surfaceEndpoints:SectionFraction[][];residuals:SectionFraction[][];endpointL1Errors:SectionFraction[];wholeGap:Bound};
 type Embedding={schema:'barocss-exact-projected-vlinear-lower-strip-face';version:0;authority:'exact-stored-coefficients-original-projected-surface-and-oriented-loop';sourceId:string;surfaceId:string;bindingEvaluationId:string;worldCurveId:string;newUVId:string;faceId:string;loopId:string;worldModelId:string;edgeIds:string[];orientation:'forward'|'reverse';nativeDomains:SectionExactSurfaceBindingResult['section']['report']['surfaceDomains'];spanCount:number;wholeWorldSurfaceGap:Bound;UVminimumVGap:SectionFraction;UVminimumUpperGap:SectionFraction;closedDiskCertified:true;exactWorldSurfaceAgreement:true};
 type Proof={projection:Projection;naturalBoundary:Natural;connectors:Connector[];edgeBounds:{edgeId:string;role:ExactSurfaceLowerTrimEdge['role'];bound:Bound}[];faceEmbedding:Embedding};
-type D1<T>={status:'evaluated';value:T}|{status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation={edgeId:string;edgeIndex:number;index:number;parameter:number;world:{d0:Point;d1:D1<CurveD1Result>};pcurve:{d0:Point;d1:D1<CurveD1Result>};surface:{d0:Point;d1:D1<SurfaceD1Result>};chain:Point|null;residuals:{pointGapMM:number;worldD0D1PointGapMM:number|null;uvD0D1PointGap:number|null;surfaceD0D1PointGapMM:number|null;relativeChainGap:number|null}};
 export interface ExactSurfaceLowerTrimReport {
  schema:'barocss-exact-surface-lower-trim';version:0;evaluationId:string;surfaceSourceId:string;surfaceId:string;bindingEvaluationId:string;worldCurveId:string;newUVId:string;faceId:string;orientation:'forward'|'reverse';lengthUnit:'mm';uvLengthUnit:'dimensionless';sourceFrame:'authored-xyz-no-axis-conversion';parameterFrame:'original-edge-parameters-and-native-surface-uv';spanCount:number;vertexCount:4;edgeCount:4;useCount:4;loopCount:1;faceCount:1;worldObjectCount:5;maximumWholeEdgeModelGapMM:0;projection:Projection;maximumObservedPointGapMM:number;maximumObservedRelativeChainGap:number;
@@ -49,16 +50,10 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<ExactSurfaceLowerTrimDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new ExactSurfaceLowerTrimError(code, detail); }, wrap: (code, detail, cause) => { throw new ExactSurfaceLowerTrimError(code, detail, cause); }, isRefusal: e => e instanceof ExactSurfaceLowerTrimError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
 
 
-function domain(curve:Curve):[number,number]{return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
+
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
 /** Construct a real lower-strip Face with exact binding and a scoped original Surface embedding proof. */

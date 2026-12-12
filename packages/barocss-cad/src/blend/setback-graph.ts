@@ -11,6 +11,79 @@ interface Boundary {
 
 type Term = readonly [pole: number, coefficient: number];
 
+interface HeightGraphSample {
+  readonly x: number;
+  readonly y: number;
+  readonly height: number;
+  readonly slopeX: number;
+  readonly slopeY: number;
+}
+
+function sampleInterval(samples: readonly HeightGraphSample[], key: 'x' | 'y'): [number, number] {
+  let low = Infinity, high = -Infinity;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i][key];
+    if (v < low) low = v;
+    if (v > high) high = v;
+  }
+  const span = high - low;
+  return [low - 0.025 * span, 1.05 * span];
+}
+
+function blendedBoundaryKnots(
+  samples: readonly HeightGraphSample[],
+  key: 'x' | 'y',
+  low: number,
+  span: number,
+  count: number,
+  degree: number,
+): number[] {
+  const values = samples.map(p => (p[key] - low) / span).sort((a, b) => a - b);
+  const knots = clampedUniformKnots(count, degree);
+  for (let i = degree + 1; i < count; i++) {
+    const q = knots[i], rank = q * (values.length - 1), j = Math.floor(rank);
+    const quantile = values[j] + (rank - j) * (values[j + 1] - values[j]);
+    knots[i] = (q + quantile) / 2;
+  }
+  return knots;
+}
+
+function addWeightedEquation(
+  matrix: Float64Array,
+  rhs: Float64Array,
+  total: number,
+  terms: readonly Term[],
+  weight: number,
+  value: number,
+): void {
+  for (const [i, a] of terms) {
+    rhs[i] += weight * a * value;
+    for (const [j, b] of terms) matrix[i * total + j] += weight * a * b;
+  }
+}
+
+function basisDerivativeRow(
+  knotsU: readonly number[],
+  knotsV: readonly number[],
+  degree: number,
+  count: number,
+  u: number,
+  v: number,
+  du: number,
+  dv: number,
+): Term[] {
+  const bu = bsplineBasisDers(knotsU, degree, count, u, du);
+  const bv = bsplineBasisDers(knotsV, degree, count, v, dv);
+  const terms: Term[] = [];
+  for (let i = 0; i <= degree; i++) {
+    for (let j = 0; j <= degree; j++) {
+      const pole = (bu.span - degree + i) * count + bv.span - degree + j;
+      terms.push([pole, bu.ders[du][i] * bv.ders[dv][j]]);
+    }
+  }
+  return terms;
+}
+
 /**
  * The cylinder arcs and planar trims have positive outward normal components along the
  * bisector. Keep their two planar coordinates affine across the carrier and fit only the height.
@@ -37,62 +110,31 @@ export function fitCornerHeightGraph(
       };
     });
   });
-  function interval(key: 'x' | 'y'): [number, number] {
-    const values = samples.map(s => s[key]);
-    const low = Math.min(...values), span = Math.max(...values) - low;
-    return [low - 0.025 * span, 1.05 * span];
-  }
-  const [xMin, width] = interval('x'), [yMin, height] = interval('y');
+  const [xMin, width] = sampleInterval(samples, 'x');
+  const [yMin, height] = sampleInterval(samples, 'y');
 
   // Allocate more resolution where boundary data cluster. Blending each empirical quantile with
   // its uniform station keeps spans positive even when multiple projected samples coincide.
-  function boundaryKnots(key: 'x' | 'y', low: number, span: number): number[] {
-    const values = samples.map(p => (p[key] - low) / span).sort((a, b) => a - b);
-    const knots = clampedUniformKnots(count, degree);
-    for (let i = degree + 1; i < count; i++) {
-      const q = knots[i], rank = q * (values.length - 1), j = Math.floor(rank);
-      const quantile = values[j] + (rank - j) * (values[j + 1] - values[j]);
-      knots[i] = (q + quantile) / 2;
-    }
-    return knots;
-  }
-  const knotsU = boundaryKnots('x', xMin, width), knotsV = boundaryKnots('y', yMin, height);
+  const knotsU = blendedBoundaryKnots(samples, 'x', xMin, width, count, degree);
+  const knotsV = blendedBoundaryKnots(samples, 'y', yMin, height, count, degree);
 
   const total = count * count;
   const matrix = new Float64Array(total * total), rhs = new Float64Array(total);
-  function equation(terms: readonly Term[], weight: number, value: number): void {
-    for (const [i, a] of terms) {
-      rhs[i] += weight * a * value;
-      for (const [j, b] of terms) matrix[i * total + j] += weight * a * b;
-    }
-  }
-  function row(u: number, v: number, du: number, dv: number): Term[] {
-    const bu = bsplineBasisDers(knotsU, degree, count, u, du);
-    const bv = bsplineBasisDers(knotsV, degree, count, v, dv);
-    const terms: Term[] = [];
-    for (let i = 0; i <= degree; i++) {
-      for (let j = 0; j <= degree; j++) {
-        const pole = (bu.span - degree + i) * count + bv.span - degree + j;
-        terms.push([pole, bu.ders[du][i] * bv.ders[dv][j]]);
-      }
-    }
-    return terms;
-  }
 
   // Compare position and derivative errors in length units over one knot span.
   const slopeWeight = 1 / (count - degree) ** 2;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
-    equation(row(u, v, 0, 0), positionWeight, p.height);
-    equation(row(u, v, 1, 0), slopeWeight, p.slopeX * width);
-    equation(row(u, v, 0, 1), slopeWeight, p.slopeY * height);
+    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), positionWeight, p.height);
+    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);
+    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 1), slopeWeight, p.slopeY * height);
   }
   // Resolve the interior and carrier extension by minimizing second differences of the heights.
   for (let i = 0; i < count; i++) {
     for (let j = 0; j < count; j++) {
       const k = i * count + j;
-      if (i > 0 && i + 1 < count) equation([[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
-      if (j > 0 && j + 1 < count) equation([[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
+      if (i > 0 && i + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
+      if (j > 0 && j + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
     }
   }
 

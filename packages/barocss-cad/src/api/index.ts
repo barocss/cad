@@ -31,6 +31,10 @@ export {
   type BrepStlExportOptions,
 } from './primitives.js';
 export {
+  ellipseArcLength,
+  ellipse3DArcLength,
+} from '../core/ellipse-arc-length.js';
+export {
   analyzeSurfaceCurvature,
   checkEdgeContinuity,
   type SurfaceDiagnosticsKind,

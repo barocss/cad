@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateMultiSpanVLinearSurfacePlaneSection } from '../intersect/multispan-vlinear-plane-section.js';
 import type { MultiSpanVLinearSurfacePlaneSectionResult } from '../intersect/multispan-vlinear-plane-section.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
@@ -31,7 +32,7 @@ type Mapping={side:'lower'|'upper';inheritedBound:Bound;spans:{index:number;doma
 type ConnectorProof={edgeId:string;worldEndpoints:Point[];uvEndpoints:Point[];planeEndpoints:SectionFraction[][];residuals:SectionFraction[][];endpointL1Errors:SectionFraction[];bound:Bound};
 type Embedding={schema:'barocss-exact-affine-plane-strip-face';version:0;sourceId:string;planeId:string;faceId:string;loopId:string;worldModelId:string;edgeIds:string[];planeGramDeterminant:SectionFraction;uMinimum:SectionFraction;uMaximum:SectionFraction;minimumGapUV:SectionFraction;closedDiskCertified:true;exactWorldPlaneAgreement:true;orientation:'forward';authority:'exact-stored-control-coefficients-and-source-qualified-loop'};
 type Proof={spans:SpanProof[];worldMappings:[Mapping,Mapping];connectors:ConnectorProof[];edgeBounds:{edgeId:string;role:PairedSectionPlaneCapEdge['role'];bound:Bound}[];faceEmbedding:Embedding};
-type D1<T>={status:'evaluated';value:T}|{status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation={edgeId:string;edgeIndex:number;index:number;parameter:number;world:{d0:Point;d1:D1<CurveD1Result>};planePcurve:{d0:Point;d1:D1<CurveD1Result>};plane:{d0:Point;d1:D1<SurfaceD1Result>};chain:Point|null;residuals:{pointGapMM:number;worldD0D1PointGapMM:number|null;uvD0D1PointGap:number|null;planeD0D1PointGapMM:number|null;relativeChainGap:number|null}};
 export interface PairedSectionPlaneCapReport {
  schema:'barocss-paired-section-plane-cap';version:0;evaluationId:string;planeSourceId:string;planeId:string;lowerCurveId:string;upperCurveId:string;faceId:string;lengthUnit:'mm';uvLengthUnit:'dimensionless';sourceFrame:'authored-xyz-no-axis-conversion';parameterFrame:'original-section-u-and-shared-original-plane-uv';spanCount:number;vertexCount:4;edgeCount:4;useCount:4;loopCount:1;faceCount:1;worldObjectCount:5;minimumCertifiedVGapUV:SectionFraction;edgeModelGaps:Proof['edgeBounds'];maximumWholeEdgeModelGapMM:0;maximumObservedPointGapMM:number;maximumObservedRelativeChainGap:number;
@@ -52,16 +53,10 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<PairedSectionPlaneCapDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new PairedSectionPlaneCapError(code, detail); }, wrap: (code, detail, cause) => { throw new PairedSectionPlaneCapError(code, detail, cause); }, isRefusal: e => e instanceof PairedSectionPlaneCapError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
 
 
-function domain(curve:Curve):[number,number] {return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
+
 function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
 /** Construct an exact original-Plane Face from two proved stored UV graphs and two real connectors. */

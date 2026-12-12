@@ -1,3 +1,4 @@
+import { curveKnotDomain as curveDomain } from '../core/internal-hygiene.js';
 import { validateTranslatedSurfaceBaseFace } from './translated-surface-base-face.js';
 import type { TranslatedSurfaceBaseFaceResult } from './translated-surface-base-face.js';
 import { validateTranslatedSurfaceEndFaces } from './translated-surface-end-faces.js';
@@ -71,7 +72,7 @@ function fileSize(input:unknown):{utf16:number;utf8:number} {
   const append=(text:string):void=>{utf16+=text.length;utf8+=encoder.encode(text).length;check(utf16<=2097152&&utf8<=2097152,CODE.BUDGET,'Complete Body JSON exceeds2097152UTF16/UTF8 units')};
   const visit=(value:unknown):void=>{if(value===null||typeof value==='boolean'||typeof value==='string'){append(JSON.stringify(value));return}if(typeof value==='number'){check(Number.isFinite(value),CODE.INPUT,'Finite JSON numbers required');append(Object.is(value,-0)?'-0':JSON.stringify(value));return}if(Array.isArray(value)){append('[');value.forEach((item,i)=>{if(i)append(',');visit(item)});append(']');return}check(value!==null&&typeof value==='object',CODE.INPUT,'Complete own JSON data required');append('{');Object.entries(value).forEach(([key,item],i)=>{if(i)append(',');append(JSON.stringify(key));append(':');visit(item)});append('}')};visit(input);append('\n');return {utf16,utf8};
 }
-function curveDomain(curve:Curve):[number,number] {return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
 function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Native endpoint comparison arithmetic must be finite');return value}
 type LocalEdge={id:string;curve:Curve;vertexIds:[string,string];pcurve:PCurve};
 type LocalUse={id:string;edgeId:string;vertexIds:[string,string];sense:Sense;interval:[number,number];pcurveId:string};

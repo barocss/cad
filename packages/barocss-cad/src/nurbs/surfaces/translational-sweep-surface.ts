@@ -1,3 +1,4 @@
+import { type EvaluatedD1State as D1State } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
@@ -19,7 +20,7 @@ export class TranslationalSweepError extends KernelError {
   }
 }
 export interface TranslationalSweepOptions { surfaceId: string; maximumObservations: number }
-type D1State<T> = { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string; nativeErrorName: string };
+
 export interface TranslationalSweepObservation {
   u: number; v: number; profilePoint: Point; railPoint: Point; expectedPoint: Point; actualPoint: Point; difference: number;
   profileD1: D1State<CurveD1Result>; railD1: D1State<CurveD1Result>; surfaceD1: D1State<SurfaceD1Result>;

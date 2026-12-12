@@ -1,3 +1,4 @@
+import { isDeepSame as same } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
@@ -56,7 +57,7 @@ function record(value:unknown,keys:string[],code:CurveReversalDiagnosticCode):Re
   requireValue(Object.keys(data).length===keys.length&&keys.every(key=>Object.hasOwn(data,key)),code,'exact fields required: '+keys.join(','));return data;
 }
 function id(value:unknown):string {requireValue(typeof value==='string'&&value.length<=48&&/^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),CurveReversalDiagnosticCode.IDENTITY,'ASCII Curve ID1..48 required');return value;}
-function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>same(x,b[i]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(k=>Object.hasOwn(y,k)&&same(x[k],y[k]));}return Object.is(a,b);}
+
 
 function native<T>(operation:()=>T,detail:string,code:CurveReversalDiagnosticCode=CurveReversalDiagnosticCode.NATIVE):T {
   try{return operation();}catch(error){if(error instanceof CurveReversalError)throw error;throw new CurveReversalError(code,detail+': '+(error instanceof Error?error.message:'native operation refused'));}

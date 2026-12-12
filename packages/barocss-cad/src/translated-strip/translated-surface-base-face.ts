@@ -1,3 +1,4 @@
+import { curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
 import { buildCompatibleRuledSurface } from '../nurbs/surfaces/compatible-ruled-surface.js';
@@ -36,7 +37,7 @@ type Boundary={edgeId:string;role:Role;kind:'natural-boundary'|'base-line';spans
 type Embedding={schema:'barocss-exact-translated-surface-base-face';version:0;authority:'exact-original-translation-and-stored-ruled-coefficients';lowerSourceId:string;upperSourceId:string;surfaceId:string;worldModelId:string;faceId:string;loopId:string;edgeIds:string[];worldCurveIds:string[];pcurveIds:string[];orientation:'reverse';nativeDomains:{u:[number,number];v:[number,number]};h:SectionFraction;minimumXDerivative:SectionFraction;normalZAbsoluteLowerBound:SectionFraction;gramDeterminantLowerBound:SectionFraction;orientedNormalZSign:-1;regularity:'per-smooth-patch-and-one-sided-endpoints-no-global-c1';closedDiskCertified:true;exactWorldSurfaceAgreement:true;wholeCoefficientModelGap:Bound};
 type Correspondence={wallBoundaries:{wallFaceId:string;wallEdgeId:string;baseFaceId:string;baseEdgeId:string;curveId:string;wallSense:'forward'|'reverse';baseSense:'forward'|'reverse';sameSourceQualifiedCurveGeometry:true;oppositeUseSenses:true;generatedEdgeIdsDiffer:true;sharedSewnEdge:false}[];baseLines:{side:'left'|'right';curveId:string;curve:Curve;convention:'lower-to-upper-unit-weight-domain-0-1';sharedSewnEdge:false}[]};
 type Proof={translation:Translation;surfaceMapping:SurfaceMapping;boundaries:Boundary[];faceEmbedding:Embedding;correspondence:Correspondence};
-type D1<T>={status:'evaluated';value:T}|{status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation={edgeId:string;edgeIndex:number;index:number;parameter:number;world:{d0:Point;d1:D1<CurveD1Result>};pcurve:{d0:Point;d1:D1<CurveD1Result>};surface:{d0:Point;d1:D1<SurfaceD1Result>};chain:Point|null;residuals:{pointGapMM:number;worldD0D1PointGapMM:number|null;uvD0D1PointGap:number|null;surfaceD0D1PointGapMM:number|null;relativeChainGap:number|null}};
 export interface TranslatedSurfaceBaseFaceReport {
   schema:'barocss-translated-surface-base-face';version:0;evaluationId:string;lowerSourceId:string;upperSourceId:string;lowerSurfaceId:string;upperSurfaceId:string;surfaceId:string;faceId:string;baseLeftCurveId:string;baseRightCurveId:string;orientation:'reverse';h:SectionFraction;
@@ -75,7 +76,7 @@ function snapshot(input:unknown,owned=false):unknown {
 }
 function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,i)=>same(value,b[i]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(key=>Object.hasOwn(y,key)&&same(x[key],y[key]))}return Object.is(a,b)}
 function contexts(input:unknown):Set<string>{const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
-function domain(curve:Curve):[number,number]{return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Finite native comparison arithmetic required');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((value,i)=>finite(value-b[i]))))}
 

@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateSectionExactSurfaceBinding } from '../features/section-exact-surface-binding.js';
 import type { SectionExactSurfaceBindingResult } from '../features/section-exact-surface-binding.js';
 import { compileCadModel } from '../model-compiler.js';
@@ -34,8 +35,7 @@ type Use={id:string;edgeId:string;vertexIds:[string,string];
 type Loop={id:string;uses:[Use,Use,Use,Use]};
 type Face={id:string;sourceId:string;surfaceId:string;outerLoopId:string;
   orientation:'forward'|'reverse'};
-type D1<T>={status:'evaluated';value:T}|
-  {status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation={edgeId:string;edgeIndex:number;index:number;parameter:number;
   world:{d0:Point;d1:D1<CurveD1Result>};
   pcurve:{d0:Point;d1:D1<CurveD1Result>};
@@ -77,16 +77,10 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<ExactSurfaceBandTrimDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new ExactSurfaceBandTrimError(code, detail); }, wrap: (code, detail, cause) => { throw new ExactSurfaceBandTrimError(code, detail, cause); }, isRefusal: e => e instanceof ExactSurfaceBandTrimError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
 
 
-function domain(curve:Curve):[number,number]{return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
+
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
 /** Measure exact native JSON size, including its final newline and original negative zero. */

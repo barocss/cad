@@ -75,17 +75,83 @@ function inside(p: XY, ring: readonly XY[]): boolean {
   return c;
 }
 
+interface FullCircleRim {
+  readonly cx: number;
+  readonly cy: number;
+  readonly r: number;
+}
+
+function fullCircleRimOf(segments: readonly ProfileSegment[]): FullCircleRim | null {
+  if (segments.length === 0) return null;
+  let cx = 0, cy = 0, r = 0, totalSweep = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (s.kind !== 'arc') return null;
+    if (i === 0) {
+      cx = s.center[0];
+      cy = s.center[1];
+      r = s.radius;
+    } else if (Math.hypot(s.center[0] - cx, s.center[1] - cy) > 1e-9 * Math.max(1, r) || Math.abs(s.radius - r) > 1e-9 * Math.max(1, r)) {
+      return null;
+    }
+    totalSweep += Math.abs(s.sweep);
+  }
+  return Math.abs(totalSweep - 2 * Math.PI) <= 1e-6 ? { cx, cy, r } : null;
+}
+
+function axisAlignedRectOf(segments: readonly ProfileSegment[], bounds: { readonly min: XY; readonly max: XY }): boolean {
+  if (segments.length !== 4) return false;
+  const tol = 1e-9 * Math.max(1, bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]);
+  for (let i = 0; i < 4; i++) {
+    const s = segments[i];
+    if (s.kind !== 'line') return false;
+    const dx = Math.abs(s.end[0] - s.start[0]);
+    const dy = Math.abs(s.end[1] - s.start[1]);
+    if (dx > tol && dy > tol) return false;
+  }
+  return true;
+}
+
 export function extrudeProfileWithHoles(input: ProfileWithHolesInput): Brep {
   const id = input.id ?? 'profile', z0 = input.from ?? 0, z1 = z0 + input.height;
   if (!(input.height > 0) || !Number.isFinite(z1)) fail('A positive finite height is required');
   const budget = { maximumSegments: 1024 }, outerLoop = buildProfileLoop(input.outer, budget), outer = atLeastTwo(outerLoop.segments);
-  const holeLoops = (input.holes ?? []).map(h => atLeastTwo(buildProfileLoop(h, budget).segments));
-  // Holes strictly inside the outer boundary and pairwise disjoint (sampled; arcs at 30°).
-  const outerRing = samples(outer), holeRings = holeLoops.map(samples);
-  holeRings.forEach((ring, i) => {
-    if (!ring.every(p => inside(p, outerRing))) fail(`Hole ${i} is not strictly inside the outer boundary`);
-    holeRings.forEach((other, j) => { if (j !== i && (ring.some(p => inside(p, other)) || other.some(p => inside(p, ring)))) fail(`Holes ${i} and ${j} overlap`); });
-  });
+  const builtHoles = (input.holes ?? []).map(h => buildProfileLoop(h, budget));
+  const holeLoops = builtHoles.map(hl => atLeastTwo(hl.segments));
+  // Holes strictly inside the outer boundary and pairwise disjoint.
+  // Fast analytic bounding-box & full-circle rim checks avoid O(H^2 * samples^2) point-in-polygon work on multi-hole plates.
+  const outerIsRect = axisAlignedRectOf(outerLoop.segments, outerLoop.bounds);
+  const outerBounds = outerLoop.bounds;
+  const outerRing = outerIsRect ? null : samples(outer);
+  const holeCircles = builtHoles.map(hl => fullCircleRimOf(hl.segments));
+  const holeRings: (XY[] | null)[] = new Array(holeLoops.length).fill(null);
+  const ringOfHole = (idx: number): XY[] => (holeRings[idx] ??= samples(holeLoops[idx]));
+
+  for (let i = 0; i < builtHoles.length; i++) {
+    const hb = builtHoles[i].bounds;
+    const hc = holeCircles[i];
+    if (outerIsRect) {
+      if (!(hb.min[0] > outerBounds.min[0] && hb.max[0] < outerBounds.max[0] && hb.min[1] > outerBounds.min[1] && hb.max[1] < outerBounds.max[1])) {
+        fail(`Hole ${i} is not strictly inside the outer boundary`);
+      }
+    } else {
+      if (hb.min[0] <= outerBounds.min[0] || hb.max[0] >= outerBounds.max[0] || hb.min[1] <= outerBounds.min[1] || hb.max[1] >= outerBounds.max[1]) {
+        fail(`Hole ${i} is not strictly inside the outer boundary`);
+      }
+      if (!ringOfHole(i).every(p => inside(p, outerRing!))) fail(`Hole ${i} is not strictly inside the outer boundary`);
+    }
+    for (let j = i + 1; j < builtHoles.length; j++) {
+      const ob = builtHoles[j].bounds;
+      if (hb.max[0] < ob.min[0] || ob.max[0] < hb.min[0] || hb.max[1] < ob.min[1] || ob.max[1] < hb.min[1]) continue;
+      const oc = holeCircles[j];
+      if (hc && oc) {
+        if (Math.hypot(hc.cx - oc.cx, hc.cy - oc.cy) <= hc.r + oc.r) fail(`Holes ${i} and ${j} overlap`);
+        continue;
+      }
+      const ri = ringOfHole(i), rj = ringOfHole(j);
+      if (ri.some(p => inside(p, rj)) || rj.some(p => inside(p, ri))) fail(`Holes ${i} and ${j} overlap`);
+    }
+  }
 
   const ed = new BrepEditor(id + '_'), at = (xy: XY, z = z0): Point => [xy[0], xy[1], z];
   // 1. Lamina: struts along the outer loop, closed by mef. The kept loop runs counter-clockwise.

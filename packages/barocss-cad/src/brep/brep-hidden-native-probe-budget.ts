@@ -17,23 +17,26 @@ export function maximumNativeProbeQueries(sampleCount: number): number | undefin
   const maximum = 31 * sampleCount - 30;
   return Number.isSafeInteger(maximum) ? maximum : undefined;
 }
+function assertProbeInvariant(condition: unknown, detail: string): asserts condition {
+  if (!condition) throw new NativeProbeInvariantError(detail);
+}
+
 export function createNativeProbeBudget() {
   let usedWork = 0, reservedWork = 0, usedQueries = 0, reservedQueries = 0, activeLeases = 0;
-  function invariant(condition: unknown, detail: string): asserts condition { if (!condition) throw new NativeProbeInvariantError(detail); }
   return {
     snapshot(): NativeProbeBudgetSnapshot { return Object.freeze({ usedWork, reservedWork, usedQueries, reservedQueries, activeLeases }); },
     canPrepare(work: number): boolean {
-      invariant(activeLeases === 0, 'Optional metadata preflight during active visibility.');
+      assertProbeInvariant(activeLeases === 0, 'Optional metadata preflight during active visibility.');
       return Number.isSafeInteger(work) && work >= 0 && work <= NATIVE_PROBE_OPTIONAL_LIMITS.work - usedWork - reservedWork;
     },
     chargePreparation(work: number): void {
-      invariant(Number.isSafeInteger(work) && work >= 0, 'Invalid optional preparation accounting.');
-      invariant(activeLeases === 0, 'Native geometry preparation during an active visibility lease.');
+      assertProbeInvariant(Number.isSafeInteger(work) && work >= 0, 'Invalid optional preparation accounting.');
+      assertProbeInvariant(activeLeases === 0, 'Native geometry preparation during an active visibility lease.');
       if (work > NATIVE_PROBE_OPTIONAL_LIMITS.work - usedWork - reservedWork) throw new NativeProbePreparationCapacity('Optional native preparation allowance unavailable.');
       usedWork += work;
     },
     reserveVisibility(sampleCount: number): NativeProbeQueryLease | undefined {
-      invariant(activeLeases === 0, 'Nested native visibility leases.');
+      assertProbeInvariant(activeLeases === 0, 'Nested native visibility leases.');
       const maximum = maximumNativeProbeQueries(sampleCount); if (maximum === undefined) return;
       const work = maximum * NATIVE_PROBE_OPTIONAL_LIMITS.queryWork;
       if (!Number.isSafeInteger(work) || work > NATIVE_PROBE_OPTIONAL_LIMITS.work - usedWork - reservedWork
@@ -43,12 +46,12 @@ export function createNativeProbeBudget() {
       return {
         maximumQueries: maximum,
         consume(): void {
-          invariant(!complete && remaining > 0 && activeLeases === 1, 'Native probe exceeded/used an inactive whole-candidate reservation.');
+          assertProbeInvariant(!complete && remaining > 0 && activeLeases === 1, 'Native probe exceeded/used an inactive whole-candidate reservation.');
           remaining--; reservedQueries--; usedQueries++;
           reservedWork -= NATIVE_PROBE_OPTIONAL_LIMITS.queryWork; usedWork += NATIVE_PROBE_OPTIONAL_LIMITS.queryWork;
         },
         finish(): void {
-          invariant(!complete && activeLeases === 1, 'Native visibility lease finished twice or lost its owner.');
+          assertProbeInvariant(!complete && activeLeases === 1, 'Native visibility lease finished twice or lost its owner.');
           reservedWork -= remaining * NATIVE_PROBE_OPTIONAL_LIMITS.queryWork; reservedQueries -= remaining;
           remaining = 0; complete = true; activeLeases--;
         },

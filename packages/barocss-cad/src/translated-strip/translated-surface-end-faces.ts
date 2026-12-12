@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
 import { validatePairedSectionPlaneCap } from '../paired/paired-section-plane-cap.js';
@@ -40,7 +41,7 @@ type BoundaryProof = {faceId:string;edgeId:string;curveId:string;pcurveId:string
 type Embedding = {schema:'barocss-exact-translated-surface-end-face';version:0;authority:'exact-stored-coefficients-translated-original-surface-and-oriented-loop';role:Role;faceId:string;surfaceId:string;worldModelId:string;loopId:string;edgeIds:string[];curveIds:string[];pcurveIds:string[];nativeDomains:{u:[number,number];v:[number,number]};orientation:'forward'|'reverse';height:SectionFraction;zDerivative:SectionFraction;normalXAbsoluteLowerBound:SectionFraction;gramDeterminantLowerBound:SectionFraction;orientedNormalXSign:-1|1;wholeCoefficientModelGap:Bound;closedDiskCertified:true;exactWorldSurfaceAgreement:true};
 type Correspondence = {borrowed:{faceId:string;edgeId:string;curveId:string;parent:'lowerWall'|'upperWall'|'cap';parentSourceId:string;parentSurfaceId:string;parentFaceId:string;parentEdgeId:string;parentUseId:string;useId:string;parentSense:'forward'|'reverse';sense:'forward'|'reverse';exactCurveGeometry:true;oppositeUse:true;sharedSewnBRepEdge:false}[];baseLines:{role:'left'|'right';curveId:string;curve:Curve;direction:'lower-to-upper';parameterDomain:[0,1];sharedSewnBRepEdge:false}[]};
 type Proof = {translation:Translation;supports:SupportProof[];boundaries:BoundaryProof[];faceEmbeddings:Embedding[];correspondence:Correspondence};
-type D1<T>={status:'evaluated';value:T}|{status:'native-refused';reason:string;nativeErrorName:string};
+
 type Observation={faceId:string;faceIndex:number;edgeId:string;edgeIndex:number;index:number;parameter:number;world:{d0:Point;d1:D1<CurveD1Result>};pcurve:{d0:Point;d1:D1<CurveD1Result>};surface:{d0:Point;d1:D1<SurfaceD1Result>};chain:Point|null;residuals:{pointGapMM:number;worldD0D1PointGapMM:number|null;uvD0D1PointGap:number|null;surfaceD0D1PointGapMM:number|null;relativeChainGap:number|null}};
 export interface TranslatedSurfaceEndFacesReport {
   schema:'barocss-translated-surface-end-faces';version:0;evaluationId:string;height:SectionFraction;surfaceCount:2;faceCount:2;edgeCount:8;useCount:8;vertexCount:8;uniqueWorldCurveCount:8;worldObjectCount:10;maximumWholeModelGapMM:0;maximumObservedPointGapMM:number;maximumObservedRelativeChainGap:number;
@@ -63,16 +64,10 @@ function id(input: unknown): string { check(typeof input === 'string' && input.l
 const OWN: OwnSnapshotSpec<TranslatedSurfaceEndFacesDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new TranslatedSurfaceEndFacesError(code, detail); }, wrap: (code, detail, cause) => { throw new TranslatedSurfaceEndFacesError(code, detail, cause); }, isRefusal: e => e instanceof TranslatedSurfaceEndFacesError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-function contexts(input: unknown): Set<string> {
-  const result = new Set<string>(); const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') result.add(value); return; }
-    if (Array.isArray(value)) { value.forEach(item => visit(item, key)); return; }
-    if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field);
-  }; visit(input); return result;
-}
 
 
-function domain(curve:Curve):[number,number]{return [curve.knots[curve.degree],curve.knots[curve.controlPoints.length]]}
+
+
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
 

@@ -1183,14 +1183,8 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
   };
   // Surfaces of revolution (cones, spheres, tori) meeting a plane square to their axis or through it,
   // a sphere meeting any plane, and coaxial ones meeting each other: exact circles, lines and arcs.
-  /** Whether the meridian point (ρ, h) is at an end of a patch's profile. */
-  function atProfileEdge(R: Revolution, rho: number, h: number): boolean {
-    if (!R.patch) return false;
-    const pr = R.profile, P = R.patch;
-    if (pr.kind === 'line') { const L = Math.hypot(pr.q[0] - pr.p[0], pr.q[1] - pr.p[1]), s = ((rho - pr.p[0]) * (pr.q[0] - pr.p[0]) + (h - pr.p[1]) * (pr.q[1] - pr.p[1])) / (L * L); return Math.abs(s - P.s0) * L <= curveSnapTol || Math.abs(s - P.s1) * L <= curveSnapTol; }
-    const a = Math.atan2(h - pr.c[1], rho - pr.c[0]), near = (x: number) => Math.abs(((a - x) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) * pr.r <= curveSnapTol;
-    return near(P.s0) || near(P.s1);
-  }
+  const atProfileEdge = (R: Revolution, rho: number, h: number): boolean =>
+    isAtRevolutionProfileEdge(R, rho, h, curveSnapTol);
   function revolutionCuts(): boolean {
     const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
     // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
@@ -4418,4 +4412,18 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
 /** Build analytic/NURBS face descriptors and 2D trimmed parameter regions for every face of a B-rep. */
 export function buildAnalyticFaces(brep: Brep, tol: number): GFace[] {
   return facesOf(brep, 0, tol);
+}
+
+/** Whether the meridian point (ρ, h) lies at an end of a revolution patch's profile. */
+function isAtRevolutionProfileEdge(R: Revolution, rho: number, h: number, curveSnapTol: number): boolean {
+  if (!R.patch) return false;
+  const pr = R.profile, P = R.patch;
+  if (pr.kind === 'line') {
+    const L = Math.hypot(pr.q[0] - pr.p[0], pr.q[1] - pr.p[1]);
+    const s = ((rho - pr.p[0]) * (pr.q[0] - pr.p[0]) + (h - pr.p[1]) * (pr.q[1] - pr.p[1])) / (L * L);
+    return Math.abs(s - P.s0) * L <= curveSnapTol || Math.abs(s - P.s1) * L <= curveSnapTol;
+  }
+  const a = Math.atan2(h - pr.c[1], rho - pr.c[0]);
+  const near = (x: number) => Math.abs(((a - x) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) * pr.r <= curveSnapTol;
+  return near(P.s0) || near(P.s1);
 }

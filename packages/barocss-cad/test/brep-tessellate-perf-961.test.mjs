@@ -143,7 +143,8 @@ test('curved, filleted, helical, ruled-loft and trimmed-cylinder B-reps remain w
     ],
   });
   const loftStats = analyzeClosedMesh(tessellateBrep(loft.brep ?? loft, { segmentsPerQuarter: 12 }));
-  assert.ok(loftStats.volume > 15900 && loftStats.volume < 16300, `unexpected loft volume ${loftStats.volume}`);
+  const exactLoftVol = loft.mass(1).volume;
+  assert.ok(Math.abs(loftStats.volume - exactLoftVol) / exactLoftVol < 0.005, `unexpected loft volume ${loftStats.volume} vs exact ${exactLoftVol}`);
   assert.deepEqual(loftStats.bounds.map(v => +v.toFixed(4)), [-15, -15, 0, 15, 15, 40]);
 
   // 5. Cross-drilled cylinder (exercises cylinderTriangles flat 2-slot adjacency + LEPP bisection)

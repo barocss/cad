@@ -1044,12 +1044,18 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
       unit: 'mm',
       recoveryHint: `Enter Wall less than ${limit} mm to keep the selected face open.`,
     });
-  const prismaticBrep = tryPrismaticBrepShell(body, t, open, at, fail);
-  if (prismaticBrep) return { solid: { kind: 'brep', brep: prismaticBrep } };
+  if (body.faces.length > 64) {
+    const prismaticBrep = tryPrismaticBrepShell(body, t, open, at, fail);
+    if (prismaticBrep) return { solid: { kind: 'brep', brep: prismaticBrep } };
+  }
   const draftedBrep = tryDraftedBrepShell(body, t, open, at);
   if (draftedBrep) return { solid: { kind: 'brep', brep: draftedBrep } };
   try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
   catch (cause) {
+    if (cause instanceof BrepError && !/\[WALL_NEAR_RADIUS\]/.test(cause.message)) {
+      const prismaticFallback = tryPrismaticBrepShell(body, t, open, at, fail);
+      if (prismaticFallback) return { solid: { kind: 'brep', brep: prismaticFallback } };
+    }
     // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
     // faces trimmed planes and cylinders too, offset exactly, where the opening leaves no sharp edge (R11.2c-1, D112).
     if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message) && smoothOffsetBody(body, new Set(open))) {

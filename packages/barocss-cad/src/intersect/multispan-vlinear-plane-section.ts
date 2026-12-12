@@ -1,3 +1,4 @@
+import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { compileCadModel } from '../model-compiler.js';
 import { compileCurveSource } from '../nurbs/curves/curve-source.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
@@ -35,7 +36,7 @@ type SectionProof = {
   lipschitz: { surfaceU: Bound; surfaceV: Bound; planeU: Bound; planeV: Bound };
   bounds: { worldCartesian: Bound; surfaceU: Bound; surfaceV: Bound; planeU: Bound; planeV: Bound; worldToSurface: Bound; worldToPlane: Bound };
 };
-type D1State<T> = { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string; nativeErrorName: string };
+
 type Observation = {
   index: number; parameter: number;
   world: { d0: Point; d1: D1State<CurveD1Result> }; surfacePcurve: { d0: Point; d1: D1State<CurveD1Result> }; planePcurve: { d0: Point; d1: D1State<CurveD1Result> };

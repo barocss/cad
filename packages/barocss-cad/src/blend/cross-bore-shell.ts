@@ -110,16 +110,11 @@ export function crossBoreShell(stock: Brep, groups: readonly LogicalFaceGroup[],
   const end = topOpen ? top : top - walls.get(topCap.name)!;
 
   // The two transverse/oblique intersection loops must stay distinct and clear of both end planes.
-  function requireClearance(a: string, bName: string, clearance: number): void {
-    if (clearance > tol) return;
-    throw new BrepError('INPUT', `[WALL_TOO_THIN] Offsets of "${a}" and "${bName}" meet or cross at the cross-bore trim.`,
-      undefined, undefined, { diagnosticCode: 'WALL_TOO_THIN', entityIds: [a, bName], measured: clearance, limit: 0, unit: 'mm' });
-  }
-  requireClearance(barrel.name, bore.name, radius - Math.abs(boreOffset) - enlarged);
+  requireCrossBoreClearance(barrel.name, bore.name, radius - Math.abs(boreOffset) - enlarged, tol);
   const innerExtent = obliqueAxialHalfExtent(radius, enlarged, boreOffset, absC, s);
-  requireClearance(bottomCap.name, bore.name, -innerExtent - start);
-  requireClearance(topCap.name, bore.name, end - innerExtent);
-  if (!bottomOpen && !topOpen) requireClearance(bottomCap.name, topCap.name, end - start);
+  requireCrossBoreClearance(bottomCap.name, bore.name, -innerExtent - start, tol);
+  requireCrossBoreClearance(topCap.name, bore.name, end - innerExtent, tol);
+  if (!bottomOpen && !topOpen) requireCrossBoreClearance(bottomCap.name, topCap.name, end - start, tol);
 
   // Extend the cavity past any open cap and the bore tool past the barrel. The source trims cut open rims.
   const margin = barrel.g.r + innerExtent;
@@ -134,4 +129,10 @@ export function crossBoreShell(stock: Brep, groups: readonly LogicalFaceGroup[],
     return withCavities(stock, cavity, { family: 'shell', id });
   }
   return booleanAnalytic(stock, cavity, 'difference', { id });
+}
+
+function requireCrossBoreClearance(a: string, bName: string, clearance: number, tol: number): void {
+  if (clearance > tol) return;
+  throw new BrepError('INPUT', `[WALL_TOO_THIN] Offsets of "${a}" and "${bName}" meet or cross at the cross-bore trim.`,
+    undefined, undefined, { diagnosticCode: 'WALL_TOO_THIN', entityIds: [a, bName], measured: clearance, limit: 0, unit: 'mm' });
 }
