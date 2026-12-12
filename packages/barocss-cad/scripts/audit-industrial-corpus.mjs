@@ -16,7 +16,7 @@
  *   4. 6-Process Manufacturing DFM & Quote (`@barocss/cad-cae/dfm`: `analyzeDfm`)
  *
  * Usage:
- *   node packages/barocss-cad/scripts/audit-industrial-corpus.mjs [--json] [--category cnc|turned|sheet|frames|assemblies] [--part <id>]
+ *   node packages/barocss-cad/scripts/audit-industrial-corpus.mjs [--json] [--external] [--category cnc|turned|sheet|frames|assemblies] [--part <id>]
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -42,15 +42,17 @@ const VOLUME_PARITY_TOL = 0.01; // 1.0% max relative volume drift across STEP AP
 
 function parseArgs(argv) {
   let json = false;
+  let external = false;
   let category = null;
   let partId = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--json') json = true;
+    else if (arg === '--external') external = true;
     else if (arg === '--category' && argv[i + 1]) category = argv[++i];
     else if (arg === '--part' && argv[i + 1]) partId = argv[++i];
   }
-  return { json, category, partId };
+  return { json, external, category, partId };
 }
 
 function createWorkspaceResolverPlugin() {
@@ -1732,10 +1734,377 @@ function runPartPipeline(spec, sdk) {
   return { id: spec.id, name: spec.name, category: spec.category, bodyCount: built.breps.length, stages, totalMs };
 }
 
+const EXTERNAL_DIALECTS_DIR = resolve(HERE, '../test/fixtures/external-dialects');
+
+const EXTERNAL_DIALECT_SPECS = Object.freeze([
+  Object.freeze({
+    id: 'ext-01-solidworks-inch',
+    file: '01-solidworks-ap214-imperial-inch-block.stp',
+    format: 'STEP AP214',
+    dialect: 'SolidWorks Imperial INCH + DEGREE header',
+    kind: 'step-inch',
+    expectedVolumeMm3: 2.0 * 1.0 * 0.5 * 25.4 ** 3,
+  }),
+  Object.freeze({
+    id: 'ext-02-parasolid-compound-nurbs',
+    file: '02-parasolid-compound-rational-bspline-prism.stp',
+    format: 'STEP AP214',
+    dialect: 'Parasolid compound RATIONAL_B_SPLINE_SURFACE',
+    kind: 'step-compound-nurbs',
+    expectedVolumeMm3: 40 * 30 * 20,
+  }),
+  Object.freeze({
+    id: 'ext-03-onshape-mapped-subasm',
+    file: '03-onshape-ap242-mapped-subassembly.stp',
+    format: 'STEP AP242',
+    dialect: 'Onshape MAPPED_ITEM + REPRESENTATION_MAP subassembly',
+    kind: 'step-mapped-assembly',
+    minBodies: 2,
+  }),
+  Object.freeze({
+    id: 'ext-04-mcmaster-open-sheet',
+    file: '04-mcmaster-open-sheet-gbsr.stp',
+    format: 'STEP AP214',
+    dialect: 'McMaster open GBSR SHELL_BASED_SURFACE_MODEL',
+    kind: 'step-open-sheet',
+    expectedFaces: 1,
+  }),
+  Object.freeze({
+    id: 'ext-05-solidworks-nauo-fallback',
+    file: '05-solidworks-nauo-serial-fallback.stp',
+    format: 'STEP AP214',
+    dialect: 'SolidWorks NAUO numeric serial fallback (#30948)',
+    kind: 'step-nauo-fallback',
+    expectedName: 'Motor_Mounting_Bracket',
+  }),
+  Object.freeze({
+    id: 'ext-06-fusion360-far-origin-bore',
+    file: '06-fusion360-far-origin-revolved-bore.stp',
+    format: 'STEP AP214',
+    dialect: 'Fusion 360 far-origin revolved bore (#30052)',
+    kind: 'step-solid',
+    expectedVolumeMm3: Math.PI * (20 * 20 - 8 * 8) * 25,
+  }),
+  Object.freeze({
+    id: 'ext-07-freecad-occt-cylinder',
+    file: '07-freecad-occt-ap214-cylinder.stp',
+    format: 'STEP AP214',
+    dialect: 'FreeCAD / OCCT analytic CYLINDRICAL_SURFACE + SEAM_CURVE',
+    kind: 'step-solid',
+    expectedVolumeMm3: Math.PI * 15 * 15 * 40,
+  }),
+  Object.freeze({
+    id: 'ext-08-siemens-nx-ap242-pmi',
+    file: '08-siemens-nx-ap242-semantic-pmi.stp',
+    format: 'STEP AP242',
+    dialect: 'Siemens NX AP242 flatness + semantic GD&T PMI',
+    kind: 'step-ap242-pmi',
+    expectedVolumeMm3: 60 * 40 * 15,
+  }),
+  Object.freeze({
+    id: 'ext-09-catia-comments-nbsp',
+    file: '09-catia-v5-comments-nbsp-multiline.stp',
+    format: 'STEP AP203',
+    dialect: 'CATIA V5 block comments + NBSP + multiline wrap',
+    kind: 'step-solid',
+    expectedVolumeMm3: 50 * 30 * 20,
+  }),
+  Object.freeze({
+    id: 'ext-10-kicad-pcb-standoff',
+    file: '10-kicad-ap214-pcb-board-standoff.stp',
+    format: 'STEP AP214',
+    dialect: 'KiCad multi-solid PCB + cylindrical standoff',
+    kind: 'step-multi-solid',
+    minBodies: 2,
+    expectedVolumeMm3: 60 * 40 * 1.6 + Math.PI * 3 * 3 * 10,
+  }),
+  Object.freeze({
+    id: 'ext-11-autocad-lwpolyline-bulges',
+    file: '11-autocad-lwpolyline-bulges.dxf',
+    format: 'DXF R2010',
+    dialect: 'AutoCAD closed LWPOLYLINE with group-42 bulges',
+    kind: 'dxf-bulge',
+  }),
+  Object.freeze({
+    id: 'ext-12-librecad-ellipse-arcs',
+    file: '12-librecad-ellipse-and-arcs.dxf',
+    format: 'DXF R2010',
+    dialect: 'LibreCAD full/partial ELLIPSE + CIRCLE + ARC',
+    kind: 'dxf-ellipse',
+  }),
+  Object.freeze({
+    id: 'ext-13-autocad-cubic-spline',
+    file: '13-autocad-cubic-spline-contour.dxf',
+    format: 'DXF R2010',
+    dialect: 'AutoCAD / Fusion degree-3 clamped SPLINE',
+    kind: 'dxf-spline',
+  }),
+  Object.freeze({
+    id: 'ext-14-draftsight-nested-insert',
+    file: '14-draftsight-nested-block-insert-xform.dxf',
+    format: 'DXF R2010',
+    dialect: 'DraftSight nested BLOCK/INSERT rotation + scale + offset',
+    kind: 'dxf-nested-insert',
+  }),
+  Object.freeze({
+    id: 'ext-15-catia-iges53-trimmed-144',
+    file: '15-catia-iges53-trimmed-surface-144.igs',
+    format: 'IGES 5.3',
+    dialect: 'CATIA IGES 5.3 Type 144/142 trimmed surface + hole',
+    kind: 'iges-trimmed-144',
+  }),
+]);
+
+function runSingleExternalDialect(spec, sdk) {
+  const { cad } = sdk;
+  const {
+    BarocssError,
+    brepMassProperties,
+    checkBrep,
+    dxfToSketchCurves,
+    importGeneralIGES,
+    importIGES,
+    importStepAssembly,
+    importStepWithReport,
+    inspectStepNamedCoordinateSystems,
+    kernelDiagnosticOf,
+    parseDxf,
+  } = cad;
+
+  const t0 = performance.now();
+  const fullPath = join(EXTERNAL_DIALECTS_DIR, spec.file);
+  const content = readFileSync(fullPath, 'utf8');
+  let detail = '';
+
+  try {
+    if (spec.kind === 'step-inch') {
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      const ucs = inspectStepNamedCoordinateSystems(content);
+      if (Math.abs(ucs.unitScaleToMM - 25.4) > 1e-6) {
+        throw new Error(`Expected unitScaleToMM=25.4, got ${ucs.unitScaleToMM}`);
+      }
+      const volMm3 = brepMassProperties(brep, 1).volume * ucs.unitScaleToMM ** 3;
+      const relErr = Math.abs(volMm3 - spec.expectedVolumeMm3) / spec.expectedVolumeMm3;
+      if (relErr > 0.005) throw new Error(`Imperial volume drift ${(relErr * 100).toFixed(3)}% (got ${volMm3.toFixed(2)})`);
+      detail = `faces=${brep.faces.length}, unitScale=${ucs.unitScaleToMM}mm/in, vol=${volMm3.toFixed(1)}mm3`;
+    } else if (spec.kind === 'step-compound-nurbs') {
+      if (!content.includes('RATIONAL_B_SPLINE_SURFACE') || !content.includes('BOUNDED_SURFACE()')) {
+        throw new Error('Fixture missing Parasolid compound RATIONAL_B_SPLINE_SURFACE');
+      }
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      const vol = brepMassProperties(brep, 1).volume;
+      const relErr = Math.abs(vol - spec.expectedVolumeMm3) / spec.expectedVolumeMm3;
+      if (relErr > 0.005) throw new Error(`Compound NURBS volume drift ${(relErr * 100).toFixed(3)}% (got ${vol.toFixed(2)})`);
+      detail = `faces=${brep.faces.length}, vol=${vol.toFixed(1)}mm3`;
+    } else if (spec.kind === 'step-mapped-assembly') {
+      if (!content.includes('MAPPED_ITEM') || !content.includes('REPRESENTATION_MAP')) {
+        throw new Error('Fixture missing MAPPED_ITEM / REPRESENTATION_MAP');
+      }
+      const asm = importStepAssembly(content);
+      const allOccs = asm.definitions.flatMap((d) => d.occurrences);
+      if (allOccs.length < spec.minBodies) {
+        throw new Error(`Expected >= ${spec.minBodies} assembly occurrences, got ${allOccs.length}`);
+      }
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      if (brep.bodies.length < spec.minBodies) {
+        throw new Error(`Expected >= ${spec.minBodies} bodies, got ${brep.bodies.length}`);
+      }
+      detail = `occurrences=${allOccs.length}, bodies=${brep.bodies.length}, faces=${brep.faces.length}`;
+    } else if (spec.kind === 'step-open-sheet') {
+      if (!content.includes('GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION') || !content.includes('OPEN_SHELL')) {
+        throw new Error('Fixture missing GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION / OPEN_SHELL');
+      }
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      if (brep.faces.length !== spec.expectedFaces) {
+        throw new Error(`Expected ${spec.expectedFaces} open sheet face, got ${brep.faces.length}`);
+      }
+      if (!brep.shells.length || brep.shells[0].closed !== false) {
+        throw new Error('Expected open shell (closed=false)');
+      }
+      detail = `openShells=${brep.shells.length}, faces=${brep.faces.length}`;
+    } else if (spec.kind === 'step-nauo-fallback') {
+      const asm = importStepAssembly(content);
+      const names = asm.definitions.flatMap((d) => d.occurrences).map((o) => o.name);
+      if (!names.includes(spec.expectedName)) {
+        throw new Error(`Expected NAUO fallback name "${spec.expectedName}", got [${names.join(', ')}]`);
+      }
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      detail = `resolvedNames=[${names.join(', ')}], faces=${brep.faces.length}`;
+    } else if (spec.kind === 'step-solid' || spec.kind === 'step-multi-solid') {
+      const { brep } = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      if (spec.minBodies && brep.bodies.length < spec.minBodies) {
+        throw new Error(`Expected >= ${spec.minBodies} bodies, got ${brep.bodies.length}`);
+      }
+      const vol = brepMassProperties(brep, 1).volume;
+      const relErr = Math.abs(vol - spec.expectedVolumeMm3) / spec.expectedVolumeMm3;
+      if (relErr > 0.005) throw new Error(`Volume drift ${(relErr * 100).toFixed(3)}% (got ${vol.toFixed(2)}, expected ${spec.expectedVolumeMm3.toFixed(2)})`);
+      detail = `bodies=${brep.bodies.length}, faces=${brep.faces.length}, vol=${vol.toFixed(1)}mm3`;
+    } else if (spec.kind === 'step-ap242-pmi') {
+      const res = importStepWithReport(content, { id: spec.id });
+      const check = checkBrep(res.brep, { strict: true });
+      if (!check.valid) throw new Error(`checkBrep strict failed: ${JSON.stringify(check.issues ?? [])}`);
+      if (!res.pmiReport.isAp242) throw new Error('Expected AP242 schema detection');
+      if (res.flatnessPmi.length < 1) throw new Error('Expected >= 1 FLATNESS_TOLERANCE PMI record');
+      if (res.semanticPmi.datums.length < 1 || res.semanticPmi.tolerances.length < 1) {
+        throw new Error(`Expected semantic PMI datums & tolerances, got datums=${res.semanticPmi.datums.length}, tol=${res.semanticPmi.tolerances.length}`);
+      }
+      detail = `faces=${res.brep.faces.length}, flatness=${res.flatnessPmi.length}, datums=${res.semanticPmi.datums.length}, gdt=${res.semanticPmi.tolerances.length}`;
+    } else if (spec.kind === 'dxf-bulge') {
+      const parsed = parseDxf(content);
+      const sketch = dxfToSketchCurves(parsed);
+      const allSegs = sketch.loops.flatMap((l) => l.segments);
+      const arcCount = allSegs.filter((s) => s.kind === 'arc').length;
+      const lineCount = allSegs.filter((s) => s.kind === 'line').length;
+      if (sketch.loops.length < 1 || arcCount < 2 || lineCount < 2) {
+        throw new Error(`Expected closed stadium loop with >=2 arcs & >=2 lines, got loops=${sketch.loops.length}, arcs=${arcCount}, lines=${lineCount}`);
+      }
+      detail = `entities=${parsed.document.entities.length}, loops=${sketch.loops.length}, arcs=${arcCount}, lines=${lineCount}`;
+    } else if (spec.kind === 'dxf-ellipse') {
+      const parsed = parseDxf(content);
+      const sketch = dxfToSketchCurves(parsed);
+      const kinds = new Set(parsed.document.entities.map((e) => e.type.toUpperCase()));
+      if (!kinds.has('ELLIPSE') || !kinds.has('CIRCLE') || !kinds.has('ARC')) {
+        throw new Error(`Missing expected entity types, got [${Array.from(kinds).join(', ')}]`);
+      }
+      if (sketch.curves.length < 4) {
+        throw new Error(`Expected >= 4 sketch curves, got ${sketch.curves.length}`);
+      }
+      detail = `entities=${parsed.document.entities.length}, curves=${sketch.curves.length}, types=${Array.from(kinds).join('+')}`;
+    } else if (spec.kind === 'dxf-spline') {
+      const parsed = parseDxf(content);
+      const sketch = dxfToSketchCurves(parsed);
+      const hasSpline = parsed.document.entities.some((e) => e.type.toUpperCase() === 'SPLINE');
+      if (!hasSpline || sketch.curves.length < 1) {
+        throw new Error(`Expected parsed SPLINE sketch curve, got entities=${parsed.document.entities.length}, curves=${sketch.curves.length}`);
+      }
+      const b = sketch.openPaths[0]?.bounds ?? sketch.loops[0]?.bounds;
+      if (!b || !Number.isFinite(b.max[0] - b.min[0]) || b.max[0] - b.min[0] < 20) {
+        throw new Error(`Unexpected spline bounds: ${JSON.stringify(b)}`);
+      }
+      detail = `entities=${parsed.document.entities.length}, curves=${sketch.curves.length}, spanX=${(b.max[0] - b.min[0]).toFixed(1)}`;
+    } else if (spec.kind === 'dxf-nested-insert') {
+      const parsed = parseDxf(content);
+      const sketch = dxfToSketchCurves(parsed);
+      const b = sketch.loops[0]?.bounds ?? sketch.profiles[0]?.bounds;
+      if (!b || Math.abs(b.min[0] - 10) > 1e-3 || Math.abs(b.max[0] - 50) > 1e-3 || Math.abs(b.min[1] - 20) > 1e-3 || Math.abs(b.max[1] - 80) > 1e-3) {
+        throw new Error(`Nested INSERT transform bounds mismatch: got ${JSON.stringify(b)}`);
+      }
+      detail = `entities=${parsed.document.entities.length}, loops=${sketch.loops.length}, bounds=[${b.min[0].toFixed(0)}..${b.max[0].toFixed(0)}, ${b.min[1].toFixed(0)}..${b.max[1].toFixed(0)}]`;
+    } else if (spec.kind === 'iges-trimmed-144') {
+      // 1. General IGES 5.3 importer handles Type 144/142 trimmed surfaces cleanly
+      const gen = importGeneralIGES(content, { idPrefix: 'ext15' });
+      if (gen.trimmedFaces.length !== 1 || !gen.trimmedFaces[0].outerLoop || gen.trimmedFaces[0].innerLoops.length !== 1) {
+        throw new Error(`Expected 1 trimmed face with outer + 1 inner hole loop, got faces=${gen.trimmedFaces.length}`);
+      }
+      // 2. Strict native 126/128 importer either imports cleanly (once Type 144/142 native support lands)
+      //    or rejects with structured IGES_TRIMMED_SURFACE_UNSUPPORTED KernelDiagnostic + STEP recoveryHint
+      let caught = null;
+      let nativeImported = false;
+      try {
+        const strictRes = importIGES(content, {
+          sourceId: 'ext15',
+          modelName: 'ext15',
+          idPrefix: 'ext15',
+          maximumEntities: 16,
+          maximumRecords: 8192,
+        });
+        nativeImported = Boolean(strictRes?.model?.objects?.length);
+      } catch (err) {
+        caught = err;
+      }
+      if (nativeImported) {
+        detail = `generalTrimmedFaces=${gen.trimmedFaces.length} (holes=1), strictNative=imported`;
+      } else {
+        if (!(caught instanceof BarocssError)) {
+          throw new Error(`Expected strict importIGES to throw BarocssError, got ${String(caught)}`);
+        }
+        const diag = kernelDiagnosticOf(caught);
+        if (!diag || diag.diagnosticCode !== 'IGES_TRIMMED_SURFACE_UNSUPPORTED' || !diag.recoveryHint?.includes('STEP AP214/AP242')) {
+          throw new Error(`Expected IGES_TRIMMED_SURFACE_UNSUPPORTED diagnostic with STEP hint, got ${JSON.stringify(diag)}`);
+        }
+        detail = `generalTrimmedFaces=${gen.trimmedFaces.length} (holes=1), strictDiag=${diag.diagnosticCode}`;
+      }
+    } else {
+      throw new Error(`Unknown external dialect kind: ${spec.kind}`);
+    }
+
+    return {
+      id: spec.id,
+      file: spec.file,
+      format: spec.format,
+      dialect: spec.dialect,
+      ok: true,
+      ms: round1(performance.now() - t0),
+      detail,
+    };
+  } catch (err) {
+    return {
+      id: spec.id,
+      file: spec.file,
+      format: spec.format,
+      dialect: spec.dialect,
+      ok: false,
+      ms: round1(performance.now() - t0),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function runExternalDialectAudit(sdk, args) {
+  const specs = args.partId
+    ? EXTERNAL_DIALECT_SPECS.filter((s) => s.id === args.partId)
+    : EXTERNAL_DIALECT_SPECS;
+  const tAll = performance.now();
+  const results = specs.map((spec) => runSingleExternalDialect(spec, sdk));
+  const wallMs = round1(performance.now() - tAll);
+  const passed = results.filter((r) => r.ok).length;
+  const total = results.length;
+  const failures = results.filter((r) => !r.ok);
+
+  const summary = {
+    mode: 'external-dialects',
+    totalFixtures: total,
+    passed,
+    wallMs,
+    score: `${passed}/${total}`,
+    results,
+    failures,
+  };
+
+  if (args.json) {
+    console.log(JSON.stringify(summary, null, 2));
+  } else {
+    console.log(`\nBaroCSS CAD External Foreign-CAD Dialect Corpus (${passed}/${total} PASS, wall=${wallMs}ms)`);
+    for (const r of results) {
+      const badge = r.ok ? 'PASS' : 'FAIL';
+      const info = r.ok ? r.detail : r.error;
+      console.log(`  [${badge}] ${r.id.padEnd(33)} (${r.format.padEnd(10)}) ${String(r.ms).padStart(5)}ms  ${info}`);
+    }
+  }
+
+  if (passed !== total) {
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const { sdk, cleanup } = await loadWorkspaceSdk();
   try {
+    if (args.external) {
+      runExternalDialectAudit(sdk, args);
+      return;
+    }
     sdk.cadFrames.registerCadFramesOperations();
     sdk.cadSheet.registerCadSheetOperations();
     sdk.cadParts.registerCadPartsOperations();

@@ -1,6 +1,7 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
 import { arcPointAt as arcAt } from './curves.js';
 import type { ProjectionView } from './project.js';
+import { projectionDiagnosticError } from './projection-error.js';
 
 export type XY2 = readonly [number, number];
 export type DetailShape = 'circle' | 'rect';
@@ -47,16 +48,29 @@ export function isRectDetailRegion(region: DetailRegion): region is DetailRectRe
 
 export function validateDetailRegion(region: DetailRegion): void {
   if (!region || !Array.isArray(region.center) || region.center.length !== 2 || !region.center.every(Number.isFinite)) {
-    throw new Error('Detail region center must be a finite [x, y] coordinate.');
+    throw projectionDiagnosticError(
+      'DETAIL_REGION_CENTER_INVALID',
+      'Detail region center must be a finite [x, y] coordinate.',
+      'Pass center: [x, y] with two finite numbers in projected view coordinates.',
+    );
   }
   if (isRectDetailRegion(region)) {
     if (!Number.isFinite(region.width) || region.width <= 0 || !Number.isFinite(region.height) || region.height <= 0) {
-      throw new Error('Rectangular detail region width and height must be positive finite numbers.');
+      throw projectionDiagnosticError(
+        'DETAIL_REGION_SIZE_INVALID',
+        'Rectangular detail region width and height must be positive finite numbers.',
+        'Set both width > 0 and height > 0 on the rectangular detail region.',
+      );
     }
     return;
   }
   if (!Number.isFinite(region.radius) || region.radius <= 0) {
-    throw new Error('Circular detail region radius must be a positive finite number.');
+    throw projectionDiagnosticError(
+      'DETAIL_REGION_RADIUS_INVALID',
+      'Circular detail region radius must be a positive finite number.',
+      'Set radius > 0 on the circular detail region.',
+      Number.isFinite(region.radius) ? { measured: region.radius, limit: 0, unit: 'mm' } : undefined,
+    );
   }
 }
 
@@ -71,7 +85,14 @@ export function detailRegionBounds(region: DetailRegion): { min: [number, number
 }
 
 export function formatDetailScaleLabel(scale: number): string {
-  if (!Number.isFinite(scale) || scale <= 0) throw new Error('Detail scale must be a positive finite number.');
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw projectionDiagnosticError(
+      'DETAIL_SCALE_INVALID',
+      'Detail scale must be a positive finite number.',
+      'Pass a positive finite detail scale factor such as 2 or 4.',
+      Number.isFinite(scale) ? { measured: scale, limit: 0, unit: 'ratio' } : undefined,
+    );
+  }
   if (Math.abs(scale - Math.round(scale)) < 1e-6) return `${Math.round(scale)}:1`;
   const rounded = Number(scale.toFixed(3));
   return `${rounded}:1`;
@@ -358,7 +379,13 @@ export function clipProjectionToRegion(projection: BrepProjection, region: Detai
 /** Build a DetailViewResult from a projected parent view and region specification. */
 export function createDetailView(parent: ProjectionView, options: DetailViewOptions): DetailViewResult {
   const id = typeof options.id === 'string' ? options.id.trim() : '';
-  if (!id) throw new Error('Detail view requires a non-empty id.');
+  if (!id) {
+    throw projectionDiagnosticError(
+      'DETAIL_VIEW_ID_REQUIRED',
+      'Detail view requires a non-empty id.',
+      'Provide a non-empty detail identifier such as "A" or "B".',
+    );
+  }
   const scale = options.scale ?? 2;
   const label = options.label?.trim() || `DETAIL ${id} (${formatDetailScaleLabel(scale)})`;
   return {
