@@ -4,6 +4,29 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.4.0] - 2026-12-12
+
+Minor release across all **13 publishable MIT SDK packages** (`#3426`–`#3429`): ships the zero-clone external plugin developer CLI, MCP auto-discovery of `@barocss/cad/plugin` v2 tools, the optional `target` / `studioUi` Studio Extension SPI, and Wave B kernel hardening (assembly interference classification, STEP periodic trims, thin-lens Booleans). No breaking API changes.
+
+### Added
+
+- **Zero-clone external plugin developer CLI (`@barocss/cad-cli`)** (`#3426`):
+  - `barocss-cad plugin init` scaffolds a standalone `@barocss/cad/plugin` v2 package, `barocss-cad plugin verify` validates manifest / params / MCP schemas and runs the plugin's operations headlessly, and `barocss-cad plugin dev [dir] --port 4173` serves the plugin on a loopback-only local dev server.
+- **MCP auto-plugin tool discovery & execution (`@barocss/cad-cli`)** (`#3427`):
+  - The `barocss-cad mcp` server auto-discovers locally installed `@barocss/cad/plugin` v2 plugins, exposes every `mcp`-declared operation as an MCP tool (JSON Schema 2020-12 from `toMcpToolSchemas()`), validates arguments with `validateParams()`, and executes them through `evaluateCadPart`.
+- **Studio Extension SPI on `CadPluginManifest` (`@barocss/cad/plugin`)** (`#3429`):
+  - Optional `target: 'universal' | 'studio'` (defaults to `'universal'`) and `studioUi: { panelId, title, slot: 'right-drawer' | 'bottom-panel' | 'modal', capabilities: StudioBridgeCapability[], iframeEntry? }` with `StudioBridgeCapability = 'selection:read' | 'mesh:import' | 'feature:insert' | 'document:export'`.
+  - Strictly validated and frozen by `defineCadPlugin()` (`panelId` pattern, non-empty `title`, known `slot` / `capabilities`, and `iframeEntry` rejects `javascript:` / `data:` / `vbscript:` URIs). New types: `CadPluginTarget`, `CadPluginStudioUi`, `StudioUiSlot`, `StudioBridgeCapability`.
+- **Assembly interference classification (`#29179`, `@barocss/cad/assembly`)** (`#3428`):
+  - `checkAssemblyInterference` labels every pair `clear` / `contact` / `intentional` / `collision`, accepts declared `options.intentional` allowances (`press-fit`, `fastener`, `thread`, `weld`, `other` with `maxVolumeMm3` / `maxDepthMm`) and `options.inferPressFitMaxDepthMm`, and reports per-pair `interferenceDepthMm` (mean depth `2·V/A`) plus `hasCollision`, `collisionPairCount`, `intentionalPairCount`, and `totalCollisionVolumeMm3`.
+
+### Fixed & Hardened
+
+- **STEP periodic trims (`#30287`)** (`#3428`): the importer now derives cylinder / cone / sphere / torus and extrusion / revolution surface angular extents from boundary coverage, not sample gaps. This fixes 330°–359° D-shafts and seam-crossing trims, and flips 3 thread-bolt STEP round-trips from refused to OK.
+- **Thin-lens Booleans (`#30866`)** (`#3428`): near-tangent circle crossings are split at both points, near-coincident opposite edges are stitched, and rim-landing self-touch probes are re-sampled. Cylinders overlapping by 1–30 µm across a seam now give valid union, difference, and intersection with exact volumes.
+- **Importer budget defaults (`#30836`)** (`#3428`): STEP `maxBytes` 128 MiB / `maxEntities` 2,000,000 and STL `maxBytes` 256 MiB, back in line with the part-layer D49 size caps.
+- **Conformance coverage (`#30951`, `#28905`)** (`#3428`): new tests lock in torus-tangent cylinder cuts and boss-foot fillets beside rounded plate corners.
+
 ## [0.3.1] - 2026-12-12
 
 Wave A patch release across all **13 publishable MIT SDK packages** (`#3423`–`#3424`): ships the backwards-compatible **`@barocss/cad/plugin` v2** Declarative Plugin Contract & External Catalog Provider SPI, far-origin 2D precision anchoring, configurable importer safety budgets with structured `KernelDiagnostic`s, and self-intersecting Sweep/Loft rail validation.
