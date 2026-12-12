@@ -1748,3 +1748,19 @@ export {
   type TopologyDirectEditResult,
   type TopologyDirectPreviewResult,
 } from './features/topology-direct-edit.js';
+
+export {
+  analyzeCurvatureCollapse,
+  pruneLocalOffsetSelfIntersections,
+  shellSolidResilient,
+  type CurvatureCollapseKind,
+  type CollapseTargetKind,
+  type CurvatureCollapseFaceEntry,
+  type CurvatureCollapseAnalysis,
+  type LocalSelfIntersectionPairReport,
+  type LocalSelfIntersectionTrimOptions,
+  type LocalSelfIntersectionReport,
+  type ResilientShellRoute,
+  type ResilientShellOptions,
+  type ResilientShellResult,
+} from './blend/shell-resilient.js';
