@@ -181,7 +181,7 @@ function planarFaceRegion2D(
     return segs;
   };
   const unify = (rg: CurveSegment2[]): CurveSegment2[] => {
-    const out = rg.map(g => ({ ...g }));
+    const out = rg.map(g => Object.assign({}, g));
     for (let i = 0; i < out.length; i++) {
       const g = out[i]; if (g.kind !== 'arc') continue;
       const run = [i];
@@ -199,7 +199,7 @@ function planarFaceRegion2D(
       run.forEach((j, k) => {
         const a = arcs[k], t0 = ang(ends[k][0]), t1 = k + 1 < run.length ? ang(ends[k + 1][0]) : ang(ends[k][1]);
         const d = ((t1 - t0) % TAU + TAU) % TAU;
-        out[j] = { ...a, c, r, t0, sweep: a.sweep >= 0 ? (d || TAU) : -(((t0 - t1) % TAU + TAU) % TAU || TAU) };
+        out[j] = Object.assign({}, a, { c, r, t0, sweep: a.sweep >= 0 ? (d || TAU) : -(((t0 - t1) % TAU + TAU) % TAU || TAU) });
       });
       i = run[run.length - 1];
     }
@@ -221,7 +221,7 @@ function planarFaceRegion2D(
 /** Build a finite grown planar slab for a non-bounding plane (step, pocket floor/wall, boss side) in `regionShell`. */
 function planarSlabOf(P: PlanarSlabSpec, t: number, size: number, id: string): Brep {
   const tol = 1e-9 * size;
-  const regions = booleanCurveRegions(P.regions.flatMap(r => [r.outer, ...r.holes]), [], 'union', tol);
+  const regions = booleanCurveRegions(P.regions.flatMap(r => [r.outer].concat(r.holes)), [], 'union', tol);
   const grown = grownRegion(
     regions,
     tag => {
@@ -300,10 +300,15 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   };
   const bands: { n: Point; o: Point; faces: BrepFace[] }[] = [], planarSlabs: PlanarSlabSpec[] = [], regions: Set<string>[] = [];
   const bandOf = new Map<string, number>(), planarSlabOfMap = new Map<string, number>(), regionOf = new Map<string, number>(), crossed = new Set<string>();
+  const regionXAxis: Point = [1, 0, 0];
+  const regionYAxis: Point = [0, 1, 0];
+  const regionZeroPt: Point = [0, 0, 0];
   const sharpByFace = new Map<string, { e: string; other: BrepFace }[]>();
   for (const { e, a, b } of sharp) {
-    sharpByFace.set(a.id, [...(sharpByFace.get(a.id) ?? []), { e, other: b }]);
-    sharpByFace.set(b.id, [...(sharpByFace.get(b.id) ?? []), { e, other: a }]);
+    let listA = sharpByFace.get(a.id); if (!listA) { listA = []; sharpByFace.set(a.id, listA); }
+    listA.push({ e, other: b });
+    let listB = sharpByFace.get(b.id); if (!listB) { listB = []; sharpByFace.set(b.id, listB); }
+    listB.push({ e, other: a });
   }
   for (const fs of groups.values()) {
     const p0 = planes.get(fs[0].id);
@@ -313,7 +318,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     // line/arc and whose sharp concave neighbours are planar within 90°.
     if (flat) {
       const n = p0!.n, o = scale(n, dot(p0!.o, n));
-      const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), e2 = cross(n, e1);
+      const e1 = unit(Math.abs(n[0]) < 0.9 ? cross(regionXAxis, n) : cross(regionYAxis, n)), e2 = cross(n, e1);
       const parsedRegions: CurveRegion2[] = [];
       let canUsePlanarSlab = true;
       for (const f of fs) {
@@ -366,7 +371,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   for (const { e, a, b } of sharp) {
     if (bandOf.has(a.id) || bandOf.has(b.id)) continue;
     if (planarSlabOfMap.has(a.id) || planarSlabOfMap.has(b.id)) continue;
-    const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : [0, 0, 0];
+    const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : regionZeroPt;
     const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
     const flatOne = [a, b].find(f => crossed.has(f.id));
     if (flatOne) {
@@ -726,7 +731,7 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
       id: `${id}_s${k}`,
       degreeU: C.degree,
       degreeV: 1,
-      knotsU: [...C.knots],
+      knotsU: C.knots.slice(),
       knotsV: [0, 0, 1, 1],
       controlPoints: C.controlPoints.map((p, idx) => [p, Q.controlPoints[idx]]),
       weights: C.weights.map(w => [w, w]),

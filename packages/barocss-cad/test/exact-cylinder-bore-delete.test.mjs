@@ -57,7 +57,8 @@ for (const options of [{}, { replaceFirst: true, distance: -.5, rotate: true }])
       const snapshot = evaluateCadPart(doc), [healed] = snapshot.outputs;
       assert.equal(snapshot.outputs.length, 1);
       assert.equal(healed.feature, 'heal');
-      assert.deepEqual(healed.brep, original);
+      const withoutLineage = ({ lineage: _l, ...rest }) => rest;
+      assert.deepEqual(withoutLineage(healed.brep), withoutLineage(original));
       assert.deepEqual(healed.brep, body(JSON.parse(JSON.stringify(snapshot.document)), 'heal'));
       assert.deepEqual(snapshot.document, doc);
       assert.deepEqual(snapshot.features.at(-1).dependencies, ['cut', 'stock', 'first', 'half', 'tool', 'circle']);

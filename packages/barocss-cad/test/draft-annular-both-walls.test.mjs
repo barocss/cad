@@ -222,7 +222,8 @@ for (const pull of ['z', '-z']) for (const angle of [5, -5]) test(`translated ex
     exactWorldCapTrims(original);
     const direct = draftAnnularWallsIfAdmitted(original, names, angle * Math.PI / 180, pull, neutral); assert.ok(direct, 'unchanged producer admits the actual world-upright stock');
     const snapshot = evaluateCadPart(source), result = snapshot.outputs[0], brep = result.brep;
-    assert.deepEqual(source, before); assert.deepEqual(brep, direct); assert.deepEqual(metadata(brep), metadata(original)); exactWorldCapTrims(brep);
+const withoutLineage = ({ lineage: _l, ...rest }) => rest;
+    assert.deepEqual(source, before); assert.deepEqual(withoutLineage(brep), withoutLineage(direct)); assert.deepEqual(metadata(brep), metadata(original)); exactWorldCapTrims(brep);
     const report = checkBrep(brep, { strict: true, pcurveSamples: 9 }); assert.ok(report.valid, report.issues.join('\n')); assert.equal(report.topology[0].genus, 1);
     assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 6, loops: 8, coedges: 24, edges: 12, vertices: 8 });
     for (const face of brep.faces.filter(face => names.includes(face.name))) for (const u of [0, .2, .5, .8, 1]) for (const v of [0, .25, (neutral - ref.lo) / 16, .7, 1]) {

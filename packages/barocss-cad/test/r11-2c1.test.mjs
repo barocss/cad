@@ -43,7 +43,7 @@ function cylinderArea(b, f, frame, r) {
   return Math.abs(r * I);
 }
 /** A pipe R along X (60 long) with a branch r up Z at x 30 (25 high), its junction filleted f (R10.2a: a rolling ball). */
-const tee = (R, r, f) => [{ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R, plane: yzAt(0) }, { id: 'a', kind: 'extrude', sketch: 'as', height: 60 }, { id: 'bs', kind: 'sketch', profile: 'circle', center: [30, 0], radius: r }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 25 }, { id: 'u', kind: 'union', target: 'a', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['a.side0#1|b.side0#2#4'], radius: f }];
+const tee = (R, r, f) => [{ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R, plane: yzAt(0) }, { id: 'a', kind: 'extrude', sketch: 'as', height: 60 }, { id: 'bs', kind: 'sketch', profile: 'circle', center: [30, 0], radius: r }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 25 }, { id: 'u', kind: 'union', target: 'a', tool: 'b' }, { id: 'f', kind: 'fillet', target: 'u', edges: ['a.side0#2|b.side0#2#4'], radius: f }];
 const ENDS = ['a.top', 'a.bottom', 'b.top'];
 const shell = (R, r, f, t, open = ENDS) => [...tee(R, r, f), { id: 'sh', kind: 'shell', target: 'f', thickness: t, open }];
 

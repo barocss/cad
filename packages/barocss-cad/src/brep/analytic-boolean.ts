@@ -873,8 +873,8 @@ function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly 
         const prevDir = unit(end ? sub(y, adj) : sub(adj, y));
         if (dot(prevDir, t) < -0.5) continue;
       }
-      if (end) { points = [...points, pole.point]; tangents = [...tangents, t]; uvA = [...uvA, pa]; uvB = [...uvB, pb]; }
-      else { points = [pole.point, ...points]; tangents = [t, ...tangents]; uvA = [pa, ...uvA]; uvB = [pb, ...uvB]; }
+      if (end) { points = points.concat([pole.point]); tangents = tangents.concat([t]); uvA = uvA.concat([pa]); uvB = uvB.concat([pb]); }
+      else { points = [pole.point].concat(points); tangents = [t].concat(tangents); uvA = [pa].concat(uvA); uvB = [pb].concat(uvB); }
       break;
     }
   }
@@ -906,8 +906,8 @@ function triangulatePinched(outer: readonly XY[], holes: readonly (readonly XY[]
     const starts: number[] = []; let at = outer.length; for (const h of holes) { starts.push(at); at += h.length; }
     rings.forEach((r, k) => {
       // (A lobe turning the other way is a hole touching the boundary there: its triangles count negatively.)
-      const area = areas[k], ring = area < 0 ? [...r].reverse() : r, mine = holes.map((_, j) => j).filter(j => owner[j] === k);
-      const index = [...ring, ...mine.flatMap(j => holes[j].map((_, i) => starts[j] + i))];
+      const area = areas[k], ring = area < 0 ? r.slice().reverse() : r, mine = holes.map((_, j) => j).filter(j => owner[j] === k);
+      const index = ring.concat(mine.flatMap(j => holes[j].map((_, i) => starts[j] + i)));
       for (const [a, b, c] of triangulatePolygonWithHoles(ring.map(q => outer[q]), mine.map(j => holes[j]))) out.push(area < 0 ? [index[a], index[c], index[b]] : [index[a], index[b], index[c]]);
     });
     return out;
@@ -1423,12 +1423,20 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         };
         const twoSqrtDR = 2 * Math.sqrt(d * cr);
         // Check whether the curve approaches a sphere pole at θ = 0 (dist from pole <= 0.05 * sphR).
-        const poleNear0 = sphFace.surf.kind === 'nurbs'
-          ? Math.min(...sphFace.surf.poles.map(o => len(sub(o.point, add(proj, add(scale(e1, cr), scale(ca, Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin)))))))))
-          : Infinity;
-        const poleNear0Neg = sphFace.surf.kind === 'nurbs'
-          ? Math.min(...sphFace.surf.poles.map(o => len(sub(o.point, add(proj, add(scale(e1, cr), scale(ca, -Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin)))))))))
-          : Infinity;
+        let poleNear0 = Infinity;
+        let poleNear0Neg = Infinity;
+        if (sphFace.surf.kind === 'nurbs') {
+          const zRad = Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin));
+          const pPos = add(proj, add(scale(e1, cr), scale(ca, zRad)));
+          const pNeg = add(proj, add(scale(e1, cr), scale(ca, -zRad)));
+          for (let pi = 0; pi < sphFace.surf.poles.length; pi++) {
+            const pt = sphFace.surf.poles[pi].point;
+            const d0 = len(sub(pt, pPos));
+            if (d0 < poleNear0) poleNear0 = d0;
+            const d1 = len(sub(pt, pNeg));
+            if (d1 < poleNear0Neg) poleNear0Neg = d1;
+          }
+        }
         const poleAlpha = Math.min(poleNear0, poleNear0Neg) < 0.05 * sphR
           ? Math.max(1e-7, Math.min(poleNear0, poleNear0Neg) / Math.max(cr, 1e-6))
           : 0;
@@ -2369,6 +2377,9 @@ export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBoole
  * around its own center moves its poles onto the transverse axis e2 = cylAxis × offsetDir (maximally clear of the
  * cylinder and the Viviani tangent point) while preserving the exact sphere geometry, face IDs, and face names.
  */
+const AB_X_AXIS: P3 = Object.freeze([1, 0, 0]) as P3;
+const AB_Y_AXIS: P3 = Object.freeze([0, 1, 0]) as P3;
+
 function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM: number, tol: number): Brep {
   if (candidate.bodies.length !== 1 || candidate.shells.length !== 1 || !candidate.shells[0].closed || candidate.faces.length < 2 || candidate.faces.length > 4) return candidate;
   let sphC: P3 | null = null, sphR = 0, sphAxis: P3 | null = null;
@@ -2390,13 +2401,16 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
     const proj = add(g.c, scale(ca, dot(sub(sphC, g.c), ca)));
     const off = sub(sphC, proj), d = len(off);
     if (!(d > tol)) continue;
-    const minPoleDist = Math.min(...poles.map(p => Math.abs(len(cross(sub(p, g.c), ca)) - g.r)));
+    const minPoleDist = Math.min(
+      Math.abs(len(cross(sub(poles[0], g.c), ca)) - g.r),
+      Math.abs(len(cross(sub(poles[1], g.c), ca)) - g.r),
+    );
     if (!(minPoleDist > 1e-10 * sphR && minPoleDist <= nearBand)) continue;
     const e1 = scale(off, 1 / d), targetAxis = unit(cross(ca, e1));
     if (Math.abs(dot(sphAxis, targetAxis)) > 0.99) continue;
-    const u0 = unit(Math.abs(sphAxis[0]) < 0.9 ? cross([1, 0, 0], sphAxis) : cross([0, 1, 0], sphAxis));
+    const u0 = unit(Math.abs(sphAxis[0]) < 0.9 ? cross(AB_X_AXIS, sphAxis) : cross(AB_Y_AXIS, sphAxis));
     const v0 = cross(sphAxis, u0);
-    const u1 = unit(Math.abs(targetAxis[0]) < 0.9 ? cross([1, 0, 0], targetAxis) : cross([0, 1, 0], targetAxis));
+    const u1 = unit(Math.abs(targetAxis[0]) < 0.9 ? cross(AB_X_AXIS, targetAxis) : cross(AB_Y_AXIS, targetAxis));
     const v1 = cross(targetAxis, u1);
     // R = [u1, v1, targetAxis] * [u0, v0, sphAxis]^T (proper orthogonal, det = +1, R * sphAxis = targetAxis).
     const m = (i: number, j: number) => u1[i] * u0[j] + v1[i] * v0[j] + targetAxis[i] * sphAxis![j];
@@ -2619,7 +2633,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       if (untouchedHoles.length) {
         regions = splitRegions.map(r => {
           const extra = untouchedHoles.filter(h => h.length > 0 && locateInRegion(segAtAny(h[0], 0.5), r, tol) === 'in');
-          return extra.length ? { outer: r.outer, holes: [...r.holes, ...extra] } : r;
+          return extra.length ? { outer: r.outer, holes: r.holes.concat(extra) } : r;
         });
       } else {
         regions = splitRegions;
@@ -2856,7 +2870,7 @@ function isoclineCuts(f: GFace, d: P3, tols: BooleanTolerances, span: number): S
     const seg = { kind: 'curve' as const, f: (t: number): XY => { const q = uvAt(t); return [q[0] * s.ku, q[1] * s.kv]; }, t0: 0, t1: M, src: at3, exact: true } as CurveSegment2 & { kind: 'curve' };
     const params = [0, M];
     for (const ring of regionRings(f.region)) for (const g of ring) if (!segmentsApart(seg, g, tol)) for (const x of intersectSegments(seg, g, tol)) params.push(M * paramOfCurve(seg, x));
-    for (const [a, b] of insideIntervals(f, params, at3, tol, true)) out.push({ source, seg: { ...seg, t0: a, t1: b } });
+    for (const [a, b] of insideIntervals(f, params, at3, tol, true)) out.push({ source, seg: Object.assign({}, seg, { t0: a, t1: b }) });
   });
   if (!out.length) throw splitError('GEOMETRY', 'NO_ISOCLINE', 'n·d keeps one sign over the face: it lies wholly on one side');
   return out;
@@ -3213,7 +3227,7 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
     if (spans.some(([a, b]) => b - a >= TWO_PI - 1e-9)) return group;
     const norm = spans.map(([a, b]) => { const a0 = ((a % TWO_PI) + TWO_PI) % TWO_PI; return [a0, a0 + (b - a)] as [number, number]; }).sort((x, y) => x[0] - y[0]);
     const merged: [number, number][] = [];
-    for (const iv of norm) { const last = merged[merged.length - 1]; if (last && iv[0] <= last[1] + 1e-9) last[1] = Math.max(last[1], iv[1]); else merged.push([...iv]); }
+    for (const iv of norm) { const last = merged[merged.length - 1]; if (last && iv[0] <= last[1] + 1e-9) last[1] = Math.max(last[1], iv[1]); else merged.push([iv[0], iv[1]]); }
     if (merged.length > 1 && merged[merged.length - 1][1] >= merged[0][0] + TWO_PI - 1e-9) { const lastIv = merged.pop()!; merged[0] = [lastIv[0] - TWO_PI, Math.max(merged[0][1], lastIv[1] - TWO_PI)]; }
     let gap = 0, at = 0;
     for (let i = 0; i < merged.length; i++) { const next = i + 1 < merged.length ? merged[i + 1][0] : merged[0][0] + TWO_PI, g = next - merged[i][1]; if (g > gap) { gap = g; at = merged[i][1] + g / 2; } }
@@ -3244,7 +3258,7 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
     // One cluster can yield several regions. Its source union is a conservative bound for every returned region.
     const sources = trace ? sourcesOfCluster(group, cluster, trace) : null;
     return joined.map(region => {
-      const back = flipped ? { outer: [...region.outer].reverse().map(segReverse), holes: region.holes.map(h => [...h].reverse().map(segReverse)) } : region;
+      const back = flipped ? { outer: region.outer.slice().reverse().map(segReverse), holes: region.holes.map(h => h.slice().reverse().map(segReverse)) } : region;
       const p2 = regionInteriorPoint(region) ?? [0, 0];
       // (Named after the first piece lying in it: a cluster can join into more than one face.)
       const own = cluster.length === 1 ? group[cluster[0]] : cluster.map(i => group[i]).find(p => locateInRegion(to2(host, p.key), region, tols.curveSnapTol) === 'in') ?? group[cluster[0]];
@@ -3671,11 +3685,11 @@ function splitTouchingEdges(loops: { edge: string; sense: string; index: number 
       if (group) group.push(incidence);
       else byComponent.set(component, [incidence]);
     }
-    const groups = [...byComponent.values()];
+    const groups = Array.from(byComponent.values());
     if (groups.length !== incidences.length / 2 ||
       groups.some(group => group.length !== 2 || group[0].use.sense === group[1].use.sense)) continue;
     for (let i = 1; i < groups.length; i++) {
-      const index = edges.length, copy = { ...edges[edge], id: `${id}_e${index}` };
+      const index = edges.length, copy = Object.assign({}, edges[edge], { id: `${id}_e${index}` });
       edges.push(copy);
       for (const { use } of groups[i]) {
         use.edge = copy.id;
@@ -4097,8 +4111,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const sample = (r: readonly CurveSegment2[]) => r.flatMap(g => Array.from({ length: 16 }, (_, k) => segAtAny(g, k / 16)));
       let outer = sample(region.outer), holes = region.holes.map(sample);
       let area = 0; for (let i = 0; i < outer.length; i++) { const a = outer[i], b = outer[(i + 1) % outer.length]; area += a[0] * b[1] - b[0] * a[1]; }
-      const flip = area < 0; if (flip) { outer = [...outer].reverse(); holes = holes.map(h => [...h].reverse()); }
-      const pts = [...outer, ...holes.flat()].map(q => to3(p.face, q)); let v = 0;
+      const flip = area < 0; if (flip) { outer = outer.slice().reverse(); holes = holes.map(h => h.slice().reverse()); }
+      const pts = outer.concat(holes.flat()).map(q => to3(p.face, q)); let v = 0;
       for (const [a, b, c] of triangulatePinched(outer, holes, tol)) v += dot(pts[a], cross(pts[b], pts[c])) / 6;
       return flip ? -v : v;
     }
@@ -4143,7 +4157,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
     // (A point by a seam or an edge can be misjudged: several pieces vote, the volume's sign breaks a tie.)
     const { faces, bvh } = shellIndex(m), voters = m.filter((_, k) => k % Math.max(1, Math.floor(m.length / 7)) === 0).slice(0, 7);
-    const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut({ ...p.face, out: p.out }, x); return acc + (classify(add(x, scale(n, broadPhasePadTol)), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
+    const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut(Object.assign({}, p.face, { out: p.out }), x); return acc + (classify(add(x, scale(n, broadPhasePadTol)), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
     let cachedVol: number | undefined;
     const rawVol = () => cachedVol ?? (cachedVol = m.reduce((acc, i) => acc + volume(i), 0));
     const inward = votes > 0 || (votes === 0 && rawVol() < 0);
@@ -4173,7 +4187,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     bodies[best].cavities.push(c);
   }
   // Names: the piece's face name (numbered canonically by edge bbox centre, falling back to key on ties); edges by their two faces.
-  const edgeCurves = edges.map(e => e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined, vertexMergeTol));
+  const edgeCurves = edges.map(e => e.curve ? Object.assign({}, e.curve, { id: e.id }) : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined, vertexMergeTol));
   const pieceCenters: (P3 | undefined)[] = new Array(pieces.length);
   const centerAt = (pi: number): P3 => {
     let c = pieceCenters[pi];
@@ -4300,7 +4314,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         // ruling to that final chart, never copy the old UV coordinates onto the new surface.
         const pcurve = inherited?.some(source => rulingDirection(edge, source.controlPoints, roundoff) !== undefined)
           ? cylinderRulingBinding(edge, chart.surface, roundoff) ?? planarRulingBinding(edge, chart.surface, roundoff) : undefined;
-        return { edge: u.edge, sense: u.sense, ...(pcurve ? { pcurve } : {}) };
+        return pcurve ? { edge: u.edge, sense: u.sense, pcurve } : { edge: u.edge, sense: u.sense };
       }),
     })) };
   };
@@ -4318,7 +4332,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     builtBodies = bodies.map((bd, k) => ({
       id: `${id}_body${k}`,
       kind: 'solid' as const,
-      shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })),
+      shells: [bd.outer].concat(bd.cavities).map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })),
     }));
   } else {
     // Group touching lumps (sharing any non-manifold edge or shared vertex) into one `'general'` body (#9).
@@ -4327,7 +4341,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const bUnion = (x: number, y: number) => { const rx = bFind(x), ry = bFind(y); if (rx !== ry) bParent[rx] = ry; };
     const pieceBody = new Int32Array(pieces.length).fill(-1);
     bodies.forEach((bd, bi) => {
-      for (const g of [bd.outer, ...bd.cavities]) for (const pi of g.members) pieceBody[pi] = bi;
+      for (const g of [bd.outer].concat(bd.cavities)) for (const pi of g.members) pieceBody[pi] = bi;
     });
     const edgeOwners = new Map<number, number>();
     const vertOwners = new Map<string, number>();

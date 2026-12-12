@@ -146,6 +146,7 @@ function sweepSolidWithCorners(
     X: Point[];
     length: number;
   }
+  const zeroOrigin: Point = [0, 0, 0];
   const spans: SpanData[] = [];
   let curX: Point | null = null;
   let prevTOut: Point | null = null;
@@ -162,12 +163,12 @@ function sweepSolidWithCorners(
     }
     let xStart: Point;
     if (!curX || !prevTOut) {
-      let x0 = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, T[0]), T[0]));
-      if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, T[0]), T[0]));
+      let x0 = sub(req.xAxis, along(zeroOrigin, dot(req.xAxis, T[0]), T[0]));
+      if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along(zeroOrigin, dot(req.yAxis, T[0]), T[0]));
       xStart = unit(x0);
     } else {
       xStart = rotateFrameVector(curX, prevTOut, T[0]);
-      xStart = unit(sub(xStart, along([0, 0, 0], dot(xStart, T[0]), T[0])));
+      xStart = unit(sub(xStart, along(zeroOrigin, dot(xStart, T[0]), T[0])));
     }
     const X: Point[] = [xStart];
     for (let k = 0; k < ns; k++) {

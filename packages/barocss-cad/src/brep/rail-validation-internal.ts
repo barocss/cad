@@ -129,6 +129,7 @@ export function assertNoSelfIntersectingRailPoints(
   const segCount = pts.length - 1;
   if (segCount < 3) return;
 
+  const cumArc = new Float64Array(segCount + 1);
   let totalLen = 0;
   for (let i = 0; i < segCount; i++) {
     totalLen += Math.hypot(
@@ -136,6 +137,7 @@ export function assertNoSelfIntersectingRailPoints(
       pts[i + 1][1] - pts[i][1],
       pts[i + 1][2] - pts[i][2],
     );
+    cumArc[i + 1] = totalLen;
   }
   if (!(totalLen > 1e-9)) return;
 
@@ -145,7 +147,22 @@ export function assertNoSelfIntersectingRailPoints(
     pts[segCount][2] - pts[0][2],
   );
   const isClosed = closed ?? (endGap <= 1e-6 * Math.max(1, totalLen));
-  const hitTol = Math.max(1e-3, 1e-4 * totalLen);
+
+  // An open curve strictly monotonic along any coordinate axis cannot self-intersect in 3D.
+  if (!isClosed) {
+    for (let axis = 0; axis < 3; axis++) {
+      let inc = true, dec = true;
+      for (let i = 0; i < segCount && (inc || dec); i++) {
+        const delta = pts[i + 1][axis] - pts[i][axis];
+        if (!(delta > 0)) inc = false;
+        if (!(delta < 0)) dec = false;
+      }
+      if (inc || dec) return;
+    }
+  }
+
+  const hitTol = Math.min(1e-2, Math.max(1e-5, 1e-6 * totalLen));
+  const minArcSep = 4 * hitTol;
 
   // Skip immediate neighbors (and wraparound end-to-start pair when closed)
   for (let i = 0; i < segCount; i++) {
@@ -153,6 +170,9 @@ export function assertNoSelfIntersectingRailPoints(
       if (isClosed && i === 0 && j === segCount - 1) continue;
       // Also skip the near-wraparound neighbors on very short closed loops
       if (isClosed && (i === 0 && j === segCount - 2 || i === 1 && j === segCount - 1)) continue;
+      // Skip pairs that are still within the local arc-length neighborhood (clustered non-uniform samples)
+      if (cumArc[j] - cumArc[i + 1] <= minArcSep) continue;
+      if (isClosed && (totalLen - (cumArc[j + 1] - cumArc[i])) <= minArcSep) continue;
       const { dist, witness } = segmentSegmentDist3D(pts[i], pts[i + 1], pts[j], pts[j + 1]);
       if (dist <= hitTol) {
         throw new BrepError(

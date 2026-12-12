@@ -1761,7 +1761,7 @@ function buildCornerTool(V: Point, C: Point, outs: readonly Point[], r: number, 
     matrix: [r * e1[0], r * axis[0], r * e3[0], r * e1[1], r * axis[1], r * e3[1], r * e1[2], r * axis[2], r * e3[2]],
     offset: [C[0], C[1], C[2]],
   });
-  return booleanAnalytic(cone, { ...placed, faces: placed.faces.map(f => ({ ...f, name: `${id}.face` })) }, 'difference', { id: `${id}_c` });
+  return booleanAnalytic(cone, { ...placed, faces: placed.faces.map(f => Object.assign({}, f, { name: `${id}.face` })) }, 'difference', { id: `${id}_c` });
 }
 
 /**
@@ -2137,7 +2137,7 @@ function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point
   }
   // Snap points within rounding of the axis onto it.
   const snap = (x: XY): XY => [Math.abs(x[0]) <= 1e-9 * R ? 0 : x[0], x[1]];
-  const profile = fs.profile.map(s => s.kind === 'arc' ? { ...s, start: snap(s.start as XY), center: snap(s.center as XY) } : { ...s, start: snap(s.start as XY) }) as ProfileSegmentInput[];
+  const profile = fs.profile.map(s => s.kind === 'arc' ? Object.assign({}, s, { start: snap(s.start as XY), center: snap(s.center as XY) }) : Object.assign({}, s, { start: snap(s.start as XY) })) as ProfileSegmentInput[];
   let t = 0;
   for (let i = 0; i < fs.contacts.length; i++) {
     const d = Math.hypot(fs.contacts[i][0] - X[0], fs.contacts[i][1] - X[1]);
@@ -2295,7 +2295,14 @@ function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q:
     }
   }
   // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
-  profile = profile.map(s => ({ ...s, start: [Math.abs(s.start[0]) <= 1e-9 * R ? 0 : s.start[0], s.start[1]] as XY, ...(s.kind === 'arc' ? { center: [Math.abs(s.center[0]) <= 1e-9 * R ? 0 : s.center[0], s.center[1]] as XY } : {}) })) as ProfileSegmentInput[];
+  profile = profile.map(s => {
+    const start: XY = [Math.abs(s.start[0]) <= 1e-9 * R ? 0 : s.start[0], s.start[1]];
+    if (s.kind === 'arc') {
+      const center: XY = [Math.abs(s.center[0]) <= 1e-9 * R ? 0 : s.center[0], s.center[1]];
+      return Object.assign({}, s, { start, center });
+    }
+    return Object.assign({}, s, { start });
+  }) as ProfileSegmentInput[];
   // Past the ends: by angle, as for a straight edge.
   const extent = (t + 2 * g) * 2 / R, back = closed ? 0 : reach[0] * extent, on = closed ? 0 : reach[1] * extent;
   const total = Math.min(2 * Math.PI, sweep + back + on), start = total >= 2 * Math.PI ? 0 : back;

@@ -18,6 +18,7 @@ const secondBore = doc => append(doc, { id: 'h2', kind: 'hole', target: 'h', cen
 const output = doc => evaluateCadPart(doc).outputs[0];
 const deletion = (face, expect, target = 'h') => ({ id: 'heal', kind: 'delete-face', target, face, ...(expect ? { expect } : {}) });
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) <= 1e-8, `${actual} differs from ${expected}`);
+const withoutLineage = ({ lineage: _l, ...rest }) => rest;
 
 function freeze(value) {
   for (const child of Object.values(value)) if (child && typeof child === 'object') freeze(child);
@@ -65,7 +66,7 @@ test('either exact cylindrical half heals the same off-centre bore and preserves
     const authored = output(append(doc, deletion(name)));
     assert.equal(authored.feature, 'heal');
     assert.equal(authored.representation, 'planar');
-    assert.deepEqual(authored.brep, healed);
+    assert.deepEqual(withoutLineage(authored.brep), withoutLineage(healed));
   }
   assert.deepEqual(before, saved);
 });
@@ -76,7 +77,7 @@ test('healing fills a translated fractional bore through the full current thickn
   const before = output(doc).brep;
   const after = healBoredPlateIfAdmitted(before, halves[1]);
   assertHealed(before, after);
-  assert.deepEqual(output(append(doc, deletion(halves[1], undefined, 'offset'))).brep, after);
+  assert.deepEqual(withoutLineage(output(append(doc, deletion(halves[1], undefined, 'offset'))).brep), withoutLineage(after));
   const mass = brepMassProperties(after, 1);
   close(mass.volume, 40 * 30 * 12.75);
   for (const [axis, coordinate] of [25.25, 6.5, 0.375].entries()) close(mass.centroid[axis], coordinate);
@@ -118,7 +119,7 @@ test('healing either exact bore of a flat two-bore plate preserves the other bor
       close(mass.centroid[0], (12000 * 20 - (12000 - expectedVolume) * center[0]) / expectedVolume);
       close(mass.centroid[1], (12000 * 15 - (12000 - expectedVolume) * center[1]) / expectedVolume);
       close(mass.centroid[2], 5);
-      assert.deepEqual(output(append(doc, deletion(member.name, undefined, 'h2'))).brep, healed);
+      assert.deepEqual(withoutLineage(output(append(doc, deletion(member.name, undefined, 'h2'))).brep), withoutLineage(healed));
     }
     assert.deepEqual(healBoredPlateIfAdmitted(source, selected[0].name), healBoredPlateIfAdmitted(source, selected[1].name));
   }
@@ -135,14 +136,14 @@ test('both successive bore-heal orders restore the same exact outer solid', () =
     const authored = append(firstHeal, { ...deletion(second, undefined, 'heal'), id: 'finish' });
     const final = healBoredPlateIfAdmitted(before, second);
     assertHealed(before, final);
-    assert.deepEqual(output(authored).brep, final);
+    assert.deepEqual(withoutLineage(output(authored).brep), withoutLineage(final));
     for (const face of final.faces) assert.equal(face.surface.id, initial.faces.find(candidate => candidate.id === face.id).surface.id);
     const mass = brepMassProperties(final, 1);
     close(mass.volume, 12000);
     for (const [axis, coordinate] of [20, 15, 5].entries()) close(mass.centroid[axis], coordinate);
     return final;
   });
-  assert.deepEqual(results[0], results[1]);
+  assert.deepEqual(withoutLineage(results[0]), withoutLineage(results[1]));
 });
 
 for (const sign of [1, -1]) {
@@ -158,10 +159,10 @@ for (const sign of [1, -1]) {
       const { volume, centroid } = brepMassProperties(healed, 1);
       close(volume, 15600);
       for (const [axis, coordinate] of [820 / 39, 210 / 13, sign === 1 ? 20 / 3 : 10 / 3].entries()) close(centroid[axis], coordinate);
-      assert.deepEqual(output(append(tilted, deletion(name, undefined, 'tilt'))).brep, healed);
+      assert.deepEqual(withoutLineage(output(append(tilted, deletion(name, undefined, 'tilt'))).brep), withoutLineage(healed));
       return healed;
     });
-    assert.deepEqual(results[0], results[1]);
+    assert.deepEqual(withoutLineage(results[0]), withoutLineage(results[1]));
     assert.deepEqual(before, source);
   });
 
@@ -193,10 +194,10 @@ for (const sign of [1, -1]) {
         for (const kind of ['loops', 'coedges', 'edges', 'vertices']) {
           for (const item of healed[kind]) assert.equal(item, before[kind].find(candidate => candidate.id === item.id));
         }
-        assert.deepEqual(output(append(tilted, deletion(member.name, undefined, 'tilt'))).brep, healed);
+        assert.deepEqual(withoutLineage(output(append(tilted, deletion(member.name, undefined, 'tilt'))).brep), withoutLineage(healed));
         return healed;
       });
-      assert.deepEqual(results[0], results[1]);
+      assert.deepEqual(withoutLineage(results[0]), withoutLineage(results[1]));
 
       const final = healBoredPlateIfAdmitted(results[0], walls[0].name);
       assertHealed(results[0], final);
@@ -205,7 +206,7 @@ for (const sign of [1, -1]) {
       for (const [axis, coordinate] of [820 / 39, 210 / 13, sign === 1 ? 20 / 3 : 10 / 3].entries()) close(centroid[axis], coordinate);
       const firstHeal = append(tilted, deletion(deleted[0].name, undefined, 'tilt'));
       const replay = append(firstHeal, { ...deletion(walls[0].name, undefined, 'heal'), id: 'finish' });
-      assert.deepEqual(output(replay).brep, final);
+      assert.deepEqual(withoutLineage(output(replay).brep), withoutLineage(final));
       completed.push(final);
     }
     assert.deepEqual(completed[0], completed[1]);

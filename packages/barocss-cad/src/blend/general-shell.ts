@@ -585,7 +585,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       // Neighbouring arcs on one circle (a circle a Boolean fitted in pieces) share its centre and
       // radius exactly, so the ring closes.
       const unify = (rg: CurveSegment2[]): CurveSegment2[] => {
-        const out = rg.map(g => ({ ...g }));
+        const out = rg.map(g => Object.assign({}, g));
         for (let i = 0; i < out.length; i++) {
           const g = out[i]; if (g.kind !== 'arc') continue;
           const run = [i]; for (let j = i + 1; j < out.length; j++) { const h = out[j]; if (h.kind === 'arc' && Math.hypot(h.c[0] - g.c[0], h.c[1] - g.c[1]) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j); else break; }

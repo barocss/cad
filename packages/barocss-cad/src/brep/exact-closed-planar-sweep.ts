@@ -361,7 +361,7 @@ function splitProfileToExactSides(
           arcDir: cr >= 0 ? 'ccw' : 'cw',
         });
       }
-      out.push(...subSpecs);
+      for (let si = 0; si < subSpecs.length; si++) out.push(subSpecs[si]);
     } else {
       return null;
     }
@@ -625,7 +625,13 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
         if (isHorizontalLine) {
           const ann = annularPlaneLocal(patchId, gridLocal, expectedOutLocal[2] >= 0);
           surface = {
-            ...ann.surface,
+            kind: 'surface',
+            id: ann.surface.id,
+            degreeU: ann.surface.degreeU,
+            degreeV: ann.surface.degreeV,
+            knotsU: ann.surface.knotsU,
+            knotsV: ann.surface.knotsV,
+            weights: ann.surface.weights,
             controlPoints: ann.surface.controlPoints.map(row => row.map(toWorld)),
           };
           planarUv = ann.uv;
@@ -642,8 +648,8 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
             id: patchId,
             degreeU: railDeg,
             degreeV: secDeg,
-            knotsU: [...railKnots],
-            knotsV: [...secKnots],
+            knotsU: railKnots.slice(),
+            knotsV: secKnots.slice(),
             controlPoints: gridWorld,
             weights: railWeights.map(rw => secWeights.map(sw => rw * sw)),
           };
@@ -712,8 +718,8 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
             id: patchId,
             degreeU: secDeg,
             degreeV: 1,
-            knotsU: [...secKnots],
-            knotsV: [...LINE_KNOTS],
+            knotsU: secKnots.slice(),
+            knotsV: LINE_KNOTS.slice(),
             controlPoints: side.poles.map((_, ci) => gridWorld.map(row => row[ci])),
             weights: secWeights.map(sw => [sw, sw]),
           };
@@ -789,17 +795,18 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
         const loopN = cross(eRail, eSec);
         const needReverseLoop = dot(loopN, expectedOutWorld) < 0;
         const uses = needReverseLoop
-          ? [...rawUses].reverse().map(({ edge, sense, pcurve }) => ({ edge, sense: reverseSense(sense), pcurve }))
+          ? rawUses.slice().reverse().map(({ edge, sense, pcurve }) => ({ edge, sense: reverseSense(sense), pcurve }))
           : rawUses;
 
-        faces.push({
+        const faceInput: BrepFaceInput = {
           id: patchId,
           name: fName(spIdx, sdIdx),
           surface,
           sense: faceSense,
-          ...(analytic ? { analytic } : {}),
           loops: [{ kind: 'outer', uses }],
-        });
+        };
+        if (analytic) (faceInput as { analytic?: AnalyticSurfaceDescriptor }).analytic = analytic;
+        faces.push(faceInput);
       }
     }
 

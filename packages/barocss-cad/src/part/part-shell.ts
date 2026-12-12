@@ -703,11 +703,11 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
   let zLo = 0, zHi = 0;
   let sinAlpha = 0;
 
-  const faceCenterNormal = (f: Brep['faces'][number]): Point | null => {
+  const faceNormalAt = (f: Brep['faces'][number], fu: number, fv: number): Point | null => {
     const S = nurbsOf(f);
     const u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1];
     const v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1];
-    const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
+    const um = u0 + fu * (u1 - u0), vm = v0 + fv * (v1 - v0);
     const du = Math.max(1e-6 * (u1 - u0), 1e-9), dv = Math.max(1e-6 * (v1 - v0), 1e-9);
     const P0 = evaluateSurface(S, um, vm);
     const Pu = evaluateSurface(S, Math.min(u1, um + du), vm);
@@ -731,12 +731,18 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
       let ok = true;
       for (const f of body.faces) {
         if (f === hi.face || f === lo.face) continue;
-        const nf = faceCenterNormal(f);
-        if (!nf) { ok = false; break; }
-        const s = dot(nf, axis);
-        if (!(Math.abs(s) > 1e-4 && Math.abs(s) < 0.98)) { ok = false; break; }
-        if (refSin === null) refSin = s;
-        else if (Math.abs(s - refSin) > 2e-3) { ok = false; break; }
+        // A drafted extrusion side wall is ruled (linear in at least one surface parameter) and has uniform draft angle.
+        const S = nurbsOf(f);
+        if (S.degreeU > 1 && S.degreeV > 1) { ok = false; break; }
+        for (const fv of [0.2, 0.5, 0.8]) {
+          const nf = faceNormalAt(f, 0.5, fv);
+          if (!nf) { ok = false; break; }
+          const s = dot(nf, axis);
+          if (!(Math.abs(s) > 1e-4 && Math.abs(s) < 0.98)) { ok = false; break; }
+          if (refSin === null) refSin = s;
+          else if (Math.abs(s - refSin) > 2e-3) { ok = false; break; }
+        }
+        if (!ok) break;
       }
       if (ok && refSin !== null) {
         capHi = hi;

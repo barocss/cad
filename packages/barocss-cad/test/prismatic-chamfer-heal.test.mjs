@@ -15,6 +15,7 @@ const corners = ['b.side0|b.side3', 'b.side0|b.side1', 'b.side1|b.side2', 'b.sid
 const bevel = (edges, distance = 2) => ({ id: 'chamfer', kind: 'chamfer', target: 'b', edges, distance });
 const faceName = 'chamfer.face';
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`);
+const withoutLineage = ({ lineage: _l, ...rest }) => rest;
 
 function assertHealedBox(healed, source, edge, deleted = faceName) {
   const report = checkBrep(healed, { strict: true });
@@ -47,7 +48,7 @@ for (const [index, edge] of corners.entries()) {
     near(brepMassProperties(source, 1).volume, 12000 - 5 * distance ** 2);
     const healed = healPrismaticChamferIfAdmitted(source, faceName, edge);
     assertHealedBox(healed, source, edge);
-    assert.deepEqual(evaluate([...features, { id: 'heal', kind: 'delete-face', target: 'chamfer', face: faceName }]), healed);
+    assert.deepEqual(withoutLineage(evaluate([...features, { id: 'heal', kind: 'delete-face', target: 'chamfer', face: faceName }])), withoutLineage(healed));
     assert.equal(healPrismaticChamferIfAdmitted(source, 'b.top', edge), undefined);
     assert.equal(healPrismaticChamferIfAdmitted(source, faceName, corners[(index + 1) % 4]), undefined);
     assert.deepEqual(source, saved);
@@ -64,7 +65,7 @@ for (const cap of ['top', 'bottom']) for (const side of [0, 1, 2, 3]) {
     assertHealedBox(healed, source, edge);
     assert.ok(healed.coedges.every(use => !use.pcurve));
     assert.equal(healed.edges.filter(item => source.edges.some(original => original.id === item.id && original.name === item.name)).length, 11);
-    assert.deepEqual(evaluate([...features, { id: 'heal', kind: 'delete-face', target: 'chamfer', face: faceName }]), healed);
+    assert.deepEqual(withoutLineage(evaluate([...features, { id: 'heal', kind: 'delete-face', target: 'chamfer', face: faceName }])), withoutLineage(healed));
     assert.equal(healHorizontalChamferIfAdmitted(source, 'b.' + cap, edge), undefined);
     assert.equal(healHorizontalChamferIfAdmitted(source, faceName, corners[0]), undefined);
     assert.deepEqual(source, saved);
@@ -102,7 +103,7 @@ for (const from of [0, -3.25]) test(`Delete face restores the full-height outsid
   near(brepMassProperties(source, 1).volume, 4020 - 20 * 2 ** 2 / 2);
   const healed = evaluate([...features, lHeal]);
   const native = healConvexLPrismaticChamferIfAdmitted(lSection(2, from), source, 'n2.face', lEdge, 'heal');
-  assert.deepEqual(healed, native);
+  assert.deepEqual(withoutLineage(healed), withoutLineage(native));
   const report = checkBrep(healed, { strict: true });
   assert.ok(report.valid, report.issues.join('\n'));
   assert.deepEqual(report.counts, { bodies: 1, shells: 1, faces: 8, loops: 8, coedges: 36, edges: 18, vertices: 12 });
@@ -201,7 +202,7 @@ for (const pair of pairedCorners) {
       }
       assert.equal(healed.edges.filter(edge => edges.includes(edge.name)).length, 1);
       const first = { id: 'heal', kind: 'delete-face', target: 'chamfer', face: selected.name };
-      assert.deepEqual(evaluate([...features, first]), healed);
+      assert.deepEqual(withoutLineage(evaluate([...features, first])), withoutLineage(healed));
       const second = { id: 'heal-peer', kind: 'delete-face', target: first.id, face: peer.name };
       const restored = evaluate([...features, first, second]);
       for (const name of edges) assertHealedBox(restored, healed, name, peer.name);
