@@ -1750,6 +1750,22 @@ export {
 } from './features/topology-direct-edit.js';
 
 export {
+  recognizeStepDirectFeatures,
+  removeStepDirectFeature,
+  resizeStepDirectFeature,
+  defeatureStepBrep,
+  type StepDirectFeatureKind,
+  type StepDirectFeature,
+  type StepDirectRecognitionResult,
+  type StepDirectResizeSpec,
+  type StepDirectEditResult,
+  type StepDefeatureOptions,
+  type StepDefeatureSkippedItem,
+  type StepDefeatureRemovedItem,
+  type StepDefeatureReport,
+} from './features/step-direct-edit.js';
+
+export {
   analyzeCurvatureCollapse,
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
@@ -1764,6 +1780,21 @@ export {
   type ResilientShellOptions,
   type ResilientShellResult,
 } from './blend/shell-resilient.js';
+
+export {
+  healPostBooleanFilletChains,
+  analyzeFilletOverflow,
+  filletEdgesResilient,
+  type FilletSeamKind,
+  type FilletOverflowStrategy,
+  type PostBooleanChainHealOptions,
+  type PostBooleanFilletChain,
+  type PostBooleanChainHealReport,
+  type FilletOverflowEdgeAnalysis,
+  type FilletOverflowAnalysisReport,
+  type ResilientFilletOptions,
+  type ResilientFilletResult,
+} from './blend/rollover-fillet.js';
 
 export {
   CONIC_RHO_MIN,
