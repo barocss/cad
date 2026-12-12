@@ -2079,3 +2079,29 @@ export {
   type MatchSurfaceContinuityOptions,
   type MatchSurfaceContinuityResult,
 } from "./features/surface-repair-match.js";
+
+export {
+  meshToBrep,
+  applyConvergentMeshFeature,
+} from './features/convergent-mesh-brep.js';
+export type {
+  ScanTriangleMesh,
+  ReverseEngineeredPrimitiveKind,
+  FittedPlaneParams,
+  FittedCylinderParams,
+  FittedSphereParams,
+  FittedConeParams,
+  FittedTorusParams,
+  FittedAnalyticPrimitive,
+  SegmentedMeshPrimitiveRegion,
+  SynthesizedEditableFeature,
+  MeshToBrepOptions,
+  MeshToBrepResult,
+  ConvergentDatumPlaneCutOp,
+  ConvergentCylindricalHoleOp,
+  ConvergentMountingBossOp,
+  ConvergentFeatureOp,
+  ConvergentAnalyticFaceGroup,
+  ConvergentTaggedMesh,
+  ConvergentMeshFeatureResult,
+} from './features/convergent-mesh-brep.js';
