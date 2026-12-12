@@ -2039,6 +2039,32 @@ export {
 } from './features/nsided-fill-patch.js';
 
 export {
+  buildRadialEdgeComplex,
+  getEdgeRadialRing,
+  stepRadialEdgeUse,
+  assignCellMaterials,
+  exportConformalCellularMesh,
+  verifyRadialEdgeComplex,
+  type RadialEdgeKind,
+  type RadialFaceSide,
+  type CellularRegionKind,
+  type RadialVertex,
+  type RadialEdgeUse,
+  type RadialEdge,
+  type RadialFaceUse,
+  type RadialFace,
+  type CellularRegion,
+  type RadialEdgeComplex,
+  type RadialFacePolygonInput,
+  type BuildRadialEdgeComplexOptions,
+  type CellMaterialAssignment,
+  type ConformalCellularTriangle,
+  type ConformalDomainSummary,
+  type ConformalCellularMeshResult,
+  type RadialEdgeVerificationReport,
+} from './brep/radial-edge-cellular.js';
+
+export {
   untrimFace,
   extendSurfaceG2OrLawAngle,
   matchSurfaceContinuity,
