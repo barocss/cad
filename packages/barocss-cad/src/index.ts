@@ -1715,3 +1715,26 @@ export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
+
+export {
+  plasticRibNetwork,
+  plasticMountingBoss,
+  plasticSnapFit,
+  plasticSnapCatch,
+  plasticLipGroove,
+  HEAT_SET_INSERT_PRESETS,
+  type PlasticPlacementPlane,
+  type PlasticRibNetworkOptions,
+  type PlasticRibNetworkResult,
+  type HeatSetInsertSize,
+  type HeatSetInsertSpec,
+  type PlasticMountingBossOptions,
+  type PlasticMountingBossResult,
+  type PlasticCantileverSnapFitOptions,
+  type PlasticAnnularSnapFitOptions,
+  type PlasticSnapFitOptions,
+  type PlasticSnapFitResult,
+  type PlasticSnapCatchOptions,
+  type PlasticLipGrooveOptions,
+  type PlasticLipGrooveResult,
+} from './features/plastic-enclosure-suite.js';
