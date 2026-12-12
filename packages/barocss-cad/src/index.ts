@@ -1764,6 +1764,8 @@ export {
   type StepDefeatureRemovedItem,
   type StepDefeatureReport,
 } from './features/step-direct-edit.js';
+
+export {
   analyzeCurvatureCollapse,
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
