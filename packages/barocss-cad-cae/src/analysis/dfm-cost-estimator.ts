@@ -222,7 +222,14 @@ const SLS_BUILD_CAPACITY = 12;
 const CROSSOVER_MAX_QUANTITY = 100_000;
 
 function resolveMaterial(mat: DfmMaterialId | DfmMaterialSpec): DfmMaterialSpec {
-  return typeof mat === 'string' ? DFM_MATERIALS[mat] : mat;
+  if (typeof mat !== 'string') return mat;
+  const resolved = DFM_MATERIALS[mat];
+  if (!resolved) {
+    throw new RangeError(
+      `Unknown DFM material "${mat}"; expected one of: ${Object.keys(DFM_MATERIALS).join(', ')}`,
+    );
+  }
+  return resolved;
 }
 
 function partMassKg(volumeMM3: number, mat: DfmMaterialSpec): number {
