@@ -5,6 +5,14 @@ export function validateCurve(c: ProjectedCurve): void {
   if (!values.every(n => Number.isFinite(n) && Math.abs(n) <= 1e12)) throw new Error('Curve coordinates and angles must be finite and within the supported magnitude (1e12).');
   if (c.kind === 'arc' && Math.abs(c.t1 - c.t0) > Math.PI * 10000) throw new Error('Arc sweep exceeds the supported render limit.');
 }
+/** Evaluate a 2D projected elliptical/circular arc at parameter `t`. */
+export function arcPointAt(c: Extract<ProjectedCurve, { kind: 'arc' }>, t: number): [number, number] {
+  return [
+    c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t),
+    c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t),
+  ];
+}
+
 export function curvePoints(c: ProjectedCurve): [number, number][] {
   validateCurve(c);
   if (c.kind === 'line') return [[c.a[0], c.a[1]], [c.b[0], c.b[1]]];

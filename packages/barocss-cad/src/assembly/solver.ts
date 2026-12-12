@@ -53,11 +53,14 @@ function resolvePartId(
   rawPartId: string,
   leafMap: ReadonlyMap<string, FlattenedAssemblyLeaf>,
   subRep: ReadonlyMap<string, string>,
+  occurrenceAliases: ReadonlyMap<string, string>,
   mateId: string,
 ): string {
   if (leafMap.has(rawPartId)) return rawPartId;
   const rep = subRep.get(rawPartId);
   if (rep && leafMap.has(rep)) return rep;
+  const aliased = occurrenceAliases.get(rawPartId.trim());
+  if (aliased && leafMap.has(aliased)) return aliased;
   throw new CadAssemblyError(
     CadAssemblyDiagnosticCode.REFERENCE,
     `mate "${mateId}" references unknown part or subassembly "${rawPartId}"`,
@@ -599,8 +602,8 @@ export function solveAssembly(
   const limitViolations: AssemblyLimitViolation[] = [];
 
   const compiledMates: CompiledMate[] = flattened.mates.map((mate, idx) => {
-    const bodyA = resolvePartId(mate.targetA.part, leafById, flattened.subassemblyRepresentative, mate.id);
-    const bodyB = resolvePartId(mate.targetB.part, leafById, flattened.subassemblyRepresentative, mate.id);
+    const bodyA = resolvePartId(mate.targetA.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+    const bodyB = resolvePartId(mate.targetB.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
     if (bodyA === bodyB) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
     }

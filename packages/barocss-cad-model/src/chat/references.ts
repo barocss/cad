@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // Reference bodies, datums and keep-outs (A6.3, O26). A STEP or mesh file the part must fit — a board, a housing, a
 // motor — kept in the document as a **locked reference**: evaluated on its own (never a node of the part's tree, so no
 // feature can take it as a parent, and it is in no mass, export, print check or drawing), placed, and shown ghosted.
@@ -90,9 +91,6 @@ export function placeReference(local: readonly BodyResult[], at: Placement): Bod
   return local.map(b => placeBody({ ...b, mesh: { ...b.mesh, positions: b.mesh.positions.slice(), normals: b.mesh.normals.slice(), edgeLines: b.mesh.edgeLines.slice() } }, matrixOf(at), at.position));
 }
 const turn = (m: readonly number[], v: readonly number[]): Vec3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-
-// ——— datums fitted to a face's vertices
-const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The face's vertices and normals (from the display mesh). */
 function faceSamples(mesh: DisplayMesh, face: number): { p: Vec3[]; n: Vec3[] } {
   const p: Vec3[] = [], n: Vec3[] = [];

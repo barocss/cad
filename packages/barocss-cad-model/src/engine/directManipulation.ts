@@ -1,3 +1,4 @@
+import { isFiniteTuple3 as finite3 } from '../util/math-helpers-internal.js';
 // Layer 2 — Unified Human + AI Direct Manipulation & Instant3D Parametric Reverse-Edit (#113).
 //
 // One single source of truth shared by Studio gizmo drags, Studio AI chat, and `@barocss/cad-cli` MCP agents:
@@ -95,8 +96,6 @@ function appendSigned(doc: StudioDoc, node: ModelNode, bodies?: readonly BodyRes
   const next = captureSignatures(withNode(doc, node), before);
   return { doc: next, nodeIndex: next.nodes.length - 1 };
 }
-
-const finite3 = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 const round9 = (x: number): number => {
   const r = Math.round(x * 1e9) / 1e9;
   return Object.is(r, -0) ? 0 : r;

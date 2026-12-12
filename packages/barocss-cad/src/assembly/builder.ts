@@ -183,6 +183,62 @@ export interface FlattenedAssemblyGraph {
   readonly mates: readonly AssemblyMate[];
   /** Maps any subassembly path (e.g. `'fasteners'`) to its first leaf path for subassembly-level mating. */
   readonly subassemblyRepresentative: ReadonlyMap<string, string>;
+  /**
+   * Maps hierarchical slash-path occurrence addresses (e.g. `"Frame:1/Stop:1"`, `"FastenerKit:2/Bolt:1"`,
+   * `"frame_left/stop_pin"`) to their canonical flattened leaf or subassembly representative ID (#31112).
+   */
+  readonly occurrenceAliases: ReadonlyMap<string, string>;
+}
+
+const AMBIGUOUS_ALIAS = '\u0000AMBIGUOUS';
+
+function recordAlias(aliases: Map<string, string>, key: string, targetId: string): void {
+  const prev = aliases.get(key);
+  if (prev === undefined) aliases.set(key, targetId);
+  else if (prev !== targetId) aliases.set(key, AMBIGUOUS_ALIAS);
+}
+
+function buildSegmentTokens(
+  id: string,
+  name: string,
+  extraName: string | undefined,
+  ordinalByKey: Map<string, number>,
+): readonly string[] {
+  const tokens = new Set<string>();
+  const addKey = (k: string): void => {
+    const clean = k.trim();
+    if (!clean) return;
+    const n = (ordinalByKey.get(clean) ?? 0) + 1;
+    ordinalByKey.set(clean, n);
+    tokens.add(clean);
+    tokens.add(`${clean}:${n}`);
+  };
+  addKey(id);
+  if (name.trim() && name.trim() !== id.trim()) addKey(name);
+  if (extraName?.trim() && extraName.trim() !== id.trim() && extraName.trim() !== name.trim()) {
+    addKey(extraName);
+  }
+  return Array.from(tokens);
+}
+
+/**
+ * Resolve a canonical leaf ID, subassembly ID, or hierarchical slash-path occurrence address
+ * (e.g. `"Frame:1/Stop:1"`, `"FastenerKit:2/M6 Socket Cap Screw:1"`) to a canonical flattened leaf ID (#31112).
+ */
+export function resolveAssemblyOccurrenceId(
+  selector: string,
+  graph: Pick<FlattenedAssemblyGraph, 'leaves' | 'subassemblyRepresentative' | 'occurrenceAliases'>,
+): string | undefined {
+  const clean = selector.trim();
+  if (!clean) return undefined;
+  for (const leaf of graph.leaves) {
+    if (leaf.id === clean) return leaf.id;
+  }
+  const rep = graph.subassemblyRepresentative.get(clean);
+  if (rep) return rep;
+  const hit = graph.occurrenceAliases.get(clean);
+  if (hit && hit !== AMBIGUOUS_ALIAS) return hit;
+  return undefined;
 }
 
 /** Flatten a hierarchical `AssemblyLike` tree into scoped leaf parts + scoped mates (preserving rigid subassembly clusters). */
@@ -190,16 +246,19 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
   const leaves: FlattenedAssemblyLeaf[] = [];
   const mates: AssemblyMate[] = [];
   const subassemblyRepresentative = new Map<string, string>();
+  const rawAliases = new Map<string, string>();
   const seenLeafIds = new Set<string>();
 
   const visit = (
     asm: AssemblyLike,
     prefix: string | null,
+    parentAliasPrefixes: readonly string[],
     parentPose: RigidPose3D,
     parentFixed: boolean,
     level: number,
   ): readonly string[] => {
     const myLeaves: string[] = [];
+    const ordinalByKey = new Map<string, number>();
 
     for (const part of asm.parts) {
       const fullId = prefix ? `${prefix}/${part.id}` : part.id;
@@ -207,6 +266,12 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate flattened part id "${fullId}"`);
       }
       seenLeafIds.add(fullId);
+      const segTokens = buildSegmentTokens(part.id, part.name, undefined, ordinalByKey);
+      for (const pfx of parentAliasPrefixes) {
+        for (const tok of segTokens) {
+          recordAlias(rawAliases, pfx ? `${pfx}/${tok}` : tok, fullId);
+        }
+      }
       const worldInitial = composePoses(parentPose, part.initialPose);
       leaves.push({
         id: fullId,
@@ -227,10 +292,20 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
 
     for (const sub of asm.subassemblies) {
       const subPath = prefix ? `${prefix}/${sub.id}` : sub.id;
+      const subTokens = buildSegmentTokens(sub.id, sub.name, sub.assembly.name, ordinalByKey);
+      const subPrefixes: string[] = [];
+      for (const pfx of parentAliasPrefixes) {
+        for (const tok of subTokens) {
+          subPrefixes.push(pfx ? `${pfx}/${tok}` : tok);
+        }
+      }
       const subPose = composePoses(parentPose, sub.initialPose);
-      const subLeaves = visit(sub.assembly, subPath, subPose, parentFixed || sub.fixed, level + 1);
+      const subLeaves = visit(sub.assembly, subPath, subPrefixes, subPose, parentFixed || sub.fixed, level + 1);
       if (subLeaves.length > 0) {
         subassemblyRepresentative.set(subPath, subLeaves[0]);
+        for (const sp of subPrefixes) {
+          recordAlias(rawAliases, sp, subLeaves[0]);
+        }
         for (const sl of subLeaves) myLeaves.push(sl);
       }
     }
@@ -269,8 +344,12 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
     return myLeaves;
   };
 
-  visit(root, null, { position: ZERO_POINT, rotation: IDENTITY_QUAT }, false, 0);
-  return { leaves, mates, subassemblyRepresentative };
+  visit(root, null, [''], { position: ZERO_POINT, rotation: IDENTITY_QUAT }, false, 0);
+  const occurrenceAliases = new Map<string, string>();
+  for (const [k, v] of rawAliases) {
+    if (v !== AMBIGUOUS_ALIAS) occurrenceAliases.set(k, v);
+  }
+  return { leaves, mates, subassemblyRepresentative, occurrenceAliases };
 }
 
 /**

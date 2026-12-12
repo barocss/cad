@@ -1,3 +1,4 @@
+import { nearLinearTolerance as near } from './duct-evidence-helpers-internal.js';
 import {
   brepMassProperties, CadNumericPolicy, checkBrep, curveDomain, evaluateCurve, evaluateSurface, faceGeometry,
   measureBrepEdgeContinuity, type Brep, type BrepShell, type Curve, type Point,
@@ -14,7 +15,6 @@ interface Source {
 type Path = Pick<Curve, 'degree' | 'knots' | 'controlPoints' | 'weights'>;
 type Interval = [number, number];
 const tolerance = CadNumericPolicy.linearTolerance;
-const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 const volumeNear = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b)
   && Math.abs(a - b) <= CadNumericPolicy.relativeComparison * .1 * Math.max(1, Math.abs(b));
 

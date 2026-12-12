@@ -1,3 +1,4 @@
+import { isFiniteTuple3 as finite3 } from '../util/math-helpers-internal.js';
 // Assembly instruction steps (roadmap 10 ⑥): an ordered explanation of how the assembly goes together. Each step introduces some
 // top-level occurrences (`add`: pattern copies and whole sub-assemblies included), may recommend a camera and a display-only explode
 // scale. PRESENTATION ONLY: nothing here changes a placement, a mate, a body, the BOM or an export, and no consumer reads it but the
@@ -10,8 +11,6 @@ import { refusal } from '../engine/refusal';
 import { nextFreeId } from '../util/ids';
 import type { Edited } from './edit';
 
-type Tuple3 = [number, number, number];
-const finite3 = (v: unknown): v is Tuple3 => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 /** The largest explode scale a step records (the studio's Explode button goes 0, 0.5, 1, 2). */
 export const MAX_STEP_EXPLODE = 2;
 /** A step as it is named in words: its name and id. */

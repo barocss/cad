@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // IM3 (O79): undercuts by ±d visibility. A mould opens along the pull d: the half moving along +d frees what it sees
 // along +d, the other half what it sees along −d. Each triangle of a body's display mesh is split into n² equal
 // sub-triangles (n from its longest edge and the sampling step, at most 64 a side), and each sub-triangle's centre is
@@ -21,8 +22,6 @@ export interface UndercutRegion {
 /** `coarsestStep`: the largest spacing used — the step where triangles allowed it, more on the largest (n capped): an undercut under it may be missed. */
 export interface UndercutReport { pull: Vec3; regions: UndercutRegion[]; samples: number; sampleStep: number; coarsestStep: number; method: string }
 const OFF = 0.01, MAX_N = 64;
-
-const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** Two unit vectors across d: an axis's where d is along an axis (so ±X, ±Y for a pull along Z). */
 function across(d: Vec3): [Vec3, Vec3] {
   const a: Vec3 = Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], k = a[0] * d[0] + a[1] * d[1] + a[2] * d[2], u = unit([a[0] - k * d[0], a[1] - k * d[1], a[2] - k * d[2]]);

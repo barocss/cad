@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // IM8a (O106): casting's process rules in the manufacturability report — die casting and sand casting, each limit by the
 // material's casting family (`castFamily`: zinc, aluminium, magnesium, copper, steel), read off a public page or derived
 // from one by a stated rule (the profile's `page`), never assumed. The pull is the mould's (as moulding, doc.mould.pull);
@@ -32,7 +33,6 @@ export interface CastingSummary {
 
 /** O108's simplification said: one factor by the largest extent; each dimension's own band, where they differ. */
 const bandNote = (by: readonly { axis: string; factor: number; band: string }[]) => `; a simplification: one factor by the largest extent — a pattern maker may scale each dimension by its own band${new Set(by.map(d => d.factor)).size > 1 ? ` (${by.map(d => `${d.axis} ${d.factor}, ${d.band}`).join('; ')})` : ''}`;
-const unit = (v: readonly number[]): [number, number, number] => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** A family's threshold, or the process's own for every family (sand casting's draft). */
 const limitOf = (profile: ProcessProfile, family: CastFamily, key: string): ProcessThreshold | undefined => profile.thresholds[`${family}${key}`] ?? profile.thresholds[key[0].toLowerCase() + key.slice(1)];
 const pageOf = (t: ProcessThreshold) => t.page?.url ?? t.source;

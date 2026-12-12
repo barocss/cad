@@ -26,7 +26,7 @@ import {
   type StepPlacement,
 } from '../io/step-assembly.js';
 import type { Point } from '../types.js';
-import { poseToMatrix4Tuple, quatToMat3 } from './builder.js';
+import { flattenAssembly, poseToMatrix4Tuple, quatToMat3, resolveAssemblyOccurrenceId } from './builder.js';
 import type {
   AssemblyBomMode,
   AssemblyBomOptions,
@@ -88,16 +88,24 @@ function boxDepth(a: ResolvedAssemblyBody, b: ResolvedAssemblyBody): number {
 
 const pairKey = (a: string, b: string): string => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
 
-function intentionalIndex(list: readonly AssemblyIntentionalInterference[] | undefined): ReadonlyMap<string, AssemblyIntentionalInterference> {
+function intentionalIndex(
+  list: readonly AssemblyIntentionalInterference[] | undefined,
+  resolveId: (raw: string) => string,
+): ReadonlyMap<string, AssemblyIntentionalInterference> {
   const out = new Map<string, AssemblyIntentionalInterference>();
   for (const it of list ?? []) {
-    if (typeof it.idA !== 'string' || typeof it.idB !== 'string' || it.idA === it.idB) {
+    if (typeof it.idA !== 'string' || typeof it.idB !== 'string') {
+      throw new BrepError('INPUT', `checkAssemblyInterference: an intentional interference needs two distinct part ids (got ${String(it.idA)}, ${String(it.idB)})`);
+    }
+    const idA = resolveId(it.idA);
+    const idB = resolveId(it.idB);
+    if (idA === idB) {
       throw new BrepError('INPUT', `checkAssemblyInterference: an intentional interference needs two distinct part ids (got ${String(it.idA)}, ${String(it.idB)})`);
     }
     for (const [name, v] of [['maxVolumeMm3', it.maxVolumeMm3], ['maxDepthMm', it.maxDepthMm]] as const) {
       if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw new BrepError('INPUT', `checkAssemblyInterference: ${name} of ${it.idA}/${it.idB} must be a finite number >= 0 (got ${v})`);
     }
-    out.set(pairKey(it.idA, it.idB), it);
+    out.set(pairKey(idA, idB), it);
   }
   return out;
 }
@@ -111,17 +119,31 @@ export function checkAssemblyInterference(
   options: AssemblyInterferenceOptions = {},
 ): AssemblyInterferenceSummary {
   const bodyById = new Map(solved.resolvedBodies.map(b => [b.id, b]));
+  const flattened = options.intentional?.length || options.ignorePairs?.length
+    ? flattenAssembly(solved.assembly)
+    : null;
+  const resolveId = (raw: string): string => {
+    if (bodyById.has(raw)) return raw;
+    if (flattened) {
+      const hit = resolveAssemblyOccurrenceId(raw, flattened);
+      if (hit && bodyById.has(hit)) return hit;
+    }
+    return raw;
+  };
+  const resolvedIgnorePairs = options.ignorePairs?.map(
+    ([a, b]) => [resolveId(a), resolveId(b)] as readonly [string, string],
+  );
   const rawReport = checkAnchoredInterference(
     solved.resolvedBodies.map(b => ({ id: b.id, brep: b.brep })),
     {
       segmentsPerQuarter: options.segmentsPerQuarter,
       touchToleranceMm: options.touchToleranceMm,
-      ignorePairs: options.ignorePairs,
+      ignorePairs: resolvedIgnorePairs,
     },
   );
   const touchTol = options.touchToleranceMm ?? 1e-3;
   const computeExactVolume = options.computeExactVolume !== false;
-  const intended = intentionalIndex(options.intentional);
+  const intended = intentionalIndex(options.intentional, resolveId);
   const inferDepth = options.inferPressFitMaxDepthMm;
   if (inferDepth !== undefined && !(Number.isFinite(inferDepth) && inferDepth > 0)) {
     throw new BrepError('INPUT', `checkAssemblyInterference: inferPressFitMaxDepthMm must be a finite number > 0 (got ${inferDepth})`);

@@ -1,6 +1,5 @@
 import {
   writeDxf,
-  type BrepProjection,
   type DxfDocument,
   type DxfEntity,
   type DxfLayer,
@@ -10,7 +9,6 @@ import {
   type DxfWriteReport,
   type DxfXY,
   type ProjectedCurve,
-  type ProjectedEdge,
 } from '@barocss/cad';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
@@ -25,6 +23,7 @@ import {
   formatDimensionLength,
   formatDisplayMass,
   generateSectionHatchSegments,
+  orderProjectionEdges,
   partitionTitleBlockCustomFields,
   projectionSymbolGeometry,
   resolveDimensionTextHeightMm,
@@ -32,6 +31,8 @@ import {
   resolveLinearDrawingDimension,
   resolveSheetInput,
   transformViewPoint,
+  truncateDrawingText,
+  wrapDrawingNoteLines,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
@@ -76,12 +77,14 @@ export {
   projectionSymbolGeometry,
   resolveFractionalInchDenominator,
   resolveSheetSizeMm,
+  wrapDrawingNoteLines,
   type CustomSheetSize,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
   type DrawingDetailView,
   type DrawingDimensionFormat,
+  type DrawingNote,
   type FractionalInchDenominator,
   type DrawingDimension,
   type DrawingDisplayUnit,
@@ -357,9 +360,7 @@ function rectLines(r: SheetRect, layer: DrawingDxfLayerName): DxfEntity[] {
   ];
 }
 
-function truncateDxfText(value: string, maxChars: number): string {
-  return value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 3))}...`;
-}
+const truncateDxfText = truncateDrawingText;
 
 function scaleDxfEntity(entity: DxfEntity, s: number): DxfEntity {
   if (s === 1) return entity;
@@ -376,6 +377,7 @@ function scaleDxfEntity(entity: DxfEntity, s: number): DxfEntity {
     case 'ellipse':
       return { ...entity, center: pt(entity.center), major: pt(entity.major) };
     case 'text':
+    case 'mtext':
       return { ...entity, at: pt(entity.at), height: entity.height * s };
     case 'hatch':
       return {
@@ -730,11 +732,7 @@ function appendDimensionEntities(
   });
 }
 
-function inkOrder(edges: BrepProjection['edges']): readonly ProjectedEdge[] {
-  return edges.some(e => e.faceGuide)
-    ? [...edges.filter(e => e.faceGuide), ...edges.filter(e => !e.faceGuide)]
-    : edges;
-}
+const inkOrder = orderProjectionEdges;
 
 /**
  * Build a layered `DxfDocument` from a `ProjectionDocument` or `DrawingSheetInput` with standard
@@ -889,6 +887,20 @@ export function buildDrawingDxfDocument(
 
   for (const balloon of layout.balloons) {
     appendBalloonEntities(entities, balloon);
+  }
+
+  for (const note of resolved.notes) {
+    const target = note.viewId ? viewById.get(note.viewId) : undefined;
+    const anchorMm: DxfXY = target ? transformViewPoint(target, note.position) : [note.position[0], note.position[1]];
+    const textHeightMm = resolveDimensionTextHeightMm(note.textHeightMm, 3.0);
+    const lines = wrapDrawingNoteLines(note.text, note.maxWidthMm, textHeightMm);
+    entities.push({
+      type: 'mtext',
+      at: anchorMm,
+      height: textHeightMm,
+      text: lines.join('\n'),
+      layer: 'BORDER',
+    });
   }
 
   if (layout.titleBlockRect && resolved.titleBlock) {

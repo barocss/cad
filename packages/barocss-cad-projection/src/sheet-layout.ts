@@ -1,4 +1,4 @@
-import type { BrepProjection, ProjectedCurve } from '@barocss/cad';
+import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
 import {
   createDetailView,
   detailRegionBounds,
@@ -144,6 +144,95 @@ export function formatDisplayMass(massGrams: number, unit: DrawingDisplayUnit): 
     return `${(massGrams / GRAMS_PER_POUND).toFixed(3)} lb`;
   }
   return `${massGrams.toFixed(1)} g`;
+}
+
+export function truncateDrawingText(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+/** Order projection edges so sparse face-guide strokes render behind primary B-rep silhouettes. */
+export function orderProjectionEdges(edges: BrepProjection['edges']): readonly ProjectedEdge[] {
+  return edges.some(e => e.faceGuide)
+    ? [...edges.filter(e => e.faceGuide), ...edges.filter(e => !e.faceGuide)]
+    : edges;
+}
+
+/** Multi-line engineering drawing note with optional `maxWidthMm` word wrapping (#31005). */
+export interface DrawingNote {
+  readonly id?: string;
+  /** Sheet-space `[xMm, yMm]` (bottom-left origin), or view model-space `[x, y]` when `viewId` is set. */
+  readonly position: readonly [number, number];
+  /** Optional view ID; when set, `position` is mapped through that view's placement. */
+  readonly viewId?: string;
+  /** Note text (may include explicit `\n` paragraph breaks). */
+  readonly text: string;
+  /** Maximum line width in sheet mm before word-wrapping (unwrapped when omitted or `<= 0`). */
+  readonly maxWidthMm?: number;
+  /** Text height in sheet mm (clamped `[1, 50]`, default `3.0`). */
+  readonly textHeightMm?: number;
+  /** Line-height multiplier (default `1.35`). */
+  readonly lineSpacing?: number;
+  readonly align?: 'left' | 'center' | 'right';
+  readonly bold?: boolean;
+}
+
+/**
+ * Deterministic word-wrapper for multi-line engineering drawing notes (#31005).
+ * Preserves explicit `\n` breaks and wraps paragraphs to fit within `maxWidthMm`
+ * (breaking overlong single tokens so no line exceeds the character capacity).
+ */
+export function wrapDrawingNoteLines(
+  text: string,
+  maxWidthMm?: number,
+  textHeightMm = 3.0,
+): readonly string[] {
+  const paragraphs = text.replace(/\r\n/g, '\n').split('\n');
+  if (maxWidthMm === undefined || !Number.isFinite(maxWidthMm) || maxWidthMm <= 0) {
+    return paragraphs;
+  }
+  const effectiveHeight = resolveDimensionTextHeightMm(textHeightMm, 3.0);
+  const approxCharWidthMm = effectiveHeight * 0.58;
+  const maxChars = Math.max(1, Math.floor(maxWidthMm / approxCharWidthMm));
+  const out: string[] = [];
+
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      out.push('');
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      if (!current) {
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          for (let i = 0; i < word.length; i += maxChars) {
+            const chunk = word.slice(i, i + maxChars);
+            if (i + maxChars < word.length) out.push(chunk);
+            else current = chunk;
+          }
+        }
+      } else if (current.length + 1 + word.length <= maxChars) {
+        current = `${current} ${word}`;
+      } else {
+        out.push(current);
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          current = '';
+          for (let i = 0; i < word.length; i += maxChars) {
+            const chunk = word.slice(i, i + maxChars);
+            if (i + maxChars < word.length) out.push(chunk);
+            else current = chunk;
+          }
+        }
+      }
+    }
+    if (current) out.push(current);
+  }
+  return out;
 }
 
 /** Normalize optional custom title-block fields into up to 2 rows (max 4 fields per row). */
@@ -807,6 +896,8 @@ export interface DrawingSheetInput {
   readonly details?: readonly DrawingDetailView[];
   /** Optional semantic PMI / GD&T annotations (datums, feature control frames, dimensional tolerances). */
   readonly pmi?: readonly DrawingPmiAnnotation[];
+  /** Optional width-wrapped multi-line drawing notes (#31005). */
+  readonly notes?: readonly DrawingNote[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
   /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
@@ -850,6 +941,8 @@ export interface SheetLayoutOptions {
   readonly details?: readonly DrawingDetailView[];
   /** Optional semantic PMI / GD&T annotations rendered as a bottom-left PMI table and/or on-view FCF callouts. */
   readonly pmi?: readonly DrawingPmiAnnotation[];
+  /** Optional width-wrapped multi-line drawing notes (#31005). */
+  readonly notes?: readonly DrawingNote[];
   /** Draw view title captions under each view cell. Default: `true`. */
   readonly viewLabels?: boolean;
   /** Draw thin cell frame dividers between views. Default: `false`. */
@@ -904,6 +997,7 @@ export interface ResolvedSheetInput {
   readonly balloons: readonly DrawingBalloon[];
   readonly details: readonly DrawingDetailView[];
   readonly pmi: readonly DrawingPmiAnnotation[];
+  readonly notes: readonly DrawingNote[];
   readonly displayUnit: DrawingDisplayUnit;
   readonly dimensionFormat: DrawingDimensionFormat;
   readonly fractionalDenominator: FractionalInchDenominator;
@@ -932,6 +1026,7 @@ export function resolveSheetInput(
     readonly balloons?: readonly DrawingBalloon[];
     readonly details?: readonly DrawingDetailView[];
     readonly pmi?: readonly DrawingPmiAnnotation[];
+    readonly notes?: readonly DrawingNote[];
     readonly projectionAngle?: DrawingProjectionAngle;
   },
 ): ResolvedSheetInput {
@@ -996,6 +1091,10 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.pmi ? input.pmi : []),
     ...(options?.pmi ?? []),
   ];
+  const notes = [
+    ...(isDrawingSheetInput(input) && input.notes ? input.notes : []),
+    ...(options?.notes ?? []),
+  ];
   return {
     projection: baseDoc,
     titleBlock,
@@ -1006,6 +1105,7 @@ export function resolveSheetInput(
     balloons,
     details,
     pmi,
+    notes,
     displayUnit,
     dimensionFormat,
     fractionalDenominator,

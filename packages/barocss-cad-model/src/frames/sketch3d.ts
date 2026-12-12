@@ -1,3 +1,4 @@
+import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // FRg (O122): the 3D skeleton sketch — points, straight segments and constraints among them, solved by our own
 // Levenberg–Marquardt (no WASM, no numeric library): each constraint a residual with its analytic Jacobian, the step
 // (JᵀJ + λI)δ = −Jᵀr by Cholesky, λ cut on a step that lowers ‖r‖ and raised on one that does not. Diagnosis at the
@@ -28,7 +29,6 @@ export interface Solve3D {
 
 const TOL = 1e-10, MET = 1e-9, RANK = 1e-8, MAX_IT = 200;
 const AXES: Record<Axis3, V3> = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
-const unit = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 
 /** A residual row: its value and its nonzero Jacobian entries (column, derivative). */
 interface Row { r: number; j: [number, number][] }

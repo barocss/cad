@@ -21,7 +21,8 @@
     "check:edge-runtime": "node scripts/check-edge-runtime.mjs",
     "fuzz:kernel": "node packages/barocss-cad/scripts/fuzz-kernel.mjs --seeds 1000",
     "audit:corpus": "node packages/barocss-cad/scripts/audit-industrial-corpus.mjs",
-    "audit:hygiene": "node scripts/audit-sdk-code-hygiene.mjs"
+    "audit:hygiene": "node scripts/audit-sdk-code-hygiene.mjs",
+    "check:hygiene": "node scripts/audit-sdk-code-hygiene.mjs --check"
   },
   "devDependencies": {
     "@eslint/js": "^9.35.0",

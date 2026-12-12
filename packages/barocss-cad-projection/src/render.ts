@@ -33,6 +33,8 @@ import {
   resolveFractionalInchDenominator,
   resolveLinearDrawingDimension,
   resolveSheetInput,
+  transformViewPoint,
+  wrapDrawingNoteLines,
   type DrawingBalloon,
   type DrawingBomRow,
   type DrawingCenterline,
@@ -40,6 +42,7 @@ import {
   type DrawingDimension,
   type DrawingDimensionFormat,
   type DrawingDisplayUnit,
+  type DrawingNote,
   type DrawingPmiAnnotation,
   type DrawingSectionHatch,
   type DrawingSheetInput,
@@ -115,6 +118,7 @@ export interface DrawingSheetSvgOptions extends SheetLayoutOptions {
   readonly balloons?: readonly DrawingBalloon[];
   readonly details?: readonly DrawingDetailView[];
   readonly pmi?: readonly DrawingPmiAnnotation[];
+  readonly notes?: readonly DrawingNote[];
 }
 
 const DEFAULT_VIEW_LABELS: Readonly<Record<string, string>> = {
@@ -1023,6 +1027,35 @@ export function renderDrawingSheetSvg(
     parts.push(
       `<g data-role="balloons">${layout.balloons.map(b => renderSheetBalloonSvg(b, layout.sheetHeightMm, ppm)).join('')}</g>`,
     );
+  }
+
+  // 5b. Width-wrapped multi-line notes (#31005)
+  if (resolved.notes.length) {
+    const noteParts: string[] = [];
+    for (const note of resolved.notes) {
+      const targetView = note.viewId ? viewById.get(note.viewId) : undefined;
+      const anchorMm: readonly [number, number] = targetView
+        ? transformViewPoint(targetView, note.position)
+        : note.position;
+      const textHeightMm = resolveDimensionTextHeightMm(note.textHeightMm, 3.0);
+      const lineSpacing = note.lineSpacing && note.lineSpacing > 0 ? note.lineSpacing : 1.35;
+      const lines = wrapDrawingNoteLines(note.text, note.maxWidthMm, textHeightMm);
+      const xPx = sx(anchorMm[0]);
+      const yPx = sy(anchorMm[1]);
+      const fontPx = textHeightMm * ppm;
+      const dyPx = fontPx * lineSpacing;
+      const anchorAttr = note.align === 'center' ? 'middle' : note.align === 'right' ? 'end' : 'start';
+      const weightAttr = note.bold ? ' font-weight="700"' : '';
+      const maxWAttr = note.maxWidthMm !== undefined ? ` data-max-width-mm="${note.maxWidthMm}"` : '';
+      const idAttr = note.id ? ` data-note-id="${xml(note.id)}"` : '';
+      const tspans = lines
+        .map((line, idx) => `<tspan x="${xPx.toFixed(2)}" dy="${idx === 0 ? '0' : dyPx.toFixed(2)}">${xml(line || ' ')}</tspan>`)
+        .join('');
+      noteParts.push(
+        `<text${idAttr}${maxWAttr} data-line-count="${lines.length}" x="${xPx.toFixed(2)}" y="${yPx.toFixed(2)}" text-anchor="${anchorAttr}" font-family="sans-serif" font-size="${fontPx.toFixed(1)}"${weightAttr} fill="#0f172a">${tspans}</text>`,
+      );
+    }
+    parts.push(`<g data-role="notes">${noteParts.join('')}</g>`);
   }
 
   // 6. BOM Table

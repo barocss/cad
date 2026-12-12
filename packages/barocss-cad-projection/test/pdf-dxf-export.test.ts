@@ -11,6 +11,7 @@ import {
   projectSixViews,
   renderDrawingSheetSvg,
   renderSvg,
+  wrapDrawingNoteLines,
 } from '../src/index.js';
 import {
   ENGINEERING_REPORT_PDF_VERSION,
@@ -758,4 +759,62 @@ test('#30978 fractional-inch dimension formatting (sheet-wide and per-dimension 
   assert.ok(dimTexts.includes('2'), `DXF missing decimal override 2, got ${JSON.stringify(dimTexts)}`);
   assert.ok(dimTexts.includes('Ø5/32"'), `DXF missing Ø5/32", got ${JSON.stringify(dimTexts)}`);
   assert.ok(dxf.text.includes('3/8"') && dxf.text.includes('1-1/16"'));
+});
+
+test('#31005 width-wrapped multi-line drawing notes (maxWidthMm) render consistently across SVG, Vector PDF, and DXF MTEXT', () => {
+  const noteText = 'NOTES:\n1. BREAK ALL SHARP EDGES 0.5 MM MAX AND DEBURR ALL HOLES.\n2. ANODIZE TYPE III HARD COAT CLEAR PER MIL-A-8625.';
+  const wrapped = wrapDrawingNoteLines(noteText, 40, 3.0);
+  assert.ok(wrapped.length >= 5, `expected multi-line wrapping at maxWidthMm=40, got ${wrapped.length}: ${JSON.stringify(wrapped)}`);
+  assert.equal(wrapped[0], 'NOTES:');
+  // Every wrapped line must stay within maxWidthMm character capacity
+  const maxChars = Math.floor(40 / (3.0 * 0.58));
+  for (const line of wrapped) {
+    assert.ok(line.length <= maxChars, `line "${line}" exceeds maxChars=${maxChars}`);
+  }
+
+  // Unwrapped preserves explicit newlines only
+  assert.equal(wrapDrawingNoteLines(noteText).length, 3);
+
+  const four = projectFourViews(makeBracketPart());
+  const sheetInput: DrawingSheetInput = {
+    projection: four,
+    titleBlock: { title: 'Wrapped Notes Bracket', partNumber: 'NOTE-31005' },
+    notes: [
+      {
+        id: 'general_notes',
+        position: [18, 60],
+        text: noteText,
+        maxWidthMm: 40,
+        textHeightMm: 3.0,
+        bold: false,
+      },
+    ],
+  };
+
+  // 1. SVG renders <g data-role="notes"> with exact wrapped <tspan> count
+  const svg = renderDrawingSheetSvg(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  assert.match(svg, /data-role="notes"/);
+  assert.match(svg, /data-note-id="general_notes"/);
+  assert.match(svg, /data-max-width-mm="40"/);
+  assert.match(svg, new RegExp(`data-line-count="${wrapped.length}"`));
+  assert.match(svg, />NOTES:</);
+  assert.match(svg, /MIL-A-8625\./);
+
+  // 2. Vector PDF renders every wrapped line cleanly
+  const pdf = renderPdf(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  assertValidPdf14(pdf.bytes, pdf.text);
+  assert.match(pdf.text, /\(NOTES:\)/);
+  assert.match(pdf.text, /MIL-A-8625\./);
+
+  // 3. 2D DXF emits native MTEXT entity with \P line breaks and roundtrips cleanly via parseDxf(strict)
+  const dxfDoc = buildDrawingDxfDocument(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  const mtexts = dxfDoc.dxfDocument.entities.filter(e => e.type === 'mtext');
+  assert.equal(mtexts.length, 1);
+  assert.equal(mtexts[0].text, wrapped.join('\n'));
+
+  const dxf = exportDrawingDxf(sheetInput, { sheet: 'A3', orientation: 'landscape' });
+  assert.match(dxf.text, /\nMTEXT\n/);
+  assert.ok(dxf.text.includes('\\P'), 'DXF MTEXT must encode wrapped line breaks as \\P');
+  const parsed = parseDxf(dxf.text, { strict: true });
+  assert.equal(parsed.warnings.length, 0);
 });
