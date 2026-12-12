@@ -1748,3 +1748,18 @@ export {
   type TopologyDirectEditResult,
   type TopologyDirectPreviewResult,
 } from './features/topology-direct-edit.js';
+
+export {
+  healPostBooleanFilletChains,
+  analyzeFilletOverflow,
+  filletEdgesResilient,
+  type FilletSeamKind,
+  type FilletOverflowStrategy,
+  type PostBooleanChainHealOptions,
+  type PostBooleanFilletChain,
+  type PostBooleanChainHealReport,
+  type FilletOverflowEdgeAnalysis,
+  type FilletOverflowAnalysisReport,
+  type ResilientFilletOptions,
+  type ResilientFilletResult,
+} from './blend/rollover-fillet.js';
