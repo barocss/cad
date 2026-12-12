@@ -1982,3 +1982,22 @@ export {
   type NormalizePeriodicSeamsOptions,
   type NormalizePeriodicSeamsResult,
 } from './brep/periodic-seam-polar.js';
+
+export {
+  discretizeBrepEdgesFirst,
+  constrainedDelaunayUVTriangulation,
+  coTessellateBrepWatertight,
+  verifyWatertightCoTessellation,
+  type EdgeDiscretizationOptions,
+  type DiscretizedEdgeRecord,
+  type EdgeFirstDiscretizationResult,
+  type ConstrainedDelaunayOptions,
+  type ConstrainedDelaunayUVResult,
+  type WatertightCoTessellationOptions,
+  type WatertightEdgePolyline,
+  type WatertightFaceGroup,
+  type WatertightCoTessellationMesh,
+  type TJunctionDiagnostic,
+  type WatertightVerificationReport,
+  type WatertightCoTessellationResult,
+} from './brep/watertight-cotessellation.js';
