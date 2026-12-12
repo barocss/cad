@@ -59,6 +59,16 @@ export {
   type McpStepLogEntry,
 } from './mcp.ts';
 export {
+  discoverPluginMcpTools,
+  executePluginMcpTool,
+  loadCadPluginFromSpecifier,
+  parsePluginSpecifiersFromEnv,
+  type McpPluginCallResult,
+  type McpPluginSolidBounds,
+  type McpPluginToolDescriptor,
+  type McpPluginToolPayload,
+} from './mcp-plugins.ts';
+export {
   FALLBACK_SKILL_MD,
   installCadSkillAndMcp,
   parseInitClients,
