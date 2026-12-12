@@ -1715,3 +1715,18 @@ export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
+export {
+  recognizeStepDirectFeatures,
+  removeStepDirectFeature,
+  resizeStepDirectFeature,
+  defeatureStepBrep,
+  type StepDirectFeatureKind,
+  type StepDirectFeature,
+  type StepDirectRecognitionResult,
+  type StepDirectResizeSpec,
+  type StepDirectEditResult,
+  type StepDefeatureOptions,
+  type StepDefeatureSkippedItem,
+  type StepDefeatureRemovedItem,
+  type StepDefeatureReport,
+} from './features/step-direct-edit.js';
