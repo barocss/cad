@@ -1,11 +1,5 @@
-import {
-  curveDomain,
-  evaluateCurve,
-  projectBrepHiddenLines,
-  type Brep,
-  type BrepProjection,
-  type HiddenLineView,
-} from '@barocss/cad';
+import { projectBrepHiddenLines } from '@barocss/cad/brep';
+import { curveDomain, evaluateCurve, type Brep, type BrepProjection, type HiddenLineView } from '@barocss/cad';
 import { curvePoints } from './curves.js';
 import { preparedMeshFor } from './fill-visibility.js';
 import { encodePng } from './png.js';

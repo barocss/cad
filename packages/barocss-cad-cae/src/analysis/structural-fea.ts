@@ -4,7 +4,7 @@
 // B-Rep voxel-hexahedral meshing, TNP v3 planar boundary binding, von Mises stress,
 // Factor of Safety, reaction force equilibrium, SVG heatmap projection, and WebGPU WGSL matvec generation.
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
 
 import type { Vec3 } from '@barocss/cad';
 

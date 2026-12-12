@@ -1,7 +1,8 @@
 // #1568: Reverse Engineering — 3D Scan Point Cloud Primitive Fitting, RANSAC Multi-Primitive
 // Watertight B-Rep Reconstruction (1M-Point Cloud) & Signed Deviation Heatmap.
-import { checkBrep, type Brep, type BrepCheckReport } from '@barocss/cad';
-import { extrudeProfileWithHoles } from '@barocss/cad';
+import { checkBrep } from '@barocss/cad/brep';
+import type { Brep, BrepCheckReport } from '@barocss/cad';
+import { extrudeProfileWithHoles } from '@barocss/cad/brep';
 import type { ProfileSegmentInput } from '@barocss/cad';
 
 import type { Vec3 } from '@barocss/cad';

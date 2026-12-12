@@ -1,4 +1,5 @@
-import { projectBrepHiddenLines, type Brep, type BrepProjection, type HiddenLineOptions, type HiddenLineView } from '@barocss/cad';
+import { projectBrepHiddenLines } from '@barocss/cad/brep';
+import type { Brep, BrepProjection, HiddenLineOptions, HiddenLineView } from '@barocss/cad';
 import { FillVisibilityError, preparedMeshFor, projectFillVisibility, type ProjectedFill } from './fill-visibility.js';
 import type { ProjectedRasterFillMesh } from './raster.js';
 import { resolveFillSelections, type FillSelectionReceipt, type ProjectionFillSelection, type ResolvedFillSelections } from './fill-selection.js';

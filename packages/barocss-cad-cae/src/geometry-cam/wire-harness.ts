@@ -4,9 +4,10 @@
 //    smooth cubic B-spline centerline + bend-radius & obstacle-clearance audit + optional swept Brep)
 import type { Curve, Point } from '@barocss/cad';
 import type { Brep } from '@barocss/cad';
-import { tessellateBrep } from '@barocss/cad';
-import { sweepSolid } from '@barocss/cad';
-import { nearestDistance2, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
+import { tessellateBrep } from '@barocss/cad/brep';
+import { sweepSolid } from '@barocss/cad/brep';
+import { nearestDistance2, rayHit, triangleBvh } from '@barocss/cad/mesh';
+import type { TriangleBvh } from '@barocss/cad';
 import { curveDomain, curveEvaluator } from '@barocss/cad';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 

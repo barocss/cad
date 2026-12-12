@@ -1,4 +1,5 @@
-import { BarocssError, type KernelDiagnostic } from '@barocss/cad';
+import { BarocssError } from '@barocss/cad/api';
+import type { KernelDiagnostic } from '@barocss/cad';
 
 /**
  * Create a structured `BarocssError` carrying a `KernelDiagnostic` payload (`diagnosticCode`,

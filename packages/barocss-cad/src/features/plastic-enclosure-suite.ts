@@ -1,0 +1,971 @@
+// Parametric injection-molded plastic enclosure feature suite (#3442):
+//   1. plasticRibNetwork   — Open 2D sketch lines extruded up to planar/curved shell interior with draft & root fillets
+//   2. plasticMountingBoss — Screw / heat-set insert (M2–M5) boss with outer draft & 4 cruciform anti-sink gussets
+//   3. plasticSnapFit      — Cantilever & axisymmetric annular snap-fit hooks with mating undercut catch builder
+//   4. plasticLipGroove    — Perimeter interlock lip/groove step along housing split rims
+//
+// All operations enforce strict B-Rep manifoldness (`checkBrep({ strict: true })`) and emit structured
+// `KernelDiagnostic` refusals (`BarocssError`) when wall-thickness, draft, or geometric constraints are violated.
+import { booleanAnalytic } from '../brep/analytic-boolean.js';
+import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { brepBounds } from '../brep/brep-bounds.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
+import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
+import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { rayHit, triangleBvh, type TriangleBvh } from '../mesh/triangle-bvh.js';
+import type { Point } from '../types.js';
+import { draftedExtrusion } from './drafted-extrusion.js';
+import {
+  buildLipGrooveTool,
+  buildMountingBossTools,
+  buildSnapFitTool,
+  buildSnapGrooveTools,
+  frameAffine,
+  frameToWorld,
+  measureWallThickness,
+  resolveEnclosureFaceFrame,
+  type EnclosureFaceFrame,
+  type EnclosureFail,
+  type LipGrooveMode,
+  type LipGrooveSide,
+  type SnapGrooveStyle,
+} from './enclosure-features.js';
+import type { ProfileSegmentInput, XY } from './extruded-profile-solid.js';
+import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
+import { revolveProfile } from './revolve.js';
+
+const SOURCE = 'plastic-enclosure';
+const DEG2RAD = Math.PI / 180;
+
+function plasticFail(
+  code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY',
+  message: string,
+  diagnostic: KernelDiagnostic,
+): never {
+  throw kernelRefusal(SOURCE, code, `[${code}] ${message}`, undefined, diagnostic);
+}
+
+function makeDiagnosticFail(featureLabel: string): EnclosureFail {
+  return (code, detail) => {
+    const diagCode = detail.includes('draft')
+      ? 'PLASTIC_DRAFT_COLLAPSE'
+      : detail.includes('wall') || detail.includes('thickness') || detail.includes('rim')
+        ? 'PLASTIC_WALL_THICKNESS_VIOLATION'
+        : code === 'GEOMETRY'
+          ? 'PLASTIC_GEOMETRY_INVALID'
+          : 'PLASTIC_INVALID_PARAMETER';
+    plasticFail(code, `${featureLabel}: ${detail}`, {
+      diagnosticCode: diagCode,
+      recoveryHint: `Adjust ${featureLabel} dimensions to satisfy injection-molding wall thickness and draft limits.`,
+    });
+  };
+}
+
+function verifyStrictPlasticBrep(brep: Brep, label: string): Brep {
+  const report = checkBrep(brep, { strict: true });
+  if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+    plasticFail('GEOMETRY', `${label}: result failed strict manifold B-Rep check (${report.issues[0] ?? 'non-manifold'})`, {
+      diagnosticCode: 'PLASTIC_GEOMETRY_INVALID',
+      recoveryHint: `Ensure ${label} overlaps the host enclosure cleanly without grazing coplanar tangencies.`,
+    });
+  }
+  return brep;
+}
+
+/** Explicit placement plane for curved-shell or non-face-anchored plastic features. */
+export interface PlasticPlacementPlane {
+  readonly origin: Point;
+  readonly normal: Point;
+  readonly uAxis?: Point;
+}
+
+function frameFromPlane(plane: PlasticPlacementPlane): EnclosureFaceFrame {
+  const n = unit(plane.normal);
+  let u: Point;
+  if (plane.uAxis) {
+    const proj = sub(plane.uAxis, scale(n, dot(plane.uAxis, n)));
+    u = unit(proj);
+  } else {
+    const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    u = unit(cross(ref, n));
+  }
+  const v = unit(cross(n, u));
+  const cardinalAxis = Math.abs(Math.abs(n[2]) - 1) < 1e-9
+    ? 'z'
+    : Math.abs(Math.abs(n[0]) - 1) < 1e-9
+      ? 'x'
+      : Math.abs(Math.abs(n[1]) - 1) < 1e-9
+        ? 'y'
+        : null;
+  const cardinalSign = cardinalAxis === 'z'
+    ? (n[2] > 0 ? 1 : -1)
+    : cardinalAxis === 'x'
+      ? (n[0] > 0 ? 1 : -1)
+      : cardinalAxis === 'y'
+        ? (n[1] > 0 ? 1 : -1)
+        : 0;
+  return {
+    origin: plane.origin,
+    normal: n,
+    uAxis: u,
+    vAxis: v,
+    basisX: u,
+    basisY: v,
+    vSign: 1,
+    cardinalAxis,
+    cardinalSign: cardinalSign as 1 | -1 | 0,
+    faces: [],
+  };
+}
+
+function resolvePlasticFrame(
+  target: Brep,
+  face: string | undefined,
+  plane: PlasticPlacementPlane | undefined,
+  label: string,
+): EnclosureFaceFrame {
+  if (face && face.trim().length > 0) {
+    return resolveEnclosureFaceFrame(target, face, makeDiagnosticFail(label));
+  }
+  if (plane) {
+    return frameFromPlane(plane);
+  }
+  plasticFail('INPUT', `${label}: specify either a planar host face name or an explicit placement plane`, {
+    diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+    recoveryHint: 'Provide `face` (named planar face) or `plane` ({ origin, normal, uAxis? }).',
+  });
+}
+
+// ====================================================================================================
+// 1. Rib Network (Open 2D Sketch Lines -> Drafted + Root-Filleted Ribs up to Planar/Curved Shell)
+// ====================================================================================================
+
+export interface PlasticRibNetworkOptions {
+  /** Named planar host face on `target` (mutually exclusive with `plane`). */
+  readonly face?: string;
+  /** Explicit 3D sketch plane inside a planar or curved shell enclosure. */
+  readonly plane?: PlasticPlacementPlane;
+  /** Open 2D sketch line segments `[[u0, v0], [u1, v1]]` in the sketch plane. */
+  readonly lines: readonly (readonly [XY, XY])[];
+  /** Nominal rib top thickness in mm (default 1.2 mm). */
+  readonly thickness: number;
+  /** Explicit rib height in mm; omit or set `upToNext: true` to extrude to the next shell wall. */
+  readonly height?: number;
+  /** Extrude along `-normal` (or `+normal` when `direction: 'positive'`) up to the interior shell surface. */
+  readonly upToNext?: boolean;
+  /** Extrusion direction relative to frame normal (default `'positive'`). */
+  readonly direction?: 'positive' | 'negative';
+  /** Mold draft angle per side in degrees (default `1.5°`). */
+  readonly draftDeg?: number;
+  /** Optional tangent cylindrical root fillet radius at the rib base in mm (default `0`). */
+  readonly rootFilletRadius?: number;
+  /** Maximum allowed `ribThickness / hostWallThickness` ratio when `enforceDfm` is true (default `0.75`). */
+  readonly maxWallRatio?: number;
+  /** Enforce injection-molding wall-thickness ratio check and refuse with `PLASTIC_WALL_THICKNESS_VIOLATION` (default `true`). */
+  readonly enforceDfm?: boolean;
+  /** Optional feature ID prefix (default `'rib_net'`). */
+  readonly id?: string;
+}
+
+export interface PlasticRibNetworkResult {
+  readonly brep: Brep;
+  readonly ribCount: number;
+  readonly measuredWallThickness: number | null;
+  readonly resolvedHeights: readonly number[];
+}
+
+function measureUpToNextDistance(
+  bvh: TriangleBvh,
+  frame: EnclosureFaceFrame,
+  a: XY,
+  b: XY,
+  dirSign: 1 | -1,
+  maxDist: number,
+): number {
+  const dir = scale(frame.normal, dirSign);
+  let best = Infinity;
+  const samples = [0.15, 0.35, 0.5, 0.65, 0.85];
+  for (let i = 0; i < samples.length; i++) {
+    const t = samples[i];
+    const u = a[0] + (b[0] - a[0]) * t;
+    const v = a[1] + (b[1] - a[1]) * t;
+    const start = add(frameToWorld(frame, u, v, 0), scale(dir, 1e-3));
+    const hit = rayHit(bvh, start, dir, 1e-5);
+    if (Number.isFinite(hit) && hit > 1e-4 && hit < maxDist) {
+      best = Math.min(best, hit + 1e-3);
+    }
+  }
+  return best;
+}
+
+function buildDraftedFilletedRibCrossSection(
+  halfBase: number,
+  halfTop: number,
+  height: number,
+  embed: number,
+  rootFilletRadius: number,
+): ProfileSegmentInput[] {
+  const r = rootFilletRadius;
+  if (!(r > 1e-4)) {
+    return [
+      { kind: 'line', start: [-halfBase, -embed] },
+      { kind: 'line', start: [halfBase, -embed] },
+      { kind: 'line', start: [halfTop, height] },
+      { kind: 'line', start: [-halfTop, height] },
+    ];
+  }
+  // Exact tangent circular-arc root fillet transitioning from floor (y = 0) into the drafted side wall.
+  const dx = halfBase - halfTop;
+  const wallLen = Math.hypot(dx, height);
+  const sinA = dx / wallLen;
+  const cosA = height / wallLen;
+  // Center of right fillet arc tangent to y = 0 and to the right wall passing through (halfBase, 0):
+  // Signed normal into rib exterior is (cosA, sinA); offset from wall by r gives cx = halfBase + r * (1 - sinA) / cosA ...
+  // Exact tangent distance along horizontal from corner (halfBase, 0) for interior corner angle (90° + draft):
+  const tanHalf = (1 - sinA) / cosA;
+  const tRun = r * tanHalf;
+  const cxR = halfBase + tRun;
+  const cy = r;
+  // Tangent point on the right drafted wall:
+  const txR = cxR - r * cosA;
+  const ty = cy - r * sinA;
+  if (!(ty < height - 0.05 && txR > halfTop - 1e-6)) {
+    // Fillet exceeds rib height — fall back cleanly to straight drafted profile (caller validates radius earlier).
+    return [
+      { kind: 'line', start: [-halfBase, -embed] },
+      { kind: 'line', start: [halfBase, -embed] },
+      { kind: 'line', start: [halfTop, height] },
+      { kind: 'line', start: [-halfTop, height] },
+    ];
+  }
+  return [
+    { kind: 'line', start: [-cxR, -embed] },
+    { kind: 'line', start: [cxR, -embed] },
+    { kind: 'arc', start: [cxR, 0], center: [cxR, cy], direction: 'cw' },
+    { kind: 'line', start: [txR, ty] },
+    { kind: 'line', start: [halfTop, height] },
+    { kind: 'line', start: [-halfTop, height] },
+    { kind: 'arc', start: [-txR, ty], center: [-cxR, cy], direction: 'cw' },
+    { kind: 'line', start: [-cxR, 0] },
+  ];
+}
+
+function buildSingleRibBrep(
+  frame: EnclosureFaceFrame,
+  a: XY,
+  b: XY,
+  thickness: number,
+  height: number,
+  embed: number,
+  draftDeg: number,
+  rootFilletRadius: number,
+  dirSign: 1 | -1,
+  id: string,
+): Brep {
+  const du = b[0] - a[0];
+  const dv = b[1] - a[1];
+  const segLen = Math.hypot(du, dv);
+  const tanDraft = Math.tan(draftDeg * DEG2RAD);
+  // Thickness is specified at the top of the rib; base widens by draft so the rib never collapses below `thickness`.
+  const halfTop = thickness / 2;
+  const halfBase = halfTop + height * tanDraft;
+  const halfEmbedBase = halfBase + embed * tanDraft;
+
+  const profile = buildDraftedFilletedRibCrossSection(
+    rootFilletRadius > 1e-4 ? halfBase : halfEmbedBase,
+    halfTop,
+    height,
+    embed,
+    rootFilletRadius,
+  );
+  const prism = prismaticFromProfile({
+    outer: profile,
+    from: 0,
+    height: segLen,
+    tag: id,
+  });
+  const raw = brepFromPrismatic(prism, { id: `${id}_raw` });
+
+  // Local prism axes:
+  //   X = across rib thickness (perp in sketch plane)
+  //   Y = rib height along `dirSign * frame.normal`
+  //   Z = along rib line `a -> b`
+  // Build right-handed world basis (bx, by, bz) with det = +1.
+  const worldA = frameToWorld(frame, a[0], a[1], 0);
+  const worldB = frameToWorld(frame, b[0], b[1], 0);
+  const bz = unit(sub(worldB, worldA));
+  const by = scale(frame.normal, dirSign);
+  const bx = unit(cross(by, bz));
+  const affine: BrepAffine = {
+    matrix: [bx[0], by[0], bz[0], bx[1], by[1], bz[1], bx[2], by[2], bz[2]],
+    offset: worldA,
+  };
+  return transformBrep(raw, affine);
+}
+
+/**
+ * Extrude open 2D sketch lines into a drafted, optionally root-filleted rib network on a planar or curved shell enclosure.
+ */
+export function plasticRibNetwork(
+  target: Brep,
+  options: PlasticRibNetworkOptions,
+): PlasticRibNetworkResult {
+  const id = options.id ?? 'rib_net';
+  const { lines, thickness } = options;
+  const draftDeg = options.draftDeg ?? 1.5;
+  const rootFilletRadius = options.rootFilletRadius ?? 0;
+  const maxWallRatio = options.maxWallRatio ?? 0.75;
+  const enforceDfm = options.enforceDfm ?? true;
+  const dirSign: 1 | -1 = options.direction === 'negative' ? -1 : 1;
+
+  if (!Array.isArray(lines) || lines.length === 0) {
+    plasticFail('INPUT', 'rib-network requires at least one open 2D sketch line segment', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass one or more [[u0, v0], [u1, v1]] line segments in `lines`.',
+    });
+  }
+  if (!(Number.isFinite(thickness) && thickness >= 0.25)) {
+    plasticFail('PARAMETER', `rib-network thickness (${thickness} mm) must be at least 0.25 mm`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: thickness,
+      limit: 0.25,
+      unit: 'mm',
+      recoveryHint: 'Increase rib thickness to at least 0.25 mm.',
+    });
+  }
+  if (!(Number.isFinite(draftDeg) && draftDeg >= 0 && draftDeg <= 15)) {
+    plasticFail('PARAMETER', `rib-network draftDeg (${draftDeg}°) must be between 0° and 15°`, {
+      diagnosticCode: 'PLASTIC_DRAFT_COLLAPSE',
+      measured: draftDeg,
+      limit: 15,
+      unit: 'deg',
+      recoveryHint: 'Use a standard injection-molding rib draft angle between 0.5° and 3°.',
+    });
+  }
+  if (!(Number.isFinite(rootFilletRadius) && rootFilletRadius >= 0)) {
+    plasticFail('PARAMETER', `rib-network rootFilletRadius (${rootFilletRadius} mm) must be non-negative`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: rootFilletRadius,
+      limit: 0,
+      unit: 'mm',
+      recoveryHint: 'Set rootFilletRadius to 0 or a positive value <= 0.5 * ribHeight.',
+    });
+  }
+
+  const frame = resolvePlasticFrame(target, options.face, options.plane, 'rib-network');
+  const firstMid: XY = [
+    (lines[0][0][0] + lines[0][1][0]) * 0.5,
+    (lines[0][0][1] + lines[0][1][1]) * 0.5,
+  ];
+  const probePoints: Point[] = lines.slice(0, 6).map(([a, b]) =>
+    frameToWorld(frame, (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, 0),
+  );
+  const rawWallT = measureWallThickness(target, frameToWorld(frame, firstMid[0], firstMid[1], 0), scale(frame.normal, dirSign), probePoints);
+  const measuredWallThickness = Number.isFinite(rawWallT) && rawWallT > 0.05 ? rawWallT : null;
+
+  if (enforceDfm && measuredWallThickness !== null) {
+    const maxAllowed = measuredWallThickness * maxWallRatio;
+    if (thickness > maxAllowed + 1e-6) {
+      plasticFail(
+        'PARAMETER',
+        `rib-network thickness (${thickness.toFixed(2)} mm) exceeds ${(maxWallRatio * 100).toFixed(0)}% of host wall thickness (${measuredWallThickness.toFixed(2)} mm, max ${maxAllowed.toFixed(2)} mm)`,
+        {
+          diagnosticCode: 'PLASTIC_WALL_THICKNESS_VIOLATION',
+          measured: thickness,
+          limit: maxAllowed,
+          unit: 'mm',
+          location: probePoints[0],
+          recoveryHint: `Reduce rib thickness to <= ${maxAllowed.toFixed(2)} mm (50–65% of nominal wall) to prevent molding sink marks.`,
+        },
+      );
+    }
+  }
+
+  const useUpToNext = options.upToNext === true || options.height === undefined;
+  let bvh: TriangleBvh | null = null;
+  let maxDiag = 500;
+  if (useUpToNext) {
+    const mesh = tessellateBrep(target, { segmentsPerQuarter: 12 });
+    bvh = triangleBvh(mesh.positions, mesh.indices);
+    const bounds = brepBounds(target);
+    maxDiag = Math.hypot(
+      bounds.max[0] - bounds.min[0],
+      bounds.max[1] - bounds.min[1],
+      bounds.max[2] - bounds.min[2],
+    ) + 1;
+  }
+
+  const embed = measuredWallThickness !== null ? Math.min(0.4, measuredWallThickness * 0.35) : 0.3;
+  let acc = target;
+  const resolvedHeights: number[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const [a, b] = lines[i];
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(segLen >= 0.5)) {
+      plasticFail('PARAMETER', `rib-network line #${i} length (${segLen.toFixed(3)} mm) must be at least 0.5 mm`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        measured: segLen,
+        limit: 0.5,
+        unit: 'mm',
+        recoveryHint: 'Remove degenerate or sub-0.5 mm rib sketch segments.',
+      });
+    }
+    let h: number;
+    if (useUpToNext && bvh) {
+      const hitDist = measureUpToNextDistance(bvh, frame, a, b, dirSign, maxDiag);
+      if (!Number.isFinite(hitDist) || !(hitDist >= 0.2)) {
+        plasticFail('GEOMETRY', `rib-network line #${i} could not hit an interior shell wall along extrusion direction`, {
+          diagnosticCode: 'PLASTIC_GEOMETRY_INVALID',
+          recoveryHint: 'Verify the sketch plane lies inside the enclosure cavity or specify an explicit `height`.',
+        });
+      }
+      // Extend slightly into the opposite curved/planar shell wall for watertight boolean overlap without piercing the outer skin.
+      h = hitDist + Math.min(0.35, embed);
+    } else {
+      h = options.height!;
+      if (!(Number.isFinite(h) && h >= 0.2)) {
+        plasticFail('PARAMETER', `rib-network height (${h} mm) must be at least 0.2 mm`, {
+          diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+          measured: h,
+          limit: 0.2,
+          unit: 'mm',
+          recoveryHint: 'Specify a positive rib height >= 0.2 mm.',
+        });
+      }
+    }
+    if (rootFilletRadius > 0 && rootFilletRadius >= h * 0.5) {
+      plasticFail('PARAMETER', `rib-network rootFilletRadius (${rootFilletRadius} mm) must be less than half of rib height (${h.toFixed(2)} mm)`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        measured: rootFilletRadius,
+        limit: h * 0.5,
+        unit: 'mm',
+        recoveryHint: `Reduce rootFilletRadius below ${(h * 0.5).toFixed(2)} mm.`,
+      });
+    }
+    resolvedHeights.push(h);
+    const ribBrep = buildSingleRibBrep(frame, a, b, thickness, h, embed, draftDeg, rootFilletRadius, dirSign, `${id}_${i}`);
+    acc = booleanAnalytic(acc, ribBrep, 'union');
+  }
+
+  return {
+    brep: verifyStrictPlasticBrep(acc, 'rib-network'),
+    ribCount: lines.length,
+    measuredWallThickness,
+    resolvedHeights,
+  };
+}
+
+// ====================================================================================================
+// 2. Mounting Boss (Screw / Brass Heat-Set Insert Bore + Outer Draft + 4 Cruciform Anti-Sink Gussets)
+// ====================================================================================================
+
+export type HeatSetInsertSize = 'M2' | 'M2.5' | 'M3' | 'M4' | 'M5';
+
+export interface HeatSetInsertSpec {
+  readonly boreDiameter: number;
+  readonly leadInDiameter: number;
+  readonly leadInDepth: number;
+  readonly minBoreDepth: number;
+  readonly recommendedOuterDiameter: number;
+}
+
+/** Standard tapered brass heat-set insert sizing presets (Ruthex / CNC Kitchen / McMaster-Carr). */
+export const HEAT_SET_INSERT_PRESETS: Readonly<Record<HeatSetInsertSize, HeatSetInsertSpec>> = Object.freeze({
+  M2:   { boreDiameter: 3.2, leadInDiameter: 3.6, leadInDepth: 0.8, minBoreDepth: 4.5, recommendedOuterDiameter: 6.4 },
+  'M2.5': { boreDiameter: 4.0, leadInDiameter: 4.4, leadInDepth: 0.9, minBoreDepth: 5.0, recommendedOuterDiameter: 7.8 },
+  M3:   { boreDiameter: 4.6, leadInDiameter: 5.1, leadInDepth: 1.0, minBoreDepth: 6.0, recommendedOuterDiameter: 9.0 },
+  M4:   { boreDiameter: 5.6, leadInDiameter: 6.2, leadInDepth: 1.2, minBoreDepth: 8.5, recommendedOuterDiameter: 11.2 },
+  M5:   { boreDiameter: 6.4, leadInDiameter: 7.0, leadInDepth: 1.4, minBoreDepth: 10.0, recommendedOuterDiameter: 13.0 },
+});
+
+export interface PlasticMountingBossOptions {
+  readonly face?: string;
+  readonly plane?: PlasticPlacementPlane;
+  readonly center: XY;
+  /** `'screw'` (straight pilot bore) or `'heat-set'` (stepped lead-in bore for brass heat-set inserts). */
+  readonly boreMode?: 'screw' | 'heat-set';
+  /** Optional standard heat-set insert size preset (`M2`, `M2.5`, `M3`, `M4`, `M5`). */
+  readonly insertSize?: HeatSetInsertSize;
+  /** Boss base outer diameter in mm (defaults to preset recommendation when `insertSize` is set). */
+  readonly outerDiameter?: number;
+  /** Boss height above host face in mm. */
+  readonly height: number;
+  /** Pilot / insert bore diameter in mm (defaults to preset when `insertSize` is set). */
+  readonly holeDiameter?: number;
+  /** Pilot / insert bore depth in mm (default `min(height - 0.5, preset.minBoreDepth)`). */
+  readonly holeDepth?: number;
+  /** Outer mold draft angle in degrees (default `1.5°`). */
+  readonly draftDeg?: number;
+  /** Number of anti-sink stiffening gussets (default `4` cruciform). */
+  readonly gussetCount?: number;
+  /** Gusset thickness in mm (default `Math.max(0.8, outerDiameter * 0.16)`). */
+  readonly gussetThickness?: number;
+  /** Gusset height in mm (default `height * 0.7`). */
+  readonly gussetHeight?: number;
+  /** Gusset radial projection past boss OD in mm (default `outerDiameter * 0.45`). */
+  readonly gussetLength?: number;
+  /** Gusset orientation offset in degrees (default `0°` = cruciform along ±U, ±V). */
+  readonly gussetAngleDeg?: number;
+  /** Enforce DFM gusset/wall ratio check (default `true`). */
+  readonly enforceDfm?: boolean;
+  readonly maxWallRatio?: number;
+  readonly id?: string;
+}
+
+export interface PlasticMountingBossResult {
+  readonly brep: Brep;
+  readonly outerDiameter: number;
+  readonly topOuterDiameter: number;
+  readonly holeDiameter: number;
+  readonly gussetCount: number;
+  readonly measuredWallThickness: number | null;
+}
+
+/**
+ * Add a parametric injection-molded mounting boss (screw or stepped heat-set insert bore)
+ * with outer draft and 4 cruciform anti-sink gussets onto a planar or curved enclosure wall.
+ */
+export function plasticMountingBoss(
+  target: Brep,
+  options: PlasticMountingBossOptions,
+): PlasticMountingBossResult {
+  const id = options.id ?? 'mounting_boss';
+  const boreMode = options.boreMode ?? (options.insertSize ? 'heat-set' : 'screw');
+  const preset = options.insertSize ? HEAT_SET_INSERT_PRESETS[options.insertSize] : null;
+  const outerDiameter = options.outerDiameter ?? preset?.recommendedOuterDiameter ?? 8.0;
+  const height = options.height;
+  const holeDiameter = options.holeDiameter ?? preset?.boreDiameter ?? 3.0;
+  const holeDepth = options.holeDepth ?? (preset ? Math.min(height - 0.4, preset.minBoreDepth) : Math.max(0.5, height * 0.85));
+  const draftDeg = options.draftDeg ?? 1.5;
+  const gussetCount = options.gussetCount ?? 4;
+  const gussetThickness = options.gussetThickness ?? Math.max(0.8, Math.min(outerDiameter * 0.16, 1.5));
+  const gussetHeight = options.gussetHeight ?? height * 0.7;
+  const gussetLength = options.gussetLength ?? outerDiameter * 0.45;
+  const gussetAngleDeg = options.gussetAngleDeg ?? 0;
+  const enforceDfm = options.enforceDfm ?? true;
+  const maxWallRatio = options.maxWallRatio ?? 0.75;
+
+  const frame = resolvePlasticFrame(target, options.face, options.plane, 'mounting-boss');
+  const center3D = frameToWorld(frame, options.center[0], options.center[1], 0);
+  const rawWallT = measureWallThickness(target, center3D, frame.normal);
+  const measuredWallThickness = Number.isFinite(rawWallT) && rawWallT > 0.05 ? rawWallT : null;
+
+  const topOuterDiameter = outerDiameter - 2 * height * Math.tan(draftDeg * DEG2RAD);
+  if (!(topOuterDiameter >= holeDiameter + 0.6)) {
+    plasticFail(
+      'PARAMETER',
+      `mounting-boss top OD (${topOuterDiameter.toFixed(2)} mm) after ${draftDeg}° draft leaves insufficient wall around ${holeDiameter.toFixed(2)} mm bore`,
+      {
+        diagnosticCode: 'PLASTIC_DRAFT_COLLAPSE',
+        measured: topOuterDiameter,
+        limit: holeDiameter + 0.6,
+        unit: 'mm',
+        location: center3D,
+        recoveryHint: `Increase outerDiameter or reduce draftDeg so top OD >= ${(holeDiameter + 0.6).toFixed(2)} mm.`,
+      },
+    );
+  }
+
+  if (enforceDfm && measuredWallThickness !== null && gussetCount > 0) {
+    const maxGusset = measuredWallThickness * maxWallRatio;
+    if (gussetThickness > maxGusset + 1e-6) {
+      plasticFail(
+        'PARAMETER',
+        `mounting-boss gussetThickness (${gussetThickness.toFixed(2)} mm) exceeds ${(maxWallRatio * 100).toFixed(0)}% of host wall (${measuredWallThickness.toFixed(2)} mm, max ${maxGusset.toFixed(2)} mm)`,
+        {
+          diagnosticCode: 'PLASTIC_WALL_THICKNESS_VIOLATION',
+          measured: gussetThickness,
+          limit: maxGusset,
+          unit: 'mm',
+          location: center3D,
+          recoveryHint: `Reduce gussetThickness to <= ${maxGusset.toFixed(2)} mm to prevent sink marks opposite the boss.`,
+        },
+      );
+    }
+  }
+
+  const tools = buildMountingBossTools(
+    target,
+    false,
+    frame,
+    {
+      center: options.center,
+      outerDiameter,
+      height,
+      holeDiameter,
+      holeDepth,
+      draftDeg,
+      ribCount: gussetCount,
+      ribThickness: gussetThickness,
+      ribHeight: gussetHeight,
+      ribLength: gussetLength,
+      ribAngleDeg: gussetAngleDeg,
+    },
+    id,
+    makeDiagnosticFail('mounting-boss'),
+  );
+  const gen = tools.general!;
+
+  let bossUnit = gen.boss;
+  for (let i = 0; i < gen.ribs.length; i++) {
+    bossUnit = booleanAnalytic(bossUnit, gen.ribs[i], 'union');
+  }
+  const holeInsideBoss = gen.hole !== null && holeDepth <= height - 0.1;
+  if (gen.hole && holeInsideBoss) {
+    bossUnit = booleanAnalytic(bossUnit, gen.hole, 'difference');
+  }
+
+  // Heat-set insert stepped lead-in counterbore at boss top for alignment & molten plastic displacement.
+  if (boreMode === 'heat-set' && holeDiameter > 0) {
+    const leadInDia = preset?.leadInDiameter ?? Math.min(topOuterDiameter - 0.4, holeDiameter + 0.5);
+    const leadInDepth = preset?.leadInDepth ?? Math.min(1.0, holeDepth * 0.25);
+    if (leadInDia > holeDiameter + 0.1 && leadInDia < topOuterDiameter - 0.25 && leadInDepth >= 0.2) {
+      const rLead = leadInDia / 2;
+      const leadProfile: ProfileSegmentInput[] = [
+        { kind: 'arc', start: [rLead, 0], center: [0, 0], direction: 'ccw' },
+        { kind: 'arc', start: [-rLead, 0], center: [0, 0], direction: 'ccw' },
+      ];
+      const leadCutterLocal = draftedExtrusion({
+        profile: leadProfile,
+        z0: height - leadInDepth,
+        z1: height + 0.4,
+        draft: 0,
+        tag: `${id}.leadin`,
+        id: `${id}_leadin`,
+      });
+      const leadCutter = transformBrep(leadCutterLocal, frameAffine(frame, options.center[0], options.center[1], 0));
+      bossUnit = booleanAnalytic(bossUnit, leadCutter, 'difference');
+    }
+  }
+
+  let acc = booleanAnalytic(target, bossUnit, 'union');
+  if (gen.hole && !holeInsideBoss) {
+    acc = booleanAnalytic(acc, gen.hole, 'difference');
+  }
+
+  return {
+    brep: verifyStrictPlasticBrep(acc, 'mounting-boss'),
+    outerDiameter,
+    topOuterDiameter,
+    holeDiameter,
+    gussetCount,
+    measuredWallThickness,
+  };
+}
+
+// ====================================================================================================
+// 3. Snap-Fit Hook & Catch (Cantilever & Axisymmetric Annular Snap-Fit + Mating Undercut Catch)
+// ====================================================================================================
+
+export interface PlasticCantileverSnapFitOptions {
+  readonly style: 'cantilever';
+  readonly face?: string;
+  readonly plane?: PlasticPlacementPlane;
+  readonly position: XY;
+  readonly directionDeg?: number;
+  readonly baseThickness: number;
+  readonly tipThickness: number;
+  readonly beamLength: number;
+  readonly width: number;
+  readonly hookUndercut: number;
+  readonly entryAngleDeg?: number;
+  readonly retentionAngleDeg?: number;
+  /** Optional mating catch specification to build alongside the hook. */
+  readonly catchStyle?: SnapGrooveStyle;
+  readonly catchClearance?: number;
+  readonly id?: string;
+}
+
+export interface PlasticAnnularSnapFitOptions {
+  readonly style: 'annular';
+  readonly face?: string;
+  readonly plane?: PlasticPlacementPlane;
+  readonly center: XY;
+  /** Nominal inner radius of the annular snap cylinder in mm. */
+  readonly innerRadius: number;
+  /** Cylindrical wall thickness of the annular snap ring in mm. */
+  readonly wallThickness: number;
+  /** Axial length from host face to retention ledge in mm. */
+  readonly beamLength: number;
+  /** Radial barb overhang past outer wall in mm. */
+  readonly hookUndercut: number;
+  /** Lead-in entry chamfer angle in degrees (default `30°`). */
+  readonly entryAngleDeg?: number;
+  /** Retention locking angle in degrees (default `60°`, `<= 85°` for separable annular snaps). */
+  readonly retentionAngleDeg?: number;
+  /** Optional axial flexure relief slots cut evenly around the ring (0 = continuous 360° ring, default `0`). */
+  readonly reliefSlotCount?: number;
+  readonly reliefSlotWidth?: number;
+  readonly id?: string;
+}
+
+export type PlasticSnapFitOptions = PlasticCantileverSnapFitOptions | PlasticAnnularSnapFitOptions;
+
+export interface PlasticSnapFitResult {
+  readonly brep: Brep;
+  readonly style: 'cantilever' | 'annular';
+  readonly hookSolid: Brep;
+}
+
+function buildAnnularSnapHookBrep(
+  target: Brep,
+  frame: EnclosureFaceFrame,
+  options: PlasticAnnularSnapFitOptions,
+  id: string,
+): Brep {
+  const { innerRadius, wallThickness, beamLength, hookUndercut } = options;
+  const entryAngleDeg = options.entryAngleDeg ?? 30;
+  const retentionAngleDeg = options.retentionAngleDeg ?? 60;
+  const reliefSlotCount = options.reliefSlotCount ?? 0;
+  const reliefSlotWidth = options.reliefSlotWidth ?? Math.max(1.0, wallThickness * 0.8);
+
+  if (!(innerRadius >= 1.5)) {
+    plasticFail('PARAMETER', `annular snap-fit innerRadius (${innerRadius} mm) must be at least 1.5 mm`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: innerRadius,
+      limit: 1.5,
+      unit: 'mm',
+      recoveryHint: 'Increase innerRadius to at least 1.5 mm.',
+    });
+  }
+  if (!(wallThickness >= 0.4)) {
+    plasticFail('PARAMETER', `annular snap-fit wallThickness (${wallThickness} mm) must be at least 0.4 mm`, {
+      diagnosticCode: 'PLASTIC_WALL_THICKNESS_VIOLATION',
+      measured: wallThickness,
+      limit: 0.4,
+      unit: 'mm',
+      recoveryHint: 'Increase annular snap wallThickness to at least 0.4 mm.',
+    });
+  }
+  if (!(beamLength >= 1.0 && hookUndercut >= 0.15)) {
+    plasticFail('PARAMETER', 'annular snap-fit requires beamLength >= 1.0 mm and hookUndercut >= 0.15 mm', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Use beamLength >= 1.0 mm and hookUndercut >= 0.15 mm.',
+    });
+  }
+  if (!(entryAngleDeg >= 10 && entryAngleDeg <= 75) || !(retentionAngleDeg >= 20 && retentionAngleDeg <= 89)) {
+    plasticFail('PARAMETER', 'annular snap-fit angles must satisfy entryAngleDeg in [10, 75] and retentionAngleDeg in [20, 89]', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Keep entryAngleDeg around 25–45° and retentionAngleDeg around 45–80°.',
+    });
+  }
+
+  const center3D = frameToWorld(frame, options.center[0], options.center[1], 0);
+  const wallT = measureWallThickness(target, center3D, frame.normal);
+  const embed = Number.isFinite(wallT) && wallT > 0.2 ? Math.min(0.45, wallT * 0.35) : 0.3;
+
+  const rIn = innerRadius;
+  const rOut = innerRadius + wallThickness;
+  const rBarb = rOut + hookUndercut;
+  const dzRet = hookUndercut / Math.tan(retentionAngleDeg * DEG2RAD);
+  const barbFlat = Math.min(0.4, Math.max(0.15, wallThickness * 0.25));
+  const dzEntry = hookUndercut / Math.tan(entryAngleDeg * DEG2RAD);
+
+  const zRetStart = beamLength;
+  const zBarbLo = zRetStart + dzRet;
+  const zBarbHi = zBarbLo + barbFlat;
+  const zTop = zBarbHi + dzEntry;
+
+  // Axisymmetric 2D meridian profile in XY (X = axial height z, Y = radial distance r > 0), revolved 360° about X-axis.
+  const meridian: ProfileSegmentInput[] = [
+    { kind: 'line', start: [-embed, rIn] },
+    { kind: 'line', start: [zTop, rIn] },
+    { kind: 'line', start: [zTop, rOut] },
+    { kind: 'line', start: [zBarbHi, rBarb] },
+    { kind: 'line', start: [zBarbLo, rBarb] },
+    { kind: 'line', start: [zRetStart, rOut] },
+    { kind: 'line', start: [-embed, rOut] },
+  ];
+
+  const revolved = revolveProfile({
+    id: `${id}_revolve`,
+    profile: meridian,
+    axis: { origin: [0, 0], direction: [1, 0] },
+    angle: 360,
+  });
+
+  // Map revolve local (X=axial, Y=radial, Z=radial) -> frame local (X=radial, Y=radial, Z=axial), det = +1.
+  let localRing = transformBrep(revolved, {
+    matrix: [0, 1, 0, 0, 0, 1, 1, 0, 0],
+    offset: [0, 0, 0],
+  });
+
+  if (reliefSlotCount > 0) {
+    if (!Number.isInteger(reliefSlotCount) || reliefSlotCount < 2 || reliefSlotCount > 12) {
+      plasticFail('PARAMETER', `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be an integer between 2 and 12`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        measured: reliefSlotCount,
+        limit: 12,
+        unit: 'count',
+        recoveryHint: 'Use 0 (continuous ring) or 2–12 axial relief slots.',
+      });
+    }
+    const slotLen = rBarb + 2;
+    const hw = reliefSlotWidth / 2;
+    for (let k = 0; k < reliefSlotCount; k++) {
+      const ang = (2 * Math.PI * k) / reliefSlotCount;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const px = -sa, py = ca;
+      const pt = (s: number, t: number): XY => [ca * s + px * t, sa * s + py * t];
+      const slotPrism = prismaticFromProfile({
+        outer: [
+          { kind: 'line', start: pt(rIn - 1, -hw) },
+          { kind: 'line', start: pt(slotLen, -hw) },
+          { kind: 'line', start: pt(slotLen, hw) },
+          { kind: 'line', start: pt(rIn - 1, hw) },
+        ],
+        from: 0.35,
+        height: zTop + 0.5,
+        tag: `${id}.slot${k}`,
+      });
+      const slotBrep = brepFromPrismatic(slotPrism, { id: `${id}_slot_${k}` });
+      localRing = booleanAnalytic(localRing, slotBrep, 'difference');
+    }
+  }
+
+  return transformBrep(localRing, frameAffine(frame, options.center[0], options.center[1], 0));
+}
+
+/**
+ * Add a cantilever or axisymmetric annular snap-fit hook to a plastic enclosure.
+ */
+export function plasticSnapFit(
+  target: Brep,
+  options: PlasticSnapFitOptions,
+): PlasticSnapFitResult {
+  const id = options.id ?? 'snap_fit';
+  const frame = resolvePlasticFrame(target, options.face, options.plane, 'snap-fit');
+
+  let hookSolid: Brep;
+  if (options.style === 'cantilever') {
+    hookSolid = buildSnapFitTool(
+      target,
+      frame,
+      {
+        position: options.position,
+        directionDeg: options.directionDeg ?? 0,
+        baseThickness: options.baseThickness,
+        tipThickness: options.tipThickness,
+        beamLength: options.beamLength,
+        width: options.width,
+        hookUndercut: options.hookUndercut,
+        entryAngleDeg: options.entryAngleDeg ?? 30,
+        retentionAngleDeg: options.retentionAngleDeg ?? 85,
+      },
+      id,
+      makeDiagnosticFail('snap-fit'),
+    );
+  } else {
+    hookSolid = buildAnnularSnapHookBrep(target, frame, options, id);
+  }
+
+  const united = booleanAnalytic(target, hookSolid, 'union');
+  return {
+    brep: verifyStrictPlasticBrep(united, 'snap-fit'),
+    style: options.style,
+    hookSolid,
+  };
+}
+
+export interface PlasticSnapCatchOptions {
+  readonly face?: string;
+  readonly plane?: PlasticPlacementPlane;
+  readonly center: XY;
+  readonly style?: SnapGrooveStyle;
+  readonly width: number;
+  readonly height: number;
+  readonly depth: number;
+  readonly wallThickness?: number;
+  readonly leadIn?: number;
+  readonly angleDeg?: number;
+  readonly id?: string;
+}
+
+/**
+ * Add a mating undercut catch (pocket, through-window, or raised bridge loop) on the mating housing half.
+ */
+export function plasticSnapCatch(
+  target: Brep,
+  options: PlasticSnapCatchOptions,
+): Brep {
+  const id = options.id ?? 'snap_catch';
+  const frame = resolvePlasticFrame(target, options.face, options.plane, 'snap-catch');
+  const built = buildSnapGrooveTools(
+    target,
+    frame,
+    {
+      center: options.center,
+      style: options.style ?? 'pocket',
+      width: options.width,
+      height: options.height,
+      depth: options.depth,
+      wallThickness: options.wallThickness ?? 2.0,
+      leadIn: options.leadIn ?? 1.2,
+      angleDeg: options.angleDeg ?? 0,
+    },
+    id,
+    makeDiagnosticFail('snap-catch'),
+  );
+  const out = booleanAnalytic(target, built.tool, built.operation);
+  return verifyStrictPlasticBrep(out, 'snap-catch');
+}
+
+// ====================================================================================================
+// 4. Lip & Groove (Perimeter Interlock Step Along Housing Split Rims)
+// ====================================================================================================
+
+export interface PlasticLipGrooveOptions {
+  readonly face: string;
+  readonly mode: LipGrooveMode;
+  readonly side?: LipGrooveSide;
+  readonly lipHeight: number;
+  readonly lipThickness: number;
+  readonly clearance?: number;
+  readonly id?: string;
+}
+
+export interface PlasticLipGrooveResult {
+  readonly brep: Brep;
+  readonly mode: LipGrooveMode;
+  readonly side: LipGrooveSide;
+  readonly effectiveWidth: number;
+}
+
+/**
+ * Add a perimeter interlock lip or mating rabbet groove along an open shelled housing split rim.
+ */
+export function plasticLipGroove(
+  target: Brep,
+  options: PlasticLipGrooveOptions,
+): PlasticLipGrooveResult {
+  const id = options.id ?? 'lip_groove';
+  const side = options.side ?? 'inner';
+  const clearance = options.clearance ?? 0.15;
+  const frame = resolvePlasticFrame(target, options.face, undefined, 'lip-groove');
+  const built = buildLipGrooveTool(
+    target,
+    false,
+    frame,
+    {
+      lipHeight: options.lipHeight,
+      lipThickness: options.lipThickness,
+      clearance,
+      side,
+      mode: options.mode,
+    },
+    id,
+    makeDiagnosticFail('lip-groove'),
+  );
+  const out = booleanAnalytic(target, built.general!, built.operation);
+  const effectiveWidth = options.mode === 'lip'
+    ? options.lipThickness - clearance
+    : options.lipThickness + clearance;
+  return {
+    brep: verifyStrictPlasticBrep(out, 'lip-groove'),
+    mode: options.mode,
+    side,
+    effectiveWidth,
+  };
+}

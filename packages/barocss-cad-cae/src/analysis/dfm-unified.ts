@@ -5,15 +5,8 @@
  * process-specific deterministic B-Rep + analytic-surface + ray-cast wall-thickness checks
  * together with an itemized manufacturing quote and 1 / 10 / 100 quantity pricing tiers.
  */
-import {
-  brepMassProperties,
-  evaluateCadPart,
-  tessellateBrep,
-  type Brep,
-  type BrepMesh,
-  type CadPartDocument,
-  type CadPartOutput,
-} from '@barocss/cad';
+import { brepMassProperties, tessellateBrep } from '@barocss/cad/brep';
+import { evaluateCadPart, type Brep, type BrepMesh, type CadPartDocument, type CadPartOutput } from '@barocss/cad';
 import { selectBody, type BodyQuery, type EdgeInfo, type FaceInfo } from '@barocss/cad/api';
 import {
   DFM_MATERIALS,

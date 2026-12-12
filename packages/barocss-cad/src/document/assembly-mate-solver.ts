@@ -349,10 +349,228 @@ function solveDense(A: Float64Array[], b: Float64Array, n: number): Float64Array
   return x;
 }
 
+function solveCholeskyFlat(
+  H: Float64Array,
+  g: Float64Array,
+  L: Float64Array,
+  x: Float64Array,
+  firstNz: Int32Array,
+  n: number,
+  lambda: number,
+): boolean {
+  for (let i = 0; i < n; i++) {
+    const iRow = i * n;
+    // Find first non-zero column in row i of H (skyline/profile start).
+    let fi = i;
+    for (let j = 0; j < i; j++) {
+      if (H[iRow + j] !== 0) { fi = j; break; }
+    }
+    firstNz[i] = fi;
+    for (let j = 0; j < fi; j++) L[iRow + j] = 0;
+    for (let j = fi; j < i; j++) {
+      const jRow = j * n;
+      let sum = H[iRow + j];
+      const fj = firstNz[j];
+      const pStart = fi > fj ? fi : fj;
+      for (let p = pStart; p < j; p++) {
+        sum -= L[iRow + p] * L[jRow + p];
+      }
+      L[iRow + j] = sum / L[jRow + j];
+    }
+    const hDiag = H[iRow + i];
+    let diag = hDiag + lambda * (hDiag > 1 ? hDiag : 1);
+    for (let p = fi; p < i; p++) {
+      const v = L[iRow + p];
+      diag -= v * v;
+    }
+    if (!(diag > 1e-30)) return false;
+    L[iRow + i] = Math.sqrt(diag);
+  }
+  // Forward substitution: L * y = g
+  for (let i = 0; i < n; i++) {
+    const iRow = i * n;
+    let sum = g[i];
+    for (let j = firstNz[i]; j < i; j++) {
+      sum -= L[iRow + j] * x[j];
+    }
+    x[i] = sum / L[iRow + i];
+  }
+  // Backward substitution: L^T * x = y
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = x[i];
+    for (let j = i + 1; j < n; j++) {
+      if (firstNz[j] <= i) sum -= L[j * n + i] * x[j];
+    }
+    const xi = sum / L[i * n + i];
+    if (!Number.isFinite(xi)) return false;
+    x[i] = xi;
+  }
+  return true;
+}
+
+function solveDenseFlat(
+  H: Float64Array,
+  g: Float64Array,
+  n: number,
+  lambda: number,
+): Float64Array | null {
+  const A: Float64Array[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const row = H.slice(i * n, (i + 1) * n);
+    row[i] += lambda * Math.max(1, row[i]);
+    A[i] = row;
+  }
+  return solveDense(A, g, n);
+}
+
 interface MateResidualItem {
   readonly mateId: string;
   readonly component: string;
   readonly value: number;
+}
+
+function mateResidualCount(m: AssemblyMate3D): number {
+  switch (m.kind) {
+    case 'coincident-point': return 3;
+    case 'coincident-plane': return 3;
+    case 'concentric': return 4;
+    case 'distance': return 1;
+    case 'parallel': return 2;
+    case 'perpendicular': return 1;
+    case 'angle': return 1;
+    case 'revolute': return 5;
+    case 'prismatic': return 5;
+    case 'fixed-transform': return 6;
+  }
+}
+
+/** Zero-allocation scalar residual evaluation for a single mate, writing into `out[offset..]`. */
+function evalSingleMateValues(
+  m: AssemblyMate3D,
+  pA: RigidPose3D,
+  pB: RigidPose3D,
+  out: Float64Array,
+  offset: number,
+): number {
+  const writeAxisAlign = (
+    idx: number,
+    aW: [number, number, number],
+    bW: [number, number, number],
+    orientation: MateOrientation3D,
+  ): void => {
+    const sgn = orientation === 'anti-aligned'
+      ? -1
+      : orientation === 'aligned'
+        ? 1
+        : (dot3(aW, bW) >= 0 ? 1 : -1);
+    const { u, v } = tangentBasis(aW);
+    const tb0 = sgn * bW[0], tb1 = sgn * bW[1], tb2 = sgn * bW[2];
+    const d = aW[0] * tb0 + aW[1] * tb1 + aW[2] * tb2;
+    if (d < -0.999) {
+      out[idx] = 2.0;
+      out[idx + 1] = 0.0;
+    } else {
+      out[idx] = tb0 * u[0] + tb1 * u[1] + tb2 * u[2];
+      out[idx + 1] = tb0 * v[0] + tb1 * v[1] + tb2 * v[2];
+    }
+  };
+
+  switch (m.kind) {
+    case 'coincident-point': {
+      const a = transformPointByPose(pA, m.pointA);
+      const b = transformPointByPose(pB, m.pointB);
+      out[offset] = b[0] - a[0];
+      out[offset + 1] = b[1] - a[1];
+      out[offset + 2] = b[2] - a[2];
+      return 3;
+    }
+    case 'coincident-plane': {
+      const a = transformPointByPose(pA, m.pointA);
+      const b = transformPointByPose(pB, m.pointB);
+      const nA = transformDirByPose(pA, m.normalA);
+      const nB = transformDirByPose(pB, m.normalB);
+      const offsetVal = m.offset ?? 0;
+      out[offset] = (b[0] - a[0]) * nA[0] + (b[1] - a[1]) * nA[1] + (b[2] - a[2]) * nA[2] - offsetVal;
+      writeAxisAlign(offset + 1, nA, nB, m.orientation ?? 'anti-aligned');
+      return 3;
+    }
+    case 'concentric': {
+      const oA = transformPointByPose(pA, m.originA);
+      const oB = transformPointByPose(pB, m.originB);
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      const { u, v } = tangentBasis(aA);
+      const dx = oB[0] - oA[0], dy = oB[1] - oA[1], dz = oB[2] - oA[2];
+      out[offset] = dx * u[0] + dy * u[1] + dz * u[2];
+      out[offset + 1] = dx * v[0] + dy * v[1] + dz * v[2];
+      writeAxisAlign(offset + 2, aA, aB, m.orientation ?? 'any');
+      return 4;
+    }
+    case 'distance': {
+      const a = transformPointByPose(pA, m.pointA);
+      const b = transformPointByPose(pB, m.pointB);
+      out[offset] = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) - m.value;
+      return 1;
+    }
+    case 'parallel': {
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      writeAxisAlign(offset, aA, aB, m.orientation ?? 'any');
+      return 2;
+    }
+    case 'perpendicular': {
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      out[offset] = dot3(aA, aB);
+      return 1;
+    }
+    case 'angle': {
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      const cosVal = Math.max(-1, Math.min(1, dot3(aA, aB)));
+      out[offset] = cosVal - Math.cos(m.value);
+      return 1;
+    }
+    case 'revolute': {
+      const oA = transformPointByPose(pA, m.originA);
+      const oB = transformPointByPose(pB, m.originB);
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      out[offset] = oB[0] - oA[0];
+      out[offset + 1] = oB[1] - oA[1];
+      out[offset + 2] = oB[2] - oA[2];
+      writeAxisAlign(offset + 3, aA, aB, m.orientation ?? 'aligned');
+      return 5;
+    }
+    case 'prismatic': {
+      const oA = transformPointByPose(pA, m.originA);
+      const oB = transformPointByPose(pB, m.originB);
+      const aA = transformDirByPose(pA, m.axisA);
+      const aB = transformDirByPose(pB, m.axisB);
+      const rA = transformDirByPose(pA, m.refA);
+      const rB = transformDirByPose(pB, m.refB);
+      const { u, v } = tangentBasis(aA);
+      const dx = oB[0] - oA[0], dy = oB[1] - oA[1], dz = oB[2] - oA[2];
+      out[offset] = dx * u[0] + dy * u[1] + dz * u[2];
+      out[offset + 1] = dx * v[0] + dy * v[1] + dz * v[2];
+      writeAxisAlign(offset + 2, aA, aB, m.orientation ?? 'aligned');
+      const twistAxis = norm3(cross3(aA, rA));
+      out[offset + 4] = dot3(rB, twistAxis);
+      return 5;
+    }
+    case 'fixed-transform': {
+      const targetPos = transformPointByPose(pA, m.relativePosition);
+      const targetRot = mulQuat(pA.rotation, normalizeQuat(m.relativeRotation));
+      out[offset] = pB.position[0] - targetPos[0];
+      out[offset + 1] = pB.position[1] - targetPos[1];
+      out[offset + 2] = pB.position[2] - targetPos[2];
+      const errRot = logQuat(mulQuat(pB.rotation, conjQuat(targetRot)));
+      out[offset + 3] = errRot[0];
+      out[offset + 4] = errRot[1];
+      out[offset + 5] = errRot[2];
+      return 6;
+    }
+  }
 }
 
 /** Evaluates scalar residuals for a list of mates given current body poses. */
@@ -561,7 +779,8 @@ export function decomposeAssemblyComponents(
 
 /**
  * Computes the central-difference Lie-algebra tangent Jacobian J (m x 6*k) of `mates`
- * with respect to se(3) perturbations of `freeBodyIds`.
+ * with respect to se(3) perturbations of `freeBodyIds`, evaluating only mates incident
+ * to each perturbed body (`O(M)` instead of `O(N * M)`).
  */
 function computeTangentJacobian(
   mates: readonly AssemblyMate3D[],
@@ -574,27 +793,71 @@ function computeTangentJacobian(
   const J: number[][] = Array.from({ length: m }, () => new Array<number>(cols).fill(0));
   if (m === 0 || cols === 0) return { residuals: base, J };
 
-  const epsT = 1e-6;
-  const epsR = 1e-6;
-  const work = new Map(poses);
+  const freeIdx = new Map<string, number>();
+  for (let bi = 0; bi < freeBodyIds.length; bi++) freeIdx.set(freeBodyIds[bi], bi);
+
+  const rowOffsets = new Int32Array(mates.length);
+  const rowCounts = new Int32Array(mates.length);
+  const bodyToMates: number[][] = Array.from({ length: freeBodyIds.length }, () => []);
+  let off = 0;
+  for (let mi = 0; mi < mates.length; mi++) {
+    const mate = mates[mi];
+    const cnt = mateResidualCount(mate);
+    rowOffsets[mi] = off;
+    rowCounts[mi] = cnt;
+    off += cnt;
+    const biA = freeIdx.get(mate.bodyA);
+    if (biA !== undefined) bodyToMates[biA].push(mi);
+    const biB = freeIdx.get(mate.bodyB);
+    if (biB !== undefined && biB !== biA) bodyToMates[biB].push(mi);
+  }
+
+  const eps = 1e-6;
+  const inv2Eps = 1 / (2 * eps);
+  const plusBuf = new Float64Array(6);
+  const minusBuf = new Float64Array(6);
 
   for (let bi = 0; bi < freeBodyIds.length; bi++) {
+    const incident = bodyToMates[bi];
+    if (incident.length === 0) continue;
     const bid = freeBodyIds[bi];
     const orig = poses.get(bid)!;
     for (let dof = 0; dof < 6; dof++) {
-      const eps = dof < 3 ? epsT : epsR;
-      const d = [0, 0, 0, 0, 0, 0];
-      d[dof] = eps;
-      work.set(bid, applyPoseDelta(orig, d[0], d[1], d[2], d[3], d[4], d[5]));
-      const plus = evalMates(mates, work);
-      d[dof] = -eps;
-      work.set(bid, applyPoseDelta(orig, d[0], d[1], d[2], d[3], d[4], d[5]));
-      const minus = evalMates(mates, work);
-      work.set(bid, orig);
+      const pPlus = applyPoseDelta(
+        orig,
+        dof === 0 ? eps : 0,
+        dof === 1 ? eps : 0,
+        dof === 2 ? eps : 0,
+        dof === 3 ? eps : 0,
+        dof === 4 ? eps : 0,
+        dof === 5 ? eps : 0,
+      );
+      const pMinus = applyPoseDelta(
+        orig,
+        dof === 0 ? -eps : 0,
+        dof === 1 ? -eps : 0,
+        dof === 2 ? -eps : 0,
+        dof === 3 ? -eps : 0,
+        dof === 4 ? -eps : 0,
+        dof === 5 ? -eps : 0,
+      );
       const col = bi * 6 + dof;
-      const inv2Eps = 1 / (2 * eps);
-      for (let ri = 0; ri < m; ri++) {
-        J[ri][col] = (plus[ri].value - minus[ri].value) * inv2Eps;
+      for (let ii = 0; ii < incident.length; ii++) {
+        const mi = incident[ii];
+        const mate = mates[mi];
+        const isA = mate.bodyA === bid;
+        const isB = mate.bodyB === bid;
+        const pAPlus = isA ? pPlus : poses.get(mate.bodyA)!;
+        const pBPlus = isB ? pPlus : poses.get(mate.bodyB)!;
+        const pAMinus = isA ? pMinus : poses.get(mate.bodyA)!;
+        const pBMinus = isB ? pMinus : poses.get(mate.bodyB)!;
+        evalSingleMateValues(mate, pAPlus, pBPlus, plusBuf, 0);
+        evalSingleMateValues(mate, pAMinus, pBMinus, minusBuf, 0);
+        const r0 = rowOffsets[mi];
+        const cnt = rowCounts[mi];
+        for (let r = 0; r < cnt; r++) {
+          J[r0 + r][col] = (plusBuf[r] - minusBuf[r]) * inv2Eps;
+        }
       }
     }
   }
@@ -624,11 +887,12 @@ export function solveAssemblyMates3D(
 
   for (const comp of components) {
     const bodyIds = comp.freeBodyIds;
-    const k = bodyIds.length * 6;
+    const numFree = bodyIds.length;
+    const k = numFree * 6;
     if (k === 0) continue;
 
     const compDrags: { readonly bi: number; readonly targetPos?: Point; readonly targetRot?: Quat4; readonly w: number }[] = [];
-    for (let bi = 0; bi < bodyIds.length; bi++) {
+    for (let bi = 0; bi < numFree; bi++) {
       const d = dragMap.get(bodyIds[bi]);
       if (!d) continue;
       compDrags.push({
@@ -640,18 +904,77 @@ export function solveAssemblyMates3D(
     }
     if (comp.mates.length === 0 && compDrags.length === 0) continue;
 
-    const evalObj = (pMap: ReadonlyMap<string, RigidPose3D>, useDrag: boolean) => {
-      const res = evalMates(comp.mates, pMap);
-      let hardObj = 0, maxR = 0;
-      for (let i = 0; i < res.length; i++) {
-        const v = res[i].value;
-        hardObj += v * v;
-        if (Math.abs(v) > maxR) maxR = Math.abs(v);
+    // Pre-index component bodies (0..numFree-1 = free, numFree.. = fixed referenced by mates)
+    const bodyIdxMap = new Map<string, number>();
+    const curPoses: RigidPose3D[] = new Array(numFree);
+    for (let bi = 0; bi < numFree; bi++) {
+      bodyIdxMap.set(bodyIds[bi], bi);
+      curPoses[bi] = poses.get(bodyIds[bi])!;
+    }
+    const getOrAddBodyIdx = (id: string): number => {
+      const existing = bodyIdxMap.get(id);
+      if (existing !== undefined) return existing;
+      const p = poses.get(id);
+      if (!p) throw new Error(`AssemblyMate3D: unknown body '${id}'`);
+      const idx = curPoses.length;
+      bodyIdxMap.set(id, idx);
+      curPoses.push(p);
+      return idx;
+    };
+
+    const numMates = comp.mates.length;
+    const mateAIdx = new Int32Array(numMates);
+    const mateBIdx = new Int32Array(numMates);
+    const mateRowOffset = new Int32Array(numMates);
+    const mateRowCount = new Int32Array(numMates);
+    const bodyToMates: number[][] = Array.from({ length: numFree }, () => []);
+    let totalRows = 0;
+    for (let mi = 0; mi < numMates; mi++) {
+      const m = comp.mates[mi];
+      const idxA = getOrAddBodyIdx(m.bodyA);
+      const idxB = getOrAddBodyIdx(m.bodyB);
+      mateAIdx[mi] = idxA;
+      mateBIdx[mi] = idxB;
+      mateRowOffset[mi] = totalRows;
+      const cnt = mateResidualCount(m);
+      mateRowCount[mi] = cnt;
+      totalRows += cnt;
+      if (idxA < numFree) bodyToMates[idxA].push(mi);
+      if (idxB < numFree && idxB !== idxA) bodyToMates[idxB].push(mi);
+    }
+
+    const candPoses: RigidPose3D[] = curPoses.slice();
+    const resBuf = new Float64Array(totalRows);
+    const candResBuf = new Float64Array(totalRows);
+    const plusBuf = new Float64Array(6);
+    const minusBuf = new Float64Array(6);
+    // Compact sparse Jacobian blocks: at most 2 free bodies (6 DOFs each) per mate row
+    const JA = new Float64Array(totalRows * 6);
+    const JB = new Float64Array(totalRows * 6);
+    const H = new Float64Array(k * k);
+    const L = new Float64Array(k * k);
+    const firstNz = new Int32Array(k);
+    const g = new Float64Array(k);
+    const stepBuf = new Float64Array(k);
+
+    const evalObjFast = (poseArr: readonly RigidPose3D[], outRes: Float64Array, useDrag: boolean) => {
+      let hardObj = 0;
+      let maxR = 0;
+      for (let mi = 0; mi < numMates; mi++) {
+        const r0 = mateRowOffset[mi];
+        const cnt = evalSingleMateValues(comp.mates[mi], poseArr[mateAIdx[mi]], poseArr[mateBIdx[mi]], outRes, r0);
+        for (let r = 0; r < cnt; r++) {
+          const v = outRes[r0 + r];
+          hardObj += v * v;
+          const av = v < 0 ? -v : v;
+          if (av > maxR) maxR = av;
+        }
       }
       let softObj = 0;
       if (useDrag) {
-        for (const d of compDrags) {
-          const p = pMap.get(bodyIds[d.bi])!;
+        for (let di = 0; di < compDrags.length; di++) {
+          const d = compDrags[di];
+          const p = poseArr[d.bi];
           if (d.targetPos) {
             const dx = d.w * (p.position[0] - d.targetPos[0]);
             const dy = d.w * (p.position[1] - d.targetPos[1]);
@@ -664,73 +987,168 @@ export function solveAssemblyMates3D(
           }
         }
       }
-      return { res, hardObj, softObj, totalObj: hardObj + softObj, maxR };
+      return { hardObj, softObj, totalObj: hardObj + softObj, maxR };
     };
 
+    const eps = 1e-6;
+    const inv2Eps = 1 / (2 * eps);
+
     const runLmLoop = (useDrag: boolean, limitIter: number, initLambda: number) => {
-      let cur = evalObj(poses, useDrag);
+      let cur = evalObjFast(curPoses, resBuf, useDrag);
       let lambda = initLambda;
       for (let it = 0; it < limitIter; it++) {
         if (cur.maxR <= tol && (!useDrag || compDrags.length === 0)) break;
         totalIterations++;
-        const { residuals, J } = computeTangentJacobian(comp.mates, bodyIds, poses);
-        const H: Float64Array[] = Array.from({ length: k }, () => new Float64Array(k));
-        const g = new Float64Array(k);
 
-        for (let ri = 0; ri < residuals.length; ri++) {
-          const row = J[ri], r = residuals[ri].value;
-          for (let a = 0; a < k; a++) {
-            const va = row[a];
-            if (va === 0) continue;
-            g[a] -= va * r;
-            for (let b = 0; b < k; b++) {
-              const vb = row[b];
-              if (vb !== 0) H[a][b] += va * vb;
+        // 1. Sparse incident-mate Jacobian computation (O(M))
+        for (let bi = 0; bi < numFree; bi++) {
+          const incident = bodyToMates[bi];
+          if (incident.length === 0) continue;
+          const orig = curPoses[bi];
+          for (let dof = 0; dof < 6; dof++) {
+            const pPlus = applyPoseDelta(
+              orig,
+              dof === 0 ? eps : 0,
+              dof === 1 ? eps : 0,
+              dof === 2 ? eps : 0,
+              dof === 3 ? eps : 0,
+              dof === 4 ? eps : 0,
+              dof === 5 ? eps : 0,
+            );
+            const pMinus = applyPoseDelta(
+              orig,
+              dof === 0 ? -eps : 0,
+              dof === 1 ? -eps : 0,
+              dof === 2 ? -eps : 0,
+              dof === 3 ? -eps : 0,
+              dof === 4 ? -eps : 0,
+              dof === 5 ? -eps : 0,
+            );
+            for (let ii = 0; ii < incident.length; ii++) {
+              const mi = incident[ii];
+              const m = comp.mates[mi];
+              const idxA = mateAIdx[mi];
+              const idxB = mateBIdx[mi];
+              const isA = idxA === bi;
+              const isB = idxB === bi;
+              evalSingleMateValues(m, isA ? pPlus : curPoses[idxA], isB ? pPlus : curPoses[idxB], plusBuf, 0);
+              evalSingleMateValues(m, isA ? pMinus : curPoses[idxA], isB ? pMinus : curPoses[idxB], minusBuf, 0);
+              const r0 = mateRowOffset[mi];
+              const cnt = mateRowCount[mi];
+              for (let r = 0; r < cnt; r++) {
+                const deriv = (plusBuf[r] - minusBuf[r]) * inv2Eps;
+                const jOff = (r0 + r) * 6 + dof;
+                if (isA) JA[jOff] = deriv;
+                if (isB) JB[jOff] = deriv;
+              }
+            }
+          }
+        }
+
+        // 2. Sparse O(M) normal-equations assembly: H = J^T J, g = -J^T r
+        H.fill(0);
+        g.fill(0);
+        for (let mi = 0; mi < numMates; mi++) {
+          const idxA = mateAIdx[mi];
+          const idxB = mateBIdx[mi];
+          const hasA = idxA < numFree;
+          const hasB = idxB < numFree && idxB !== idxA;
+          const r0 = mateRowOffset[mi];
+          const cnt = mateRowCount[mi];
+          const a0 = idxA * 6;
+          const b0 = idxB * 6;
+
+          for (let r = 0; r < cnt; r++) {
+            const rv = resBuf[r0 + r];
+            const jBase = (r0 + r) * 6;
+            if (hasA) {
+              for (let c1 = 0; c1 < 6; c1++) {
+                const va = JA[jBase + c1];
+                if (va === 0) continue;
+                g[a0 + c1] -= va * rv;
+                const hRow = (a0 + c1) * k + a0;
+                for (let c2 = 0; c2 < 6; c2++) {
+                  H[hRow + c2] += va * JA[jBase + c2];
+                }
+              }
+            }
+            if (hasB) {
+              for (let c1 = 0; c1 < 6; c1++) {
+                const vb = JB[jBase + c1];
+                if (vb === 0) continue;
+                g[b0 + c1] -= vb * rv;
+                const hRow = (b0 + c1) * k + b0;
+                for (let c2 = 0; c2 < 6; c2++) {
+                  H[hRow + c2] += vb * JB[jBase + c2];
+                }
+              }
+            }
+            if (hasA && hasB) {
+              for (let c1 = 0; c1 < 6; c1++) {
+                const va = JA[jBase + c1];
+                if (va === 0) continue;
+                const hRowAB = (a0 + c1) * k + b0;
+                for (let c2 = 0; c2 < 6; c2++) {
+                  const prod = va * JB[jBase + c2];
+                  if (prod !== 0) {
+                    H[hRowAB + c2] += prod;
+                    H[(b0 + c2) * k + (a0 + c1)] += prod;
+                  }
+                }
+              }
             }
           }
         }
 
         if (useDrag) {
-          for (const d of compDrags) {
+          for (let di = 0; di < compDrags.length; di++) {
+            const d = compDrags[di];
             const w2 = d.w * d.w;
-            const p = poses.get(bodyIds[d.bi])!;
+            const p = curPoses[d.bi];
             const base = d.bi * 6;
             if (d.targetPos) {
-              H[base][base] += w2; g[base] -= w2 * (p.position[0] - d.targetPos[0]);
-              H[base + 1][base + 1] += w2; g[base + 1] -= w2 * (p.position[1] - d.targetPos[1]);
-              H[base + 2][base + 2] += w2; g[base + 2] -= w2 * (p.position[2] - d.targetPos[2]);
+              H[base * k + base] += w2; g[base] -= w2 * (p.position[0] - d.targetPos[0]);
+              H[(base + 1) * k + (base + 1)] += w2; g[base + 1] -= w2 * (p.position[1] - d.targetPos[1]);
+              H[(base + 2) * k + (base + 2)] += w2; g[base + 2] -= w2 * (p.position[2] - d.targetPos[2]);
             }
             if (d.targetRot) {
               const er = logQuat(mulQuat(p.rotation, conjQuat(d.targetRot)));
-              H[base + 3][base + 3] += w2; g[base + 3] -= w2 * er[0];
-              H[base + 4][base + 4] += w2; g[base + 4] -= w2 * er[1];
-              H[base + 5][base + 5] += w2; g[base + 5] -= w2 * er[2];
+              H[(base + 3) * k + (base + 3)] += w2; g[base + 3] -= w2 * er[0];
+              H[(base + 4) * k + (base + 4)] += w2; g[base + 4] -= w2 * er[1];
+              H[(base + 5) * k + (base + 5)] += w2; g[base + 5] -= w2 * er[2];
             }
           }
         }
 
+        // 3. Damped LM step via fast SPD Cholesky (with dense LU fallback)
         let accepted = false;
         let stepNorm = 0;
         for (let tries = 0; tries < 10; tries++) {
-          const Hd = H.map((row, idx) => { const c = row.slice(); c[idx] += lambda * Math.max(1, c[idx]); return c; });
-          const step = solveDense(Hd, g, k);
+          let step: Float64Array | null = solveCholeskyFlat(H, g, L, stepBuf, firstNz, k, lambda) ? stepBuf : null;
+          if (!step) step = solveDenseFlat(H, g, k, lambda);
           if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
-          const cand = new Map(poses);
           stepNorm = 0;
-          for (let bi = 0; bi < bodyIds.length; bi++) {
-            const bid = bodyIds[bi];
+          for (let bi = 0; bi < numFree; bi++) {
             const b0 = bi * 6;
             // Clamp rotational step per iteration to <= 0.5 rad for smooth SO(3) convergence.
             const rotLen = Math.hypot(step[b0 + 3], step[b0 + 4], step[b0 + 5]);
             const rScale = rotLen > 0.5 ? 0.5 / rotLen : 1;
             const dx = step[b0], dy = step[b0 + 1], dz = step[b0 + 2];
             const wx = step[b0 + 3] * rScale, wy = step[b0 + 4] * rScale, wz = step[b0 + 5] * rScale;
-            stepNorm = Math.max(stepNorm, Math.abs(dx), Math.abs(dy), Math.abs(dz), Math.abs(wx), Math.abs(wy), Math.abs(wz));
-            cand.set(bid, applyPoseDelta(poses.get(bid)!, dx, dy, dz, wx, wy, wz));
+            const aDx = dx < 0 ? -dx : dx, aDy = dy < 0 ? -dy : dy, aDz = dz < 0 ? -dz : dz;
+            const aWx = wx < 0 ? -wx : wx, aWy = wy < 0 ? -wy : wy, aWz = wz < 0 ? -wz : wz;
+            if (aDx > stepNorm) stepNorm = aDx;
+            if (aDy > stepNorm) stepNorm = aDy;
+            if (aDz > stepNorm) stepNorm = aDz;
+            if (aWx > stepNorm) stepNorm = aWx;
+            if (aWy > stepNorm) stepNorm = aWy;
+            if (aWz > stepNorm) stepNorm = aWz;
+            candPoses[bi] = applyPoseDelta(curPoses[bi], dx, dy, dz, wx, wy, wz);
           }
-          const next = evalObj(cand, useDrag);
+          const next = evalObjFast(candPoses, candResBuf, useDrag);
           if (next.totalObj < cur.totalObj - 1e-16 || (!useDrag && next.hardObj < cur.hardObj)) {
-            for (const bid of bodyIds) poses.set(bid, cand.get(bid)!);
+            for (let bi = 0; bi < numFree; bi++) curPoses[bi] = candPoses[bi];
+            resBuf.set(candResBuf);
             cur = next;
             lambda = Math.max(1e-10, lambda * 0.3);
             accepted = true;
@@ -747,6 +1165,10 @@ export function solveAssemblyMates3D(
     // Phase B: Hard projection polish back onto exact mates after soft drag.
     if (compDrags.length > 0 && comp.mates.length > 0 && afterA.maxR > tol) {
       runLmLoop(false, 25, 1e-6);
+    }
+
+    for (let bi = 0; bi < numFree; bi++) {
+      poses.set(bodyIds[bi], curPoses[bi]);
     }
   }
 

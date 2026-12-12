@@ -1,4 +1,6 @@
-import { buildBrep, checkBrep, curveDomain, extractSurfaceBoundary, facetBrepsFromTriangles, lineCurve, surfaceDomain, surfaceEvaluator, tessellateBrep, type Brep, type HiddenLineCurve, type Point, type Surface } from '@barocss/cad';
+import { buildBrep, checkBrep, lineCurve, tessellateBrep } from '@barocss/cad/brep';
+import { facetBrepsFromTriangles } from '@barocss/cad/mesh';
+import { curveDomain, extractSurfaceBoundary, surfaceDomain, surfaceEvaluator, type Brep, type HiddenLineCurve, type Point, type Surface } from '@barocss/cad';
 import type { ProjectionItem, ProjectionTrimLoop } from './scene-types.js';
 
 export interface AdaptedProjectionItem {
