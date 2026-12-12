@@ -1943,3 +1943,20 @@ export {
   type ProductionSweepOptions,
   type ProductionSweepResult,
 } from './features/production-loft-sweep.js';
+
+export {
+  imprintCurvesOnFace,
+  imprintCurvesOnFaces,
+  imprintContactFootprint,
+  type ImprintProjectionMode,
+  type ImprintRegionPurpose,
+  type ImprintRegionRole,
+  type ImprintFaceOptions,
+  type ImprintSubFaceRecord,
+  type ImprintFaceResult,
+  type ImprintMultiFaceOptions,
+  type ImprintMultiFaceResult,
+  type ImprintContactFootprintOptions,
+  type ImprintContactPairRecord,
+  type ImprintContactFootprintResult,
+} from './features/face-imprint.js';
