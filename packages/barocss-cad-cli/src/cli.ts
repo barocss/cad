@@ -28,6 +28,7 @@ import { buildCommandsSchemas } from './schemas.ts';
 import { buildMcpPrintConfig, type McpConfigClient } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import { startStudioBridgeServer } from './studioBridge.ts';
+import { initCadPlugin, startPluginDevServer, verifyCadPlugin } from './plugin-cli.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -67,6 +68,15 @@ Usage:
 
   barocss-cad studio [file.bcad|workspaceDir] [--port <n>] [--host <addr>] [--static-dir <dist>]
       Run standalone bi-directional SSE Live CAD Studio bridge for instant MCP sync & selection handoff.
+
+  barocss-cad plugin init <name> [--dir <out>] [--category <features|parts|frames|sheet-metal|dfm|drawings>] [--force]
+      Scaffold a standalone zero-clone @barocss/cad/plugin v2 repository with tests and CI workflow.
+
+  barocss-cad plugin verify [dir] [--json] [--manifest-out <file>] [--entry-url <url>]
+      Verify manifest, license, security rules, <= 250 KB bundle, sha384 SRI, and isolated SPI v2 runtime checks.
+
+  barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]
+      Start a CORS local ESM dev server serving /plugin.mjs & /manifest.json for live Studio testing.
 `;
 
 function writeOut(data: unknown, pretty = true): void {
@@ -557,6 +567,129 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       process.once('SIGTERM', shutdown);
     });
     return 0;
+  }
+
+  if (sub === 'plugin') {
+    const action = rest[0];
+    const subRest = rest.slice(1);
+    if (!action || action === '--help' || action === '-h') {
+      writeErr(
+        'usage:\n  barocss-cad plugin init <name> [--dir <out>] [--category <cat>] [--force]\n  barocss-cad plugin verify [dir] [--json] [--manifest-out <file>] [--entry-url <url>]\n  barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]',
+      );
+      return action ? 0 : 2;
+    }
+
+    if (action === 'init') {
+      const valueFlags = new Set(['--dir', '-d', '--category', '-c']);
+      const name = firstPositional(subRest, valueFlags);
+      if (!name) {
+        writeErr('usage: barocss-cad plugin init <name> [--dir <out>] [--category <cat>] [--force]');
+        return 2;
+      }
+      const targetDir = getFlagValue(subRest, ['--dir', '-d']);
+      const category = getFlagValue(subRest, ['--category', '-c']);
+      const force = subRest.includes('--force');
+      try {
+        const report = initCadPlugin({
+          name,
+          ...(targetDir ? { targetDir } : {}),
+          ...(category ? { category } : {}),
+          force,
+        });
+        writeOut({ schema: 'barocss-cad-plugin-init', version: 1, ...report });
+        return 0;
+      } catch (error) {
+        writeOut({
+          schema: 'barocss-cad-plugin-init',
+          version: 1,
+          ok: false,
+          refusal: toCliRefusal(error, 'PLUGIN_INIT_FAILED'),
+        });
+        return 1;
+      }
+    }
+
+    if (action === 'verify') {
+      const valueFlags = new Set(['--manifest-out', '--entry-url', '--timeout']);
+      const dir = firstPositional(subRest, valueFlags) ?? '.';
+      const manifestOut = getFlagValue(subRest, ['--manifest-out']);
+      const entryUrl = getFlagValue(subRest, ['--entry-url']);
+      const timeoutRaw = getFlagValue(subRest, ['--timeout']);
+      const jsonMode = subRest.includes('--json');
+      const timeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+      if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+        writeErr(`Invalid --timeout "${timeoutRaw}" (expected positive ms)`);
+        return 2;
+      }
+      const report = await verifyCadPlugin({
+        dir,
+        ...(manifestOut ? { manifestOut } : {}),
+        ...(entryUrl ? { entryUrl } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+      if (jsonMode) {
+        writeOut({ schema: 'barocss-cad-plugin-verify', schemaVersion: 1, ...report });
+      } else {
+        const status = report.ok ? 'PASS' : 'FAIL';
+        process.stdout.write(
+          `[plugin verify] ${status} | id=${report.pluginId ?? 'unknown'} | bytes=${report.bundleBytes} | sha384=${report.sha384 ?? 'n/a'}\n`,
+        );
+        if (report.manifestOutPath) {
+          process.stdout.write(`  manifest written: ${report.manifestOutPath}\n`);
+        }
+        for (const err of report.errors) {
+          process.stderr.write(`  - ${err}\n`);
+        }
+      }
+      return report.ok ? 0 : 1;
+    }
+
+    if (action === 'dev') {
+      const valueFlags = new Set(['--port', '-p', '--host']);
+      const dir = firstPositional(subRest, valueFlags) ?? '.';
+      const portRaw = getFlagValue(subRest, ['--port', '-p']);
+      const host = getFlagValue(subRest, ['--host']) ?? '127.0.0.1';
+      let port = 4173;
+      if (portRaw !== undefined) {
+        port = Number(portRaw);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          writeErr(`Invalid --port "${portRaw}" (expected integer 0..65535).`);
+          return 2;
+        }
+      }
+      try {
+        const handle = await startPluginDevServer({ dir, port, host });
+        process.stdout.write(`Open in BaroCSS Studio → ${handle.studioDevUrl}\n`);
+        writeOut({
+          schema: 'barocss-cad-plugin-dev',
+          version: 1,
+          ok: true,
+          url: handle.url,
+          pluginUrl: handle.pluginUrl,
+          manifestUrl: handle.manifestUrl,
+          studioDevUrl: handle.studioDevUrl,
+        });
+        await new Promise<void>((resolveStop) => {
+          const shutdown = () => {
+            void handle.close().then(() => resolveStop());
+          };
+          process.once('SIGINT', shutdown);
+          process.once('SIGTERM', shutdown);
+        });
+        return 0;
+      } catch (error) {
+        writeOut({
+          schema: 'barocss-cad-plugin-dev',
+          version: 1,
+          ok: false,
+          refusal: toCliRefusal(error, 'PLUGIN_DEV_FAILED'),
+        });
+        return 1;
+      }
+    }
+
+    writeErr(`Unknown plugin subcommand "${action}". Expected init, verify, or dev.`);
+    return 2;
   }
 
   if (sub === 'run' || sub === 'replay-script') {
