@@ -340,25 +340,144 @@ const endOf = (g: CurveSegment2): XY => g.kind === 'line' ? g.b : g.kind === 'ar
 const startOf = (g: CurveSegment2): XY => g.kind === 'line' ? g.a : g.kind === 'arc' ? at(g.c, g.r, g.t0) : g.f(g.t0);
 const ringsOf = (regions: readonly CurveRegion2[]) => regions.flatMap(r => [r.outer, ...r.holes]);
 
+function subdivideCurveSpan(
+  f: (u: number) => XY,
+  a: number,
+  pa: XY,
+  b: number,
+  pb: XY,
+  depth: number,
+  maxDepth: number,
+  chordTol: number,
+  pts: XY[],
+): void {
+  const mid = 0.5 * (a + b);
+  const pm = f(mid);
+  if (depth < maxDepth) {
+    const dx = pb[0] - pa[0], dy = pb[1] - pa[1], l = Math.hypot(dx, dy);
+    const dev = l > 1e-12
+      ? Math.abs((pm[0] - pa[0]) * dy - (pm[1] - pa[1]) * dx) / l
+      : Math.hypot(pm[0] - pa[0], pm[1] - pa[1]);
+    if (dev > chordTol) {
+      subdivideCurveSpan(f, a, pa, mid, pm, depth + 1, maxDepth, chordTol, pts);
+      subdivideCurveSpan(f, mid, pm, b, pb, depth + 1, maxDepth, chordTol, pts);
+      return;
+    }
+  }
+  pts.push(pb);
+}
+
 /**
- * The section's regions eroded by `t`. `open(tag)` names the segments whose wall is removed (lines only);
+ * Adaptively tessellate a parametric 2D `curve` segment into a closed-endpoint polyline of straight `line` segments
+ * within `chordTol` deviation so `erodeSection` and `growSection` handle splines, ellipses, and equation curves.
+ */
+function approximateCurveSegment(
+  g: Extract<CurveSegment2, { kind: 'curve' }>,
+  chordTol: number,
+): LineOrArc[] {
+  const minSub = 8;
+  const maxDepth = 3; // up to 8 * 2^3 = 64 segments per curve span
+  const pts: XY[] = [g.f(g.t0)];
+  for (let i = 0; i < minSub; i++) {
+    const a = g.t0 + (g.t1 - g.t0) * (i / minSub);
+    const b = g.t0 + (g.t1 - g.t0) * ((i + 1) / minSub);
+    subdivideCurveSpan(g.f, a, pts[pts.length - 1], b, g.f(b), 0, maxDepth, chordTol, pts);
+  }
+  const out: LineOrArc[] = [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) {
+      out.push({ kind: 'line', a, b, tag: g.tag });
+    }
+  }
+  return out;
+}
+
+function normalizeRingToLineArc(ring: readonly CurveSegment2[], chordTol: number): CurveSegment2[] {
+  const out: CurveSegment2[] = [];
+  for (const g of ring) {
+    if (g.kind === 'curve') out.push(...approximateCurveSegment(g, chordTol));
+    else out.push(g);
+  }
+  return out;
+}
+
+/** Normalize any `kind: 'curve'` segments into chord-bounded `line` segments; zero-copy when already line/arc only. */
+function normalizeRegionsToLineArc(regions: readonly CurveRegion2[], tol: number): readonly CurveRegion2[] {
+  let hasCurve = false;
+  outerCheck: for (const r of regions) {
+    for (const g of r.outer) if (g.kind === 'curve') { hasCurve = true; break outerCheck; }
+    for (const h of r.holes) for (const g of h) if (g.kind === 'curve') { hasCurve = true; break outerCheck; }
+  }
+  if (!hasCurve) return regions;
+  const chordTol = Math.max(tol * 2, 0.02);
+  return regions.map(r => ({
+    outer: normalizeRingToLineArc(r.outer, chordTol),
+    holes: r.holes.map(h => normalizeRingToLineArc(h, chordTol)),
+  }));
+}
+
+/** Build the outward growth ring(s) past an opened arc wall so erosion cuts cleanly through the curved opening. */
+function openArcGrowthRings(g: Extract<CurveSegment2, { kind: 'arc' }>, t: number): CurveSegment2[][] {
+  const pad = 2 * t + 1;
+  const tag = g.tag;
+  if (Math.abs(g.sweep) >= TAU - 1e-12) {
+    if (g.sweep < 0) return [circle(g.c, g.r, tag ?? '')];
+    return [circle(g.c, g.r + pad, tag ?? '')];
+  }
+  if (g.sweep > 0) {
+    const R = g.r + pad;
+    const t0 = g.t0, t1 = g.t0 + g.sweep;
+    return [[
+      { kind: 'arc', c: g.c, r: R, t0, sweep: g.sweep, tag },
+      { kind: 'line', a: at(g.c, R, t1), b: at(g.c, g.r, t1), tag },
+      { kind: 'arc', c: g.c, r: g.r, t0: t1, sweep: -g.sweep, tag },
+      { kind: 'line', a: at(g.c, g.r, t0), b: at(g.c, R, t0), tag },
+    ]];
+  }
+  const sweepAbs = -g.sweep;
+  const t0 = g.t0, t1 = g.t0 + g.sweep;
+  const rIn = g.r - pad;
+  if (rIn > 1e-6 * g.r) {
+    return [[
+      { kind: 'arc', c: g.c, r: g.r, t0: t1, sweep: sweepAbs, tag },
+      { kind: 'line', a: at(g.c, g.r, t0), b: at(g.c, rIn, t0), tag },
+      { kind: 'arc', c: g.c, r: rIn, t0, sweep: -sweepAbs, tag },
+      { kind: 'line', a: at(g.c, rIn, t1), b: at(g.c, g.r, t1), tag },
+    ]];
+  }
+  return [[
+    { kind: 'arc', c: g.c, r: g.r, t0: t1, sweep: sweepAbs, tag },
+    { kind: 'line', a: at(g.c, g.r, t0), b: g.c, tag },
+    { kind: 'line', a: g.c, b: at(g.c, g.r, t1), tag },
+  ]];
+}
+
+/**
+ * The section's regions eroded by `t`. `open(tag)` names the segments whose wall is removed (straight or curved);
  * `wallTag(tag)` tags the new wall facing a segment.
  */
 export function erodeSection(regions: readonly CurveRegion2[], t: number, open: (tag: string | undefined) => boolean, wallTag: (tag: string | undefined) => string, tol: number): CurveRegion2[] {
-  const fast = tryDirectSmoothErode(regions, t, open, wallTag, tol);
+  const norm = normalizeRegionsToLineArc(regions, tol);
+  const fast = tryDirectSmoothErode(norm, t, open, wallTag, tol);
   if (fast) return fast;
   // Each swept segment is a region given by its rings (an annulus has two).
   const swept: CurveSegment2[][][] = [], grown: CurveSegment2[][] = [];
-  for (const ring of ringsOf(regions)) {
+  for (const ring of ringsOf(norm)) {
     const n = ring.length;
     for (let i = 0; i < n; i++) {
       const g = ring[i];
       const tag = wallTag(g.tag);
       if (open(g.tag)) {
         // Material lies left of every segment: grow the section rightwards past the open wall.
-        if (g.kind !== 'line') throw new Error(`only straight walls can be left open (${g.tag ?? 'a curved wall'})`);
-        const d: XY = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l = Math.hypot(d[0], d[1]), m: XY = [d[1] / l * (2 * t + 1), -d[0] / l * (2 * t + 1)];
-        grown.push([{ kind: 'line', a: g.b, b: g.a, tag: g.tag }, { kind: 'line', a: g.a, b: [g.a[0] + m[0], g.a[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.a[0] + m[0], g.a[1] + m[1]], b: [g.b[0] + m[0], g.b[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.b[0] + m[0], g.b[1] + m[1]], b: g.b, tag: g.tag }]);
+        if (g.kind === 'line') {
+          const d: XY = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l = Math.hypot(d[0], d[1]), m: XY = [d[1] / l * (2 * t + 1), -d[0] / l * (2 * t + 1)];
+          grown.push([{ kind: 'line', a: g.b, b: g.a, tag: g.tag }, { kind: 'line', a: g.a, b: [g.a[0] + m[0], g.a[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.a[0] + m[0], g.a[1] + m[1]], b: [g.b[0] + m[0], g.b[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.b[0] + m[0], g.b[1] + m[1]], b: g.b, tag: g.tag }]);
+        } else if (g.kind === 'arc') {
+          grown.push(...openArcGrowthRings(g, t));
+        } else {
+          throw new Error(`only straight or arc walls can be left open (${g.tag ?? 'a curved wall'})`);
+        }
         continue;
       }
       if (g.kind === 'line') swept.push([capsule(g.a, g.b, t, tag)]);
@@ -382,7 +501,7 @@ export function erodeSection(regions: readonly CurveRegion2[], t: number, open: 
       } else throw new Error('only line and arc sections can be offset');
     }
   }
-  let base: readonly CurveRegion2[] = regions;
+  let base: readonly CurveRegion2[] = norm;
   for (const g of grown) base = booleanCurveRegions(ringsOf(base), [g], 'union', tol);
   // Balanced binary-tree union of the swept segments (avoids O(N^3) linear accumulation on dense biarc profiles).
   const reach: CurveRegion2[] = unionRegionsBalanced(swept, tol);
@@ -391,7 +510,8 @@ export function erodeSection(regions: readonly CurveRegion2[], t: number, open: 
 
 /** The section's regions grown by `t` (every point within t of them): the section and its boundary swept by a disc. */
 export function growSection(regions: readonly CurveRegion2[], t: number, tol: number): CurveRegion2[] {
-  const rings = ringsOf(regions);
+  const norm = normalizeRegionsToLineArc(regions, tol);
+  const rings = ringsOf(norm);
   const totalSegs = rings.reduce((acc, r) => acc + r.length, 0);
   if (totalSegs <= 16) {
     let out: CurveRegion2[] = booleanCurveRegions(rings, [], 'union', tol);
