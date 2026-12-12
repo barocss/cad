@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validatePairedSurfaceIntersectionBranch } from '@barocss/cad';
 import type { PairedSurfaceIntersectionBranchResult, PairedSurfaceIntersectionBranchReport } from '@barocss/cad';
 import {
@@ -56,10 +57,6 @@ export interface BaroCadPairedSurfaceIntersectionBranchRead {
   profile: typeof PROFILE;
   /** Entire admitted text, unchanged; null for owned-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Inspect only after descriptor-safe copying. The discriminator belongs to the report. */

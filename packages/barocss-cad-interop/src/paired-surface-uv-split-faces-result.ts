@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import {validatePairedSurfaceUVSplitFaces} from '@barocss/cad';
 import type {PairedSurfaceUVSplitFacesResult, PairedSurfaceUVSplitFacesReport} from '@barocss/cad';
 import {
@@ -62,10 +63,6 @@ export interface BaroCadPairedSurfaceUVSplitFacesResultRead {
   profile: typeof PROFILE;
   /** Entire admitted text, unchanged; null for own-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Inspect the report discriminator after the descriptor-safe whole copy. */

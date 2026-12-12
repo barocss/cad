@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Classical Laminate Theory (CLT) — ABD Stiffness Matrix & First-Ply Failure (FPF)
  *
@@ -106,12 +107,6 @@ export interface LaminateCltResult {
   readonly minTsaiHillReserveFactor: number;
   readonly minMaxStressReserveFactor: number;
   readonly firstPlyFailureSafe: boolean;
-}
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
 }
 
 /**

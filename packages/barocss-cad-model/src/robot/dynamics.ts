@@ -1,3 +1,4 @@
+import { mulMat3 as mul3 } from './mat3-internal.js';
 // Robot statics and dynamics over the joint tree (RD1–RD2, O20…): what the joints must provide.
 // RD1 — static gravity torques G(q): what each joint must hold for the robot to stand still at q,
 //   G_j = ∂V/∂q_j, V = −Σ_L m_L g·c_L(q);   a turning joint: G_j = Σ_L m_L (−g)·(a_j × (c_L − p_j))   (N·m)
@@ -100,8 +101,6 @@ export function linkBodies(tree: JointTree, partOf: Parameters<typeof linkMasses
   }
   return out;
 }
-// (Not engine/placement's product: this sums each entry from 0, which makes a −0 entry +0.)
-const mul3 = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
 const mv = (m: ArrayLike<number>, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const sc = (a: readonly number[], s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 

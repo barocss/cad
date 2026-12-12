@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateTranslatedSurfaceStripWorldPointClassification } from '@barocss/cad';
 import type { TranslatedSurfaceStripWorldPointResult, TranslatedSurfaceStripWorldPointReport } from '@barocss/cad';
 import {
@@ -96,10 +97,6 @@ function copyFamilyData(input: unknown): unknown {
     throw new BaroCadTranslatedStripWorldPointReadError('BUDGET', 'Copied World point canonical JSON plus newline exceeds the family budget');
   }
   return copied.value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Inspect only safe copied data after the family canonical budget check. */

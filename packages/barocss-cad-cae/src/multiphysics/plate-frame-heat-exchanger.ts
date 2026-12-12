@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Gasketed Chevron Plate-and-Frame Heat Exchanger (PHE) Thermal & Hydraulic Sizing
  *
@@ -95,12 +96,6 @@ const KUMAR_CHEVRON_COEFFS: Record<
   45: { ch: 0.299, m: 0.645, kp: 1.441, n: 0.206 },
   60: { ch: 0.212, m: 0.638, kp: 0.760, n: 0.215 },
 };
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
-}
 
 function evaluatePheSide(
   stream: PheFluidStreamSpec,

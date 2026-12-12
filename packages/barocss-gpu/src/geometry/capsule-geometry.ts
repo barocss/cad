@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildCapsuleAttributes } from './capsule-geometry-build-internal.js';
 
 /** Original positive-radius/positive-middle generic Y Capsule parameters. */
@@ -22,13 +23,6 @@ export interface PreparedCapsuleGeometry {
 }
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'radius', 'halfLength', 'radialSegments', 'bodySegments', 'capSegments'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', 'Capsule requires exact own plain parameter fields', cause); }
-}
 function segments(value: unknown, minimum: number, maximum: number, label: string): number {
   requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
   requireValue(value <= maximum, 'BUDGET', label + ' cannot exceed ' + maximum);
@@ -38,7 +32,7 @@ function segments(value: unknown, minimum: number, maximum: number, label: strin
 
 /** Stage fixed sampled rings/poles, then use one existing generic geometry admission. */
 export function prepareCapsuleGeometry(input: unknown): PreparedCapsuleGeometry {
-  const data = inspect(() => ownRecord(input, FIELDS));
+  const data = inspect('Capsule requires exact own plain parameter fields', () => ownRecord(input, FIELDS));
   requireValue(data.format === 'barocss-gpu-capsule-geometry' && data.version === 0
     && data.coordinateSystem === 'right-handed-y-up' && data.positionUnit === 'scene',
   'VERSION', 'Only Capsule source0/right-handed-y-up/scene metadata is supported');

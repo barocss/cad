@@ -1,3 +1,4 @@
+import { mulMat3 as mul, applyMat3 as ap } from './mat3-internal.js';
 // USD export (RM9c, O62): the joint tree (RM1) as a USD stage in text (.usda) with OpenUSD's UsdPhysics schema, the same
 // parts as URDF, MJCF and SDF (robotParts). SI units (metersPerUnit 1, kilogramsPerUnit 1, Z up), as the other three.
 //   - the root Xform carries PhysicsArticulationRootAPI; each link is an Xform beneath it (not nested: each its own rigid
@@ -21,8 +22,6 @@ export const USD_EXPORT_VERSION = 'barocss-usd-v1';
 export type UsdResult =
   | { ok: true; usda: string; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
-const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const tuple = (v: readonly number[]) => `(${v.map(num).join(', ')})`;
 const DEG = 180 / Math.PI;
 /** A rotation's columns made right-handed (a principal frame's third axis flipped when it is not). */

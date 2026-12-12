@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
-import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import { prepareTriangleGeometry } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildBoxAttributes } from './box-geometry-build-internal.js';
 
 /** Original generic Box dimensions. These are scene units, not native CAD data. */
@@ -20,13 +21,6 @@ export interface PreparedBoxGeometry {
 }
 
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit', 'sizeXYZ'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(label: string, read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', label, cause); }
-}
 
 /** Generate an origin-centred indexed Box with six flat faces and separate UV seams. */
 export function prepareBoxGeometry(input: unknown): PreparedBoxGeometry {

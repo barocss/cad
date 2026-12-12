@@ -1,3 +1,4 @@
+import { mulMat3 as mul, applyMat3 as applyM, unitV3 as unit } from './mat3-internal.js';
 // Link inertia (RM3, O16): each link's mass, centre of mass and inertia about it, in the link's own frame.
 // A link's bodies (the part's, in its own coordinates, each at its material's density) are combined by mass, their
 // inertias moved to the common centre by the parallel-axis theorem; the result is then expressed in the link frame:
@@ -49,10 +50,6 @@ export interface LinkInertia {
   }[];
   issues: { code: InertiaCode; message: string }[];
 }
-
-const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const applyM = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The rotation `I_L = Rᵀ I R` (R's columns: the new axes in the old coordinates). */
 export const rotateInertia = (I: Mat3, R: Mat3): Mat3 => mul(mul(transpose(R), I), R);
 

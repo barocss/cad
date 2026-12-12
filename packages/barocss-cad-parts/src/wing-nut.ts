@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleSegments } from './profile-helpers.js';
 // Parametric Butterfly Wing Nut builder (#2946).
 //
 // Exact analytical watertight B-rep featuring:
@@ -54,13 +55,6 @@ const XZ_TO_WORLD_MATRIX: Matrix3x3 = [
 ];
 
 const ZERO_OFFSET: Point = [0, 0, 0];
-
-function circleSegments(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
-}
 
 function makeCylinderZ(radius: number, z0: number, z1: number, tag: string, id: string): Brep {
   const pr = prismaticFromProfile({

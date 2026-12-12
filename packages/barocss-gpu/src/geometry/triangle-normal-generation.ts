@@ -1,6 +1,7 @@
+import { requireValue as check } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 
 /** Original indexed source without supplied normals. UV values are dimensionless. */
 export interface TriangleNormalSourceV0 {
@@ -27,10 +28,6 @@ const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
 const MAX_VERTICES = 131072;
 const MAX_TRIANGLES = 131072;
 const MAX_SOURCE_VALUES = 1048576;
-
-function check(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
 function guard<T>(message: string, action: () => T): T {
   try { return action(); }
   catch (cause) {

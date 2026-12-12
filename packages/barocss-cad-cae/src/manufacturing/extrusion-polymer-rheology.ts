@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Non-Newtonian Polymer Melt Extrusion Die Rheology (Ostwald-de Waele Power-Law)
  *
@@ -86,13 +87,7 @@ export interface ExtrusionDieResult {
   readonly sharkskinRisk: boolean;
 }
 
-const GAS_CONSTANT_R = 8.314462618; // J/(mol*K)
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
-}
+const GAS_CONSTANT_R = 8.314462618;
 
 /**
  * Applies Arrhenius temperature shift to the polymer melt consistency index K(T).

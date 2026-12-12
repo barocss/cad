@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * Electromagnetic Induction Heating — Skin Depth, Thermal Balance & Work-Coil Coupling
  *
@@ -79,13 +80,7 @@ export interface InductionHeatingResult {
 }
 
 const MU0 = 4 * Math.PI * 1e-7; // H/m
-const SIGMA_SB = 5.670374419e-8; // W/(m^2*K^4)
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
-}
+const SIGMA_SB = 5.670374419e-8;
 
 /**
  * Computes electromagnetic skin depth delta (mm) in a cylindrical conductor:

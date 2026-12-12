@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
-import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import { prepareTriangleGeometry } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildSphereAttributes } from './sphere-geometry-build-internal.js';
 
 /** Original radius and sampling parameters for a generic Y-polar scene mesh. */
@@ -20,13 +21,6 @@ export interface PreparedSphereGeometry {
 }
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'radius', 'longitudeSegments', 'latitudeSegments'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(label: string, read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', label, cause); }
-}
 function segmentCount(value: unknown, minimum: number, label: string): number {
   requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
   requireValue(value <= 128, 'BUDGET', label + ' cannot exceed 128');

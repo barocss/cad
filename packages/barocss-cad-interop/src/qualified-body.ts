@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateQualifiedTranslatedStripBody } from '@barocss/cad';
 import type { QualifiedTranslatedStripBodyReport, QualifiedTranslatedStripBodyResult } from '@barocss/cad';
 import {
@@ -48,10 +49,6 @@ const BODY_FIELDS = [
   'base', 'ends', 'volume', 'options', 'models', 'vertices', 'edges',
   'faces', 'shell', 'body', 'proof', 'observations', 'report',
 ] as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** Dispatch only after the codec has copied and checked all own data. */
 function requireNativeSchema(value: unknown): asserts value is QualifiedTranslatedStripBodyResult {

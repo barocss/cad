@@ -1,3 +1,4 @@
+import { circleHoleProfile } from './profile-helpers.js';
 // Structural weldment bolted base plate / mounting foot builder (#2785).
 //
 // Builds an exact analytical rounded-rectangle plate with optional 4-bolt or 2-bolt anchor clearance holes
@@ -49,13 +50,6 @@ function roundedRectOuter(width: number, length: number, cornerRadius: number): 
     { kind: 'arc', start: [-hw + r, hl], center: [-hw + r, hl - r], direction: 'ccw' },
     { kind: 'line', start: [-hw, hl - r] },
     { kind: 'arc', start: [-hw, -hl + r], center: [-hw + r, -hl + r], direction: 'ccw' },
-  ];
-}
-
-function circleHoleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
   ];
 }
 

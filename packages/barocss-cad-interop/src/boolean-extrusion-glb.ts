@@ -4,8 +4,7 @@ import { encodeNativePreviewGlb } from './glb.js';
 import type { NativeGlbCurve } from './glb.js';
 import type { PreparedCadMesh } from './packet.js';
 
-type Face = CoplanarFaceBooleanExtrusionMeshResult['faceRanges'][number];
-type Edge = CoplanarFaceBooleanExtrusionMeshResult['edgePaths'][number];
+import type { BooleanExtrusionEdgePath as Edge, BooleanExtrusionFaceRange as Face } from './internal/record-utils.js';
 
 export interface BaroCadBooleanExtrusionDisplayGlbOptions {
   unitsPerMillimeter: 0.001;

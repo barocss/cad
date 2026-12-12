@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
-import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import { prepareTriangleGeometry } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildConeAttributes } from './cone-geometry-build-internal.js';
 
 /** Original dimensions and cell counts for an always-closed generic Y-axis cone. */
@@ -21,13 +22,6 @@ export interface PreparedConeGeometry {
 }
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'radius', 'height', 'radialSegments', 'heightSegments'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(label: string, read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', label, cause); }
-}
 function segments(value: unknown, minimum: number, label: string): number {
   requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
   requireValue(value <= 128, 'BUDGET', label + ' cannot exceed 128');

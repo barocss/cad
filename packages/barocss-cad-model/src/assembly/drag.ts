@@ -1,3 +1,4 @@
+import { mulMat3 as mul } from '../robot/mat3-internal.js';
 // A part instance dragged with the viewport gizmo: moved along a world axis, or turned about one through
 // the centre of its box, as a new placement (position, rotation X then Y then Z in degrees). The
 // matrices are what the renderer shows while dragging, before the instance is evaluated there.
@@ -21,7 +22,6 @@ export function axisTurn(axis: Axis3, degrees: number): Mat3 {
   const [s, c] = sinCos(degrees);
   return (axis === 0 ? [1, 0, 0, 0, c, -s, 0, s, c] : axis === 1 ? [c, 0, s, 0, 1, 0, -s, 0, c] : [c, -s, 0, s, c, 0, 0, 0, 1]) as Mat3;
 }
-const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
 const apply = (m: Mat3, v: Vec3): Vec3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 
 export const movedInstance = (inst: PartInstance, delta: Vec3): PartInstance =>

@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleProfile } from './profile-helpers.js';
 // Parametric Open-Body & Hex-Body Turnbuckle Tensioner Sleeve (#2922).
 //
 // Builds an exact watertight analytical B-rep turnbuckle body seated flat on Z = 0:
@@ -51,13 +52,6 @@ const HEX_ANGLES_RAD: readonly number[] = [
   (4 * Math.PI) / 3,
   (5 * Math.PI) / 3,
 ];
-
-function circleProfile(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
-}
 
 function stadiumProfile(length: number, width: number, direction: 'ccw' | 'cw' = 'ccw'): ProfileSegmentInput[] {
   const r = width / 2;

@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import {validatePairedSurfaceMaterialBody} from '@barocss/cad';
 import type {PairedSurfaceMaterialBodyResult, PairedSurfaceMaterialBodyReport} from '@barocss/cad';
 import {
@@ -64,10 +65,6 @@ export interface BaroCadPairedSurfaceMaterialBodyResultRead {
   profile: typeof PROFILE;
   /** Entire admitted text, unchanged; null for own-data admission. */
   sourceText: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Narrow the whole native packet after the descriptor-safe independent copy. */

@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleProfile } from './profile-helpers.js';
 // Parametric DIN 508 & Aluminum Extrusion Profile T-Slot Nut (#2868).
 //
 // Builds an exact watertight analytical B-rep T-slot nut with:
@@ -41,13 +42,6 @@ const UPRIGHT_FROM_XZ_EXTRUSION: {
   ],
   offset: [0, 0, 0],
 };
-
-function circleProfile(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
-}
 
 function polygonSegments(pts: readonly XY[]): ProfileSegmentInput[] {
   return pts.map(start => ({ kind: 'line' as const, start }));

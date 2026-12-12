@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, MeshNormalMaterial } from 'three';
 import {
   BaroCadQualifiedBodyBoundaryMeshReadError,
@@ -39,10 +40,6 @@ export interface BaroCadQualifiedBodyBoundaryMeshThreeResult {
   readonly faceBindings: ReadonlyArray<BaroCadQualifiedBodyBoundaryMeshThreeFaceBinding>;
   /** Release original owned resources once, preserving foreign replacements and child resources. */
   dispose(): void;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {

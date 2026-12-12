@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { Scene } from '@babylonjs/core/scene.js';
 import { Mesh } from '@babylonjs/core/Meshes/mesh.js';
 import type { Geometry } from '@babylonjs/core/Meshes/geometry.js';
@@ -51,10 +52,6 @@ interface OwnedFace {
   mesh: Mesh;
   geometry: Geometry | null;
   material: StandardMaterial | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {

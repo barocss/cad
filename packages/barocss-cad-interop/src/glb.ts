@@ -56,6 +56,20 @@ export function encodeNativePreviewGlb(
   return encodeMeshes(meshes, metadata, { curves, assetMetadata, maxBytes: NATIVE_GLB_MAX_BYTES });
 }
 
+function encodeFloat32Bytes(values: Float32Array): Uint8Array {
+  const bytes = new Uint8Array(values.length * 4);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < values.length; index++) view.setFloat32(index * 4, values[index], true);
+  return bytes;
+}
+
+function encodeUint16Bytes(values: Uint16Array): Uint8Array {
+  const bytes = new Uint8Array(values.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < values.length; index++) view.setUint16(index * 2, values[index], true);
+  return bytes;
+}
+
 function encodeMeshes(
   meshes: PreparedCadMesh[], metadata: Record<string, unknown>[],
   native?: { curves: NativeGlbCurve[]; assetMetadata: Record<string, unknown>; maxBytes: number },
@@ -75,23 +89,9 @@ function encodeMeshes(
     return view;
   }
 
-  function floats(values: Float32Array): Uint8Array {
-    const bytes = new Uint8Array(values.length * 4);
-    const view = new DataView(bytes.buffer);
-    for (let index = 0; index < values.length; index++) view.setFloat32(index * 4, values[index], true);
-    return bytes;
-  }
-
-  function shorts(values: Uint16Array): Uint8Array {
-    const bytes = new Uint8Array(values.length * 2);
-    const view = new DataView(bytes.buffer);
-    for (let index = 0; index < values.length; index++) view.setUint16(index * 2, values[index], true);
-    return bytes;
-  }
-
   function attribute(values: Float32Array, type: 'VEC2' | 'VEC3'): number {
     const accessor = accessors.length;
-    accessors.push({ bufferView: append(floats(values), ARRAY_BUFFER), componentType: FLOAT,
+    accessors.push({ bufferView: append(encodeFloat32Bytes(values), ARRAY_BUFFER), componentType: FLOAT,
       count: values.length / (type === 'VEC3' ? 3 : 2), type });
     return accessor;
   }
@@ -111,7 +111,7 @@ function encodeMeshes(
     // CAD parameters are application data. They are not normalized texture UVs.
     const parameter = attribute(mesh.parameters, 'VEC2');
     const indices = accessors.length;
-    accessors.push({ bufferView: append(shorts(mesh.indices), ELEMENT_ARRAY_BUFFER),
+    accessors.push({ bufferView: append(encodeUint16Bytes(mesh.indices), ELEMENT_ARRAY_BUFFER),
       componentType: UNSIGNED_SHORT, count: mesh.indices.length, type: 'SCALAR' });
     return { name: mesh.surfaceId, primitives: [{ attributes: { POSITION: position, NORMAL: normal,
       _CAD_UV: parameter }, indices, material: 0, mode: 4 }] };
@@ -142,7 +142,7 @@ function encodeMeshes(
     accessors[position].min = boundsMin;
     accessors[position].max = boundsMax;
     const indices = accessors.length;
-    accessors.push({ bufferView: append(shorts(Uint16Array.from({ length: pointCount }, (_, index) => index)),
+    accessors.push({ bufferView: append(encodeUint16Bytes(Uint16Array.from({ length: pointCount }, (_, index) => index)),
       ELEMENT_ARRAY_BUFFER), componentType: UNSIGNED_SHORT, count: pointCount, type: 'SCALAR' });
     return { name: curve.curveId, primitives: [{ attributes: { POSITION: position }, indices, material: 1, mode: 3 }] };
   });

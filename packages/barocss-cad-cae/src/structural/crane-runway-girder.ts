@@ -1,3 +1,4 @@
+import { assertPositive } from '../internal/validation.js';
 /**
  * AISC Design Guide 7 / CMAA Overhead Bridge Crane Runway Girder Analysis
  *
@@ -86,12 +87,6 @@ export interface CraneRunwayGirderResult {
   readonly verticalDeflectionAcceptable: boolean;
   readonly horizontalDeflectionAcceptable: boolean;
   readonly overallCompliant: boolean;
-}
-
-function assertPositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive finite number`);
-  }
 }
 
 /**

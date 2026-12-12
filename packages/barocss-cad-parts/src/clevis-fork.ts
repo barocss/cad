@@ -1,3 +1,4 @@
+import { circleOriginProfile as circleProfile } from './profile-helpers.js';
 // Parametric DIN 71752 / ISO 8140 Clevis Fork (U-yoke rod end) (#2911).
 //
 // Builds an exact watertight analytical B-rep clevis fork seated cleanly on Z = 0:
@@ -57,13 +58,6 @@ const Z_CYLINDER_TO_X_AXIS_MATRIX: Matrix3x3 = [
 ];
 
 const ZERO_OFFSET: readonly [number, number, number] = [0, 0, 0];
-
-function circleProfile(radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' },
-    { kind: 'arc', start: [-radius, 0], center: [0, 0], direction: 'ccw' },
-  ];
-}
 
 function rectProfile(x0: number, y0: number, x1: number, y1: number): ProfileSegmentInput[] {
   return [

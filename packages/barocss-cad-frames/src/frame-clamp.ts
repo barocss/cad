@@ -1,3 +1,4 @@
+import { circleHoleProfile as circleProfile } from './profile-helpers.js';
 // Structural bolted Tube Clamp / Pipe Saddle (U-strap & single-ear P-clip) builder (#2833).
 //
 // Builds exact watertight analytical B-rep DIN 3567-style bolted U-strap and P-clip clamps with
@@ -38,13 +39,6 @@ const CLAMP_EXTRUSION_MATRIX: readonly [number, number, number, number, number, 
 ];
 
 const ZERO_OFFSET: Point = [0, 0, 0];
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 function clampSectionProfile(
   style: FrameClampStyle,

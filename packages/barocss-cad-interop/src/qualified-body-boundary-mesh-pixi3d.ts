@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import {
   parseBaroCadQualifiedBodyBoundaryMesh,
   readBaroCadQualifiedBodyBoundaryMesh,
@@ -60,10 +61,6 @@ interface CapturedContext {
 }
 
 const CONTEXT_MESSAGE = 'Qualified Body Pixi3D context requires matching live Camera and LightingEnvironment on one WebGL2 renderer';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** Existing neutral option rules, without a native constructor admission. */
 function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {

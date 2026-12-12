@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // Parametric DIN 705 Set-Screw & Single-Split Clamping Shaft Collar (#2850).
 //
 // Builds an exact watertight analytical B-rep cylindrical shaft collar with chamfered ends:
@@ -47,13 +48,6 @@ const Y_FROM_Z: readonly [number, number, number, number, number, number, number
   0, -1, 0,
 ];
 const REVOLVE_Y_AXIS = { origin: [0, 0] as XY, direction: [0, 1] as XY };
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 /**
  * Build an exact watertight analytical B-rep DIN 705 or Split-Clamp Shaft Collar seated at Z = 0 (#2850).

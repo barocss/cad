@@ -1,3 +1,4 @@
+import { circleProfileAt as circleProfile } from './profile-helpers.js';
 // ANSI/DIN bolted pipe flange builder (slip-on, weld-neck, and blind flange, #2806).
 //
 // Builds an exact analytical revolved flange body (main disc, optional raised sealing face,
@@ -34,13 +35,6 @@ const UPRIGHT_FROM_REVOLVE_Y: readonly [number, number, number, number, number, 
 ];
 
 const ZERO_OFFSET: Point = [0, 0, 0];
-
-function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
-    { kind: 'arc', start: [center[0] - radius, center[1]], center, direction: 'ccw' },
-  ];
-}
 
 /**
  * Build an exact watertight analytical B-rep pipe flange centered at the origin along +Z (#2806).

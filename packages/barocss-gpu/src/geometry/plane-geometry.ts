@@ -1,6 +1,7 @@
+import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
-import { prepareTriangleGeometry, TriangleGeometryError } from './triangle-geometry.js';
-import type { PreparedTriangleGeometry, TriangleGeometryDiagnosticCode } from './triangle-geometry.js';
+import { prepareTriangleGeometry } from './triangle-geometry.js';
+import type { PreparedTriangleGeometry } from './triangle-geometry.js';
 import { buildPlaneAttributes } from './plane-geometry-build-internal.js';
 
 /** Original scene-unit dimensions and dimensionless cell counts, separate from execution data. */
@@ -20,13 +21,6 @@ export interface PreparedPlaneGeometry {
 }
 
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit', 'sizeXY', 'segmentsXY'] as const;
-function requireValue(value: unknown, code: TriangleGeometryDiagnosticCode, message: string): asserts value {
-  if (!value) throw new TriangleGeometryError(code, message);
-}
-function inspect<T>(label: string, read: () => T): T {
-  try { return read(); }
-  catch (cause) { throw new TriangleGeometryError('INPUT', label, cause); }
-}
 
 function copyPair(input: unknown, label: string): [number, number] {
   requireValue(inspect(label + ' requires a current-realm ordinary array',

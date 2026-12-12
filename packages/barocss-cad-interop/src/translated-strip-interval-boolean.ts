@@ -1,3 +1,4 @@
+import { isRecord } from './internal/record-utils.js';
 import { validateTranslatedStripIntervalBoolean } from '@barocss/cad';
 import type { TranslatedStripIntervalBooleanReport, TranslatedStripIntervalBooleanResult } from '@barocss/cad';
 import {
@@ -59,10 +60,6 @@ function codec<T>(action: () => T): T {
     }
     throw cause;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Route only after descriptor-safe copying; the native report owns the discriminator. */

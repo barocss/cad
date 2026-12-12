@@ -10,8 +10,7 @@ import { TransformNode } from '@babylonjs/core/Meshes/transformNode.js';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js';
 import type { Scene } from '@babylonjs/core/scene.js';
 
-type FaceRange = CoplanarFaceBooleanExtrusionMeshResult['faceRanges'][number];
-type EdgePath = CoplanarFaceBooleanExtrusionMeshResult['edgePaths'][number];
+import type { BooleanExtrusionEdgePath as EdgePath, BooleanExtrusionFaceRange as FaceRange } from './internal/record-utils.js';
 
 export interface BaroCadBooleanExtrusionBabylonMeshOptions {
   unitsPerMillimeter: 0.001;
