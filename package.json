@@ -21,6 +21,7 @@
     "check:edge-runtime": "node scripts/check-edge-runtime.mjs",
     "fuzz:kernel": "node packages/barocss-cad/scripts/fuzz-kernel.mjs --seeds 1000",
     "audit:corpus": "node packages/barocss-cad/scripts/audit-industrial-corpus.mjs",
+    "test:stress": "node packages/barocss-cad/scripts/stress-gate.mjs",
     "audit:hygiene": "node scripts/audit-sdk-code-hygiene.mjs",
     "check:hygiene": "node scripts/audit-sdk-code-hygiene.mjs --check"
   },

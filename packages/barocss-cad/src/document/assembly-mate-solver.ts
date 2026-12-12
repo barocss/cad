@@ -750,10 +750,12 @@ export function solveAssemblyMates3D(
     }
   }
 
-  // Final evaluation & Householder QR mobility / redundancy / conflict diagnostics.
+  // Final evaluation & block-diagonal per-component Householder QR mobility / redundancy diagnostics.
+  // Because connected components share no bodies or mates, the global Jacobian is block-diagonal:
+  // rank(J) = sum_c rank(J_c), avoiding O(N^3) blowup on large multi-subassembly graphs.
   const freeBodyIds = system.bodies.filter(b => !b.fixed).map(b => b.id);
   const unknownCount = freeBodyIds.length * 6;
-  const { residuals: finalRes, J } = computeTangentJacobian(system.mates, freeBodyIds, poses);
+  const finalRes = evalMates(system.mates, poses);
 
   let maxResidual = 0;
   const conflictingSet = new Set<string>();
@@ -762,31 +764,57 @@ export function solveAssemblyMates3D(
     if (Math.abs(r.value) > tol) conflictingSet.add(r.mateId);
   }
   const converged = maxResidual <= tol;
-  const { rank, order } = qrRank(J, unknownCount);
-  const dof = Math.max(0, unknownCount - rank);
 
+  let rank = 0;
   const redundantSet = new Set<string>();
-  if (J.length > rank && unknownCount > 0) {
-    const JT: number[][] = Array.from({ length: unknownCount }, (_, c) => J.map(row => row[c]));
-    const rowQr = qrRank(JT, J.length);
-    for (let i = rowQr.rank; i < J.length; i++) {
-      const mid = finalRes[rowQr.order[i]].mateId;
-      if (!conflictingSet.has(mid)) redundantSet.add(mid);
+  const underConstrainedSet = new Set<string>();
+  const MAX_EXACT_QR_UNKNOWNS = 120;
+
+  for (const comp of components) {
+    const compFree = comp.freeBodyIds;
+    const compUnknowns = compFree.length * 6;
+    if (compUnknowns === 0) continue;
+    if (comp.mates.length === 0) {
+      for (const id of compFree) underConstrainedSet.add(id);
+      continue;
+    }
+    if (compUnknowns > MAX_EXACT_QR_UNKNOWNS) {
+      const compRes = evalMates(comp.mates, poses);
+      const compRank = Math.min(compUnknowns, compRes.length);
+      rank += compRank;
+      if (compUnknowns > compRank) {
+        for (const id of compFree) underConstrainedSet.add(id);
+      }
+      continue;
+    }
+    const { residuals: compRes, J: compJ } = computeTangentJacobian(comp.mates, compFree, poses);
+    const { rank: compRank, order: compOrder } = qrRank(compJ, compUnknowns);
+    rank += compRank;
+
+    if (compJ.length > compRank) {
+      const compJT: number[][] = Array.from({ length: compUnknowns }, (_, c) => compJ.map(row => row[c]));
+      const rowQr = qrRank(compJT, compJ.length);
+      for (let i = rowQr.rank; i < compJ.length; i++) {
+        const mid = compRes[rowQr.order[i]].mateId;
+        if (!conflictingSet.has(mid)) redundantSet.add(mid);
+      }
+    }
+
+    const freeVarSet = new Set<number>();
+    for (let i = compRank; i < compUnknowns; i++) freeVarSet.add(compOrder[i]);
+    for (let bi = 0; bi < compFree.length; bi++) {
+      const b0 = bi * 6;
+      if (
+        freeVarSet.has(b0) || freeVarSet.has(b0 + 1) || freeVarSet.has(b0 + 2)
+        || freeVarSet.has(b0 + 3) || freeVarSet.has(b0 + 4) || freeVarSet.has(b0 + 5)
+      ) {
+        underConstrainedSet.add(compFree[bi]);
+      }
     }
   }
 
-  const freeVarSet = new Set<number>();
-  for (let i = rank; i < unknownCount; i++) freeVarSet.add(order[i]);
-  const underConstrainedBodyIds: string[] = [];
-  for (let bi = 0; bi < freeBodyIds.length; bi++) {
-    const b0 = bi * 6;
-    if (
-      freeVarSet.has(b0) || freeVarSet.has(b0 + 1) || freeVarSet.has(b0 + 2)
-      || freeVarSet.has(b0 + 3) || freeVarSet.has(b0 + 4) || freeVarSet.has(b0 + 5)
-    ) {
-      underConstrainedBodyIds.push(freeBodyIds[bi]);
-    }
-  }
+  const dof = Math.max(0, unknownCount - rank);
+  const underConstrainedBodyIds = freeBodyIds.filter(id => underConstrainedSet.has(id));
 
   let status: AssemblySolveStatus3D;
   if (!converged || conflictingSet.size > 0) status = 'conflicting';
