@@ -31,6 +31,10 @@ export {
   type BrepStlExportOptions,
 } from './primitives.js';
 export {
+  importGeneralIGESAsBrep,
+  type IGESBrepImportResult,
+} from '../io/iges-general-import.js';
+export {
   ellipseArcLength,
   ellipse3DArcLength,
 } from '../core/ellipse-arc-length.js';

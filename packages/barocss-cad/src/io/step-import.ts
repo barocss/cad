@@ -35,8 +35,8 @@ import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.j
 //
 // A face once round with holes is cut where no hole is. Other entities (general offsets, vertex loops,
 // holes across a seam) are refused by name.
-import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
-import { kernelRefusal } from '../core/barocss-error.js';
+import { BrepError, buildBrep, checkBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
@@ -54,7 +54,7 @@ import { SectionRationalContext, type SectionRational } from '../section-rationa
 import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type ConeOffsetSupport, type OffsetSupport, type TorusOffsetSupport } from './step-offset-internal.js';
 import { buildNurbsOffsetSurface, checkNurbsOffsetBoundary, type NurbsOffsetSurfaceResult } from './step-nurbs-offset-internal.js';
 import { periodicCoords, periodicGapsOf, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
-import { verifyStepCavityShells } from './step-cavity-internal.js';
+import { buildStepBrepCheckDiagnostic, extractFailingEdgeIndices, verifyStepCavityShells } from './step-cavity-internal.js';
 import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepFrameLike } from './step-assembly-graph-internal.js';
 import { chooseSplitParameter, rankSplitCandidates, splitClosedBipolarSurface, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
 
@@ -1226,6 +1226,15 @@ export function importStep(
   return importStepWithReport(source, options).brep;
 }
 
+export interface StepImportValidationReport {
+  readonly valid: boolean;
+  readonly issues: readonly string[];
+  readonly failingEdgeIndices: readonly number[];
+  readonly diagnostic: KernelDiagnostic | null;
+}
+
+export { buildStepBrepCheckDiagnostic, extractFailingEdgeIndices } from './step-cavity-internal.js';
+
 /** Reads the solids of a STEP file together with optional knot-insertion patch splits, offset approximations, and scoped unapplied presentation metadata. */
 export function importStepWithReport(
   source: string,
@@ -1238,6 +1247,7 @@ export function importStepWithReport(
   readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
   readonly pmiReport: StepPmiInspectionReport;
   readonly semanticPmi: StepSemanticPmiReport;
+  readonly validation: StepImportValidationReport;
 } {
   const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
   const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
@@ -1361,7 +1371,15 @@ export function importStepWithReport(
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi };
+  const checkReport = checkBrep(brep);
+  const failingEdgeIndices = extractFailingEdgeIndices(brep, checkReport, 8);
+  const validation: StepImportValidationReport = {
+    valid: checkReport.valid,
+    issues: checkReport.issues,
+    failingEdgeIndices,
+    diagnostic: buildStepBrepCheckDiagnostic(brep, checkReport),
+  };
+  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi, validation };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */

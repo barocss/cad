@@ -1,4 +1,60 @@
-import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
+
+const MAX_REPORTED_EDGE_INDICES = 8;
+
+/**
+ * Extract sorted, unique 0-based `brep.edges` indices referenced by `checkBrep` failure issues
+ * (capped at `maxCount = 8` for compact structured diagnostics, #23218).
+ */
+export function extractFailingEdgeIndices(
+  brep: Brep,
+  report: Pick<BrepCheckReport, 'issues'>,
+  maxCount = MAX_REPORTED_EDGE_INDICES,
+): number[] {
+  if (!report.issues.length || !brep.edges.length) return [];
+  const edgeIndexById = new Map<string, number>();
+  for (let i = 0; i < brep.edges.length; i++) edgeIndexById.set(brep.edges[i].id, i);
+  const edgeIdByCoedgeId = new Map<string, string>();
+  for (let i = 0; i < brep.coedges.length; i++) edgeIdByCoedgeId.set(brep.coedges[i].id, brep.coedges[i].edge);
+  const found = new Set<number>();
+
+  for (const issue of report.issues) {
+    for (const m of issue.matchAll(/\bedge\s+([^\s:,;()]+)/gi)) {
+      const idx = edgeIndexById.get(m[1]);
+      if (idx !== undefined) found.add(idx);
+    }
+    for (const m of issue.matchAll(/\bcoedge\s+([^\s:,;()]+)/gi)) {
+      const eid = edgeIdByCoedgeId.get(m[1]);
+      const idx = eid !== undefined ? edgeIndexById.get(eid) : undefined;
+      if (idx !== undefined) found.add(idx);
+    }
+  }
+  return [...found].sort((a, b) => a - b).slice(0, maxCount);
+}
+
+/** Build a structured `CHECK_BREP` diagnostic naming up to 8 failing edge indices (#23218). */
+export function buildStepBrepCheckDiagnostic(
+  brep: Brep,
+  report: BrepCheckReport,
+): KernelDiagnostic | null {
+  if (report.valid) return null;
+  const edgeIndices = extractFailingEdgeIndices(brep, report, MAX_REPORTED_EDGE_INDICES);
+  return {
+    diagnosticCode: 'CHECK_BREP',
+    entityIds: edgeIndices.map(i => brep.edges[i].id),
+    measured: report.issues.length,
+    limit: 0,
+    unit: 'count',
+    recoveryHint: edgeIndices.length > 0
+      ? `Inspect failing STEP edges [${edgeIndices.join(', ')}] for open gaps, degenerate curves, or trim mismatches.`
+      : 'Inspect STEP face orientations and boundary trims for open gaps or self-intersections.',
+    context: {
+      edgeIndices,
+      issueCount: report.issues.length,
+    },
+  };
+}
 import { readInwardAnnularBoundary } from '../brep/annular-void-boundary.js';
 import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
 import { planarShellRelation, preparePlanarShell } from '../brep/polyhedral-boolean.js';
@@ -92,7 +148,16 @@ export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<strin
       faces: shellFaces, loops: shellLoops, coedges: shellCoedges, edges: shellEdges, vertices: shellVertices,
     };
     const report = checkBrep(view);
-    if (!report.valid) throw new BrepError('INPUT', label + ' orientation or topology is invalid: ' + report.issues[0]);
+    if (!report.valid) {
+      const diag = buildStepBrepCheckDiagnostic(view, report);
+      throw new BrepError(
+        'INPUT',
+        label + ' orientation or topology is invalid: ' + report.issues[0],
+        undefined,
+        undefined,
+        diag ?? undefined,
+      );
+    }
     const volume = signedVolume(view);
     if (volume === null || volume === 0) throw new BrepError('INPUT', label + ' orientation could not be verified');
     if (source.voidShell ? volume > 0 : volume < 0) {

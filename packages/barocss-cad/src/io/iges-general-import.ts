@@ -8,7 +8,8 @@
 //   186 (Manifold Solid B-Rep Object — MSBO)
 // Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -21,7 +22,8 @@ export type IGESGeneralErrorCode =
   | 'BAD_DIRECTORY'
   | 'BAD_PARAMETER'
   | 'TRANSFORM_CYCLE'
-  | 'BUDGET';
+  | 'BUDGET'
+  | 'IGES_TRIMMED_SURFACE_UNSUPPORTED';
 
 export const igesGeneralError = (code: IGESGeneralErrorCode, detail: string, diagnostic?: KernelDiagnostic) =>
   kernelRefusal('iges-general-import', code, `IGES general import [${code}]: ${detail}`, undefined, diagnostic) as KernelError & { readonly code: IGESGeneralErrorCode };
@@ -1536,6 +1538,14 @@ export function importGeneralIGES(
       const outerRes = resolveCurveOnSurface(ptoDe, baseSurface, 'inside');
       outerLoop = outerRes.uvLoop;
       outerCurves3d = outerRes.curves3d;
+      if (!outerLoop && outerCurves3d.length === 0) {
+        warnings.push({
+          code: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+          entityType: 144,
+          dePointer: entry.dePointer,
+          detail: `Type 144 trimmed surface DE ${entry.dePointer} outer trim curve DE ${ptoDe} uses an unsupported curve entity type.`,
+        });
+      }
     }
 
     const innerLoops: IGESTrimLoopUv[] = [];
@@ -1613,5 +1623,232 @@ export function importGeneralIGES(
     solids,
     skippedEntities,
     warnings,
+  };
+}
+
+/** Result of sewing IGES 5.3 Type 124/142/144 trimmed & untrimmed surfaces into a B-Rep open sheet. */
+export interface IGESBrepImportResult {
+  readonly brep: Brep;
+  readonly iges: IGESGeneralImportResult;
+  readonly faceCount: number;
+  readonly sewnEdgeCount: number;
+  readonly valid: boolean;
+  readonly issues: readonly string[];
+}
+
+function buildTrimLoopCurvesFromUv(
+  surface: Surface,
+  uv: readonly (readonly [number, number])[],
+  prefix: string,
+  tol: number,
+): Curve[] {
+  const pts: Point[] = [];
+  for (let i = 0; i < uv.length; i++) {
+    const p = evaluateSurface(surface, uv[i][0], uv[i][1]);
+    if (pts.length === 0 || len(sub(p, pts[pts.length - 1])) > tol) {
+      pts.push(p);
+    }
+  }
+  while (pts.length > 1 && len(sub(pts[pts.length - 1], pts[0])) <= tol) pts.pop();
+  if (pts.length < 3) return [];
+  const curves: Curve[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if (len(sub(b, a)) > tol) curves.push(lineCurve(`${prefix}_e${i}`, a, b));
+  }
+  return curves;
+}
+
+function buildNaturalBoundaryCurves(surface: Surface, prefix: string, tol: number): Curve[] {
+  const dom = surfaceDomain(surface);
+  const [u0, u1] = dom.u;
+  const [v0, v1] = dom.v;
+  const steps = Math.max(1, surface.degreeU > 1 || surface.degreeV > 1 ? 8 : 1);
+  const uvRing: [number, number][] = [];
+  for (let i = 0; i < steps; i++) uvRing.push([u0 + ((u1 - u0) * i) / steps, v0]);
+  for (let i = 0; i < steps; i++) uvRing.push([u1, v0 + ((v1 - v0) * i) / steps]);
+  for (let i = 0; i < steps; i++) uvRing.push([u1 - ((u1 - u0) * i) / steps, v1]);
+  for (let i = 0; i < steps; i++) uvRing.push([u0, v1 - ((v1 - v0) * i) / steps]);
+  return buildTrimLoopCurvesFromUv(surface, uvRing, prefix, tol);
+}
+
+/**
+ * Import an ASCII IGES 5.3 file (including Type 124 chained transforms, Type 142 curves on
+ * parametric surface, Type 144 trimmed parametric surfaces with outer/inner hole loops, Type 186
+ * MSBO faces, and untrimmed surfaces) directly into a sewn `Brep` sheet validated by `checkBrep`.
+ *
+ * Emits a structured `IGES_TRIMMED_SURFACE_UNSUPPORTED` diagnostic with `recoveryHint` when a
+ * Type 144 trimmed surface references exotic boundary curve types that cannot be resolved.
+ */
+export function importGeneralIGESAsBrep(
+  source: string,
+  options: IGESGeneralImportOptions = {},
+): IGESBrepImportResult {
+  const iges = importGeneralIGES(source, options);
+  const unsupportedTrimWarn = iges.warnings.find(w => w.code === 'IGES_TRIMMED_SURFACE_UNSUPPORTED');
+  if (unsupportedTrimWarn) {
+    throw igesGeneralError(
+      'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+      unsupportedTrimWarn.detail,
+      {
+        diagnosticCode: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+        recoveryHint: 'Export trimmed surfaces with IGES Type 110/100/102/126 boundary curves or export as STEP AP214/AP242 for exact trimmed B-Rep solids.',
+        context: {
+          entityType: unsupportedTrimWarn.entityType ?? 144,
+          dePointer: unsupportedTrimWarn.dePointer ?? 0,
+        },
+      },
+    );
+  }
+
+  const idPrefix = options.idPrefix ?? 'iges';
+  const tol = 1e-4;
+  const vertices: { id: string; point: Point }[] = [];
+  const edges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const faces: BrepFaceInput[] = [];
+  const edgeUseCount = new Map<string, number>();
+
+  const weldVertex = (pt: Point): string => {
+    for (let i = 0; i < vertices.length; i++) {
+      if (len(sub(vertices[i].point, pt)) <= tol) return vertices[i].id;
+    }
+    const vid = `${idPrefix}_v${vertices.length}`;
+    vertices.push({ id: vid, point: [pt[0], pt[1], pt[2]] });
+    return vid;
+  };
+
+  const addOrReuseEdge = (curve: Curve, vStart: string, vEnd: string): { edge: string; sense: 'forward' | 'reversed' } => {
+    const [t0, t1] = curveDomain(curve);
+    const pMid = evaluateCurve(curve, 0.5 * (t0 + t1));
+    for (let i = 0; i < edges.length; i++) {
+      const existing = edges[i];
+      const [e0, e1] = existing.vertices;
+      const forwardMatch = e0 === vStart && e1 === vEnd;
+      const reverseMatch = e0 === vEnd && e1 === vStart;
+      if (!forwardMatch && !reverseMatch) continue;
+      const [et0, et1] = curveDomain(existing.curve);
+      const eMid = evaluateCurve(existing.curve, 0.5 * (et0 + et1));
+      if (len(sub(pMid, eMid)) <= 5 * tol) {
+        edgeUseCount.set(existing.id, (edgeUseCount.get(existing.id) ?? 1) + 1);
+        return { edge: existing.id, sense: forwardMatch ? 'forward' : 'reversed' };
+      }
+    }
+    const eid = `${idPrefix}_e${edges.length}`;
+    edges.push({ id: eid, curve: { ...curve, id: `${eid}_c` }, vertices: [vStart, vEnd] });
+    edgeUseCount.set(eid, 1);
+    return { edge: eid, sense: 'forward' };
+  };
+
+  const appendLoop = (loopCurves: readonly Curve[], kind: 'outer' | 'inner'): BrepLoopInput | null => {
+    const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    for (let i = 0; i < loopCurves.length; i++) {
+      const c = loopCurves[i];
+      const [t0, t1] = curveDomain(c);
+      const p0 = evaluateCurve(c, t0);
+      const p1 = evaluateCurve(c, t1);
+      if (len(sub(p1, p0)) <= tol) continue;
+      const v0 = weldVertex(p0);
+      const v1 = weldVertex(p1);
+      if (v0 === v1) continue;
+      uses.push(addOrReuseEdge(c, v0, v1));
+    }
+    return uses.length >= 2 ? { kind, uses } : null;
+  };
+
+  const allTrimmed: IGESTrimmedFace[] = [
+    ...iges.trimmedFaces,
+    ...iges.solids.flatMap(s => s.faces),
+  ];
+
+  for (let fi = 0; fi < allTrimmed.length; fi++) {
+    const tf = allTrimmed[fi];
+    const outerCurves = tf.outerCurves3d.length > 0
+      ? tf.outerCurves3d
+      : tf.outerLoop
+        ? buildTrimLoopCurvesFromUv(tf.surface, tf.outerLoop.uv, `${tf.id}_o`, tol)
+        : buildNaturalBoundaryCurves(tf.surface, `${tf.id}_n`, tol);
+
+    const outer = appendLoop(outerCurves, 'outer');
+    if (!outer) {
+      throw igesGeneralError(
+        'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+        `Trimmed surface ${tf.id} (DE ${tf.dePointer}) could not produce a valid closed outer boundary loop.`,
+        {
+          diagnosticCode: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+          entityIds: [tf.id],
+          recoveryHint: 'Export trimmed surfaces with valid closed Type 142/144 boundary curves or use STEP AP214/AP242.',
+          context: { dePointer: tf.dePointer },
+        },
+      );
+    }
+
+    const loops: BrepLoopInput[] = [outer];
+    const holeCount = Math.max(tf.innerLoops.length, tf.innerCurves3d.length);
+    for (let hi = 0; hi < holeCount; hi++) {
+      const h3d = tf.innerCurves3d[hi];
+      const hUv = tf.innerLoops[hi];
+      const holeCurves = h3d && h3d.length > 0
+        ? h3d
+        : hUv
+          ? buildTrimLoopCurvesFromUv(tf.surface, hUv.uv, `${tf.id}_h${hi}`, tol)
+          : [];
+      const inner = appendLoop(holeCurves, 'inner');
+      if (inner) loops.push(inner);
+    }
+
+    faces.push({
+      id: `${idPrefix}_f${faces.length}`,
+      name: tf.label || tf.id,
+      surface: { ...tf.surface, id: `${idPrefix}_s${faces.length}` },
+      sense: 'forward',
+      loops,
+    });
+  }
+
+  for (let si = 0; si < iges.surfaces.length; si++) {
+    const surf = iges.surfaces[si];
+    const outer = appendLoop(buildNaturalBoundaryCurves(surf, `${idPrefix}_u${si}`, tol), 'outer');
+    if (!outer) continue;
+    faces.push({
+      id: `${idPrefix}_f${faces.length}`,
+      name: iges.surfaceLabels[surf.id] || surf.id,
+      surface: { ...surf, id: `${idPrefix}_s${faces.length}` },
+      sense: 'forward',
+      loops: [outer],
+    });
+  }
+
+  if (faces.length === 0) {
+    throw igesGeneralError(
+      'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+      'IGES file contains no importable surfaces or trimmed faces to build a B-Rep sheet.',
+      {
+        diagnosticCode: 'IGES_TRIMMED_SURFACE_UNSUPPORTED',
+        recoveryHint: 'Provide an IGES file with Type 128/108/118/120/122/190/192/144 surface entities or export as STEP AP214/AP242.',
+      },
+    );
+  }
+
+  const sewnEdgeCount = [...edgeUseCount.values()].filter(n => n >= 2).length;
+  const closed = faces.length >= 4 && [...edgeUseCount.values()].every(n => n === 2);
+  const brep = buildBrep({
+    source: { family: 'iges', id: idPrefix },
+    vertices,
+    edges,
+    bodies: [{
+      id: `${idPrefix}_body`,
+      kind: closed ? 'solid' : 'sheet',
+      shells: [{ id: `${idPrefix}_shell`, closed, faces }],
+    }],
+  });
+  const report = checkBrep(brep);
+  return {
+    brep,
+    iges,
+    faceCount: faces.length,
+    sewnEdgeCount,
+    valid: report.valid,
+    issues: report.issues,
   };
 }
