@@ -4,6 +4,26 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.3.1] - 2026-12-12
+
+Wave A patch release across all **13 publishable MIT SDK packages** (`#3423`–`#3424`): ships the backwards-compatible **`@barocss/cad/plugin` v2** Declarative Plugin Contract & External Catalog Provider SPI, far-origin 2D precision anchoring, configurable importer safety budgets with structured `KernelDiagnostic`s, and self-intersecting Sweep/Loft rail validation.
+
+### Added
+
+- **`@barocss/cad/plugin` v2 Declarative Plugin Contract & External Catalog Provider SPI** (`#3423`):
+  - `PLUGIN_SPI_VERSION = 2`, `CadPluginManifest`, `PluginUiSpec`, `PluginMcpSpec`, `PluginGizmoSpec`, and 8-kind `PluginParamSchema` (`length`, `angle`, `integer`, `number`, `boolean`, `enum`, `string`, `selection`) with `validatePluginParams()` & `pluginParamsToJsonSchema()` (`JSON Schema 2020-12`).
+  - `defineCadPlugin()` (atomic `register()` with partial-failure rollback, idempotent disposer, `validateParams()`, `toMcpToolSchemas()`) & `CadPluginRegistry` with 100% v1 `definePartOperation` backwards compatibility.
+  - Async/cacheable external catalog & rule-pack SPIs: `PartCatalogProvider`, `ProfileCatalogProvider`, `SheetBendTableProvider`, and `DfmRulePack` (`register*` / `unregister*` / `get*` / `list*`).
+
+### Fixed & Hardened
+
+- **Far-Origin 2D Area & Centroid Precision (`#29898`)** (`#3424`):
+  - Anchored 2D shoelace & circular-arc area/centroid sums to `p0` in `packages/barocss-cad/src/analysis/profile-similarity.ts` and `packages/barocss-cad-model/src/engine/geom2.ts`, eliminating catastrophic cancellation at `1e6–1e7 mm` off-origin.
+- **Configurable File Importer Safety Budgets (`#30836`)** (`#3424`):
+  - Added optional `maxBytes` & `maxEntities`/`maxTriangles` limits emitting structured `KernelDiagnostic` (`measured`, `limit`, `unit`, `recoveryHint`, `context.howToRaise`) across STEP (`STEP_BUDGET_EXCEEDED`), IGES (`IGES_BUDGET_EXCEEDED`), DXF (`DXF_BUDGET_EXCEEDED`), Binary/ASCII STL (`STL_BUDGET_EXCEEDED`), and 3MF (`THREEMF_BUDGET_EXCEEDED`).
+- **Self-Intersecting Sweep & Crossing Loft Guide Rail Validation (`#30698`)** (`#3424`):
+  - Detects and refuses self-intersecting Sweep paths (`SELF_INTERSECTING_RAIL`) and crossing Loft guide rails (`CROSSING_GUIDE_RAILS`) with 3D crossing `location` and actionable `recoveryHint`.
+
 ## [0.3.0] - 2026-12-12
 
 Official Milestone 3 stable release spanning **50 merged PRs (`#3370`–`#3421`)** across all **13 publishable MIT SDK packages** (consolidating `0.3.0-beta.1` and `0.3.0-beta.2`): delivers all **6 / 6 SDK Master Queue pillars** (Declarative Topology Selector DSL, Parametric Assembly Constraint Solver SDK, 1-Call 6-Process Manufacturing DFM & Quote SDK, Production 2D Engineering Drawings, Three.js & React Three Fiber Zero-Boilerplate CAD Bridge, and `10,000`-Seed Deterministic Kernel Fuzzer + Edge/Cloudflare Workers Multi-Runtime Guard), Layer 2 Direct Manipulation & Instant3D reverse-edit, `overflow: 'auto'` fillet/chamfer face consumption, 40-geometry engine hardening (`0` hangs, `0` invalid B-Reps, `-91%` false positives), `5.3×` faster multi-tool Booleans, and `-99.8%` tree-shaking bundle budgets.
