@@ -4,6 +4,7 @@ export * from './engine/ids';
 export * from './engine/container';
 export * from './engine/meshSnapshot';
 export * from './engine/migrate';
+export * from './engine/schemaMigration';
 export * from './engine/blobs';
 export * from './engine/render';
 export * from './engine/sectionViews';
