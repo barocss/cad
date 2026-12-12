@@ -243,3 +243,27 @@ export {
   type FeatureReferenceHealItem,
   type FeatureTreeTnpHealReport,
 } from './engine/semanticTnpHeal';
+
+export {
+  migrateLegacyConfigurations,
+  validateConfigurationTable,
+  resolveConfigurationRow,
+  applyConfigurationToDoc,
+  configurationFingerprint,
+  buildConfigurationBom,
+  ConfigurationEvaluationCache,
+  evaluateConfiguration,
+  evaluateAllConfigurations,
+  serializeConfigurationTableBcad,
+  parseConfigurationTableBcad,
+  exportConfigurationTableCsv,
+  importConfigurationTableCsv,
+  type ConfigurationTableValidationIssue,
+  type ConfigurationTableValidationResult,
+  type ResolvedConfigurationRow,
+  type ConfigurationBomLine,
+  type ConfigurationBomSummary,
+  type ConfigurationEvaluationResult,
+  type EvaluateConfigurationOptions,
+  type ConfigurationCacheStats,
+} from './engine/configurations';

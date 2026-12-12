@@ -9,8 +9,10 @@ import type { BeadOwnership, RowSupply, StudioCastingRuleRow, StudioFastenerRow,
 import type { DocCanvas } from './canvasTypes';
 import type { PcbFitBinding } from './pcbStepManifest';
 import type { KicadPcbDocState } from './kicadPcbTypes';
+import type { ConfigurationDesignTable } from './configurationTypes';
 
 export * from './kicadPcbTypes';
+export * from './configurationTypes';
 export * from './nodeTypes';
 export * from './dim';
 export * from './canvasTypes';
@@ -253,6 +255,8 @@ export interface StudioDoc {
   mounts?: { version: 1; rows: StudioMountRow[] };
   frames?: { version: 1; stock?: FrameStockRow[]; kerf?: number; beadOwnership?: BeadOwnership; sections?: FrameSectionRow[]; welds?: { joint: string; kind?: 'fillet' | 'butt'; size?: number; allRound?: boolean; inner?: boolean; notes?: string }[] };
   configurations?: Record<string, Record<string, number>>;
+  /** First-class Part & Assembly Configuration Matrix and Design Table (#3445). */
+  designTable?: ConfigurationDesignTable;
   variability?: Variability;
   pendingParts?: Record<string, { doc: StudioDoc; rev: string; name: string }>;
   nodes: ModelNode[];
@@ -314,6 +318,10 @@ export interface PartInstance {
   /** Optional parameter-driven formulas for instance placement (`position[i]`, `rotation[i]`). */
   expressions?: Record<string, string>;
   looks?: Record<string, InstanceLook>;
+  /** Active configuration ID selected for this assembly occurrence (#3445). */
+  configuration?: string;
+  /** Resolved or explicit BOM part number for this assembly occurrence (#3445). */
+  partNumber?: string;
   pattern?: { id: string; k: number };
   savedPlacement?: { position: [number, number, number]; rotation: [number, number, number] };
 }
@@ -337,7 +345,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });
