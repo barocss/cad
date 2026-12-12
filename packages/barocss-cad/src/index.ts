@@ -2026,3 +2026,19 @@ export {
   type WatertightVerificationReport,
   type WatertightCoTessellationResult,
 } from './brep/watertight-cotessellation.js';
+
+export {
+  untrimFace,
+  extendSurfaceG2OrLawAngle,
+  matchSurfaceContinuity,
+  type SurfaceRepairBoundaryEdge,
+  type UntrimFaceMode,
+  type SurfaceMatchContinuityOrder,
+  type SurfaceExtendAngleLaw,
+  type UntrimFaceOptions,
+  type UntrimFaceResult,
+  type ExtendSurfaceG2OrLawAngleOptions,
+  type ExtendSurfaceG2OrLawAngleResult,
+  type MatchSurfaceContinuityOptions,
+  type MatchSurfaceContinuityResult,
+} from "./features/surface-repair-match.js";
