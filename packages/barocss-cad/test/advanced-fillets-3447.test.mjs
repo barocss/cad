@@ -1,0 +1,349 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  CONIC_RHO_MIN,
+  CONIC_RHO_MAX,
+  BrepError,
+  analyzeFullRoundFillet,
+  brepFromPrismatic,
+  checkBrep,
+  filletEdgesChordWidth,
+  filletEdgesConicRho,
+  filletSetbackVertexBlend,
+  fullRoundFillet,
+  kernelDiagnosticOf,
+  brepMassProperties,
+  prismaticFromProfile,
+} from '../dist/index.js';
+
+function makeBox(dx, dy, dz, tag = 'box') {
+  const prism = prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [dx, 0] },
+      { kind: 'line', start: [dx, dy] },
+      { kind: 'line', start: [0, dy] },
+    ],
+    from: 0,
+    height: dz,
+    tag,
+  });
+  return brepFromPrismatic(prism, { id: tag });
+}
+
+function makeTrapezoidRib(bottomW, topW, height, length, tag = 'trap') {
+  const dx = (bottomW - topW) / 2;
+  // CCW in XY: bottom edge (0->bottomW, y=0), right drafted side (bottomW->bottomW-dx, y=height),
+  // top center face (bottomW-dx->dx, y=height), left drafted side (dx->0, y=0).
+  const prism = prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [bottomW, 0] },
+      { kind: 'line', start: [bottomW - dx, height] },
+      { kind: 'line', start: [dx, height] },
+    ],
+    from: 0,
+    height: length,
+    tag,
+  });
+  return brepFromPrismatic(prism, { id: tag });
+}
+
+function makeObliquePrism(angleDeg, width, depth, height, tag = 'oblique') {
+  const rad = (angleDeg * Math.PI) / 180;
+  const shift = depth / Math.tan(rad);
+  const prism = prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [width, 0] },
+      { kind: 'line', start: [width + shift, depth] },
+      { kind: 'line', start: [shift, depth] },
+    ],
+    from: 0,
+    height,
+    tag,
+  });
+  return brepFromPrismatic(prism, { id: tag });
+}
+
+function edgesMeetingAtCorner(brep, cornerPt, tol = 1e-4) {
+  const v = brep.vertices.find(
+    vx => Math.hypot(vx.point[0] - cornerPt[0], vx.point[1] - cornerPt[1], vx.point[2] - cornerPt[2]) < tol,
+  );
+  assert.ok(v, `expected vertex near (${cornerPt.join(', ')})`);
+  return brep.edges.filter(e => e.vertices.includes(v.id)).map(e => e.name);
+}
+
+// ============================================================================
+// Pillar 1: Full-Round (3-Face) Fillet
+// ============================================================================
+
+test('fullRoundFillet: parallel-wall rib consumes centerFace with exact semi-cylindrical volume and G1 continuity', () => {
+  // X width = 10, Y length = 24, Z height = 20
+  // side3 (x=0), top (z=20), side1 (x=10)
+  const rib = makeBox(10, 24, 20, 'rib');
+  const analysis = analyzeFullRoundFillet(rib, {
+    sideFaceA: 'rib.side3',
+    centerFace: 'rib.top',
+    sideFaceB: 'rib.side1',
+  });
+  assert.equal(analysis.feasible, true);
+  assert.equal(analysis.isParallelSides, true);
+  assert.equal(analysis.isConstantRadius, true);
+  assert.ok(Math.abs(analysis.minRadiusMM - 5) < 1e-6);
+  assert.ok(Math.abs(analysis.maxRadiusMM - 5) < 1e-6);
+
+  const res = fullRoundFillet(rib, {
+    sideFaceA: 'rib.side3',
+    centerFace: 'rib.top',
+    sideFaceB: 'rib.side1',
+    id: 'fr_rib',
+  });
+  assert.equal(res.strategy, 'constant-arc-cutter');
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  assert.equal(res.centerFaceConsumed, true);
+
+  // Exact expected volume: 10*24*20 - 24 * (10*5 - 0.5*pi*25) = 24 * (150 + 12.5*pi)
+  const expectedVol = 10 * 24 * 20 - 24 * (10 * 5 - 0.5 * Math.PI * 25);
+  const actualVol = brepMassProperties(res.brep, 1).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-4, `volume ${actualVol} vs expected ${expectedVol}`);
+
+  // G1 continuity at blend boundary edges
+  const measured = res.continuityReports.filter(r => r.status === 'measured');
+  assert.ok(measured.length > 0, 'expected measured continuity edges');
+  assert.ok(res.worstContinuityAngleDeg < 0.5, `worst G1 angle ${res.worstContinuityAngleDeg} deg`);
+});
+
+test('fullRoundFillet: thin plate edge full-round (4x30x18)', () => {
+  const plate = makeBox(4, 30, 18, 'plate');
+  const res = fullRoundFillet(plate, {
+    sideFaceA: 'plate.side3',
+    centerFace: 'plate.top',
+    sideFaceB: 'plate.side1',
+    id: 'fr_plate',
+  });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(res.centerFaceConsumed, true);
+  assert.ok(Math.abs(res.analysis.minRadiusMM - 2) < 1e-6);
+  const expectedVol = 4 * 30 * 18 - 30 * (4 * 2 - 0.5 * Math.PI * 4);
+  const actualVol = brepMassProperties(res.brep, 1).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-4);
+});
+
+test('fullRoundFillet: drafted/tapered symmetric rib solves exact trapezoid incircle and consumes top face', () => {
+  // side1 = right drafted wall, side2 = top center face, side3 = left drafted wall
+  const trap = makeTrapezoidRib(16, 8, 18, 20, 'trap');
+  const analysis = analyzeFullRoundFillet(trap, {
+    sideFaceA: 'trap.side3',
+    centerFace: 'trap.side2',
+    sideFaceB: 'trap.side1',
+  });
+  assert.equal(analysis.feasible, true);
+  assert.equal(analysis.isParallelSides, false);
+  assert.equal(analysis.isConstantRadius, true);
+  assert.ok(analysis.minRadiusMM > 4.0, `drafted trapezoid incircle radius ${analysis.minRadiusMM} should exceed W/2=4`);
+
+  const res = fullRoundFillet(trap, {
+    sideFaceA: 'trap.side3',
+    centerFace: 'trap.side2',
+    sideFaceB: 'trap.side1',
+    id: 'fr_trap',
+  });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(res.centerFaceConsumed, true);
+  assert.ok(res.worstContinuityAngleDeg < 0.5);
+});
+
+test('fullRoundFillet: refuses non-adjacent, duplicate, missing, and too-short side faces with structured diagnostics', () => {
+  const box = makeBox(10, 20, 20, 'b');
+
+  // Non-adjacent (bottom does not touch top)
+  const nonAdj = analyzeFullRoundFillet(box, { sideFaceA: 'b.side3', centerFace: 'b.top', sideFaceB: 'b.bottom' });
+  assert.equal(nonAdj.feasible, false);
+  assert.throws(
+    () => fullRoundFillet(box, { sideFaceA: 'b.side3', centerFace: 'b.top', sideFaceB: 'b.bottom' }),
+    err => err instanceof BrepError && kernelDiagnosticOf(err)?.diagnosticCode === 'FULL_ROUND_UNSUPPORTED',
+  );
+
+  // Missing face
+  const missing = analyzeFullRoundFillet(box, { sideFaceA: 'b.nope', centerFace: 'b.top', sideFaceB: 'b.side1' });
+  assert.equal(missing.feasible, false);
+
+  // Duplicate face
+  const dup = analyzeFullRoundFillet(box, { sideFaceA: 'b.side1', centerFace: 'b.top', sideFaceB: 'b.side1' });
+  assert.equal(dup.feasible, false);
+
+  // Side face too short (width 20 -> R=10, but height is only 6)
+  const flat = makeBox(20, 20, 6, 'flat');
+  const tooShort = analyzeFullRoundFillet(flat, { sideFaceA: 'flat.side3', centerFace: 'flat.top', sideFaceB: 'flat.side1' });
+  assert.equal(tooShort.feasible, false);
+  assert.match(tooShort.reason ?? '', /exceeds side face height/);
+});
+
+// ============================================================================
+// Pillar 2: Hold-Line / Chord-Width & Conic-Rho (ρ ∈ [0.05, 0.95]) Fillets
+// ============================================================================
+
+test('filletEdgesChordWidth: constant chord width on 90-degree edge computes exact R = w / sqrt(2)', () => {
+  const box = makeBox(20, 20, 20, 'cw');
+  const edge = box.edges.find(e => e.name === 'cw.side0|cw.top')?.name;
+  assert.ok(edge);
+
+  const chordWidth = 4;
+  const res = filletEdgesChordWidth(box, [edge], chordWidth, { id: 'cw_fillet', samplesPerEdge: 5 });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  const expectedR = chordWidth / Math.SQRT2;
+  assert.ok(Math.abs(res.minRadiusMM - expectedR) < 1e-4, `minR=${res.minRadiusMM} vs ${expectedR}`);
+  assert.ok(Math.abs(res.maxRadiusMM - expectedR) < 1e-4, `maxR=${res.maxRadiusMM} vs ${expectedR}`);
+  assert.equal(res.stationCount, 5);
+  assert.ok(res.worstContinuityAngleDeg < 1.0);
+});
+
+test('filletEdgesChordWidth: oblique 60-degree vs 120-degree edges adapt radius to preserve constant chord width', () => {
+  const oblique = makeObliquePrism(60, 24, 20, 20, 'ob');
+  const verticalEdges = oblique.edges.filter(e => e.name?.includes('ob.side') && !e.name.includes('top') && !e.name.includes('bottom'));
+  assert.equal(verticalEdges.length, 4);
+
+  const chordWidth = 3;
+  // Side0|side3 is acute (60 deg interior), side0|side1 is obtuse (120 deg interior)
+  const acuteEdge = oblique.edges.find(e => e.name === 'ob.side0|ob.side3')?.name;
+  const obtuseEdge = oblique.edges.find(e => e.name === 'ob.side0|ob.side1')?.name;
+  assert.ok(acuteEdge && obtuseEdge);
+
+  const resAcute = filletEdgesChordWidth(oblique, [acuteEdge], chordWidth, { id: 'cw_acute' });
+  const resObtuse = filletEdgesChordWidth(oblique, [obtuseEdge], chordWidth, { id: 'cw_obtuse' });
+  assert.equal(resAcute.checkReport.valid, true);
+  assert.equal(resObtuse.checkReport.valid, true);
+  // For same chord width, obtuse corner (120°) needs a LARGER rolling-ball radius than acute corner (60°)
+  assert.ok(resObtuse.maxRadiusMM > resAcute.maxRadiusMM * 1.4, `obtuse R=${resObtuse.maxRadiusMM} vs acute R=${resAcute.maxRadiusMM}`);
+});
+
+test('filletEdgesChordWidth: combines chord width with conic-rho section profile', () => {
+  const box = makeBox(20, 20, 20, 'cwc');
+  const edge = box.edges.find(e => e.name === 'cwc.side0|cwc.top')?.name;
+  assert.ok(edge);
+
+  const res = filletEdgesChordWidth(box, [edge], 4, { id: 'cwc_f', conicRho: 0.65 });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(res.conicRho, 0.65);
+  assert.equal(res.conicKind, 'hyperbolic');
+  assert.ok(res.worstContinuityAngleDeg < 1.0);
+});
+
+test('filletEdgesConicRho: elliptic (0.25), parabolic (0.5), and hyperbolic (0.75, 0.85) sections pass strict B-Rep and order volumes monotonically', () => {
+  const box = makeBox(20, 20, 20, 'cr');
+  const edge = box.edges.find(e => e.name === 'cr.side0|cr.top')?.name;
+  assert.ok(edge);
+
+  const rElliptic = filletEdgesConicRho(box, [edge], 3, 0.25, { id: 'cr_25' });
+  const rParabolic = filletEdgesConicRho(box, [edge], 3, 0.5, { id: 'cr_50' });
+  const rHyper75 = filletEdgesConicRho(box, [edge], 3, 0.75, { id: 'cr_75' });
+  const rHyper85 = filletEdgesConicRho(box, [edge], 3, 0.85, { id: 'cr_85' });
+
+  assert.equal(rElliptic.conicKind, 'elliptic');
+  assert.equal(rParabolic.conicKind, 'parabolic');
+  assert.equal(rHyper75.conicKind, 'hyperbolic');
+  assert.equal(rHyper85.conicKind, 'hyperbolic');
+
+  for (const r of [rElliptic, rParabolic, rHyper75, rHyper85]) {
+    assert.equal(r.checkReport.valid, true);
+    assert.equal(checkBrep(r.brep, { strict: true }).valid, true);
+    assert.ok(r.worstContinuityAngleDeg < 1.0, `rho=${r.rho} worst G1 angle ${r.worstContinuityAngleDeg}`);
+  }
+
+  const v25 = brepMassProperties(rElliptic.brep, 1).volume;
+  const v50 = brepMassProperties(rParabolic.brep, 1).volume;
+  const v75 = brepMassProperties(rHyper75.brep, 1).volume;
+  const v85 = brepMassProperties(rHyper85.brep, 1).volume;
+  // Larger rho pushes the conic shoulder closer to the original sharp corner, removing less material
+  assert.ok(v85 > v75 && v75 > v50 && v50 > v25, `expected monotonic volumes: v25=${v25}, v50=${v50}, v75=${v75}, v85=${v85}`);
+});
+
+test('filletEdgesConicRho: refuses rho outside [0.05, 0.95] with INVALID_CONIC_RHO diagnostic', () => {
+  assert.equal(CONIC_RHO_MIN, 0.05);
+  assert.equal(CONIC_RHO_MAX, 0.95);
+  const box = makeBox(20, 20, 20, 'cr_bad');
+  const edge = box.edges.find(e => e.name === 'cr_bad.side0|cr_bad.top')?.name;
+  assert.ok(edge);
+
+  for (const badRho of [0.01, 0.049, 0.951, 1.0, -0.2, Number.NaN]) {
+    assert.throws(
+      () => filletEdgesConicRho(box, [edge], 2, badRho),
+      err => err instanceof BrepError && kernelDiagnosticOf(err)?.diagnosticCode === 'INVALID_CONIC_RHO',
+    );
+  }
+});
+
+// ============================================================================
+// Pillar 3: Setback Multi-Edge Vertex Blends
+// ============================================================================
+
+test('filletSetbackVertexBlend: 3-edge equal-radius corner with setbackFactor passes strict B-Rep and G1 audit', () => {
+  const box = makeBox(30, 30, 30, 'sb1');
+  const cornerEdges = edgesMeetingAtCorner(box, [0, 0, 30]);
+  assert.equal(cornerEdges.length, 3);
+
+  const res = filletSetbackVertexBlend(box, cornerEdges, 3, {
+    id: 'sb_eq',
+    setbackFactor: 1.5,
+  });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  assert.equal(res.cornerAudit.valid, true);
+  assert.ok(res.cornerAudit.corners.length >= 1);
+  assert.ok(res.cornerAudit.worstNormalDevDeg <= 2.0);
+});
+
+test('filletSetbackVertexBlend: 3-edge unequal radii corner produces valid G1 setback patch', () => {
+  const box = makeBox(30, 30, 30, 'sb2');
+  const cornerEdges = edgesMeetingAtCorner(box, [30, 30, 30]);
+  assert.equal(cornerEdges.length, 3);
+
+  const res = filletSetbackVertexBlend(box, cornerEdges, 4, {
+    id: 'sb_uneq',
+    edgeRadii: {
+      [cornerEdges[0]]: 2,
+      [cornerEdges[1]]: 3,
+      [cornerEdges[2]]: 4,
+    },
+  });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(res.cornerAudit.valid, true);
+  assert.ok(res.cornerAudit.corners.length >= 1);
+  assert.ok(res.cornerAudit.worstNormalDevDeg <= 2.0);
+});
+
+test('filletSetbackVertexBlend: 3-edge explicit per-edge setbacks produce valid G1 setback patch', () => {
+  const box = makeBox(30, 30, 30, 'sb3');
+  const cornerEdges = edgesMeetingAtCorner(box, [0, 30, 30]);
+  assert.equal(cornerEdges.length, 3);
+
+  const res = filletSetbackVertexBlend(box, cornerEdges, 3, {
+    id: 'sb_dist',
+    edgeSetbacks: {
+      [cornerEdges[0]]: 5,
+      [cornerEdges[1]]: 6,
+      [cornerEdges[2]]: 7,
+    },
+  });
+  assert.equal(res.checkReport.valid, true);
+  assert.equal(res.cornerAudit.valid, true);
+  assert.ok(res.cornerAudit.corners.length >= 1);
+  assert.ok(res.cornerAudit.worstNormalDevDeg <= 2.0);
+});
+
+test('filletSetbackVertexBlend: refuses fewer than 3 edges or non-positive radius', () => {
+  const box = makeBox(20, 20, 20, 'sb_bad');
+  const cornerEdges = edgesMeetingAtCorner(box, [0, 0, 20]);
+  assert.throws(
+    () => filletSetbackVertexBlend(box, cornerEdges.slice(0, 2), 2),
+    err => err instanceof BrepError,
+  );
+  assert.throws(
+    () => filletSetbackVertexBlend(box, cornerEdges, 0),
+    err => err instanceof BrepError,
+  );
+});
