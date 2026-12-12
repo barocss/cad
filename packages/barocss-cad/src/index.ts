@@ -2172,3 +2172,18 @@ export type {
   ConvergentTaggedMesh,
   ConvergentMeshFeatureResult,
 } from './features/convergent-mesh-brep.js';
+
+export {
+  subdivideCatmullClarkWithCreases,
+  evaluateCatmullClarkLimitPoint,
+  convertSubdToMinimalNurbsBrep,
+} from './features/subd-minimal-nurbs.js';
+
+export type {
+  SubdEdgeCrease,
+  SubdControlCage,
+  SubdToNurbsOptions,
+  SubdLimitVertexEvaluation,
+  SubdNurbsPatchDescriptor,
+  SubdToMinimalNurbsResult,
+} from './features/subd-minimal-nurbs.js';
