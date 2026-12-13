@@ -62,3 +62,4 @@ export * from './sketch/cornerSmoothingG2';
 export * from './sketch/outlineStroke';
 export * from './sketch/shapeBounds2d';
 export * from './sketch/vectorNetworkOps';
+export * from './frames/sketch3dCurves';

@@ -1031,6 +1031,30 @@ export interface PointCloudNode {
   display?: PointCloudDisplaySettings;
 }
 
+export type SkeletonCurveTangentSymmetry = 'independent' | 'angle' | 'mirror';
+
+/** Optional 3D curve metadata for one segment of a `skeleton` node (100% backward compatible when omitted). */
+export type SkeletonSegmentCurve =
+  | { readonly kind: 'line' }
+  | {
+      readonly kind: 'arc';
+      /** Exact 3D point on the circular arc strictly between start and end (3-point 3D circular arc). */
+      readonly mid?: [number, number, number];
+      /** Optional explicit plane normal, center, radius (mm), and signed sweep (radians). */
+      readonly normal?: [number, number, number];
+      readonly center?: [number, number, number];
+      readonly radius?: number;
+      readonly sweep?: number;
+    }
+  | {
+      readonly kind: 'cubic-bezier';
+      /** First 3D cubic Bézier control point in mm. */
+      readonly c1: [number, number, number];
+      /** Second 3D cubic Bézier control point in mm. */
+      readonly c2: [number, number, number];
+      readonly tangentSymmetry?: SkeletonCurveTangentSymmetry;
+    };
+
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
 export type { CurveBodyPatternSpacingMode, CurveBodyPatternOrientation, CurveBodyPatternResultMode, CurveBodyPatternAnchor };
@@ -1389,7 +1413,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
   | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }
   | { kind: 'dogbone'; parent: BodyRef; edges?: string[]; faces?: string[]; bitDiameter: Dim; style?: 'classic-dogbone' | 't-bone' | 'minimal'; flip?: boolean }
-  | { kind: 'skeleton'; points: [Dim, Dim, Dim][]; segments: [number, number][]; name?: string; constraints?: BoundConstraint3D[] }
+  | { kind: 'skeleton'; points: [Dim, Dim, Dim][]; segments: [number, number][]; curves?: readonly (SkeletonSegmentCurve | null)[]; name?: string; constraints?: BoundConstraint3D[] }
   | { kind: 'frame'; follows?: FrameFollows; points: [Dim, Dim, Dim][]; segments: ModelFrameSegment[]; bends?: ModelFrameBend[]; section: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean; up?: [number, number, number]; overrides?: FrameOverride[]; corners?: FrameCorners; trims?: FrameTrim[]; estimates?: string[] }
   | { kind: 'frame-member'; section: MemberSection; start: [Dim, Dim, Dim]; end: [Dim, Dim, Dim]; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; up?: [number, number, number]; estimates?: string[] }
   | { kind: 'band-surface'; version: 1; a: BandSide; b: BandSide; flip?: true }
