@@ -4,6 +4,26 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.1] - 2026-12-13
+
+### Highlights — 2D/3D Sketch Curves, Multi-View Silhouette Carving, Projection & Manufacturing Suite
+- **First-Class 3D Spatial Curves & Corner Fillets in 3D Skeletons (#3564, PR #3566)**: Backward-compatible `skeleton.curves` (`line` / `arc` / `cubic-bezier`), 3D De Casteljau subdivision, exact planar 3D tangent corner fillets (`fillet3DCorner`), 3D workplane direct bending, degree-2 heal-delete, and exact rational degree-3 NURBS path export (`skeletonPathToSweepCurve`) directly feeding `sweep-curve` / `sweepSolid` / `loft` / `frame`.
+- **Pure 2D Sketch Computational Geometry & Vector-Network Math Modules (#3563, PR #3565)**: Upstreams `analyticFillet.ts` (Line–Line/Line–Arc/Arc–Line/Arc–Arc including 270° major arcs), `cubicBezierMath.ts` (De Casteljau, tight derivative-root bounds, Bolton G1 biarcs, RDP, Schneider + Newton-Raphson), `cornerSmoothingG2.ts` (convex-hull-clamped G2 squircles with `< 0.01 mm` drift), `outlineStroke.ts` (exact concentric arc offsetting), `shapeBounds2d.ts` (cardinal arc & Bézier bounds, `slotToEditablePolygon`, analytic transforms), and `vectorNetworkOps.ts` (topological graph ops, 1-click arc-preserving `sliceSketchShapes`, `< 0.05 mm²` Boolean sliver filter) into `@barocss/cad-model/sketch`.
+- **Multi-View Silhouette Carving (#3560, PR #3561)**: `carveSolidFromViews`, `projectedCurveFromViews`, and parametric `carve-views` feature & Doc Node for exact watertight B-Rep solid carving from 2–3 orthogonal/oriented 2D sketch profiles (including smooth Cubic Bézier / NURBS loops) with resilient optional soft-carve fillets.
+- **Exact Cubic Bézier / NURBS Edges in Closed Sketch Profiles (#3558, PR #3559)**: First-class `Polygon.beziers` preserved losslessly across `VectorNetwork`, `autoRegions`, `profileOf`, `reopen`, B-Rep `Extrude`, `Revolve`, and `Sweep`.
+- **Technical Drawings & Projection (`@barocss/cad-projection`)**:
+  - Auxiliary, stepped, aligned, and broken-out section views (#3449, PR #3551).
+  - First-class hole tables, bend tables, PCD centerlines, ordinate dimensions, and revision clouds (#3448, PR #3546).
+- **Advanced Modeling, Surfacing, Assemblies & Manufacturing**:
+  - Full 3D curve sketcher & surface-constrained 3D solver (#3470, PR #3547).
+  - Variable-pitch, tapered, barrel, and multi-start helices & twist-law sweeps (#3471, PR #3540).
+  - 3D parametric equation surfaces and medial-axis V-carve engraving (#3474, PR #3539).
+  - SubD bridge loops, live mirror symmetry, crease brush, and B-Rep face-to-SubD roundtrip (#3499, PR #3550).
+  - Exact B-Rep mold core/cavity/side-core tooling split (#3450, PR #3548).
+  - Streaming Part-21 STEP byte indexer & parallel solid import (#3472, PR #3549).
+  - Kinematic mechanical mate couplers (gear, rack-pinion, screw, belt, cam) and width/slot mates (#3444, PR #3538).
+  - Slicer-grade multi-body `.3mf` exporter and tessellation quality presets (#3482, PR #3537).
+
 ## [0.5.0] - 2026-12-13
 
 ### Highlights — Core B-Rep, Direct Editing, Figma Vector Network 2D Sketch & Kernel Architecture
