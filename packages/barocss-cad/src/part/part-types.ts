@@ -450,6 +450,7 @@ export type CadPartFeature = Base & (
    * not necessarily unit) across the plane normal·p = at — x + y = at for [1, 1, 0], a mitre.
    */
   | { readonly kind: 'split'; readonly target: string; readonly axis?: CadPartAxis; readonly normal?: CadPartPoint3; readonly at: CadPartDim; readonly outputSide?: 'both' | 'negative' | 'positive' }
+  | { readonly kind: 'carve-views'; readonly views: readonly string[]; readonly autoAlignCenters?: boolean; readonly extrusionMarginMM?: CadPartDim; readonly softFilletRadius?: CadPartDim }
   /**
    * The sketch's profile swept along a path through its centroid, from the sketch plane up +Z: straight
    * runs and bends of a radius (to the path) towards ±X or ±Y (as a pipe is bent), each from where the

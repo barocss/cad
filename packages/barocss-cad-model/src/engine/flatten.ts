@@ -353,6 +353,10 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.face ? { face: name(node.face) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
     };
+    case 'carve-views': return {
+      ...node,
+      views: node.views.map(v => v + k),
+    };
     case 'fit-mesh-section': return {
       ...node,
       target: ref(node.target),

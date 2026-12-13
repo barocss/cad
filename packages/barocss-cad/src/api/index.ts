@@ -61,3 +61,17 @@ export {
   type EdgeContinuitySample,
   type EdgeContinuityCheckResult,
 } from '../analysis/surface-diagnostics.js';
+export {
+  carveSolidFromViews,
+  projectedCurveFromViews,
+  type NamedViewPlane,
+  type SilhouetteViewPlane,
+  type SilhouetteViewInput,
+  type CarveViewsOptions,
+  type CarveSoftFilletReport,
+  type CarveViewsResult,
+  type ProjectedCurveViewInput,
+  type ProjectedCurveFromViewsOptions,
+  type ProjectedCurveBranch,
+  type ProjectedCurveFromViewsResult,
+} from '../features/silhouette-carve.js';
