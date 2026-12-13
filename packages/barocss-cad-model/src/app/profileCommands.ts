@@ -10,10 +10,10 @@ import type { BodyResult, VolumeEvaluation } from '../engine/evaluate';
 import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource } from '../doc/validateFaceEdits';
 import { featureLabel, offsetFaceEndLabel } from '../doc/labels';
 import { prefixDoc, withNode } from '../doc/graph';
-import type { BodyRef, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
+import type { BodyRef, LoopSegment, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
 import type { Vec3 } from '../engine/mesh';
 import { toLocal, toWorld } from '../sketch/plane';
-import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, twoGuideLoftSections } from './profiles';
+import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, sampleLoop, twoGuideLoftSections } from './profiles';
 import { resolveSelectionLoftSections } from './faceLoft';
 import { copyLoftGuide } from './loftGuides';
 import { ruledTurnCommand, smoothScrewCommand, smoothTurnCommand } from './ruledTurnCommand';
@@ -91,8 +91,16 @@ const OP_CHOICE_OPTIONS = [
 ] as const;
 const OP_FIELD: Field = { key: 'op', label: 'Operation', kind: 'choice', options: OP_CHOICE_OPTIONS };
 const OP_FIELDS_WITH_BASE: readonly Field[] = [OP_FIELD];
+const REVOLVE_OP_CHOICE_OPTIONS = [
+  ...OP_CHOICE_OPTIONS,
+  { value: 'intersect', label: 'Intersect with body' },
+] as const;
+const REVOLVE_OP_FIELDS_WITH_BASE: readonly Field[] = [
+  { key: 'op', label: 'Operation', kind: 'choice', options: REVOLVE_OP_CHOICE_OPTIONS },
+];
 const EMPTY_FIELDS: readonly Field[] = [];
 const opFields = (base: boolean): readonly Field[] => (base ? OP_FIELDS_WITH_BASE : EMPTY_FIELDS);
+const revolveOpFields = (base: boolean): readonly Field[] => (base ? REVOLVE_OP_FIELDS_WITH_BASE : EMPTY_FIELDS);
 const DIRECTION_OPTIONS = [
   { value: 'one-side', label: 'One side' },
   { value: 'symmetric', label: 'Symmetric' },
@@ -194,6 +202,9 @@ const OFFSET_FACE_BORE_WALL_NO = no('Pick the original outer wall of the radial 
 const OFFSET_FACE_SEMICYLINDER_NO = no('Pick an original axial cap or cylindrical wall of an Exact semicylinder.');
 const OFFSET_FACE_PAIR_NO = no('Pick the other original wall, or pair an original wall with the upper cap.');
 const REVOLVE_OPEN_SKETCH_NO = no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
+const REVOLVE_MULTI_SKETCH_NO = no('Select one finished sketch to revolve.');
+const REVOLVE_CURVED_FACE_NO = no('Pick a flat face: a curved one has no plane to revolve.');
+const REVOLVE_NO_PROFILE_NO = no('Pick a flat face or a finished sketch (in the viewport or the History).');
 const PIPE_OPEN_SKETCH_NO = no('This sketch is open: close the loop for a pipe cross-section, or use Thin extrude for open curves.');
 const LOFT_NEED_TWO_NO = no('Pick two or more solid flat faces or finished sketches (Shift-click).');
 const SWEEP_SUPPRESSED_PROFILE_NO = no('Choose a current finished sketch as the profile.');
@@ -702,18 +713,168 @@ function rotatePointAboutAxis(point: Vec3, centre: Vec3, axis: Vec3, deg: number
   ];
 }
 
+const CARDINAL_ANGLES = [0, Math.PI / 2, Math.PI, -Math.PI / 2] as const;
+
+/** Exact interior cardinal extrema points of an arc segment (excluding endpoints). */
+function arcInteriorExtrema(
+  seg: Extract<LoopSegment, { kind: 'arc' }>,
+  a: readonly [number, number],
+  b: readonly [number, number],
+): [number, number][] {
+  const cx = Number(seg.center[0]), cy = Number(seg.center[1]);
+  const r = Math.hypot(a[0] - cx, a[1] - cy);
+  if (!(r > 1e-12)) return [];
+  const a0 = Math.atan2(a[1] - cy, a[0] - cx);
+  let sweep = Math.atan2(b[1] - cy, b[0] - cx) - a0;
+  if (seg.direction === 'ccw') {
+    while (sweep <= 1e-12) sweep += 2 * Math.PI;
+  } else {
+    while (sweep >= -1e-12) sweep -= 2 * Math.PI;
+  }
+  const out: [number, number][] = [];
+  for (const ang of CARDINAL_ANGLES) {
+    let delta = ang - a0;
+    if (seg.direction === 'ccw') {
+      while (delta < 0) delta += 2 * Math.PI;
+      while (delta >= 2 * Math.PI) delta -= 2 * Math.PI;
+      if (delta > 1e-7 && delta < sweep - 1e-7) {
+        out.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+      }
+    } else {
+      while (delta > 0) delta -= 2 * Math.PI;
+      while (delta <= -2 * Math.PI) delta += 2 * Math.PI;
+      if (delta < -1e-7 && delta > sweep + 1e-7) {
+        out.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+      }
+    }
+  }
+  return out;
+}
+
+/** Check whether `coord === bound` is a clean straight hinge edge with zero single-vertex pinches or interior contacts. */
+function cleanAxialBoundary(
+  outer: readonly LoopSegment[],
+  holes: readonly (readonly LoopSegment[])[],
+  coord: 0 | 1,
+  bound: number,
+  tol: number,
+): number | null {
+  const n = outer.length;
+  if (n < 2) return null;
+  const starts: [number, number][] = outer.map(s => [Number(s.start[0]), Number(s.start[1])]);
+  const isAxial = new Array<boolean>(n).fill(false);
+  let axisValue: number | null = null;
+  for (let i = 0; i < n; i++) {
+    const seg = outer[i], a = starts[i], b = starts[(i + 1) % n];
+    if (
+      seg.kind === 'line'
+      && Math.abs(a[coord] - bound) <= tol
+      && Math.abs(b[coord] - bound) <= tol
+      && Math.hypot(b[0] - a[0], b[1] - a[1]) > tol
+    ) {
+      isAxial[i] = true;
+      if (axisValue === null) axisValue = a[coord];
+      else if (Math.abs(a[coord] - axisValue) > 1e-9 || Math.abs(b[coord] - axisValue) > 1e-9) return null;
+    }
+  }
+  if (axisValue === null) return null;
+  // Every vertex on the candidate axis must belong to an axial straight segment (prevents 360° point pinches).
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(starts[i][coord] - axisValue) <= tol && !isAxial[i] && !isAxial[(i + n - 1) % n]) {
+      return null;
+    }
+  }
+  // No non-axial curve interior may touch or cross the candidate axis.
+  for (let i = 0; i < n; i++) {
+    if (isAxial[i]) continue;
+    const seg = outer[i], a = starts[i], b = starts[(i + 1) % n];
+    if (seg.kind === 'arc') {
+      for (const pt of arcInteriorExtrema(seg, a, b)) {
+        if (Math.abs(pt[coord] - axisValue) <= tol) return null;
+      }
+    } else if (seg.kind === 'nurbs') {
+      const pts = sampleLoop([seg]);
+      for (let k = 1; k < pts.length; k++) {
+        if (Math.abs(pts[k][coord] - axisValue) <= tol) return null;
+      }
+    }
+  }
+  // No hole loop may touch the candidate axis.
+  for (const hole of holes) {
+    for (const pt of sampleLoop(hole)) {
+      if (Math.abs(pt[coord] - axisValue) <= tol) return null;
+    }
+  }
+  return axisValue || 0;
+}
+
+/**
+ * Compute a safe non-self-intersecting default Revolve axis for a freshly extracted planar face:
+ * prefers a clean straight outer boundary edge as a hinge (x = minX, x = maxX, y = minY, y = maxY),
+ * falling back strictly outside `minX` for curved/circular/pinched faces.
+ */
+function safeFaceRevolveAxis(
+  node: SketchNode,
+  params?: Readonly<Record<string, number>>,
+): { axis: 'x' | 'y'; axisOffset: number } {
+  try {
+    const outer = loopOf(node, params);
+    if (!outer.length) return { axis: 'y', axisOffset: 0 };
+    const pts = sampleLoop(outer);
+    const n = outer.length;
+    for (let i = 0; i < n; i++) {
+      const seg = outer[i];
+      if (seg.kind === 'arc') {
+        const a: [number, number] = [Number(seg.start[0]), Number(seg.start[1])];
+        const next = outer[(i + 1) % n];
+        const b: [number, number] = [Number(next.start[0]), Number(next.start[1])];
+        pts.push(...arcInteriorExtrema(seg, a, b));
+      }
+    }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      return { axis: 'y', axisOffset: 0 };
+    }
+    const holes = node.holes ?? [];
+    const tol = 1e-6;
+    const leftX = cleanAxialBoundary(outer, holes, 0, minX, tol);
+    if (leftX !== null) return { axis: 'y', axisOffset: leftX };
+    const rightX = cleanAxialBoundary(outer, holes, 0, maxX, tol);
+    if (rightX !== null) return { axis: 'y', axisOffset: rightX };
+    const bottomY = cleanAxialBoundary(outer, holes, 1, minY, tol);
+    if (bottomY !== null) return { axis: 'x', axisOffset: bottomY };
+    const topY = cleanAxialBoundary(outer, holes, 1, maxY, tol);
+    if (topY !== null) return { axis: 'x', axisOffset: topY };
+    const spanX = Math.max(maxX - minX, 1);
+    const pad = Math.max(1, Math.round(spanX * 0.25 * 10) / 10);
+    return { axis: 'y', axisOffset: Math.round((minX - pad) * 1e4) / 1e4 || 0 };
+  } catch {
+    return { axis: 'y', axisOffset: 0 };
+  }
+}
+
 export const revolveCommand: Command = {
   id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring symmetric two-sided',
-  hint: 'Turn a finished sketch about an axis (one side, symmetric, or two-sided): a sketch axis or a straight edge you click',
+  hint: 'Turn a flat face or a finished sketch about an axis (one side, symmetric, or two-sided): a sketch axis or a straight edge you click',
   available: ctx => {
-    const p = oneProfile(ctx);
-    if (!p) return needProfile(ctx);
-    if (p.node.profile === 'text') return NO_TEXT_SKETCH;
-    if (isOpenSketch(p.node)) return REVOLVE_OPEN_SKETCH_NO;
-    return ok;
+    const p = extrudeProfile(ctx);
+    if (p) {
+      if (p.node.profile === 'text') return NO_TEXT_SKETCH;
+      if (isOpenSketch(p.node)) return REVOLVE_OPEN_SKETCH_NO;
+      return ok;
+    }
+    if ((ctx.selection.sketches?.length ?? 0) > 1) return REVOLVE_MULTI_SKETCH_NO;
+    if (faceSketch(ctx) === null) return REVOLVE_CURVED_FACE_NO;
+    return REVOLVE_NO_PROFILE_NO;
   },
   fields: (ctx, v?: Values) => {
-    const p = oneProfile(ctx);
+    const p = extrudeProfile(ctx);
     const dir = String(v?.direction ?? 'one-side');
     const deg1 = Number(v?.deg ?? 360), deg2 = Number(v?.deg2 ?? 90);
     return [
@@ -737,10 +898,18 @@ export const revolveCommand: Command = {
         step: 15,
         when: vals => vals.direction === 'two-sided',
       },
-      ...opFields(!!(p && baseOf(ctx, p.node))),
+      ...revolveOpFields(!!(p && baseOf(ctx, p.node))),
     ];
   },
-  defaults: ctx => { const p = oneProfile(ctx); return { axis: 'y', axisOffset: 0, direction: 'one-side', deg: 360, deg2: 90, ...(p && baseOf(ctx, p.node) ? { op: 'new' } : {}) }; },
+  defaults: ctx => {
+    const p = extrudeProfile(ctx);
+    const hasBase = !!(p && baseOf(ctx, p.node));
+    if (p?.fresh) {
+      const safe = safeFaceRevolveAxis(p.node, ctx.doc.parameters);
+      return { axis: safe.axis, axisOffset: safe.axisOffset, direction: 'one-side', deg: 90, deg2: 90, ...(hasBase ? { op: 'join' } : {}) };
+    }
+    return { axis: 'y', axisOffset: 0, direction: 'one-side', deg: 360, deg2: 90, ...(hasBase ? { op: 'new' } : {}) };
+  },
   derive: (_ctx, v, changed) => {
     if (!changed.includes('direction')) return v;
     const dir = String(v.direction ?? 'one-side');
@@ -759,13 +928,14 @@ export const revolveCommand: Command = {
     return v;
   },
   steps: (ctx, v) => {
-    const p = oneProfile(ctx);
-    return [{ label: 'Profile', text: p ? `Sketch ${p.index + 1}` : 'pick a finished sketch', done: !!p },
+    const p = extrudeProfile(ctx);
+    const profileText = p?.fresh ? 'the picked face' : p ? `Sketch ${p.index + 1}` : 'pick a flat face or a finished sketch';
+    return [{ label: 'Profile', text: profileText, done: !!p },
       { label: 'Axis', text: v.axis === 'edge' ? `edge ${String(v.edgeName ?? '')} · ${v.sourceFeature ? 'linked' : 'fixed'}` : `sketch ${String(v.axis).toUpperCase()} — or click a straight edge in the sketch plane`, done: true }];
   },
   // A straight edge in the sketch's plane becomes the axis.
   onPick: (ctx, v, hit) => {
-    const p = oneProfile(ctx); if (!p || !hit.edge) return null;
+    const p = extrudeProfile(ctx); if (!p || !hit.edge) return null;
     const e = ctx.bodies[hit.edge.body]?.mesh.edges[hit.edge.edge]; if (!e) return null;
     if (!e.straight) return { error: 'Pick a straight edge for the axis.' };
     const plane = planeOf(p.node), off = (q: readonly number[]) => (q[0] - plane.origin[0]) * plane.normal[0] + (q[1] - plane.origin[1]) * plane.normal[1] + (q[2] - plane.origin[2]) * plane.normal[2];
@@ -773,16 +943,17 @@ export const revolveCommand: Command = {
     const a = toLocal(plane, [...e.a] as [number, number, number]), b = toLocal(plane, [...e.b] as [number, number, number]), r = (x: number) => Math.round(x * 1e6) / 1e6;
     const next: Values = { ...v, axis: 'edge', ox: r(a[0]), oy: r(a[1]), dx: r(b[0] - a[0]), dy: r(b[1] - a[1]), edgeName: e.names[0] ?? '' };
     const source = ctx.bodies[hit.edge.body].ref;
+    const docForLink = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
     const link = e.nativeLine && e.names.length === 1 && source?.side === 'solid'
-      ? revolveAxisReference(ctx.doc, source.node, p.index, e.names[0]) : undefined;
+      ? revolveAxisReference(docForLink, source.node, p.index, e.names[0]) : undefined;
     delete next.sourceFeature;
-    if (link && (a[0] === b[0] || a[1] === b[1]) && [e.a, e.b].every(p => Math.abs(off(p)) <= CadNumericPolicy.linearTolerance)) {
+    if (link && (a[0] === b[0] || a[1] === b[1]) && [e.a, e.b].every(pt => Math.abs(off(pt)) <= CadNumericPolicy.linearTolerance)) {
       Object.assign(next, { sourceFeature: link.sourceFeature, ox: a[0], oy: a[1], dx: b[0] - a[0], dy: b[1] - a[1] });
     }
     return next;
   },
   build: (ctx, v) => {
-    const p = oneProfile(ctx)!, ax = revolveAxis(v);
+    const p = extrudeProfile(ctx)!, ax = revolveAxis(v);
     const hasOffset = v.axis !== 'edge' && (ax.o[0] !== 0 || ax.o[1] !== 0);
     const dir = v.direction === 'symmetric' || v.direction === 'two-sided' ? v.direction : undefined;
     const deg = Number(v.deg), deg2 = Number(v.deg2 ?? 0);
@@ -794,19 +965,20 @@ export const revolveCommand: Command = {
       : dir === 'two-sided'
         ? { direction: 'two-sided' as const, angle2: deg2 }
         : {};
+    const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
     const node: ModelNode = v.axis === 'edge'
       ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
       : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
     if (node.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
-      const link = pickedRevolveAxisReference(ctx.doc, p.index, v);
+      const link = pickedRevolveAxisReference(doc, p.index, v);
       if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
       node.axisRef = link;
     }
-    return combine(withNode(ctx.doc, node), baseOf(ctx, p.node)?.ref ?? null, v.op);
+    return combine(withNode(doc, node), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },
   // The angle: an arc about the axis, from the profile's middle; plus an offset handle when using Sketch X/Y.
   handles: (ctx, v) => {
-    const p = oneProfile(ctx); if (!p) return [];
+    const p = extrudeProfile(ctx); if (!p) return [];
     const plane = planeOf(p.node), ax = revolveAxis(v);
     let m: [number, number]; try { m = profileMiddle(p.node, ctx.doc.parameters); } catch { return []; }
     const t = (m[0] - ax.o[0]) * ax.d[0] + (m[1] - ax.o[1]) * ax.d[1], foot: [number, number] = [ax.o[0] + ax.d[0] * t, ax.o[1] + ax.d[1] * t];
