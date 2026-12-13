@@ -600,7 +600,10 @@ export { analyticPlane, analyticCylinder, analyticCone, analyticSphere, analytic
 export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, attachSketchSegmentLineage, LINEAGE_PART_FEATURE_KINDS, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage, captureEntitySignature, resolveEntityV3, compactLineageTable, buildMergeAliasTable, resolveFaceAlias, resolveEdgeAlias, resolveMergedEntityAlias, formatSplitQualifiedFaceId, qualifySplitFaceNeighborhoods, disambiguateSplitByNeighborhood } from './brep/brep-lineage.js';
 export type { BrepFaceSignature, BrepEdgeSignature, BrepVertexSignature, BrepEntitySignature, TnpV3Candidate, TnpV3Resolution, TnpV3ResolveOptions, BrepMergeAliasTable, SplitFaceNeighborhood, SplitNeighborhoodDisambiguation } from './brep/brep-lineage.js';
 export {
+  TOPOKEY_V2_HEAL_DEFAULTS,
+  areCoaxialSeamTwins,
   captureSemanticEntitySignature,
+  healSemanticSignatureAgainstCandidates,
   healBrokenSemanticReference,
   healBrokenSemanticReferencesBatch,
   type SemanticTnpEntityKind,

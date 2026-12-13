@@ -22,8 +22,8 @@ import type { Signature, Vec3 } from '../doc/refTypes';
 import type { BodyResult } from './evaluate';
 import { dist as dist3 } from './vec3';
 
-/** Cosine of the largest angle between directions taken as the same (1°). */
-const SAME_DIRECTION = Math.cos(Math.PI / 180);
+/** Cosine of the largest angle between directions taken as compatible across L1 lineage (15°, survives deliberate side-wall drafts/tapers, #3576). */
+const LINEAGE_SAME_DIRECTION = Math.cos((15 * Math.PI) / 180);
 
 export type SignatureMatcher = (old: Signature, candidates: ReadonlyMap<string, Signature>, edge: boolean) => string | string[];
 
@@ -89,7 +89,7 @@ function compatibleLineageGeometry(old: Signature, now: Signature, edge: boolean
   if (old.kind !== now.kind) return false;
   if (!old.dir || !now.dir) return !old.dir && !now.dir;
   const c = old.dir[0] * now.dir[0] + old.dir[1] * now.dir[1] + old.dir[2] * now.dir[2];
-  return (edge ? Math.abs(c) : c) >= SAME_DIRECTION;
+  return (edge ? Math.abs(c) : c) >= LINEAGE_SAME_DIRECTION;
 }
 
 function collectLiveTargets(

@@ -8,6 +8,15 @@
 // (within 1°), the nearest (centroid, midpoint), when it is clearly the nearest (the next is at least twice as
 // far, measured against the body's size). A substitution is kept on the node (`rematched`, new name → old) until
 // confirmed; none, or several as near, refuses the edit with the candidates.
+import {
+  healSemanticSignatureAgainstCandidates,
+  TOPOKEY_V2_HEAL_DEFAULTS,
+  type KernelDiagnostic,
+  type Point,
+  type SemanticEntityInvariantSignature,
+  type SemanticTnpHealOptions,
+  type SemanticTnpHealReceipt,
+} from '@barocss/cad';
 import { bodyKeyFor, featureId, nodeIndexOf } from '../doc/ids';
 import { prefixDoc } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
@@ -20,8 +29,27 @@ import { hasUntaggedSketchSegmentCountChange, resolveRematchViaLineage, toStored
 
 export interface Rematch { node: number; from: string; to: string }
 
+/** Structured TNP healing / review receipt emitted by live `rematchNames` for Studio 1-click review (#3576). */
+export interface TnpRematchReviewItem {
+  readonly node: number;
+  readonly kind: 'face' | 'edge';
+  readonly originalRef: string;
+  readonly status: 'auto-healed' | 'needs-review' | 'unrecoverable';
+  readonly resolvedRef: string | null;
+  readonly layer: 'L1-lineage' | 'L2-semantic-tnp' | 'L3-topokey-v2' | 'legacy-sig';
+  readonly confidence: number;
+  readonly margin: number;
+  readonly candidates: readonly string[];
+  readonly reason: string;
+  readonly diagnostic?: KernelDiagnostic;
+}
+
 /** Cosine of the largest angle between directions taken as the same (1°). */
 export const SAME_DIRECTION = Math.cos(Math.PI / 180);
+/** Maximum angular tilt (degrees) accepted by TopoKey v2 semantic rematch (15°, #3576). */
+export const TOPOKEY_V2_MAX_TILT_DEG = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
+/** Cosine of TopoKey v2 maximum compatible tilt (15°). */
+export const TOPOKEY_V2_SAME_DIRECTION = Math.cos((TOPOKEY_V2_MAX_TILT_DEG * Math.PI) / 180);
 /** How much nearer the chosen match must be than the next (as near as half the next, or nearer). */
 export const CLEARLY_NEARER = 2;
 
@@ -107,12 +135,256 @@ function sameNames(a: Map<string, Signature>, b: Map<string, Signature>, edge: b
   return true;
 }
 
+function normToBox(p: readonly [number, number, number], min: Vec3, max: Vec3): Point {
+  const dx = Math.max(max[0] - min[0], 1e-6);
+  const dy = Math.max(max[1] - min[1], 1e-6);
+  const dz = Math.max(max[2] - min[2], 1e-6);
+  return [(p[0] - min[0]) / dx, (p[1] - min[1]) / dy, (p[2] - min[2]) / dz];
+}
+
+function unitVec3(v: readonly [number, number, number]): Point | undefined {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  if (!Number.isFinite(l) || l <= 1e-12) return undefined;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+/**
+ * Extracts `SemanticEntityInvariantSignature` entries from a `BodyResult`'s display mesh
+ * (normalized BBox centroid, exact plane/cylinder axis & origin, radius, outward orientation,
+ * and incident face neighbor kinds/normals) for TopoKey v2 semantic matching (#3576).
+ */
+export function buildTopoKeyV2Signatures(
+  body: BodyResult,
+  edge: boolean,
+  nativeFaces: boolean | 'plane' | 'individual' = false,
+): { readonly byName: Map<string, SemanticEntityInvariantSignature>; readonly all: SemanticEntityInvariantSignature[]; readonly scaleMM: number } {
+  const { min, max } = body.mesh.bounds;
+  const diag = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+  const scaleMM = Math.max(diag * 0.25, 1.0);
+  const byName = new Map<string, SemanticEntityInvariantSignature>();
+  const all: SemanticEntityInvariantSignature[] = [];
+
+  if (!edge) {
+    const faceAdj = new Map<number, Set<number>>();
+    for (let i = 0; i < body.mesh.edges.length; i++) {
+      const [fa, fb] = body.mesh.edges[i].faces;
+      if (fa < 0 || fb < 0 || fa === fb) continue;
+      let sa = faceAdj.get(fa);
+      if (!sa) { sa = new Set<number>(); faceAdj.set(fa, sa); }
+      sa.add(fb);
+      let sb = faceAdj.get(fb);
+      if (!sb) { sb = new Set<number>(); faceAdj.set(fb, sb); }
+      sb.add(fa);
+    }
+
+    const faceKindOf = (f: BodyResult['mesh']['faces'][number]): string => {
+      if (f.exact) return f.exact.kind;
+      if (f.kind === 'plane') return 'plane';
+      if (f.radius !== undefined) return 'cylinder';
+      return f.facet ? 'facet' : 'curved';
+    };
+
+    const faceDirOf = (f: BodyResult['mesh']['faces'][number]): Point | undefined => {
+      if (f.exact?.kind === 'plane') return unitVec3(f.exact.n);
+      if (f.exact?.kind === 'cylinder') return unitVec3(f.exact.a);
+      if (f.kind === 'plane') return unitVec3(f.normal);
+      if (f.revolutionAxis) return unitVec3(f.revolutionAxis.a);
+      if (f.rulingAxis) return unitVec3(f.rulingAxis);
+      return undefined;
+    };
+
+    for (let fi = 0; fi < body.mesh.faces.length; fi++) {
+      const f = body.mesh.faces[fi];
+      const adj = faceAdj.get(fi);
+      const neighborKinds: string[] = [];
+      const neighborNormals: Point[] = [];
+      const adjacentEntityIds: string[] = [];
+      if (adj) {
+        for (const nIdx of adj) {
+          const nf = body.mesh.faces[nIdx];
+          if (!nf) continue;
+          neighborKinds.push(faceKindOf(nf));
+          const nd = faceDirOf(nf);
+          if (nd) neighborNormals.push(nd);
+          adjacentEntityIds.push(nf.name || nf.id);
+        }
+      }
+      neighborKinds.sort();
+
+      if (nativeFaces === 'plane') {
+        if (f.nativePlaneName && f.exact?.kind === 'plane') {
+          const centroid: Point = [f.centroid[0], f.centroid[1], f.centroid[2]];
+          const sig: SemanticEntityInvariantSignature = {
+            kind: 'face',
+            entityId: f.nativePlaneName,
+            entityName: f.nativePlaneName,
+            centroid,
+            relativeCentroid: normToBox(centroid, min, max),
+            normalOrAxis: unitVec3(f.exact.n),
+            surfaceKind: 'plane',
+            areaOrLengthMM: f.area,
+            neighborKinds,
+            neighborNormals,
+            adjacentEntityIds,
+          };
+          byName.set(f.nativePlaneName, sig);
+          all.push(sig);
+        }
+        continue;
+      }
+
+      if (nativeFaces && f.nativeFaces?.length) {
+        for (const member of f.nativeFaces) {
+          const centroid: Point = [member.centroid[0], member.centroid[1], member.centroid[2]];
+          const surfaceKind = member.kind === 'plane' ? 'plane' : (member.radius !== undefined || f.exact?.kind === 'cylinder' ? 'cylinder' : 'curved');
+          let axisOrigin: Point | undefined;
+          let normalOrAxis = member.kind === 'plane' ? unitVec3(member.normal) : faceDirOf(f);
+          if (f.exact?.kind === 'cylinder') {
+            const ax = unitVec3(f.exact.a);
+            if (ax) {
+              normalOrAxis = ax;
+              const t = (centroid[0] - f.exact.c[0]) * ax[0] + (centroid[1] - f.exact.c[1]) * ax[1] + (centroid[2] - f.exact.c[2]) * ax[2];
+              axisOrigin = [f.exact.c[0] + ax[0] * t, f.exact.c[1] + ax[1] * t, f.exact.c[2] + ax[2] * t];
+            }
+          }
+          const sig: SemanticEntityInvariantSignature = {
+            kind: 'face',
+            entityId: member.name,
+            entityName: member.name,
+            centroid,
+            relativeCentroid: normToBox(centroid, min, max),
+            normalOrAxis,
+            ...(axisOrigin ? { axisOrigin, relativeAxisOrigin: normToBox(axisOrigin, min, max) } : {}),
+            surfaceKind,
+            areaOrLengthMM: member.area,
+            ...(member.radius !== undefined ? { radiusMM: member.radius } : f.exact?.kind === 'cylinder' ? { radiusMM: f.exact.r } : {}),
+            ...(f.exact?.kind === 'cylinder' && f.exact.out !== undefined ? { outward: f.exact.out } : {}),
+            neighborKinds,
+            neighborNormals,
+            adjacentEntityIds,
+          };
+          byName.set(member.name, sig);
+          all.push(sig);
+        }
+      }
+      if (nativeFaces === 'individual' && (f.nativeFaces?.length || f.name.includes('+'))) continue;
+
+      const names = f.name.split('+').filter(Boolean);
+      const primaryName = names[0] ?? f.id;
+      const centroid: Point = [f.centroid[0], f.centroid[1], f.centroid[2]];
+      const surfaceKind = faceKindOf(f);
+      const normalOrAxis = faceDirOf(f);
+      let axisOrigin: Point | undefined;
+      if (f.exact?.kind === 'cylinder' && normalOrAxis) {
+        const t = (centroid[0] - f.exact.c[0]) * normalOrAxis[0] + (centroid[1] - f.exact.c[1]) * normalOrAxis[1] + (centroid[2] - f.exact.c[2]) * normalOrAxis[2];
+        axisOrigin = [f.exact.c[0] + normalOrAxis[0] * t, f.exact.c[1] + normalOrAxis[1] * t, f.exact.c[2] + normalOrAxis[2] * t];
+      }
+      const sig: SemanticEntityInvariantSignature = {
+        kind: 'face',
+        entityId: primaryName,
+        entityName: primaryName,
+        centroid,
+        relativeCentroid: normToBox(centroid, min, max),
+        normalOrAxis,
+        ...(axisOrigin ? { axisOrigin, relativeAxisOrigin: normToBox(axisOrigin, min, max) } : {}),
+        surfaceKind,
+        areaOrLengthMM: f.area,
+        ...(f.radius !== undefined ? { radiusMM: f.radius } : f.exact?.kind === 'cylinder' ? { radiusMM: f.exact.r } : {}),
+        ...(f.exact?.kind === 'cylinder' && f.exact.out !== undefined ? { outward: f.exact.out } : {}),
+        neighborKinds,
+        neighborNormals,
+        adjacentEntityIds,
+      };
+      all.push(sig);
+      for (const n of names) byName.set(n, sig);
+    }
+    return { byName, all, scaleMM };
+  }
+
+  for (let ei = 0; ei < body.mesh.edges.length; ei++) {
+    const e = body.mesh.edges[ei];
+    if (!e.names.length) continue;
+    const primaryName = [...e.names].sort()[0];
+    const mid: Point = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2];
+    const d: Vec3 = [e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]];
+    const lengthMM = typeof e.nativeLength === 'number' && e.nativeLength > 0 ? e.nativeLength : Math.hypot(d[0], d[1], d[2]);
+    const chordDir = e.straight ? unitVec3(d) : undefined;
+    const neighborKinds: string[] = [];
+    const neighborNormals: Point[] = [];
+    const adjacentEntityIds: string[] = [];
+    for (const fi of e.faces) {
+      if (fi < 0) continue;
+      const nf = body.mesh.faces[fi];
+      if (!nf) continue;
+      neighborKinds.push(nf.exact ? nf.exact.kind : nf.kind === 'plane' ? 'plane' : nf.radius !== undefined ? 'cylinder' : 'curved');
+      const nd = nf.exact?.kind === 'plane' ? unitVec3(nf.exact.n) : nf.exact?.kind === 'cylinder' ? unitVec3(nf.exact.a) : nf.kind === 'plane' ? unitVec3(nf.normal) : undefined;
+      if (nd) neighborNormals.push(nd);
+      adjacentEntityIds.push(nf.name || nf.id);
+    }
+    neighborKinds.sort();
+    const sig: SemanticEntityInvariantSignature = {
+      kind: 'edge',
+      entityId: primaryName,
+      entityName: primaryName,
+      centroid: mid,
+      relativeCentroid: normToBox(mid, min, max),
+      normalOrAxis: chordDir,
+      surfaceKind: e.straight ? 'line' : 'curve',
+      areaOrLengthMM: lengthMM,
+      ...(e.nativeCircle?.radius !== undefined ? { radiusMM: e.nativeCircle.radius } : {}),
+      neighborKinds,
+      neighborNormals,
+      adjacentEntityIds,
+    };
+    all.push(sig);
+    for (const n of e.names) byName.set(n, sig);
+  }
+  return { byName, all, scaleMM };
+}
+
+/**
+ * Runs TopoKey v2 semantic matching (L2 Calibrated Semantic-TNP + L3 Relative BBox + Coaxial Seam Equivalence
+ * + 15° tilt window) directly on `BodyResult` display meshes without name-collision bias (#3576).
+ */
+export function resolveTopoKeyV2OnBodies(
+  before: BodyResult,
+  after: BodyResult,
+  name: string,
+  edge: boolean,
+  nativeFaces: boolean | 'plane' | 'individual' = false,
+  options: SemanticTnpHealOptions = {},
+): SemanticTnpHealReceipt | null {
+  const beforeTable = buildTopoKeyV2Signatures(before, edge, nativeFaces);
+  const expected = beforeTable.byName.get(name);
+  if (!expected) return null;
+  const afterTable = buildTopoKeyV2Signatures(after, edge, nativeFaces);
+  // Strip entityId/entityName so positional name collisions (e.g. renumbered side0..sideN) never bypass geometric scoring.
+  const querySig: SemanticEntityInvariantSignature = {
+    ...expected,
+    entityId: '__topokey_v2_query__',
+    entityName: undefined,
+  };
+  return healSemanticSignatureAgainstCandidates(querySig, afterTable.all, {
+    autoAcceptConfidence: TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence,
+    reviewConfidence: TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence,
+    minMargin: TOPOKEY_V2_HEAL_DEFAULTS.minMargin,
+    maxTiltDeg: TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg,
+    coaxialSeamEquivalence: TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence,
+    scaleMM: afterTable.scaleMM,
+    ...options,
+  });
+}
+
 /**
  * `next` (an edit of `prev`) with its stored names re-matched where the edit renumbered their faces, the
  * substitutions made, or why it cannot be told. `evaluate` evaluates a document (a prefix: the named feature's
  * parent body as it stands, before and after the edit).
  */
-export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (doc: StudioDoc) => Promise<EvalResult | null>): Promise<{ doc: StudioDoc; changes: Rematch[] } | { error: string }> {
+export async function rematchNames(
+  prev: StudioDoc,
+  next: StudioDoc,
+  evaluate: (doc: StudioDoc) => Promise<EvalResult | null>,
+): Promise<{ doc: StudioDoc; changes: Rematch[]; tnpReviewQueue?: TnpRematchReviewItem[] } | { error: string; tnpReviewQueue?: TnpRematchReviewItem[] }> {
   // From the first node the edit changed on: names before it cannot have moved.
   // When parameters changed, every downstream feature could have resized so scan from node 0.
   let first = 0;
@@ -120,6 +392,7 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
     while (first < next.nodes.length && first < prev.nodes.length && JSON.stringify(next.nodes[first]) === JSON.stringify(prev.nodes[first])) first++;
   }
   const changes: Rematch[] = [], nodes = [...next.nodes];
+  const tnpReviewQueue: TnpRematchReviewItem[] = [];
   let anyUpdated = false;
   const checkSplitShellFace = splitShellFaceChecker();
   for (let k = first; k < nodes.length; k++) {
@@ -176,7 +449,7 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
     let listChanged = false;
     let sigsChanged = false;
     let rematchedChanged = false;
-    const resolveOneName = (name: string): { resolved: string } | { error: string } => {
+    const resolveOneName = (name: string): { resolved: string } | { error: string; tnpReviewQueue?: TnpRematchReviewItem[] } => {
       const authored = rematched[name] ?? name;
       const splitOpening = checkSplitShellFace(next, node, authored);
       if (splitOpening !== undefined) {
@@ -251,12 +524,80 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         return { resolved: name };
       }
       if (!sig) return { resolved: name };
-      // Fallback: geometric signature matching (`CLEARLY_NEARER = 2`).
-      const m = matchSignature(sig, now, what.edge);
+      // Fallback: legacy geometric signature matching (`CLEARLY_NEARER = 2`), escalated to
+      // TopoKey v2 (L2 Calibrated Semantic-TNP #3462 + L3 Relative BBox + Coaxial Seam Equivalence + 15° tilt)
+      // when rigid 1°/radius/absolute-distance matching returns empty or ambiguous.
+      const legacyMatch = matchSignature(sig, now, what.edge);
+      let m: string | string[] = legacyMatch;
+      let topoReceipt: SemanticTnpHealReceipt | null = null;
+      if (typeof legacyMatch !== 'string') {
+        // When legacy matching already found 2+ equally-near alike candidates right on top of the
+        // original location (not shifted by a large resize/translation and not coaxial seam-split
+        // cylinders), preserve the genuine ambiguity refusal and emit a `needs-review` receipt.
+        const diag = Math.hypot(
+          after.mesh.bounds.max[0] - after.mesh.bounds.min[0],
+          after.mesh.bounds.max[1] - after.mesh.bounds.min[1],
+          after.mesh.bounds.max[2] - after.mesh.bounds.min[2],
+        );
+        const minLegacyDist = legacyMatch.length
+          ? Math.min(...legacyMatch.map(cname => {
+            const cs = now.get(cname);
+            return cs ? Math.hypot(cs.at[0] - sig.at[0], cs.at[1] - sig.at[1], cs.at[2] - sig.at[2]) : Infinity;
+          }))
+          : Infinity;
+        const tightLocalAmbiguity = legacyMatch.length >= 2 && sig.kind === 'plane' && minLegacyDist <= Math.max(0.05, diag * 1e-2);
+        topoReceipt = resolveTopoKeyV2OnBodies(before, after, name, what.edge, nativeFaces);
+        if (
+          !tightLocalAmbiguity
+          && topoReceipt
+          && (topoReceipt.status === 'auto-healed' || topoReceipt.status === 'exact-match')
+          && topoReceipt.reboundEntityName
+          && now.has(topoReceipt.reboundEntityName)
+        ) {
+          m = topoReceipt.reboundEntityName;
+          tnpReviewQueue.push({
+            node: k,
+            kind: what.edge ? 'edge' : 'face',
+            originalRef: name,
+            status: 'auto-healed',
+            resolvedRef: m,
+            layer: 'L2-semantic-tnp',
+            confidence: topoReceipt.confidence,
+            margin: topoReceipt.margin,
+            candidates: topoReceipt.topCandidates.map(c => c.entityName ?? c.entityId),
+            reason: topoReceipt.diagnostic.recoveryHint ?? `Auto-healed ${name} to ${m}`,
+            diagnostic: topoReceipt.diagnostic,
+          });
+        } else if (topoReceipt) {
+          const candNames = legacyMatch.length
+            ? legacyMatch
+            : topoReceipt.topCandidates.map(c => c.entityName ?? c.entityId);
+          tnpReviewQueue.push({
+            node: k,
+            kind: what.edge ? 'edge' : 'face',
+            originalRef: name,
+            status: tightLocalAmbiguity || topoReceipt.status === 'needs-review' ? 'needs-review' : 'unrecoverable',
+            resolvedRef: topoReceipt.reboundEntityName,
+            layer: 'L3-topokey-v2',
+            confidence: topoReceipt.confidence,
+            margin: tightLocalAmbiguity ? 0 : topoReceipt.margin,
+            candidates: candNames,
+            reason: topoReceipt.diagnostic.recoveryHint ?? `Needs review for ${name}`,
+            diagnostic: topoReceipt.diagnostic,
+          });
+        }
+      }
       if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
       if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
         return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
-      if (typeof m !== 'string') return { error: m.length ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.` : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).` };
+      if (typeof m !== 'string') {
+        return {
+          error: m.length
+            ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.`
+            : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).`,
+          ...(tnpReviewQueue.length ? { tnpReviewQueue } : {}),
+        };
+      }
       if (m !== name) {
         changes.push({ node: k, from: name, to: m });
         rematched[m] = rematched[name] ?? name;
@@ -306,5 +647,9 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
       anyUpdated = true;
     }
   }
-  return { doc: anyUpdated ? prefixDoc({ ...next, nodes }, nodes.length) : next, changes };
+  return {
+    doc: anyUpdated ? prefixDoc({ ...next, nodes }, nodes.length) : next,
+    changes,
+    ...(tnpReviewQueue.length ? { tnpReviewQueue } : {}),
+  };
 }

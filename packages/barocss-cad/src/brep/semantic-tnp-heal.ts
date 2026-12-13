@@ -20,6 +20,10 @@ export interface SemanticEntityInvariantSignature {
   readonly centroid: Point;
   readonly relativeCentroid: Point;
   readonly normalOrAxis?: Point;
+  /** Exact axis-line center point for analytic revolved surfaces (cylinder/cone/torus) used for coaxial seam-split equivalence. */
+  readonly axisOrigin?: Point;
+  /** Normalized axis-line center in body bounding box `[0, 1]^3` for resize/translation invariance on seam-split cylinders. */
+  readonly relativeAxisOrigin?: Point;
   readonly surfaceKind: string;
   readonly areaOrLengthMM: number;
   readonly radiusMM?: number;
@@ -52,7 +56,20 @@ export interface SemanticTnpHealOptions {
   readonly minMargin?: number;
   readonly maxCandidates?: number;
   readonly scaleMM?: number;
+  /** Maximum angular tilt (degrees) treated as compatible orientation (default: 15°). */
+  readonly maxTiltDeg?: number;
+  /** Treat coaxial seam-split half-cylinders as one equivalence class when computing candidate margin (default: true). */
+  readonly coaxialSeamEquivalence?: boolean;
 }
+
+/** Calibrated TopoKey v2 semantic TNP healing thresholds (#3576). */
+export const TOPOKEY_V2_HEAL_DEFAULTS = Object.freeze({
+  autoAcceptConfidence: 0.72,
+  reviewConfidence: 0.50,
+  minMargin: 0.04,
+  maxTiltDeg: 15,
+  coaxialSeamEquivalence: true,
+});
 
 export interface SemanticTnpHealReceipt {
   readonly originalRef: string;
@@ -269,12 +286,59 @@ function descriptorOutward(desc: AnalyticSurfaceDescriptor | null | undefined): 
   return desc.outward;
 }
 
+function descriptorAxisOrigin(
+  desc: AnalyticSurfaceDescriptor | null | undefined,
+  centroid: Point,
+): Point | undefined {
+  if (!desc) return undefined;
+  if (desc.kind === 'cylinder' || desc.kind === 'cone' || desc.kind === 'torus') {
+    const ax = safeUnitPoint(desc.axis);
+    if (!ax) return undefined;
+    const baseOrigin = desc.kind === 'torus' ? desc.center : desc.origin;
+    const t = dot(sub(centroid, baseOrigin), ax);
+    return [
+      baseOrigin[0] + ax[0] * t,
+      baseOrigin[1] + ax[1] * t,
+      baseOrigin[2] + ax[2] * t,
+    ];
+  }
+  return undefined;
+}
+
+/**
+ * Returns true when two cylindrical face signatures belong to coaxial seam-split halves of the
+ * same physical bore/boss (same axis line, radius, outward orientation, and overlapping axial span).
+ */
+export function areCoaxialSeamTwins(
+  a: SemanticEntityInvariantSignature,
+  b: SemanticEntityInvariantSignature,
+  scaleMM: number,
+  maxTiltDeg: number = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg,
+): boolean {
+  if (a.kind !== 'face' || b.kind !== 'face') return false;
+  if (a.surfaceKind !== 'cylinder' || b.surfaceKind !== 'cylinder') return false;
+  if (a.outward !== undefined && b.outward !== undefined && a.outward !== b.outward) return false;
+  if (!a.normalOrAxis || !b.normalOrAxis || !a.axisOrigin || !b.axisOrigin) return false;
+  if (a.radiusMM === undefined || b.radiusMM === undefined) return false;
+  const rTol = 1e-3 * Math.max(1, a.radiusMM, b.radiusMM);
+  if (Math.abs(a.radiusMM - b.radiusMM) > rTol) return false;
+  const cosLimit = Math.cos((Math.max(1, maxTiltDeg) * Math.PI) / 180);
+  if (Math.abs(dot(a.normalOrAxis, b.normalOrAxis)) < cosLimit) return false;
+  const delta = sub(b.axisOrigin, a.axisOrigin);
+  const axial = dot(delta, a.normalOrAxis);
+  const perpSq = Math.max(0, dot(delta, delta) - axial * axial);
+  if (Math.sqrt(perpSq) > rTol) return false;
+  return Math.abs(axial) <= Math.max(scaleMM * 0.5, 1e-2);
+}
+
 function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
   const desc = analyticOfFace(face);
   const { centroid, areaMM2 } = estimateFaceAreaAndCentroid(face, index);
   const relativeCentroid = normalizePointToBox(centroid, index.min, index.max);
   const surfaceKind = desc ? desc.kind : (face.surface.kind === 'facets' ? 'facet' : 'nurbs');
   const normalOrAxis = descriptorNormalOrAxis(desc);
+  const axisOrigin = descriptorAxisOrigin(desc, centroid);
+  const relativeAxisOrigin = axisOrigin ? normalizePointToBox(axisOrigin, index.min, index.max) : undefined;
   const radiusMM = descriptorRadius(desc);
   const outward = descriptorOutward(desc);
 
@@ -298,6 +362,8 @@ function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex)
     centroid,
     relativeCentroid,
     normalOrAxis,
+    ...(axisOrigin ? { axisOrigin } : {}),
+    ...(relativeAxisOrigin ? { relativeAxisOrigin } : {}),
     surfaceKind,
     areaOrLengthMM: areaMM2,
     radiusMM,
@@ -418,20 +484,42 @@ function scoreSemanticCandidate(
   expected: SemanticEntityInvariantSignature,
   candidate: SemanticEntityInvariantSignature,
   scaleMM: number,
+  maxTiltDeg: number = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg,
 ): SemanticTnpRebindCandidate {
-  const centroidDistanceMM = dist(expected.centroid, candidate.centroid);
+  const useAxisCenter =
+    expected.kind === 'face'
+    && candidate.kind === 'face'
+    && expected.axisOrigin !== undefined
+    && candidate.axisOrigin !== undefined;
+  const expPt = useAxisCenter ? expected.axisOrigin! : expected.centroid;
+  const candPt = useAxisCenter ? candidate.axisOrigin! : candidate.centroid;
+  const expRel = useAxisCenter && expected.relativeAxisOrigin ? expected.relativeAxisOrigin : expected.relativeCentroid;
+  const candRel = useAxisCenter && candidate.relativeAxisOrigin ? candidate.relativeAxisOrigin : candidate.relativeCentroid;
+
+  const centroidDistanceMM = dist(expPt, candPt);
   const metricProx = Math.exp(-centroidDistanceMM / Math.max(scaleMM, 1e-3));
-  const relDist = dist(expected.relativeCentroid, candidate.relativeCentroid);
+  const relDist = dist(expRel, candRel);
   const relProx = Math.exp(-relDist * 3.0);
-  const centroidProximity = 0.55 * relProx + 0.45 * metricProx;
+  // Calibrated relative-BBox weighting (#3576): survives uniform resize, non-uniform stretch, and large translation shifts.
+  const centroidProximity = 0.80 * relProx + 0.20 * metricProx;
 
   let normalAxisAlignment = 0.5;
   if (expected.normalOrAxis && candidate.normalOrAxis) {
-    const d = dot(expected.normalOrAxis, candidate.normalOrAxis);
+    const rawDot = dot(expected.normalOrAxis, candidate.normalOrAxis);
     // Planes carry signed outward normals; edges & cylinder axes are orientation-invariant on sign.
-    normalAxisAlignment = expected.kind === 'face' && expected.surfaceKind === 'plane'
-      ? clamp01(0.5 * (d + 1))
-      : clamp01(Math.abs(d));
+    const signedAlign = expected.kind === 'face' && expected.surfaceKind === 'plane'
+      ? Math.max(-1, Math.min(1, rawDot))
+      : Math.min(1, Math.abs(rawDot));
+    const angleDeg = (Math.acos(signedAlign) * 180) / Math.PI;
+    const tiltLimit = Math.max(1, maxTiltDeg);
+    if (angleDeg <= tiltLimit) {
+      normalAxisAlignment = 0.90 + 0.10 * (1 - angleDeg / tiltLimit);
+    } else {
+      const cosFactor = expected.kind === 'face' && expected.surfaceKind === 'plane'
+        ? clamp01(0.5 * (signedAlign + 1))
+        : clamp01(signedAlign);
+      normalAxisAlignment = 0.5 * cosFactor * cosFactor;
+    }
   }
 
   let surfaceTypeMatch = expected.surfaceKind === candidate.surfaceKind ? 1.0 : 0.0;
@@ -453,10 +541,10 @@ function scoreSemanticCandidate(
   const neighborSignature = 0.5 * kindJaccard + 0.5 * normSim;
 
   const totalScore = clamp01(
-    0.26 * centroidProximity +
-    0.26 * normalAxisAlignment +
+    0.28 * centroidProximity +
+    0.28 * normalAxisAlignment +
     0.20 * surfaceTypeMatch +
-    0.14 * areaRadiusRatio +
+    0.10 * areaRadiusRatio +
     0.14 * neighborSignature,
   );
 
@@ -531,113 +619,97 @@ function buildHealingDiagnostic(
   };
 }
 
-function healSingleReferenceWithIndex(
-  brep: Brep,
-  index: BrepTopologyIndex,
+/**
+ * Rebinds a single expected semantic entity signature against pre-extracted candidate signatures
+ * (shared single source of truth for both B-Rep healing and `@barocss/cad-model` live `rematch.ts`).
+ */
+export function healSemanticSignatureAgainstCandidates(
   signature: SemanticEntityInvariantSignature,
-  options: SemanticTnpHealOptions,
+  candidateSignatures: readonly SemanticEntityInvariantSignature[],
+  options: SemanticTnpHealOptions = {},
   reservedIds?: ReadonlySet<string>,
 ): SemanticTnpHealReceipt {
-  const autoAcceptConfidence = options.autoAcceptConfidence ?? 0.80;
-  const reviewConfidence = options.reviewConfidence ?? 0.50;
-  const minMargin = options.minMargin ?? 0.06;
+  const autoAcceptConfidence = options.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
+  const reviewConfidence = options.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
+  const minMargin = options.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
   const maxCandidates = options.maxCandidates ?? 3;
-  const scaleMM = options.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
+  const maxTiltDeg = options.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
+  const coaxialEquiv = options.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
+  const scaleMM = options.scaleMM ?? 10.0;
   const originalRef = signature.entityName ?? signature.entityId;
 
   // 1. Check exact ID/name match first
-  if (signature.kind === 'face') {
-    for (let i = 0; i < brep.faces.length; i++) {
-      const f = brep.faces[i];
-      if (f.id === signature.entityId || (signature.entityName && f.name === signature.entityName)) {
-        const candSig = captureFaceSignatureFromIndex(f, index);
-        const scored = scoreSemanticCandidate(signature, candSig, scaleMM);
-        if (scored.score >= reviewConfidence) {
-          const diagnostic = buildHealingDiagnostic(
-            originalRef,
-            'face',
-            'exact-match',
-            f.id,
-            f.name ?? null,
-            scored.score,
-            1.0,
-            autoAcceptConfidence,
-            candSig.centroid,
-            [scored],
-          );
-          return {
-            originalRef,
-            kind: 'face',
-            status: 'exact-match',
-            reboundEntityId: f.id,
-            reboundEntityName: f.name ?? null,
-            confidence: scored.score,
-            margin: 1.0,
-            topCandidates: [scored],
-            diagnostic,
-          };
-        }
-      }
-    }
-  } else {
-    for (let i = 0; i < brep.edges.length; i++) {
-      const e = brep.edges[i];
-      if (e.id === signature.entityId || (signature.entityName && e.name === signature.entityName)) {
-        const candSig = captureEdgeSignatureFromIndex(e, index);
-        const scored = scoreSemanticCandidate(signature, candSig, scaleMM);
-        if (scored.score >= reviewConfidence) {
-          const diagnostic = buildHealingDiagnostic(
-            originalRef,
-            'edge',
-            'exact-match',
-            e.id,
-            e.name ?? null,
-            scored.score,
-            1.0,
-            autoAcceptConfidence,
-            candSig.centroid,
-            [scored],
-          );
-          return {
-            originalRef,
-            kind: 'edge',
-            status: 'exact-match',
-            reboundEntityId: e.id,
-            reboundEntityName: e.name ?? null,
-            confidence: scored.score,
-            margin: 1.0,
-            topCandidates: [scored],
-            diagnostic,
-          };
-        }
+  for (let i = 0; i < candidateSignatures.length; i++) {
+    const candSig = candidateSignatures[i];
+    if (candSig.kind !== signature.kind) continue;
+    if (candSig.entityId === signature.entityId || (signature.entityName && candSig.entityName === signature.entityName)) {
+      const scored = scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg);
+      if (scored.score >= reviewConfidence) {
+        const diagnostic = buildHealingDiagnostic(
+          originalRef,
+          signature.kind,
+          'exact-match',
+          candSig.entityId,
+          candSig.entityName ?? null,
+          scored.score,
+          1.0,
+          autoAcceptConfidence,
+          candSig.centroid,
+          [scored],
+        );
+        return {
+          originalRef,
+          kind: signature.kind,
+          status: 'exact-match',
+          reboundEntityId: candSig.entityId,
+          reboundEntityName: candSig.entityName ?? null,
+          confidence: scored.score,
+          margin: 1.0,
+          topCandidates: [scored],
+          diagnostic,
+        };
       }
     }
   }
 
   // 2. Score all geometric candidates
-  const candidates: SemanticTnpRebindCandidate[] = [];
-  if (signature.kind === 'face') {
-    for (let i = 0; i < brep.faces.length; i++) {
-      const f = brep.faces[i];
-      if (reservedIds?.has(f.id)) continue;
-      const candSig = captureFaceSignatureFromIndex(f, index);
-      candidates.push(scoreSemanticCandidate(signature, candSig, scaleMM));
-    }
-  } else {
-    for (let i = 0; i < brep.edges.length; i++) {
-      const e = brep.edges[i];
-      if (reservedIds?.has(e.id)) continue;
-      const candSig = captureEdgeSignatureFromIndex(e, index);
-      candidates.push(scoreSemanticCandidate(signature, candSig, scaleMM));
+  const scoredPairs: { readonly scored: SemanticTnpRebindCandidate; readonly sig: SemanticEntityInvariantSignature }[] = [];
+  for (let i = 0; i < candidateSignatures.length; i++) {
+    const candSig = candidateSignatures[i];
+    if (candSig.kind !== signature.kind) continue;
+    if (reservedIds?.has(candSig.entityId)) continue;
+    scoredPairs.push({
+      scored: scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg),
+      sig: candSig,
+    });
+  }
+
+  scoredPairs.sort((a, b) =>
+    b.scored.score - a.scored.score
+    || a.scored.centroidDistanceMM - b.scored.centroidDistanceMM
+    || (a.scored.entityName ?? a.scored.entityId).localeCompare(b.scored.entityName ?? b.scored.entityId),
+  );
+
+  const topCandidates = scoredPairs.slice(0, maxCandidates).map(p => p.scored);
+  const bestPair = scoredPairs[0] ?? null;
+  const best = bestPair?.scored ?? null;
+
+  // Compute margin against the highest-scoring NON-COAXIAL competing candidate so seam-split halves
+  // of the same physical cylinder do not falsely trigger ambiguity against each other (#3576).
+  let competitor: SemanticTnpRebindCandidate | null = null;
+  if (bestPair) {
+    for (let i = 1; i < scoredPairs.length; i++) {
+      const other = scoredPairs[i];
+      if (coaxialEquiv && areCoaxialSeamTwins(bestPair.sig, other.sig, scaleMM, maxTiltDeg)) {
+        continue;
+      }
+      competitor = other.scored;
+      break;
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score || a.centroidDistanceMM - b.centroidDistanceMM);
-  const topCandidates = candidates.slice(0, maxCandidates);
-  const best = topCandidates[0] ?? null;
-  const second = topCandidates[1] ?? null;
   const confidence = best ? best.score : 0;
-  const margin = best ? (second ? best.score - second.score : best.score) : 0;
+  const margin = best ? (competitor ? best.score - competitor.score : best.score) : 0;
 
   let status: SemanticTnpHealStatus = 'unrecoverable';
   if (best && confidence >= autoAcceptConfidence && margin >= minMargin) {
@@ -672,6 +744,32 @@ function healSingleReferenceWithIndex(
     topCandidates,
     diagnostic,
   };
+}
+
+function healSingleReferenceWithIndex(
+  brep: Brep,
+  index: BrepTopologyIndex,
+  signature: SemanticEntityInvariantSignature,
+  options: SemanticTnpHealOptions,
+  reservedIds?: ReadonlySet<string>,
+): SemanticTnpHealReceipt {
+  const scaleMM = options.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
+  const candidateSigs: SemanticEntityInvariantSignature[] = [];
+  if (signature.kind === 'face') {
+    for (let i = 0; i < brep.faces.length; i++) {
+      candidateSigs.push(captureFaceSignatureFromIndex(brep.faces[i], index));
+    }
+  } else {
+    for (let i = 0; i < brep.edges.length; i++) {
+      candidateSigs.push(captureEdgeSignatureFromIndex(brep.edges[i], index));
+    }
+  }
+  return healSemanticSignatureAgainstCandidates(
+    signature,
+    candidateSigs,
+    { ...options, scaleMM },
+    reservedIds,
+  );
 }
 
 /**
