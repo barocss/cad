@@ -80,6 +80,7 @@ export {
   CAD_JOINERY_OPERATION_KINDS,
   registerCadSheetOperations,
 } from './registry.js';
+export { cadSheetPluginV3 } from './plugin-v3.js';
 
 export {
   buildSheetConvert,

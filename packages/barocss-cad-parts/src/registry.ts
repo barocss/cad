@@ -60,7 +60,7 @@ export const CAD_PARTS_REGISTERED_KINDS = [
   'hex-standoff',
 ] as const;
 
-const hexStandoffHandler: PartOperationHandler = (feature, ctx) => {
+export const hexStandoffHandler: PartOperationHandler = (feature, ctx) => {
   const style = (feature.style ?? 'female-female') as HexStandoffStyle;
   if (style !== 'female-female' && style !== 'male-female') {
     ctx.fail('PARAMETER', `hex-standoff style must be female-female or male-female (got ${String(style)})`);

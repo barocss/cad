@@ -105,3 +105,4 @@ export {
   CAD_FRAMES_OPERATION_KINDS,
   registerCadFramesOperations,
 } from './registry.js';
+export { cadFramesPluginV3 } from './plugin-v3.js';
