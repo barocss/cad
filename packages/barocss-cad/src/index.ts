@@ -2205,10 +2205,41 @@ export type {
 } from './features/equation-surface-vcarve.js';
 
 export {
+  buildSketch3DArcCurve,
+  buildSketch3DConicCurve,
+  buildSketch3DSplineCurve,
+  buildCurveOnFace3D,
+  buildAssociativeSsiCurve3D,
+  solveSketch3D,
+} from './features/sketch-3d-solver.js';
+
+export type {
+  Sketch3DEndpoint,
+  Sketch3DLineSpec,
+  Sketch3DArcSpec,
+  Sketch3DConicSpec,
+  Sketch3DSplineSpec,
+  Sketch3DCurveOnFaceSpec,
+  Sketch3DSsiCurveSpec,
+  Sketch3DEntitySpec,
+  Sketch3DCoincidentConstraint,
+  Sketch3DOnSurfaceConstraint,
+  Sketch3DTangentConstraint,
+  Sketch3DEqualCurvatureConstraint,
+  Sketch3DFixedConstraint,
+  Sketch3DConstraintSpec,
+  Sketch3DCurveOnFaceResult,
+  Sketch3DSsiCurveResult,
+  Sketch3DResolvedEntity,
+  Sketch3DConstraintDiagnostic,
+  SolveSketch3DOptions,
+  Sketch3DSolveResult,
+} from './features/sketch-3d-solver.js';
+
+export {
   buildVariableHelixCurves,
   buildTwistLawSweepSolid,
 } from './features/variable-helix-twist-sweep.js';
-
 export type {
   HelixRadiusLaw,
   HelixPitchLaw,
