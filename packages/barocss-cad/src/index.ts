@@ -2235,3 +2235,20 @@ export type {
   SolveSketch3DOptions,
   Sketch3DSolveResult,
 } from './features/sketch-3d-solver.js';
+
+export {
+  buildVariableHelixCurves,
+  buildTwistLawSweepSolid,
+} from './features/variable-helix-twist-sweep.js';
+export type {
+  HelixRadiusLaw,
+  HelixPitchLaw,
+  VariableHelixRequest,
+  VariableHelixStartResult,
+  VariableHelixResult,
+  SweepTwistLaw,
+  SweepProfile2D,
+  SweepFrameMode,
+  TwistLawSweepRequest,
+  TwistLawSweepResult,
+} from './features/variable-helix-twist-sweep.js';
