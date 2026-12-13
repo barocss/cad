@@ -15,6 +15,7 @@ import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import { encodePng } from './png.js';
 import type { ProjectionDocument } from './project.js';
+import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
 import { rasterFillMeshes, rasterFillPolygons, rasterSegment, type ProjectedRasterFillMesh } from './raster.js';
 import { compileShopAnnotations, type CompiledShopAnnotations } from './shop-annotations.js';
 import {
@@ -1113,6 +1114,12 @@ export function renderDrawingSheetSvg(
     parts.push(`<g data-role="notes">${noteParts.join('')}</g>`);
   }
 
+  // 5c. Auxiliary, Stepped, Aligned & Broken-Out Section Callouts (#3449)
+  if (resolved.sectionCallouts.length) {
+    const compiled = compileSectionViewCallouts(resolved.sectionCallouts, layout.views);
+    parts.push(sv_renderSectionCalloutsSvg(compiled, sx, sy, ppm));
+  }
+
   // 5b. Shop-floor annotations (Hole Table, Bend Table, PCD Bolt Circles, Centermarks, Ordinate Dims, Revision Clouds) (#3448)
   const shopCompiled = compileShopAnnotations(resolved, layout);
   if (shopCompiled.lines.length || shopCompiled.circles.length || shopCompiled.arcs.length || shopCompiled.rects.length || shopCompiled.texts.length) {
@@ -1187,4 +1194,40 @@ export async function renderPng(doc: ProjectionDocument, options: RenderOptions 
     }
   }
   return encodePng(rgba, width, height);
+}
+
+function sv_renderSectionCalloutsSvg(
+  compiled: CompiledSectionCallouts,
+  sx: (xMm: number) => number,
+  sy: (yMm: number) => number,
+  ppm: number,
+): string {
+  const out: string[] = [];
+  for (const ln of compiled.lines) {
+    const sw = (ln.style === 'thick' ? 0.65 : 0.28) * ppm;
+    const dash = ln.style === 'chain' ? ` stroke-dasharray="${(7 * ppm).toFixed(1)},${(1.8 * ppm).toFixed(1)},${(1.4 * ppm).toFixed(1)},${(1.8 * ppm).toFixed(1)}"` : '';
+    out.push(
+      `<line x1="${sx(ln.a[0]).toFixed(2)}" y1="${sy(ln.a[1]).toFixed(2)}" x2="${sx(ln.b[0]).toFixed(2)}" y2="${sy(ln.b[1]).toFixed(2)}" stroke="#0f172a" stroke-width="${sw.toFixed(2)}"${dash} stroke-linecap="round"/>`,
+    );
+  }
+  for (const pl of compiled.polylines) {
+    const pts = pl.points.map(p => `${sx(p[0]).toFixed(2)},${sy(p[1]).toFixed(2)}`).join(' ');
+    const tag = pl.closed ? 'polygon' : 'polyline';
+    const sw = (pl.style === 'thick' ? 0.55 : 0.3) * ppm;
+    out.push(`<${tag} points="${pts}" fill="none" stroke="#0f172a" stroke-width="${sw.toFixed(2)}" stroke-linejoin="round"/>`);
+  }
+  for (const ar of compiled.arrows) {
+    out.push(
+      `<line x1="${sx(ar.tail[0]).toFixed(2)}" y1="${sy(ar.tail[1]).toFixed(2)}" x2="${sx(ar.tip[0]).toFixed(2)}" y2="${sy(ar.tip[1]).toFixed(2)}" stroke="#0f172a" stroke-width="${(0.35 * ppm).toFixed(2)}"/>`,
+    );
+    const headPts = `${sx(ar.tip[0]).toFixed(2)},${sy(ar.tip[1]).toFixed(2)} ${sx(ar.wingA[0]).toFixed(2)},${sy(ar.wingA[1]).toFixed(2)} ${sx(ar.wingB[0]).toFixed(2)},${sy(ar.wingB[1]).toFixed(2)}`;
+    out.push(`<polygon points="${headPts}" fill="#0f172a"/>`);
+  }
+  for (const lb of compiled.labels) {
+    const fontPx = lb.heightMm * ppm;
+    out.push(
+      `<text x="${sx(lb.position[0]).toFixed(2)}" y="${sy(lb.position[1]).toFixed(2)}" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="${fontPx.toFixed(1)}" font-weight="700" fill="#0f172a">${xml(lb.text)}</text>`,
+    );
+  }
+  return `<g data-role="section-callouts">${out.join('')}</g>`;
 }

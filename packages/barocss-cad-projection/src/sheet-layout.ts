@@ -10,6 +10,7 @@ import {
 import { projectionDiagnosticError } from './projection-error.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
+import type { SectionViewCallout } from './section-views.js';
 import type {
   DrawingBendTable,
   DrawingBoltCircle,
@@ -907,6 +908,8 @@ export interface DrawingSheetInput {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Optional width-wrapped multi-line drawing notes (#31005). */
   readonly notes?: readonly DrawingNote[];
+  /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
+  readonly sectionCallouts?: readonly SectionViewCallout[];
   /** Optional CNC Hole Table with auto-labeled A1/A2... tags & datum coordinates (#3448). */
   readonly holeTable?: DrawingHoleTable;
   /** Optional Sheet-Metal Bend Table & flat-pattern bend direction notes (#3448). */
@@ -964,6 +967,8 @@ export interface SheetLayoutOptions {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Optional width-wrapped multi-line drawing notes (#31005). */
   readonly notes?: readonly DrawingNote[];
+  /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
+  readonly sectionCallouts?: readonly SectionViewCallout[];
   /** Optional CNC Hole Table (#3448). */
   readonly holeTable?: DrawingHoleTable;
   /** Optional Sheet-Metal Bend Table (#3448). */
@@ -1031,6 +1036,7 @@ export interface ResolvedSheetInput {
   readonly details: readonly DrawingDetailView[];
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly notes: readonly DrawingNote[];
+  readonly sectionCallouts: readonly SectionViewCallout[];
   readonly holeTable?: DrawingHoleTable;
   readonly bendTable?: DrawingBendTable;
   readonly boltCircles: readonly DrawingBoltCircle[];
@@ -1066,6 +1072,7 @@ export function resolveSheetInput(
     readonly details?: readonly DrawingDetailView[];
     readonly pmi?: readonly DrawingPmiAnnotation[];
     readonly notes?: readonly DrawingNote[];
+    readonly sectionCallouts?: readonly SectionViewCallout[];
     readonly holeTable?: DrawingHoleTable;
     readonly bendTable?: DrawingBendTable;
     readonly boltCircles?: readonly DrawingBoltCircle[];
@@ -1140,6 +1147,10 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.notes ? input.notes : []),
     ...(options?.notes ?? []),
   ];
+  const sectionCallouts = [
+    ...(isDrawingSheetInput(input) && input.sectionCallouts ? input.sectionCallouts : []),
+    ...(options?.sectionCallouts ?? []),
+  ];
   const holeTable = options?.holeTable ?? (isDrawingSheetInput(input) ? input.holeTable : undefined);
   const bendTable = options?.bendTable ?? (isDrawingSheetInput(input) ? input.bendTable : undefined);
   const boltCircles = [
@@ -1169,6 +1180,7 @@ export function resolveSheetInput(
     details,
     pmi,
     notes,
+    sectionCallouts,
     ...(holeTable ? { holeTable } : {}),
     ...(bendTable ? { bendTable } : {}),
     boltCircles,

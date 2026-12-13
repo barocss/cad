@@ -4,6 +4,7 @@ import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
+import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
 import {
   compileShopAnnotations,
   type CompiledShopAnnotations,
@@ -1640,6 +1641,10 @@ function buildDrawingPdfContent(
       });
     }
   }
+  if (resolved.sectionCallouts.length) {
+    const compiled = compileSectionViewCallouts(resolved.sectionCallouts, layout.views);
+    sv_drawSectionCalloutsPdf(stream, compiled);
+  }
 
   // 4. Title block, BOM table & Semantic PMI / GD&T schedule table
   if (layout.titleBlockRect && resolved.titleBlock) {
@@ -2320,4 +2325,34 @@ export function renderEngineeringReportPdfBytes(
   options: EngineeringReportPdfOptions = {},
 ): Uint8Array {
   return renderEngineeringReportPdf(input, options).bytes;
+}
+
+function sv_drawSectionCalloutsPdf(
+  stream: PdfContentStream,
+  compiled: CompiledSectionCallouts,
+): void {
+  for (const ln of compiled.lines) {
+    const widthMm = ln.style === 'thick' ? 0.6 : 0.25;
+    const dash = ln.style === 'chain' ? DASH_PATTERNS_PT.center : DASH_PATTERNS_PT.solid;
+    stream.setStroke(PDF_COLORS.visible, widthMm, dash);
+    stream.lineMm(ln.a[0], ln.a[1], ln.b[0], ln.b[1]);
+  }
+  for (const pl of compiled.polylines) {
+    stream.setStroke(PDF_COLORS.visible, pl.style === 'thick' ? 0.55 : 0.28, DASH_PATTERNS_PT.solid);
+    stream.polylineMm(pl.points, pl.closed);
+  }
+  for (const ar of compiled.arrows) {
+    stream.setStroke(PDF_COLORS.visible, 0.3, DASH_PATTERNS_PT.solid);
+    stream.lineMm(ar.tail[0], ar.tail[1], ar.tip[0], ar.tip[1]);
+    stream.setFill(PDF_COLORS.visible);
+    stream.fillPolygonEvenOddMm([[ar.tip, ar.wingA, ar.wingB]]);
+  }
+  for (const lb of compiled.labels) {
+    const fontSizePt = lb.heightMm * MM_TO_PT;
+    stream.textMm(lb.text, lb.position[0], lb.position[1] - lb.heightMm * 0.34, fontSizePt, {
+      bold: true,
+      align: 'center',
+      color: PDF_COLORS.visible,
+    });
+  }
 }
