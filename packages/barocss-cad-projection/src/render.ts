@@ -17,6 +17,7 @@ import { encodePng } from './png.js';
 import type { ProjectionDocument } from './project.js';
 import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
 import { rasterFillMeshes, rasterFillPolygons, rasterSegment, type ProjectedRasterFillMesh } from './raster.js';
+import { compileShopAnnotations, type CompiledShopAnnotations } from './shop-annotations.js';
 import {
   computeSheetLayout,
   convertLengthFromMm,
@@ -716,6 +717,60 @@ function renderSheetBalloonSvg(
  * and `exportDrawingDxf` (border frame, title block, BOM table, multi-views, ISO 128 section hatches
  * with inner holes, magnified detail views + dashed callouts, dimensions, centerlines, and balloons).
  */
+function sa_escSvg(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function sa_svgColorForLayer(layer: string): string {
+  if (layer === 'CENTER') return '#c0392b';
+  if (layer === 'DIM') return '#0f4c81';
+  if (layer === 'BORDER') return '#1e2026';
+  return '#111827';
+}
+
+function sa_svgDashForStyle(dash: string, ppm: number): string {
+  if (dash === 'center') return ` stroke-dasharray="${(10 * ppm).toFixed(2)},${(2 * ppm).toFixed(2)},${(2 * ppm).toFixed(2)},${(2 * ppm).toFixed(2)}"`;
+  if (dash === 'dashed') return ` stroke-dasharray="${(4 * ppm).toFixed(2)},${(3 * ppm).toFixed(2)}"`;
+  return '';
+}
+
+function sa_renderShopAnnotationsSvg(
+  compiled: CompiledShopAnnotations,
+  sx: (mm: number) => number,
+  sy: (mm: number) => number,
+  ppm: number,
+): string {
+  const out: string[] = [];
+  for (const r of compiled.rects) {
+    const fill = r.fillRgb
+      ? `rgb(${Math.round(r.fillRgb[0] * 255)},${Math.round(r.fillRgb[1] * 255)},${Math.round(r.fillRgb[2] * 255)})`
+      : 'none';
+    const stroke = r.stroke ? sa_svgColorForLayer(r.layer) : 'none';
+    out.push(`<rect data-layer="${r.layer}" x="${sx(r.x).toFixed(2)}" y="${sy(r.y + r.height).toFixed(2)}" width="${(r.width * ppm).toFixed(2)}" height="${(r.height * ppm).toFixed(2)}" fill="${fill}" stroke="${stroke}" stroke-width="${(r.strokeWidthMm * ppm).toFixed(2)}"/>`);
+  }
+  for (const l of compiled.lines) {
+    out.push(`<line data-layer="${l.layer}" x1="${sx(l.x1).toFixed(2)}" y1="${sy(l.y1).toFixed(2)}" x2="${sx(l.x2).toFixed(2)}" y2="${sy(l.y2).toFixed(2)}" stroke="${sa_svgColorForLayer(l.layer)}" stroke-width="${(l.strokeWidthMm * ppm).toFixed(2)}"${sa_svgDashForStyle(l.dash, ppm)}/>`);
+  }
+  for (const c of compiled.circles) {
+    out.push(`<circle data-layer="${c.layer}" cx="${sx(c.cx).toFixed(2)}" cy="${sy(c.cy).toFixed(2)}" r="${(c.r * ppm).toFixed(2)}" fill="none" stroke="${sa_svgColorForLayer(c.layer)}" stroke-width="${(c.strokeWidthMm * ppm).toFixed(2)}"${sa_svgDashForStyle(c.dash, ppm)}/>`);
+  }
+  for (const a of compiled.arcs) {
+    const x0 = sx(a.cx + a.r * Math.cos(a.startAngleRad));
+    const y0 = sy(a.cy + a.r * Math.sin(a.startAngleRad));
+    const x1 = sx(a.cx + a.r * Math.cos(a.endAngleRad));
+    const y1 = sy(a.cy + a.r * Math.sin(a.endAngleRad));
+    const rPx = a.r * ppm;
+    const largeArc = (a.endAngleRad - a.startAngleRad) > Math.PI ? 1 : 0;
+    out.push(`<path data-layer="${a.layer}" d="M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${rPx.toFixed(2)} ${rPx.toFixed(2)} 0 ${largeArc} 0 ${x1.toFixed(2)} ${y1.toFixed(2)}" fill="none" stroke="${sa_svgColorForLayer(a.layer)}" stroke-width="${(a.strokeWidthMm * ppm).toFixed(2)}"/>`);
+  }
+  for (const t of compiled.texts) {
+    const anchor = t.align === 'center' ? 'middle' : t.align === 'right' ? 'end' : 'start';
+    const weight = t.bold ? ' font-weight="700"' : '';
+    out.push(`<text data-layer="${t.layer}" x="${sx(t.x).toFixed(2)}" y="${sy(t.y).toFixed(2)}" font-size="${(t.heightMm * ppm).toFixed(2)}" text-anchor="${anchor}"${weight} fill="${sa_svgColorForLayer(t.layer)}" font-family="Helvetica, Arial, sans-serif">${sa_escSvg(t.text)}</text>`);
+  }
+  return `<g data-role="shop-annotations">${out.join('')}</g>`;
+}
+
 export function renderDrawingSheetSvg(
   input: ProjectionDocument | DrawingSheetInput,
   options: DrawingSheetSvgOptions = {},
@@ -1063,6 +1118,12 @@ export function renderDrawingSheetSvg(
   if (resolved.sectionCallouts.length) {
     const compiled = compileSectionViewCallouts(resolved.sectionCallouts, layout.views);
     parts.push(sv_renderSectionCalloutsSvg(compiled, sx, sy, ppm));
+  }
+
+  // 5b. Shop-floor annotations (Hole Table, Bend Table, PCD Bolt Circles, Centermarks, Ordinate Dims, Revision Clouds) (#3448)
+  const shopCompiled = compileShopAnnotations(resolved, layout);
+  if (shopCompiled.lines.length || shopCompiled.circles.length || shopCompiled.arcs.length || shopCompiled.rects.length || shopCompiled.texts.length) {
+    parts.push(sa_renderShopAnnotationsSvg(shopCompiled, sx, sy, ppm));
   }
 
   // 6. BOM Table

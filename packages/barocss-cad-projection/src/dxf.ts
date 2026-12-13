@@ -4,6 +4,7 @@ import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
 import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
+import { compileShopAnnotations, type CompiledShopAnnotations } from './shop-annotations.js';
 import {
   DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   ISO_128_HATCH_PRESETS,
@@ -725,6 +726,44 @@ function appendDimensionEntities(
 
 const inkOrder = orderProjectionEdges;
 
+function sa_appendShopAnnotationsDxf(out: DxfEntity[], compiled: CompiledShopAnnotations): void {
+  for (const r of compiled.rects) {
+    if (r.stroke) {
+      out.push(...rectLines({ x: r.x, y: r.y, width: r.width, height: r.height }, r.layer));
+    }
+  }
+  for (const l of compiled.lines) {
+    if (Math.hypot(l.x2 - l.x1, l.y2 - l.y1) <= 1e-9) continue;
+    out.push({ type: 'line', a: [l.x1, l.y1], b: [l.x2, l.y2], layer: l.layer });
+  }
+  for (const c of compiled.circles) {
+    if (!(c.r > 1e-9)) continue;
+    out.push({ type: 'circle', center: [c.cx, c.cy], radius: c.r, layer: c.layer });
+  }
+  for (const a of compiled.arcs) {
+    if (!(a.r > 1e-9)) continue;
+    out.push({
+      type: 'arc',
+      center: [a.cx, a.cy],
+      radius: a.r,
+      start: a.startAngleRad,
+      end: a.endAngleRad,
+      layer: a.layer,
+    });
+  }
+  for (const t of compiled.texts) {
+    if (!t.text) continue;
+    out.push({
+      type: 'text',
+      at: [t.x, t.y],
+      height: t.heightMm,
+      text: t.text,
+      align: t.align,
+      layer: t.layer,
+    });
+  }
+}
+
 /**
  * Build a layered `DxfDocument` from a `ProjectionDocument` or `DrawingSheetInput` with standard
  * CAD layers (`VISIBLE`, `HIDDEN`, `CENTER`, `DIM`, `SECTION_HATCH`, `BORDER`).
@@ -908,6 +947,26 @@ export function buildDrawingDxfDocument(
       layout.projectionAngle,
       displayUnit,
     );
+  }
+  const shopCompiled = compileShopAnnotations(
+    {
+      holeTable: resolved.holeTable,
+      bendTable: resolved.bendTable,
+      boltCircles: resolved.boltCircles,
+      centermarks: resolved.centermarks,
+      ordinateDimensions: resolved.ordinateDimensions,
+      revisionClouds: resolved.revisionClouds,
+    },
+    layout,
+  );
+  if (
+    shopCompiled.rects.length > 0 ||
+    shopCompiled.lines.length > 0 ||
+    shopCompiled.circles.length > 0 ||
+    shopCompiled.arcs.length > 0 ||
+    shopCompiled.texts.length > 0
+  ) {
+    sa_appendShopAnnotationsDxf(entities, shopCompiled);
   }
   if (layout.bomRect && resolved.bom.length) {
     appendBomEntities(entities, layout.bomRect, resolved.bom, displayUnit);

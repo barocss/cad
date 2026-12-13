@@ -38,3 +38,4 @@ export {
 export * from './print/dfmPins';
 export * from './print/fitCoupon';
 export * from './io/laserCutDxf';
+export * from './print/slicer3mf';

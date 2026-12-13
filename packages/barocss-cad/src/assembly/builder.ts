@@ -155,12 +155,69 @@ function prefixMateTarget(prefix: string, target: AssemblyMateTarget): AssemblyM
 }
 
 function prefixMate(prefix: string, mate: AssemblyMate): AssemblyMate {
-  return {
-    ...mate,
-    id: `${prefix}/${mate.id}`,
-    targetA: prefixMateTarget(prefix, mate.targetA),
-    targetB: prefixMateTarget(prefix, mate.targetB),
-  };
+  const id = `${prefix}/${mate.id}`;
+  switch (mate.kind) {
+    case 'gear':
+      return {
+        ...mate,
+        id,
+        driverMateId: `${prefix}/${mate.driverMateId}`,
+        drivenMateId: `${prefix}/${mate.drivenMateId}`,
+      };
+    case 'rack-pinion':
+      return {
+        ...mate,
+        id,
+        pinionMateId: `${prefix}/${mate.pinionMateId}`,
+        rackMateId: `${prefix}/${mate.rackMateId}`,
+      };
+    case 'belt-pulley':
+      return {
+        ...mate,
+        id,
+        driverMateId: `${prefix}/${mate.driverMateId}`,
+        drivenMateId: `${prefix}/${mate.drivenMateId}`,
+      };
+    case 'screw':
+      return {
+        ...mate,
+        id,
+        driverMateId: mate.driverMateId ? `${prefix}/${mate.driverMateId}` : undefined,
+        drivenMateId: mate.drivenMateId ? `${prefix}/${mate.drivenMateId}` : undefined,
+        targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
+        targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
+      };
+    case 'width':
+      return {
+        ...mate,
+        id,
+        widthTargets: [prefixMateTarget(prefix, mate.widthTargets[0]), prefixMateTarget(prefix, mate.widthTargets[1])],
+        tabTargets: [prefixMateTarget(prefix, mate.tabTargets[0]), prefixMateTarget(prefix, mate.tabTargets[1])],
+      };
+    case 'slot':
+      return {
+        ...mate,
+        id,
+        slotTarget: prefixMateTarget(prefix, mate.slotTarget),
+        followerTarget: prefixMateTarget(prefix, mate.followerTarget),
+      };
+    case 'cam-follower':
+      return {
+        ...mate,
+        id,
+        camMateId: `${prefix}/${mate.camMateId}`,
+        followerMateId: mate.followerMateId ? `${prefix}/${mate.followerMateId}` : undefined,
+        targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
+        targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
+      };
+    default:
+      return {
+        ...mate,
+        id,
+        targetA: prefixMateTarget(prefix, mate.targetA),
+        targetB: prefixMateTarget(prefix, mate.targetB),
+      };
+  }
 }
 
 export interface FlattenedAssemblyLeaf {

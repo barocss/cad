@@ -43,6 +43,22 @@ export {
 } from './contact-sweep.js';
 
 export {
+  evaluateCamLiftMm,
+  propagateKinematicCouplers,
+  type BeltPulleyCouplerSpec,
+  type CamFollowerMateSpec,
+  type CamProfileSpec,
+  type CouplerEvaluationRecord,
+  type CouplerPropagationResult,
+  type GearCouplerSpec,
+  type MechanicalCouplerMate,
+  type RackPinionCouplerSpec,
+  type ScrewCouplerSpec,
+  type SlotMateSpec,
+  type WidthCenterMateSpec,
+} from './mechanical-couplers.js';
+
+export {
   definePartAnchor,
   deriveFaceAnchor,
   deriveEdgeAnchor,

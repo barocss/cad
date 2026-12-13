@@ -1,0 +1,793 @@
+/**
+ * #3471 — Variable-Pitch, Tapered/Conical, Barrel & Multi-Start Helices
+ * + Guide-Surface Normal & Twist-Law φ(s) Controlled 3D Sweeps.
+ */
+import type { Curve, Point, Surface } from '../types.js';
+import { BarocssError } from '../core/barocss-error.js';
+import { evalSafeExpressionAst, parseSafeExpression, type SafeExprAst } from '../core/safe-expression.js';
+import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import {
+  buildBrep,
+  checkBrep,
+  lineCurve,
+  type Brep,
+  type BrepCheckReport,
+  type BrepFaceInput,
+} from '../brep/brep-core.js';
+import {
+  averagedKnots,
+  interpolateCurvePlain,
+  type PlainPoint,
+} from './fit-plain.js';
+
+// ─── Public Types: Variable-Pitch / Conical / Barrel / Multi-Start Helices ───
+
+export type HelixRadiusLaw =
+  | { readonly kind: 'constant'; readonly radiusMM: number }
+  | { readonly kind: 'tapered'; readonly startRadiusMM: number; readonly endRadiusMM: number }
+  | { readonly kind: 'barrel'; readonly endRadiusMM: number; readonly midRadiusMM: number }
+  | { readonly kind: 'piecewise'; readonly stations: readonly { readonly s: number; readonly radiusMM: number }[] }
+  | { readonly kind: 'expression'; readonly expr: string; readonly parameters?: Readonly<Record<string, number>> };
+
+export type HelixPitchLaw =
+  | { readonly kind: 'constant'; readonly pitchMM: number }
+  | { readonly kind: 'linear'; readonly startPitchMM: number; readonly endPitchMM: number }
+  | { readonly kind: 'piecewise'; readonly stations: readonly { readonly s: number; readonly pitchMM: number }[] }
+  | { readonly kind: 'expression'; readonly expr: string; readonly parameters?: Readonly<Record<string, number>> };
+
+export interface VariableHelixRequest {
+  readonly id?: string;
+  readonly turns: number;
+  readonly radiusLaw: HelixRadiusLaw;
+  readonly pitchLaw: HelixPitchLaw;
+  /** Number of equally phased helix starts (default 1; e.g. 2 or 3 for multi-start threads/augers). */
+  readonly starts?: number;
+  readonly handedness?: 'right' | 'left';
+  readonly startAngleDeg?: number;
+  readonly axisOrigin?: readonly [number, number, number];
+  readonly axisDirection?: readonly [number, number, number];
+  readonly samplesPerTurn?: number;
+}
+
+export interface VariableHelixStartResult {
+  readonly startIndex: number;
+  readonly phaseAngleDeg: number;
+  readonly curve: Curve;
+  /** Analytic carrier p-curve in (theta_rad, z_mm, 0) chart coordinates. */
+  readonly pcurve: Curve;
+  readonly arcLengthMM: number;
+  readonly maxRadialErrorMM: number;
+}
+
+export interface VariableHelixResult {
+  readonly starts: readonly VariableHelixStartResult[];
+  readonly totalHeightMM: number;
+  readonly totalAngleRad: number;
+  readonly minRadiusMM: number;
+  readonly maxRadiusMM: number;
+}
+
+// ─── Public Types: Twist-Law φ(s) & Guide-Surface Controlled 3D Sweeps ───────
+
+export type SweepTwistLaw =
+  | { readonly kind: 'constant'; readonly angleDeg: number }
+  | { readonly kind: 'linear'; readonly startAngleDeg: number; readonly endAngleDeg: number }
+  | { readonly kind: 'cubic-ease'; readonly startAngleDeg: number; readonly endAngleDeg: number }
+  | { readonly kind: 'expression'; readonly expr: string; readonly angleUnit?: 'deg' | 'rad'; readonly parameters?: Readonly<Record<string, number>> };
+
+export type SweepProfile2D =
+  | { readonly kind: 'circle'; readonly radiusMM: number; readonly segments?: number }
+  | { readonly kind: 'rectangle'; readonly widthMM: number; readonly heightMM: number }
+  | { readonly kind: 'polygon'; readonly points: readonly (readonly [number, number])[] };
+
+export type SweepFrameMode = 'rmf' | 'guide-surface';
+
+export interface TwistLawSweepRequest {
+  readonly id?: string;
+  readonly spineCurve: Curve;
+  readonly profile: SweepProfile2D;
+  readonly twistLaw: SweepTwistLaw;
+  readonly frameMode?: SweepFrameMode;
+  readonly guideSurface?: Surface;
+  readonly startScale?: number;
+  readonly endScale?: number;
+  readonly stationCount?: number;
+  readonly capped?: boolean;
+}
+
+export interface TwistLawSweepResult {
+  readonly brep: Brep;
+  readonly valid: boolean;
+  readonly checkReport: BrepCheckReport;
+  readonly frameMode: SweepFrameMode;
+  readonly stationCount: number;
+  readonly totalTwistDeg: number;
+  readonly volumeEstimateMM3: number;
+}
+
+// ─── Module-Level Helpers (Zero Nested Functions) ────────────────────────────
+
+function helixFail(msg: string): never {
+  throw new BarocssError(`[INVALID_INPUT] ${msg}`, 'INVALID_INPUT');
+}
+
+function helixOrthonormalBasis(dir: readonly [number, number, number]): {
+  readonly axis: PlainPoint;
+  readonly u: PlainPoint;
+  readonly v: PlainPoint;
+} {
+  const len = Math.hypot(dir[0], dir[1], dir[2]);
+  if (!Number.isFinite(len) || len < 1e-12) {
+    helixFail('axisDirection must be a non-zero finite vector');
+  }
+  const ax = dir[0] / len;
+  const ay = dir[1] / len;
+  const az = dir[2] / len;
+  const refX = Math.abs(ax) < 0.9 ? 1 : 0;
+  const refY = Math.abs(ax) < 0.9 ? 0 : 1;
+  const refZ = 0;
+  let ux = ay * refZ - az * refY;
+  let uy = az * refX - ax * refZ;
+  let uz = ax * refY - ay * refX;
+  const uLen = Math.hypot(ux, uy, uz);
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = ay * uz - az * uy;
+  const vy = az * ux - ax * uz;
+  const vz = ax * uy - ay * ux;
+  return {
+    axis: [ax, ay, az],
+    u: [ux, uy, uz],
+    v: [vx, vy, vz],
+  };
+}
+
+function helixEvalPiecewise(
+  stations: readonly { readonly s: number; readonly val: number }[],
+  s: number,
+): number {
+  if (s <= stations[0].s) return stations[0].val;
+  const last = stations.length - 1;
+  if (s >= stations[last].s) return stations[last].val;
+  for (let i = 0; i < last; i++) {
+    const a = stations[i];
+    const b = stations[i + 1];
+    if (s >= a.s && s <= b.s) {
+      const span = b.s - a.s;
+      const t = span > 1e-12 ? (s - a.s) / span : 0;
+      return a.val + (b.val - a.val) * t;
+    }
+  }
+  return stations[last].val;
+}
+
+function helixCompileExpr(expr: string, label: string): SafeExprAst {
+  const parsed = parseSafeExpression(expr);
+  if (!parsed) helixFail(`Invalid expression for ${label}: ${expr}`);
+  return parsed.ast;
+}
+
+function helixEvalRadius(
+  law: HelixRadiusLaw,
+  s: number,
+  ast: SafeExprAst | null,
+): number {
+  if (law.kind === 'constant') return law.radiusMM;
+  if (law.kind === 'tapered') return law.startRadiusMM + (law.endRadiusMM - law.startRadiusMM) * s;
+  if (law.kind === 'barrel') return law.endRadiusMM + (law.midRadiusMM - law.endRadiusMM) * Math.sin(Math.PI * s);
+  if (law.kind === 'piecewise') {
+    const mapped: { readonly s: number; readonly val: number }[] = [];
+    for (let i = 0; i < law.stations.length; i++) {
+      mapped.push({ s: law.stations[i].s, val: law.stations[i].radiusMM });
+    }
+    return helixEvalPiecewise(mapped, s);
+  }
+  const res = evalSafeExpressionAst(ast!, { ...(law.parameters ?? {}), s, t: s });
+  if (!res.ok) helixFail(`Failed evaluating radius expression: ${res.error}`);
+  return res.value;
+}
+
+function helixEvalPitch(
+  law: HelixPitchLaw,
+  s: number,
+  ast: SafeExprAst | null,
+): number {
+  if (law.kind === 'constant') return law.pitchMM;
+  if (law.kind === 'linear') return law.startPitchMM + (law.endPitchMM - law.startPitchMM) * s;
+  if (law.kind === 'piecewise') {
+    const mapped: { readonly s: number; readonly val: number }[] = [];
+    for (let i = 0; i < law.stations.length; i++) {
+      mapped.push({ s: law.stations[i].s, val: law.stations[i].pitchMM });
+    }
+    return helixEvalPiecewise(mapped, s);
+  }
+  const res = evalSafeExpressionAst(ast!, { ...(law.parameters ?? {}), s, t: s });
+  if (!res.ok) helixFail(`Failed evaluating pitch expression: ${res.error}`);
+  return res.value;
+}
+
+function helixFitUniformCubicCurve(pts: readonly PlainPoint[], id: string): Curve {
+  const n = pts.length;
+  const deg = Math.min(3, n - 1);
+  const params: number[] = [];
+  for (let i = 0; i < n; i++) params.push(i / (n - 1));
+  const knots = averagedKnots(params, deg);
+  const fitted = interpolateCurvePlain(pts, deg, params, knots);
+  return {
+    kind: 'curve',
+    id,
+    degree: fitted.degree,
+    knots: fitted.knots.slice(),
+    controlPoints: fitted.points.map(helixClonePt),
+    weights: fitted.weights.slice(),
+  };
+}
+
+function helixClonePt(p: PlainPoint): Point {
+  return [p[0], p[1], p[2]];
+}
+
+// ─── Public API 1: Variable-Pitch / Conical / Barrel / Multi-Start Helices ───
+
+/**
+ * Generates exact C² cubic NURBS 3D curves and analytic carrier p-curves for variable-pitch,
+ * tapered/conical, barrel/hourglass, and multi-start helices.
+ */
+export function buildVariableHelixCurves(req: VariableHelixRequest): VariableHelixResult {
+  if (!req || !Number.isFinite(req.turns) || req.turns <= 0) {
+    helixFail('VariableHelixRequest requires positive finite turns');
+  }
+  const startsCount = req.starts ?? 1;
+  if (!Number.isInteger(startsCount) || startsCount < 1 || startsCount > 32) {
+    helixFail('starts must be an integer in [1, 32]');
+  }
+
+  const rAst = req.radiusLaw.kind === 'expression' ? helixCompileExpr(req.radiusLaw.expr, 'radiusLaw') : null;
+  const pAst = req.pitchLaw.kind === 'expression' ? helixCompileExpr(req.pitchLaw.expr, 'pitchLaw') : null;
+  if (req.radiusLaw.kind === 'piecewise' && req.radiusLaw.stations.length < 2) {
+    helixFail('piecewise radiusLaw requires at least 2 stations');
+  }
+  if (req.pitchLaw.kind === 'piecewise' && req.pitchLaw.stations.length < 2) {
+    helixFail('piecewise pitchLaw requires at least 2 stations');
+  }
+
+  const origin = req.axisOrigin ?? [0, 0, 0];
+  const basis = helixOrthonormalBasis(req.axisDirection ?? [0, 0, 1]);
+  const sign = req.handedness === 'left' ? -1 : 1;
+  const startAngleRad = ((req.startAngleDeg ?? 0) * Math.PI) / 180;
+  const totalAngleRad = 2 * Math.PI * req.turns;
+  const samplesPerTurn = Math.max(12, Math.min(64, req.samplesPerTurn ?? 24));
+  const totalSamples = Math.max(13, Math.ceil(req.turns * samplesPerTurn) + 1);
+
+  // Precompute s_i, r(s_i), and exact integrated z(s_i) via Simpson quadrature
+  const sArr: number[] = [];
+  const rArr: number[] = [];
+  const zArr: number[] = [];
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let zAccum = 0;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const s = i / (totalSamples - 1);
+    const r = helixEvalRadius(req.radiusLaw, s, rAst);
+    const p = helixEvalPitch(req.pitchLaw, s, pAst);
+    if (!Number.isFinite(r) || r <= 0) helixFail(`Helix radius must remain positive (got ${r} at s=${s})`);
+    if (!Number.isFinite(p) || p <= 0) helixFail(`Helix pitch must remain positive (got ${p} at s=${s})`);
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+    if (i > 0) {
+      const sPrev = sArr[i - 1];
+      const sMid = 0.5 * (sPrev + s);
+      const pPrev = helixEvalPitch(req.pitchLaw, sPrev, pAst);
+      const pMid = helixEvalPitch(req.pitchLaw, sMid, pAst);
+      const ds = s - sPrev;
+      zAccum += (ds * req.turns * (pPrev + 4 * pMid + p)) / 6;
+    }
+    sArr.push(s);
+    rArr.push(r);
+    zArr.push(zAccum);
+  }
+
+  const baseId = req.id ?? 'variable_helix';
+  const startResults: VariableHelixStartResult[] = [];
+
+  for (let k = 0; k < startsCount; k++) {
+    const phaseRad = (2 * Math.PI * k) / startsCount;
+    const pts3D: PlainPoint[] = [];
+    const ptsUV: PlainPoint[] = [];
+    let arcLen = 0;
+
+    for (let i = 0; i < totalSamples; i++) {
+      const theta = startAngleRad + phaseRad + sign * totalAngleRad * sArr[i];
+      const r = rArr[i];
+      const z = zArr[i];
+      const c = Math.cos(theta);
+      const sn = Math.sin(theta);
+      const px = origin[0] + r * (c * basis.u[0] + sn * basis.v[0]) + z * basis.axis[0];
+      const py = origin[1] + r * (c * basis.u[1] + sn * basis.v[1]) + z * basis.axis[1];
+      const pz = origin[2] + r * (c * basis.u[2] + sn * basis.v[2]) + z * basis.axis[2];
+      const pt: PlainPoint = [px, py, pz];
+      if (i > 0) {
+        const prev = pts3D[i - 1];
+        arcLen += Math.hypot(px - prev[0], py - prev[1], pz - prev[2]);
+      }
+      pts3D.push(pt);
+      ptsUV.push([theta, z, 0]);
+    }
+
+    const curve = helixFitUniformCubicCurve(pts3D, `${baseId}_start${k}`);
+    const pcurve = helixFitUniformCubicCurve(ptsUV, `${baseId}_pcurve${k}`);
+
+    // Verify midpoint radial accuracy of fitted NURBS curve against exact helix law
+    const ev = curveEvaluator(curve);
+    const [t0, t1] = curveDomain(curve);
+    let maxRadErr = 0;
+    for (let i = 0; i < totalSamples - 1; i++) {
+      const sMid = 0.5 * (sArr[i] + sArr[i + 1]);
+      const pFit = ev(t0 + (t1 - t0) * sMid);
+      const dx = pFit[0] - origin[0];
+      const dy = pFit[1] - origin[1];
+      const dz = pFit[2] - origin[2];
+      const axial = dx * basis.axis[0] + dy * basis.axis[1] + dz * basis.axis[2];
+      const rx = dx - axial * basis.axis[0];
+      const ry = dy - axial * basis.axis[1];
+      const rz = dz - axial * basis.axis[2];
+      const rFit = Math.hypot(rx, ry, rz);
+      const rExact = helixEvalRadius(req.radiusLaw, sMid, rAst);
+      const err = Math.abs(rFit - rExact);
+      if (err > maxRadErr) maxRadErr = err;
+    }
+
+    startResults.push({
+      startIndex: k,
+      phaseAngleDeg: (phaseRad * 180) / Math.PI,
+      curve,
+      pcurve,
+      arcLengthMM: arcLen,
+      maxRadialErrorMM: maxRadErr,
+    });
+  }
+
+  return {
+    starts: startResults,
+    totalHeightMM: zAccum,
+    totalAngleRad,
+    minRadiusMM: minR,
+    maxRadiusMM: maxR,
+  };
+}
+
+// ─── Sweep Helpers ───────────────────────────────────────────────────────────
+
+function sweepNormalize(v: PlainPoint): PlainPoint {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (len < 1e-15) return [0, 0, 1];
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function sweepCross(a: PlainPoint, b: PlainPoint): PlainPoint {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function sweepDot(a: PlainPoint, b: PlainPoint): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function sweepEvalTwistRad(law: SweepTwistLaw, s: number, ast: SafeExprAst | null): number {
+  if (law.kind === 'constant') return (law.angleDeg * Math.PI) / 180;
+  if (law.kind === 'linear') {
+    const deg = law.startAngleDeg + (law.endAngleDeg - law.startAngleDeg) * s;
+    return (deg * Math.PI) / 180;
+  }
+  if (law.kind === 'cubic-ease') {
+    const ease = s * s * (3 - 2 * s);
+    const deg = law.startAngleDeg + (law.endAngleDeg - law.startAngleDeg) * ease;
+    return (deg * Math.PI) / 180;
+  }
+  const res = evalSafeExpressionAst(ast!, { ...(law.parameters ?? {}), s, t: s });
+  if (!res.ok) helixFail(`Failed evaluating twistLaw expression: ${res.error}`);
+  return law.angleUnit === 'rad' ? res.value : (res.value * Math.PI) / 180;
+}
+
+function sweepBuildProfile2D(profile: SweepProfile2D): PlainPoint[] {
+  const out: PlainPoint[] = [];
+  if (profile.kind === 'circle') {
+    if (!Number.isFinite(profile.radiusMM) || profile.radiusMM <= 0) {
+      helixFail('Circular sweep profile radiusMM must be positive');
+    }
+    const segs = Math.max(6, Math.min(64, profile.segments ?? 12));
+    for (let i = 0; i < segs; i++) {
+      const a = (2 * Math.PI * i) / segs;
+      out.push([profile.radiusMM * Math.cos(a), profile.radiusMM * Math.sin(a), 0]);
+    }
+    return out;
+  }
+  if (profile.kind === 'rectangle') {
+    if (profile.widthMM <= 0 || profile.heightMM <= 0) {
+      helixFail('Rectangular sweep profile dimensions must be positive');
+    }
+    const hw = profile.widthMM * 0.5;
+    const hh = profile.heightMM * 0.5;
+    out.push([-hw, -hh, 0], [hw, -hh, 0], [hw, hh, 0], [-hw, hh, 0]);
+    return out;
+  }
+  if (!Array.isArray(profile.points) || profile.points.length < 3) {
+    helixFail('Polygon sweep profile requires at least 3 vertices');
+  }
+  for (let i = 0; i < profile.points.length; i++) {
+    out.push([profile.points[i][0], profile.points[i][1], 0]);
+  }
+  return out;
+}
+
+function sweepGuideNormalAtPoint(
+  guide: Surface,
+  target: PlainPoint,
+): PlainPoint {
+  const dom = surfaceDomain(guide);
+  const ev = surfaceEvaluator(guide);
+  let bestU = 0.5 * (dom.u[0] + dom.u[1]);
+  let bestV = 0.5 * (dom.v[0] + dom.v[1]);
+  let bestD2 = Infinity;
+  for (let i = 0; i <= 8; i++) {
+    const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * i) / 8;
+    for (let j = 0; j <= 8; j++) {
+      const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * j) / 8;
+      const p = ev(u, v);
+      const dx = p[0] - target[0];
+      const dy = p[1] - target[1];
+      const dz = p[2] - target[2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestU = u;
+        bestV = v;
+      }
+    }
+  }
+  const du = (dom.u[1] - dom.u[0]) * 1e-4;
+  const dv = (dom.v[1] - dom.v[0]) * 1e-4;
+  const u1 = Math.min(dom.u[1], bestU + du);
+  const u0 = Math.max(dom.u[0], bestU - du);
+  const v1 = Math.min(dom.v[1], bestV + dv);
+  const v0 = Math.max(dom.v[0], bestV - dv);
+  const pu1 = ev(u1, bestV);
+  const pu0 = ev(u0, bestV);
+  const pv1 = ev(bestU, v1);
+  const pv0 = ev(bestU, v0);
+  const su: PlainPoint = [pu1[0] - pu0[0], pu1[1] - pu0[1], pu1[2] - pu0[2]];
+  const sv: PlainPoint = [pv1[0] - pv0[0], pv1[1] - pv0[1], pv1[2] - pv0[2]];
+  return sweepNormalize(sweepCross(su, sv));
+}
+
+function sweepMakeBilinearQuadSurface(
+  p00: PlainPoint,
+  p10: PlainPoint,
+  p11: PlainPoint,
+  p01: PlainPoint,
+  id: string,
+): Surface {
+  return {
+    kind: 'surface',
+    id,
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [0, 0, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [p00, p01],
+      [p10, p11],
+    ],
+    weights: [
+      [1, 1],
+      [1, 1],
+    ],
+  };
+}
+
+function sweepMakePlanarCapSurface(
+  center: PlainPoint,
+  uVec: PlainPoint,
+  vVec: PlainPoint,
+  radius: number,
+  flipNormal: boolean,
+  id: string,
+): Surface {
+  const s = Math.max(1, radius * 2);
+  const uA = flipNormal ? [-uVec[0], -uVec[1], -uVec[2]] : uVec;
+  const p00: PlainPoint = [
+    center[0] - s * uA[0] - s * vVec[0],
+    center[1] - s * uA[1] - s * vVec[1],
+    center[2] - s * uA[2] - s * vVec[2],
+  ];
+  const p10: PlainPoint = [
+    center[0] + s * uA[0] - s * vVec[0],
+    center[1] + s * uA[1] - s * vVec[1],
+    center[2] + s * uA[2] - s * vVec[2],
+  ];
+  const p01: PlainPoint = [
+    center[0] - s * uA[0] + s * vVec[0],
+    center[1] - s * uA[1] + s * vVec[1],
+    center[2] - s * uA[2] + s * vVec[2],
+  ];
+  const p11: PlainPoint = [
+    center[0] + s * uA[0] + s * vVec[0],
+    center[1] + s * uA[1] + s * vVec[1],
+    center[2] + s * uA[2] + s * vVec[2],
+  ];
+  return sweepMakeBilinearQuadSurface(p00, p10, p11, p01, id);
+}
+
+// ─── Public API 2: Twist-Law φ(s) & Guide-Surface Controlled 3D Sweeps ───────
+
+/**
+ * Sweeps a 2D closed profile along an arbitrary 3D spine curve using either a Rotation-Minimizing
+ * Frame (RMF) or a Guide-Surface normal frame, modulated by an analytic twist law φ(s), producing
+ * a strict-valid watertight B-Rep solid (or open sheet when `capped: false`).
+ */
+export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSweepResult {
+  if (!req || !req.spineCurve || !req.profile || !req.twistLaw) {
+    helixFail('TwistLawSweepRequest requires spineCurve, profile, and twistLaw');
+  }
+  const frameMode: SweepFrameMode = req.frameMode ?? 'rmf';
+  if (frameMode === 'guide-surface' && !req.guideSurface) {
+    helixFail('guide-surface frameMode requires a guideSurface');
+  }
+  const twistAst = req.twistLaw.kind === 'expression'
+    ? helixCompileExpr(req.twistLaw.expr, 'twistLaw')
+    : null;
+
+  const startScale = req.startScale ?? 1;
+  const endScale = req.endScale ?? 1;
+  if (!Number.isFinite(startScale) || startScale <= 0 || !Number.isFinite(endScale) || endScale <= 0) {
+    helixFail('startScale and endScale must be positive finite numbers');
+  }
+
+  const profPts = sweepBuildProfile2D(req.profile);
+  const nProf = profPts.length;
+  const stationCount = Math.max(4, Math.min(96, req.stationCount ?? 20));
+  const capped = req.capped !== false;
+
+  const [t0, t1] = curveDomain(req.spineCurve);
+  const ev = curveEvaluator(req.spineCurve);
+  const dt = (t1 - t0) * 1e-4;
+
+  const spinePts: PlainPoint[] = [];
+  const tangents: PlainPoint[] = [];
+  const baseN: PlainPoint[] = [];
+  const baseB: PlainPoint[] = [];
+  const twistRads: number[] = [];
+
+  for (let i = 0; i < stationCount; i++) {
+    const s = i / (stationCount - 1);
+    const t = t0 + (t1 - t0) * s;
+    const p = ev(t);
+    spinePts.push([p[0], p[1], p[2]]);
+
+    const tp = ev(Math.min(t1, t + dt));
+    const tm = ev(Math.max(t0, t - dt));
+    const T = sweepNormalize([tp[0] - tm[0], tp[1] - tm[1], tp[2] - tm[2]]);
+    tangents.push(T);
+    twistRads.push(sweepEvalTwistRad(req.twistLaw, s, twistAst));
+
+    if (frameMode === 'guide-surface') {
+      const gN = sweepGuideNormalAtPoint(req.guideSurface!, [p[0], p[1], p[2]]);
+      const d = sweepDot(gN, T);
+      const proj: PlainPoint = [gN[0] - d * T[0], gN[1] - d * T[1], gN[2] - d * T[2]];
+      const N = Math.hypot(proj[0], proj[1], proj[2]) > 1e-6
+        ? sweepNormalize(proj)
+        : helixOrthonormalBasis(T).u;
+      const B = sweepNormalize(sweepCross(T, N));
+      baseN.push(N);
+      baseB.push(B);
+    } else if (i === 0) {
+      const basis = helixOrthonormalBasis(T);
+      baseN.push(basis.u);
+      baseB.push(basis.v);
+    } else {
+      const prevP = spinePts[i - 1];
+      const prevT = tangents[i - 1];
+      const prevN = baseN[i - 1];
+      const v1: PlainPoint = [p[0] - prevP[0], p[1] - prevP[1], p[2] - prevP[2]];
+      const c1 = sweepDot(v1, v1);
+      let rL = prevN;
+      let tL = prevT;
+      if (c1 > 1e-18) {
+        const k1 = (2 / c1) * sweepDot(v1, prevN);
+        rL = [prevN[0] - k1 * v1[0], prevN[1] - k1 * v1[1], prevN[2] - k1 * v1[2]];
+        const k2 = (2 / c1) * sweepDot(v1, prevT);
+        tL = [prevT[0] - k2 * v1[0], prevT[1] - k2 * v1[1], prevT[2] - k2 * v1[2]];
+      }
+      const v2: PlainPoint = [T[0] - tL[0], T[1] - tL[1], T[2] - tL[2]];
+      const c2 = sweepDot(v2, v2);
+      let nextN = rL;
+      if (c2 > 1e-18) {
+        const k3 = (2 / c2) * sweepDot(v2, rL);
+        nextN = [rL[0] - k3 * v2[0], rL[1] - k3 * v2[1], rL[2] - k3 * v2[2]];
+      }
+      const dT = sweepDot(nextN, T);
+      const orthN = sweepNormalize([nextN[0] - dT * T[0], nextN[1] - dT * T[1], nextN[2] - dT * T[2]]);
+      baseN.push(orthN);
+      baseB.push(sweepNormalize(sweepCross(T, orthN)));
+    }
+  }
+
+  const rings: PlainPoint[][] = [];
+  let maxProfRadius = 1;
+  for (let k = 0; k < nProf; k++) {
+    const r = Math.hypot(profPts[k][0], profPts[k][1]);
+    if (r > maxProfRadius) maxProfRadius = r;
+  }
+
+  let profArea2D = 0;
+  for (let k = 0; k < nProf; k++) {
+    const kn = (k + 1) % nProf;
+    profArea2D += profPts[k][0] * profPts[kn][1] - profPts[kn][0] * profPts[k][1];
+  }
+  profArea2D = 0.5 * Math.abs(profArea2D);
+
+  for (let i = 0; i < stationCount; i++) {
+    const s = i / (stationCount - 1);
+    const sc = startScale + (endScale - startScale) * s;
+    const phi = twistRads[i];
+    const cp = Math.cos(phi);
+    const sp = Math.sin(phi);
+    const N = baseN[i];
+    const B = baseB[i];
+    const uRot: PlainPoint = [cp * N[0] + sp * B[0], cp * N[1] + sp * B[1], cp * N[2] + sp * B[2]];
+    const vRot: PlainPoint = [-sp * N[0] + cp * B[0], -sp * N[1] + cp * B[1], -sp * N[2] + cp * B[2]];
+    const ring: PlainPoint[] = [];
+    for (let k = 0; k < nProf; k++) {
+      const lx = profPts[k][0] * sc;
+      const ly = profPts[k][1] * sc;
+      ring.push([
+        spinePts[i][0] + lx * uRot[0] + ly * vRot[0],
+        spinePts[i][1] + lx * uRot[1] + ly * vRot[1],
+        spinePts[i][2] + lx * uRot[2] + ly * vRot[2],
+      ]);
+    }
+    rings.push(ring);
+  }
+
+  let volEst = 0;
+  for (let i = 0; i < stationCount - 1; i++) {
+    const segLen = Math.hypot(
+      spinePts[i + 1][0] - spinePts[i][0],
+      spinePts[i + 1][1] - spinePts[i][1],
+      spinePts[i + 1][2] - spinePts[i][2],
+    );
+    const sMid = (i + 0.5) / (stationCount - 1);
+    const scMid = startScale + (endScale - startScale) * sMid;
+    volEst += profArea2D * scMid * scMid * segLen;
+  }
+
+  const bodyId = req.id ?? 'twist_law_sweep';
+  const vertices: { id: string; point: Point }[] = [];
+  for (let i = 0; i < stationCount; i++) {
+    for (let k = 0; k < nProf; k++) {
+      const p = rings[i][k];
+      vertices.push({ id: `v_${i}_${k}`, point: [p[0], p[1], p[2]] });
+    }
+  }
+
+  const edges: { id: string; vertices: readonly [string, string]; curve: Curve }[] = [];
+  for (let i = 0; i < stationCount; i++) {
+    for (let k = 0; k < nProf; k++) {
+      const kn = (k + 1) % nProf;
+      const eid = `er_${i}_${k}`;
+      edges.push({
+        id: eid,
+        vertices: [`v_${i}_${k}`, `v_${i}_${kn}`],
+        curve: lineCurve(`${bodyId}_${eid}`, rings[i][k], rings[i][kn]),
+      });
+    }
+  }
+  for (let i = 0; i < stationCount - 1; i++) {
+    for (let k = 0; k < nProf; k++) {
+      const eid = `el_${i}_${k}`;
+      edges.push({
+        id: eid,
+        vertices: [`v_${i}_${k}`, `v_${i + 1}_${k}`],
+        curve: lineCurve(`${bodyId}_${eid}`, rings[i][k], rings[i + 1][k]),
+      });
+    }
+  }
+
+  const faces: BrepFaceInput[] = [];
+  for (let i = 0; i < stationCount - 1; i++) {
+    for (let k = 0; k < nProf; k++) {
+      const kn = (k + 1) % nProf;
+      const p00 = rings[i][k];
+      const p10 = rings[i][kn];
+      const p11 = rings[i + 1][kn];
+      const p01 = rings[i + 1][k];
+      const fid = `wall_${i}_${k}`;
+      faces.push({
+        id: fid,
+        surface: sweepMakeBilinearQuadSurface(p00, p10, p11, p01, `${bodyId}_${fid}_s`),
+        sense: 'forward',
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: `er_${i}_${k}`, sense: 'forward' },
+              { edge: `el_${i}_${kn}`, sense: 'forward' },
+              { edge: `er_${i + 1}_${k}`, sense: 'reversed' },
+              { edge: `el_${i}_${k}`, sense: 'reversed' },
+            ],
+          },
+        ],
+      });
+    }
+  }
+
+  if (capped) {
+    const startUses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    for (let k = nProf - 1; k >= 0; k--) {
+      startUses.push({ edge: `er_0_${k}`, sense: 'reversed' });
+    }
+    faces.push({
+      id: 'cap_start',
+      surface: sweepMakePlanarCapSurface(
+        spinePts[0],
+        baseN[0],
+        baseB[0],
+        maxProfRadius * startScale,
+        true,
+        `${bodyId}_cap_start_s`,
+      ),
+      sense: 'forward',
+      loops: [{ kind: 'outer', uses: startUses }],
+    });
+
+    const lastIdx = stationCount - 1;
+    const endUses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    for (let k = 0; k < nProf; k++) {
+      endUses.push({ edge: `er_${lastIdx}_${k}`, sense: 'forward' });
+    }
+    faces.push({
+      id: 'cap_end',
+      surface: sweepMakePlanarCapSurface(
+        spinePts[lastIdx],
+        baseN[lastIdx],
+        baseB[lastIdx],
+        maxProfRadius * endScale,
+        false,
+        `${bodyId}_cap_end_s`,
+      ),
+      sense: 'forward',
+      loops: [{ kind: 'outer', uses: endUses }],
+    });
+  }
+
+  const brep = buildBrep({
+    source: { family: 'twist-law-sweep', id: bodyId },
+    vertices,
+    edges,
+    bodies: [
+      {
+        id: bodyId,
+        kind: capped ? 'solid' : 'sheet',
+        shells: [{ id: 'sweep_shell', closed: capped, faces }],
+      },
+    ],
+  });
+
+  const checkReport = checkBrep(brep, { strict: true });
+  const totalTwistDeg = ((twistRads[stationCount - 1] - twistRads[0]) * 180) / Math.PI;
+
+  return {
+    brep,
+    valid: checkReport.valid,
+    checkReport,
+    frameMode,
+    stationCount,
+    totalTwistDeg,
+    volumeEstimateMM3: volEst,
+  };
+}

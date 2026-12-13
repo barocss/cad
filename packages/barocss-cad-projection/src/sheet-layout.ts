@@ -11,6 +11,14 @@ import { projectionDiagnosticError } from './projection-error.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
 import type { SectionViewCallout } from './section-views.js';
+import type {
+  DrawingBendTable,
+  DrawingBoltCircle,
+  DrawingCentermark,
+  DrawingHoleTable,
+  DrawingOrdinateDimension,
+  DrawingRevisionCloud,
+} from './shop-annotations.js';
 
 export type SheetSizeName =
   | 'A4'
@@ -902,6 +910,18 @@ export interface DrawingSheetInput {
   readonly notes?: readonly DrawingNote[];
   /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
   readonly sectionCallouts?: readonly SectionViewCallout[];
+  /** Optional CNC Hole Table with auto-labeled A1/A2... tags & datum coordinates (#3448). */
+  readonly holeTable?: DrawingHoleTable;
+  /** Optional Sheet-Metal Bend Table & flat-pattern bend direction notes (#3448). */
+  readonly bendTable?: DrawingBendTable;
+  /** Optional Bolt-Circle (PCD) centerlines & radial hole centermarks (#3448). */
+  readonly boltCircles?: readonly DrawingBoltCircle[];
+  /** Optional standalone ISO/ASME circular centermarks (#3448). */
+  readonly centermarks?: readonly DrawingCentermark[];
+  /** Optional datum-referenced ordinate dimensions (#3448). */
+  readonly ordinateDimensions?: readonly DrawingOrdinateDimension[];
+  /** Optional scalloped revision clouds with revision triangle tags (#3448). */
+  readonly revisionClouds?: readonly DrawingRevisionCloud[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
   /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
@@ -949,6 +969,18 @@ export interface SheetLayoutOptions {
   readonly notes?: readonly DrawingNote[];
   /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
   readonly sectionCallouts?: readonly SectionViewCallout[];
+  /** Optional CNC Hole Table (#3448). */
+  readonly holeTable?: DrawingHoleTable;
+  /** Optional Sheet-Metal Bend Table (#3448). */
+  readonly bendTable?: DrawingBendTable;
+  /** Optional Bolt-Circle (PCD) centerlines (#3448). */
+  readonly boltCircles?: readonly DrawingBoltCircle[];
+  /** Optional standalone centermarks (#3448). */
+  readonly centermarks?: readonly DrawingCentermark[];
+  /** Optional ordinate dimensions (#3448). */
+  readonly ordinateDimensions?: readonly DrawingOrdinateDimension[];
+  /** Optional revision clouds (#3448). */
+  readonly revisionClouds?: readonly DrawingRevisionCloud[];
   /** Draw view title captions under each view cell. Default: `true`. */
   readonly viewLabels?: boolean;
   /** Draw thin cell frame dividers between views. Default: `false`. */
@@ -1005,6 +1037,12 @@ export interface ResolvedSheetInput {
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly notes: readonly DrawingNote[];
   readonly sectionCallouts: readonly SectionViewCallout[];
+  readonly holeTable?: DrawingHoleTable;
+  readonly bendTable?: DrawingBendTable;
+  readonly boltCircles: readonly DrawingBoltCircle[];
+  readonly centermarks: readonly DrawingCentermark[];
+  readonly ordinateDimensions: readonly DrawingOrdinateDimension[];
+  readonly revisionClouds: readonly DrawingRevisionCloud[];
   readonly displayUnit: DrawingDisplayUnit;
   readonly dimensionFormat: DrawingDimensionFormat;
   readonly fractionalDenominator: FractionalInchDenominator;
@@ -1035,6 +1073,12 @@ export function resolveSheetInput(
     readonly pmi?: readonly DrawingPmiAnnotation[];
     readonly notes?: readonly DrawingNote[];
     readonly sectionCallouts?: readonly SectionViewCallout[];
+    readonly holeTable?: DrawingHoleTable;
+    readonly bendTable?: DrawingBendTable;
+    readonly boltCircles?: readonly DrawingBoltCircle[];
+    readonly centermarks?: readonly DrawingCentermark[];
+    readonly ordinateDimensions?: readonly DrawingOrdinateDimension[];
+    readonly revisionClouds?: readonly DrawingRevisionCloud[];
     readonly projectionAngle?: DrawingProjectionAngle;
   },
 ): ResolvedSheetInput {
@@ -1107,6 +1151,24 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.sectionCallouts ? input.sectionCallouts : []),
     ...(options?.sectionCallouts ?? []),
   ];
+  const holeTable = options?.holeTable ?? (isDrawingSheetInput(input) ? input.holeTable : undefined);
+  const bendTable = options?.bendTable ?? (isDrawingSheetInput(input) ? input.bendTable : undefined);
+  const boltCircles = [
+    ...(isDrawingSheetInput(input) && input.boltCircles ? input.boltCircles : []),
+    ...(options?.boltCircles ?? []),
+  ];
+  const centermarks = [
+    ...(isDrawingSheetInput(input) && input.centermarks ? input.centermarks : []),
+    ...(options?.centermarks ?? []),
+  ];
+  const ordinateDimensions = [
+    ...(isDrawingSheetInput(input) && input.ordinateDimensions ? input.ordinateDimensions : []),
+    ...(options?.ordinateDimensions ?? []),
+  ];
+  const revisionClouds = [
+    ...(isDrawingSheetInput(input) && input.revisionClouds ? input.revisionClouds : []),
+    ...(options?.revisionClouds ?? []),
+  ];
   return {
     projection: baseDoc,
     titleBlock,
@@ -1119,6 +1181,12 @@ export function resolveSheetInput(
     pmi,
     notes,
     sectionCallouts,
+    ...(holeTable ? { holeTable } : {}),
+    ...(bendTable ? { bendTable } : {}),
+    boltCircles,
+    centermarks,
+    ordinateDimensions,
+    revisionClouds,
     displayUnit,
     dimensionFormat,
     fractionalDenominator,
