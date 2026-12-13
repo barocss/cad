@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.4] - 2026-12-13
+
+### Highlights — `.bcad` Plugin Auto-Resolve, Offline Cached B-Rep Fallback & Official `CadPluginV3` Domain Packs
+- **`.bcad` Plugin Node Auto-Resolve & Cached B-Rep Read-Only Fallback (`@barocss/cad-model/doc` & `/engine`, #3583, PR #3584)**:
+  - Adds `ensureNodePluginsLoaded(doc, resolver, options)`, `findMissingPluginNodes`, `extractPluginNamespace`, `collectPluginFallbackDiagnostics`, and `pluginEvaluationKeySuffix` to auto-load official/local plugin namespaces (`parts:*`, `sheet:*`, `frames:*`, `plugin:*`) before evaluation with per-provider deduplication and automatic snapshot cache busting.
+  - Adds `pluginId` and `fallbackSnapshot` (`PluginNodeFallbackSnapshot`) to `NodeExtras`, preserves plugin nodes cleanly through `readStudioDoc` `.bcad` round-trips with strict `checkBrep({ strict: true })` validation, and gracefully degrades missing/offline plugin nodes to read-only cached B-Rep geometry with structured `PLUGIN_MISSING_READONLY` diagnostics on `EvalResult.pluginDiagnostics` + `BodyResult.readOnlyPluginFallback` while keeping all sibling features 100% intact.
+- **Official `CadPluginV3` Domain Pack Manifests & Permanent Layer 0 Micro-Kernel Boundary Gate (`@barocss/cad-{parts,sheet,frames}`, #3585, PR #3586)**:
+  - Exports `cadPartsPluginV3` (`@barocss/cad-parts`), `cadSheetPluginV3` (`@barocss/cad-sheet`), and `cadFramesPluginV3` (`@barocss/cad-frames`) (`channel: 'stable'`, `contributes: { nodes, actions }`) for dynamic registration/disposal on `CadPluginHostV3` and `.bcad` auto-resolve (`parts:hex-standoff`, `sheet:plate`, `frames:corner-bracket`) with 100% backwards compatibility for all direct exports.
+  - Enforces Layer 0 micro-kernel purity permanently in CI via `pnpm check:microkernel` (`scripts/check-microkernel-boundary.mjs`), forbidding upward imports from `packages/barocss-cad/src/{core,brep,nurbs,intersect,blend,mesh}` into `part/`, `io/`, domain packages, or new `features/` edges beyond the monotonic ratchet baseline (`scripts/microkernel-boundary-baseline.json`).
+
 ## [0.5.3] - 2026-12-13
 
 ### Highlights — Phase 3 Kernel Evolution: TopoKey v2 TNP Rematch, Unified Plugin SPI v3 & Direct <-> Parametric InverseEditResolver
