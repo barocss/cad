@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.3] - 2026-12-13
+
+### Highlights — Phase 3 Kernel Evolution: TopoKey v2 TNP Rematch, Unified Plugin SPI v3 & Direct <-> Parametric InverseEditResolver
+- **TopoKey v2 TNP-Immune Rematch (`@barocss/cad` & `@barocss/cad-model`, #3576, PR #3579)**:
+  - Calibrates `TOPOKEY_V2_HEAL_DEFAULTS` (`minConfidence: 0.72`, `minMargin: 0.04`, `maxTiltDeg: 15`) with coaxial seam-split cylinder equivalence in `semantic-tnp-heal.ts` and `15°` tilt tolerance in `lineageResolve.ts`.
+  - Wires `TopoKey v2` live into `rematchNames` (emitting structured `tnpReviewQueue` receipts with `auto-healed` / `needs-review` / `unrecoverable` status while strictly preserving genuine-ambiguity refusals), verified across a 10/10 TNP Survival CI regression suite under both real kernel names and forced face renumbering.
+- **Unified `CadPluginV3` SPI, `FeatureNodeRegistry`, and `KernelOpShadowHarness` (`@barocss/cad/plugin` & `@barocss/cad-model/doc`, #3577 / #3562, PR #3580)**:
+  - Introduces the browser/Worker-safe `CadPluginV3` contract (`PLUGIN_SPI_V3_VERSION = 3`, `defineCadPluginV3`, `CadPluginHostV3`) composing 4 orthogonal slots (`nodes`, `actions`, `views`, `kernelOps`) with runtime channel gating (`stable` | `lab` | `experimental`), V-E-F-B contextual action lookup, atomic rollback on registration conflict, and 100% backwards-compatibility with v2.
+  - Centralizes feature node capability metadata in `FeatureNodeRegistry` (`isBodyRootNode`, `getNamedRefSpec`, `remapRegisteredNodeRefs`, `attachCadPluginV3ToModelRegistry`), replacing duplicated `node.kind` chains in `graph.ts`, `rematch.ts`, `references.ts`, and `renumber.ts`.
+  - Adds `KernelOpShadowHarness` (`baseline` | `shadow-compare` | `override`) with strict `checkBrep({ strict: true })` and volume/face/edge/latency diffing (`PROMOTE_CANDIDATE` | `BLOCKED_NON_MANIFOLD_OR_CRASH` | `BLOCKED_VOLUME_DRIFT`), always returning the safe baseline B-Rep in `shadow-compare` mode.
+- **Direct <-> Parametric `InverseEditResolver` (`@barocss/cad-model/engine` & `/app`, #3578, PR #3581)**:
+  - Exports `resolveDirectEditInverse(doc, target, delta, options)` classifying 3D direct drags into Class 1 (`EXACT_PARAMETRIC_INVERSE`, `+0` history bloat across extrude caps/rect walls/polygon edge normal shift/circle & hole radius/fillet radius/revolve angle/standalone `sweep-curve` section), Class 2 (`MULTI_CANDIDATE_INTENT` with primary parametric + alternate Direct Offset patches & i18n keys), and Class 3 (`DIRECT_DELTA_FALLBACK`, `+1` safe `offset-face`), verified across 10 real-kernel scenarios to `<= 1e-6 mm` with 1-step Undo round-trip.
+
 ## [0.5.2] - 2026-12-13
 
 ### Highlights — Direct Body Fillet/Chamfer, Direct Face Revolve & Multi-View Carve Hardening
