@@ -2079,3 +2079,127 @@ export {
   type MatchSurfaceContinuityOptions,
   type MatchSurfaceContinuityResult,
 } from "./features/surface-repair-match.js";
+
+export {
+  createSharedGeometryArena,
+  allocateArenaFaceTessellation,
+  createCowBrepSnapshot,
+  commitCowBrepDelta,
+  materializeBrepFromCow,
+  createCowRollmarkTimeline,
+  commitRollmark,
+  undoRollmark,
+  redoRollmark,
+  scrubToRollmark,
+  diffRollmarks,
+  measureCowMemoryProfile,
+  exportArenaTransferDescriptor,
+  attachSharedGeometryArena,
+} from './brep/cow-brep-rollmark.js';
+export type {
+  CowFaceTessellationHandle,
+  CowSharedGeometryArena,
+  CowSharedGeometryArenaTransferDescriptor,
+  CowBrepSnapshot,
+  CowBrepDelta,
+  CowRollmark,
+  CowRollmarkTimeline,
+  CowRollmarkDiff,
+  CowMemoryProfile,
+} from './brep/cow-brep-rollmark.js';
+
+export {
+  createDualScalar,
+  dualAdd,
+  dualSub,
+  dualMul,
+  dualDiv,
+  dualSqrt,
+  dualSin,
+  dualCos,
+  evaluateWithGradients,
+  optimizeParametricCadWithGradients,
+} from './analysis/differentiable-brep.js';
+export type {
+  DualScalar,
+  DualVec3,
+  DifferentiableExpr,
+  DifferentiableParameterSpec,
+  DifferentiableSketchConstraint,
+  DifferentiableExtrudeProfile,
+  DifferentiableExtrudeFeature,
+  DifferentiableRevolveProfile,
+  DifferentiableRevolveFeature,
+  DifferentiableFilletFeature,
+  DifferentiableShellFeature,
+  DifferentiableHoleFeature,
+  DifferentiableBrepFeature,
+  DifferentiableClearanceProbe,
+  DifferentiableCadModel,
+  DifferentiableFaceSample,
+  DifferentiableClearanceResult,
+  DifferentiableFeatureContribution,
+  DifferentiableBrepEvaluation,
+  DifferentiableOptimizationObjective,
+  DifferentiableOptimizationOptions,
+  DifferentiableOptimizationStep,
+  DifferentiableOptimizationResult,
+} from './analysis/differentiable-brep.js';
+
+export {
+  meshToBrep,
+  applyConvergentMeshFeature,
+} from './features/convergent-mesh-brep.js';
+
+export type {
+  ScanTriangleMesh,
+  ReverseEngineeredPrimitiveKind,
+  FittedPlaneParams,
+  FittedCylinderParams,
+  FittedSphereParams,
+  FittedConeParams,
+  FittedTorusParams,
+  FittedAnalyticPrimitive,
+  SegmentedMeshPrimitiveRegion,
+  SynthesizedEditableFeature,
+  MeshToBrepOptions,
+  MeshToBrepResult,
+  ConvergentDatumPlaneCutOp,
+  ConvergentCylindricalHoleOp,
+  ConvergentMountingBossOp,
+  ConvergentFeatureOp,
+  ConvergentAnalyticFaceGroup,
+  ConvergentTaggedMesh,
+  ConvergentMeshFeatureResult,
+} from './features/convergent-mesh-brep.js';
+
+export {
+  subdivideCatmullClarkWithCreases,
+  evaluateCatmullClarkLimitPoint,
+  convertSubdToMinimalNurbsBrep,
+} from './features/subd-minimal-nurbs.js';
+
+export type {
+  SubdEdgeCrease,
+  SubdControlCage,
+  SubdToNurbsOptions,
+  SubdLimitVertexEvaluation,
+  SubdNurbsPatchDescriptor,
+  SubdToMinimalNurbsResult,
+} from './features/subd-minimal-nurbs.js';
+
+export {
+  buildEquationSurface3D,
+  buildMedialAxisVCarve,
+} from './features/equation-surface-vcarve.js';
+export type {
+  EquationSurfaceCoordSystem,
+  EquationSurfaceAngleUnit,
+  EquationSurface3DRequest,
+  EquationSurface3DResult,
+  VCarveSurfaceTarget,
+  MedialAxisVCarveRequest,
+  VCarveMedialNode,
+  VCarveTroughMesh,
+  MedialAxisVCarveResult,
+} from './features/equation-surface-vcarve.js';
