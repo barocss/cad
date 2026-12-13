@@ -143,7 +143,13 @@ export function parentsOf(node: ModelNode): number[] {
       return sk !== undefined ? [node.parent.node, sk] : [node.parent.node];
     }
     case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
-    default: return [node.parent.node];
+    default: {
+      const rec = node as unknown as { parent?: BodyRef; sketch?: number };
+      const out: number[] = [];
+      if (rec.parent && typeof rec.parent.node === 'number') out.push(rec.parent.node);
+      if (typeof rec.sketch === 'number') out.push(rec.sketch);
+      return out;
+    }
   }
 }
 

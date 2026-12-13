@@ -20,3 +20,4 @@ export { dimNumber, type Dim } from './doc/dim';
 export { featureLabel } from './doc/labels';
 export { MM_PER_INCH } from './util/units';
 export * from './doc/featureNodeRegistry';
+export * from './doc/pluginNodeResolve';

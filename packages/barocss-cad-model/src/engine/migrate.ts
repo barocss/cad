@@ -30,6 +30,7 @@ import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, sketchOffsetsDocumentProblem, textDocumentProblem } from '../doc/validate';
 import { prefixDoc } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
+import { isPluginNodeKind } from '../doc/pluginNodeResolve';
 import { withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
@@ -115,7 +116,11 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
   try { assertRouteBundleDocument(o); }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
-  const unknown = [...new Set((o.nodes as Record<string, unknown>[]).map(n => String(n?.kind)).filter(k => !KINDS.has(k)))];
+  const unknown = [...new Set(
+    (o.nodes as Record<string, unknown>[])
+      .filter(n => !KINDS.has(String(n?.kind)) && !isPluginNodeKind(String(n?.kind ?? ''), record(n) ? n : undefined))
+      .map(n => String(n?.kind)),
+  )];
   if (unknown.length) return { error: `This model has features this cad-studio does not know: ${unknown.join(', ')}.` };
   const shellCornerProblem = shellCornerDocumentProblem(o);
   if (shellCornerProblem) return { error: shellCornerProblem };
@@ -140,6 +145,17 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
       if (brep.faces.some(isFacetFace)) return { error: `Base feature ${i}: faceted mesh faces are not allowed in a base feature.` };
       const report = checkBrep(brep, { strict: true });
       if (!report.valid) return { error: `Base feature ${i}: saved B-rep is invalid (${report.issues.join('; ')}).` };
+    }
+    if (record(node) && !KINDS.has(String(node.kind)) && record(node.fallbackSnapshot) && node.fallbackSnapshot.brep !== undefined) {
+      const raw = node.fallbackSnapshot.brep;
+      if (!record(raw) || raw.format !== 'barocss-brep' || raw.version !== 0 || raw.lengthUnit !== 'mm'
+        || !Array.isArray(raw.bodies) || !raw.bodies.length || !Array.isArray(raw.shells) || !raw.shells.length
+        || !Array.isArray(raw.faces) || !raw.faces.length || !Array.isArray(raw.loops)
+        || !Array.isArray(raw.coedges) || !Array.isArray(raw.edges) || !Array.isArray(raw.vertices)) {
+        return { error: `Plugin feature ${i} (${String(node.kind)}): fallbackSnapshot.brep must be a valid mm barocss-brep record.` };
+      }
+      const report = checkBrep(raw as unknown as Brep, { strict: true });
+      if (!report.valid) return { error: `Plugin feature ${i} (${String(node.kind)}): fallbackSnapshot.brep is invalid (${report.issues.join('; ')}).` };
     }
     if (record(node) && node.kind === 'surface-emboss') {
       const problem = surfaceEmbossNodeProblem(node, params) ?? surfaceEmbossOrderProblem(node as never, i);
