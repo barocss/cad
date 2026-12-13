@@ -2187,6 +2187,23 @@ export type {
   SubdNurbsPatchDescriptor,
   SubdToMinimalNurbsResult,
 } from './features/subd-minimal-nurbs.js';
+
+export {
+  buildEquationSurface3D,
+  buildMedialAxisVCarve,
+} from './features/equation-surface-vcarve.js';
+export type {
+  EquationSurfaceCoordSystem,
+  EquationSurfaceAngleUnit,
+  EquationSurface3DRequest,
+  EquationSurface3DResult,
+  VCarveSurfaceTarget,
+  MedialAxisVCarveRequest,
+  VCarveMedialNode,
+  VCarveTroughMesh,
+  MedialAxisVCarveResult,
+} from './features/equation-surface-vcarve.js';
+
 export {
   buildSketch3DArcCurve,
   buildSketch3DConicCurve,
@@ -2195,6 +2212,7 @@ export {
   buildAssociativeSsiCurve3D,
   solveSketch3D,
 } from './features/sketch-3d-solver.js';
+
 export type {
   Sketch3DEndpoint,
   Sketch3DLineSpec,
