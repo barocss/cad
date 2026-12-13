@@ -16,6 +16,16 @@ import type {
 import type { StepExportOptions } from '../io/step.js';
 import type { StepSchema } from '../io/step-assembly.js';
 import type { Point } from '../types.js';
+import type {
+  BeltPulleyCouplerSpec,
+  CamFollowerMateSpec,
+  CouplerEvaluationRecord,
+  GearCouplerSpec,
+  RackPinionCouplerSpec,
+  ScrewCouplerSpec,
+  SlotMateSpec,
+  WidthCenterMateSpec,
+} from './mechanical-couplers.js';
 
 /** Row-major 4×4 rigid homogeneous SE(3) transformation matrix. */
 export type Matrix4 = readonly [
@@ -63,7 +73,20 @@ export type AssemblyMateTarget =
       readonly xAxis?: Point;
     };
 
-export type AssemblyMateKind = 'rigid' | 'coincident' | 'concentric' | 'distance' | 'revolute' | 'slider';
+export type AssemblyMateKind =
+  | 'rigid'
+  | 'coincident'
+  | 'concentric'
+  | 'distance'
+  | 'revolute'
+  | 'slider'
+  | 'gear'
+  | 'rack-pinion'
+  | 'screw'
+  | 'belt-pulley'
+  | 'width'
+  | 'slot'
+  | 'cam-follower';
 
 export interface RigidMateSpec {
   readonly id: string;
@@ -149,7 +172,14 @@ export type AssemblyMate =
   | ConcentricMateSpec
   | DistanceMateSpec
   | RevoluteMateSpec
-  | SliderMateSpec;
+  | SliderMateSpec
+  | GearCouplerSpec
+  | RackPinionCouplerSpec
+  | ScrewCouplerSpec
+  | BeltPulleyCouplerSpec
+  | WidthCenterMateSpec
+  | SlotMateSpec
+  | CamFollowerMateSpec;
 
 export interface AssemblyPartOptions {
   readonly name?: string;
@@ -215,7 +245,7 @@ export interface AssemblySolveOptions {
 
 export interface AssemblyLimitViolation {
   readonly mateId: string;
-  readonly kind: 'revolute' | 'slider';
+  readonly kind: 'revolute' | 'slider' | 'slot' | 'screw';
   readonly value: number;
   readonly min: number;
   readonly max: number;
@@ -252,6 +282,7 @@ export interface AssemblySolveResult {
   readonly conflictingMates: readonly string[];
   readonly underConstrainedParts: readonly string[];
   readonly limitViolations: readonly AssemblyLimitViolation[];
+  readonly couplerRecords?: readonly CouplerEvaluationRecord[];
   readonly resolvedBodies: readonly ResolvedAssemblyBody[];
   readonly solverDetail: AssemblySolveResult3D;
   readonly solvedAnchored: SolvedAnchoredAssembly;
