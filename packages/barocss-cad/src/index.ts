@@ -2311,3 +2311,21 @@ export type {
   MoldToolingSplitOptions,
   MoldToolingSplitResult,
 } from './features/mold-tooling-split.js';
+
+export {
+  carveSolidFromViews,
+  projectedCurveFromViews,
+} from './features/silhouette-carve.js';
+
+export type {
+  NamedViewPlane,
+  SilhouetteViewPlane,
+  SilhouetteViewInput,
+  CarveViewsOptions,
+  CarveSoftFilletReport,
+  CarveViewsResult,
+  ProjectedCurveViewInput,
+  ProjectedCurveFromViewsOptions,
+  ProjectedCurveBranch,
+  ProjectedCurveFromViewsResult,
+} from './features/silhouette-carve.js';

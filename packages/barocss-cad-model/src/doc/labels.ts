@@ -354,6 +354,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'rectangular-feature-pattern': return `Cut pattern ${node.count} × ${node.count2}`;
     case 'circular-pattern': return `Circular ×${node.count}`;
     case 'split': return node.normal ? `Split ${planeText(node.normal)} = ${n(node.at)}` : `Split ${node.axis.toUpperCase()}=${n(node.at)}`;
+    case 'carve-views': return `Carve (${node.views.length} views)${node.softFilletRadius !== undefined ? ` · R${n(node.softFilletRadius)}` : ''}`;
     case 'separate': return 'Separate pieces';
     case 'decimate': return `Simplify mesh ${node.triangles !== undefined ? `to ${node.triangles.toLocaleString('en-US')} triangles` : node.ratio !== undefined ? `to ${+(100 * node.ratio).toPrecision(3)}%` : `within ${fmt(node.maxError ?? 0)} mm`}`;
     case 'convert-mesh-to-cad': return 'Convert mesh to B-Rep';

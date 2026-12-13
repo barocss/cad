@@ -46,6 +46,7 @@ import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendicularAnnularInletIfAdmitted, offsetExactPerpendicularAnnularOutletIfAdmitted, replaceExactPairedSweepEndIfAdmitted, replaceExactPairedSweepEndAfterOppositeIfAdmitted } from '../brep/exact-sweep.js';
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
+import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
@@ -2201,6 +2202,63 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const brep = smooth ?? sweepSolid({ id: at, outer: loopPoints(sk.outer), holes: (sk.holes ?? []).map(loopPoints), xAxis, yAxis, path: curve });
           return one({ kind: 'brep', brep });
         } catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
+      };
+    }
+    case 'carve-views': {
+      if (!Array.isArray(f.views) || f.views.length < 2 || f.views.length > 3) {
+        fail('INPUT', 'carve-views requires 2 or 3 sketch view references');
+      }
+      if (f.autoAlignCenters !== undefined && typeof f.autoAlignCenters !== 'boolean') {
+        fail('INPUT', 'carve-views autoAlignCenters must be true or false');
+      }
+      const extrusionMarginMM = f.extrusionMarginMM !== undefined
+        ? dim(f.extrusionMarginMM as CadPartDim, 'extrusionMarginMM', true)
+        : undefined;
+      const softFilletRadius = f.softFilletRadius !== undefined
+        ? dim(f.softFilletRadius as CadPartDim, 'softFilletRadius', false)
+        : undefined;
+      if (softFilletRadius !== undefined && softFilletRadius < 0) {
+        fail('PARAMETER', 'carve-views softFilletRadius must be >= 0');
+      }
+      const viewInputs: SilhouetteViewInput[] = [];
+      for (let vi = 0; vi < f.views.length; vi++) {
+        const viewRefId = f.views[vi];
+        if (typeof viewRefId !== 'string' || !viewRefId) {
+          fail('INPUT', `carve-views views[${vi}] must be a sketch feature id`);
+        }
+        const rec = ref(viewRefId, `carve-views views[${vi}]`);
+        if (rec.result.kind !== 'sketch') {
+          return fail('REFERENCE', `carve-views views[${vi}] (${viewRefId}) must reference a sketch feature`);
+        }
+        const sk = rec.result;
+        if (sk.open) {
+          return fail('INPUT', `carve-views views[${vi}] (${viewRefId}) must be a closed sketch profile`);
+        }
+        const fr = sk.frame;
+        const plane = fr
+          ? {
+              origin: [fr.o[0], fr.o[1], fr.o[2]] as Point,
+              xAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point,
+              normal: [fr.m[2], fr.m[5], fr.m[8]] as Point,
+            }
+          : ('xy' as const);
+        viewInputs.push({
+          id: viewRefId,
+          plane,
+          outer: sk.outer,
+          ...(sk.holes?.length ? { holes: sk.holes } : {}),
+          ...(sk.tags ? { sideTags: sk.tags } : {}),
+        });
+      }
+      const autoAlignCenters = f.autoAlignCenters === true;
+      return () => {
+        const carved = carveSolidFromViews(viewInputs, {
+          id: at,
+          autoAlignCenters,
+          ...(extrusionMarginMM !== undefined ? { extrusionMarginMM } : {}),
+          ...(softFilletRadius !== undefined && softFilletRadius > 0 ? { softFilletRadius } : {}),
+        });
+        return one({ kind: 'brep', brep: carved.brep });
       };
     }
     case 'split': {
