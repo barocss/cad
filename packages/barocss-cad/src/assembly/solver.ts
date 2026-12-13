@@ -46,6 +46,12 @@ import type {
   Matrix4,
   ResolvedAssemblyBody,
 } from './types.js';
+import {
+  evaluateCamLiftMm,
+  kmc_isCouplerOnlyMate,
+  kmc_resolveScrewLeadMm,
+  propagateKinematicCouplers,
+} from './mechanical-couplers.js';
 
 const DEG2RAD = Math.PI / 180;
 const FALLBACK_X: Point = Object.freeze([1, 0, 0]) as Point;
@@ -108,6 +114,27 @@ function resolveTargetAnchor(
     xAxis: target.xAxis,
     kind: 'explicit',
   });
+}
+
+function kmc_buildMidplaneAnchor(
+  a0: PartAnchor3D,
+  a1: PartAnchor3D,
+  name: string,
+  offsetMm: number,
+  mode: 'centered' | 'dimension' | 'percent',
+  percent: number,
+): PartAnchor3D {
+  const mid: Point = [
+    0.5 * (a0.origin[0] + a1.origin[0]),
+    0.5 * (a0.origin[1] + a1.origin[1]),
+    0.5 * (a0.origin[2] + a1.origin[2]),
+  ];
+  const span = sub(a1.origin, a0.origin);
+  const spanLen = len(span);
+  const zAxis: Point = spanLen > 1e-12 ? scale(span, 1 / spanLen) : unit(a0.zAxis);
+  const shift = mode === 'percent' ? (percent - 0.5) * spanLen + offsetMm : offsetMm;
+  const origin = shift !== 0 ? add(mid, scale(zAxis, shift)) : mid;
+  return definePartAnchor({ name, origin, zAxis, kind: 'explicit' });
 }
 
 /** Exact relative rigid pose placing frame `b` onto frame `a` with orientation, axial offset, spin, and lateral offset. */
@@ -445,6 +472,209 @@ function compileMate(
         seedLateralMm: [0, 0],
       };
     }
+
+    case 'width': {
+      const orientation: AnchorMateOrientation = mate.orientation ?? 'aligned';
+      return {
+        spec: mate,
+        bodyA,
+        bodyB,
+        anchorA,
+        anchorB,
+        solverMates: [{
+          id: mate.id,
+          kind: 'coincident-plane',
+          bodyA,
+          pointA: anchorA.origin,
+          normalA: anchorA.zAxis,
+          bodyB,
+          pointB: anchorB.origin,
+          normalB: anchorB.zAxis,
+          orientation: orientation === 'aligned' ? 'aligned' : 'anti-aligned',
+          offset: 0,
+        }],
+        seedOrientation: orientation,
+        seedOffsetMm: 0,
+        seedSpinDeg: 0,
+        seedLateralMm: [0, 0],
+      };
+    }
+
+    case 'slot': {
+      if (!(Number.isFinite(mate.slotLengthMm) && mate.slotLengthMm > 0)) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `slot mate "${mate.id}" slotLengthMm must be positive`);
+      }
+      const orientation: AnchorMateOrientation = mate.orientation ?? 'aligned';
+      const axialOff = mate.axialOffsetMm ?? 0;
+      const spinDeg = mate.spinDeg ?? 0;
+      const halfLen = 0.5 * mate.slotLengthMm;
+      const limMin = mate.limitsMm ? Math.max(-halfLen, mate.limitsMm[0]) : -halfLen;
+      const limMax = mate.limitsMm ? Math.min(halfLen, mate.limitsMm[1]) : halfLen;
+      let posMm = driveVal ?? mate.positionMm ?? (mate.fraction !== undefined ? (mate.fraction - 0.5) * mate.slotLengthMm : undefined);
+      if (posMm !== undefined) {
+        if (posMm < limMin - 1e-9 || posMm > limMax + 1e-9) {
+          limitViolations.push({ mateId: mate.id, kind: 'slot', value: posMm, min: limMin, max: limMax, unit: 'mm' });
+          if (clampLimits) posMm = Math.max(limMin, Math.min(limMax, posMm));
+        }
+      }
+      if (posMm !== undefined || (mate.slotRadiusMm !== undefined && mate.slotRadiusMm > 0)) {
+        const s = posMm ?? 0;
+        let lateralMm: readonly [number, number] = [s, 0];
+        if (mate.slotRadiusMm !== undefined) {
+          if (!(Number.isFinite(mate.slotRadiusMm) && mate.slotRadiusMm > 0)) {
+            throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `slot mate "${mate.id}" slotRadiusMm must be positive`);
+          }
+          const r = mate.slotRadiusMm;
+          const phi = s / r;
+          lateralMm = [r * Math.sin(phi), r * (Math.cos(phi) - 1)];
+        }
+        const rel = relativePoseFromFrames(anchorA, anchorB, orientation, axialOff, spinDeg, lateralMm);
+        return {
+          spec: mate,
+          bodyA,
+          bodyB,
+          anchorA,
+          anchorB,
+          solverMates: [{
+            id: mate.id,
+            kind: 'fixed-transform',
+            bodyA,
+            bodyB,
+            relativePosition: rel.position,
+            relativeRotation: rel.rotation,
+          }],
+          seedOrientation: orientation,
+          seedOffsetMm: axialOff,
+          seedSpinDeg: spinDeg,
+          seedLateralMm: lateralMm,
+        };
+      }
+      const originA = axialOff !== 0 ? add(anchorA.origin, scale(anchorA.zAxis, axialOff)) : anchorA.origin;
+      const refA = orientation === 'aligned' ? anchorA.zAxis : scale(anchorA.zAxis, -1);
+      return {
+        spec: mate,
+        bodyA,
+        bodyB,
+        anchorA,
+        anchorB,
+        solverMates: [{
+          id: mate.id,
+          kind: 'prismatic',
+          bodyA,
+          originA,
+          axisA: anchorA.xAxis,
+          refA,
+          bodyB,
+          originB: anchorB.origin,
+          axisB: anchorB.xAxis,
+          refB: anchorB.zAxis,
+          orientation: 'aligned',
+        }],
+        seedOrientation: orientation,
+        seedOffsetMm: axialOff,
+        seedSpinDeg: spinDeg,
+        seedLateralMm: [0, 0],
+      };
+    }
+
+    case 'screw': {
+      const orientation: AnchorMateOrientation = mate.orientation ?? 'aligned';
+      const lead = kmc_resolveScrewLeadMm(mate);
+      const baseOff = mate.axialOffsetMm ?? 0;
+      let angleDeg = driveVal ?? mate.angleDeg ?? (mate.travelMm !== undefined ? (mate.travelMm / lead) * 360 : undefined);
+      if (angleDeg !== undefined && mate.limitsDeg) {
+        const [minDeg, maxDeg] = mate.limitsDeg;
+        if (angleDeg < minDeg - 1e-9 || angleDeg > maxDeg + 1e-9) {
+          limitViolations.push({ mateId: mate.id, kind: 'screw', value: angleDeg, min: minDeg, max: maxDeg, unit: 'deg' });
+          if (clampLimits) angleDeg = Math.max(minDeg, Math.min(maxDeg, angleDeg));
+        }
+      }
+      if (angleDeg !== undefined) {
+        let axialTravel = lead * (angleDeg / 360);
+        if (mate.limitsMm) {
+          const [minMm, maxMm] = mate.limitsMm;
+          if (axialTravel < minMm - 1e-9 || axialTravel > maxMm + 1e-9) {
+            limitViolations.push({ mateId: mate.id, kind: 'screw', value: axialTravel, min: minMm, max: maxMm, unit: 'mm' });
+            if (clampLimits) {
+              axialTravel = Math.max(minMm, Math.min(maxMm, axialTravel));
+              angleDeg = (axialTravel / lead) * 360;
+            }
+          }
+        }
+        const totalOff = baseOff + axialTravel;
+        const rel = relativePoseFromFrames(anchorA, anchorB, orientation, totalOff, angleDeg, [0, 0]);
+        return {
+          spec: mate,
+          bodyA,
+          bodyB,
+          anchorA,
+          anchorB,
+          solverMates: [{
+            id: mate.id,
+            kind: 'fixed-transform',
+            bodyA,
+            bodyB,
+            relativePosition: rel.position,
+            relativeRotation: rel.rotation,
+          }],
+          seedOrientation: orientation,
+          seedOffsetMm: totalOff,
+          seedSpinDeg: angleDeg,
+          seedLateralMm: [0, 0],
+        };
+      }
+      return {
+        spec: mate,
+        bodyA,
+        bodyB,
+        anchorA,
+        anchorB,
+        solverMates: [{
+          id: mate.id,
+          kind: 'revolute',
+          bodyA,
+          originA: add(anchorA.origin, scale(anchorA.zAxis, baseOff)),
+          axisA: anchorA.zAxis,
+          bodyB,
+          originB: anchorB.origin,
+          axisB: anchorB.zAxis,
+          orientation: orientation === 'aligned' ? 'aligned' : 'anti-aligned',
+        }],
+        seedOrientation: orientation,
+        seedOffsetMm: baseOff,
+        seedSpinDeg: 0,
+        seedLateralMm: [0, 0],
+      };
+    }
+
+    case 'cam-follower': {
+      const orientation: AnchorMateOrientation = mate.orientation ?? 'aligned';
+      const camAngle = Object.prototype.hasOwnProperty.call(drives, mate.camMateId) ? drives[mate.camMateId] : 0;
+      const lift = (mate.baseOffsetMm ?? 0) + (mate.scaleFactor ?? 1) * evaluateCamLiftMm(mate.profile, camAngle + (mate.phaseOffsetDeg ?? 0));
+      const rel = relativePoseFromFrames(anchorA, anchorB, orientation, lift, 0, [0, 0]);
+      return {
+        spec: mate,
+        bodyA,
+        bodyB,
+        anchorA,
+        anchorB,
+        solverMates: [{
+          id: mate.id,
+          kind: 'fixed-transform',
+          bodyA,
+          bodyB,
+          relativePosition: rel.position,
+          relativeRotation: rel.rotation,
+        }],
+        seedOrientation: orientation,
+        seedOffsetMm: lift,
+        seedSpinDeg: 0,
+        seedLateralMm: [0, 0],
+      };
+    }
+
+    default:
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `coupler mate "${mate.id}" cannot be compiled as a direct body mate`);
   }
 }
 
@@ -602,19 +832,64 @@ export function solveAssembly(
   const drives = options.drives ?? {};
   const clampLimits = options.clampLimits === true;
   const limitViolations: AssemblyLimitViolation[] = [];
+  const couplerProp = propagateKinematicCouplers(flattened.mates, drives);
+  const effectiveDrives = couplerProp.effectiveDrives;
 
-  const compiledMates: CompiledMate[] = flattened.mates.map((mate, idx) => {
-    const bodyA = resolvePartId(mate.targetA.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
-    const bodyB = resolvePartId(mate.targetB.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+  const compiledMates: CompiledMate[] = [];
+  for (let idx = 0; idx < flattened.mates.length; idx++) {
+    const mate = flattened.mates[idx];
+    if (kmc_isCouplerOnlyMate(mate)) continue;
+    if (mate.kind === 'width') {
+      const bodyA = resolvePartId(mate.widthTargets[0].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyA2 = resolvePartId(mate.widthTargets[1].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyB = resolvePartId(mate.tabTargets[0].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyB2 = resolvePartId(mate.tabTargets[1].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      if (bodyA !== bodyA2 || bodyB !== bodyB2) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `width mate "${mate.id}" widthTargets must belong to one part and tabTargets to one part`);
+      }
+      if (bodyA === bodyB) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
+      }
+      const leafA = leafById.get(bodyA)!;
+      const leafB = leafById.get(bodyB)!;
+      const w0 = resolveTargetAnchor(mate.widthTargets[0], leafA, `__m${idx}_w0`);
+      const w1 = resolveTargetAnchor(mate.widthTargets[1], leafA, `__m${idx}_w1`);
+      const t0 = resolveTargetAnchor(mate.tabTargets[0], leafB, `__m${idx}_t0`);
+      const t1 = resolveTargetAnchor(mate.tabTargets[1], leafB, `__m${idx}_t1`);
+      const anchorA = kmc_buildMidplaneAnchor(w0, w1, `__m${idx}_wa`, mate.offsetMm ?? 0, mate.mode ?? 'centered', mate.percent ?? 0.5);
+      const anchorB = kmc_buildMidplaneAnchor(t0, t1, `__m${idx}_tb`, 0, 'centered', 0.5);
+      compiledMates.push(compileMate(mate, bodyA, bodyB, anchorA, anchorB, effectiveDrives, clampLimits, limitViolations));
+      continue;
+    }
+    if (mate.kind === 'slot') {
+      const bodyA = resolvePartId(mate.slotTarget.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyB = resolvePartId(mate.followerTarget.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      if (bodyA === bodyB) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
+      }
+      const leafA = leafById.get(bodyA)!;
+      const leafB = leafById.get(bodyB)!;
+      const anchorA = resolveTargetAnchor(mate.slotTarget, leafA, `__m${idx}_sa`);
+      const anchorB = resolveTargetAnchor(mate.followerTarget, leafB, `__m${idx}_sb`);
+      compiledMates.push(compileMate(mate, bodyA, bodyB, anchorA, anchorB, effectiveDrives, clampLimits, limitViolations));
+      continue;
+    }
+    const tA = (mate as { readonly targetA?: AssemblyMateTarget }).targetA;
+    const tB = (mate as { readonly targetB?: AssemblyMateTarget }).targetB;
+    if (!tA || !tB) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `mate "${mate.id}" (${mate.kind}) requires targetA and targetB when not coupling two existing mates`);
+    }
+    const bodyA = resolvePartId(tA.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+    const bodyB = resolvePartId(tB.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
     if (bodyA === bodyB) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
     }
     const leafA = leafById.get(bodyA)!;
     const leafB = leafById.get(bodyB)!;
-    const anchorA = resolveTargetAnchor(mate.targetA, leafA, `__m${idx}_a`);
-    const anchorB = resolveTargetAnchor(mate.targetB, leafB, `__m${idx}_b`);
-    return compileMate(mate, bodyA, bodyB, anchorA, anchorB, drives, clampLimits, limitViolations);
-  });
+    const anchorA = resolveTargetAnchor(tA, leafA, `__m${idx}_a`);
+    const anchorB = resolveTargetAnchor(tB, leafB, `__m${idx}_b`);
+    compiledMates.push(compileMate(mate, bodyA, bodyB, anchorA, anchorB, effectiveDrives, clampLimits, limitViolations));
+  }
 
   const seededPoses = seedInitialPoses(flattened.leaves, compiledMates);
   const solverMates: AssemblyMate3D[] = compiledMates.flatMap(cm => cm.solverMates);
@@ -745,7 +1020,12 @@ export function solveAssembly(
     });
   }
 
-  const { residualMm, residualRad } = measureGeometricResiduals(compiledMates, poseById);
+  const geoRes = measureGeometricResiduals(compiledMates, poseById);
+  const residualMm = Math.max(geoRes.residualMm, couplerProp.couplerResidualMm);
+  const residualRad = Math.max(geoRes.residualRad, couplerProp.couplerResidualRad);
+  const conflictingMates = couplerProp.conflictingCouplers.length > 0
+    ? [...solverDetail.conflictingMateIds, ...couplerProp.conflictingCouplers]
+    : solverDetail.conflictingMateIds;
   const solvedAnchored: SolvedAnchoredAssembly = {
     solve: solverDetail,
     instances: solvedAnchoredInstances,
@@ -753,20 +1033,24 @@ export function solveAssembly(
   };
 
   const tol = options.tolerance ?? 1e-7;
-  const ok = solverDetail.converged && residualMm <= Math.max(tol * 100, 1e-4) && residualRad <= Math.max(tol * 100, 1e-4);
+  const ok = solverDetail.converged
+    && couplerProp.conflictingCouplers.length === 0
+    && residualMm <= Math.max(tol * 100, 1e-4)
+    && residualRad <= Math.max(tol * 100, 1e-4);
 
   return {
     ok,
-    status: solverDetail.status,
+    status: couplerProp.conflictingCouplers.length > 0 ? 'over-constrained' : solverDetail.status,
     transforms: transformsRecord,
     poses: posesRecord,
     residualMm,
     residualRad,
     degreesOfFreedom: solverDetail.dof,
     overConstrainedMates: solverDetail.redundantMateIds,
-    conflictingMates: solverDetail.conflictingMateIds,
+    conflictingMates,
     underConstrainedParts: solverDetail.underConstrainedBodyIds,
     limitViolations,
+    couplerRecords: couplerProp.couplerRecords,
     resolvedBodies,
     solverDetail,
     solvedAnchored,
