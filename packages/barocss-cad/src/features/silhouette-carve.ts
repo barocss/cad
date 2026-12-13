@@ -15,7 +15,7 @@ import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { filletEdgesResilient } from '../blend/rollover-fillet.js';
+import { filletEdgesResilient, healPostBooleanFilletChains } from '../blend/rollover-fillet.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
@@ -146,6 +146,7 @@ interface GridPoint2D {
 const ZERO_POINT: Point = [0, 0, 0];
 const COLLINEAR_CROSS_EPS = 1e-4;
 const OVERLAP_EPS_MM = 1e-6;
+const TANGENT_RECOVERY_SCALES = Object.freeze([1e-5, 5e-5, 2e-4] as const);
 const FRAME_XY: ResolvedFrame = Object.freeze({ origin: [0, 0, 0] as Point, xAxis: [1, 0, 0] as Point, yAxis: [0, 1, 0] as Point, normal: [0, 0, 1] as Point });
 const FRAME_XZ: ResolvedFrame = Object.freeze({ origin: [0, 0, 0] as Point, xAxis: [1, 0, 0] as Point, yAxis: [0, 0, 1] as Point, normal: [0, -1, 0] as Point });
 const FRAME_YZ: ResolvedFrame = Object.freeze({ origin: [0, 0, 0] as Point, xAxis: [0, 1, 0] as Point, yAxis: [0, 0, 1] as Point, normal: [1, 0, 0] as Point });
@@ -357,11 +358,107 @@ function extrudeViewSolid(
 
 function viewPrefixOfFaceName(name: string | undefined, opId: string): string | null {
   if (!name) return null;
-  const m = new RegExp(`^(${opId}_v\\d+)\\b`).exec(name);
+  const escaped = opId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(`^(${escaped}_v\\d+)\\b`).exec(name);
   return m ? m[1] : null;
 }
 
-function collectCarveRidgeEdges(brep: Brep, opId: string): string[] {
+function isTangentTouchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /touch at|crosses itself|not a manifold|loops cross or touch/i.test(msg);
+}
+
+function scaleBrepAboutCenter(brep: Brep, center: Point, factor: number): Brep {
+  const offset: Point = [
+    center[0] * (1 - factor),
+    center[1] * (1 - factor),
+    center[2] * (1 - factor),
+  ];
+  return transformBrep(brep, {
+    matrix: [factor, 0, 0, 0, factor, 0, 0, 0, factor],
+    offset,
+  });
+}
+
+function isValidSolidBrep(brep: Brep): boolean {
+  return brep.bodies.length > 0 && brep.faces.length > 0 && checkBrep(brep, { strict: true }).valid;
+}
+
+/**
+ * Intersect two carved view solids, recovering from coincident-tangent boundary crunodes
+ * (e.g. equal-width orthogonal slots touching tangentially at a single point) via a microscopic
+ * outward scaling of the secondary solid (preserving primary exact bounds and strict manifold B-Rep).
+ */
+function intersectCarvePair(a: Brep, b: Brep, bCenter: Point, id: string): Brep {
+  let firstError: unknown = null;
+  try {
+    const exact = booleanAnalytic(a, b, 'intersection', { id });
+    if (exact.bodies.length === 0 || exact.faces.length === 0 || checkBrep(exact, { strict: true }).valid) {
+      return exact;
+    }
+    firstError = new BrepError('GEOMETRY', 'carveSolidFromViews: intersection failed strict manifold check');
+  } catch (err) {
+    if (!isTangentTouchError(err)) throw err;
+    firstError = err;
+  }
+  for (let i = 0; i < TANGENT_RECOVERY_SCALES.length; i++) {
+    const eps = TANGENT_RECOVERY_SCALES[i];
+    try {
+      const scaledB = scaleBrepAboutCenter(b, bCenter, 1 + eps);
+      const recovered = booleanAnalytic(a, scaledB, 'intersection', { id });
+      if (isValidSolidBrep(recovered)) {
+        return recovered;
+      }
+    } catch {
+      // Try next clearance scale
+    }
+  }
+  throw firstError;
+}
+
+function intersectCarveSolids(
+  viewSolids: readonly Brep[],
+  centers: readonly Point[],
+  opId: string,
+): Brep {
+  if (viewSolids.length === 2) {
+    return intersectCarvePair(viewSolids[0], viewSolids[1], centers[1], opId);
+  }
+  // For 3 views, first try exact unperturbed pairwise orderings before applying microscopic clearance.
+  const exactOrders: readonly (readonly [number, number, number])[] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 2, 0],
+  ];
+  let lastError: unknown = null;
+  for (let o = 0; o < exactOrders.length; o++) {
+    const [i0, i1, i2] = exactOrders[o];
+    try {
+      const first = booleanAnalytic(viewSolids[i0], viewSolids[i1], 'intersection', { id: `${opId}_01` });
+      if (first.bodies.length === 0 || first.faces.length === 0) return first;
+      const second = booleanAnalytic(first, viewSolids[i2], 'intersection', { id: opId });
+      if (second.bodies.length === 0 || second.faces.length === 0 || checkBrep(second, { strict: true }).valid) {
+        return second;
+      }
+    } catch (err) {
+      if (!isTangentTouchError(err)) throw err;
+      lastError = err;
+    }
+  }
+  // Fallback: pairwise intersection with microscopic outward tangent-clearance recovery.
+  try {
+    const first = intersectCarvePair(viewSolids[0], viewSolids[1], centers[1], `${opId}_01`);
+    if (first.bodies.length === 0 || first.faces.length === 0) return first;
+    return intersectCarvePair(first, viewSolids[2], centers[2], opId);
+  } catch (err) {
+    throw lastError ?? err;
+  }
+}
+
+function collectCarveRidgeEdges(brep: Brep, opId: string): {
+  readonly crossViewEdges: readonly string[];
+  readonly allNamedEdges: readonly string[];
+} {
   const faceById = new Map(brep.faces.map(f => [f.id, f]));
   const loopById = new Map(brep.loops.map(l => [l.id, l]));
   const edgeOwners = new Map<string, string[]>();
@@ -389,7 +486,159 @@ function collectCarveRidgeEdges(brep: Brep, opId: string): string[] {
       crossViewEdges.push(e.name);
     }
   }
-  return crossViewEdges.length > 0 ? crossViewEdges : allNamedEdges;
+  return { crossViewEdges, allNamedEdges };
+}
+
+function resolveCurrentEdgeNames(brep: Brep, names: readonly string[]): string[] {
+  const existing = new Set<string>();
+  for (let i = 0; i < brep.edges.length; i++) {
+    const n = brep.edges[i].name;
+    if (n) existing.add(n);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    if (existing.has(name) && !seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+function trySoftCarveEdgeSet(
+  brep: Brep,
+  edgeNames: readonly string[],
+  radius: number,
+  opId: string,
+  origVol: number,
+  origFaces: number,
+): { readonly brep: Brep; readonly report: CarveSoftFilletReport } {
+  const warnings: string[] = [];
+  let lastReason: string | undefined;
+
+  // Tier 1: All candidate ridge edges together (preserves exact mitered corners).
+  try {
+    const res = filletEdgesResilient(brep, edgeNames, radius, {
+      id: `${opId}_soft`,
+      allowOverflow: true,
+      allowFaceConsumption: true,
+      allowChainedWaves: true,
+    });
+    const chk = checkBrep(res.brep, { strict: true });
+    const nextVol = chk.valid && res.brep.bodies.length >= 1 ? brepMassProperties(res.brep, 1).volume : origVol;
+    if (chk.valid && res.brep.bodies.length >= 1 && (res.brep.faces.length > origFaces || nextVol < origVol - 1e-6)) {
+      return {
+        brep: res.brep,
+        report: {
+          requestedRadius: radius,
+          applied: true,
+          appliedEdgeCount: res.appliedEdgeNames.length,
+          warnings: res.warnings,
+        },
+      };
+    }
+    lastReason = 'Strict manifold validation did not change carved solid after batch fillet.';
+  } catch (err) {
+    lastReason = err instanceof Error ? err.message : String(err);
+  }
+
+  // Tier 2: Healed non-tangent chains applied cleanly (planar/curved-planar batch first, then resilient per-chain waves).
+  const heal = healPostBooleanFilletChains(brep, edgeNames, { dropTangentSeams: true });
+  if (heal.chains.length === 0) {
+    return {
+      brep,
+      report: {
+        requestedRadius: radius,
+        applied: false,
+        appliedEdgeCount: 0,
+        warnings: [lastReason ? `Soft Carve fillet R=${radius} mm skipped: ${lastReason}` : 'No sharp non-tangent ridge edges available.'],
+        fallbackReason: lastReason ?? 'All candidate ridge edges are tangent.',
+      },
+    };
+  }
+
+  const orderedChains = [...heal.chains].sort((a, b) => {
+    const rank = (k: typeof a.seamKind) => (k === 'planar-planar' ? 0 : k === 'curved-planar' ? 1 : 2);
+    return rank(a.seamKind) - rank(b.seamKind);
+  });
+
+  let cur = brep;
+  let appliedEdgeCount = 0;
+  let startIdx = 0;
+
+  // Attempt all planar/curved-planar chains together first so shared planar vertices miter cleanly.
+  const planarChains = orderedChains.filter(c => c.seamKind !== 'curved-curved');
+  if (planarChains.length > 1) {
+    const batchNames = planarChains.flatMap(c => c.edgeNames);
+    try {
+      const batch = filletEdgesResilient(cur, batchNames, radius, {
+        id: `${opId}_soft_pl`,
+        allowOverflow: true,
+        allowFaceConsumption: true,
+        allowChainedWaves: false,
+      });
+      if (isValidSolidBrep(batch.brep)) {
+        cur = batch.brep;
+        appliedEdgeCount += batch.appliedEdgeNames.length;
+        startIdx = planarChains.length;
+      }
+    } catch {
+      // Fall back to per-chain waves below
+    }
+  }
+
+  let skippedChains = 0;
+  for (let wi = startIdx; wi < orderedChains.length; wi++) {
+    const waveNames = resolveCurrentEdgeNames(cur, orderedChains[wi].edgeNames);
+    if (waveNames.length === 0) continue;
+    try {
+      const wave = filletEdgesResilient(cur, waveNames, radius, {
+        id: `${opId}_soft_w${wi}`,
+        allowOverflow: true,
+        allowFaceConsumption: true,
+        allowChainedWaves: false,
+      });
+      if (isValidSolidBrep(wave.brep)) {
+        cur = wave.brep;
+        appliedEdgeCount += wave.appliedEdgeNames.length;
+      } else {
+        skippedChains++;
+      }
+    } catch (err) {
+      skippedChains++;
+      if (!lastReason) lastReason = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  const finalVol = brepMassProperties(cur, 1).volume;
+  const changed = appliedEdgeCount > 0 && (cur.faces.length > origFaces || finalVol < origVol - 1e-6);
+  if (changed) {
+    if (skippedChains > 0) {
+      warnings.push(`Soft Carve fillet R=${radius} mm applied to ${appliedEdgeCount} ridge edge(s); skipped ${skippedChains} constrained/tangent chain(s).`);
+    }
+    return {
+      brep: cur,
+      report: {
+        requestedRadius: radius,
+        applied: true,
+        appliedEdgeCount,
+        warnings,
+      },
+    };
+  }
+
+  return {
+    brep,
+    report: {
+      requestedRadius: radius,
+      applied: false,
+      appliedEdgeCount: 0,
+      warnings: [`Soft Carve fillet R=${radius} mm exceeded local geometry; kept sharp carved solid${lastReason ? `: ${lastReason}` : '.'}`],
+      fallbackReason: lastReason ?? 'Soft Carve fillet did not apply to any ridge edges.',
+    },
+  };
 }
 
 function trySoftCarveFillet(
@@ -397,8 +646,9 @@ function trySoftCarveFillet(
   radius: number,
   opId: string,
 ): { readonly brep: Brep; readonly report: CarveSoftFilletReport } {
-  const ridgeEdges = collectCarveRidgeEdges(brep, opId);
-  if (ridgeEdges.length === 0) {
+  const { crossViewEdges, allNamedEdges } = collectCarveRidgeEdges(brep, opId);
+  const primary = crossViewEdges.length > 0 ? crossViewEdges : allNamedEdges;
+  if (primary.length === 0) {
     return {
       brep,
       report: {
@@ -410,48 +660,14 @@ function trySoftCarveFillet(
       },
     };
   }
-  try {
-    const res = filletEdgesResilient(brep, ridgeEdges, radius, {
-      id: `${opId}_soft`,
-      allowOverflow: true,
-      allowFaceConsumption: true,
-      allowChainedWaves: true,
-    });
-    const chk = checkBrep(res.brep, { strict: true });
-    if (chk.valid && res.brep.bodies.length >= 1) {
-      return {
-        brep: res.brep,
-        report: {
-          requestedRadius: radius,
-          applied: true,
-          appliedEdgeCount: res.appliedEdgeNames.length,
-          warnings: res.warnings,
-        },
-      };
-    }
-    return {
-      brep,
-      report: {
-        requestedRadius: radius,
-        applied: false,
-        appliedEdgeCount: 0,
-        warnings: [...res.warnings, 'Filleted result did not pass strict manifold check; kept sharp carved solid.'],
-        fallbackReason: 'Strict manifold validation failed after fillet.',
-      },
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      brep,
-      report: {
-        requestedRadius: radius,
-        applied: false,
-        appliedEdgeCount: 0,
-        warnings: [`Soft Carve fillet R=${radius} mm exceeded local geometry; kept sharp carved solid: ${msg}`],
-        fallbackReason: msg,
-      },
-    };
+  const origVol = brepMassProperties(brep, 1).volume;
+  const origFaces = brep.faces.length;
+  const first = trySoftCarveEdgeSet(brep, primary, radius, opId, origVol, origFaces);
+  if (first.report.applied || primary === allNamedEdges || allNamedEdges.length <= primary.length) {
+    return first;
   }
+  const fallbackAll = trySoftCarveEdgeSet(brep, allNamedEdges, radius, opId, origVol, origFaces);
+  return fallbackAll.report.applied ? fallbackAll : first;
 }
 
 /**
@@ -604,13 +820,12 @@ export function carveSolidFromViews(
     viewSolids.push(extrudeViewSolid(v, from, height, `${opId}_v${i}`));
   }
 
-  // 5. Exact watertight B-Rep Boolean intersection V0 ∩ V1 (∩ V2).
-  let carved = booleanAnalytic(viewSolids[0], viewSolids[1], 'intersection', {
-    id: alignedViews.length === 2 ? opId : `${opId}_01`,
-  });
-  if (alignedViews.length === 3 && carved.bodies.length > 0 && carved.faces.length > 0) {
-    carved = booleanAnalytic(carved, viewSolids[2], 'intersection', { id: opId });
-  }
+  // 5. Exact watertight B-Rep Boolean intersection V0 ∩ V1 (∩ V2) with coincident-tangent recovery.
+  let carved = intersectCarveSolids(
+    viewSolids,
+    alignedViews.map(v => v.worldCenter),
+    opId,
+  );
   if (carved.bodies.length === 0 || carved.faces.length === 0) {
     throw new BrepError(
       'GEOMETRY',

@@ -552,6 +552,8 @@ function remapNodeReferences(
       const val = obj[k];
       if ((k === 'sketch' || k === 'skeleton' || k === 'planeRef' || k === 'frame') && typeof val === 'number') {
         obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
+      } else if (k === 'views' && obj.kind === 'carve-views' && Array.isArray(val)) {
+        obj[k] = val.map(x => (typeof x === 'number' ? shiftNodeIndex(x, oldBoardEnd, delta, newBoardEnd, oldBoardEnd) : x));
       } else if ((k === 'face' || k === 'targetFaceName') && typeof val === 'string') {
         obj[k] = remapFaceName(val);
       } else if (k === 'faces' && Array.isArray(val)) {

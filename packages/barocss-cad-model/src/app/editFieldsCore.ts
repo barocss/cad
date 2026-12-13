@@ -1384,11 +1384,12 @@ export function editFieldsCore(
       break;
     case 'carve-views':
       number('softFilletRadius', 'Soft fillet R', 'mm', (n, ctx) => (n as typeof node).softFilletRadius !== undefined ? ctx.num((n as typeof node).softFilletRadius!) : 0, (n, v) => {
+        if (!Number.isFinite(v) || v < 0 || v > 100) return n;
         const cur = { ...(n as typeof node) };
         if (v > 0) cur.softFilletRadius = v;
         else delete cur.softFilletRadius;
         return cur;
-      }, { min: 0, max: 100 });
+      });
       break;
     case 'split':
       if (i === nodes.length - 1) out.push({

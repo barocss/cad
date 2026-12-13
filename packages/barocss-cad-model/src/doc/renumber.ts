@@ -11,6 +11,9 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   const n = { ...node } as Record<string, unknown> & ModelNode;
   if ('sketch' in n && typeof n.sketch === 'number') n.sketch = map(n.sketch);
   if (n.kind === 'rounded-rectangle-inset') n.sourceSketch = map(n.sourceSketch);
+  if (n.kind === 'carve-views') {
+    (n as Extract<ModelNode, { kind: 'carve-views' }>).views = n.views.map(map);
+  }
   if (n.kind === 'loft') {
     (n as Extract<ModelNode, { kind: 'loft' }>).sections = n.sections.map(s => ({ ...s, sketch: map(s.sketch) }));
     if (n.from) (n as { from: number[] }).from = n.from.map(map);

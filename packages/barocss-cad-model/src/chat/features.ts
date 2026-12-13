@@ -97,6 +97,7 @@ const SPECS: Record<string, Spec> = {
   sweep: { sketch: 'sketch', path: 'path' },
   'sweep-curve': { sketch: 'sketch', name: 'text', 'mode?': 'enum:exact|exact-straight', path: 'any', 'pathNode?': 'num', 'pathPiece?': 'num', 'guide?': 'any', 'sectionLaw?': 'any', 'frameLaw?': 'any' },
   loft: { sections: 'sections', 'smooth?': 'bool', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
+  'carve-views': { views: 'sketches1', 'autoAlignCenters?': 'bool', 'extrusionMarginMM?': 'dim', 'softFilletRadius?': 'dim' },
   gear: { module: 'dim', 'helixAngle?': 'num', 'hand?': 'enum:right|left', teeth: 'positive-index', faceWidth: 'dim', 'profileShift?': 'num', 'bore?': 'dim', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', 'mesh?': 'any', generator: 'enum:spur-gear@0|spur-gear@1', 'toolTipRadius?': 'dim' },
   'internal-gear': { module: 'dim', 'helixAngle?': 'num', 'hand?': 'enum:right|left', teeth: 'positive-index', faceWidth: 'dim', rim: 'dim', 'profileShift?': 'num', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', generator: 'enum:internal-gear@0|internal-gear@1', 'shiftDefault?': 'bool', 'cutter?': 'any' },
   'bevel-gear': { module: 'dim', teeth: 'positive-index', mateTeeth: 'positive-index', 'shaftAngle?': 'num', faceWidth: 'dim', 'bore?': 'dim', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', 'mesh?': 'any', generator: 'enum:bevel-gear@0', 'spiral?': 'any' },
