@@ -147,6 +147,14 @@ export function rotateSketchShape(
 
   if (shape.kind === 'polygon') {
     const rotatedPoints = shape.points.map((pt) => rotatePointAround(pt, center, angleRad));
+    const rotatedBeziers = shape.beziers
+      ? shape.beziers.map((bz) => (bz
+          ? {
+              cp1: rotatePointAround(bz.cp1, center, angleRad),
+              cp2: rotatePointAround(bz.cp2, center, angleRad),
+            }
+          : null))
+      : undefined;
     const rotatedCircles = shape.circles
       ? shape.circles.map((circle) => ({
           c: rotatePointAround(circle.c, center, angleRad),
@@ -158,6 +166,7 @@ export function rotateSketchShape(
       points: rotatedPoints,
       closed: shape.closed,
       ...(shape.bulges ? { bulges: [...shape.bulges] } : {}),
+      ...(rotatedBeziers ? { beziers: rotatedBeziers } : {}),
       ...(rotatedCircles ? { circles: rotatedCircles } : {}),
       ...baseFlags,
     };

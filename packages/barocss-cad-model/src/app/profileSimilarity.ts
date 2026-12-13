@@ -115,6 +115,16 @@ function transformLoop(
   const { mirrorX = false } = opts;
   return loop.map((seg): LoopSegment => {
     const start = transformPt(seg.start, opts);
+    if (seg.kind === 'nurbs') {
+      return {
+        kind: 'nurbs',
+        start,
+        degree: seg.degree,
+        knots: [...seg.knots],
+        controlPoints: seg.controlPoints.map(p => transformPt(p, opts)),
+        ...(seg.weights ? { weights: [...seg.weights] } : {}),
+      };
+    }
     const end = seg.end ? transformPt(seg.end, opts) : undefined;
     if (seg.kind === 'line') {
       return end ? { kind: 'line', start, end } : { kind: 'line', start };
@@ -136,6 +146,19 @@ function reverseLoop(loop: readonly LoopSegment[]): LoopSegment[] {
   const out: LoopSegment[] = [];
   for (let i = n - 1; i >= 0; i--) {
     const seg = loop[i];
+    if (seg.kind === 'nurbs') {
+      const k0 = seg.knots[0] ?? 0, k1 = seg.knots[seg.knots.length - 1] ?? 1;
+      const revCps = [...seg.controlPoints].reverse();
+      out.push({
+        kind: 'nurbs',
+        start: revCps[0] ?? loop[(i + 1) % n].start,
+        degree: seg.degree,
+        knots: [...seg.knots].reverse().map(k => k0 + k1 - k),
+        controlPoints: revCps,
+        ...(seg.weights ? { weights: [...seg.weights].reverse() } : {}),
+      });
+      continue;
+    }
     const nextStart = seg.end ?? loop[(i + 1) % n].start;
     if (seg.kind === 'line') {
       out.push({ kind: 'line', start: nextStart });

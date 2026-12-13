@@ -4,6 +4,7 @@
 // so the shape on screen always satisfies exactly what the list shows.
 import type { SketchShape } from './types';
 import { arcOf, canBeTangent, inferredHV, samePair, solveOutline, type ArcPair, type ConstraintResidualSummary, type OutlineConstraints, type P2, type SolveReport, type SolveResult } from './profile';
+import { cubicBezierArcLength, wellFormedBezierSegment } from './bezier';
 import { edgeAngle, type SketchRule } from './terms';
 import { circleRelation } from './loops';
 import { fixedTriangleLengthSeed } from './fixedTriangleLength';
@@ -44,14 +45,15 @@ export type ConstraintKind = 'horizontal' | 'vertical' | 'parallel' | 'perpendic
 
 export const isSettled = (s: SketchShape | null | undefined): s is Polygon => s?.kind === 'polygon' && s.closed && !s.pending;
 export const samePick = (a: SketchPick, b: SketchPick) => a.kind === b.kind && a.i === b.i && !a.done === !b.done && (a.pattern ?? '') === (b.pattern ?? '');
-const isArc = (s: Polygon, i: number) => !!s.bulges?.[i];
-const isLine = (s: Polygon, i: number) => i >= 0 && i < s.points.length && !isArc(s, i);
-const edgeName = (s: Polygon, i: number) => `${isArc(s, i) ? 'arc' : 'edge'} ${i + 1}`;
+const isArc = (s: Polygon, i: number) => !s.beziers?.[i] && !!s.bulges?.[i];
+const isBezier = (s: Polygon, i: number) => !!s.beziers?.[i];
+const isLine = (s: Polygon, i: number) => i >= 0 && i < s.points.length && !isArc(s, i) && !isBezier(s, i);
+const edgeName = (s: Polygon, i: number) => `${isBezier(s, i) ? 'curve' : isArc(s, i) ? 'arc' : 'edge'} ${i + 1}`;
 const list = (names: string[]) => names.length <= 1 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
 const round = (v: number) => Math.round(v * 1e4) / 1e4;
 
 /** Horizontal / vertical edges: kept on the outline once it is closed, else as drawn. */
-export const hvOf = (s: Polygon) => s.hv ?? inferredHV(s.points as P2[], s.bulges);
+export const hvOf = (s: Polygon) => s.hv ?? inferredHV(s.points as P2[], s.bulges, s.beziers);
 
 export const constraintsOf = (s: Polygon): OutlineConstraints => ({
   lengths: s.lengths, radii: s.radii, tangents: s.tangents, equalRadii: s.equalRadii, concentric: s.concentric, hv: hvOf(s), rules: s.rules,
@@ -372,7 +374,13 @@ export function dimensionValue(s: Polygon, key: string): number | null {
     const a = s.points[d.a], b = s.points[d.b]; if (!a || !b) return null;
     return d.kind === 'dist' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[d.kind === 'dx' ? 0 : 1] - a[d.kind === 'dx' ? 0 : 1]);
   }
-  const a = s.points[d.i] as P2, b = s.points[(d.i + 1) % n] as P2, bulge = s.bulges?.[d.i] ?? 0;
+  const a = s.points[d.i] as P2, b = s.points[(d.i + 1) % n] as P2;
+  const bez = s.beziers?.[d.i];
+  if (bez && wellFormedBezierSegment(bez)) {
+    if (!a || d.kind === 'rad') return null;
+    return cubicBezierArcLength(a, bez.cp1, bez.cp2, b);
+  }
+  const bulge = s.bulges?.[d.i] ?? 0;
   if (!a || (d.kind === 'rad') !== !!bulge) return null;
   return bulge ? arcOf(a, b, bulge).radius : Math.hypot(b[0] - a[0], b[1] - a[1]);
 }

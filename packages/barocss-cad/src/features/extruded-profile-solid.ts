@@ -245,9 +245,75 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
 
 const CARDINAL_ANGLES = Object.freeze([0, Math.PI / 2, Math.PI, 1.5 * Math.PI] as const);
 
+/** Evaluates a 2D cubic Bézier at `t` and expands the bounding box. */
+function expandCubicAt(p0: XY, p1: XY, p2: XY, p3: XY, t: number, expand: (x: number, y: number) => void): void {
+  const u = 1 - t;
+  const u2 = u * u, t2 = t * t;
+  expand(
+    u2 * u * p0[0] + 3 * u2 * t * p1[0] + 3 * u * t2 * p2[0] + t2 * t * p3[0],
+    u2 * u * p0[1] + 3 * u2 * t * p1[1] + 3 * u * t2 * p2[1] + t2 * t * p3[1],
+  );
+}
+
+/** Expand 2D bounding box with exact derivative-root extrema for a single-span polynomial quadratic or cubic Bézier. */
+function expandExactPolynomialBezierBounds(
+  s: Extract<ProfileSegment, { kind: 'nurbs' }>,
+  expand: (x: number, y: number) => void,
+): boolean {
+  if (s.degree !== 2 && s.degree !== 3) return false;
+  if (s.controlPoints.length !== s.degree + 1) return false;
+  for (let k = 0; k < s.weights.length; k++) {
+    if (Math.abs(s.weights[k] - 1) > 1e-12) return false;
+  }
+  const cp = s.controlPoints;
+  expand(cp[0][0], cp[0][1]);
+  expand(cp[cp.length - 1][0], cp[cp.length - 1][1]);
+  if (s.degree === 2) {
+    const [p0, p1, p2] = cp;
+    for (let axis = 0; axis < 2; axis++) {
+      const denom = p0[axis] - 2 * p1[axis] + p2[axis];
+      if (Math.abs(denom) <= 1e-14) continue;
+      const t = (p0[axis] - p1[axis]) / denom;
+      if (t > 0 && t < 1) {
+        const u = 1 - t;
+        expand(
+          u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+          u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+        );
+      }
+    }
+    return true;
+  }
+  const [p0, p1, p2, p3] = cp;
+  for (let axis = 0; axis < 2; axis++) {
+    const c0 = p0[axis], c1 = p1[axis], c2 = p2[axis], c3 = p3[axis];
+    // B'(t) / 3 = a t^2 + b t + c = 0
+    const a = -c0 + 3 * c1 - 3 * c2 + c3;
+    const b = 2 * (c0 - 2 * c1 + c2);
+    const c = c1 - c0;
+    if (Math.abs(a) <= 1e-14) {
+      if (Math.abs(b) > 1e-14) {
+        const t = -c / b;
+        if (t > 0 && t < 1) expandCubicAt(p0, p1, p2, p3, t, expand);
+      }
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        const t1 = (-b - sq) / (2 * a);
+        const t2 = (-b + sq) / (2 * a);
+        if (t1 > 0 && t1 < 1) expandCubicAt(p0, p1, p2, p3, t1, expand);
+        if (t2 > 0 && t2 < 1) expandCubicAt(p0, p1, p2, p3, t2, expand);
+      }
+    }
+  }
+  return true;
+}
+
 /**
- * Exact O(1) analytic bounding box for line and circular-arc profile loops (including full-circle
- * hole rims `[cx - r, cx + r] x [cy - r, cy + r]`), falling back to curve sampling only for NURBS segments.
+ * Exact O(1) analytic bounding box for line, circular-arc (including full-circle hole rims
+ * `[cx - r, cx + r] x [cy - r, cy + r]`), and single-span polynomial Bézier NURBS profile loops,
+ * falling back to curve sampling only for multi-span or rational NURBS segments.
  */
 function computeProfileLoopBounds(loop: readonly ProfileSegment[]): { readonly min: XY; readonly max: XY } {
   // Fast path: single full-circle segment (e.g. multi-hole plate circular rims).
@@ -288,7 +354,7 @@ function computeProfileLoopBounds(loop: readonly ProfileSegment[]): { readonly m
           }
         }
       }
-    } else {
+    } else if (!expandExactPolynomialBezierBounds(s, expand)) {
       const pts = nurbsSamplesWithNormals(s, Math.PI / 36, true);
       for (let k = 0; k < pts.length; k++) expand(pts[k].point[0], pts[k].point[1]);
     }

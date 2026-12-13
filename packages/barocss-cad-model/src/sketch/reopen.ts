@@ -8,7 +8,7 @@ import { toLocal, xyPlane } from './plane';
 import { commitDimension, dimensionValue, drivingDimensionValue, rulesWithoutCircle, type Polygon } from './rules';
 import { loopOf, outlineOf } from './loops';
 import { nextIdOf, tagsOf } from './entityIds';
-import { wellFormedBezier } from './bezier';
+import { nurbsSegmentToCubicBezier, wellFormedBezier, wellFormedBezierSegment } from './bezier';
 import { wellFormedEquationCurve } from './equationCurve';
 import type { SplineDef } from './spline';
 import { ellipseMatches, wellFormedEllipse } from './ellipse';
@@ -112,7 +112,7 @@ function resolveSketchExpressions(node: SketchNode, params: Params): SketchNode 
       } else if (out.profile === 'polygon') {
         out = { ...out, points: poly.points.map(p => [p[0], p[1]]), ...(nextOutline ? { outline: nextOutline } : {}) };
       } else if (out.profile === 'loop') {
-        out = { ...out, segments: outlineSegments(poly.points as P2[], poly.bulges), ...(nextOutline ? { outline: nextOutline } : {}) };
+        out = { ...out, segments: outlineSegments(poly.points as P2[], poly.bulges, poly.beziers), ...(nextOutline ? { outline: nextOutline } : {}) };
       }
     }
   }
@@ -287,8 +287,15 @@ function wellFormedSpline(x: unknown): SplineDef | null {
 }
 /** A kept outline as the sketcher's polygon (a stored ellipse definition comes back only when well-formed and still what the points make). */
 export const outlinePolygon = (o: SketchOutline, closed = true): Polygon => {
+  const restoredBeziers = o.beziers?.some(Boolean)
+    ? o.points.map((_, i) => {
+        const b = o.beziers?.[i];
+        return b && wellFormedBezierSegment(b) ? { cp1: [b.cp1[0], b.cp1[1]] as [number, number], cp2: [b.cp2[0], b.cp2[1]] as [number, number] } : null;
+      })
+    : undefined;
   const poly: Polygon = {
     kind: 'polygon', closed, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
+    ...(restoredBeziers ? { beziers: restoredBeziers } : {}),
     ...(o.lengths ? { lengths: o.lengths } : {}), ...(o.radii ? { radii: o.radii } : {}), ...(o.tangents ? { tangents: o.tangents } : {}),
     ...(o.equalRadii ? { equalRadii: o.equalRadii } : {}), ...(o.concentric ? { concentric: o.concentric } : {}), ...(o.hv ? { hv: o.hv } : {}), ...(o.rules ? { rules: o.rules } : {}),
     ...(o.expressions && Object.keys(o.expressions).length ? { expressions: { ...o.expressions } } : {}),
@@ -302,28 +309,46 @@ export const outlinePolygon = (o: SketchOutline, closed = true): Polygon => {
   return ellipse && ellipseMatches({ ...poly, ellipse }) ? { ...poly, ellipse, fromEllipse: true } : poly;
 };
 
-/** An open line + arc loop as an open sketcher polygon. */
+/** An open line + arc + cubic Bézier loop as an open sketcher polygon. */
 export function openLoopShape(segments: readonly LoopSegment[], end?: readonly [unknown, unknown]): SketchShape | null {
-  if (!segments.length || segments.some(s => s.kind === 'nurbs')) return null;
+  if (!segments.length) return null;
   const last = segments[segments.length - 1];
-  const endPt = end ? pt(end) : last.kind !== 'nurbs' && last.end ? pt(last.end) : null;
+  const endPt = end
+    ? pt(end)
+    : last.kind === 'nurbs'
+      ? (last.controlPoints.length ? pt(last.controlPoints[last.controlPoints.length - 1]) : null)
+      : last.end ? pt(last.end) : null;
   if (!endPt) return null;
   const starts = segments.map(s => pt(s.start));
   const points = [...starts, endPt];
-  const bulges = segments.map((s, i) => {
-    if (s.kind !== 'arc') return 0;
+  const beziers: ({ cp1: P2; cp2: P2 } | null)[] = [];
+  let hasBeziers = false;
+  const bulges: number[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (s.kind === 'nurbs') {
+      const bz = nurbsSegmentToCubicBezier(s);
+      if (!bz) return null;
+      beziers.push(bz);
+      hasBeziers = true;
+      bulges.push(0);
+      continue;
+    }
+    beziers.push(null);
+    if (s.kind !== 'arc') { bulges.push(0); continue; }
     const c = pt(s.center), a = points[i], b = points[i + 1];
     const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
     let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
     if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
     if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
-    return Math.tan(sweep / 4);
-  });
+    bulges.push(Math.tan(sweep / 4));
+  }
   bulges.push(0);
-  return { kind: 'polygon', points, closed: false, bulges };
+  beziers.push(null);
+  return { kind: 'polygon', points, closed: false, bulges, ...(hasBeziers ? { beziers } : {}) };
 }
 
-/** A line + arc loop as a closed outline (bulges from each arc's centre and turning direction); one full arc is a circle. */
+/** A line + arc + cubic Bézier loop as a closed outline; one full arc is a circle. */
 export function loopShape(segments: readonly LoopSegment[]): SketchShape | null {
   if (!segments.length) return null;
   if (segments.length === 1) {
@@ -331,18 +356,30 @@ export function loopShape(segments: readonly LoopSegment[]): SketchShape | null 
     const c = pt(s.center), a = pt(s.start);
     return { kind: 'circle', c, r: Math.hypot(a[0] - c[0], a[1] - c[1]) };
   }
-  if (segments.some(s => s.kind === 'nurbs')) return null;
   const points = segments.map(s => pt(s.start)), n = points.length;
-  const bulges = segments.map((s, i) => {
-    if (s.kind !== 'arc') return 0;
+  const beziers: ({ cp1: P2; cp2: P2 } | null)[] = [];
+  let hasBeziers = false;
+  const bulges: number[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (s.kind === 'nurbs') {
+      const bz = nurbsSegmentToCubicBezier(s);
+      if (!bz) return null;
+      beziers.push(bz);
+      hasBeziers = true;
+      bulges.push(0);
+      continue;
+    }
+    beziers.push(null);
+    if (s.kind !== 'arc') { bulges.push(0); continue; }
     const c = pt(s.center), a = points[i], b = points[(i + 1) % n];
     const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
     let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
     if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
     if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
-    return Math.tan(sweep / 4);
-  });
-  return { kind: 'polygon', points, closed: true, bulges };
+    bulges.push(Math.tan(sweep / 4));
+  }
+  return { kind: 'polygon', points, closed: true, bulges, ...(hasBeziers ? { beziers } : {}) };
 }
 
 /** Restore Slot editing only if its authored data reproduces the authoritative loop. */

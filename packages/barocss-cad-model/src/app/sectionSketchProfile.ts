@@ -116,6 +116,7 @@ function onLoop(point: P2, loop: readonly LoopSegment[], tolerance: number): boo
   return loop.some((segment, index) => {
     const start = segment.start, end = loop[(index + 1) % loop.length].start;
     if (segment.kind === 'line') return segmentDistance(point, start, end) <= tolerance;
+    if (segment.kind !== 'arc') return false;
     const { center } = segment, direction = segment.direction === 'ccw' ? 1 : -1;
     const angle = (p: P2) => Math.atan2(p[1] - center[1], p[0] - center[0]);
     const origin = angle(start), sweep = positiveAngle(direction * (angle(end) - origin));

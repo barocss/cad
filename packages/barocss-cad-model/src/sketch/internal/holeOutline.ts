@@ -26,7 +26,7 @@ export function matchesHoleOutline(value: unknown, loop: readonly LoopSegment[],
     const raw = loop[i];
     return !!raw && Array.isArray(raw.start) && raw.start.length === 2
       && Number.isFinite(chord(i)) && chord(i) > 0 && samePoint(segment.start, raw.start)
-      && (segment.kind === 'line' ? raw.kind === 'line' : raw.kind === 'arc'
+      && (segment.kind === 'line' ? raw.kind === 'line' : segment.kind === 'arc' && raw.kind === 'arc'
         && Array.isArray(raw.center) && raw.center.length === 2 && segment.direction === raw.direction
         && segment.center.every(finite) && samePoint(segment.center, raw.center));
   })) return false;

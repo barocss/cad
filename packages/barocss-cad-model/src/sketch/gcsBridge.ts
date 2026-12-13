@@ -93,9 +93,14 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   const arcs: GcsArc2[] = [];
   const constraints: GcsConstraint2[] = [];
   const isArc = new Array<boolean>(n).fill(false);
+  const isBezier = new Array<boolean>(n).fill(false);
 
   for (let i = 0; i < n; i++) {
     const next = (i + 1) % n;
+    if (shape.beziers?.[i]) {
+      isBezier[i] = true;
+      continue;
+    }
     const bulge = shape.bulges?.[i] ?? 0;
     if (Math.abs(bulge) > 1e-12) {
       const geo = arcFromBulge(shape.points[i], shape.points[next], bulge);
@@ -117,18 +122,18 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   }
 
   for (const idx of shape.hv?.h ?? []) {
-    if (idx >= 0 && idx < n && !isArc[idx]) {
+    if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
       constraints.push({ id: `h_${idx}`, kind: 'horizontal', lineId: `l${idx}` });
     }
   }
   for (const idx of shape.hv?.v ?? []) {
-    if (idx >= 0 && idx < n && !isArc[idx]) {
+    if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
       constraints.push({ id: `v_${idx}`, kind: 'vertical', lineId: `l${idx}` });
     }
   }
   for (const [k, val] of Object.entries(shape.lengths ?? {})) {
     const idx = Number(k);
-    if (Number.isInteger(idx) && idx >= 0 && idx < n && !isArc[idx] && Number.isFinite(val)) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx] && Number.isFinite(val)) {
       constraints.push({ id: `len_${idx}`, kind: 'length', lineId: `l${idx}`, value: val });
     }
   }
@@ -141,6 +146,7 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   for (const v of shape.tangents ?? []) {
     if (!Number.isInteger(v) || v < 0 || v >= n) continue;
     const prev = (v - 1 + n) % n;
+    if (isBezier[prev] || isBezier[v]) continue;
     if (isArc[prev] && !isArc[v]) {
       constraints.push({ id: `tan_${v}`, kind: 'tangent-line-arc', lineId: `l${v}`, arcId: `a${prev}` });
     } else if (!isArc[prev] && isArc[v]) {
@@ -155,17 +161,17 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
         constraints.push({ id: `rule_fix_${rIdx}`, kind: 'fixed', pointId: `p${rule.point}`, x: rule.at[0], y: rule.at[1] });
         break;
       case 'equal':
-        if (!isArc[rule.a] && !isArc[rule.b]) {
+        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
           constraints.push({ id: `rule_eq_${rIdx}`, kind: 'equal-length', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
         }
         break;
       case 'parallel':
-        if (!isArc[rule.a] && !isArc[rule.b]) {
+        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
           constraints.push({ id: `rule_par_${rIdx}`, kind: 'parallel', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
         }
         break;
       case 'perpendicular':
-        if (!isArc[rule.a] && !isArc[rule.b]) {
+        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
           constraints.push({ id: `rule_perp_${rIdx}`, kind: 'perpendicular', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
         }
         break;
@@ -201,7 +207,7 @@ export function solvePolygonWithGcs(
     return solved ? [solved.x, solved.y] : orig;
   });
 
-  let nextBulges = shape.bulges ? shape.bulges.slice() : undefined;
+  const nextBulges = shape.bulges ? shape.bulges.slice() : undefined;
   if (nextBulges && gcs.arcs.length > 0) {
     for (const arc of gcs.arcs) {
       const idx = Number(arc.id.slice(1));
@@ -212,9 +218,29 @@ export function solvePolygonWithGcs(
     }
   }
 
+  const nextBeziers = shape.beziers
+    ? shape.beziers.map((bz, idx) => {
+        if (!bz) return null;
+        const j = (idx + 1) % n;
+        const dx0 = nextPoints[idx][0] - shape.points[idx][0];
+        const dy0 = nextPoints[idx][1] - shape.points[idx][1];
+        const dx1 = nextPoints[j][0] - shape.points[j][0];
+        const dy1 = nextPoints[j][1] - shape.points[j][1];
+        return {
+          cp1: [bz.cp1[0] + dx0, bz.cp1[1] + dy0] as [number, number],
+          cp2: [bz.cp2[0] + dx1, bz.cp2[1] + dy1] as [number, number],
+        };
+      })
+    : undefined;
+
   const elapsedMs = performance.now() - t0;
   return {
-    shape: { ...shape, points: nextPoints, ...(nextBulges ? { bulges: nextBulges } : {}) },
+    shape: {
+      ...shape,
+      points: nextPoints,
+      ...(nextBulges ? { bulges: nextBulges } : {}),
+      ...(nextBeziers ? { beziers: nextBeziers } : {}),
+    },
     gcs,
     elapsedMs,
   };

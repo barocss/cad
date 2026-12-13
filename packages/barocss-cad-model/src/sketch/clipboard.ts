@@ -5,6 +5,7 @@
 // `X`-key construction-geometry toggling across arbitrary sketch selections.
 
 import type { XY as P2 } from '../doc/drawingTypes';
+import { cubicBezierBounds } from './bezier';
 import { withIds } from './entityIds';
 import type { SketchShape } from './types';
 
@@ -46,6 +47,16 @@ function collectShapePoints(shape: SketchShape, out: P2[]): void {
     );
   } else if (shape.kind === 'polygon') {
     for (const pt of shape.points) out.push(pt);
+    if (shape.beziers) {
+      const n = shape.points.length;
+      const segCount = shape.closed ? n : Math.max(0, n - 1);
+      for (let i = 0; i < segCount; i++) {
+        const bz = shape.beziers[i];
+        if (!bz) continue;
+        const b = cubicBezierBounds(shape.points[i], bz.cp1, bz.cp2, shape.points[(i + 1) % n]);
+        out.push(b.min, b.max);
+      }
+    }
     for (const c of shape.circles ?? []) {
       out.push([c.c[0] - c.r, c.c[1] - c.r], [c.c[0] + c.r, c.c[1] + c.r]);
     }
@@ -116,11 +127,17 @@ function cloneAndTranslateShape(shape: SketchShape, dx: number, dy: number): Ske
     };
   }
   if (shape.kind === 'polygon') {
+    const beziers = shape.beziers
+      ? shape.beziers.map(bz => (bz
+          ? { cp1: translatePoint(bz.cp1, dx, dy), cp2: translatePoint(bz.cp2, dx, dy) }
+          : null))
+      : undefined;
     return {
       kind: 'polygon',
       points: shape.points.map(pt => translatePoint(pt, dx, dy)),
       closed: shape.closed,
       ...(shape.bulges ? { bulges: [...shape.bulges] } : {}),
+      ...(beziers ? { beziers } : {}),
       ...(shape.lengths ? { lengths: { ...shape.lengths } } : {}),
       ...(shape.radii ? { radii: { ...shape.radii } } : {}),
       ...(shape.tangents ? { tangents: [...shape.tangents] } : {}),

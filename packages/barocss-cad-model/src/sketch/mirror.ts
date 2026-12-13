@@ -141,6 +141,11 @@ function mirrorSingleShape(
     const points = shape.points.map(pt => reflectPointAcrossAxis(pt, axis));
     // Reflection reverses orientation, so every circular arc bulge negates.
     const bulges = shape.bulges ? shape.bulges.map(b => (b === 0 ? 0 : -b)) : undefined;
+    const beziers = shape.beziers
+      ? shape.beziers.map(bz => (bz
+          ? { cp1: reflectPointAcrossAxis(bz.cp1, axis), cp2: reflectPointAcrossAxis(bz.cp2, axis) }
+          : null))
+      : undefined;
     const circles = shape.circles
       ? shape.circles.map(c => ({ c: reflectPointAcrossAxis(c.c, axis), r: c.r }))
       : undefined;
@@ -154,6 +159,7 @@ function mirrorSingleShape(
       points,
       closed: shape.closed,
       ...(bulges ? { bulges } : {}),
+      ...(beziers ? { beziers } : {}),
       ...(shape.lengths ? { lengths: { ...shape.lengths } } : {}),
       ...(shape.radii ? { radii: { ...shape.radii } } : {}),
       ...(shape.tangents ? { tangents: [...shape.tangents] } : {}),

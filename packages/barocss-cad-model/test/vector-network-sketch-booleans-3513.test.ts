@@ -56,7 +56,12 @@ test('#3513 (1): Bézier planar arrangement splits intersecting cubic Bézier ag
   // By odd symmetry about (20, 10), both halves have exact area 400.
   assert.ok(Math.abs(regions[0].area - 400) < 1e-2, `Expected half area ~400, got ${regions[0].area}`);
   assert.ok(Math.abs(regions[1].area - 400) < 1e-2, `Expected half area ~400, got ${regions[1].area}`);
-  assert.ok(regions[0].outer.length >= 16, 'Bézier boundary should be smoothly tessellated in LoopSegment[]');
+  // #3558: Bézier boundary is preserved as 1 exact smooth cubic NURBS LoopSegment (not 16 straight chords).
+  assert.equal(regions[0].outer.length, 4, 'Expected 3 straight rectangle sides + 1 exact cubic NURBS Bézier edge');
+  assert.ok(
+    regions[0].outer.some(s => s.kind === 'nurbs' && s.degree === 3),
+    'Bézier boundary should be preserved as an exact degree-3 NURBS LoopSegment',
+  );
 });
 
 test('#3513 (2): arbitrary-degree branching vertices, Coincident-on-Edge splitting (line & Bézier), and live rubber-band drag with gcs-2d constraints', () => {

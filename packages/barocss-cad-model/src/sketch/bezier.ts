@@ -36,6 +36,116 @@ export function bezierCurve(plane: SketchPlane, poles: readonly P2[]): NurbsCurv
 const EPS = 1e-9;
 const isP2 = (p: unknown): p is P2 => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
 
+const GL8_T = Object.freeze([
+  0.0198550717512319, 0.1016667612931866, 0.2372337950418355, 0.4082826787521751,
+  0.5917173212478249, 0.7627662049581645, 0.8983332387068134, 0.9801449282487681,
+] as const);
+const GL8_W = Object.freeze([
+  0.0506142681451881, 0.1111905172266872, 0.1568533229389436, 0.1813418916891810,
+  0.1813418916891810, 0.1568533229389436, 0.1111905172266872, 0.0506142681451881,
+] as const);
+
+export const CUBIC_BEZIER_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 0, 1, 1, 1, 1] as const);
+
+/** Whether `x` is a well-formed `{ cp1: P2, cp2: P2 }` cubic Bézier handle pair. */
+export function wellFormedBezierSegment(x: unknown): x is { readonly cp1: P2; readonly cp2: P2 } {
+  const s = x as { cp1?: unknown; cp2?: unknown } | null;
+  return !!s && typeof s === 'object' && isP2(s.cp1) && isP2(s.cp2);
+}
+
+/** Exact arc length of a 2D cubic Bézier `[a, cp1, cp2, b]` via 8-point Gauss-Legendre quadrature (4 sub-intervals). */
+export function cubicBezierArcLength(a: P2, cp1: P2, cp2: P2, b: P2): number {
+  const poles: readonly P2[] = [a, cp1, cp2, b];
+  const sub = 4;
+  let sum = 0;
+  for (let s = 0; s < sub; s++) {
+    const t0 = s / sub;
+    const dt = 1 / sub;
+    for (let k = 0; k < 8; k++) {
+      const [dx, dy] = bezierTangent(poles, t0 + dt * GL8_T[k]);
+      sum += GL8_W[k] * Math.hypot(dx, dy) * dt;
+    }
+  }
+  return sum;
+}
+
+/** Exact tight 2D bounding box of a cubic Bézier `[a, cp1, cp2, b]` via analytic derivative roots `B'(t) = 0`. */
+export function cubicBezierBounds(a: P2, cp1: P2, cp2: P2, b: P2): { readonly min: P2; readonly max: P2 } {
+  let minX = Math.min(a[0], b[0]);
+  let maxX = Math.max(a[0], b[0]);
+  let minY = Math.min(a[1], b[1]);
+  let maxY = Math.max(a[1], b[1]);
+  const poles: readonly P2[] = [a, cp1, cp2, b];
+  const roots: number[] = [];
+  for (let axis = 0; axis < 2; axis++) {
+    const c0 = a[axis], c1 = cp1[axis], c2 = cp2[axis], c3 = b[axis];
+    const qa = -c0 + 3 * c1 - 3 * c2 + c3;
+    const qb = 2 * (c0 - 2 * c1 + c2);
+    const qc = c1 - c0;
+    if (Math.abs(qa) <= 1e-14) {
+      if (Math.abs(qb) > 1e-14) roots.push(-qc / qb);
+    } else {
+      const disc = qb * qb - 4 * qa * qc;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        roots.push((-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa));
+      }
+    }
+  }
+  for (let i = 0; i < roots.length; i++) {
+    const t = roots[i];
+    if (!(t > 0 && t < 1)) continue;
+    const p = bezierPoint(poles, t);
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  }
+  return { min: [minX, minY], max: [maxX, maxY] };
+}
+
+/** Converts one exact 2D cubic Bézier edge `[a, cp1, cp2, b]` into a polynomial degree-3 NURBS loop segment. */
+export function cubicBezierToNurbsSegment(
+  a: P2,
+  cp1: P2,
+  cp2: P2,
+  b: P2,
+): { kind: 'nurbs'; start: P2; degree: number; knots: number[]; controlPoints: P2[]; weights: number[] } {
+  return {
+    kind: 'nurbs',
+    start: [a[0], a[1]],
+    degree: 3,
+    knots: [...CUBIC_BEZIER_KNOTS],
+    controlPoints: [[a[0], a[1]], [cp1[0], cp1[1]], [cp2[0], cp2[1]], [b[0], b[1]]],
+    weights: [1, 1, 1, 1],
+  };
+}
+
+/** Extracts exact cubic Bézier handles `{ cp1, cp2 }` from a single-span polynomial degree-3 (or degree-elevated degree-2) NURBS segment. */
+export function nurbsSegmentToCubicBezier(
+  seg: {
+    readonly degree: number;
+    readonly controlPoints: readonly (readonly [unknown, unknown])[];
+    readonly weights?: readonly number[];
+  },
+): { cp1: P2; cp2: P2 } | null {
+  if (seg.weights && seg.weights.some(w => Math.abs(Number(w) - 1) > 1e-9)) return null;
+  const pts: P2[] = seg.controlPoints.map(p => [Number(p[0]), Number(p[1])] as P2);
+  if (pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) return null;
+  if (seg.degree === 3 && pts.length === 4) {
+    return { cp1: [pts[1][0], pts[1][1]], cp2: [pts[2][0], pts[2][1]] };
+  }
+  if (seg.degree === 2 && pts.length === 3) {
+    // Exact degree elevation from quadratic [P0, Q1, P2] to cubic [P0, CP1, CP2, P2]:
+    const [p0, q1, p2] = pts;
+    return {
+      cp1: [(p0[0] + 2 * q1[0]) / 3, (p0[1] + 2 * q1[1]) / 3],
+      cp2: [(p2[0] + 2 * q1[0]) / 3, (p2[1] + 2 * q1[1]) / 3],
+    };
+  }
+  return null;
+}
+
 /** A stored Bézier shape: kind 'bezier', 3 or 4 finite [x, y] poles (anything else is ignored on reopen and never drawn). */
 export function wellFormedBezier(x: unknown): x is { kind: 'bezier'; poles: P2[] } {
   const s = x as { kind?: unknown; poles?: unknown } | null;
