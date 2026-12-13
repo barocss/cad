@@ -5450,6 +5450,7 @@
             "CAD_PARTS_GEAR_KINDS",
             "CAD_PARTS_MACHINE_KINDS",
             "CAD_PARTS_REGISTERED_KINDS",
+            "hexStandoffHandler",
             "registerCadPartsOperations",
             "unregisterCadPartsOperations"
           ],
