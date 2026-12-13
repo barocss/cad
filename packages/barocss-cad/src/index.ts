@@ -2235,6 +2235,45 @@ export type {
   SolveSketch3DOptions,
   Sketch3DSolveResult,
 } from './features/sketch-3d-solver.js';
+
+export {
+  buildVariableHelixCurves,
+  buildTwistLawSweepSolid,
+} from './features/variable-helix-twist-sweep.js';
+export type {
+  HelixRadiusLaw,
+  HelixPitchLaw,
+  VariableHelixRequest,
+  VariableHelixStartResult,
+  VariableHelixResult,
+  SweepTwistLaw,
+  SweepProfile2D,
+  SweepFrameMode,
+  TwistLawSweepRequest,
+  TwistLawSweepResult,
+} from './features/variable-helix-twist-sweep.js';
+export {
+  bridgeSubdLoops,
+  applySubdMirrorSymmetry,
+  sculptSubdWithSymmetry,
+  paintSubdCreaseWeights,
+  brepFacesToSubdCage,
+} from './features/subd-sculpting-completeness.js';
+export type {
+  SubdVertexCrease,
+  SubdSculptCage,
+  BridgeSubdLoopsOptions,
+  BridgeSubdLoopsResult,
+  SubdSymmetryPlane,
+  SubdMirrorSymmetryResult,
+  SubdVertexDelta,
+  CreaseBrushOptions,
+  SubdEdgeShadingSample,
+  CreaseBrushResult,
+  BrepFacesToSubdOptions,
+  BrepFacesToSubdResult,
+} from './features/subd-sculpting-completeness.js';
+
 export {
   indexStepPart21Bytes,
   indexStepPart21Stream,
@@ -2242,6 +2281,7 @@ export {
   extractSolidStepSlice,
   importStepStreamParallel,
 } from './io/step-streaming-indexer.js';
+
 export type {
   StepByteIndexEntry,
   StepPart21ByteIndexSummary,
