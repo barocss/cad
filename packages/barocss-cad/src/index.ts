@@ -2293,3 +2293,21 @@ export type {
   StepParallelImportOptions,
   StepParallelImportResult,
 } from './io/step-streaming-indexer.js';
+
+export {
+  classifyMoldFaces,
+  extractPartingLine,
+  buildMoldPartingAndShutOffs,
+  buildMoldToolingSplit,
+} from './features/mold-tooling-split.js';
+
+export type {
+  MoldFaceCategory,
+  MoldFaceClassification,
+  MoldPartingLineChain,
+  MoldShutOffPatch,
+  MoldPartingSurfaceResult,
+  MoldSideCoreSolid,
+  MoldToolingSplitOptions,
+  MoldToolingSplitResult,
+} from './features/mold-tooling-split.js';
