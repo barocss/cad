@@ -1264,15 +1264,20 @@ export function healDeleteNetworkVertex(
 
 // ---- 2D Sketch Boolean Operations (`Union`, `Subtract`, `Intersect`, `Exclude`) (#3513 Item 5) --------
 
+/** Default minimum region area (mm²) retained by 2D Sketch Booleans; smaller numerical slivers are discarded. */
+export const MIN_BOOLEAN_SLIVER_AREA_MM2 = 0.05;
+
 /**
  * Evaluates an exact 2D Sketch Boolean (`union`, `subtract`, `intersect`, `exclude`) across 2+
  * closed sketch operands (SketchShape[], VectorNetwork, or CurveRegion2[]) using the planar curve
- * arrangement elementary-region classifier + `mergeCurveRegions` boundary dissolution.
+ * arrangement elementary-region classifier + `mergeCurveRegions` boundary dissolution, filtering
+ * out numerical slivers smaller than `minRegionAreaMm2` (default: `0.05 mm²`).
  */
 export function evaluateSketchBoolean2D(
   operands: readonly SketchBooleanOperand[],
   operation: SketchBooleanOp,
   tolerance?: number,
+  minRegionAreaMm2 = MIN_BOOLEAN_SLIVER_AREA_MM2,
 ): SketchBooleanResult {
   if (operands.length === 0) {
     return { operation, regions: [], elementaryRegions: [], selectedElementaryIds: [], area: 0, node: null };
@@ -1321,10 +1326,23 @@ export function evaluateSketchBoolean2D(
   }
 
   const merged = mergeCurveRegions(selectedCurveRegions, tolerance);
-  const regions = buildDetectedRegionsFromCurveRegions(merged);
+  const allDetected = buildDetectedRegionsFromCurveRegions(merged);
+  const sliverFloor = Math.max(0, minRegionAreaMm2);
+  const regions = sliverFloor > 0 ? allDetected.filter(r => Math.abs(r.area) >= sliverFloor) : allDetected;
+  if (regions.length === 0) {
+    return {
+      operation,
+      regions: [],
+      elementaryRegions,
+      selectedElementaryIds: [],
+      area: 0,
+      node: null,
+    };
+  }
+  const keptMerged = regions.map(r => r.curveRegion);
   let area = 0;
   for (let i = 0; i < regions.length; i++) area += regions[i].area;
-  const node = curveRegionsToSketchNode(merged);
+  const node = curveRegionsToSketchNode(keptMerged);
 
   return {
     operation,
