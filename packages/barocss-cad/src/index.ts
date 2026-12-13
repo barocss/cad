@@ -2187,3 +2187,20 @@ export type {
   SubdNurbsPatchDescriptor,
   SubdToMinimalNurbsResult,
 } from './features/subd-minimal-nurbs.js';
+
+export {
+  buildVariableHelixCurves,
+  buildTwistLawSweepSolid,
+} from './features/variable-helix-twist-sweep.js';
+export type {
+  HelixRadiusLaw,
+  HelixPitchLaw,
+  VariableHelixRequest,
+  VariableHelixStartResult,
+  VariableHelixResult,
+  SweepTwistLaw,
+  SweepProfile2D,
+  SweepFrameMode,
+  TwistLawSweepRequest,
+  TwistLawSweepResult,
+} from './features/variable-helix-twist-sweep.js';
