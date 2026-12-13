@@ -188,3 +188,32 @@ export {
   type StudioBridgeCapability,
   type StudioUiSlot,
 } from './v2.js';
+
+export {
+  CadPluginHostV3,
+  PLUGIN_SPI_V3_VERSION,
+  defineCadPluginV3,
+  type CadPluginChannel,
+  type CadPluginHostV3Options,
+  type CadPluginV3,
+  type CadPluginV3Contributions,
+  type FeatureNodeCategory,
+  type FeatureNodeNamedRefSpec,
+  type FeatureNodeSpec,
+  type LazyViewSlot,
+  type LazyViewSpec,
+  type SelectionActionContext,
+  type SelectionActionSpec,
+  type SelectionEntityKindV3,
+} from './v3.js';
+
+export {
+  KernelOpShadowHarness,
+  type KernelOpExecutionMode,
+  type KernelOpKind,
+  type KernelOpSpec,
+  type ShadowDiffReport,
+  type ShadowDiffVerdict,
+  type ShadowRunOptions,
+  type ShadowRunOutcome,
+} from './shadow-harness.js';

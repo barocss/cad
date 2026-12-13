@@ -1,12 +1,15 @@
 // Renumbers node-index references across ModelNode records when upstream nodes are inserted, deleted, or collapsed.
 import type { BodyRef, GearMesh, ModelNode } from './nodeTypes';
 import { isObj } from '../util/guards';
+import { remapRegisteredNodeRefs } from './featureNodeRegistry';
 
 /**
  * Rewrites all node-index references inside `node` through `map`.
  * (String feature IDs `n<k>` remain stable across index shifts.)
  */
 export function renumber(node: ModelNode, map: (i: number) => number): ModelNode {
+  const registered = remapRegisteredNodeRefs(node, map);
+  if (registered) return registered;
   const ref = (r: BodyRef): BodyRef => ({ ...r, node: map(r.node) });
   const n = { ...node } as Record<string, unknown> & ModelNode;
   if ('sketch' in n && typeof n.sketch === 'number') n.sketch = map(n.sketch);

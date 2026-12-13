@@ -2,10 +2,11 @@
 import { BarocssError } from '@barocss/cad/api';
 import { rotationMatrix } from '../util/rotation';
 import { bodyKeyFor, featureId, nextSerial, nodeIndexOf as nodeIndexOfLocal, withIds } from './ids';
+import { isBodyRootNode } from './featureNodeRegistry';
 import { renumber } from './renumber';
 import { splitOutputNodesProblem } from './splitOutput';
 import {
-  dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSketchNode, isSolidNode, STUDIO_DOC_FIELDS,
+  dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSolidNode, STUDIO_DOC_FIELDS,
   type BodyRef, type Dim, type FrameGeometryCode, type Made, type ModelFrameSegment,
   type ModelNode, type PartInstance, type SketchNode, type StudioDoc,
 } from './types';
@@ -161,14 +162,14 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
     }
     if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
     if (node.kind === 'untrim-surface' && node.keepParent) return;
-    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'offset-plane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'carve-views' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'point-cloud' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || (node.kind === 'boundary-fill' && !node.consume) || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame') return;
+    if (isBodyRootNode(node)) return;
     const refs = node.kind === 'union' ? [node.left, node.right]
       : node.kind === 'intersect' ? (node.keepTool ? [node.left] : [node.left, node.right])
       : node.kind === 'difference' ? (node.keepTool ? [node.parent] : [node.parent, node.tool])
       : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
       : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
       : node.kind === 'sheet-path-flange' || node.kind === 'thicken' ? (node.parent ? [node.parent] : [])
-      : [node.parent];
+      : ('parent' in node && node.parent ? [node.parent] : []);
     refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));
   });
   const refs: BodyRef[] = [];

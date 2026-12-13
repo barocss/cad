@@ -19,12 +19,13 @@ import {
 } from '@barocss/cad';
 import { bodyKeyFor, featureId, nodeIndexOf } from '../doc/ids';
 import { prefixDoc } from '../doc/graph';
+import { getNamedRefSpec } from '../doc/featureNodeRegistry';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from './evaluate';
 import type { Signature, Vec3 } from '../doc/refTypes';
 export type { Signature };
 import { splitShellFaceChecker } from './splitShellFace';
-import { isShellKind, isShellNode } from './shellCornerPolicy';
+import { isShellNode } from './shellCornerPolicy';
 import { hasUntaggedSketchSegmentCountChange, resolveRematchViaLineage, toStoredSig, type StoredSig } from './lineageResolve';
 
 export interface Rematch { node: number; from: string; to: string }
@@ -56,8 +57,10 @@ export const CLEARLY_NEARER = 2;
 const isShellWallsV2 = (n: ModelNode): n is Extract<ModelNode, { kind: 'shell-walls'; version: 2 }> =>
   n.kind === 'shell-walls' && 'version' in n && n.version === 2;
 
-const named = (n: ModelNode): { key: 'edges' | 'open' | 'faces'; edge: boolean } | null =>
-  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'direct-move-edge' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' || ((n.kind === 'sheet-path-flange' || n.kind === 'surface-extrude') && n.parent && n.edges?.length) ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : isShellKind(n.kind) || isShellWallsV2(n) ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'profile-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' ? { key: 'faces', edge: false } : null;
+const named = (n: ModelNode): { key: 'edges' | 'open' | 'faces'; edge: boolean } | null => {
+  const spec = getNamedRefSpec(n);
+  return spec ? { key: spec.key, edge: spec.edge } : null;
+};
 
 /** Face and edge signatures by name. The planar mode keeps only unmerged native faces. */
 export function signaturesOf(body: BodyResult, nativeFaces: boolean | 'plane' | 'individual' = false): { faces: Map<string, Signature>; edges: Map<string, Signature> } {
