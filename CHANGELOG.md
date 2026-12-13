@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.5] - 2026-12-14
+
+### Highlights — Edge-Level `TopoKey v2` TNP Survival (100%) & Layer 0 Micro-Kernel Boundary Burn-Down (`52 -> 3`)
+- **Edge-Level `TopoKey v2` TNP Survival Hardening (`@barocss/cad` & `@barocss/cad-model`, #3588, PR #3589)**:
+  - Extends `semantic-tnp-heal.ts` (`areCoaxialSeamTwins`, `captureEdgeSignatureFromIndex`, `scoreSemanticCandidate`) and `rematch.ts` to cover 3D edges (`fillet`, `chamfer`, `sheet-flange`, `direct-move-edge`, `dogbone`) with optimal 2-face normal pairing (`<= 15°` draft tilt tolerance), coaxial seam-split circular rim equivalence (`nativeCircle.centre`/`normal`/`radius`), and an incident-face-normal guard preventing opposite-side misbinding on large translations/stretches.
+  - Verified by a permanent 10-scenario Edge TNP Survival CI regression suite (`topokey-v2-edge-tnp-survival-3588.test.ts`: **10/10 = 100%** survival under BOTH real kernel names and forced edge renumbering).
+- **Layer 0 Micro-Kernel Boundary Ratchet Burn-Down (`@barocss/cad`, #3588, PR #3589)**:
+  - Splits `encodeBinaryStl` out of `features/extruded-profile-solid.ts` into pure Layer 0 `brep/profile-loop-core.ts` and migrates 11 pure geometric helper modules into `core/` & `brep/` with 100% backwards-compatible shims (`API_SURFACE_ZERO_DRIFT`).
+  - Permanently locks `core/`, `brep/`, `intersect/`, and `mesh/` at **HARD ZERO (`0`)** upward imports in `scripts/check-microkernel-boundary.mjs`, burning the ratchet baseline down from **52 -> 3** edges (`-94.2%`) and dropping `@barocss/cad` `check:deps` `upward-layer` from **62 -> 34** (`runtime-sccs=0`).
+
 ## [0.5.4] - 2026-12-13
 
 ### Highlights — `.bcad` Plugin Auto-Resolve, Offline Cached B-Rep Fallback & Official `CadPluginV3` Domain Packs
