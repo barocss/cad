@@ -2252,6 +2252,47 @@ export type {
   TwistLawSweepRequest,
   TwistLawSweepResult,
 } from './features/variable-helix-twist-sweep.js';
+export {
+  bridgeSubdLoops,
+  applySubdMirrorSymmetry,
+  sculptSubdWithSymmetry,
+  paintSubdCreaseWeights,
+  brepFacesToSubdCage,
+} from './features/subd-sculpting-completeness.js';
+export type {
+  SubdVertexCrease,
+  SubdSculptCage,
+  BridgeSubdLoopsOptions,
+  BridgeSubdLoopsResult,
+  SubdSymmetryPlane,
+  SubdMirrorSymmetryResult,
+  SubdVertexDelta,
+  CreaseBrushOptions,
+  SubdEdgeShadingSample,
+  CreaseBrushResult,
+  BrepFacesToSubdOptions,
+  BrepFacesToSubdResult,
+} from './features/subd-sculpting-completeness.js';
+
+export {
+  indexStepPart21Bytes,
+  indexStepPart21Stream,
+  partitionStepSolidSubgraphs,
+  extractSolidStepSlice,
+  importStepStreamParallel,
+} from './io/step-streaming-indexer.js';
+
+export type {
+  StepByteIndexEntry,
+  StepPart21ByteIndexSummary,
+  StepPart21ByteIndex,
+  StepSolidPartition,
+  StepSolidSlicePayload,
+  StepParallelImportProgress,
+  StepImportedSolidEntry,
+  StepParallelImportOptions,
+  StepParallelImportResult,
+} from './io/step-streaming-indexer.js';
 
 export {
   classifyMoldFaces,
