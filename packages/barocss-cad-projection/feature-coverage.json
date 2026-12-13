@@ -43,6 +43,7 @@
     "curve-body-pattern": "test/remaining-modeling.test.ts",
     "circular-pattern": "test/remaining-modeling.test.ts",
     "split": "test/remaining-modeling.test.ts",
+    "carve-views": "test/carve-views.test.ts",
     "sweep": "test/chains.test.ts",
     "loft": "test/operations.test.ts",
     "import": "test/authored-features.test.ts",
