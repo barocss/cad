@@ -31,6 +31,14 @@ import { registerCadSheetOperations } from '@barocss/cad-sheet';
 import { registerCadPartsOperations } from '@barocss/cad-parts';
 import { registerDirectMoveEdgeOperation } from './directMoveEdgeOp';
 import { extractSketchEdgeChain, type SketchEdgeSource } from './sketchEdgeExtract';
+import {
+  isBuiltinNodeKind,
+  isPluginNodeRegistered,
+  isValidFallbackBrep,
+  type PluginNodeFallbackSnapshot,
+} from '../doc/pluginNodeResolve';
+import { getFeatureNodeSpec } from '../doc/featureNodeRegistry';
+import { PartOperationRegistry, registerPartOperation } from '@barocss/cad/plugin';
 
 registerCadFramesOperations();
 registerCadSheetOperations();
@@ -2234,6 +2242,57 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
     prefixEnds.set(i, features.length);
+    if (!isBuiltinNodeKind(node.kind)) {
+      const rec = node as unknown as Record<string, unknown>;
+      const parentRef = rec.parent && typeof rec.parent === 'object' && 'node' in rec.parent && 'side' in rec.parent
+        ? (rec.parent as BodyRef)
+        : undefined;
+      if (node.suppressed) {
+        if (parentRef && !gone.has(parentRef.node)) pass(i, parentRef);
+        else gone.add(i);
+        return;
+      }
+      if (isPluginNodeRegistered(node.kind)) {
+        if (!PartOperationRegistry.has(node.kind)) {
+          const spec = getFeatureNodeSpec(node.kind);
+          if (spec?.evaluate) {
+            registerPartOperation(node.kind, spec.evaluate, { replace: true });
+          }
+        }
+        if (parentRef && gone.has(parentRef.node)) { gone.add(i); return; }
+        if (typeof rec.sketch === 'number' && gone.has(rec.sketch)) { gone.add(i); return; }
+        const lowered: Record<string, unknown> = { id: id(i), kind: node.kind };
+        for (const [k, v] of Object.entries(rec)) {
+          if (
+            k === 'id' || k === 'kind' || k === 'suppressed' || k === 'rematched'
+            || k === 'sigs' || k === 'held' || k === 'bought' || k === 'pluginId' || k === 'fallbackSnapshot'
+          ) continue;
+          if (k === 'parent' && parentRef) lowered.target = ref(parentRef);
+          else if (k === 'sketch' && typeof v === 'number') lowered.sketch = id(v);
+          else lowered[k] = v;
+        }
+        features.push(resolveFeatureDims(lowered as unknown as CadPartFeature));
+        return;
+      }
+      // Missing plugin -> read-only degraded fallback (#3583): never crash sibling features or document evaluation.
+      const fallback = rec.fallbackSnapshot as PluginNodeFallbackSnapshot | undefined;
+      if (isValidFallbackBrep(fallback?.brep)) {
+        features.push({
+          id: id(i),
+          kind: 'base-feature',
+          name: fallback?.name ?? node.kind,
+          brep: fallback.brep,
+          units: 'mm',
+        } as unknown as CadPartFeature);
+        return;
+      }
+      if (parentRef && !gone.has(parentRef.node)) {
+        pass(i, parentRef);
+        return;
+      }
+      gone.add(i);
+      return;
+    }
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
     if (node.kind === 'point-cloud') return;
     if (node.kind === 'skeleton') {

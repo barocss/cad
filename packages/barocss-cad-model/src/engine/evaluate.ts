@@ -72,6 +72,11 @@ import { angledTopFilletSource, nativeAngledTopFilletOf, type NativeAngledTopFil
 import { nativeVerticalFilletsOf, type NativeVerticalFillet } from './nativeVerticalFillets';
 import { curveToSweepPath, projectedCurveDisplay, type ProjectedCurveResult } from './projectCurve';
 export type { ProjectedCurveResult } from './projectCurve';
+import {
+  collectPluginFallbackDiagnostics,
+  pluginEvaluationKeySuffix,
+  type PluginNodeDiagnostic,
+} from '../doc/pluginNodeResolve';
 
 /** A kernel output's body key and the node and side it is now. */
 /** A body's role, from the node that made it (O60: 'infill' on a print infill's mesh node). */
@@ -207,13 +212,15 @@ export interface BodyResult {
   cutPiece?: CutPiece;
   /** A sheet-metal body's rules (R12.3, D119: the studio writes them into a flange's relief, the kernel defaulting none). */
   sheet?: { thickness: number; bendRadius: number; kFactor?: number; bendTable?: string };
+  /** Present when this body was rendered from a plugin node's cached B-Rep fallback snapshot in read-only mode (#3583). */
+  readOnlyPluginFallback?: PluginNodeDiagnostic;
 }
 /** Elapsed seconds for the evaluation's measured interval, before worker transfer. */
 export type EvalResult =
   // (`faceTable`: the part's flat and round faces from the B-rep just built — the face table the requirement checks,
   // print rules and mates read, kept so they do not evaluate the part again; PERF3 A1.)
   // (`rebuild`: the part's own evaluation as the kernel profiled it — evaluateDoc only; O10.)
-  | { ok: true; revision: number; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; wallTime: number; faceTable?: FaceTable; shopRows?: readonly ShopTreeProvenance[]; rebuild?: RebuildData; checkedScrewWinding?: number }
+  | { ok: true; revision: number; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; wallTime: number; faceTable?: FaceTable; shopRows?: readonly ShopTreeProvenance[]; rebuild?: RebuildData; checkedScrewWinding?: number; pluginDiagnostics?: readonly PluginNodeDiagnostic[] }
   | { ok: false; revision: number; error: FriendlyError; wallTime: number };
 
 /** The main evaluation's rebuild (O10): the features built again and those reused, and each one's own cost (D228). */
@@ -267,7 +274,7 @@ function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
 function snapshotForDoc(doc: StudioDoc, build: () => CadPartSnapshot, options?: EvalOperationOptions): CadPartSnapshot {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   if (bearingContextOf(doc)) return build();
-  const key = evaluationKey(doc);
+  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
   const hit = partSnapshotCache.get(key);
   if (hit) {
     partSnapshotCache.delete(key);
@@ -293,7 +300,7 @@ async function snapshotForDocAsync(
     yieldTick,
   );
   if (bearingContextOf(doc)) return build();
-  const key = evaluationKey(doc);
+  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
   const hit = partSnapshotCache.get(key);
   if (hit && (!requireProfile || hit.profile)) {
     partSnapshotCache.delete(key);
@@ -518,7 +525,7 @@ export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadP
     rememberSeed(doc, built);
     return built;
   }
-  const key = evaluationKey(doc);
+  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
   const hit = partSnapshotCache.get(key);
   if (hit?.profile) {
     partSnapshotCache.delete(key);
@@ -741,7 +748,27 @@ function finalizeDocResult(
       }
     }
   }
-  return { ...result, rebuild: rebuildOf(snapshot), ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }) };
+  const pluginDiagnostics = collectPluginFallbackDiagnostics(doc);
+  if (pluginDiagnostics.length > 0) {
+    const diagByNode = new Map(pluginDiagnostics.map(d => [d.nodeIndex, d]));
+    for (let i = 0; i < result.bodies.length; i++) {
+      const b = result.bodies[i];
+      const diag = b.ref ? diagByNode.get(b.ref.node) : undefined;
+      if (diag) {
+        result.bodies[i] = {
+          ...b,
+          readOnlyPluginFallback: diag,
+          notes: [...(b.notes ?? []), { text: diag.message, warning: true }],
+        };
+      }
+    }
+  }
+  return {
+    ...result,
+    ...(pluginDiagnostics.length > 0 ? { pluginDiagnostics } : {}),
+    rebuild: rebuildOf(snapshot),
+    ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }),
+  };
 }
 
 export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refineDisplay = false, screwWinding?: number, options?: EvalOperationOptions): EvalResult {

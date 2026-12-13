@@ -1115,9 +1115,34 @@ export interface SurfaceEmbossNode {
   tolerance?: number;
   name?: string;
 }
+/** Cached B-Rep fallback snapshot stored on plugin-contributed nodes for offline read-only display (#3583). */
+export interface PluginNodeFallbackSnapshot {
+  /** Cached exact B-Rep solid (`barocss-brep` format, mm). */
+  readonly brep?: Brep;
+  /** Optional human-readable label for the cached body. */
+  readonly name?: string;
+  /** Optional ISO timestamp or revision tag when the snapshot was captured. */
+  readonly capturedAt?: string;
+  /** Optional originating plugin ID (e.g. `'com.barocss.gears'` or `'parts'`). */
+  readonly pluginId?: string;
+  /** Optional originating plugin version (e.g. `'1.0.0'`). */
+  readonly pluginVersion?: string;
+}
+
 /** What the studio keeps on any node besides the feature itself. */
-export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; bought?: boolean };
-export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
+export type NodeExtras = {
+  suppressed?: true;
+  id?: string;
+  rematched?: Record<string, string>;
+  sigs?: Record<string, Sig>;
+  held?: string;
+  bought?: boolean;
+  /** Originating plugin ID for third-party or lazy-loaded plugin feature nodes (#3583). */
+  pluginId?: string;
+  /** Optional cached B-Rep snapshot rendered in read-only fallback mode when the plugin is unavailable (#3583). */
+  fallbackSnapshot?: PluginNodeFallbackSnapshot;
+};
+export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought', 'pluginId', 'fallbackSnapshot'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode | SplitLineNode | DirectMoveEdgeNode
