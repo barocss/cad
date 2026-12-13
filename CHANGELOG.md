@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.2] - 2026-12-13
+
+### Highlights — Direct Body Fillet/Chamfer, Direct Face Revolve & Multi-View Carve Hardening
+- **Single-Body Selection in `fillet` & `chamfer` (`@barocss/cad-model`, #3569, PR #3570)**: Selecting a single solid body automatically resolves all sharp, filletable edges (`sharpEdgesOfBody`) while preserving `edges > faces > bodies` precedence, refusing `faceted` / `sheet` / multi-body selections, and safely clamping default radius/distance using both `thinWallThicknessOf` and shortest edge span (`minEdgeLen * 0.25`, floor `0.5 mm`).
+- **Direct Planar Face Selection in `revolve` (`@barocss/cad-model`, #3571, PR #3572)**: `revolveCommand` now accepts a single planar face directly via `extrudeProfile(ctx)` (emitting the extracted face sketch node before `revolve`), selects a safe non-self-intersecting default boundary-edge hinge or exterior offset (`safeFaceRevolveAxis`) so the first preview immediately builds a strict manifold solid, exposes all 4 operations (`Join`, `New Body`, `Cut`, `Intersect`), and preserves custom straight-edge picking and curved-face refusals.
+- **`carve-views` Kernel Hardening (`@barocss/cad` & `@barocss/cad-model`, #3573, PR #3574)**:
+  - Remaps `carve-views.views[]` indices cleanly across `renumber` / `deleteFeature` / `remapNodeReferences` and registers `carve-views` in `chat/features` `SPECS`.
+  - Allows decimal `softFilletRadius` (`0..100 mm`, e.g. `0.8`, `1.5`, `2.5`) in `editFieldsCore` and upgrades `trySoftCarveFillet` with healed non-tangent chain ordering and greedy per-chain resilient waves verified by strict B-Rep checks and volume/face deltas.
+  - Stabilizes coincident-tangent boundary touches in `carveSolidFromViews` (trying alternate exact 3-view orderings and microscopic outward clearance recovery) so equal-width curved silhouettes carve valid strict manifold solids.
+
 ## [0.5.1] - 2026-12-13
 
 ### Highlights — 2D/3D Sketch Curves, Multi-View Silhouette Carving, Projection & Manufacturing Suite
