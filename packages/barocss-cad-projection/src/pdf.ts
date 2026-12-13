@@ -5,6 +5,12 @@ import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
 import {
+  compileShopAnnotations,
+  type CompiledShopAnnotations,
+  type ShopAnnotationLayer,
+  type ShopStrokeDash,
+} from './shop-annotations.js';
+import {
   DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   MM_PER_INCH,
   computeSheetLayout,
@@ -1307,6 +1313,59 @@ function assemblePdf14(
   return assembleMultiPagePdf14([{ widthPt, heightPt, contentStream }], title);
 }
 
+function sa_pdfLayerColor(layer: ShopAnnotationLayer): RgbTriple {
+  if (layer === 'CENTER') return PDF_COLORS.center;
+  if (layer === 'DIM') return PDF_COLORS.dim;
+  if (layer === 'HIDDEN') return PDF_COLORS.hidden;
+  if (layer === 'SECTION_HATCH') return PDF_COLORS.hatch;
+  if (layer === 'VISIBLE') return PDF_COLORS.visible;
+  return PDF_COLORS.border;
+}
+
+function sa_pdfDash(dash: ShopStrokeDash): string {
+  if (dash === 'center') return DASH_PATTERNS_PT.center;
+  if (dash === 'dashed') return DASH_PATTERNS_PT.hidden;
+  return DASH_PATTERNS_PT.solid;
+}
+
+function sa_drawShopAnnotationsPdf(stream: PdfContentStream, compiled: CompiledShopAnnotations): void {
+  for (const r of compiled.rects) {
+    if (r.fillRgb) {
+      stream.fillRectMm(r.x, r.y, r.width, r.height, { r: r.fillRgb[0], g: r.fillRgb[1], b: r.fillRgb[2] });
+    }
+    if (r.stroke) {
+      stream.setStroke(sa_pdfLayerColor(r.layer), r.strokeWidthMm, DASH_PATTERNS_PT.solid);
+      stream.rectStrokeMm({ x: r.x, y: r.y, width: r.width, height: r.height });
+    }
+  }
+  for (const l of compiled.lines) {
+    stream.setStroke(sa_pdfLayerColor(l.layer), l.strokeWidthMm, sa_pdfDash(l.dash));
+    stream.lineMm(l.x1, l.y1, l.x2, l.y2);
+  }
+  for (const c of compiled.circles) {
+    stream.setStroke(sa_pdfLayerColor(c.layer), c.strokeWidthMm, sa_pdfDash(c.dash));
+    stream.circleStrokeMm(c.cx, c.cy, c.r);
+  }
+  for (const a of compiled.arcs) {
+    const segs = 24;
+    const pts: [number, number][] = [];
+    const span = a.endAngleRad - a.startAngleRad;
+    for (let i = 0; i <= segs; i++) {
+      const ang = a.startAngleRad + (span * i) / segs;
+      pts.push([a.cx + a.r * Math.cos(ang), a.cy + a.r * Math.sin(ang)]);
+    }
+    stream.setStroke(sa_pdfLayerColor(a.layer), a.strokeWidthMm, DASH_PATTERNS_PT.solid);
+    stream.polylineMm(pts, false);
+  }
+  for (const t of compiled.texts) {
+    stream.textMm(t.text, t.x, t.y, t.heightMm * MM_TO_PT, {
+      bold: t.bold === true,
+      align: t.align,
+      color: sa_pdfLayerColor(t.layer),
+    });
+  }
+}
+
 function buildDrawingPdfContent(
   input: ProjectionDocument | DrawingSheetInput,
   options: PdfRenderOptions = {},
@@ -1592,6 +1651,26 @@ function buildDrawingPdfContent(
       layout.projectionAngle,
       resolved.displayUnit,
     );
+  }
+  const shopCompiled = compileShopAnnotations(
+    {
+      holeTable: resolved.holeTable,
+      bendTable: resolved.bendTable,
+      boltCircles: resolved.boltCircles,
+      centermarks: resolved.centermarks,
+      ordinateDimensions: resolved.ordinateDimensions,
+      revisionClouds: resolved.revisionClouds,
+    },
+    layout,
+  );
+  if (
+    shopCompiled.rects.length > 0 ||
+    shopCompiled.lines.length > 0 ||
+    shopCompiled.circles.length > 0 ||
+    shopCompiled.arcs.length > 0 ||
+    shopCompiled.texts.length > 0
+  ) {
+    sa_drawShopAnnotationsPdf(stream, shopCompiled);
   }
   if (layout.bomRect && resolved.bom.length) {
     drawBomTable(stream, layout.bomRect, resolved.bom, resolved.displayUnit);
