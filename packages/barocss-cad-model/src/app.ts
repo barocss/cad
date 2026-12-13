@@ -99,6 +99,15 @@ export { awaitingExtrudeEndFace, EXTRUDE_END_FACE_EDIT, isExtrudeToFace } from '
 export { awaitingOffsetPlane, isReferencePlaneEdit } from './app/offsetPlanePick';
 export { awaitingRevolveAxis, REVOLVE_AXIS_EDIT } from './app/revolveAxisEdit';
 export { OFFSET_FACE_EDIT } from './app/offsetFaceEdit';
+export {
+  resolveDirectEditInverse,
+  type InverseEditCandidate,
+  type InverseEditClass,
+  type InverseEditDelta,
+  type InverseEditOptions,
+  type InverseEditResolution,
+  type InverseEditTarget,
+} from './engine/inverseEditResolver';
 export { DRAFT_EDIT } from './app/draftEdit';
 export { PIVOT_FACE } from './app/pivotFaceCommand';
 export { insertLibraryPart, libraryEntry, libraryInstance, type LibraryEntry } from './library/libraries';
