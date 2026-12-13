@@ -723,7 +723,10 @@ export type LoopSegment =
  * (see sketch/rules.ts): lengths and radii by segment, tangent joints, arc pairs, kept H/V edges, rules.
  */
 export interface SketchOutline {
-  points: [number, number][]; bulges?: number[]; lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
+  points: [number, number][]; bulges?: number[];
+  /** Optional per-segment exact cubic Bézier handles (parallel to `points`/`bulges`). */
+  beziers?: ({ cp1: [number, number]; cp2: [number, number] } | null)[];
+  lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
   equalRadii?: [number, number][]; concentric?: [number, number][]; hv?: { h: number[]; v: number[] }; rules?: SketchRule[];
   /** Optional parameter/formula expressions keyed by outline dimension key (e.g. "len0", "rad1", "dist0_1", "ang0_1", "cdia0"). */
   expressions?: Record<string, string>;
@@ -753,7 +756,7 @@ export interface PlanarFaceOutlineInsetAssociation {
 export interface SketchBand { version: 1; id: string; sources: string[]; offset?: Dim; width?: Dim }
 /** Driving lengths and axis locks for a secondary material loop, in its native side order. */
 export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
-export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
+export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'beziers' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
 export interface SketchTextItem {
   text: string;
   font: FontSource;

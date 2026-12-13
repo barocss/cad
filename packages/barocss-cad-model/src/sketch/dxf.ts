@@ -88,7 +88,7 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
     const [x0, y0] = shape.a, [x1, y1] = shape.b;
     out.push({ type: 'lwpolyline', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true, layer });
   } else if (shape.kind === 'circle') out.push({ type: 'circle', center: shape.c, radius: shape.r, layer });
-  else if (shape.kind === 'slot') out.push(loopEntity(slotSegments(shape.a as P2, shape.b as P2, shape.r).map(s => s.kind === 'line' ? { kind: 'line' as const, start: s.start } : { kind: 'arc' as const, start: s.start, center: s.center, direction: s.direction }), layer));
+  else if (shape.kind === 'slot') out.push(loopEntity(slotSegments(shape.a as P2, shape.b as P2, shape.r).map(s => s.kind === 'arc' ? { kind: 'arc' as const, start: s.start, center: s.center, direction: s.direction } : { kind: 'line' as const, start: s.start }), layer));
   // Stored Béziers remain non-cutting reference curves in plane-local mm, not profile boundaries.
   else if (shape.kind === 'bezier') {
     const why = bezierError(shape.poles); if (why) throw new Error(why);

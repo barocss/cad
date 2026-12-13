@@ -15,13 +15,17 @@ import {
   mergeCurveRegions,
   regionInteriorPoint,
   regionMoments,
+  restrictNurbs2Interval,
+  reverseNurbs2,
   segAt,
+  segEnd,
+  segStart,
   type CurveRegion2,
   type CurveSegment2,
   type NurbsCurve2,
 } from '@barocss/cad';
 import type { LoopSegment as DocLoopSegment, SketchNode } from '../doc/types';
-import { bezierError, bezierPoint } from './bezier';
+import { bezierError, bezierPoint, wellFormedBezierSegment } from './bezier';
 import { withIds } from './entityIds';
 import { derivedPatternCircles } from './linearPattern';
 import { arcOf, slotSegments, type LoopSegment, type P2 } from './profile';
@@ -156,7 +160,7 @@ export function sketchShapesToCurveSegments(
         const tag = s.ids?.[i];
         if (cur.kind === 'line') {
           out.push({ kind: 'line', a: [cur.start[0], cur.start[1]], b: [next.start[0], next.start[1]], ...(tag ? { tag } : {}) });
-        } else {
+        } else if (cur.kind === 'arc') {
           const r = Math.hypot(cur.start[0] - cur.center[0], cur.start[1] - cur.center[1]);
           const t0 = Math.atan2(cur.start[1] - cur.center[1], cur.start[0] - cur.center[0]);
           const sweep = cur.direction === 'ccw' ? Math.PI : -Math.PI;
@@ -172,8 +176,13 @@ export function sketchShapesToCurveSegments(
       for (let i = 0; i < segCount; i++) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
         if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-9) continue;
-        const bulge = s.bulges?.[i] ?? 0;
         const tag = s.ids?.[i];
+        const bez = s.beziers?.[i];
+        if (bez && wellFormedBezierSegment(bez)) {
+          const seg = bezierPolesToCurveSegment([a, bez.cp1, bez.cp2, b], tag);
+          if (seg) { out.push(seg); continue; }
+        }
+        const bulge = s.bulges?.[i] ?? 0;
         if (Math.abs(bulge) <= 1e-12) {
           out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], ...(tag ? { tag } : {}) });
         } else {
@@ -219,7 +228,41 @@ function curveRingToLoopSegments(
       });
       tags.push(autoReg_uniqueTag(base, usedTags));
     } else {
-      // Smoothly sample parametric/Bézier curves into chord-accurate loop pieces while preserving source tag.
+      // Preserve exact NURBS/Bézier curves as 1 single smooth NURBS loop segment (never chop into faceted chords!).
+      if (seg.nurbs) {
+        const forward = seg.t1 >= seg.t0;
+        const uLo = forward ? seg.t0 : seg.t1;
+        const uHi = forward ? seg.t1 : seg.t0;
+        const chunks = restrictNurbs2Interval(seg.nurbs, uLo, uHi, 16);
+        const ordered = forward ? chunks : [...chunks].reverse().map(c => reverseNurbs2(c));
+        if (ordered.length > 0 && ordered.every(c => c.controlPoints.length <= 16 && c.degree >= 1 && c.degree <= 5)) {
+          const sPt = segStart(seg);
+          const ePt = segEnd(seg);
+          for (let ci = 0; ci < ordered.length; ci++) {
+            const c = ordered[ci];
+            const isFirst = ci === 0;
+            const isLast = ci === ordered.length - 1;
+            const cps: P2[] = c.controlPoints.map((p, k) =>
+              isFirst && k === 0
+                ? [sPt[0], sPt[1]]
+                : isLast && k === c.controlPoints.length - 1
+                  ? [ePt[0], ePt[1]]
+                  : [p[0], p[1]],
+            );
+            segments.push({
+              kind: 'nurbs',
+              start: [cps[0][0], cps[0][1]],
+              degree: c.degree,
+              knots: [...c.knots],
+              controlPoints: cps,
+              weights: [...(c.weights ?? cps.map(() => 1))],
+            });
+            tags.push(autoReg_uniqueTag(base, usedTags));
+          }
+          continue;
+        }
+      }
+      // Fallback only for non-NURBS opaque parametric callbacks: sample chord-accurate pieces.
       const steps = 16;
       for (let k = 0; k < steps; k++) {
         const p = segAt(seg, k / steps);

@@ -16,12 +16,21 @@ export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | '
 /** Temporary inline parameter assignments created inside an active sketch session until Finish (#1328). */
 export type SketchPendingParam = { value: number; expr: string | null };
 
-/** Polygon segment i runs from point i to i+1; bulges[i] ≠ 0 makes it an arc. `pending`: the newest arc follows the cursor. */
+/** Cubic Bézier control handles for one segment of a `Polygon` outline (segment `i` runs from `points[i]` to `points[(i+1)%n]`). */
+export interface SketchBezierSegment {
+  readonly cp1: [number, number];
+  readonly cp2: [number, number];
+}
+
+/** Polygon segment i runs from point i to i+1; `beziers[i]` makes it an exact cubic Bézier, `bulges[i] ≠ 0` makes it a circular arc. `pending`: the newest arc follows the cursor. */
 /** `construction`: a reference drawn in the sketch (dashed): snapped to, but not part of the profile. */
 export type SketchShape = (
   | { kind: 'rectangle'; a: [number, number]; b: [number, number]; expressions?: Record<string, string> }
   | { kind: 'circle'; c: [number, number]; r: number; expressions?: Record<string, string> }
-  | { kind: 'polygon'; points: [number, number][]; closed: boolean; bulges?: number[]; pending?: boolean;
+  | { kind: 'polygon'; points: [number, number][]; closed: boolean; bulges?: number[];
+      /** Optional per-segment exact cubic Bézier handles (parallel to `points`/`bulges`; `null` = line or circular arc). */
+      beziers?: readonly (SketchBezierSegment | null)[];
+      pending?: boolean;
       /** Locked edge lengths and arc radii by segment index; tangent joints by point index. */
       lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
       /** Optional parameter/formula expressions keyed by outline dimension key (#1328). */

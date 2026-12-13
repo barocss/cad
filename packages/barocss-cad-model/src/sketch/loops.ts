@@ -7,7 +7,8 @@ import { segmentDistance as segDist, insideRing as inside } from '../engine/geom
 import { sideTagsFor, withIds } from './entityIds';
 import { splineMatches } from './spline';
 import { ellipseMatches } from './ellipse';
-import { bezierCurve, bezierSamples, wellFormedBezier } from './bezier';
+import { bezierCurve, bezierPoint, bezierSamples, cubicBezierToNurbsSegment, wellFormedBezier, wellFormedBezierSegment } from './bezier';
+import type { SketchBezierSegment } from './types';
 import { xyPlane, type SketchPlane } from './plane';
 import {
   equationCurveError,
@@ -103,10 +104,11 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
   }
   if (!s.closed || s.pending) return null;
   const rect = rectangleNode(s); if (rect) return rect;
-  // Straight convex outlines keep the polygon path (all features); concave or curved ones become a line + arc loop.
-  const node: SketchNode = !(s.bulges ?? []).some(Boolean) && s.points.length >= 3 && s.points.length <= 8 && isConvex(s.points)
+  // Straight convex outlines keep the polygon path (all features); concave or curved ones become a line + arc + NURBS loop.
+  const hasBeziers = (s.beziers ?? []).some(Boolean);
+  const node: SketchNode = !(s.bulges ?? []).some(Boolean) && !hasBeziers && s.points.length >= 3 && s.points.length <= 8 && isConvex(s.points)
     ? { kind: 'sketch', profile: 'polygon', points: s.points }
-    : { kind: 'sketch', profile: 'loop', segments: outlineSegments(s.points as P2[], s.bulges) };
+    : { kind: 'sketch', profile: 'loop', segments: outlineSegments(s.points as P2[], s.bulges, s.beziers) };
   const outline = outlineOf(s);
   return outline ? { ...node, outline } : node;
 }
@@ -117,7 +119,7 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
  * feature editor offers its width, depth and corner; null otherwise.
  */
 export function rectangleNode(s: Extract<SketchShape, { kind: 'polygon' }>): SketchNode | null {
-  if (!s.fromRectangle || s.points.length !== 4 || s.bulges?.some(Boolean)) return null;
+  if (!s.fromRectangle || s.points.length !== 4 || s.bulges?.some(Boolean) || s.beziers?.some(Boolean)) return null;
   if ([s.radii, s.tangents, s.equalRadii, s.concentric, s.rules, s.patterns].some(v => v && (Array.isArray(v) ? v.length : Object.keys(v).length))) return null;
   const hv = s.hv, p = s.points, eq = (a: number, b: number) => Math.abs(a - b) < 1e-9;
   if (!hv || hv.h.length + hv.v.length !== 4 || ![0, 1, 2, 3].every(i => hv.h.includes(i) || hv.v.includes(i))) return null;
@@ -133,13 +135,19 @@ export function rectangleNode(s: Extract<SketchShape, { kind: 'polygon' }>): Ske
 
 /** The outline recipe kept by the sketch node. Spline and ellipse definitions must still match the shape. */
 export function outlineOf(s: Extract<SketchShape, { kind: 'polygon' }>): SketchOutline | null {
-  const { points, bulges, lengths, radii, tangents, equalRadii, concentric, hv, rules, expressions, references, circles, patterns, patternSeq } = s;
+  const { points, bulges, beziers, lengths, radii, tangents, equalRadii, concentric, hv, rules, expressions, references, circles, patterns, patternSeq } = s;
   const has = (v: unknown) => Array.isArray(v) ? v.length > 0 : !!v && Object.keys(v).length > 0;
+  const hasBeziers = !!beziers?.some(Boolean);
   const spline = s.spline && splineMatches(s) ? s.spline : undefined, ellipse = s.ellipse && ellipseMatches(s) ? s.ellipse : undefined;
   // An empty H/V recipe prevents legacy coordinate-based inference when the outline reopens.
-  if (!spline && !ellipse && ![lengths, radii, tangents, equalRadii, concentric, rules, expressions, references, circles, patterns].some(has) && hv === undefined && !patternSeq) return null;
+  if (!spline && !ellipse && !hasBeziers && ![lengths, radii, tangents, equalRadii, concentric, rules, expressions, references, circles, patterns].some(has) && hv === undefined && !patternSeq) return null;
   const out: SketchOutline = { points: points.map(p => [p[0], p[1]] as [number, number]) };
   if (bulges?.some(Boolean)) out.bulges = [...bulges];
+  if (hasBeziers) {
+    out.beziers = beziers!.map(b => (b && wellFormedBezierSegment(b)
+      ? { cp1: [b.cp1[0], b.cp1[1]], cp2: [b.cp2[0], b.cp2[1]] }
+      : null));
+  }
   if (has(lengths)) out.lengths = { ...lengths }; if (has(radii)) out.radii = { ...radii }; if (has(tangents)) out.tangents = [...tangents!];
   if (has(equalRadii)) out.equalRadii = equalRadii!.map(p => [...p] as [number, number]); if (has(concentric)) out.concentric = concentric!.map(p => [...p] as [number, number]);
   if (hv) out.hv = { h: [...hv.h], v: [...hv.v] }; if (has(rules)) out.rules = rules!.map(r => ({ ...r }));
@@ -192,7 +200,19 @@ function exactPolygonBoundaryDistance(s: Extract<SketchShape, { kind: 'polygon' 
   const n = s.points.length;
   let best = Infinity;
   for (let i = 0; i < n; i++) {
-    const a = s.points[i] as P2, b = s.points[(i + 1) % n] as P2, bulge = s.bulges?.[i] ?? 0;
+    const a = s.points[i] as P2, b = s.points[(i + 1) % n] as P2;
+    const bez = s.beziers?.[i];
+    if (bez && wellFormedBezierSegment(bez)) {
+      const poles: readonly P2[] = [a, bez.cp1, bez.cp2, b];
+      let prev = a;
+      for (let k = 1; k <= 32; k++) {
+        const cur = k === 32 ? b : bezierPoint(poles, k / 32);
+        best = Math.min(best, segDist(p, prev, cur));
+        prev = cur;
+      }
+      continue;
+    }
+    const bulge = s.bulges?.[i] ?? 0;
     if (!bulge) {
       best = Math.min(best, segDist(p, a, b));
       continue;
@@ -226,7 +246,7 @@ export function shapeOutline(s: SketchShape, parameters: Readonly<Record<string,
   if (s.kind === 'bezier') return wellFormedBezier(s) ? bezierSamples(s.poles) : [];
   if (s.kind === 'equation-curve') return wellFormedEquationCurve(s) ? equationCurveSamples(s, parameters) : [];
   if (s.kind === 'text') return [];
-  return sampleOutline(s.points as P2[], s.bulges, true);
+  return sampleOutline(s.points as P2[], s.bulges, true, s.beziers);
 }
 
 export function openShapeNode(
@@ -251,12 +271,13 @@ export function openShapeNode(
   if (s.kind !== 'polygon' || s.closed || s.pending || s.points.length < 2) return shapeNode(s, parameters);
   const hasSpan = s.points.some((p, i) => i > 0 && Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) > 1e-5);
   if (!hasSpan) return null;
-  const node: SketchNode = !(s.bulges ?? []).some(Boolean)
+  const hasOpenBeziers = (s.beziers ?? []).some(Boolean);
+  const node: SketchNode = !(s.bulges ?? []).some(Boolean) && !hasOpenBeziers
     ? { kind: 'sketch', profile: 'polygon', points: s.points, closed: false }
     : {
         kind: 'sketch',
         profile: 'loop',
-        segments: openOutlineSegments(s.points as P2[], s.bulges),
+        segments: openOutlineSegments(s.points as P2[], s.bulges, s.beziers),
         end: s.points[s.points.length - 1],
         closed: false,
       };
@@ -286,10 +307,19 @@ export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number
   }
 }
 
-function openPolySegments(pts: readonly P2[], bulges: readonly number[] | undefined): DocSegment[] {
+function openPolySegments(
+  pts: readonly P2[],
+  bulges: readonly number[] | undefined,
+  beziers?: readonly (SketchBezierSegment | null)[],
+): DocSegment[] {
   const out: DocSegment[] = [];
   for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1], bulge = bulges?.[i] ?? 0;
+    const a = pts[i], b = pts[i + 1], bez = beziers?.[i];
+    if (bez && wellFormedBezierSegment(bez)) {
+      out.push(cubicBezierToNurbsSegment(a, bez.cp1, bez.cp2, b));
+      continue;
+    }
+    const bulge = bulges?.[i] ?? 0;
     if (!bulge) {
       out.push({ kind: 'line', start: [a[0], a[1]] });
     } else {
@@ -300,10 +330,20 @@ function openPolySegments(pts: readonly P2[], bulges: readonly number[] | undefi
   return out;
 }
 
-function openPolyOutlineSamples(pts: readonly P2[], bulges: readonly number[] | undefined): P2[] {
+function openPolyOutlineSamples(
+  pts: readonly P2[],
+  bulges: readonly number[] | undefined,
+  beziers?: readonly (SketchBezierSegment | null)[],
+): P2[] {
   const out: P2[] = [[pts[0][0], pts[0][1]]];
   for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1], bulge = bulges?.[i] ?? 0;
+    const a = pts[i], b = pts[i + 1], bez = beziers?.[i];
+    if (bez && wellFormedBezierSegment(bez)) {
+      const poles: readonly P2[] = [a, bez.cp1, bez.cp2, b];
+      for (let k = 1; k <= 16; k++) out.push(k === 16 ? [b[0], b[1]] : bezierPoint(poles, k / 16));
+      continue;
+    }
+    const bulge = bulges?.[i] ?? 0;
     if (!bulge) {
       out.push([b[0], b[1]]);
     } else {
@@ -345,8 +385,8 @@ function joinOpenEquationChains(
         const p = openPolys[i], n = p.points.length;
         const p0 = p.points[0] as P2, p1 = p.points[n - 1] as P2;
         if (near(p0, endPt)) {
-          segments.push(...openPolySegments(p.points as P2[], p.bulges));
-          ring.push(...openPolyOutlineSamples(p.points as P2[], p.bulges).slice(1));
+          segments.push(...openPolySegments(p.points as P2[], p.bulges, p.beziers));
+          ring.push(...openPolyOutlineSamples(p.points as P2[], p.bulges, p.beziers).slice(1));
           endPt = p1;
           picked.push(i);
           progress = true;
@@ -355,8 +395,11 @@ function joinOpenEquationChains(
         if (near(p1, endPt)) {
           const revPts = [...p.points].reverse() as P2[];
           const revBulges = (p.bulges ? p.bulges.slice(0, n - 1) : Array(n - 1).fill(0)).reverse().map(b => -b);
-          segments.push(...openPolySegments(revPts, revBulges));
-          ring.push(...openPolyOutlineSamples(revPts, revBulges).slice(1));
+          const revBeziers = p.beziers
+            ? p.beziers.slice(0, n - 1).reverse().map(bz => (bz ? { cp1: [bz.cp2[0], bz.cp2[1]] as P2, cp2: [bz.cp1[0], bz.cp1[1]] as P2 } : null))
+            : undefined;
+          segments.push(...openPolySegments(revPts, revBulges, revBeziers));
+          ring.push(...openPolyOutlineSamples(revPts, revBulges, revBeziers).slice(1));
           endPt = p0;
           picked.push(i);
           progress = true;

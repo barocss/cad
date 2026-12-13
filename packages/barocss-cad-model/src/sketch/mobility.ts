@@ -83,7 +83,7 @@ function supportedArcs(shape: Polygon, arcs: readonly number[]): boolean {
 /** Local first-order mobility of a straight outline (optionally one circle centre) or up to two nonadjacent arcs; never finite-motion certification. */
 export function outlineMobility(shape: Polygon): OutlineMobility | null {
   if (shape.kind !== 'polygon' || !shape.closed || shape.pending || shape.construction || shape.points.length < 3 || shape.points.length > 16
-    || shape.fromSpline || shape.spline || shape.fromEllipse || shape.ellipse
+    || shape.fromSpline || shape.spline || shape.fromEllipse || shape.ellipse || shape.beziers?.some(Boolean)
     || shape.concentric?.length
     ) return null;
   const arcs = (shape.bulges ?? []).flatMap((value,i)=>value!==0?[i]:[]);

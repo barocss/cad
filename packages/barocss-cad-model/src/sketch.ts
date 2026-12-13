@@ -1,5 +1,19 @@
 // Curated domain entrypoint (`@barocss/cad-model/sketch`): sketch types, planes, profiles, loops, rules, selection, and DXF import.
 export * from './sketch/types';
+export {
+  bezierCurve,
+  bezierError,
+  bezierPoint,
+  bezierSamples,
+  bezierTangent,
+  CUBIC_BEZIER_KNOTS,
+  cubicBezierArcLength,
+  cubicBezierBounds,
+  cubicBezierToNurbsSegment,
+  nurbsSegmentToCubicBezier,
+  wellFormedBezier,
+  wellFormedBezierSegment,
+} from './sketch/bezier';
 export * from './sketch/loops';
 export * from './sketch/plane';
 export * from './sketch/rules';

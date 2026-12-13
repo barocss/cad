@@ -364,7 +364,8 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
   });
   if (!full) for (const [k, name] of [[0, 'start'], [parts, 'end']] as const) {
     const phi = stations[k], radial = add(scale(S, Math.cos(phi)), scale(z, Math.sin(phi))), outward = k === 0 ? scale(add(scale(S, -Math.sin(phi)), scale(z, Math.cos(phi))), -1) : add(scale(S, -Math.sin(phi)), scale(z, Math.cos(phi)));
-    const hs = loop.map(sg => toHR(sg.start)[0]), rs = loop.map(sg => toHR(sg.start)[1]), pad = 1 + Math.max(...rs);
+    const capPts: readonly XY[] = loop.flatMap(sg => sg.kind === 'nurbs' ? sg.controlPoints : [sg.start]);
+    const hs = capPts.map(pt => toHR(pt)[0]), rs = capPts.map(pt => toHR(pt)[1]), pad = 1 + Math.max(...rs);
     const [ha, hb] = [Math.min(...hs) - pad, Math.max(...hs) + pad], [ra, rb] = [0, Math.max(...rs) + pad];
     const p = (h: number, r: number): Point => add(add(A0, scale(D, h)), scale(radial, r));
     const surface: Surface = { kind: 'surface', id: `${id}_${name}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(ha, ra), p(ha, rb)], [p(hb, ra), p(hb, rb)]], weights: [[1, 1], [1, 1]] };

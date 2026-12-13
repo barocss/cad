@@ -7,12 +7,15 @@ import type { SketchLinearPattern } from './linearPattern';
 import { rectilinearConflict } from './conflict';
 import type { FixedTriangleSeed } from './fixedTriangleLength';
 import { endpointPerpendicular, endpointRuleProblem } from './endpointPerpendicular';
+import { bezierPoint, cubicBezierToNurbsSegment, wellFormedBezierSegment } from './bezier';
+import type { SketchBezierSegment } from './types';
 import { r6 as snap } from '../util/round';
 
 export type P2 = [number, number];
 export type LoopSegment =
   | { kind: 'line'; start: P2; end?: P2 }
-  | { kind: 'arc'; start: P2; end?: P2; center: P2; direction: 'ccw' | 'cw' };
+  | { kind: 'arc'; start: P2; end?: P2; center: P2; direction: 'ccw' | 'cw' }
+  | { kind: 'nurbs'; start: P2; degree: number; knots: number[]; controlPoints: P2[]; weights?: number[] };
 
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0];
@@ -50,34 +53,70 @@ export function radiusToBulge(a: P2, b: P2, radius: number, sign: number): numbe
 }
 
 /** Points along one segment, excluding its end point. */
-export function sampleSegment(a: P2, b: P2, bulge: number, perQuarter = 8): P2[] {
+export function sampleSegment(
+  a: P2,
+  b: P2,
+  bulge: number,
+  perQuarter = 8,
+  bezier?: SketchBezierSegment | null,
+): P2[] {
+  if (bezier && wellFormedBezierSegment(bezier)) {
+    const poles: readonly P2[] = [a, bezier.cp1, bezier.cp2, b];
+    const steps = Math.max(8, perQuarter * 2);
+    return Array.from({ length: steps }, (_, i) => (i === 0 ? a : bezierPoint(poles, i / steps)));
+  }
   if (!bulge) return [a];
   const arc = arcOf(a, b, bulge); const steps = Math.max(2, Math.ceil(Math.abs(arc.sweep) / (Math.PI / 2) * perQuarter));
   return Array.from({ length: steps }, (_, i) => {
     const t = arc.start + arc.sweep * i / steps; return [arc.center[0] + arc.radius * Math.cos(t), arc.center[1] + arc.radius * Math.sin(t)] as P2;
   });
 }
-export function sampleOutline(points: P2[], bulges: number[] | undefined, closed: boolean): P2[] {
+export function sampleOutline(
+  points: P2[],
+  bulges: number[] | undefined,
+  closed: boolean,
+  beziers?: readonly (SketchBezierSegment | null)[],
+): P2[] {
   const n = points.length, out: P2[] = [];
-  for (let i = 0; i < (closed ? n : n - 1); i++) out.push(...sampleSegment(points[i], points[(i + 1) % n], bulges?.[i] ?? 0));
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    out.push(...sampleSegment(points[i], points[(i + 1) % n], bulges?.[i] ?? 0, 8, beziers?.[i] ?? null));
+  }
   if (!closed && n) out.push(points[n - 1]);
   return out;
 }
 export { signedArea } from '../engine/geom2';
 
-export function outlineSegments(points: P2[], bulges: number[] | undefined): LoopSegment[] {
+export function outlineSegments(
+  points: P2[],
+  bulges: number[] | undefined,
+  beziers?: readonly (SketchBezierSegment | null)[],
+): LoopSegment[] {
   return points.map((start, i) => {
+    const end = points[(i + 1) % points.length];
+    const bez = beziers?.[i];
+    if (bez && wellFormedBezierSegment(bez)) {
+      return cubicBezierToNurbsSegment(start, bez.cp1, bez.cp2, end);
+    }
     const b = bulges?.[i] ?? 0; if (!b) return { kind: 'line', start };
-    const arc = arcOf(start, points[(i + 1) % points.length], b);
+    const arc = arcOf(start, end, b);
     // The centre is kept at full precision: the kernel requires both ends on one circle within 1e-7 mm.
     return { kind: 'arc', start, center: arc.center, direction: b > 0 ? 'ccw' : 'cw' };
   });
 }
 
-export function openOutlineSegments(points: P2[], bulges: number[] | undefined): LoopSegment[] {
+export function openOutlineSegments(
+  points: P2[],
+  bulges: number[] | undefined,
+  beziers?: readonly (SketchBezierSegment | null)[],
+): LoopSegment[] {
   const out: LoopSegment[] = [];
   for (let i = 0; i < points.length - 1; i++) {
-    const start = points[i], end = points[i + 1], b = bulges?.[i] ?? 0;
+    const start = points[i], end = points[i + 1], bez = beziers?.[i];
+    if (bez && wellFormedBezierSegment(bez)) {
+      out.push(cubicBezierToNurbsSegment(start, bez.cp1, bez.cp2, end));
+      continue;
+    }
+    const b = bulges?.[i] ?? 0;
     if (!b) out.push({ kind: 'line', start, end });
     else {
       const arc = arcOf(start, end, b);
@@ -101,7 +140,7 @@ export function sampleSlot(a: P2, b: P2, r: number, perQuarter = 12): P2[] {
   segs.forEach((s, i) => {
     const end = segs[(i + 1) % segs.length].start;
     if (s.kind === 'line') out.push(s.start);
-    else { const t0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]); for (let k = 0; k < perQuarter * 2; k++) { const t = t0 + Math.PI * k / (perQuarter * 2); out.push([s.center[0] + r * Math.cos(t), s.center[1] + r * Math.sin(t)]); } }
+    else if (s.kind === 'arc') { const t0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]); for (let k = 0; k < perQuarter * 2; k++) { const t = t0 + Math.PI * k / (perQuarter * 2); out.push([s.center[0] + r * Math.cos(t), s.center[1] + r * Math.sin(t)]); } }
     void end;
   });
   return out;
@@ -163,10 +202,14 @@ export interface SolveReport {
 export type SolveResult = SolveReport | { ok: false; reason: string; conflict?: true; classification?: SolveFailureClassification };
 
 /** Horizontal / vertical straight edges as drawn (exact coordinate equality on the 1 mm snap). */
-export function inferredHV(points: P2[], bulges?: number[]): { h: number[]; v: number[] } {
+export function inferredHV(
+  points: P2[],
+  bulges?: number[],
+  beziers?: readonly (SketchBezierSegment | null)[],
+): { h: number[]; v: number[] } {
   const h: number[] = [], v: number[] = [], n = points.length;
   for (let i = 0; i < n; i++) {
-    if (bulges?.[i]) continue;
+    if (bulges?.[i] || beziers?.[i]) continue;
     const a = points[i], b = points[(i + 1) % n]; if (a[1] === b[1]) h.push(i); else if (a[0] === b[0]) v.push(i);
   }
   return { h, v };
