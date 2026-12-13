@@ -3,6 +3,7 @@ import type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfUnits, DxfVersio
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
+import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
 import {
   DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
   ISO_128_HATCH_PRESETS,
@@ -893,6 +894,11 @@ export function buildDrawingDxfDocument(
     });
   }
 
+  if (resolved.sectionCallouts.length) {
+    const compiled = compileSectionViewCallouts(resolved.sectionCallouts, layout.views);
+    sv_appendSectionCalloutsDxf(entities, compiled);
+  }
+
   if (layout.titleBlockRect && resolved.titleBlock) {
     appendTitleBlockEntities(
       entities,
@@ -1155,4 +1161,42 @@ export function exportDrawingDxf(
     viewCount: built.viewCount,
     layout: built.layout,
   };
+}
+
+function sv_appendSectionCalloutsDxf(
+  entities: DxfEntity[],
+  compiled: CompiledSectionCallouts,
+): void {
+  for (const ln of compiled.lines) {
+    entities.push({
+      type: 'line',
+      a: [ln.a[0], ln.a[1]],
+      b: [ln.b[0], ln.b[1]],
+      layer: ln.style === 'chain' ? 'CENTER' : 'VISIBLE',
+    });
+  }
+  for (const pl of compiled.polylines) {
+    if (pl.points.length < 2) continue;
+    entities.push({
+      type: 'lwpolyline',
+      points: pl.points.map(p => [p[0], p[1]] as DxfXY),
+      closed: pl.closed,
+      layer: 'VISIBLE',
+    });
+  }
+  for (const ar of compiled.arrows) {
+    entities.push({ type: 'line', a: [ar.tail[0], ar.tail[1]], b: [ar.tip[0], ar.tip[1]], layer: 'DIM' });
+    entities.push({ type: 'line', a: [ar.tip[0], ar.tip[1]], b: [ar.wingA[0], ar.wingA[1]], layer: 'DIM' });
+    entities.push({ type: 'line', a: [ar.tip[0], ar.tip[1]], b: [ar.wingB[0], ar.wingB[1]], layer: 'DIM' });
+    entities.push({ type: 'line', a: [ar.wingA[0], ar.wingA[1]], b: [ar.wingB[0], ar.wingB[1]], layer: 'DIM' });
+  }
+  for (const lb of compiled.labels) {
+    entities.push({
+      type: 'mtext',
+      at: [lb.position[0], lb.position[1]],
+      height: lb.heightMm,
+      text: lb.text,
+      layer: 'DIM',
+    });
+  }
 }

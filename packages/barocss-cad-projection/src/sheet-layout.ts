@@ -10,6 +10,7 @@ import {
 import { projectionDiagnosticError } from './projection-error.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
+import type { SectionViewCallout } from './section-views.js';
 
 export type SheetSizeName =
   | 'A4'
@@ -899,6 +900,8 @@ export interface DrawingSheetInput {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Optional width-wrapped multi-line drawing notes (#31005). */
   readonly notes?: readonly DrawingNote[];
+  /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
+  readonly sectionCallouts?: readonly SectionViewCallout[];
   /** Presentation-layer display unit (`'mm'` default, or `'in'` for imperial dimensions/title block). */
   readonly displayUnit?: DrawingDisplayUnit;
   /** Default dimension format (`'decimal'` default, or `'fractional-inch'` e.g. `3/8"`, `1-1/16"`). */
@@ -944,6 +947,8 @@ export interface SheetLayoutOptions {
   readonly pmi?: readonly DrawingPmiAnnotation[];
   /** Optional width-wrapped multi-line drawing notes (#31005). */
   readonly notes?: readonly DrawingNote[];
+  /** Optional ISO 128 / ASME Y14.5 auxiliary, stepped, aligned, and broken-out section callouts (#3449). */
+  readonly sectionCallouts?: readonly SectionViewCallout[];
   /** Draw view title captions under each view cell. Default: `true`. */
   readonly viewLabels?: boolean;
   /** Draw thin cell frame dividers between views. Default: `false`. */
@@ -999,6 +1004,7 @@ export interface ResolvedSheetInput {
   readonly details: readonly DrawingDetailView[];
   readonly pmi: readonly DrawingPmiAnnotation[];
   readonly notes: readonly DrawingNote[];
+  readonly sectionCallouts: readonly SectionViewCallout[];
   readonly displayUnit: DrawingDisplayUnit;
   readonly dimensionFormat: DrawingDimensionFormat;
   readonly fractionalDenominator: FractionalInchDenominator;
@@ -1028,6 +1034,7 @@ export function resolveSheetInput(
     readonly details?: readonly DrawingDetailView[];
     readonly pmi?: readonly DrawingPmiAnnotation[];
     readonly notes?: readonly DrawingNote[];
+    readonly sectionCallouts?: readonly SectionViewCallout[];
     readonly projectionAngle?: DrawingProjectionAngle;
   },
 ): ResolvedSheetInput {
@@ -1096,6 +1103,10 @@ export function resolveSheetInput(
     ...(isDrawingSheetInput(input) && input.notes ? input.notes : []),
     ...(options?.notes ?? []),
   ];
+  const sectionCallouts = [
+    ...(isDrawingSheetInput(input) && input.sectionCallouts ? input.sectionCallouts : []),
+    ...(options?.sectionCallouts ?? []),
+  ];
   return {
     projection: baseDoc,
     titleBlock,
@@ -1107,6 +1118,7 @@ export function resolveSheetInput(
     details,
     pmi,
     notes,
+    sectionCallouts,
     displayUnit,
     dimensionFormat,
     fractionalDenominator,
