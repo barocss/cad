@@ -44,10 +44,11 @@ test('carve-views: 2-view carved solid projects cleanly into 4 orthographic/isom
   assert.equal(checkBrep(brep, { strict: true }).valid, true);
   assert.ok(brepMassProperties(brep, 1).volume > 10000);
 
-  const doc = projectFourViews(brep, { id: 'carve_views_4v' });
-  assert.equal(doc.views.length, 4);
+  const doc = projectFourViews([brep]);
+  assert.deepEqual(doc.views.map(view => view.id), ['front', 'top', 'right', 'iso']);
   for (const view of doc.views) {
-    assert.ok(view.projection.segments.length >= 4, `view ${view.id} must have visible projected edges`);
+    const visiblePieces = view.projection.edges.flatMap(edge => edge.pieces).filter(piece => piece.visible && piece.ink !== false);
+    assert.ok(visiblePieces.length >= 4, `view ${view.id} must have visible projected edges`);
   }
   const svg = renderSvg(doc, { width: 640, height: 480 });
   assert.ok(svg.includes('<svg') && svg.includes('</svg>'));
