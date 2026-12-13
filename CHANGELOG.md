@@ -4,6 +4,35 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.0] - 2026-12-13
+
+### Highlights — Core B-Rep, Direct Editing, Figma Vector Network 2D Sketch & Kernel Architecture
+- **Figma-Style Vector Network & 2D Sketch Booleans (#3513, PR #3526)**: Bézier/Spline planar curve arrangement auto-regions, arbitrary-degree branching vertices, direct Arc/Bézier segment bending, non-destructive corner radii, Smart/Heal-Delete, and 2D Sketch Booleans (`Union`, `Subtract`, `Intersect`, `Exclude` — live non-destructive & `Flatten`).
+- **Core B-Rep Solid & Sketch Hardening**:
+  - Tolerant B-Rep modeling & unified general NURBS–NURBS / tangent-coincident SSI Boolean solver (#3489, PR #3515).
+  - Roll-Over / Overflow fillets & post-Boolean intersection-edge fillet healing (#3485, PR #3508).
+  - Full-Round (3-Face), Chord-Width / Conic-Rho (`ρ`), and Setback multi-edge vertex blends (#3447, PR #3509).
+  - Shell / Offset-solid self-intersection resilience & degenerate-face collapse (#3486, PR #3507).
+  - Curved-surface start/end conditions (`From-Surface`, `Up-To-Next`, `Up-To-Surface`, `Offset-From-Surface`) (#3490, PR #3512).
+  - General Draft engine (neutral-plane tangent propagation, 3D parting-line & fillet-aware draft) (#3491, PR #3518).
+  - Production Loft & Sweep controls (`G1/G2` end tangency weights, multi-guide rails, twist-free sync) (#3492, PR #3519).
+  - Non-destructive B-Rep face imprinting (`imprintCurvesOnFace`) (#3473, PR #3521).
+  - Sketch dimension flip-prevention barrier (#3483, PR #3510), everyday sketch quartet (`Extend`, `Mirror`, `Project`, `Copy/Paste`) (#3484, PR #3511), master-sketch multi-region extrude & circular pattern (#3493, PR #3514).
+  - Semantic TNP broken-reference auto-heal (#3462, PR #3520), native Part/Assembly Configurations & Design Tables (#3445, PR #3522), and Plastic Enclosure Feature Suite (#3442, PR #3488).
+- **Direct Editing & STEP Healing**:
+  - Imported STEP feature recognition, resize & defeaturing (#3443, PR #3506).
+  - Topology-changing local face move/tilt/draft with automatic `Un-Fillet → Edit → Re-Fillet` loop (#3487, PR #3496).
+  - Imported STEP/IGES B-Rep heal, gap stitch, sliver removal & analytic surface simplification (#3494, PR #3516).
+  - Smart multi-face direct editing (`Same-Radius / Co-Planar / Symmetric`) & 1-click Delete-and-Patch (#3495, PR #3517).
+- **Class-A Surfacing & Hybrid B-Rep**:
+  - N-sided (`3, 5, 6+`) `G1/G2` Fill/Patch surface (#3446, PR #3527), Untrim Face / `G2` Extend / Match Surface (#3452, PR #3528).
+  - SubD → exact minimal-patch NURBS B-Rep with continuous creases & Gregory caps (#3497, PR #3533).
+  - Convergent B-Rep × Mesh modeling & 3D scan `meshToBrep` reverse engineering (#3498, PR #3534).
+- **Foundational Kernel Architecture**:
+  - Non-manifold & Cellular B-Rep (`Weiler Radial-Edge`) (#3500, PR #3530), Copy-on-Write structural-sharing B-Rep & `O(1)` rollmarks (#3501, PR #3532), canonical periodic seam & polar singularity normalization (#3502, PR #3523), kernel-wide exact predicates & `SoS` (#3503, PR #3524), edge-first watertight co-tessellation (#3504, PR #3525), and Differentiable B-Rep analytic Jacobians (#3505, PR #3535).
+- **Pre-v0.5.0 Quality, Interop & Manufacturing**:
+  - 50-part industrial corpus gate & 15-file foreign CAD dialect STEP/IGES corpus (#3431, #3438), IGES 5.3 Type 124/142/144 B-Rep import (#3439), 500-occurrence assembly solver & WebGPU compute culling (#3440), backward-compatible `.bcad` schema migration + `.bcad.bak` (#3480, PR #3529), and 1-click clean 1:1 Laser-Cut DXF export (#3481, PR #3531).
+
 ## [0.4.0] - 2026-12-12
 
 Minor release across all **13 publishable MIT SDK packages** (`#3426`–`#3429`): ships the zero-clone external plugin developer CLI, MCP auto-discovery of `@barocss/cad/plugin` v2 tools, the optional `target` / `studioUi` Studio Extension SPI, and Wave B kernel hardening (assembly interference classification, STEP periodic trims, thin-lens Booleans). No breaking API changes.
