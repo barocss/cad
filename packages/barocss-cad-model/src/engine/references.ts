@@ -23,6 +23,7 @@ import { tablesFor } from '../assembly/faces';
 import type { DimPoint, DrawingNote } from '../doc/drawingTypes';
 import { checkDrawingBodyOwner } from './drawingScopeCheck';
 import { bodyKeyFor, featureId } from '../doc/ids';
+import { getNamedRefSpec } from '../doc/featureNodeRegistry';
 import { prefixDoc } from '../doc/graph';
 import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { rememberedEvaluate } from './evalMemo';
@@ -70,8 +71,8 @@ type Pointed = { sig?: Sig; was?: string };
 
 /** The list of names a feature references (its key), or null. */
 function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
-  const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'direct-move-edge' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'sheet-path-flange' && node.edges?.length ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' || node.kind === 'shell-corner' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'profile-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-surface' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' || node.kind === 'transform-face' ? 'faces' : null;
-  return key && 'parent' in node && node.parent ? key : null;
+  const spec = getNamedRefSpec(node);
+  return spec && 'parent' in node && node.parent ? spec.key : null;
 }
 /** A band surface's, tab-and-slot's, or freeform surface node's entity-name groups, each paired with its own parent body. */
 const bandGroups = (node: ModelNode): { parent: BodyRef; list: string[]; edge: boolean }[] | null =>
