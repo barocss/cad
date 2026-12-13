@@ -129,6 +129,7 @@ export {
 } from './engine/placeOnFace';
 export { circularPatternOverlapDiagnostic } from './engine/circularPatternSpan';
 export { resolveSkeletons } from './frames/skeleton';
+export * from './frames/sketch3dCurves';
 export type { Mat3 } from './util/rotation';
 
 export {
