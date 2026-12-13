@@ -1,5 +1,17 @@
 import type { Brep } from '../brep/brep-core.js';
+import type { CadAbortSignal } from '../core/cancel.js';
 import { importStep } from './step.js';
+
+/** Structural `ReadableStream<Uint8Array>` reader interface (avoids requiring DOM lib in headless TS consumers). */
+export interface StepByteStreamReaderLike {
+  read(): Promise<{ readonly done: boolean; readonly value?: Uint8Array }>;
+  releaseLock(): void;
+}
+
+/** Structural `ReadableStream<Uint8Array>` interface (compatible with Web/Node ReadableStream without DOM lib). */
+export interface StepByteReadableStreamLike {
+  getReader(): StepByteStreamReaderLike;
+}
 
 export interface StepByteIndexEntry {
   readonly id: number;
@@ -77,7 +89,7 @@ export interface StepParallelImportOptions {
   /** Optional progress callback. */
   readonly onProgress?: (progress: StepParallelImportProgress) => void;
   /** Optional cooperative abort signal. */
-  readonly signal?: AbortSignal;
+  readonly signal?: CadAbortSignal;
 }
 
 export interface StepParallelImportResult {
@@ -440,11 +452,11 @@ export function indexStepPart21Bytes(
   return scanner.buildIndex(t0);
 }
 
-function isReadableStream(input: unknown): input is ReadableStream<Uint8Array> {
+function isReadableStream(input: unknown): input is StepByteReadableStreamLike {
   return (
     typeof input === 'object' &&
     input !== null &&
-    typeof (input as ReadableStream<Uint8Array>).getReader === 'function'
+    typeof (input as StepByteReadableStreamLike).getReader === 'function'
   );
 }
 
@@ -453,7 +465,7 @@ function isReadableStream(input: unknown): input is ReadableStream<Uint8Array> {
  * through the chunked byte-offset indexer.
  */
 export async function indexStepPart21Stream(
-  stream: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>,
+  stream: StepByteReadableStreamLike | AsyncIterable<Uint8Array>,
   onChunk?: (bytesProcessed: number, chunkIndex: number) => void,
 ): Promise<{ readonly index: StepPart21ByteIndex; readonly bytes: Uint8Array }> {
   if (!stream) {
@@ -693,7 +705,7 @@ async function runParallelImportWorkerSlot(ctx: ParallelWorkerLoopContext): Prom
  * and running parallel solid imports with bounded concurrency.
  */
 export async function importStepStreamParallel(
-  input: Uint8Array | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>,
+  input: Uint8Array | StepByteReadableStreamLike | AsyncIterable<Uint8Array>,
   options: StepParallelImportOptions = {},
 ): Promise<StepParallelImportResult> {
   if (!input) {
