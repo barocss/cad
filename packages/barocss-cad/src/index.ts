@@ -2252,3 +2252,24 @@ export type {
   TwistLawSweepRequest,
   TwistLawSweepResult,
 } from './features/variable-helix-twist-sweep.js';
+export {
+  bridgeSubdLoops,
+  applySubdMirrorSymmetry,
+  sculptSubdWithSymmetry,
+  paintSubdCreaseWeights,
+  brepFacesToSubdCage,
+} from './features/subd-sculpting-completeness.js';
+export type {
+  SubdVertexCrease,
+  SubdSculptCage,
+  BridgeSubdLoopsOptions,
+  BridgeSubdLoopsResult,
+  SubdSymmetryPlane,
+  SubdMirrorSymmetryResult,
+  SubdVertexDelta,
+  CreaseBrushOptions,
+  SubdEdgeShadingSample,
+  CreaseBrushResult,
+  BrepFacesToSubdOptions,
+  BrepFacesToSubdResult,
+} from './features/subd-sculpting-completeness.js';
