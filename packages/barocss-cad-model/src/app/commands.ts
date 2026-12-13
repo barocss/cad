@@ -313,18 +313,91 @@ function edgeHandle(ctx: Ctx, key: string, size: number, kind: 'fillet' | 'chamf
   return [{ key, at, dir: out, min: 0.1, step: 0.5, ...(max > 0.1 && Number.isFinite(max) ? { max: Math.floor(max / 0.5) * 0.5 } : {}) }];
 }
 
-/** The edges a fillet or chamfer works on: the picked edges, or every edge round the picked faces (of one body). */
-function edgesOfOneBody(ctx: Ctx): { body: BodyResult; edges: DisplayEdge[] } | null {
-  const { edges: sel, faces } = ctx.selection;
+/** Shortest characteristic edge span (mm) across display edges for body-wide default radius/distance clamping. */
+function displayEdgeSpan(e: DisplayEdge): number {
+  let span = typeof e.nativeLength === 'number' && Number.isFinite(e.nativeLength) && e.nativeLength > 0
+    ? e.nativeLength
+    : Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
+  if (e.nativeCircle && Number.isFinite(e.nativeCircle.radius) && e.nativeCircle.radius > 0) {
+    const diameter = e.nativeCircle.radius * 2;
+    span = span > 0 ? Math.min(span, diameter) : diameter;
+  }
+  return span;
+}
+
+/**
+ * Clamp default fillet radius / chamfer distance safely when launched from a single body
+ * using both `thinWallThicknessOf` and the shortest edge span (`minEdgeLen * 0.25`, floor `0.5 mm`).
+ */
+function clampBodyWideEdgeSize(
+  defaultSize: number,
+  edges: readonly DisplayEdge[],
+  wallThickness: number | null,
+): number {
+  const thinClamped = clampThinWallEdgeSize(defaultSize, wallThickness);
+  let minEdgeLen = Infinity;
+  for (let i = 0; i < edges.length; i++) {
+    const span = displayEdgeSpan(edges[i]);
+    if (Number.isFinite(span) && span > 1e-6 && span < minEdgeLen) {
+      minEdgeLen = span;
+    }
+  }
+  if (!Number.isFinite(minEdgeLen)) return thinClamped;
+  const edgeCap = Math.max(0.5, Math.round(minEdgeLen * 0.25 * 10) / 10);
+  return Math.min(thinClamped, edgeCap);
+}
+
+/** All sharp, filletable solid edges of one body (excludes open sheet boundaries, same-face seams, and tangent joints). */
+function sharpEdgesOfBody(body: BodyResult): DisplayEdge[] {
+  const { edges, faces } = body.mesh;
+  const out: DisplayEdge[] = [];
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    if (!e || e.boundary || !e.names.length) continue;
+    const [fa, fb] = e.faces;
+    if (fa < 0 || fb < 0 || fa === fb) continue;
+    const faceA = faces[fa];
+    const faceB = faces[fb];
+    if (!faceA || !faceB) continue;
+    if (faceA.name && faceA.name === faceB.name) continue;
+    if (faceA.kind === 'plane' && faceB.kind === 'plane') {
+      const lenA = Math.hypot(faceA.normal[0], faceA.normal[1], faceA.normal[2]);
+      const lenB = Math.hypot(faceB.normal[0], faceB.normal[1], faceB.normal[2]);
+      if (lenA > 1e-9 && lenB > 1e-9) {
+        const cos = (
+          faceA.normal[0] * faceB.normal[0] +
+          faceA.normal[1] * faceB.normal[1] +
+          faceA.normal[2] * faceB.normal[2]
+        ) / (lenA * lenB);
+        if (Math.abs(cos) > 0.999) continue;
+      }
+    }
+    out.push(e);
+  }
+  return out;
+}
+
+/** The edges a fillet or chamfer works on: picked edges, every edge round picked faces, or all sharp edges of one picked body. */
+function edgesOfOneBody(ctx: Ctx): { body: BodyResult; edges: DisplayEdge[]; fromBody?: true } | null {
+  const { edges: sel, faces, bodies } = ctx.selection;
   if (sel.length) {
     if (sel.some(e => e.body !== sel[0].body)) return null;
     const body = ctx.bodies[sel[0].body];
     return { body, edges: sel.map(e => body.mesh.edges[e.edge]) };
   }
-  if (!faces.length || faces.some(f => f.body !== faces[0].body)) return null;
-  const body = ctx.bodies[faces[0].body], picked = new Set(faces.map(f => f.face));
-  const edges = body?.mesh.edges.filter(e => picked.has(e.faces[0]) || picked.has(e.faces[1])) ?? [];
-  return edges.length ? { body, edges } : null;
+  if (faces.length) {
+    if (faces.some(f => f.body !== faces[0].body)) return null;
+    const body = ctx.bodies[faces[0].body], picked = new Set(faces.map(f => f.face));
+    const edges = body?.mesh.edges.filter(e => picked.has(e.faces[0]) || picked.has(e.faces[1])) ?? [];
+    return edges.length ? { body, edges } : null;
+  }
+  if (bodies.length === 1) {
+    const body = ctx.bodies[bodies[0]];
+    if (!body || body.family === 'faceted' || body.topology?.kind === 'sheet') return null;
+    const edges = sharpEdgesOfBody(body);
+    return edges.length ? { body, edges, fromBody: true } : null;
+  }
+  return null;
 }
 
 /** The refusal for picked edges that bound a side face made from an ellipse outline (null: none do). */
@@ -354,7 +427,8 @@ function sectionOf(v: Values): FilletSection | undefined {
 
 const edgeSteps = (ctx: Ctx) => {
   const sel = edgesOfOneBody(ctx), n = sel?.edges.length ?? 0, faces = ctx.selection.edges.length ? 0 : ctx.selection.faces.length;
-  return [{ label: 'Edges', text: !n ? 'pick edges or a face' : `${n} edge${n === 1 ? '' : 's'}${faces ? ` round the picked face${faces === 1 ? '' : 's'}` : ''}`, done: n > 0 }];
+  const suffix = faces ? ` round the picked face${faces === 1 ? '' : 's'}` : sel?.fromBody ? ' on the picked body' : '';
+  return [{ label: 'Edges', text: !n ? 'pick edges, a face, or a body' : `${n} edge${n === 1 ? '' : 's'}${suffix}`, done: n > 0 }];
 };
 
 export interface PlacedHole { d: number; depth: number; through: boolean }
@@ -1104,9 +1178,9 @@ const NO_HOLE_MULTI_FACE = no('Leave only one flat face selected where the hole 
 const NO_HOLE_SHEET = no('Select a flat face on a solid body: open surfaces cannot be drilled.');
 const NO_HOLE_NOT_FLAT = no('The selected face is not flat. Select a flat face facing ±X, ±Y or ±Z instead.');
 const NO_HOLE_TILTED = no('The selected flat face is tilted. Select a flat face facing ±X, ±Y or ±Z instead.');
-const NO_CHAMFER_EDGES = no('Select edges of one body to chamfer (Shift-click for more), or a face for all its edges.');
+const NO_CHAMFER_EDGES = no('Select edges, a face, or a single solid body to chamfer (Shift-click for more edges).');
 const NO_CHAMFER_SHEET = no('Select edges on a solid body: open surfaces cannot be chamfered (use Thicken first).');
-const NO_FILLET_EDGES = no('Select edges of one body to round (Shift-click for more), or a face for all its edges.');
+const NO_FILLET_EDGES = no('Select edges, a face, or a single solid body to round (Shift-click for more edges).');
 const NO_FILLET_SHEET = no('Select edges on a solid body: open surfaces cannot be filleted (use Thicken first).');
 const NO_SPLIT_BODY = no('Select one solid or mesh body to split.');
 const NO_SPLIT_SHEET = no('Select a solid or mesh body to split: use Trim for open surfaces.');
@@ -1631,10 +1705,14 @@ const allCommands: Command[] = [
       const sel = edgesOfOneBody(ctx);
       if (!sel) return CHAMFER_DEFAULTS;
       const t = thinWallThicknessOf(ctx.doc, refOf(sel.body));
-      const d = clampThinWallEdgeSize(Number(CHAMFER_DEFAULTS.distance), t);
+      const d = sel.fromBody
+        ? clampBodyWideEdgeSize(Number(CHAMFER_DEFAULTS.distance), sel.edges, t)
+        : clampThinWallEdgeSize(Number(CHAMFER_DEFAULTS.distance), t);
       if (d === Number(CHAMFER_DEFAULTS.distance)) return CHAMFER_DEFAULTS;
-      const rawD2 = t !== null ? Math.round(t * 0.45 * 10) / 10 : Number(CHAMFER_DEFAULTS.distance2);
-      const d2 = t !== null ? Math.min(Number(CHAMFER_DEFAULTS.distance2), rawD2 >= d && 2 * rawD2 < t ? rawD2 : d) : Number(CHAMFER_DEFAULTS.distance2);
+      const rawD2 = t !== null ? Math.round(t * 0.45 * 10) / 10 : d;
+      const d2 = t !== null
+        ? Math.min(Number(CHAMFER_DEFAULTS.distance2), rawD2 >= d && 2 * rawD2 < t ? rawD2 : d)
+        : Math.min(Number(CHAMFER_DEFAULTS.distance2), d);
       return { ...CHAMFER_DEFAULTS, distance: d, distance2: d2 };
     },
     steps: edgeSteps,
@@ -1696,7 +1774,9 @@ const allCommands: Command[] = [
       const sel = edgesOfOneBody(ctx);
       if (!sel) return FILLET_DEFAULTS;
       const t = thinWallThicknessOf(ctx.doc, refOf(sel.body));
-      const r = clampThinWallEdgeSize(Number(FILLET_DEFAULTS.radius), t);
+      const r = sel.fromBody
+        ? clampBodyWideEdgeSize(Number(FILLET_DEFAULTS.radius), sel.edges, t)
+        : clampThinWallEdgeSize(Number(FILLET_DEFAULTS.radius), t);
       if (r === Number(FILLET_DEFAULTS.radius)) return FILLET_DEFAULTS;
       return { ...FILLET_DEFAULTS, radius: r, stationRadius: r, station2Radius: r };
     },
