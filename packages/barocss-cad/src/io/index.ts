@@ -176,3 +176,21 @@ export {
   type PointCloudParsed,
   type ParsePointCloudOptions,
 } from './point-cloud.js';
+export {
+  indexStepPart21Bytes,
+  indexStepPart21Stream,
+  partitionStepSolidSubgraphs,
+  extractSolidStepSlice,
+  importStepStreamParallel,
+} from './step-streaming-indexer.js';
+export type {
+  StepByteIndexEntry,
+  StepPart21ByteIndexSummary,
+  StepPart21ByteIndex,
+  StepSolidPartition,
+  StepSolidSlicePayload,
+  StepParallelImportProgress,
+  StepImportedSolidEntry,
+  StepParallelImportOptions,
+  StepParallelImportResult,
+} from './step-streaming-indexer.js';
