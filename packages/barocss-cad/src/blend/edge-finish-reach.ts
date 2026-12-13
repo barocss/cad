@@ -6,7 +6,7 @@ import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolut
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 
 export type EdgeFinishKind = 'fillet' | 'chamfer';
 /** Optional asymmetric solid chamfer profile: either two distances (`distance2`) or distance + bevel angle (`angle` in degrees), with optional `flip`. */

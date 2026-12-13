@@ -315,9 +315,14 @@ export function areCoaxialSeamTwins(
   scaleMM: number,
   maxTiltDeg: number = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg,
 ): boolean {
-  if (a.kind !== 'face' || b.kind !== 'face') return false;
-  if (a.surfaceKind !== 'cylinder' || b.surfaceKind !== 'cylinder') return false;
-  if (a.outward !== undefined && b.outward !== undefined && a.outward !== b.outward) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'face') {
+    if (a.surfaceKind !== 'cylinder' || b.surfaceKind !== 'cylinder') return false;
+    if (a.outward !== undefined && b.outward !== undefined && a.outward !== b.outward) return false;
+  } else {
+    // Coaxial seam-split circular/curved rim edges (e.g. two half-circle arcs of the same hole/boss rim) (#3588).
+    if (a.surfaceKind !== 'curve' || b.surfaceKind !== 'curve') return false;
+  }
   if (!a.normalOrAxis || !b.normalOrAxis || !a.axisOrigin || !b.axisOrigin) return false;
   if (a.radiusMM === undefined || b.radiusMM === undefined) return false;
   const rTol = 1e-3 * Math.max(1, a.radiusMM, b.radiusMM);
@@ -328,7 +333,9 @@ export function areCoaxialSeamTwins(
   const axial = dot(delta, a.normalOrAxis);
   const perpSq = Math.max(0, dot(delta, delta) - axial * axial);
   if (Math.sqrt(perpSq) > rTol) return false;
-  return Math.abs(axial) <= Math.max(scaleMM * 0.5, 1e-2);
+  return a.kind === 'edge'
+    ? Math.abs(axial) <= Math.max(rTol, 1e-2)
+    : Math.abs(axial) <= Math.max(scaleMM * 0.5, 1e-2);
 }
 
 function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
@@ -386,6 +393,9 @@ function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex)
   const adjFaceIds = index.edgeToFaceIds.get(edge.id) ?? [];
   const neighborKinds: string[] = [];
   const neighborNormals: Point[] = [];
+  let curveAxis: Point | undefined;
+  let curveAxisOrigin: Point | undefined;
+  let curveRadiusMM: number | undefined;
   for (let i = 0; i < adjFaceIds.length; i++) {
     const nf = index.faceById.get(adjFaceIds[i]);
     if (!nf) continue;
@@ -393,8 +403,14 @@ function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex)
     neighborKinds.push(nd ? nd.kind : (nf.surface.kind === 'facets' ? 'facet' : 'nurbs'));
     const nn = descriptorNormalOrAxis(nd);
     if (nn) neighborNormals.push(nn);
+    if (surfaceKind === 'curve' && nd && (nd.kind === 'cylinder' || nd.kind === 'cone' || nd.kind === 'torus') && !curveAxisOrigin) {
+      curveAxis = nn;
+      curveAxisOrigin = descriptorAxisOrigin(nd, pMid);
+      curveRadiusMM = descriptorRadius(nd);
+    }
   }
   neighborKinds.sort();
+  const relativeAxisOrigin = curveAxisOrigin ? normalizePointToBox(curveAxisOrigin, index.min, index.max) : undefined;
 
   return {
     kind: 'edge',
@@ -402,9 +418,12 @@ function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex)
     entityName: edge.name,
     centroid: pMid,
     relativeCentroid: normalizePointToBox(pMid, index.min, index.max),
-    normalOrAxis: chordDir,
+    normalOrAxis: surfaceKind === 'curve' && curveAxis ? curveAxis : chordDir,
+    ...(curveAxisOrigin ? { axisOrigin: curveAxisOrigin } : {}),
+    ...(relativeAxisOrigin ? { relativeAxisOrigin } : {}),
     surfaceKind,
     areaOrLengthMM: lengthMM,
+    ...(curveRadiusMM !== undefined ? { radiusMM: curveRadiusMM } : {}),
     neighborKinds,
     neighborNormals,
     adjacentEntityIds: adjFaceIds,
@@ -480,6 +499,34 @@ function ratioSimilarity(a: number, b: number): number {
   return clamp01(Math.min(a, b) / maxVal);
 }
 
+function edgeNeighborNormalSimilarity(a: readonly Point[], b: readonly Point[], maxTiltDeg: number): number {
+  if (a.length === 0 && b.length === 0) return 1;
+  if (a.length === 0 || b.length === 0) return 0.5;
+  const tiltLimit = Math.max(1, maxTiltDeg);
+  const pairAlign = (u: Point, v: Point): number => {
+    const d = Math.max(-1, Math.min(1, dot(u, v)));
+    const deg = (Math.acos(d) * 180) / Math.PI;
+    if (deg <= tiltLimit) return 0.90 + 0.10 * (1 - deg / tiltLimit);
+    const s = clamp01(0.5 * (d + 1));
+    return 0.6 * s * s;
+  };
+  if (a.length === 2 && b.length === 2) {
+    const direct = 0.5 * (pairAlign(a[0], b[0]) + pairAlign(a[1], b[1]));
+    const swapped = 0.5 * (pairAlign(a[0], b[1]) + pairAlign(a[1], b[0]));
+    return Math.max(direct, swapped);
+  }
+  let sumA = 0;
+  for (let i = 0; i < a.length; i++) {
+    let best = 0;
+    for (let j = 0; j < b.length; j++) {
+      const sim = pairAlign(a[i], b[j]);
+      if (sim > best) best = sim;
+    }
+    sumA += best;
+  }
+  return sumA / a.length;
+}
+
 function scoreSemanticCandidate(
   expected: SemanticEntityInvariantSignature,
   candidate: SemanticEntityInvariantSignature,
@@ -487,8 +534,7 @@ function scoreSemanticCandidate(
   maxTiltDeg: number = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg,
 ): SemanticTnpRebindCandidate {
   const useAxisCenter =
-    expected.kind === 'face'
-    && candidate.kind === 'face'
+    expected.kind === candidate.kind
     && expected.axisOrigin !== undefined
     && candidate.axisOrigin !== undefined;
   const expPt = useAxisCenter ? expected.axisOrigin! : expected.centroid;
@@ -500,7 +546,7 @@ function scoreSemanticCandidate(
   const metricProx = Math.exp(-centroidDistanceMM / Math.max(scaleMM, 1e-3));
   const relDist = dist(expRel, candRel);
   const relProx = Math.exp(-relDist * 3.0);
-  // Calibrated relative-BBox weighting (#3576): survives uniform resize, non-uniform stretch, and large translation shifts.
+  // Calibrated relative-BBox weighting (#3576/#3588): survives uniform resize, non-uniform stretch, and large translation shifts.
   const centroidProximity = 0.80 * relProx + 0.20 * metricProx;
 
   let normalAxisAlignment = 0.5;
@@ -537,16 +583,28 @@ function scoreSemanticCandidate(
   }
 
   const kindJaccard = multisetJaccard(expected.neighborKinds, candidate.neighborKinds);
-  const normSim = neighborNormalSimilarity(expected.neighborNormals, candidate.neighborNormals);
-  const neighborSignature = 0.5 * kindJaccard + 0.5 * normSim;
+  const normSim = expected.kind === 'edge'
+    ? edgeNeighborNormalSimilarity(expected.neighborNormals, candidate.neighborNormals, maxTiltDeg)
+    : neighborNormalSimilarity(expected.neighborNormals, candidate.neighborNormals);
+  const neighborSignature = expected.kind === 'edge'
+    ? 0.35 * kindJaccard + 0.65 * normSim
+    : 0.5 * kindJaccard + 0.5 * normSim;
 
-  const totalScore = clamp01(
-    0.28 * centroidProximity +
-    0.28 * normalAxisAlignment +
-    0.20 * surfaceTypeMatch +
-    0.10 * areaRadiusRatio +
-    0.14 * neighborSignature,
-  );
+  const totalScore = expected.kind === 'edge'
+    ? clamp01(
+        0.26 * centroidProximity +
+        0.22 * normalAxisAlignment +
+        0.18 * surfaceTypeMatch +
+        0.08 * areaRadiusRatio +
+        0.26 * neighborSignature,
+      )
+    : clamp01(
+        0.28 * centroidProximity +
+        0.28 * normalAxisAlignment +
+        0.20 * surfaceTypeMatch +
+        0.10 * areaRadiusRatio +
+        0.14 * neighborSignature,
+      );
 
   return {
     entityId: candidate.entityId,

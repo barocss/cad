@@ -20,7 +20,7 @@ import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { attachBooleanLineage } from './brep-lineage.js';
 import { arrangementRegions, exactOrient2, exactPoint2, exactToXY, type ExactPoint2 } from './planar-arrangement.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
-import { nameEdges } from '../features/prismatic-solid.js';
+import { nameEdges } from './prismatic-solid.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point, Surface } from '../types.js';
 import { maxAt, minAt } from '../core/extent.js';

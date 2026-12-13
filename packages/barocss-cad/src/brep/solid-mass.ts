@@ -13,7 +13,7 @@ import { sphericalBoxAreaOf } from './spherical-box-area.js';
 import { sphericalTrimAreas } from './spherical-trim-area.js';
 import { facetIntegrals } from '../mesh/facet-patch.js';
 import type { Brep } from './brep-core.js';
-import type { PrismaticSolid } from '../features/prismatic-solid.js';
+import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 

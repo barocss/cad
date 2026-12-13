@@ -20,7 +20,7 @@ import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace, withCavities } from '../brep/brep-glue.js';
 import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
-import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
+import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { grownRegion, joined } from './general-shell.js';
 import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';

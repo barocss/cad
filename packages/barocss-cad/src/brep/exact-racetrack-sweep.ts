@@ -1,8 +1,8 @@
 import { maxAt, minAt } from '../core/extent.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from '../features/extruded-profile-solid.js';
-import { prismaticFromProfile } from '../features/prismatic-solid.js';
-import { revolveMassProperties, type RevolveInput } from '../features/revolve.js';
+import { ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
+import { prismaticFromProfile } from './prismatic-solid.js';
+import { revolveMassProperties, type RevolveInput } from './revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildBrep, lineCurve, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';

@@ -8,8 +8,8 @@
  *   - `packages/barocss-cad/src/part/` (hard-forbidden: 0 allowed)
  *   - `packages/barocss-cad/src/io/` (hard-forbidden: 0 allowed)
  *   - Domain/higher-layer packages `@barocss/cad-{parts,sheet,frames,cae,model,interop,projection,react}` or `@barocss/viewer` (hard-forbidden: 0 allowed)
- *   - `packages/barocss-cad/src/features/` from `intersect/` (hard-forbidden: 0 allowed)
- *   - Any new `packages/barocss-cad/src/features/` import from `core/`, `brep/`, `nurbs/`, `blend/`, or `mesh/`
+ *   - `packages/barocss-cad/src/features/` from `core/`, `brep/`, `intersect/`, or `mesh/` (hard-forbidden: 0 allowed)
+ *   - Any new `packages/barocss-cad/src/features/` import from `blend/` or `nurbs/`
  *     beyond the checked-in monotonic ratchet baseline (`scripts/microkernel-boundary-baseline.json`).
  *
  * Usage:
@@ -35,7 +35,7 @@ export const LAYER0_DIRS = Object.freeze([
   'mesh',
 ]);
 
-export const STRICT_ZERO_LAYER0_DIRS = new Set(['intersect']);
+export const STRICT_ZERO_LAYER0_DIRS = new Set(['core', 'brep', 'intersect', 'mesh']);
 
 export const HARD_FORBIDDEN_INTERNAL_DIRS = new Set(['part', 'io']);
 

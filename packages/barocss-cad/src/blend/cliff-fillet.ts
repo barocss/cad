@@ -1,7 +1,7 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Geo } from './edge-finish-reach.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point, XY } from '../types.js';
 
 export type { XY };

@@ -1,6 +1,6 @@
 import { maxOf } from '../core/extent.js';
 import { add, dot, len, scale, sub } from '../core/vec3.js';
-import { buildProfileLoop, type ProfileSegmentInput, type XY } from '../features/extruded-profile-solid.js';
+import { buildProfileLoop, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
 

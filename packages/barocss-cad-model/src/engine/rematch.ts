@@ -311,7 +311,10 @@ export function buildTopoKeyV2Signatures(
     const mid: Point = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2];
     const d: Vec3 = [e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]];
     const lengthMM = typeof e.nativeLength === 'number' && e.nativeLength > 0 ? e.nativeLength : Math.hypot(d[0], d[1], d[2]);
-    const chordDir = e.straight ? unitVec3(d) : undefined;
+    const chordDir = e.straight ? unitVec3(d) : (e.nativeCircle ? unitVec3(e.nativeCircle.normal) : undefined);
+    const axisOrigin: Point | undefined = !e.straight && e.nativeCircle
+      ? [e.nativeCircle.centre[0], e.nativeCircle.centre[1], e.nativeCircle.centre[2]]
+      : undefined;
     const neighborKinds: string[] = [];
     const neighborNormals: Point[] = [];
     const adjacentEntityIds: string[] = [];
@@ -332,6 +335,7 @@ export function buildTopoKeyV2Signatures(
       centroid: mid,
       relativeCentroid: normToBox(mid, min, max),
       normalOrAxis: chordDir,
+      ...(axisOrigin ? { axisOrigin, relativeAxisOrigin: normToBox(axisOrigin, min, max) } : {}),
       surfaceKind: e.straight ? 'line' : 'curve',
       areaOrLengthMM: lengthMM,
       ...(e.nativeCircle?.radius !== undefined ? { radiusMM: e.nativeCircle.radius } : {}),
@@ -533,22 +537,45 @@ export async function rematchNames(
       const legacyMatch = matchSignature(sig, now, what.edge);
       let m: string | string[] = legacyMatch;
       let topoReceipt: SemanticTnpHealReceipt | null = null;
-      if (typeof legacyMatch !== 'string') {
+      // For edges, verify that a single legacy distance match actually preserves incident-face normals
+      // (a large translation/stretch can otherwise make an opposite parallel edge closer in raw Euclidean mm!) (#3588).
+      let legacyEdgeFaceMismatch = false;
+      if (what.edge && typeof legacyMatch === 'string') {
+        const bTable = buildTopoKeyV2Signatures(before, true, nativeFaces);
+        const aTable = buildTopoKeyV2Signatures(after, true, nativeFaces);
+        const expEdge = bTable.byName.get(name);
+        const candEdge = aTable.byName.get(legacyMatch);
+        if (expEdge && candEdge && expEdge.neighborNormals.length === 2 && candEdge.neighborNormals.length === 2) {
+          const [u0, u1] = expEdge.neighborNormals;
+          const [v0, v1] = candEdge.neighborNormals;
+          const d00 = u0[0] * v0[0] + u0[1] * v0[1] + u0[2] * v0[2];
+          const d11 = u1[0] * v1[0] + u1[1] * v1[1] + u1[2] * v1[2];
+          const d01 = u0[0] * v1[0] + u0[1] * v1[1] + u0[2] * v1[2];
+          const d10 = u1[0] * v0[0] + u1[1] * v0[1] + u1[2] * v0[2];
+          const directOk = d00 >= TOPOKEY_V2_SAME_DIRECTION && d11 >= TOPOKEY_V2_SAME_DIRECTION;
+          const swappedOk = d01 >= TOPOKEY_V2_SAME_DIRECTION && d10 >= TOPOKEY_V2_SAME_DIRECTION;
+          if (!directOk && !swappedOk) {
+            legacyEdgeFaceMismatch = true;
+          }
+        }
+      }
+      if (typeof legacyMatch !== 'string' || legacyEdgeFaceMismatch) {
         // When legacy matching already found 2+ equally-near alike candidates right on top of the
         // original location (not shifted by a large resize/translation and not coaxial seam-split
-        // cylinders), preserve the genuine ambiguity refusal and emit a `needs-review` receipt.
+        // cylinders/arcs), preserve the genuine ambiguity refusal and emit a `needs-review` receipt.
         const diag = Math.hypot(
           after.mesh.bounds.max[0] - after.mesh.bounds.min[0],
           after.mesh.bounds.max[1] - after.mesh.bounds.min[1],
           after.mesh.bounds.max[2] - after.mesh.bounds.min[2],
         );
-        const minLegacyDist = legacyMatch.length
-          ? Math.min(...legacyMatch.map(cname => {
+        const legacyList = Array.isArray(legacyMatch) ? legacyMatch : [];
+        const minLegacyDist = legacyList.length
+          ? Math.min(...legacyList.map(cname => {
             const cs = now.get(cname);
             return cs ? Math.hypot(cs.at[0] - sig.at[0], cs.at[1] - sig.at[1], cs.at[2] - sig.at[2]) : Infinity;
           }))
           : Infinity;
-        const tightLocalAmbiguity = legacyMatch.length >= 2 && sig.kind === 'plane' && minLegacyDist <= Math.max(0.05, diag * 1e-2);
+        const tightLocalAmbiguity = legacyList.length >= 2 && (sig.kind === 'plane' || sig.kind === 'line') && minLegacyDist <= Math.max(0.05, diag * 1e-2);
         topoReceipt = resolveTopoKeyV2OnBodies(before, after, name, what.edge, nativeFaces);
         if (
           !tightLocalAmbiguity
@@ -572,8 +599,8 @@ export async function rematchNames(
             diagnostic: topoReceipt.diagnostic,
           });
         } else if (topoReceipt) {
-          const candNames = legacyMatch.length
-            ? legacyMatch
+          const candNames = legacyList.length
+            ? legacyList
             : topoReceipt.topCandidates.map(c => c.entityName ?? c.entityId);
           tnpReviewQueue.push({
             node: k,
