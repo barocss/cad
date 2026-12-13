@@ -8,7 +8,7 @@ import {
   draftedCapReplacementFrame,
   draftedFaceOffsetFrame,
   draftedWallReplacementFrame,
-} from '../features/drafted-cap-offset.js';
+} from './drafted-cap-offset.js';
 import {
   annularCapReplacementFrame,
   boredCapOffsetFrame,
@@ -18,7 +18,7 @@ import {
   circularCapReplacementFrame,
   circularWallOffsetFrame,
   readTwoThroughBorePlate,
-} from '../features/bored-cap-offset.js';
+} from './bored-cap-offset.js';
 import {
   exactSemicylinderBoredOuterWallOffsetFrame,
   exactSemicylinderCapOffsetFrame,
@@ -35,13 +35,13 @@ import {
   offsetExactSemicylinderWallIfAdmitted,
   replaceExactSemicylinderCapAfterWallIfAdmitted,
   replaceExactSemicylinderCapIfAdmitted,
-} from '../features/exact-cylinder-cap-offset.js';
+} from './exact-cylinder-cap-offset.js';
 import {
   prismCapReplacementFrame,
   prismWallOffsetFrame,
   prismWallReplacementFrame,
-} from '../features/prism-wall-offset.js';
-import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
+} from './prism-wall-offset.js';
+import { closedLShellWallLimit } from './closed-l-shell-profile.js';
 import {
   exactPairedElbowOutletOffsetFrame,
   exactPerpendicularAnnularInletOffsetFrame,

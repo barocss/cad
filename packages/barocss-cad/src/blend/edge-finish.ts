@@ -33,8 +33,8 @@ import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../
 import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
 import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
-import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../features/prismatic-solid.js';
-import { revolveProfile } from '../features/revolve.js';
+import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../brep/prismatic-solid.js';
+import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -44,7 +44,7 @@ import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInp
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 
 import {
   chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,

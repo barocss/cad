@@ -3,7 +3,7 @@ import { maxOf, minAt, maxAt } from '../core/extent.js';
 import { evaluateCurve } from '../core/math.js';
 import { add, len, scale, sub } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
-import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from '../features/extruded-profile-solid.js';
+import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { curveTolerance, intersectSegments, segDistance, type CurveSegment2 } from './curved-arrangement.js';

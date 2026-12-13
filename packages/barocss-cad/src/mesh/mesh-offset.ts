@@ -9,7 +9,7 @@
 import { BrepError } from '../brep/brep-core.js';
 import { selfIntersections } from './mesh-repair.js';
 import { meshDistanceRange } from './mesh-distance.js';
-import { symmetricEigen3InPlace } from '../features/section-properties.js';
+import { symmetricEigen3InPlace } from '../core/section-properties.js';
 
 const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
 const at = (p: readonly number[]) => p.map(x => +x.toFixed(4)).join(', ');

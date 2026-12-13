@@ -9,8 +9,8 @@
 import { BrepEditor } from './brep-euler.js';
 import { mergeBreps, type Brep } from './brep-core.js';
 import { booleanPolygons, type PlanarBooleanOperation, type PolygonWithHoles } from './planar-arrangement.js';
-import { buildProfileLoop, segmentCurve, extrudedSurface, capSurface, extrudedProfileError } from '../features/extruded-profile-solid.js';
-import type { ProfileSegment, ProfileSegmentInput, XY } from '../features/extruded-profile-solid.js';
+import { buildProfileLoop, segmentCurve, extrudedSurface, capSurface, extrudedProfileError } from './profile-loop-core.js';
+import type { ProfileSegment, ProfileSegmentInput, XY } from './profile-loop-core.js';
 import { evaluateNurbs2, nurbs2Domain, nurbs2LengthAndMoments, splitNurbs2ToMaxPoles } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { Curve, Point } from '../types.js';
 

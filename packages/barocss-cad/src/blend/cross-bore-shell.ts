@@ -4,7 +4,7 @@ import { BrepError, type Brep } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
+import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { LogicalFaceGroup } from './per-face-shell.js';
 

@@ -7,7 +7,7 @@
 // tool face lies on a face of the body and the growth stays on the faces' far side however they curve.
 import { BrepError } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { XY } from '../types.js';
 
 export type { XY };

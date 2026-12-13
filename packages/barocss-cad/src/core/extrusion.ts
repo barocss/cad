@@ -1,4 +1,4 @@
-import { preflightExtrusion } from '../features/extrusion-validation.js';
+import { preflightExtrusion } from './extrusion-validation.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface ExtrusionOptions { id: string; vector: Point }

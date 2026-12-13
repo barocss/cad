@@ -33,7 +33,7 @@ import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, ruling
 import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies, type BooleanStrategyFaceSource } from './boolean-strategies.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
 import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveEval2, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
-import { nameEdges } from '../features/prismatic-solid.js';
+import { nameEdges } from './prismatic-solid.js';
 import { baseName } from './polyhedral-boolean.js';
 import { evaluateCurve, curveDomain, curveEvaluator, validateCurve } from '../core/math.js';
 import { catmullRom, chainNeighbours, surfaceIsoclines } from '../nurbs/surfaces/surface-isocline.js';

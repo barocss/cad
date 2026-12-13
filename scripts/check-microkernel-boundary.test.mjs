@@ -21,14 +21,14 @@ test('check-microkernel-boundary catches hard-forbidden part/, io/, domain packa
     mkdirSync(join(dir, 'scripts'), { recursive: true });
     writeFileSync(
       join(dir, 'scripts/microkernel-boundary-baseline.json'),
-      JSON.stringify({ version: 1, legacyFeatureEdges: ['brep/allowed.ts -> features/prismatic-solid.js'] }),
+      JSON.stringify({ version: 1, legacyFeatureEdges: ['blend/allowed.ts -> features/direct-modeling.js'] }),
     );
     writeFileSync(
-      join(dir, 'packages/barocss-cad/src/brep/allowed.ts'),
-      "import { x } from '../features/prismatic-solid.js'; export const a = x;\n",
+      join(dir, 'packages/barocss-cad/src/blend/allowed.ts'),
+      "import { x } from '../features/direct-modeling.js'; export const a = x;\n",
     );
     writeFileSync(
-      join(dir, 'packages/barocss-cad/src/brep/bad-new.ts'),
+      join(dir, 'packages/barocss-cad/src/blend/bad-new.ts'),
       "import { y } from '../features/new-generator.js'; export const b = y;\n",
     );
     writeFileSync(
@@ -44,14 +44,14 @@ test('check-microkernel-boundary catches hard-forbidden part/, io/, domain packa
       "import { g } from '@barocss/cad-parts'; export const e = g;\n",
     );
     writeFileSync(
-      join(dir, 'packages/barocss-cad/src/intersect/bad-intersect.ts'),
+      join(dir, 'packages/barocss-cad/src/brep/bad-brep.ts'),
       "import { f } from '../features/revolve.js'; export const k = f;\n",
     );
 
     const report = checkMicrokernelBoundary(dir);
     assert.equal(report.ok, false);
     assert.equal(report.hardViolations.length, 4);
-    assert.deepEqual(report.newFeatureEdges, ['brep/bad-new.ts -> features/new-generator.js']);
+    assert.deepEqual(report.newFeatureEdges, ['blend/bad-new.ts -> features/new-generator.js']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

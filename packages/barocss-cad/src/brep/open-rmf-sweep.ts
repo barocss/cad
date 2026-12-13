@@ -2,7 +2,7 @@ import { maxOf, minOf } from '../core/extent.js';
 import { basis, curveDomain, curveEvaluator } from '../core/math.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
-import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { ProfileSegmentInput } from './profile-loop-core.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';

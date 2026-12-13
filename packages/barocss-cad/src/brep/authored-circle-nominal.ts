@@ -1,4 +1,4 @@
-import type { PrismaticSolid } from '../features/prismatic-solid.js';
+import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Brep } from './brep-core.js';
 
 export interface AuthoredCircle {

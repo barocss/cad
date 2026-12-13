@@ -31,16 +31,16 @@ import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
-import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import { affineChart, uvPoint } from '../features/prism-wall-offset.js';
+import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../brep/profile-loop-core.js';
+import { affineChart, uvPoint } from '../brep/prism-wall-offset.js';
 import {
   booleanPrismatic,
   brepFromPrismatic,
   prismaticExtrude,
   prismaticFromProfile,
   type PrismaticSolid,
-} from '../features/prismatic-solid.js';
-import { revolveMassProperties, revolveProfile, type RevolveInput } from '../features/revolve.js';
+} from '../brep/prismatic-solid.js';
+import { revolveMassProperties, revolveProfile, type RevolveInput } from '../brep/revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { crossBoreShell } from './cross-bore-shell.js';

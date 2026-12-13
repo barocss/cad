@@ -2,8 +2,8 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { len, sub } from '../core/vec3.js';
-import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
+import { ExtrudedProfileLimits, type ProfileSegmentInput } from './profile-loop-core.js';
+import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
 import { checkBrep, type Brep } from './brep-core.js';

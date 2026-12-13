@@ -1,6 +1,6 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import { add, cross, dist, dot, len, scale } from '../core/vec3.js';
-import { affineChart, trimFits } from '../features/prism-wall-offset.js';
+import { affineChart, trimFits } from '../brep/prism-wall-offset.js';
 import type { Point } from '../types.js';
 
 export function solvePlaneTriple(

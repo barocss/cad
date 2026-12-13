@@ -1,5 +1,5 @@
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
+import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
 
