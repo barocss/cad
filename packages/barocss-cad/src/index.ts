@@ -2235,3 +2235,21 @@ export type {
   SolveSketch3DOptions,
   Sketch3DSolveResult,
 } from './features/sketch-3d-solver.js';
+export {
+  indexStepPart21Bytes,
+  indexStepPart21Stream,
+  partitionStepSolidSubgraphs,
+  extractSolidStepSlice,
+  importStepStreamParallel,
+} from './io/step-streaming-indexer.js';
+export type {
+  StepByteIndexEntry,
+  StepPart21ByteIndexSummary,
+  StepPart21ByteIndex,
+  StepSolidPartition,
+  StepSolidSlicePayload,
+  StepParallelImportProgress,
+  StepImportedSolidEntry,
+  StepParallelImportOptions,
+  StepParallelImportResult,
+} from './io/step-streaming-indexer.js';
