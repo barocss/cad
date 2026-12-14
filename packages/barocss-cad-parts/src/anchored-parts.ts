@@ -87,11 +87,11 @@ function resolveFastenerDims(nominalDiameter: number, acrossFlats?: number, head
   const s = acrossFlats ?? row?.acrossFlats ?? Number((nominalDiameter * 1.65).toFixed(2));
   const k = headHeight ?? row?.headHeight ?? Number((nominalDiameter * 0.65).toFixed(2));
   const m = nutHeight ?? row?.nutHeight ?? Number((nominalDiameter * 0.85).toFixed(2));
-  if (!(s > nominalDiameter)) {
-    throw new RangeError(`acrossFlats (${s} mm) must exceed nominalDiameter (${nominalDiameter} mm)`);
+  if (!Number.isFinite(s) || !(s > nominalDiameter)) {
+    throw new RangeError(`acrossFlats (${s} mm) must be finite and exceed nominalDiameter (${nominalDiameter} mm)`);
   }
-  if (!(k > 0) || !(m > 0)) {
-    throw new RangeError('headHeight and nutHeight must be positive');
+  if (!Number.isFinite(k) || !(k > 0) || !Number.isFinite(m) || !(m > 0)) {
+    throw new RangeError('headHeight and nutHeight must be positive finite numbers');
   }
   return { s, k, m };
 }
