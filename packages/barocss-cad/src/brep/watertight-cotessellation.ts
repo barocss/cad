@@ -3,8 +3,8 @@
 // shared vertex sequences onto adjacent faces' UV domains, runs boundary-locked Constrained
 // Delaunay UV triangulation preserving FaceID and EdgeID tags, and verifies 0 open boundary
 // edges and 0 T-junctions.
-import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
+import { curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
+import { cross, dot, len, sub } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   BrepError,
@@ -176,11 +176,54 @@ function cotessDirectedEdgeKey(a: number, b: number): string {
   return `${a}->${b}`;
 }
 
-function cotessQuantizedPointKey(x: number, y: number, z: number, invTol: number): string {
-  const qx = Math.round(x * invTol);
-  const qy = Math.round(y * invTol);
-  const qz = Math.round(z * invTol);
-  return `${qx},${qy},${qz}`;
+/** 27-neighbor 3D spatial-hash vertex weld index avoiding half-integer quantization boundary misses (#3667). */
+interface CotessSpatialWeldIndex {
+  findNearest(x: number, y: number, z: number, coords: ArrayLike<number>): number;
+  insert(x: number, y: number, z: number, idx: number): void;
+}
+
+function cotessCreateSpatialWeldIndex(weldTolMM: number): CotessSpatialWeldIndex {
+  const cellSize = Math.max(1e-9, weldTolMM);
+  const invCell = 1 / cellSize;
+  const tolSq = weldTolMM * weldTolMM;
+  const buckets = new Map<string, number[]>();
+  const keyOf = (gx: number, gy: number, gz: number) => `${gx},${gy},${gz}`;
+
+  return {
+    findNearest(x: number, y: number, z: number, coords: ArrayLike<number>): number {
+      const gx = Math.floor(x * invCell);
+      const gy = Math.floor(y * invCell);
+      const gz = Math.floor(z * invCell);
+      let bestIdx = -1;
+      let bestDistSq = tolSq;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const list = buckets.get(keyOf(gx + dx, gy + dy, gz + dz));
+            if (!list) continue;
+            for (let k = 0; k < list.length; k++) {
+              const cand = list[k];
+              const ddx = coords[cand * 3] - x;
+              const ddy = coords[cand * 3 + 1] - y;
+              const ddz = coords[cand * 3 + 2] - z;
+              const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+              if (d2 <= bestDistSq) {
+                bestDistSq = d2;
+                bestIdx = cand;
+              }
+            }
+          }
+        }
+      }
+      return bestIdx;
+    },
+    insert(x: number, y: number, z: number, idx: number): void {
+      const k = keyOf(Math.floor(x * invCell), Math.floor(y * invCell), Math.floor(z * invCell));
+      const list = buckets.get(k);
+      if (list) list.push(idx);
+      else buckets.set(k, [idx]);
+    },
+  };
 }
 
 function cotessOrient2D(a: XY, b: XY, c: XY): number {
@@ -545,65 +588,111 @@ export function constrainedDelaunayUVTriangulation(
     }
   }
 
-  // Lawson Constrained Delaunay edge-flip legalization (strictly locks all boundary constraint edges!).
-  const maxPasses = options.maxFlipPasses ?? 64;
+  // Lawson Constrained Delaunay edge-flip legalization using local stack propagation
+  // (updates only the 2 flipped triangles' edges instead of rebuilding O(T) maps per flip, #3667).
+  const maxFlips =
+    options.maxFlipPasses === 0
+      ? 0
+      : options.maxFlipPasses !== undefined
+        ? Math.max(options.maxFlipPasses, options.maxFlipPasses * Math.max(1, tris.length))
+        : Math.max(256, tris.length * Math.max(8, Math.ceil(Math.log2(Math.max(4, tris.length))) * 4));
   let flipCount = 0;
 
-  for (let pass = 0; pass < maxPasses; pass++) {
-    let flippedThisPass = false;
-    const edgeToTris = cotessBuildTriEdgeMap(tris);
-
-    for (const [key, incident] of edgeToTris) {
-      if (constrainedEdges.has(key)) continue;
-      if (incident.length !== 2) continue;
-
-      const t0 = incident[0];
-      const t1 = incident[1];
-      const tri0 = tris[t0];
-      const tri1 = tris[t1];
-
-      // Identify directed edge (a -> b) in tri0 such that tri0 = (a, b, c) CCW and tri1 = (b, a, d) CCW.
-      let a = -1;
-      let b = -1;
-      let c = -1;
-      for (let e = 0; e < 3; e++) {
-        const u = tri0[e];
-        const v = tri0[(e + 1) % 3];
-        if (cotessEdgeKeyPair(u, v) === key) {
-          a = u;
-          b = v;
-          c = tri0[(e + 2) % 3];
-          break;
-        }
+  const edgeToTris = cotessBuildTriEdgeMap(tris);
+  const stack: string[] = [];
+  const inStack = new Set<string>();
+  const enqueueEdge = (edgeKey: string): void => {
+    if (constrainedEdges.has(edgeKey) || inStack.has(edgeKey)) return;
+    const inc = edgeToTris.get(edgeKey);
+    if (!inc || inc.length !== 2) return;
+    inStack.add(edgeKey);
+    stack.push(edgeKey);
+  };
+  const replaceEdgeTri = (edgeKey: string, oldTri: number, newTri: number): void => {
+    const inc = edgeToTris.get(edgeKey);
+    if (!inc) return;
+    for (let i = 0; i < inc.length; i++) {
+      if (inc[i] === oldTri) {
+        inc[i] = newTri;
+        return;
       }
-      if (a < 0 || b < 0 || c < 0) continue;
-      const d = cotessOppositeVertex(tri1, a, b);
-      if (d === c) continue;
+    }
+  };
 
-      // Quad (a, d, b, c) must be strictly convex to flip diagonal (a, b) -> (c, d).
-      const o1 = cotessOrient2D(pts[c], pts[a], pts[d]);
-      const o2 = cotessOrient2D(pts[d], pts[b], pts[c]);
-      if (o1 <= 1e-12 || o2 <= 1e-12) continue;
+  for (const [key, inc] of edgeToTris) {
+    if (inc.length === 2 && !constrainedEdges.has(key)) {
+      inStack.add(key);
+      stack.push(key);
+    }
+  }
 
-      // Delaunay incircle test: flip if d lies strictly inside circumcircle of CCW (a, b, c).
-      const inc = cotessIncircle2D(pts[a], pts[b], pts[c], pts[d]);
-      if (inc > 1e-12) {
-        tris[t0] = [c, a, d];
-        tris[t1] = [d, b, c];
-        flipCount++;
-        flippedThisPass = true;
+  while (stack.length > 0 && flipCount < maxFlips) {
+    const key = stack.pop()!;
+    inStack.delete(key);
+    if (constrainedEdges.has(key)) continue;
+    const incident = edgeToTris.get(key);
+    if (!incident || incident.length !== 2) continue;
+
+    const t0 = incident[0];
+    const t1 = incident[1];
+    const tri0 = tris[t0];
+    const tri1 = tris[t1];
+
+    // Identify directed edge (a -> b) in tri0 such that tri0 = (a, b, c) CCW and tri1 = (b, a, d) CCW.
+    let a = -1;
+    let b = -1;
+    let c = -1;
+    for (let e = 0; e < 3; e++) {
+      const u = tri0[e];
+      const v = tri0[(e + 1) % 3];
+      if (cotessEdgeKeyPair(u, v) === key) {
+        a = u;
+        b = v;
+        c = tri0[(e + 2) % 3];
         break;
       }
     }
+    if (a < 0 || b < 0 || c < 0) continue;
+    const d = cotessOppositeVertex(tri1, a, b);
+    if (d === c) continue;
 
-    if (!flippedThisPass) break;
+    // Quad (a, d, b, c) must be strictly convex to flip diagonal (a, b) -> (c, d).
+    const o1 = cotessOrient2D(pts[c], pts[a], pts[d]);
+    const o2 = cotessOrient2D(pts[d], pts[b], pts[c]);
+    if (o1 <= 1e-12 || o2 <= 1e-12) continue;
+
+    // Delaunay incircle test: flip if d lies strictly inside circumcircle of CCW (a, b, c).
+    const incVal = cotessIncircle2D(pts[a], pts[b], pts[c], pts[d]);
+    if (incVal > 1e-12) {
+      const newDiagKey = cotessEdgeKeyPair(c, d);
+      // Guard against creating a duplicate edge if (c, d) already exists in a non-convex multi-hole triangulation.
+      if (edgeToTris.has(newDiagKey)) continue;
+
+      const kBC = cotessEdgeKeyPair(b, c);
+      const kAD = cotessEdgeKeyPair(a, d);
+      const kCA = cotessEdgeKeyPair(c, a);
+      const kDB = cotessEdgeKeyPair(d, b);
+
+      tris[t0] = [c, a, d];
+      tris[t1] = [d, b, c];
+
+      edgeToTris.delete(key);
+      edgeToTris.set(newDiagKey, [t0, t1]);
+      replaceEdgeTri(kBC, t0, t1);
+      replaceEdgeTri(kAD, t1, t0);
+
+      flipCount++;
+      enqueueEdge(kCA);
+      enqueueEdge(kAD);
+      enqueueEdge(kDB);
+      enqueueEdge(kBC);
+    }
   }
 
   // Verify every constrained boundary edge is present in the final triangulation.
-  const finalEdges = cotessBuildTriEdgeMap(tris);
   let boundaryPreserved = true;
   for (const key of constrainedEdges) {
-    if (!finalEdges.has(key)) {
+    if (!edgeToTris.has(key)) {
       boundaryPreserved = false;
       break;
     }
@@ -640,8 +729,7 @@ function cotessWeldPositionsAndIndices(
   readonly oldToNew: Uint32Array;
 } {
   const nVerts = Math.floor(rawPositions.length / 3);
-  const invTol = 1 / Math.max(1e-9, weldTolMM);
-  const keyToNew = new Map<string, number>();
+  const spatialIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, weldTolMM));
   const oldToNew = new Uint32Array(nVerts);
   const weldedPos: number[] = [];
   const weldedNrm: number[] = [];
@@ -650,19 +738,18 @@ function cotessWeldPositionsAndIndices(
     const x = rawPositions[i * 3];
     const y = rawPositions[i * 3 + 1];
     const z = rawPositions[i * 3 + 2];
-    const key = cotessQuantizedPointKey(x, y, z, invTol);
-    const existing = keyToNew.get(key);
-    if (existing !== undefined) {
+    const existing = spatialIndex.findNearest(x, y, z, weldedPos);
+    if (existing >= 0) {
       oldToNew[i] = existing;
       weldedNrm[existing * 3] += rawNormals[i * 3];
       weldedNrm[existing * 3 + 1] += rawNormals[i * 3 + 1];
       weldedNrm[existing * 3 + 2] += rawNormals[i * 3 + 2];
     } else {
       const idx = weldedPos.length / 3;
-      keyToNew.set(key, idx);
       oldToNew[i] = idx;
       weldedPos.push(x, y, z);
       weldedNrm.push(rawNormals[i * 3], rawNormals[i * 3 + 1], rawNormals[i * 3 + 2]);
+      spatialIndex.insert(x, y, z, idx);
     }
   }
 
@@ -797,38 +884,76 @@ export function verifyWatertightCoTessellation(
   }
 
   // T-junction detection: check if any vertex lies strictly inside the open segment (t in (0.001, 0.999))
-  // of any mesh edge within `tJuncTol` using spatial AABB culling.
+  // of any mesh edge within `tJuncTol` using 3D spatial-hash buckets (O(|E| + |V|) instead of O(|E|*|V|), #3667).
   const tJunctionSamples: TJunctionDiagnostic[] = [];
   let tJunctionCount = 0;
 
-  // Build vertex AABB buckets only when vertex/edge counts are moderate; always exact AABB test per edge.
-  for (let ei = 0; ei < uniqueEdges.length; ei++) {
-    const [u, v] = uniqueEdges[ei];
-    const ax = pos[u * 3];
-    const ay = pos[u * 3 + 1];
-    const az = pos[u * 3 + 2];
-    const bx = pos[v * 3];
-    const by = pos[v * 3 + 1];
-    const bz = pos[v * 3 + 2];
-
-    const minX = (ax < bx ? ax : bx) - tJuncTol;
-    const maxX = (ax > bx ? ax : bx) + tJuncTol;
-    const minY = (ay < by ? ay : by) - tJuncTol;
-    const maxY = (ay > by ? ay : by) + tJuncTol;
-    const minZ = (az < bz ? az : bz) - tJuncTol;
-    const maxZ = (az > bz ? az : bz) + tJuncTol;
-
-    const pA: Point = [ax, ay, az];
-    const pB: Point = [bx, by, bz];
-
+  if (vCount > 2 && uniqueEdges.length > 0) {
+    let bbMinX = Infinity, bbMinY = Infinity, bbMinZ = Infinity;
+    let bbMaxX = -Infinity, bbMaxY = -Infinity, bbMaxZ = -Infinity;
     for (let vi = 0; vi < vCount; vi++) {
-      if (vi === u || vi === v) continue;
+      const x = pos[vi * 3], y = pos[vi * 3 + 1], z = pos[vi * 3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      if (x < bbMinX) bbMinX = x; if (x > bbMaxX) bbMaxX = x;
+      if (y < bbMinY) bbMinY = y; if (y > bbMaxY) bbMaxY = y;
+      if (z < bbMinZ) bbMinZ = z; if (z > bbMaxZ) bbMaxZ = z;
+    }
+    const span = Math.max(bbMaxX - bbMinX, bbMaxY - bbMinY, bbMaxZ - bbMinZ, 1e-3);
+    let edgeLenSum = 0;
+    const sampleStep = Math.max(1, Math.floor(uniqueEdges.length / 512));
+    let sampledEdges = 0;
+    for (let ei = 0; ei < uniqueEdges.length; ei += sampleStep) {
+      const [u, v] = uniqueEdges[ei];
+      edgeLenSum += Math.hypot(
+        pos[v * 3] - pos[u * 3],
+        pos[v * 3 + 1] - pos[u * 3 + 1],
+        pos[v * 3 + 2] - pos[u * 3 + 2],
+      );
+      sampledEdges++;
+    }
+    const avgEdgeLen = sampledEdges > 0 ? edgeLenSum / sampledEdges : span * 0.1;
+    const gridCell = Math.max(
+      tJuncTol * 4,
+      avgEdgeLen,
+      span / Math.max(8, Math.cbrt(vCount) * 2),
+      1e-4,
+    );
+    const invGrid = 1 / gridCell;
+    const cellKey = (gx: number, gy: number, gz: number) => `${gx},${gy},${gz}`;
+    const vBuckets = new Map<string, number[]>();
+    for (let vi = 0; vi < vCount; vi++) {
+      const x = pos[vi * 3], y = pos[vi * 3 + 1], z = pos[vi * 3 + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const k = cellKey(Math.floor(x * invGrid), Math.floor(y * invGrid), Math.floor(z * invGrid));
+      const list = vBuckets.get(k);
+      if (list) list.push(vi);
+      else vBuckets.set(k, [vi]);
+    }
+
+    const visitedMark = new Int32Array(vCount);
+    let stamp = 0;
+
+    const testVertexAgainstEdge = (
+      vi: number,
+      u: number,
+      v: number,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+      minZ: number,
+      maxZ: number,
+      pA: Point,
+      pB: Point,
+    ): void => {
+      if (vi === u || vi === v || visitedMark[vi] === stamp) return;
+      visitedMark[vi] = stamp;
       const px = pos[vi * 3];
-      if (px < minX || px > maxX) continue;
+      if (px < minX || px > maxX) return;
       const py = pos[vi * 3 + 1];
-      if (py < minY || py > maxY) continue;
+      if (py < minY || py > maxY) return;
       const pz = pos[vi * 3 + 2];
-      if (pz < minZ || pz > maxZ) continue;
+      if (pz < minZ || pz > maxZ) return;
 
       const res = cotessPointToSegmentDist3([px, py, pz], pA, pB);
       if (res.dist <= tJuncTol && res.t > 1e-3 && res.t < 1 - 1e-3) {
@@ -841,6 +966,71 @@ export function verifyWatertightCoTessellation(
             distanceMM: res.dist,
             paramT: res.t,
           });
+        }
+      }
+    };
+
+    for (let ei = 0; ei < uniqueEdges.length; ei++) {
+      stamp++;
+      const [u, v] = uniqueEdges[ei];
+      const ax = pos[u * 3], ay = pos[u * 3 + 1], az = pos[u * 3 + 2];
+      const bx = pos[v * 3], by = pos[v * 3 + 1], bz = pos[v * 3 + 2];
+
+      const minX = (ax < bx ? ax : bx) - tJuncTol;
+      const maxX = (ax > bx ? ax : bx) + tJuncTol;
+      const minY = (ay < by ? ay : by) - tJuncTol;
+      const maxY = (ay > by ? ay : by) + tJuncTol;
+      const minZ = (az < bz ? az : bz) - tJuncTol;
+      const maxZ = (az > bz ? az : bz) + tJuncTol;
+
+      const pA: Point = [ax, ay, az];
+      const pB: Point = [bx, by, bz];
+
+      const gx0 = Math.floor(minX * invGrid), gx1 = Math.floor(maxX * invGrid);
+      const gy0 = Math.floor(minY * invGrid), gy1 = Math.floor(maxY * invGrid);
+      const gz0 = Math.floor(minZ * invGrid), gz1 = Math.floor(maxZ * invGrid);
+      const cellVolume = (gx1 - gx0 + 1) * (gy1 - gy0 + 1) * (gz1 - gz0 + 1);
+
+      if (cellVolume <= 256) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          for (let gy = gy0; gy <= gy1; gy++) {
+            for (let gz = gz0; gz <= gz1; gz++) {
+              const list = vBuckets.get(cellKey(gx, gy, gz));
+              if (!list) continue;
+              for (let k = 0; k < list.length; k++) {
+                testVertexAgainstEdge(list[k], u, v, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+              }
+            }
+          }
+        }
+      } else {
+        // Long outlier edge spanning many grid cells: march along segment at 0.5*gridCell steps
+        // and inspect the 3x3x3 cell neighborhood around each sample.
+        const segLen = Math.hypot(bx - ax, by - ay, bz - az);
+        const steps = Math.max(1, Math.ceil(segLen / (gridCell * 0.5)));
+        const checkedCells = new Set<string>();
+        for (let s = 0; s <= steps; s++) {
+          const frac = s / steps;
+          const sx = ax + (bx - ax) * frac;
+          const sy = ay + (by - ay) * frac;
+          const sz = az + (bz - az) * frac;
+          const cgx = Math.floor(sx * invGrid);
+          const cgy = Math.floor(sy * invGrid);
+          const cgz = Math.floor(sz * invGrid);
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dz = -1; dz <= 1; dz++) {
+                const ck = cellKey(cgx + dx, cgy + dy, cgz + dz);
+                if (checkedCells.has(ck)) continue;
+                checkedCells.add(ck);
+                const list = vBuckets.get(ck);
+                if (!list) continue;
+                for (let k = 0; k < list.length; k++) {
+                  testVertexAgainstEdge(list[k], u, v, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -1167,17 +1357,13 @@ export function coTessellateBrepWatertight(
       });
     }
 
-    // Map each B-Rep edge polyline onto welded global vertex indices.
-    const invTol = 1 / Math.max(1e-9, weldTol);
-    const posToIdx = new Map<string, number>();
+    // Map each B-Rep edge polyline onto welded global vertex indices via 27-neighbor spatial lookup (#3667).
+    const posIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, weldTol));
     for (let i = 0; i < welded.positions.length / 3; i++) {
-      posToIdx.set(
-        cotessQuantizedPointKey(
-          welded.positions[i * 3],
-          welded.positions[i * 3 + 1],
-          welded.positions[i * 3 + 2],
-          invTol,
-        ),
+      posIndex.insert(
+        welded.positions[i * 3],
+        welded.positions[i * 3 + 1],
+        welded.positions[i * 3 + 2],
         i,
       );
     }
@@ -1186,14 +1372,13 @@ export function coTessellateBrepWatertight(
       const count = Math.floor(e.points.length / 3);
       const vIds: number[] = [];
       for (let k = 0; k < count; k++) {
-        const key = cotessQuantizedPointKey(
+        const mapped = posIndex.findNearest(
           e.points[k * 3],
           e.points[k * 3 + 1],
           e.points[k * 3 + 2],
-          invTol,
+          welded.positions,
         );
-        const mapped = posToIdx.get(key);
-        if (mapped !== undefined) vIds.push(mapped);
+        if (mapped >= 0) vIds.push(mapped);
       }
       return {
         edgeId: e.edgeId,

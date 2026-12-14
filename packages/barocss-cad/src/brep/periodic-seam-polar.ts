@@ -2,7 +2,7 @@
 // Unifies periodic UV seam crossing detection, continuous UV unwrapping, split-pcurve
 // canonicalization, and singularity-safe pole normal/curvature evaluation (L'Hôpital /
 // second-fundamental-form limits) across analytic and NURBS B-Rep surfaces.
-import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
@@ -13,6 +13,7 @@ import {
   type Brep,
   type BrepCheckReport,
   type BrepCoedge,
+  type BrepEdge,
   type BrepFace,
 } from './brep-core.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -122,12 +123,6 @@ function seamNormClamp(value: number, lo: number, hi: number): number {
   if (value < lo) return lo;
   if (value > hi) return hi;
   return value;
-}
-
-function seamNormWrapIntoRange(value: number, lo: number, period: number): number {
-  if (!(period > 0)) return value;
-  const shifted = ((value - lo) % period + period) % period;
-  return lo + shifted;
 }
 
 function seamNormSafeSurfaceD1(
@@ -307,42 +302,77 @@ export function detectSeamCrossings(
   for (let i = 0; i < uvPoints.length - 1; i++) {
     const a = uvPoints[i];
     const b = uvPoints[i + 1];
-    const du = b[0] - a[0];
-    const dv = b[1] - a[1];
+    const rawDu = b[0] - a[0];
+    const rawDv = b[1] - a[1];
 
-    if (periodicity.periodicU && halfU > 0 && Math.abs(du) > halfU) {
-      // Negative jump (e.g. near u1 -> near u0) means forward (+1) wrap across u1 -> u0.
-      const direction: 1 | -1 = du < 0 ? 1 : -1;
-      const unwrappedB = b[0] + direction * periodicity.periodU;
-      const seamTarget = direction === 1 ? u1 : u0;
-      const denom = unwrappedB - a[0];
-      const fraction = Math.abs(denom) > 1e-14 ? seamNormClamp((seamTarget - a[0]) / denom, 0, 1) : 0.5;
-      const crossV = a[1] + dv * fraction;
-      events.push({
-        segmentIndex: i,
-        axis: 'u',
-        direction,
-        fraction,
-        exitUV: [seamTarget, crossV],
-        entryUV: [direction === 1 ? u0 : u1, crossV],
-      });
+    // Compute true unwrapped displacement first so dual U+V torus seam crossings evaluate
+    // in-domain exitUV/entryUV coordinates sequentially in ascending fraction order (#3668).
+    const dirU: 1 | -1 | 0 =
+      periodicity.periodicU && halfU > 0 && Math.abs(rawDu) > halfU
+        ? (rawDu < 0 ? 1 : -1)
+        : 0;
+    const dirV: 1 | -1 | 0 =
+      periodicity.periodicV && halfV > 0 && Math.abs(rawDv) > halfV
+        ? (rawDv < 0 ? 1 : -1)
+        : 0;
+
+    if (dirU === 0 && dirV === 0) continue;
+
+    const unwrappedDu = rawDu + dirU * periodicity.periodU;
+    const unwrappedDv = rawDv + dirV * periodicity.periodV;
+
+    const pending: { readonly axis: 'u' | 'v'; readonly direction: 1 | -1; readonly fraction: number }[] = [];
+    if (dirU !== 0) {
+      const seamU = dirU === 1 ? u1 : u0;
+      const fracU = Math.abs(unwrappedDu) > 1e-14 ? seamNormClamp((seamU - a[0]) / unwrappedDu, 0, 1) : 0.5;
+      pending.push({ axis: 'u', direction: dirU, fraction: fracU });
     }
+    if (dirV !== 0) {
+      const seamV = dirV === 1 ? v1 : v0;
+      const fracV = Math.abs(unwrappedDv) > 1e-14 ? seamNormClamp((seamV - a[1]) / unwrappedDv, 0, 1) : 0.5;
+      pending.push({ axis: 'v', direction: dirV, fraction: fracV });
+    }
+    pending.sort((p, q) => p.fraction - q.fraction);
 
-    if (periodicity.periodicV && halfV > 0 && Math.abs(dv) > halfV) {
-      const direction: 1 | -1 = dv < 0 ? 1 : -1;
-      const unwrappedB = b[1] + direction * periodicity.periodV;
-      const seamTarget = direction === 1 ? v1 : v0;
-      const denom = unwrappedB - a[1];
-      const fraction = Math.abs(denom) > 1e-14 ? seamNormClamp((seamTarget - a[1]) / denom, 0, 1) : 0.5;
-      const crossU = a[0] + du * fraction;
-      events.push({
-        segmentIndex: i,
-        axis: 'v',
-        direction,
-        fraction,
-        exitUV: [crossU, seamTarget],
-        entryUV: [crossU, direction === 1 ? v0 : v1],
-      });
+    let shiftU = 0;
+    let shiftV = 0;
+    for (let k = 0; k < pending.length; k++) {
+      const item = pending[k];
+      if (item.axis === 'u') {
+        const seamTarget = item.direction === 1 ? u1 : u0;
+        const seamEntry = item.direction === 1 ? u0 : u1;
+        const rawVAtCross = a[1] + unwrappedDv * item.fraction + shiftV;
+        const crossV =
+          periodicity.periodicV && periodicity.periodV > 0
+            ? seamNormClamp(rawVAtCross, v0, v1)
+            : rawVAtCross;
+        events.push({
+          segmentIndex: i,
+          axis: 'u',
+          direction: item.direction,
+          fraction: item.fraction,
+          exitUV: [seamTarget, crossV],
+          entryUV: [seamEntry, crossV],
+        });
+        shiftU -= item.direction * periodicity.periodU;
+      } else {
+        const seamTarget = item.direction === 1 ? v1 : v0;
+        const seamEntry = item.direction === 1 ? v0 : v1;
+        const rawUAtCross = a[0] + unwrappedDu * item.fraction + shiftU;
+        const crossU =
+          periodicity.periodicU && periodicity.periodU > 0
+            ? seamNormClamp(rawUAtCross, u0, u1)
+            : rawUAtCross;
+        events.push({
+          segmentIndex: i,
+          axis: 'v',
+          direction: item.direction,
+          fraction: item.fraction,
+          exitUV: [crossU, seamTarget],
+          entryUV: [crossU, seamEntry],
+        });
+        shiftV -= item.direction * periodicity.periodV;
+      }
     }
   }
 
@@ -532,12 +562,14 @@ function seamNormAnalyticPoleEval(
   point: Point,
   analytic: AnalyticSurfaceDescriptor,
 ): { readonly normal: Point; readonly mean: number; readonly gaussian: number; readonly k1: number; readonly k2: number } | null {
+  // Align curvature sign with seamNormComputeSecondFormCurvatures (L = S_uu . n, so outward convex
+  // surfaces have negative principal/mean curvature k = -outward / R, #3668).
   if (analytic.kind === 'sphere') {
     const radial = sub(point, analytic.center);
     const unitRad = seamNormUnit3(radial);
     if (!unitRad) return null;
     const normal = scale(unitRad, analytic.outward);
-    const k = analytic.radius > 1e-12 ? analytic.outward / analytic.radius : 0;
+    const k = analytic.radius > 1e-12 ? -analytic.outward / analytic.radius : 0;
     return { normal, mean: k, gaussian: k * k, k1: k, k2: k };
   }
   if (analytic.kind === 'cone') {
@@ -555,8 +587,14 @@ function seamNormAnalyticPoleEval(
       if (nUnit) {
         const normal = scale(nUnit, analytic.outward);
         const rLocal = len(radial);
-        const k1 = rLocal > 1e-9 ? (analytic.outward * ca) / rLocal : 0;
-        return { normal, mean: 0.5 * k1, gaussian: 0, k1, k2: 0 };
+        const kCirc = rLocal > 1e-9 ? (-analytic.outward * ca) / rLocal : 0;
+        return {
+          normal,
+          mean: 0.5 * kCirc,
+          gaussian: 0,
+          k1: Math.max(kCirc, 0),
+          k2: Math.min(kCirc, 0),
+        };
       }
     }
     // Exact cone apex: well-conditioned outward axial limit normal.
@@ -576,8 +614,14 @@ function seamNormAnalyticPoleEval(
     const radUnit = seamNormUnit3(radial);
     if (!radUnit) return null;
     const normal = scale(radUnit, analytic.outward);
-    const k = analytic.radius > 1e-12 ? analytic.outward / analytic.radius : 0;
-    return { normal, mean: 0.5 * k, gaussian: 0, k1: k, k2: 0 };
+    const kCirc = analytic.radius > 1e-12 ? -analytic.outward / analytic.radius : 0;
+    return {
+      normal,
+      mean: 0.5 * kCirc,
+      gaussian: 0,
+      k1: Math.max(kCirc, 0),
+      k2: Math.min(kCirc, 0),
+    };
   }
   if (analytic.kind === 'torus') {
     const axisUnit = seamNormUnit3(analytic.axis);
@@ -591,10 +635,10 @@ function seamNormAnalyticPoleEval(
     const tubeUnit = seamNormUnit3(tubeVec);
     if (!tubeUnit) return null;
     const normal = scale(tubeUnit, analytic.outward);
-    const kMinor = analytic.minorRadius > 1e-12 ? analytic.outward / analytic.minorRadius : 0;
+    const kMinor = analytic.minorRadius > 1e-12 ? -analytic.outward / analytic.minorRadius : 0;
     const rho = len(radial);
     const cosPhi = dot(tubeUnit, radUnit);
-    const kMajor = rho > 1e-9 ? (analytic.outward * cosPhi) / rho : 0;
+    const kMajor = rho > 1e-9 ? (-analytic.outward * cosPhi) / rho : 0;
     return {
       normal,
       mean: 0.5 * (kMinor + kMajor),
@@ -614,6 +658,8 @@ function seamNormInteriorRingNormal(
   u1: number,
   v0: number,
   v1: number,
+  duLen: number,
+  dvLen: number,
 ): Point | null {
   const duSpan = u1 - u0;
   const dvSpan = v1 - v0;
@@ -622,16 +668,20 @@ function seamNormInteriorRingNormal(
   const targetV = Math.abs(v - v0) < epsV ? v0 + epsV : Math.abs(v - v1) < epsV ? v1 - epsV : v;
   const targetU = Math.abs(u - u0) < epsU ? u0 + epsU : Math.abs(u - u1) < epsU ? u1 - epsU : u;
 
+  // Pick strictly one iso-ring around the collapsed axis (never diagonal across corners (u0,v0), #3668):
+  // when duLen <= dvLen, ∂S/∂u collapses along a V-boundary pole so sweep u at fixed v = targetV;
+  // otherwise ∂S/∂v collapses along a U-boundary pole so sweep v at fixed u = targetU.
+  const sweepU = duLen <= dvLen;
+
   let sx = 0;
   let sy = 0;
   let sz = 0;
   let count = 0;
 
-  // Sample across the non-degenerate ring around the singularity to obtain a stable orientation reference.
   for (let i = 0; i < 8; i++) {
     const frac = (i + 0.5) / 8;
-    const su = Math.abs(v - v0) < epsV || Math.abs(v - v1) < epsV ? u0 + duSpan * frac : targetU;
-    const sv = Math.abs(u - u0) < epsU || Math.abs(u - u1) < epsU ? v0 + dvSpan * frac : targetV;
+    const su = sweepU ? u0 + duSpan * frac : targetU;
+    const sv = sweepU ? targetV : v0 + dvSpan * frac;
     const d1 = seamNormSafeSurfaceD1(surface, su, sv, u0, u1, v0, v1);
     const n = seamNormUnit3(cross(d1.du, d1.dv));
     if (n) {
@@ -729,17 +779,19 @@ export function evaluateSurfaceSingularitySafe(
   const stepU = uNext - uc;
   const stepV = vNext - vc;
 
-  const refRingNormal = seamNormInteriorRingNormal(surface, uc, vc, u0, u1, v0, v1);
+  const refRingNormal = seamNormInteriorRingNormal(surface, uc, vc, u0, u1, v0, v1, duLen, dvLen);
   const orientedRef = refRingNormal ? scale(refRingNormal, senseSign) : null;
 
   let limitNormal: Point | null = null;
   let strategy: SingularityEvalStrategy = 'lhopital-limit';
 
-  if (len(d1.du) <= 1e-9 && len(d1.dv) > 1e-9 && Math.abs(stepV) > 1e-12) {
+  // Use the same 1e-6 singularity entry threshold for L'Hôpital differentiation (zero 1e-9..1e-6 dead-zone, #3668).
+  const SINGULAR_DERIV_TOL = 1e-6;
+  if (duLen <= SINGULAR_DERIV_TOL && dvLen > SINGULAR_DERIV_TOL && Math.abs(stepV) > 1e-12) {
     const d1StepV = seamNormSafeSurfaceD1(surface, uc, vNext, u0, u1, v0, v1);
     const suv = scale(sub(d1StepV.du, d1.du), 1 / stepV);
     limitNormal = seamNormUnit3(cross(suv, d1.dv));
-  } else if (len(d1.dv) <= 1e-9 && len(d1.du) > 1e-9 && Math.abs(stepU) > 1e-12) {
+  } else if (dvLen <= SINGULAR_DERIV_TOL && duLen > SINGULAR_DERIV_TOL && Math.abs(stepU) > 1e-12) {
     const d1StepU = seamNormSafeSurfaceD1(surface, uNext, vc, u0, u1, v0, v1);
     const svu = scale(sub(d1StepU.dv, d1.dv), 1 / stepU);
     limitNormal = seamNormUnit3(cross(d1.du, svu));
@@ -811,47 +863,149 @@ export function evaluateFaceSingularitySafe(
   });
 }
 
+function seamNormPcurveMatchesEdgeInDomain(
+  surface: Surface,
+  pcurve: Curve,
+  edge: BrepEdge | undefined,
+  periodicity: SurfacePeriodicityInfo,
+): boolean {
+  if (!edge) return false;
+  const [u0, u1] = periodicity.uRange;
+  const [v0, v1] = periodicity.vRange;
+  const domEps = 1e-9;
+  for (let i = 0; i < pcurve.controlPoints.length; i++) {
+    const pt = pcurve.controlPoints[i];
+    if (pt[0] < u0 - domEps || pt[0] > u1 + domEps || pt[1] < v0 - domEps || pt[1] > v1 + domEps) {
+      return false;
+    }
+  }
+  const [pt0, pt1] = curveDomain(pcurve);
+  const [et0, et1] = curveDomain(edge.curve);
+  if (Math.abs(pt0 - et0) > 1e-9 || Math.abs(pt1 - et1) > 1e-9) return false;
+  const tol = Math.max(edge.tolerance, 1e-4);
+  for (let k = 0; k <= 4; k++) {
+    const t = pt0 + ((pt1 - pt0) * k) / 4;
+    const uv = evaluateCurve(pcurve, t);
+    if (uv[0] < u0 - domEps || uv[0] > u1 + domEps || uv[1] < v0 - domEps || uv[1] > v1 + domEps) {
+      return false;
+    }
+    const sp = evaluateSurface(surface, seamNormClamp(uv[0], u0, u1), seamNormClamp(uv[1], v0, v1));
+    const ep = evaluateCurve(edge.curve, t);
+    if (len(sub(sp, ep)) > tol) return false;
+  }
+  return true;
+}
+
 function seamNormNormalizePcurveCurve(
   pcurve: Curve,
   periodicity: SurfacePeriodicityInfo,
+  surface?: Surface,
+  edge?: BrepEdge,
 ): { readonly curve: Curve; readonly crossingCount: number; readonly changed: boolean } {
+  // Preserve valid full-period / >180-deg in-domain pcurves (such as a 360-deg circle [0,0]->[1,0]
+  // on a periodic cylinder) whose 3D image already matches their edge curve within tolerance (#3668).
+  if (surface && edge && seamNormPcurveMatchesEdgeInDomain(surface, pcurve, edge, periodicity)) {
+    return { curve: pcurve, crossingCount: 0, changed: false };
+  }
   const uvPts: XY[] = pcurve.controlPoints.map((p) => [p[0], p[1]]);
   const unwrapped = unwrapPeriodicUVPath(uvPts, periodicity);
   if (unwrapped.crossings.length === 0) {
     return { curve: pcurve, crossingCount: 0, changed: false };
   }
 
-  // Shift the continuous unwrapped pcurve so its midpoint lies inside the fundamental domain.
+  // Only accept an integer-period shift when ALL unwrapped control points stay strictly inside
+  // the clamped NURBS surface domain [u0, u1] x [v0, v1]; otherwise split at the seam boundary
+  // so no control point ever escapes the surface domain (#3668).
   const [u0, u1] = periodicity.uRange;
   const [v0, v1] = periodicity.vRange;
-  let midU = 0;
-  let midV = 0;
+  const domEps = 1e-9;
+
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
   for (let i = 0; i < unwrapped.points.length; i++) {
-    midU += unwrapped.points[i][0];
-    midV += unwrapped.points[i][1];
+    const [pu, pv] = unwrapped.points[i];
+    if (pu < minU) minU = pu;
+    if (pu > maxU) maxU = pu;
+    if (pv < minV) minV = pv;
+    if (pv > maxV) maxV = pv;
   }
-  midU /= unwrapped.points.length;
-  midV /= unwrapped.points.length;
 
   let offsetU = 0;
-  let offsetV = 0;
+  let fitsU = true;
   if (periodicity.periodicU && periodicity.periodU > 0) {
-    const wrappedMidU = seamNormWrapIntoRange(midU, u0, periodicity.periodU);
-    offsetU = wrappedMidU - midU;
-  }
-  if (periodicity.periodicV && periodicity.periodV > 0) {
-    const wrappedMidV = seamNormWrapIntoRange(midV, v0, periodicity.periodV);
-    offsetV = wrappedMidV - midV;
+    const kU = Math.ceil((u0 - domEps - minU) / periodicity.periodU);
+    if (maxU + kU * periodicity.periodU <= u1 + domEps) {
+      offsetU = kU * periodicity.periodU;
+    } else {
+      fitsU = false;
+    }
   }
 
-  const normalizedPts: Point[] = unwrapped.points.map((pt) => [
-    pt[0] + offsetU,
-    pt[1] + offsetV,
+  let offsetV = 0;
+  let fitsV = true;
+  if (periodicity.periodicV && periodicity.periodV > 0) {
+    const kV = Math.ceil((v0 - domEps - minV) / periodicity.periodV);
+    if (maxV + kV * periodicity.periodV <= v1 + domEps) {
+      offsetV = kV * periodicity.periodV;
+    } else {
+      fitsV = false;
+    }
+  }
+
+  if (fitsU && fitsV) {
+    const normalizedPts: Point[] = unwrapped.points.map((pt) => [
+      periodicity.periodicU ? seamNormClamp(pt[0] + offsetU, u0, u1) : pt[0] + offsetU,
+      periodicity.periodicV ? seamNormClamp(pt[1] + offsetV, v0, v1) : pt[1] + offsetV,
+      0,
+    ]);
+    return {
+      curve: {
+        ...pcurve,
+        controlPoints: normalizedPts,
+      },
+      crossingCount: unwrapped.crossings.length,
+      changed: true,
+    };
+  }
+
+  // Genuine seam-crossing span: split into strictly in-domain canonical branches and emit the
+  // longest in-domain branch over the pcurve's original [t0, t1] domain so no pole escapes [u0, u1] x [v0, v1].
+  const split = splitAndNormalizePeriodicPcurve(uvPts, periodicity);
+  let bestBranch: readonly XY[] = split.branches[0] ?? uvPts;
+  let bestLen = -1;
+  for (let bi = 0; bi < split.branches.length; bi++) {
+    const br = split.branches[bi];
+    if (br.length < 2) continue;
+    let brLen = 0;
+    for (let k = 0; k < br.length - 1; k++) {
+      brLen += Math.hypot(br[k + 1][0] - br[k][0], br[k + 1][1] - br[k][1]);
+    }
+    if (brLen > bestLen) {
+      bestLen = brLen;
+      bestBranch = br;
+    }
+  }
+  const t0 = pcurve.knots[pcurve.degree];
+  const t1 = pcurve.knots[pcurve.controlPoints.length];
+  const nPts = bestBranch.length;
+  const knots: number[] = [t0, t0];
+  for (let i = 1; i < nPts - 1; i++) {
+    knots.push(t0 + ((t1 - t0) * i) / (nPts - 1));
+  }
+  knots.push(t1, t1);
+  const clampedPts: Point[] = bestBranch.map((pt) => [
+    periodicity.periodicU ? seamNormClamp(pt[0], u0, u1) : pt[0],
+    periodicity.periodicV ? seamNormClamp(pt[1], v0, v1) : pt[1],
     0,
   ]);
   const updated: Curve = {
     ...pcurve,
-    controlPoints: normalizedPts,
+    degree: 1,
+    knots,
+    controlPoints: clampedPts,
+    weights: new Array<number>(nPts).fill(1),
   };
   return {
     curve: updated,
@@ -879,6 +1033,8 @@ export function normalizeBrepPeriodicSeams(
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
   const coedgeIndexById = new Map<string, number>();
   for (let i = 0; i < brep.coedges.length; i++) coedgeIndexById.set(brep.coedges[i].id, i);
+  const edgeById = new Map<string, BrepEdge>();
+  for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
 
   const updatedCoedges: BrepCoedge[] = [...brep.coedges];
   const faceReports: PeriodicFaceReport[] = [];
@@ -910,7 +1066,7 @@ export function normalizeBrepPeriodicSeams(
           if (idx === undefined) continue;
           const co = updatedCoedges[idx];
           if (!co.pcurve) continue;
-          const norm = seamNormNormalizePcurveCurve(co.pcurve, info);
+          const norm = seamNormNormalizePcurveCurve(co.pcurve, info, surf, edgeById.get(co.edge));
           faceCrossings += norm.crossingCount;
           if (norm.changed) {
             updatedCoedges[idx] = { ...co, pcurve: norm.curve };

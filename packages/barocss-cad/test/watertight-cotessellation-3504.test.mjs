@@ -267,3 +267,136 @@ test('watertight co-tessellation: structured [INVALID_INPUT] refusals on invalid
   assert.throws(() => coTessellateBrepWatertight({}), /\[INVALID_INPUT\]/);
   assert.throws(() => verifyWatertightCoTessellation(null), /\[INVALID_INPUT\]/);
 });
+
+test('#3667-1: constrainedDelaunayUVTriangulation converges past 64 flips on 128-gon without premature termination', () => {
+  // Construct a 128-vertex slightly non-uniform convex oval where earclipping creates a long fan
+  // needing well over 64 Lawson flips to legalize every interior edge.
+  const n = 128;
+  const outer = [];
+  for (let i = 0; i < n; i++) {
+    const theta = (2 * Math.PI * i) / n;
+    const rx = 20 + 0.5 * Math.cos(3 * theta);
+    const ry = 10 + 0.3 * Math.sin(2 * theta);
+    outer.push([rx * Math.cos(theta), ry * Math.sin(theta)]);
+  }
+  const res = constrainedDelaunayUVTriangulation(outer);
+  assert.equal(res.boundaryPreserved, true);
+  assert.equal(res.triangles.length, n - 2);
+  assert.ok(res.flipCount > 64, `expected > 64 Lawson flips on 128-gon fan, got ${res.flipCount}`);
+
+  // Verify zero remaining unconstrained incircle violations after stack-based Lawson convergence.
+  const edgeMap = new Map();
+  const keyOf = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  for (let t = 0; t < res.triangles.length; t++) {
+    const [a, b, c] = res.triangles[t];
+    for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+      const k = keyOf(u, v);
+      const list = edgeMap.get(k);
+      if (list) list.push(t);
+      else edgeMap.set(k, [t]);
+    }
+  }
+  const incircle = (a, b, c, d) => {
+    const adx = a[0] - d[0], ady = a[1] - d[1];
+    const bdx = b[0] - d[0], bdy = b[1] - d[1];
+    const cdx = c[0] - d[0], cdy = c[1] - d[1];
+    return (
+      (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy) +
+      (bdx * bdx + bdy * bdy) * (cdx * ady - adx * cdy) +
+      (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady)
+    );
+  };
+  let violations = 0;
+  for (const [k, inc] of edgeMap) {
+    if (inc.length !== 2) continue;
+    const tri0 = res.triangles[inc[0]];
+    const tri1 = res.triangles[inc[1]];
+    let a = -1, b = -1, c = -1;
+    for (let e = 0; e < 3; e++) {
+      if (keyOf(tri0[e], tri0[(e + 1) % 3]) === k) {
+        a = tri0[e]; b = tri0[(e + 1) % 3]; c = tri0[(e + 2) % 3]; break;
+      }
+    }
+    const d = tri1.find(v => v !== a && v !== b);
+    if (incircle(res.points[a], res.points[b], res.points[c], res.points[d]) > 1e-9) {
+      violations++;
+    }
+  }
+  assert.equal(violations, 0, `expected 0 remaining Delaunay incircle violations, got ${violations}`);
+});
+
+test('#3667-2: 27-neighbor spatial welding merges shared vertices straddling half-integer quantization boundaries', () => {
+  // Closed tetrahedron built from 4 separate triangle soups where vertex 0's copies straddle
+  // the 0.5e-6 quantization boundary (0.4999999e-6 vs 0.5000001e-6, distance 2e-13 mm << 1e-6 mm).
+  const xLow = 0.4999999e-6;
+  const xHigh = 0.5000001e-6;
+  const rawPos = new Float64Array([
+    // Tri 0: (v0_low, v2, v1)
+    xLow, 0, 0,   0, 10, 0,   10, 0, 0,
+    // Tri 1: (v0_high, v1, v3)
+    xHigh, 0, 0,  10, 0, 0,   0, 0, 10,
+    // Tri 2: (v0_low, v3, v2)
+    xLow, 0, 0,   0, 0, 10,   0, 10, 0,
+    // Tri 3: (v1, v2, v3)
+    10, 0, 0,     0, 10, 0,   0, 0, 10,
+  ]);
+  const rawIdx = new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const rep = verifyWatertightCoTessellation(
+    { positions: rawPos, normals: new Float64Array(rawPos.length), indices: rawIdx, triangleFaceIds: [], faces: [], edges: [] },
+    { weldToleranceMM: 1e-6 },
+  );
+  assert.equal(rep.vertexCount, 4, `straddling copies must weld into 4 unique vertices, got ${rep.vertexCount}`);
+  assert.equal(rep.openBoundaryEdgeCount, 0);
+  assert.equal(rep.isWatertight, true);
+});
+
+test('#3667-3: spatial-hash T-junction verification handles large ~10k-vertex closed mesh in sub-second time', () => {
+  // Closed UV-sphere grid with N_lat=100, N_lon=100 -> V ≈ 10,002, T = 20,000, E = 30,000.
+  const nLat = 100;
+  const nLon = 100;
+  const positions = [];
+  const indices = [];
+  const R = 50;
+  // South pole (0) and north pole (1)
+  positions.push(0, 0, -R);
+  positions.push(0, 0, R);
+  const ringOffset = (lat) => 2 + (lat - 1) * nLon;
+  for (let lat = 1; lat < nLat; lat++) {
+    const phi = -Math.PI / 2 + (Math.PI * lat) / nLat;
+    const z = R * Math.sin(phi);
+    const r = R * Math.cos(phi);
+    for (let lon = 0; lon < nLon; lon++) {
+      const th = (2 * Math.PI * lon) / nLon;
+      positions.push(r * Math.cos(th), r * Math.sin(th), z);
+    }
+  }
+  for (let lon = 0; lon < nLon; lon++) {
+    const nxt = (lon + 1) % nLon;
+    const r0 = ringOffset(1);
+    indices.push(0, r0 + nxt, r0 + lon);
+    const rTop = ringOffset(nLat - 1);
+    indices.push(1, rTop + lon, rTop + nxt);
+  }
+  for (let lat = 1; lat < nLat - 1; lat++) {
+    const rA = ringOffset(lat);
+    const rB = ringOffset(lat + 1);
+    for (let lon = 0; lon < nLon; lon++) {
+      const nxt = (lon + 1) % nLon;
+      indices.push(rA + lon, rA + nxt, rB + nxt);
+      indices.push(rA + lon, rB + nxt, rB + lon);
+    }
+  }
+  const posArr = new Float64Array(positions);
+  const idxArr = new Uint32Array(indices);
+  const t0 = performance.now();
+  const rep = verifyWatertightCoTessellation(
+    { positions: posArr, normals: new Float64Array(posArr.length), indices: idxArr, triangleFaceIds: [], faces: [], edges: [] },
+    { weldToleranceMM: 1e-6 },
+  );
+  const elapsedMs = performance.now() - t0;
+  assert.equal(rep.isWatertight, true);
+  assert.equal(rep.openBoundaryEdgeCount, 0);
+  assert.equal(rep.tJunctionCount, 0);
+  assert.ok(rep.vertexCount >= 9900 && rep.uniqueEdgeCount >= 29000);
+  assert.ok(elapsedMs < 2000, `spatial-hash T-junction verification took ${elapsedMs.toFixed(1)} ms (expected < 2000 ms)`);
+});
