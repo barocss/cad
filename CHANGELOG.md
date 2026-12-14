@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.12] - 2026-12-14
+
+### Highlights — Tier-0 Core Kernel Hardening (Full-Round Fillet, Untrim, Cap Surface, Dome, Convergent Scan-to-B-Rep, Surface Repair & Helix Sweep) + Stage 2A Microkernel SPI v3 Plugin Architecture (`6` Official `@barocss/plugin-*` Packages)
+- **Tier-0 Core Cap Surface Annular Coplanar Grouping, BFS Multi-Shell Splitting, `analytic` Preservation & Figure-8 Branching (`@barocss/cad`, #3728, PR #3734)**:
+  - Clusters coplanar naked loops by 2D nesting depth to emit single annular planar caps with inner holes (solidifying hollow tubes/pipes and through-hole casings cleanly), splits disconnected shells via edge-connected BFS, preserves `analytic` / `color` descriptors with `flipAnalyticDescriptor` and `analyticPlane`, and prefers shortest coplanar loops at shared figure-8 vertices.
+- **Tier-0 Core Modify→Dome Star-Kernel Guard, Uniform Inward Edge-Offset, CW/Embed Validation & Hole Refusal (`@barocss/cad`, #3726, PR #3735)**:
+  - Normalizes CW `boundary2D` to CCW and validates `embed > 0`, computes exact 2D Sutherland–Hodgman star-shaped kernels for concave faces (refusing non-star U-shapes with `GEOMETRY`), replaces radial shrink with exact uniform inward edge-normal miter offsets & edge-distance `rMin`, and explicitly refuses faces with inner hole loops (`CAPABILITY`).
+- **Tier-0 Core Untrim Surface BFS Shell Splitting & Welded Edge Tolerance Sync (`@barocss/cad`, #3725, PR #3727)**:
+  - Splits disconnected untrimmed faces into per-component open shells via edge-connected BFS and synchronizes `edge.tolerance = Math.max(tol, 2 * g0, 2 * g1)` against actual welded vertex gaps for small-tolerance / freeform NURBS models.
+- **Tier-0 Core Full-Round Fillet Exact 3D Tangent Cone, Undercut-Free Cutter & Continuity Guard (`@barocss/cad`, #3714, PR #3722)**:
+  - Solves the exact 3D 3-plane angle-bisector tangent cone (`dot(n_k, axis) = -sinAlpha`), replaces the rectangular `capBox` with an exact tangent-bounded angular wedge prism eliminating below-equator undercuts (`arc > 180°`) and narrow-end slivers, fixes `centerFaceConsumed` for unnamed faces, and enforces `continuityThresholdDeg` with `FULL_ROUND_CONTINUITY_EXCEEDED`.
+- **Stage 2A Microkernel SPI v3 Plugin Extraction & Boundary Enforcement (`@barocss/plugin-{plm-streaming,ai-diff,mold-plastics,convergent-mesh,lattice-3mf,vcarve-text}`, PR #3709, PR #3716, PR #3724)**:
+  - Extracts 6 official SPI v3 plugin packages importing strictly one-way from `@barocss/cad` / `@barocss/cad/plugin` with `check:microkernel` hard-zero boundary enforcement and zero breaking changes in `0.5.x` (`@deprecated` re-exports retained in `@barocss/cad` until `v0.6.0`).
+- **Convergent Mesh-to-B-Rep Exact Rational NURBS, Hole-Aware Datum Cut & Real Facet Booleans (`@barocss/cad`, #3699, PR #3703)**:
+  - Emits exact degree-2 rational cylinder/cone/sphere/torus NURBS with `convFitTorus` and periodic seam deduplication, hole-aware non-convex `datum-plane-cut`, real `facetBoolean` `mounting-boss`/`cylindrical-hole`, and generalized Jacobi + tangent-plane-apex `convFitCone`.
+- **Surface Repair & Helix/Guide Sweep Fidelity (`@barocss/cad`, #3695, #3696, PR #3702)**:
+  - Fixes control-row U-inverse interpolation, quartic `dKappaOut`, periodic seam dedup, `law-angle` 90°+ normal handling, CW polygon normalization, guide-surface GN+RMF, and closed spine seam handling.
+
 ## [0.5.11] - 2026-12-14
 
 ### Highlights — 3D Sketch & Surfacing Correctness, SubD ↔ NURBS Bridge, Shared 27-Neighbor Vertex Welder + Pillar 5 Invariants (`79/79`), TNP Lineage & Full CLI/Bridge Security Hardening
