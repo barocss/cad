@@ -14,6 +14,7 @@ import {
   type Brep,
   type BrepCheckReport,
 } from '../brep/brep-core.js';
+import { weldPoints27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -1103,16 +1104,14 @@ export function meshToBrep(
 }
 
 function convCountOpenBoundaryEdges(positions: readonly Point[], indices: readonly number[]): number {
-  // Quantize vertices to 1e-4 mm so clipped/capped shared edges match accurately
-  const vKeys = positions.map(
-    (p) => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)},${Math.round(p[2] * 1e4)}`,
-  );
+  // Weld vertices within 1e-4 mm via 27-neighbor spatial hash so clipped/capped shared edges match accurately
+  const { remap } = weldPoints27(positions, 1e-4);
   const edgeCounts = new Map<string, number>();
   for (let i = 0; i < indices.length; i += 3) {
-    const a = vKeys[indices[i]];
-    const b = vKeys[indices[i + 1]];
-    const c = vKeys[indices[i + 2]];
-    const pairs: readonly (readonly [string, string])[] = [
+    const a = remap[indices[i]];
+    const b = remap[indices[i + 1]];
+    const c = remap[indices[i + 2]];
+    const pairs: readonly (readonly [number, number])[] = [
       [a, b],
       [b, c],
       [c, a],

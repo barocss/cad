@@ -116,10 +116,6 @@ export function gid(name: string): string {
   return /^[A-Za-z_]/.test(clean) ? clean : `g_${clean}`;
 }
 
-export function pointKey(p: Point): string {
-  return `${Math.round(p[0] * 1e7)}:${Math.round(p[1] * 1e7)}:${Math.round(p[2] * 1e7)}`;
-}
-
 export function closestParamOnSegment(a: Point, b: Point, q: Point): { readonly dist: number; readonly t: number } {
   const ab = sub(b, a);
   const L2 = dot(ab, ab);

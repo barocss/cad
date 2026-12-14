@@ -7,6 +7,7 @@ import {
   basis, curveDomain, curveEvaluator, evaluateCurve,
   surfaceEvaluator, validateCurve, validateSurface,
 } from '../core/math.js';
+import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import {
   analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus,
@@ -2412,31 +2413,33 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   }
 
   // Global cross-face seam propagation for multi-face regions (e.g., whole interior patch between split neighbors)
-  const boundaryMids = (sub: ClassifiedSubRegion): string[] => {
+  // using a 27-neighbor spatial welder so seam midpoints straddling quantization boundaries never miss.
+  const seamSnap = Math.max(baseTol * 20, traceTol * 0.2);
+  const seamMidWelder = new SpatialVertexIndex27(seamSnap);
+  const subMidIds = new Map<ClassifiedSubRegion, number[]>();
+  for (const sub of allTargetSubRegions) {
     const gf = allBaseFaces[sub.brepIdx];
-    const snap = Math.max(baseTol * 20, traceTol * 0.2);
-    const out: string[] = [];
+    const ids: number[] = [];
     for (const ring of regionRings(sub.region)) {
       for (const seg of ring) {
         if (seg.tag?.startsWith('embcut:')) continue;
-        const p = to3(gf, segAt2(seg, 0.5));
-        out.push(`${Math.round(p[0] / snap)}:${Math.round(p[1] / snap)}:${Math.round(p[2] / snap)}`);
+        ids.push(seamMidWelder.getOrInsertPoint(to3(gf, segAt2(seg, 0.5))));
       }
     }
-    return out;
-  };
+    subMidIds.set(sub, ids);
+  }
   let globalChanged = true;
   while (globalChanged) {
     globalChanged = false;
-    const labeledEdges = new Map<string, 'interior' | 'exterior'>();
+    const labeledEdges = new Map<number, 'interior' | 'exterior'>();
     for (const sub of allTargetSubRegions) {
       if (sub.kind === 'unknown') continue;
-      for (const key of boundaryMids(sub)) labeledEdges.set(key, sub.kind);
+      for (const id of subMidIds.get(sub) ?? []) labeledEdges.set(id, sub.kind);
     }
     for (const sub of allTargetSubRegions) {
       if (sub.kind !== 'unknown') continue;
-      for (const key of boundaryMids(sub)) {
-        const hit = labeledEdges.get(key);
+      for (const id of subMidIds.get(sub) ?? []) {
+        const hit = labeledEdges.get(id);
         if (hit) { sub.kind = hit; globalChanged = true; break; }
       }
     }
@@ -2539,10 +2542,10 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const wallBaseCurvesByTag = new Map<string, Curve[]>();
   const interiorEdgeSnapTol = Math.max(baseTol * 20, traceTol * 0.25);
   const alignedInteriorSubs = splitInteriorTJunctions(refinedInteriorSubs, allBaseFaces, interiorEdgeSnapTol);
-  const key3Of = (p: Point) =>
-    `${Math.round(p[0] / interiorEdgeSnapTol)}:${Math.round(p[1] / interiorEdgeSnapTol)}:${Math.round(p[2] / interiorEdgeSnapTol)}`;
+  const interiorKeyWelder = new SpatialVertexIndex27(interiorEdgeSnapTol);
+  const key3Of = (p: Point): number => interiorKeyWelder.getOrInsertPoint(p);
 
-  const interiorEdgeCounts = new Map<string, number>();
+  const interiorEdgeCounts = new Map<number, number>();
   for (const sub of alignedInteriorSubs) {
     const gf = allBaseFaces[sub.brepIdx];
     for (const ring of regionRings(sub.region)) {

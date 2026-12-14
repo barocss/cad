@@ -1,6 +1,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { nurbsOf } from '../brep/brep-core.js';
 import { evaluateSurface } from '../core/math.js';
+import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import type { Point, Surface } from '../types.js';
 import type { SubdControlCage, SubdEdgeCrease } from './subd-minimal-nurbs.js';
 
@@ -612,11 +613,6 @@ function surfaceDomain(surface: Surface): { u0: number; u1: number; v0: number; 
   return { u0, u1, v0, v1 };
 }
 
-function quantizeCoordKey(p: Point, tol: number): string {
-  const inv = 1 / Math.max(tol, 1e-6);
-  return `${Math.round(p[0] * inv)}_${Math.round(p[1] * inv)}_${Math.round(p[2] * inv)}`;
-}
-
 /**
  * Converts selected B-Rep faces into an editable quad-dominant SubD cage while locking
  * boundary vertices and tagging boundary edges with sharp creases to preserve G1/C0
@@ -643,8 +639,7 @@ export function brepFacesToSubdCage(options: BrepFacesToSubdOptions): BrepFacesT
     failInvalid('No matching B-Rep faces found for brepFacesToSubdCage');
   }
 
-  const positions: Point[] = [];
-  const vertexByKey = new Map<string, number>();
+  const welder = new SpatialVertexIndex27(Math.max(mergeTol, 1e-6));
   const faces: [number, number, number, number][] = [];
   const sourceFaceIds: string[] = [];
 
@@ -661,14 +656,7 @@ export function brepFacesToSubdCage(options: BrepFacesToSubdOptions): BrepFacesT
       for (let j = 0; j <= subV; j++) {
         const v = v0 + ((v1 - v0) * j) / subV;
         const pt = evaluateSurface(surf, u, v);
-        const key = quantizeCoordKey(pt, mergeTol);
-        let vid = vertexByKey.get(key);
-        if (vid === undefined) {
-          vid = positions.length;
-          positions.push([pt[0], pt[1], pt[2]]);
-          vertexByKey.set(key, vid);
-        }
-        row.push(vid);
+        row.push(welder.getOrInsert(pt[0], pt[1], pt[2]));
       }
       grid.push(row);
     }
@@ -719,7 +707,7 @@ export function brepFacesToSubdCage(options: BrepFacesToSubdOptions): BrepFacesT
   return {
     cage: {
       id: `${options.brep.source.id}_subd`,
-      positions,
+      positions: welder.getPoints(),
       faces,
       creases,
       lockedVertices: lockedBoundaryVertexIds,
