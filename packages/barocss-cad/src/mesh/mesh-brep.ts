@@ -8,10 +8,11 @@ import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } 
 import type { Point, Surface } from '../types.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { add, cross, dot, sub } from '../core/vec3.js';
-import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the MeshBrepError class folded, D279): a BarocssError, `details.source` 'mesh-brep'. */
-export const meshBrepError = (message: string) => kernelRefusal('mesh-brep', 'MESH_BREP', message) as KernelError & { readonly code: 'MESH_BREP' };
+export const meshBrepError = (message: string, diagnostic?: KernelDiagnostic) =>
+  kernelRefusal('mesh-brep', 'MESH_BREP', message, undefined, diagnostic) as KernelError & { readonly code: 'MESH_BREP' };
 /** Whether something thrown is this module's refusal. */
 export const isMeshBrepError = (e: unknown): e is KernelError & { readonly code: 'MESH_BREP' } => isFrom<'MESH_BREP'>(e, 'mesh-brep');
 

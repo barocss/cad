@@ -41,6 +41,7 @@ registerHooks({
 
 const {
   booleanAnalytic,
+  brepFromPrismatic,
   brepMassProperties,
   brepSurfaceArea,
   carveSolidFromViews,
@@ -50,7 +51,9 @@ const {
   finishBrepEdges,
   generalShell,
   loftSolid,
+  mesh,
   outputOf,
+  prismaticFromProfile,
   revolveProfile,
   sweepSolid,
   tessellateBrep,
@@ -1607,6 +1610,164 @@ function buildOracleCases() {
         centroid: [-L / 6, 0, -H / 6],
         bbox: [-L / 2, -W / 2, -H / 2, L / 2, W / 2, H / 2],
         faces: 5,
+      },
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Category 14: Mesh-to-CAD Analytic B-Rep Reconstruction (`mesh.convert`, #3608)
+  // --------------------------------------------------------------------------
+  {
+    const L = 30, W = 20, H = 10;
+    cases.push({
+      id: 'mesh-convert-box',
+      category: 'mesh-convert',
+      title: 'mesh.convert: watertight triangle mesh of 30x20x10 box -> exact 6-plane B-Rep',
+      source: 'Watertight triangle mesh reconstructed to exact analytic planes (#3608)',
+      formula: 'V = 30*20*10 = 6000; A = 2*(600+300+200) = 2200; C = [15,10,5]',
+      build: () => {
+        const src = createBoxBrep(L, W, H, 'mc_box_src');
+        const m = tessellateBrep(src);
+        const res = mesh.convert({ positions: m.positions, indices: m.indices }, { id: 'mc_box' });
+        if (!res.ok || !res.body) throw new Error(`mesh.convert failed: ${res.diagnostic?.diagnosticCode}`);
+        if (res.recognizedFaces.plane !== 6 || res.unrecognizedTriangleCount !== 0) {
+          throw new Error(`expected 6 planes / 0 unrecognized, got ${JSON.stringify(res.recognizedFaces)} / ${res.unrecognizedTriangleCount}`);
+        }
+        return res.body;
+      },
+      expected: {
+        volume: L * W * H,
+        surfaceArea: 2 * (L * W + L * H + W * H),
+        centroid: [L / 2, W / 2, H / 2],
+        bbox: [0, 0, 0, L, W, H],
+        faces: 6,
+      },
+    });
+  }
+
+  {
+    const r = 10, H = 25;
+    cases.push({
+      id: 'mesh-convert-cylinder',
+      category: 'mesh-convert',
+      title: 'mesh.convert: watertight triangle mesh of R=10, H=25 cylinder -> exact analytic B-Rep',
+      source: 'Watertight cylinder mesh reconstructed to exact 2-plane + 2-cylinder B-Rep (#3608)',
+      formula: 'V = pi*10^2*25; A = 2*pi*10^2 + 2*pi*10*25; C = [0,0,12.5]',
+      build: () => {
+        const src = createCylinderBrep(r, H, 'mc_cyl_src');
+        const m = tessellateBrep(src, { linearDeflection: 0.05, angularDeflection: 0.15 });
+        const res = mesh.convert({ positions: m.positions, indices: m.indices }, { id: 'mc_cyl' });
+        if (!res.ok || !res.body) throw new Error(`mesh.convert failed: ${res.diagnostic?.diagnosticCode}`);
+        if (res.recognizedFaces.plane !== 2 || res.recognizedFaces.cylinder !== 2 || res.unrecognizedTriangleCount !== 0) {
+          throw new Error(`expected 2 planes + 2 cylinders / 0 unrecognized, got ${JSON.stringify(res.recognizedFaces)} / ${res.unrecognizedTriangleCount}`);
+        }
+        return res.body;
+      },
+      expected: {
+        volume: Math.PI * r * r * H,
+        surfaceArea: 2 * Math.PI * r * r + 2 * Math.PI * r * H,
+        centroid: [0, 0, H / 2],
+        bbox: [-r, -r, 0, r, r, H],
+        faces: 4,
+      },
+    });
+  }
+
+  {
+    const r = 12;
+    cases.push({
+      id: 'mesh-convert-sphere',
+      category: 'mesh-convert',
+      title: 'mesh.convert: watertight triangle mesh of R=12 sphere -> exact analytic B-Rep',
+      source: 'Watertight sphere mesh reconstructed to exact spherical B-Rep (#3608)',
+      formula: 'V = (4/3)*pi*12^3; A = 4*pi*12^2; C = [0,0,0]',
+      build: () => {
+        const src = revolveProfile({
+          id: 'mc_sph_src',
+          profile: [
+            { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' },
+            { kind: 'line', start: [0, r] },
+          ],
+          axis: { origin: [0, 0], direction: [0, 1] },
+          angle: 360,
+        });
+        const m = tessellateBrep(src, { linearDeflection: 0.05, angularDeflection: 0.15 });
+        const res = mesh.convert({ positions: m.positions, indices: m.indices }, { id: 'mc_sph' });
+        if (!res.ok || !res.body) throw new Error(`mesh.convert failed: ${res.diagnostic?.diagnosticCode}`);
+        if (res.recognizedFaces.sphere !== 2 || res.unrecognizedTriangleCount !== 0) {
+          throw new Error(`expected 2 sphere faces / 0 unrecognized, got ${JSON.stringify(res.recognizedFaces)} / ${res.unrecognizedTriangleCount}`);
+        }
+        return res.body;
+      },
+      expected: {
+        volume: (4 / 3) * Math.PI * r * r * r,
+        surfaceArea: 4 * Math.PI * r * r,
+        centroid: [0, 0, 0],
+        bbox: [-r, -r, -r, r, r, r],
+        faces: 2,
+      },
+    });
+  }
+
+  {
+    const L = 40, W = 30, H = 12, r = 6;
+    cases.push({
+      id: 'mesh-convert-box-with-hole',
+      category: 'mesh-convert',
+      title: 'mesh.convert: 40x30x12 plate with R=6 through-hole mesh -> exact plane+cylinder B-Rep',
+      source: 'Watertight holed-plate mesh reconstructed to exact 6-plane + 2-cylinder B-Rep (#3608)',
+      formula: 'V = 40*30*12 - pi*6^2*12; A = 2*(1200+480+360) - 2*pi*36 + 2*pi*6*12; C = [0,0,6]',
+      build: () => {
+        const plate = brepFromPrismatic(prismaticFromProfile({ outer: rectLoop(-L / 2, -W / 2, L / 2, W / 2), from: 0, height: H, tag: 'pl' }), { id: 'pl' });
+        const bore = brepFromPrismatic(prismaticFromProfile({ outer: circleLoop(0, 0, r), from: -2, height: H + 4, tag: 'br' }), { id: 'br' });
+        const src = booleanAnalytic(plate, bore, 'difference', { id: 'mc_holed_src' });
+        const m = tessellateBrep(src, { linearDeflection: 0.05, angularDeflection: 0.15 });
+        const res = mesh.convert({ positions: m.positions, indices: m.indices }, { id: 'mc_holed' });
+        if (!res.ok || !res.body) throw new Error(`mesh.convert failed: ${res.diagnostic?.diagnosticCode}`);
+        if (res.recognizedFaces.plane !== 6 || res.recognizedFaces.cylinder !== 2 || res.unrecognizedTriangleCount !== 0) {
+          throw new Error(`expected 6 planes + 2 cylinders / 0 unrecognized, got ${JSON.stringify(res.recognizedFaces)} / ${res.unrecognizedTriangleCount}`);
+        }
+        return res.body;
+      },
+      expected: {
+        volume: L * W * H - Math.PI * r * r * H,
+        surfaceArea: 2 * (L * W + L * H + W * H) - 2 * Math.PI * r * r + 2 * Math.PI * r * H,
+        centroid: [0, 0, H / 2],
+        bbox: [-L / 2, -W / 2, 0, L / 2, W / 2, H],
+        faces: 8,
+      },
+    });
+  }
+
+  {
+    const L = 40, W = 30, H1 = 10, r = 8, H2 = 15;
+    const vBox = L * W * H1;
+    const vBoss = Math.PI * r * r * H2;
+    const cz = (vBox * (H1 / 2) + vBoss * (H1 + H2 / 2)) / (vBox + vBoss);
+    cases.push({
+      id: 'mesh-convert-box-plus-cylinder-boss',
+      category: 'mesh-convert',
+      title: 'mesh.convert: 40x30x10 box union R=8 H=15 cylinder boss mesh -> exact plane+cylinder B-Rep',
+      source: 'Watertight box+cylinder union mesh reconstructed to exact 7-plane + 2-cylinder B-Rep (#3608)',
+      formula: 'V = 40*30*10 + pi*8^2*15; A = 2*(1200+400+300) + 2*pi*8*15; C = [0,0,cz]',
+      build: () => {
+        const base = brepFromPrismatic(prismaticFromProfile({ outer: rectLoop(-L / 2, -W / 2, L / 2, W / 2), from: 0, height: H1, tag: 'bs' }), { id: 'bs' });
+        const boss = brepFromPrismatic(prismaticFromProfile({ outer: circleLoop(0, 0, r), from: H1, height: H2, tag: 'bo' }), { id: 'bo' });
+        const src = booleanAnalytic(base, boss, 'union', { id: 'mc_boss_src' });
+        const m = tessellateBrep(src, { linearDeflection: 0.05, angularDeflection: 0.15 });
+        const res = mesh.convert({ positions: m.positions, indices: m.indices }, { id: 'mc_boss' });
+        if (!res.ok || !res.body) throw new Error(`mesh.convert failed: ${res.diagnostic?.diagnosticCode}`);
+        if (res.recognizedFaces.plane !== 7 || res.recognizedFaces.cylinder !== 2 || res.unrecognizedTriangleCount !== 0) {
+          throw new Error(`expected 7 planes + 2 cylinders / 0 unrecognized, got ${JSON.stringify(res.recognizedFaces)} / ${res.unrecognizedTriangleCount}`);
+        }
+        return res.body;
+      },
+      expected: {
+        volume: vBox + vBoss,
+        surfaceArea: 2 * (L * W + L * H1 + W * H1) + 2 * Math.PI * r * H2,
+        centroid: [0, 0, cz],
+        bbox: [-L / 2, -W / 2, 0, L / 2, W / 2, H1 + H2],
+        faces: 9,
       },
     });
   }
