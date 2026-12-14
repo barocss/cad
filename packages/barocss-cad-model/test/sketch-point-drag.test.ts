@@ -111,15 +111,13 @@ test('a saved R6 outline keeps both tangents, IDs and native cylindrical radius 
   assert.equal(geometry.kind, 'cylinder'); near(geometry.r, 6);
 });
 
-test('admission refuses unsettled or unsupported ownership and unconstrained arc definitions', () => {
+test('admission refuses unsettled or malformed ownership while allowing circles and unconstrained arcs (#3639)', () => {
   const source = rounded();
   const failures: Polygon[] = [
     { ...source, closed: false }, { ...source, pending: true }, { ...source, construction: true },
     { ...source, fromSpline: true }, { ...source, fromEllipse: true },
-    { ...source, circles: [{ c: [20, 10], r: 2 }] }, { ...source, circleIds: ['hole'] },
-    { ...source, radii: {} }, { ...source, tangents: [2] },
+    { ...source, circleIds: ['hole'] },
     { ...source, points: source.points.map((p, i) => i === 2 ? [41, 24] : p) },
-    { ...source, bulges: [0, 0, 1, 0, 0] },
     { ...source, bulges: [0, 0, NaN, 0, 0] },
     { ...source, bulges: [0, 0, Math.tan(Math.PI / 8)] },
     { ...source, lengths: { 2: 20 } },
@@ -132,4 +130,16 @@ test('admission refuses unsettled or unsupported ownership and unconstrained arc
   }
   assert.equal(canDragOutlinePoint(null), false);
   assert.equal(canDragOutlinePoint({ kind: 'circle', c: [0, 0], r: 6 }), false);
+
+  // #3639: polygons with circles or unconstrained arcs remain draggable.
+  const withCircle: Polygon = { ...source, circles: [{ c: [20, 10], r: 2 }], circleIds: ['hole'] };
+  assert.equal(canDragOutlinePoint(withCircle), true);
+  const movedCircle = dragOutlinePoint(withCircle, 3, [40, 40]);
+  assert.ok(movedCircle);
+  assert.deepEqual(movedCircle.circles, withCircle.circles);
+
+  const freeArc: Polygon = { ...source, radii: {}, tangents: [] };
+  assert.equal(canDragOutlinePoint(freeArc), true);
+  const movedArc = dragOutlinePoint(freeArc, 3, [40, 40]);
+  assert.ok(movedArc);
 });

@@ -383,7 +383,10 @@ function vn_computeCornerFillet(
 
 function vn_bulgeForRadius(a: P2, b: P2, dragPoint: P2, radius: number): number {
   const chord = vn_dist(a, b);
-  if (!(chord > VN_EPS) || !(radius >= chord * 0.5 - 1e-9)) return bulgeThrough(a, b, dragPoint);
+  if (!(chord > VN_EPS)) return bulgeThrough(a, b, dragPoint);
+  if (!Number.isFinite(radius) || radius <= 0) return bulgeThrough(a, b, dragPoint);
+  // Clamp explicitly requested radius < chord/2 to the minimum geometrically feasible semicircle (r = chord/2)
+  // rather than silently discarding the radius request in favor of dragPoint.
   const r = Math.max(radius, chord * 0.5);
   const cross = (b[0] - a[0]) * (dragPoint[1] - a[1]) - (b[1] - a[1]) * (dragPoint[0] - a[0]);
   const sign = cross < 0 ? 1 : -1;
@@ -1161,7 +1164,20 @@ export function deleteNetworkEdge(
       return false;
     });
   }
-  const nextNet: VectorNetwork = { ...net, vertices: nextVertices, edges: nextEdges };
+  const removedVertSet = removedVertexIds.length > 0 ? new Set(removedVertexIds) : null;
+  const nextConstraints = removedVertSet && net.constraints
+    ? net.constraints.filter(c => (
+      c.kind === 'fixed'
+        ? !removedVertSet.has(c.vertexId)
+        : !removedVertSet.has(c.aVertexId) && !removedVertSet.has(c.bVertexId)
+    ))
+    : net.constraints;
+  const nextNet: VectorNetwork = {
+    ...net,
+    vertices: nextVertices,
+    edges: nextEdges,
+    ...(nextConstraints !== undefined ? { constraints: nextConstraints } : {}),
+  };
   return {
     network: nextNet,
     regions: detectVectorNetworkRegions(nextNet, options?.tolerance),
@@ -1701,6 +1717,7 @@ export function exportVectorNetworkToSketchShapes(
   const adj = new Map<string, VectorNetworkEdge[]>();
   for (const v of net.vertices) adj.set(v.id, []);
   for (const e of net.edges) {
+    if (e.construction) continue;
     if (!vMap.has(e.startVertexId) || !vMap.has(e.endVertexId)) continue;
     adj.get(e.startVertexId)!.push(e);
     if (e.endVertexId !== e.startVertexId) adj.get(e.endVertexId)!.push(e);
@@ -1737,8 +1754,10 @@ export function exportVectorNetworkToSketchShapes(
 
     const compEdges = [...compEdgeSet];
     const hasBranching = compVerts.some(v => (adj.get(v.id)?.length ?? 0) > 2);
+    const hasCornerRadius = compVerts.some(v => (v.cornerRadius ?? 0) > 1e-9);
+    const isSimpleClosedCycle = !hasBranching && !compVerts.some(v => (adj.get(v.id)?.length ?? 0) === 1);
 
-    if (!hasBranching) {
+    if (!hasBranching && !(isSimpleClosedCycle && hasCornerRadius)) {
       // Simple closed cycle (all degree 2) or open chain (two degree-1 endpoints).
       const endpoint = compVerts.find(v => (adj.get(v.id)?.length ?? 0) === 1);
       const isClosed = !endpoint;
