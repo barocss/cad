@@ -4,6 +4,7 @@ import {
   evaluateCadPart,
   revolveProfile,
   buildBrep,
+  checkBrep,
   lineCurve,
   exportStep,
   importStepWithReport,
@@ -46,7 +47,8 @@ function stripAnalytics(brep) {
   return {
     ...brep,
     faces: brep.faces.map(f => {
-      const { analytic: _dropped, ...rest } = f;
+      const rest = { ...f };
+      delete rest.analytic;
       return rest;
     }),
   };
@@ -251,4 +253,284 @@ test('#3494: STEP import with autoHeal: true runs healBrep and returns a valid h
   assert.equal(imported.validation.valid, true);
   assert.equal(imported.healReport.after.valid, true);
   assert.ok(imported.healReport.after.analyticFaceCount >= 2);
+});
+
+/** Build an exact 360-degree closed rational quadratic NURBS circle curve on z = zVal centered at (cx, cy). */
+function closedCircleCurve(id, cx, cy, zVal, r) {
+  const w = Math.SQRT1_2;
+  return {
+    kind: 'curve',
+    id,
+    degree: 2,
+    knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+    controlPoints: [
+      [cx + r, cy, zVal],
+      [cx + r, cy + r, zVal],
+      [cx, cy + r, zVal],
+      [cx - r, cy + r, zVal],
+      [cx - r, cy, zVal],
+      [cx - r, cy - r, zVal],
+      [cx, cy - r, zVal],
+      [cx + r, cy - r, zVal],
+      [cx + r, cy, zVal],
+    ],
+    weights: [1, w, 1, w, 1, w, 1, w, 1],
+  };
+}
+
+test('#3662-1: healBrep preserves valid 1-edge closed circular disk cap and inner-loop-first faces', () => {
+  // 1a) Single 360-degree circular disk cap (R = 10 mm, area = 314.16 mm^2, 1-edge outer loop).
+  const disk = buildBrep({
+    id: 'disk_cap',
+    source: { family: 'step', id: 'disk_cap' },
+    vertices: [{ id: 'v0', point: [10, 0, 0], tolerance: 1e-4 }],
+    edges: [{ id: 'e_circ', curve: closedCircleCurve('c_circ', 0, 0, 0, 10), vertices: ['v0', 'v0'], tolerance: 1e-4 }],
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 'sh0',
+        closed: false,
+        faces: [{
+          id: 'f_disk',
+          surface: planeSurfaceFromRect('s_disk', [-12, -12, 0], [24, 0, 0], [0, 24, 0]),
+          sense: 'forward',
+          loops: [{ kind: 'outer', uses: [{ edge: 'e_circ', sense: 'forward' }] }],
+        }],
+      }],
+    }],
+  });
+
+  const diskHealthBefore = inspectBrepHealth(disk);
+  assert.equal(diskHealthBefore.microSliverFaceCount, 0, '1-edge circular disk cap must not be flagged as micro-sliver');
+  const healedDisk = healBrep(disk, { sliverThresholdMM: 0.01 });
+  assert.deepEqual(healedDisk.removedSliverFaces, [], '1-edge circular disk cap must never be deleted as sliver');
+  assert.equal(healedDisk.brep.faces.length, 1);
+  assert.equal(healedDisk.after.microSliverFaceCount, 0);
+
+  // 1b) Planar plate whose inner 1-edge circular hole loop appears at face.loops[0] BEFORE the outer rectangle loop.
+  const innerFirstPlate = buildBrep({
+    id: 'inner_first',
+    source: { family: 'step', id: 'inner_first' },
+    vertices: [
+      { id: 'v0', point: [0, 0, 0], tolerance: 1e-4 },
+      { id: 'v1', point: [40, 0, 0], tolerance: 1e-4 },
+      { id: 'v2', point: [40, 40, 0], tolerance: 1e-4 },
+      { id: 'v3', point: [0, 40, 0], tolerance: 1e-4 },
+      { id: 'vh', point: [25, 20, 0], tolerance: 1e-4 },
+    ],
+    edges: [
+      { id: 'e0', curve: lineCurve('c0', [0, 0, 0], [40, 0, 0]), vertices: ['v0', 'v1'], tolerance: 1e-4 },
+      { id: 'e1', curve: lineCurve('c1', [40, 0, 0], [40, 40, 0]), vertices: ['v1', 'v2'], tolerance: 1e-4 },
+      { id: 'e2', curve: lineCurve('c2', [40, 40, 0], [0, 40, 0]), vertices: ['v2', 'v3'], tolerance: 1e-4 },
+      { id: 'e3', curve: lineCurve('c3', [0, 40, 0], [0, 0, 0]), vertices: ['v3', 'v0'], tolerance: 1e-4 },
+      { id: 'eh', curve: closedCircleCurve('ch', 20, 20, 0, 5), vertices: ['vh', 'vh'], tolerance: 1e-4 },
+    ],
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 'sh0',
+        closed: false,
+        faces: [{
+          id: 'f_plate',
+          surface: planeSurfaceFromRect('s_plate', [0, 0, 0], [40, 0, 0], [0, 40, 0]),
+          sense: 'forward',
+          loops: [
+            { kind: 'inner', uses: [{ edge: 'eh', sense: 'reversed' }] },
+            {
+              kind: 'outer',
+              uses: [
+                { edge: 'e0', sense: 'forward' },
+                { edge: 'e1', sense: 'forward' },
+                { edge: 'e2', sense: 'forward' },
+                { edge: 'e3', sense: 'forward' },
+              ],
+            },
+          ],
+        }],
+      }],
+    }],
+  });
+
+  const healedPlate = healBrep(innerFirstPlate, { sliverThresholdMM: 0.01 });
+  assert.deepEqual(healedPlate.removedSliverFaces, [], 'face with inner loop at index 0 must not be deleted');
+  assert.equal(healedPlate.brep.faces.length, 1);
+  assert.equal(healedPlate.after.microSliverFaceCount, 0);
+});
+
+test('#3662-2: stitchOpenBoundaryGapsPass aggregates transitive 3-face corner gaps onto the final vertex root', () => {
+  // Three orthogonal open corner faces meeting near origin (0,0,0) with disjoint corner copies:
+  //   F_xy at z=0 with corner vA=(0, 0, 0)
+  //   F_xz at y=0 with corner vB=(0, 0.015, 0) -> stitches to F_xy (gap 0.015) AND F_yz
+  //   F_yz at x=0 with corner vC=(0.018, 0.015, 0) -> transitive merge so vA, vB, vC collapse to one final root!
+  // Edge order puts F_yz<->F_xz first (vB merged into vC, gap 0.018) and then F_xy<->F_xz (vC merged into vA)
+  // so vC's recorded gap MUST propagate onto final root vA!
+  const d1 = 0.018;
+  const d2 = 0.015;
+  const cornerSheet = buildBrep({
+    id: 'corner3',
+    source: { family: 'step', id: 'corner3' },
+    vertices: [
+      // F_yz (x = d1, y in [d2..10], z in [0..10])
+      { id: 'vc0', point: [d1, d2, 0], tolerance: 1e-4 },
+      { id: 'vc1', point: [d1, 10, 0], tolerance: 1e-4 },
+      { id: 'vc2', point: [d1, 10, 10], tolerance: 1e-4 },
+      { id: 'vc3', point: [d1, d2, 10], tolerance: 1e-4 },
+      // F_xz (y = d2, x in [0..10], z in [0..10])
+      { id: 'vb0', point: [0, d2, 0], tolerance: 1e-4 },
+      { id: 'vb1', point: [10, d2, 0], tolerance: 1e-4 },
+      { id: 'vb2', point: [10, d2, 10], tolerance: 1e-4 },
+      { id: 'vb3', point: [0, d2, 10], tolerance: 1e-4 },
+      // F_xy (z = 0, x in [0..10], y in [0..10])
+      { id: 'va0', point: [0, 0, 0], tolerance: 1e-4 },
+      { id: 'va1', point: [10, 0, 0], tolerance: 1e-4 },
+      { id: 'va2', point: [10, 10, 0], tolerance: 1e-4 },
+      { id: 'va3', point: [0, 10, 0], tolerance: 1e-4 },
+    ],
+    edges: [
+      // Put F_yz-F_xz vertical seam first (vc0->vc3 vs vb0->vb3, gap = d1 = 0.018)
+      { id: 'ec3', curve: lineCurve('cc3', [d1, d2, 10], [d1, d2, 0]), vertices: ['vc3', 'vc0'], tolerance: 1e-4 },
+      { id: 'ec0', curve: lineCurve('cc0', [d1, d2, 0], [d1, 10, 0]), vertices: ['vc0', 'vc1'], tolerance: 1e-4 },
+      { id: 'ec1', curve: lineCurve('cc1', [d1, 10, 0], [d1, 10, 10]), vertices: ['vc1', 'vc2'], tolerance: 1e-4 },
+      { id: 'ec2', curve: lineCurve('cc2', [d1, 10, 10], [d1, d2, 10]), vertices: ['vc2', 'vc3'], tolerance: 1e-4 },
+      // F_xz edges
+      { id: 'eb3', curve: lineCurve('cb3', [0, d2, 10], [0, d2, 0]), vertices: ['vb3', 'vb0'], tolerance: 1e-4 },
+      { id: 'eb0', curve: lineCurve('cb0', [0, d2, 0], [10, d2, 0]), vertices: ['vb0', 'vb1'], tolerance: 1e-4 },
+      { id: 'eb1', curve: lineCurve('cb1', [10, d2, 0], [10, d2, 10]), vertices: ['vb1', 'vb2'], tolerance: 1e-4 },
+      { id: 'eb2', curve: lineCurve('cb2', [10, d2, 10], [0, d2, 10]), vertices: ['vb2', 'vb3'], tolerance: 1e-4 },
+      // F_xy edges (va0->va1 stitches to eb0 with gap d2 = 0.015, reparenting vc0 under va0!)
+      { id: 'ea0', curve: lineCurve('ca0', [0, 0, 0], [10, 0, 0]), vertices: ['va0', 'va1'], tolerance: 1e-4 },
+      { id: 'ea1', curve: lineCurve('ca1', [10, 0, 0], [10, 10, 0]), vertices: ['va1', 'va2'], tolerance: 1e-4 },
+      { id: 'ea2', curve: lineCurve('ca2', [10, 10, 0], [0, 10, 0]), vertices: ['va2', 'va3'], tolerance: 1e-4 },
+      { id: 'ea3', curve: lineCurve('ca3', [0, 10, 0], [0, 0, 0]), vertices: ['va3', 'va0'], tolerance: 1e-4 },
+    ],
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 'sh0',
+        closed: false,
+        faces: [
+          {
+            id: 'f_yz',
+            surface: planeSurfaceFromRect('s_yz', [d1, d2, 0], [0, 10 - d2, 0], [0, 0, 10]),
+            sense: 'forward',
+            loops: [{ kind: 'outer', uses: [
+              { edge: 'ec0', sense: 'forward' },
+              { edge: 'ec1', sense: 'forward' },
+              { edge: 'ec2', sense: 'forward' },
+              { edge: 'ec3', sense: 'forward' },
+            ] }],
+          },
+          {
+            id: 'f_xz',
+            surface: planeSurfaceFromRect('s_xz', [0, d2, 0], [0, 0, 10], [10, 0, 0]),
+            sense: 'forward',
+            loops: [{ kind: 'outer', uses: [
+              { edge: 'eb3', sense: 'reversed' },
+              { edge: 'eb2', sense: 'reversed' },
+              { edge: 'eb1', sense: 'reversed' },
+              { edge: 'eb0', sense: 'reversed' },
+            ] }],
+          },
+          {
+            id: 'f_xy',
+            surface: planeSurfaceFromRect('s_xy', [0, 0, 0], [10, 0, 0], [0, 10, 0]),
+            sense: 'forward',
+            loops: [{ kind: 'outer', uses: [
+              { edge: 'ea0', sense: 'forward' },
+              { edge: 'ea1', sense: 'forward' },
+              { edge: 'ea2', sense: 'forward' },
+              { edge: 'ea3', sense: 'forward' },
+            ] }],
+          },
+        ],
+      }],
+    }],
+  });
+
+  const healed = healBrep(cornerSheet, { stitchToleranceMM: 0.05 });
+  assert.equal(healed.stitchedEdgePairs.length, 3, `expected all 3 corner seams stitched, got ${healed.stitchedEdgePairs.length}`);
+  assert.equal(checkBrep(healed.brep).valid, true, `transitive corner stitch failed checkBrep: ${JSON.stringify(healed.checkReport.issues)}`);
+  // The single surviving corner vertex near origin must have tolerance covering the full transitive diagonal distance!
+  const originVert = healed.brep.vertices.find(v => Math.hypot(v.point[0], v.point[1], v.point[2]) < 0.1);
+  assert.ok(originVert, 'expected merged origin corner vertex');
+  const fullDiagGap = Math.hypot(d1, d2, 0);
+  assert.ok(
+    originVert.tolerance >= Math.max(d1, fullDiagGap) * 1.1,
+    `merged corner vertex tolerance ${originVert.tolerance} must cover transitive gap ${fullDiagGap}`,
+  );
+});
+
+test('#3662-3: stitchOpenBoundaryGapsPass flips opposing-orientation face coherently without breaking loop connectivity', () => {
+  // Two adjacent coplanar/hinged faces meeting along x = 10 across a 0.015 mm gap,
+  // where faceB is wound with OPPOSING orientation (+Z vs -Z) so its shared edge traverses in the SAME direction as faceA!
+  const gap = 0.015;
+  const opposingSheet = buildBrep({
+    id: 'opposing_stitch',
+    source: { family: 'step', id: 'opposing_stitch' },
+    vertices: [
+      { id: 'a0', point: [0, 0, 0], tolerance: 1e-4 },
+      { id: 'a1', point: [10, 0, 0], tolerance: 1e-4 },
+      { id: 'a2', point: [10, 10, 0], tolerance: 1e-4 },
+      { id: 'a3', point: [0, 10, 0], tolerance: 1e-4 },
+      { id: 'b0', point: [10 + gap, 0, 0], tolerance: 1e-4 },
+      { id: 'b1', point: [20 + gap, 0, 0], tolerance: 1e-4 },
+      { id: 'b2', point: [20 + gap, 10, 0], tolerance: 1e-4 },
+      { id: 'b3', point: [10 + gap, 10, 0], tolerance: 1e-4 },
+    ],
+    edges: [
+      { id: 'ea0', curve: lineCurve('ca0', [0, 0, 0], [10, 0, 0]), vertices: ['a0', 'a1'], tolerance: 1e-4 },
+      { id: 'ea1', curve: lineCurve('ca1', [10, 0, 0], [10, 10, 0]), vertices: ['a1', 'a2'], tolerance: 1e-4 },
+      { id: 'ea2', curve: lineCurve('ca2', [10, 10, 0], [0, 10, 0]), vertices: ['a2', 'a3'], tolerance: 1e-4 },
+      { id: 'ea3', curve: lineCurve('ca3', [0, 10, 0], [0, 0, 0]), vertices: ['a3', 'a0'], tolerance: 1e-4 },
+      // faceB wound CW (normal -Z): edge eb3 goes b0 -> b3 (SAME direction as ea1 a1 -> a2!)
+      { id: 'eb3', curve: lineCurve('cb3', [10 + gap, 0, 0], [10 + gap, 10, 0]), vertices: ['b0', 'b3'], tolerance: 1e-4 },
+      { id: 'eb2', curve: lineCurve('cb2', [10 + gap, 10, 0], [20 + gap, 10, 0]), vertices: ['b3', 'b2'], tolerance: 1e-4 },
+      { id: 'eb1', curve: lineCurve('cb1', [20 + gap, 10, 0], [20 + gap, 0, 0]), vertices: ['b2', 'b1'], tolerance: 1e-4 },
+      { id: 'eb0', curve: lineCurve('cb0', [20 + gap, 0, 0], [10 + gap, 0, 0]), vertices: ['b1', 'b0'], tolerance: 1e-4 },
+    ],
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 'sh0',
+        closed: false,
+        faces: [
+          {
+            id: 'fA',
+            surface: planeSurfaceFromRect('sA', [0, 0, 0], [10, 0, 0], [0, 10, 0]),
+            sense: 'forward',
+            loops: [{ kind: 'outer', uses: [
+              { edge: 'ea0', sense: 'forward' },
+              { edge: 'ea1', sense: 'forward' },
+              { edge: 'ea2', sense: 'forward' },
+              { edge: 'ea3', sense: 'forward' },
+            ] }],
+          },
+          {
+            id: 'fB',
+            surface: planeSurfaceFromRect('sB', [10 + gap, 0, 0], [10, 0, 0], [0, 10, 0]),
+            sense: 'reversed',
+            loops: [{ kind: 'outer', uses: [
+              { edge: 'eb3', sense: 'forward' },
+              { edge: 'eb2', sense: 'forward' },
+              { edge: 'eb1', sense: 'forward' },
+              { edge: 'eb0', sense: 'forward' },
+            ] }],
+          },
+        ],
+      }],
+    }],
+  });
+
+  const healed = healBrep(opposingSheet, { stitchToleranceMM: 0.05 });
+  assert.equal(healed.stitchedEdgePairs.length, 1);
+  assert.equal(healed.checkReport.valid, true, `opposing stitch broke loop/checkBrep: ${JSON.stringify(healed.checkReport.issues)}`);
+  assert.equal(checkBrep(healed.brep, { strict: true }).valid, true);
+  // Shared stitched edge must have 1 forward and 1 reversed coedge!
+  const sharedUses = healed.brep.coedges.filter(c => c.edge === healed.stitchedEdgePairs[0].keptEdgeId);
+  assert.equal(sharedUses.length, 2);
+  assert.notEqual(sharedUses[0].sense, sharedUses[1].sense);
 });
