@@ -786,16 +786,27 @@ function pointToCanonicalLoopDistance(px: number, py: number, loop: CanonicalLoo
   return best;
 }
 
+function circularAngleDelta(a: number, b: number): number {
+  return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+}
+
 /**
- * Computes optimal proper 2D rotation `theta` (SO(2), det=+1, NEVER reflection) aligning
+ * Computes candidate proper 2D rotations `theta` (SO(2), det=+1, NEVER reflection) aligning
  * centered & scaled query samples onto candidate samples via cyclic-shift 2D Kabsch/Procrustes.
+ * Retains top-K symmetry local minima so symmetric outer contours (circles, squares, rectangles,
+ * regular polygons) with eccentric holes can be disambiguated by combined outer+hole scoring (#3811).
  */
-function findOptimalProperRotation(
+function findCandidateProperRotations(
   queryLoop: CanonicalLoop,
   candLoop: CanonicalLoop,
   scaleFactor: number,
   reflectQueryX = false,
-): { theta: number; rms: number } {
+  maxCandidates = 16,
+): {
+  readonly best: { readonly theta: number; readonly rms: number };
+  readonly candidates: readonly { readonly theta: number; readonly rms: number }[];
+  readonly isNearlyCircular: boolean;
+} {
   const qPts = queryLoop.samples;
   const cPts = candLoop.samples;
   const N = Math.min(qPts.length, cPts.length);
@@ -816,8 +827,11 @@ function findOptimalProperRotation(
     cy[i] = cPts[i][1] - ccy;
   }
 
-  let bestTheta = 0;
-  let bestErr2 = Infinity;
+  const thetas = new Float64Array(N);
+  const rmss = new Float64Array(N);
+  let bestShift = 0;
+  let minRms = Infinity;
+  let maxRms = 0;
 
   // Try every cyclic shift k = 0..N-1 using closed-form 2D SO(2) Kabsch solution
   for (let shift = 0; shift < N; shift++) {
@@ -840,13 +854,50 @@ function findOptimalProperRotation(
       const dy = ry - cy[j];
       err2 += dx * dx + dy * dy;
     }
-    if (err2 < bestErr2) {
-      bestErr2 = err2;
-      bestTheta = theta;
+    const rms = Math.sqrt(err2 / N);
+    thetas[shift] = theta;
+    rmss[shift] = rms;
+    if (rms < minRms) {
+      minRms = rms;
+      bestShift = shift;
     }
+    if (rms > maxRms) maxRms = rms;
   }
 
-  return { theta: bestTheta, rms: Math.sqrt(bestErr2 / N) };
+  const best = { theta: thetas[bestShift], rms: minRms };
+  const charLen = Math.max(Math.sqrt(candLoop.areaMM2), 1e-6);
+  const isNearlyCircular = maxRms - minRms <= 0.015 * charLen;
+  const rmsThresh = Math.max(minRms * 1.5, minRms + 0.025 * charLen);
+
+  const rawMinima: Array<{ theta: number; rms: number }> = [best];
+  for (let s = 0; s < N; s++) {
+    if (s === bestShift) continue;
+    const prev = rmss[(s - 1 + N) % N];
+    const curr = rmss[s];
+    const next = rmss[(s + 1) % N];
+    if (curr <= rmsThresh && curr <= prev + 1e-12 && curr <= next + 1e-12) {
+      rawMinima.push({ theta: thetas[s], rms: curr });
+    }
+  }
+  rawMinima.sort((a, b) => a.rms - b.rms);
+
+  const candidates: Array<{ theta: number; rms: number }> = [];
+  for (const cand of rawMinima) {
+    if (candidates.some(existing => circularAngleDelta(existing.theta, cand.theta) < 0.03)) continue;
+    candidates.push(cand);
+    if (candidates.length >= maxCandidates) break;
+  }
+
+  return { best, candidates, isNearlyCircular };
+}
+
+function findOptimalProperRotation(
+  queryLoop: CanonicalLoop,
+  candLoop: CanonicalLoop,
+  scaleFactor: number,
+  reflectQueryX = false,
+): { theta: number; rms: number } {
+  return findCandidateProperRotations(queryLoop, candLoop, scaleFactor, reflectQueryX, 1).best;
 }
 
 /**
@@ -1080,7 +1131,16 @@ function buildIndexedEntry(
       };
     }
     for (let prev = 0; prev < holes.length; prev++) {
-      if (loopsIntersect(holes[prev].segments, hRes.loop.segments)) {
+      const prevHole = holes[prev];
+      const hMidIdx = Math.floor(hRes.loop.samples.length / 2);
+      const isNestedOrCoincident =
+        pointInLoop(hRes.loop.samples[0][0], hRes.loop.samples[0][1], prevHole)
+        || pointInLoop(prevHole.samples[0][0], prevHole.samples[0][1], hRes.loop)
+        || (
+          pointToCanonicalLoopDistance(hRes.loop.samples[0][0], hRes.loop.samples[0][1], prevHole) <= 1e-5
+          && pointToCanonicalLoopDistance(hRes.loop.samples[hMidIdx][0], hRes.loop.samples[hMidIdx][1], prevHole) <= 1e-5
+        );
+      if (loopsIntersect(prevHole.segments, hRes.loop.segments) || isNestedOrCoincident) {
         return {
           ok: false,
           exclusion: {
@@ -1089,7 +1149,7 @@ function buildIndexedEntry(
             name: input.name,
             sourceRevision: input.sourceRevision,
             code: 'INVALID_HOLE',
-            reason: `Hole ${hIdx} intersects hole ${prev}`,
+            reason: `Hole ${hIdx} intersects or is nested inside hole ${prev}`,
           },
         };
       }
@@ -1402,13 +1462,84 @@ export function queryProfileSimilarity(
       continue;
     }
 
-    // Proper rigid SO(2) alignment + exact golden-section refinement on native 2D line/arc Hausdorff
-    // (eliminates sub-sample arc-length phase offset from arbitrary start-vertex shifts)
-    const properAlign = findOptimalProperRotation(qEntry._outer, entry._outer, alignScale, false);
-    const refined = refineRotationOnNativeLoop(qEntry._outer, entry._outer, properAlign.theta, alignScale);
-    const alignedTheta = refined.theta;
-    const outerHausdorffMM = refined.hausdorffMM;
+    // Proper rigid SO(2) alignment + exact golden-section refinement on native 2D line/arc Hausdorff.
+    // Retain top-K outer symmetry candidates (plus exact hole-centroid angles for circular/symmetric outer loops)
+    // and select the angle minimizing combined outer+hole error (#3811).
     const refLen = Math.max(entry.charLengthMM, qEntry.charLengthMM * alignScale, 1e-6);
+    const properSearch = findCandidateProperRotations(qEntry._outer, entry._outer, alignScale, false);
+    let alignedTheta: number;
+    let outerHausdorffMM: number;
+    let holeEval: { holeHausdorffMM: number; maxHoleCentroidDeltaMM: number };
+
+    if (qEntry._holes.length === 0 || entry._holes.length === 0 || holeCountDelta !== 0) {
+      const refined = refineRotationOnNativeLoop(qEntry._outer, entry._outer, properSearch.best.theta, alignScale);
+      alignedTheta = refined.theta;
+      outerHausdorffMM = refined.hausdorffMM;
+      holeEval = evaluateHolesUnderOuterTransform(
+        qEntry._outer,
+        entry._outer,
+        qEntry._holes,
+        entry._holes,
+        alignedTheta,
+        alignScale,
+      );
+    } else {
+      const seedAngles: number[] = properSearch.candidates.map(c => c.theta);
+      if (properSearch.isNearlyCircular) {
+        // For rotationally symmetric outer loops (e.g. circles), inject exact hole-centroid alignment angles
+        // (and hole-shape alignment angles for concentric non-circular holes like keyways/squares).
+        const [qocx, qocy] = qEntry._outer.centroid;
+        const [cocx, cocy] = entry._outer.centroid;
+        for (const qh of qEntry._holes) {
+          const qdx = qh.centroid[0] - qocx;
+          const qdy = qh.centroid[1] - qocy;
+          const qOff = Math.hypot(qdx, qdy);
+          for (const ch of entry._holes) {
+            const cdx = ch.centroid[0] - cocx;
+            const cdy = ch.centroid[1] - cocy;
+            const cOff = Math.hypot(cdx, cdy);
+            let candAng: number;
+            if (qOff > 1e-6 && cOff > 1e-6) {
+              candAng = Math.atan2(cdy, cdx) - Math.atan2(qdy, qdx);
+            } else if (qOff <= 1e-6 && cOff <= 1e-6) {
+              candAng = findOptimalProperRotation(qh, ch, alignScale, false).theta;
+            } else {
+              continue;
+            }
+            if (!seedAngles.some(existing => circularAngleDelta(existing, candAng) < 1e-3)) {
+              seedAngles.push(candAng);
+            }
+          }
+        }
+      }
+
+      let bestCombinedCost = Infinity;
+      alignedTheta = properSearch.best.theta;
+      outerHausdorffMM = Infinity;
+      holeEval = { holeHausdorffMM: Infinity, maxHoleCentroidDeltaMM: Infinity };
+
+      for (const seedTheta of seedAngles) {
+        const refined = properSearch.isNearlyCircular
+          ? { theta: seedTheta, hausdorffMM: exactNativeLoopHausdorffMM(qEntry._outer, entry._outer, seedTheta, alignScale) }
+          : refineRotationOnNativeLoop(qEntry._outer, entry._outer, seedTheta, alignScale);
+        const hEval = evaluateHolesUnderOuterTransform(
+          qEntry._outer,
+          entry._outer,
+          qEntry._holes,
+          entry._holes,
+          refined.theta,
+          alignScale,
+        );
+        const combinedCost = (refined.hausdorffMM / refLen) * 9.5 + (hEval.holeHausdorffMM / refLen) * 11;
+        if (combinedCost < bestCombinedCost) {
+          bestCombinedCost = combinedCost;
+          alignedTheta = refined.theta;
+          outerHausdorffMM = refined.hausdorffMM;
+          holeEval = hEval;
+        }
+      }
+    }
+
     const outerHausdorffRel = outerHausdorffMM / refLen;
 
     // Mirror diagnostic check (strictly for reporting MIRROR_ASYMMETRIC, never accepted as a match!)
@@ -1417,15 +1548,6 @@ export function queryProfileSimilarity(
     const mirrorScore = Math.max(0, Math.min(1, Math.exp(-mirrorRmsRel * 10)));
     const mirrorDetected = outerHausdorffRel > 0.04 && mirrorRmsRel < 0.025 && mirrorScore > 0.85;
 
-    // Hole placement & boundary verification under the SAME outer proper rigid transform
-    const holeEval = evaluateHolesUnderOuterTransform(
-      qEntry._outer,
-      entry._outer,
-      qEntry._holes,
-      entry._holes,
-      alignedTheta,
-      alignScale,
-    );
     const holeHausdorffRel = holeEval.holeHausdorffMM / refLen;
 
     // Final independent native geometry similarity score in [0, 1]
