@@ -618,6 +618,13 @@ export function sampleClosedSpline2D(
       { measured: controlPoints.length, limit: 3, unit: 'count' },
     );
   }
+  if (!controlPoints.every(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))) {
+    throw projectionDiagnosticError(
+      'BROKEN_OUT_DEGENERATE_BOUNDARY',
+      'Broken-out section boundary contains non-finite coordinates.',
+      'Ensure every 2D control point in boundaryPoints has finite numeric coordinates.',
+    );
+  }
   const n = controlPoints.length;
   const segs = Math.max(2, Math.min(32, Math.round(samplesPerSegment)));
   const raw: Vec2Tuple[] = [];
@@ -804,33 +811,59 @@ export function createSteppedSectionView(
   const parentViewId = options.parentViewId ?? 'top';
   const parentMat = viewProjectionMatrix(options.parentView ?? SV_DEFAULT_TOP_VIEW);
 
-  const firstPt = options.path[0];
-  const lastPt = options.path[options.path.length - 1];
-  const spanDx = lastPt[0] - firstPt[0];
-  const spanDy = lastPt[1] - firstPt[1];
-  const spanLen = Math.hypot(spanDx, spanDy);
-  if (!(spanLen > 1e-6)) {
+  for (const pt of options.path) {
+    if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+      throw projectionDiagnosticError(
+        'STEPPED_SECTION_DEGENERATE_PATH',
+        'Stepped section cutting path contains non-finite coordinates.',
+        'Ensure every point in path has finite numeric [x, y] coordinates.',
+      );
+    }
+  }
+
+  let primaryDx = 0;
+  let primaryDy = 0;
+  let primaryLen = 0;
+  for (let i = 0; i + 1 < options.path.length; i++) {
+    const dx = options.path[i + 1][0] - options.path[i][0];
+    const dy = options.path[i + 1][1] - options.path[i][1];
+    const segLen = Math.hypot(dx, dy);
+    if (segLen > 1e-6) {
+      primaryDx = dx;
+      primaryDy = dy;
+      primaryLen = segLen;
+      break;
+    }
+  }
+  if (!(primaryLen > 1e-6)) {
     throw projectionDiagnosticError(
       'STEPPED_SECTION_DEGENERATE_PATH',
-      'Stepped section path start and end points coincide.',
-      'Ensure the cutting path spans a non-zero distance between its first and last points.',
+      'Stepped section path contains no non-degenerate cutting segments.',
+      'Ensure the cutting path spans a non-zero distance along at least one cutting segment.',
     );
   }
 
-  // Primary horizontal direction of the section view in parent 2D coordinates
-  let u2: Vec2Tuple = [spanDx / spanLen, spanDy / spanLen];
-  // Snap near-horizontal or near-vertical overall span cleanly to parent axes for crisp orthographic alignment
+  // Primary horizontal direction of the section view in parent 2D coordinates, derived from
+  // the first non-degenerate cutting segment rather than overall first->last span so tall
+  // perpendicular offset steps never rotate the primary cutting axis onto the step risers.
+  let u2: Vec2Tuple = [primaryDx / primaryLen, primaryDy / primaryLen];
   if (Math.abs(u2[0]) >= Math.abs(u2[1])) {
     u2 = [u2[0] >= 0 ? 1 : -1, 0];
   } else {
     u2 = [0, u2[1] >= 0 ? 1 : -1];
   }
   const viewSide = options.viewDirection === 'right' ? -1 : 1;
+  // leftV2 is strictly 90° CCW from u2 so (uAxis3, leftVAxis3, zAxis3) is ALWAYS right-handed (det = +1).
+  const leftV2: Vec2Tuple = [u2[1] === 0 ? 0 : -u2[1], u2[0] === 0 ? 0 : u2[0]];
   // v2 points toward the retained side (direction of viewing arrows)
-  const v2: Vec2Tuple = [-u2[1] * viewSide, u2[0] * viewSide];
+  const v2: Vec2Tuple = [
+    leftV2[0] === 0 ? 0 : leftV2[0] * viewSide,
+    leftV2[1] === 0 ? 0 : leftV2[1] * viewSide,
+  ];
 
   const uAxis3 = sv_normalize3(sv_add3(sv_scale3(parentMat.right, u2[0]), sv_scale3(parentMat.up, u2[1])));
-  const vAxis3 = sv_normalize3(sv_add3(sv_scale3(parentMat.right, v2[0]), sv_scale3(parentMat.up, v2[1])));
+  const leftVAxis3 = sv_normalize3(sv_add3(sv_scale3(parentMat.right, leftV2[0]), sv_scale3(parentMat.up, leftV2[1])));
+  const vAxis3 = sv_scale3(leftVAxis3, viewSide);
   const zAxis3 = sv_normalize3(parentMat.toward);
   // Section view looks along +vAxis3, so `toward` (pointing toward viewer) is -vAxis3
   const sectionToward: [number, number, number] = [-vAxis3[0], -vAxis3[1], -vAxis3[2]];
@@ -845,7 +878,7 @@ export function createSteppedSectionView(
   const bounds = sv_brepBounds3D(breps);
   const pad = Math.max(10, bounds.radius * 0.5);
   const zRange = sv_basisScalarRange(breps, zAxis3);
-  const vRange = sv_basisScalarRange(breps, vAxis3);
+  const leftVRange = sv_basisScalarRange(breps, leftVAxis3);
 
   const cutSolids: Brep[] = [];
   const segmentProjections: BrepProjection[] = [];
@@ -857,27 +890,31 @@ export function createSteppedSectionView(
     const b = options.path[i + 1];
     const au = a[0] * u2[0] + a[1] * u2[1];
     const bu = b[0] * u2[0] + b[1] * u2[1];
-    const av = a[0] * v2[0] + a[1] * v2[1];
-    const bv = b[0] * v2[0] + b[1] * v2[1];
+    const aLeftV = a[0] * leftV2[0] + a[1] * leftV2[1];
+    const bLeftV = b[0] * leftV2[0] + b[1] * leftV2[1];
     // Skip pure offset-step riser segments (parallel to viewing direction)
     if (Math.abs(bu - au) <= 1e-4) continue;
 
     const uMin = Math.min(au, bu);
     const uMax = Math.max(au, bu);
-    const vPlane = 0.5 * (av + bv);
-    const vMax = Math.max(vRange.max + pad, vPlane + pad);
-    if (!(vMax > vPlane + 1e-4)) continue;
+    const leftVPlane = 0.5 * (aLeftV + bLeftV);
+    const vPlane = viewSide * leftVPlane;
+    // Extrude in the strictly right-handed frame (uAxis3, leftVAxis3, zAxis3) (det = +1)
+    // and flip the v slab interval when viewSide === -1 so slab solids always have positive volume.
+    const slabVMin = viewSide === 1 ? leftVPlane : Math.min(leftVRange.min - pad, leftVPlane - pad);
+    const slabVMax = viewSide === 1 ? Math.max(leftVRange.max + pad, leftVPlane + pad) : leftVPlane;
+    if (!(slabVMax > slabVMin + 1e-4)) continue;
 
     const slab = sv_extrudeRectSlabInFrame(
       `stepped-slab-${i}`,
       uMin,
       uMax,
-      vPlane,
-      vMax,
+      slabVMin,
+      slabVMax,
       zRange.min - pad,
       zRange.max + pad,
       uAxis3,
-      vAxis3,
+      leftVAxis3,
       zAxis3,
     );
 
@@ -1157,6 +1194,14 @@ export function createBrokenOutSectionView(
 
   const depthRange = sv_basisScalarRange(breps, toward);
   const totalDepth = depthRange.max - depthRange.min;
+  if (options.depthMm !== undefined && !(Number.isFinite(options.depthMm) && options.depthMm > 1e-4)) {
+    throw projectionDiagnosticError(
+      'BROKEN_OUT_DEPTH_INVALID',
+      `Broken-out depthMm (${options.depthMm}) must be a finite value strictly greater than 0.`,
+      'Pass a positive finite depthMm or a cutPlaneDepth strictly behind the front-most surface.',
+      { ...(Number.isFinite(options.depthMm) ? { measured: options.depthMm } : {}), limit: 1e-4, unit: 'mm' },
+    );
+  }
   const cutPlaneDepth =
     options.cutPlaneDepth !== undefined
       ? options.cutPlaneDepth
@@ -1164,15 +1209,17 @@ export function createBrokenOutSectionView(
         ? depthRange.max - options.depthMm
         : 0.5 * (depthRange.min + depthRange.max);
 
-  const margin = Math.max(5, totalDepth * 0.25);
-  const cutterHeight = depthRange.max + margin - cutPlaneDepth;
-  if (!(cutterHeight > 1e-4)) {
+  if (!Number.isFinite(cutPlaneDepth) || !(cutPlaneDepth < depthRange.max - 1e-4)) {
     throw projectionDiagnosticError(
       'BROKEN_OUT_DEPTH_INVALID',
       `Broken-out cut depth (${cutPlaneDepth}) does not enter the solid front surface (${depthRange.max}).`,
       'Pass a positive depthMm or a cutPlaneDepth strictly behind the front-most surface.',
+      { ...(Number.isFinite(cutPlaneDepth) ? { measured: cutPlaneDepth } : {}), limit: depthRange.max, unit: 'mm' },
     );
   }
+
+  const margin = Math.max(5, totalDepth * 0.25);
+  const cutterHeight = depthRange.max + margin - cutPlaneDepth;
 
   const localCutter = extrudeProfileWithHoles({
     id: `${id}-cutter`,
