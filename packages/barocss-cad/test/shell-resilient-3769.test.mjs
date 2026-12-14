@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   evaluateCadPart,
+  buildBrep,
+  lineCurve,
+  evaluateSurface,
   checkBrep,
   brepMassProperties,
   pruneLocalOffsetSelfIntersections,
@@ -243,4 +246,110 @@ test('5. #3769: valid closed hollow shells & through-hole inner-loop plates pres
       err => err instanceof BrepError && err.code === 'INPUT',
     );
   }
+});
+
+test('6. #3769: auditBrepTrimLoopInversions handles periodic seam-split pcurve loops without false positive while still catching true inversion', () => {
+  // Build a 360-degree periodic rational cylinder surface (u in [0, 1] periodic around Z, v in [0, 1] along Z in [0, 20], R = 10)
+  const R = 10;
+  const H = 20;
+  const w = Math.SQRT1_2;
+  const ringXY = [
+    [R, 0], [R, R], [0, R], [-R, R], [-R, 0], [-R, -R], [0, -R], [R, -R], [R, 0],
+  ];
+  const ringW = [1, w, 1, w, 1, w, 1, w, 1];
+  const cylSurface = {
+    kind: 'surface',
+    id: 'periodic_cyl_s',
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: ringXY.map(([x, y]) => [[x, y, 0], [x, y, H]]),
+    weights: ringW.map(wi => [wi, wi]),
+  };
+
+  // Construct exact seam-crossing CCW outer loop split at u = 0/1:
+  //   c0_0: [0.95, 0.2] -> [1.0, 0.2]
+  //   c0_1: [0.0,  0.2] -> [0.05, 0.2]  (seam jump 1.0 -> 0.0)
+  //   c_r:  [0.05, 0.2] -> [0.05, 0.5]
+  //   c2_0: [0.05, 0.5] -> [0.0,  0.5]
+  //   c2_1: [1.0,  0.5] -> [0.95, 0.5]  (seam jump 0.0 -> 1.0)
+  //   c_l:  [0.95, 0.5] -> [0.95, 0.2]
+  const segSpecs = [
+    { id: 'e0_0', a: [0.95, 0.2], b: [1.0, 0.2], va: 'v0', vb: 'v1' },
+    { id: 'e0_1', a: [0.0, 0.2], b: [0.05, 0.2], va: 'v1', vb: 'v2' },
+    { id: 'e_r', a: [0.05, 0.2], b: [0.05, 0.5], va: 'v2', vb: 'v3' },
+    { id: 'e2_0', a: [0.05, 0.5], b: [0.0, 0.5], va: 'v3', vb: 'v4' },
+    { id: 'e2_1', a: [1.0, 0.5], b: [0.95, 0.5], va: 'v4', vb: 'v5' },
+    { id: 'e_l', a: [0.95, 0.5], b: [0.95, 0.2], va: 'v5', vb: 'v0' },
+  ];
+  const vertUv = {
+    v0: [0.95, 0.2],
+    v1: [0.0, 0.2],
+    v2: [0.05, 0.2],
+    v3: [0.05, 0.5],
+    v4: [0.0, 0.5],
+    v5: [0.95, 0.5],
+  };
+  const vertices = Object.entries(vertUv).map(([id, [u, v]]) => ({
+    id,
+    point: evaluateSurface(cylSurface, u, v),
+  }));
+  const edges = segSpecs.map(s => {
+    const pA = evaluateSurface(cylSurface, s.a[0], s.a[1]);
+    const pMid = evaluateSurface(cylSurface, 0.5 * (s.a[0] + s.b[0]), 0.5 * (s.a[1] + s.b[1]));
+    const pB = evaluateSurface(cylSurface, s.b[0], s.b[1]);
+    // 2-segment polyline curve lying tightly on the cylinder (zero seam ambiguity in 3D)
+    const curve = {
+      kind: 'curve',
+      id: `${s.id}_c`,
+      degree: 1,
+      knots: [0, 0, 0.5, 1, 1],
+      controlPoints: [pA, pMid, pB],
+      weights: [1, 1, 1],
+    };
+    return { id: s.id, curve, vertices: [s.va, s.vb] };
+  });
+  const uses = segSpecs.map(s => ({
+    edge: s.id,
+    sense: 'forward',
+    pcurve: lineCurve(`${s.id}_pc`, [s.a[0], s.a[1], 0], [s.b[0], s.b[1], 0]),
+  }));
+
+  const validSheet = buildBrep({
+    source: { family: 'test', id: 'seam_split_cyl' },
+    vertices,
+    edges,
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 's0',
+        closed: false,
+        faces: [{
+          id: 'f0',
+          name: 'cyl.patch',
+          surface: cylSurface,
+          sense: 'forward',
+          loops: [{ kind: 'outer', uses }],
+        }],
+      }],
+    }],
+  });
+
+  // Valid seam-split periodic cylinder loop MUST NOT be falsely flagged as inverted!
+  assert.deepEqual(
+    auditBrepTrimLoopInversions(validSheet),
+    [],
+    'valid periodic seam-split pcurve loop must fall through to loopWindsInDomain with zero false positives',
+  );
+
+  // Flipping face.sense without reversing the loop MUST still be caught as inverted via loopWindsInDomain!
+  const invertedSheet = {
+    ...validSheet,
+    faces: validSheet.faces.map(f => ({ ...f, sense: 'reversed' })),
+  };
+  const invFindings = auditBrepTrimLoopInversions(invertedSheet);
+  assert.equal(invFindings.length, 1, 'inverted periodic seam-split loop must still be caught');
+  assert.equal(invFindings[0].faceName, 'cyl.patch');
 });

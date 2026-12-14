@@ -385,14 +385,28 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
         continue;
       }
 
-      // Curved (non-planar) NURBS / analytic face: prefer exact pcurves when every coedge carries a closed UV pcurve loop.
+      // Curved (non-planar) NURBS / analytic face: prefer exact pcurves when every coedge carries a continuous closed UV pcurve loop.
       const coedges = lp.coedges.map(cid => coedgeById.get(cid)).filter(Boolean);
       if (coedges.length === lp.coedges.length && coedges.every(co => co!.pcurve !== null)) {
+        const dom = surfaceDomain(S);
+        const uvSpan = Math.max(1, dom.u[1] - dom.u[0], dom.v[1] - dom.v[0]);
+        const uvJumpTol = 1e-3 * uvSpan;
         const uvPts: [number, number][] = [];
         let lastEndUV: [number, number] | null = null;
+        let continuousInUv = true;
         for (const co of coedges) {
           const pc = co!.pcurve!;
           const [t0, t1] = curveDomain(pc);
+          const tStart = co!.sense === 'forward' ? t0 : t1;
+          const tEnd = co!.sense === 'forward' ? t1 : t0;
+          const startUv = evaluateCurve(pc, tStart);
+          if (
+            lastEndUV !== null
+            && Math.hypot(startUv[0] - lastEndUV[0], startUv[1] - lastEndUV[1]) > uvJumpTol
+          ) {
+            continuousInUv = false;
+            break;
+          }
           const segSamples = pc.degree === 1 && pc.controlPoints.length === 2 ? 1 : 8;
           for (let k = 0; k < segSamples; k++) {
             const frac = k / segSamples;
@@ -400,16 +414,14 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
             const uv = evaluateCurve(pc, t);
             uvPts.push([uv[0], uv[1]]);
           }
-          const tEnd = co!.sense === 'forward' ? t1 : t0;
           const endUv = evaluateCurve(pc, tEnd);
           lastEndUV = [endUv[0], endUv[1]];
         }
-        const dom = surfaceDomain(S);
-        const uvSpan = Math.max(1, dom.u[1] - dom.u[0], dom.v[1] - dom.v[0]);
         const isClosedInUv =
-          uvPts.length > 0
+          continuousInUv
+          && uvPts.length > 0
           && lastEndUV !== null
-          && Math.hypot(lastEndUV[0] - uvPts[0][0], lastEndUV[1] - uvPts[0][1]) <= 1e-3 * uvSpan;
+          && Math.hypot(lastEndUV[0] - uvPts[0][0], lastEndUV[1] - uvPts[0][1]) <= uvJumpTol;
         if (isClosedInUv) {
           if (detectLoopInversion(uvPts, lp.kind, face.sense)) {
             findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
