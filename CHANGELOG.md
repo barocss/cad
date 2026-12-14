@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.19] - 2026-12-15
+
+### Highlights — Multiphysics OOM Hardening, GPU Teardown Isolation, Sketch Expression Parity & 3MF Validation (4 Issues Closed Across 4 PRs)
+- **Multiphysics OOM Loop-Count, Prandtl-Meyer Cap & Finite Domain Hardening (`@barocss/cad-cae/multiphysics`, P1 `#3932`, PR #3933)**:
+  - Bounded `harmonicCount` (`[1, 1000]`), `panelCountPerSide` (`[10, 2000]`), `integrationSteps` (`[40, 10000]`), and `sampleIntervals` (`[2, 5000]`) across `acoustic-muffler.ts`, `aero-airfoil-drag.ts`, and `pneumatic-gas-spring.ts` — eliminating `Infinity` V8 heap OOM and `NaN` silent empty returns.
+  - Capped `solvePrandtlMeyerExpansion` at `M <= 1e6` (`bracketSteps <= 40`), hardened `evaluateThetaBetaM` against hypersonic overflow and near-sonic bracket inversions in `aerospace-supersonic-oblique-shock.ts`, and enforced finite/domain `RangeError` guards on all scalars, enums, NACA 4-digit profiles, and `evalFrequenciesHz`.
+- **WebGPU `ViewerRenderTarget` / `PathTraceSession` Teardown Isolation (`@barocss/gpu`, `#3928`, PR #3931)**:
+  - Isolated `RenderTarget` and `PathTraceSession` teardown and readback `unmap()`/`destroy()` across `Viewer.dispose()` and GPU device loss so partial disposal failures never leak sibling GPU buffers or textures.
+- **Sketch Graph Expression & Domain Validation Parity (`@barocss/cad-model`, `#3927`, PR #3930)**:
+  - Enforced expression and domain validation parity in `sketchGraphOps` (`add_constraint` / `set_dimension`) with prototype-safe `BUILTIN_FUNCTIONS` lookups.
+- **3MF Resource & Additive Printability Option Validation (`@barocss/plugin-lattice-3mf`, `#3926`, PR #3929)**:
+  - Guarded 3MF resource IDs, `decimals`, `materialIndex`, and AM printability/support options upfront against invalid and non-finite inputs.
+
 ## [0.5.18] - 2026-12-15
 
 ### Highlights — WebGPU Compute Accel, Three.js Bridge, V-Carve & Structural Frame Hardware Hardening (5 Issues Closed Across 5 PRs)
