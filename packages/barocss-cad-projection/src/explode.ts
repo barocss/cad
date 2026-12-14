@@ -87,17 +87,43 @@ function translatePositions(positions: ArrayLike<number>, offset: Vec3): Float64
   return out;
 }
 
+function validateExplodeOptions(options: Pick<ExplodeOptions, 'explodeFactor' | 'center' | 'coincidentStep'>): {
+  readonly factor: number;
+  readonly coincidentStep: number;
+  readonly explicitCenter: [number, number, number] | null;
+} {
+  const factor = options.explodeFactor ?? 0.5;
+  if (!Number.isFinite(factor) || factor < 0) {
+    throw new RangeError('explodeFactor must be finite and non-negative.');
+  }
+  const coincidentStep = options.coincidentStep ?? 10;
+  if (!Number.isFinite(coincidentStep) || coincidentStep < 0) {
+    throw new RangeError('coincidentStep must be finite and non-negative.');
+  }
+  let explicitCenter: [number, number, number] | null = null;
+  if (options.center !== undefined) {
+    if (
+      !Array.isArray(options.center)
+      || options.center.length !== 3
+      || !Number.isFinite(options.center[0])
+      || !Number.isFinite(options.center[1])
+      || !Number.isFinite(options.center[2])
+    ) {
+      throw new RangeError('explode center must be a finite 3D vector.');
+    }
+    explicitCenter = [options.center[0], options.center[1], options.center[2]];
+  }
+  return { factor, coincidentStep, explicitCenter };
+}
+
 function computeRadialOffsets(
   centroids: readonly (readonly [number, number, number])[],
   options: ExplodeOptions,
 ): { offsets: Vec3[]; center: [number, number, number] } {
-  const factor = options.explodeFactor ?? 0.5;
-  if (!Number.isFinite(factor) || factor < 0) throw new Error('explodeFactor must be finite and non-negative.');
-  const coincidentStep = options.coincidentStep ?? 10;
+  const { factor, coincidentStep, explicitCenter } = validateExplodeOptions(options);
 
-  const center: [number, number, number] = options.center
-    ? [options.center[0], options.center[1], options.center[2]]
-    : [
+  const center: [number, number, number] = explicitCenter
+    ?? [
       centroids.reduce((s, c) => s + c[0], 0) / centroids.length,
       centroids.reduce((s, c) => s + c[1], 0) / centroids.length,
       centroids.reduce((s, c) => s + c[2], 0) / centroids.length,
@@ -111,7 +137,9 @@ function computeRadialOffsets(
   const offsets: Vec3[] = centroids.map((c, i) => {
     if (options.offsets) {
       const o = options.offsets[i];
-      if (!o || o.length !== 3 || !o.every(Number.isFinite)) throw new Error('Explode offsets must be finite 3D vectors.');
+      if (!Array.isArray(o) || o.length !== 3 || !Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2])) {
+        throw new RangeError('Explode offsets must be finite 3D vectors.');
+      }
       return [o[0], o[1], o[2]];
     }
     const dx = c[0] - center[0];
@@ -132,6 +160,7 @@ function computeRadialOffsets(
  * outward from the assembly centroid.
  */
 export function explodeBreps(breps: readonly Brep[], options: ExplodeOptions = {}): ExplodedBrepsResult {
+  validateExplodeOptions(options);
   if (!breps.length) return { breps: [], offsets: [], center: [0, 0, 0] };
   const centroids = breps.map(brepCentroid);
   const { offsets, center } = computeRadialOffsets(centroids, options);
@@ -149,6 +178,7 @@ export function explodeProjectionItems(
   items: readonly ProjectionItem[],
   options: Omit<ExplodeOptions, 'offsets'> & { readonly itemOffsets?: Readonly<Record<string, Vec3>> } = {},
 ): ProjectionItem[] {
+  validateExplodeOptions(options);
   const activeIndices: number[] = [];
   const centroids: [number, number, number][] = [];
   items.forEach((item, idx) => {

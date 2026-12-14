@@ -85,19 +85,19 @@ export function analyzeBoltedPryingAisc(
   } = input;
 
   if (
-    tuKn < 0 ||
-    bCapKn <= 0 ||
-    tf <= 0 ||
-    fu <= 0 ||
-    p <= dHole ||
-    db <= 0 ||
+    !Number.isFinite(tuKn) || tuKn < 0 ||
+    !Number.isFinite(bCapKn) || bCapKn <= 0 ||
+    !Number.isFinite(tf) || tf <= 0 ||
+    !Number.isFinite(fu) || fu <= 0 ||
+    !Number.isFinite(p) || !Number.isFinite(dHole) || p <= dHole ||
+    !Number.isFinite(db) || db <= 0 ||
     dHole <= 0 ||
-    b <= db / 2 ||
-    a <= 0 ||
-    phi <= 0 ||
+    !Number.isFinite(b) || b <= db / 2 ||
+    !Number.isFinite(a) || a <= 0 ||
+    !Number.isFinite(phi) || phi <= 0 ||
     phi > 1
   ) {
-    throw new Error('Bolt capacities, flange geometry, hole size, and lever arms must be valid');
+    throw new RangeError('Bolt capacities, flange geometry, hole size, and lever arms must be valid finite numbers');
   }
 
   const effectiveEdgeDistanceAMm = Math.min(a, 1.25 * b);
