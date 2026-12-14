@@ -229,3 +229,145 @@ test('Top-14 #13: 10,000-instance frustum culling benchmark executes cleanly und
   const budgetMs = process.env.CI ? 250 : 50;
   assert.ok(bench.cpuMs < budgetMs, `Expected 10k frustum cull < ${budgetMs} ms, got ${bench.cpuMs} ms`);
 });
+
+test('#3920 extractFrustumPlanesFromViewProj guards Infinity/NaN matrices without emitting NaN planes', () => {
+  // Degenerate perspective matrix with Infinity (e.g. near === far) and NaN entries
+  const degenerate = new Float32Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, Number.POSITIVE_INFINITY, -1,
+    0, 0, Number.NEGATIVE_INFINITY, 0,
+  ]);
+  const planes = extractFrustumPlanesFromViewProj(degenerate);
+  assert.equal(planes.length, 24);
+  for (let i = 0; i < planes.length; i++) {
+    assert.ok(Number.isFinite(planes[i]), `plane float ${i} must be finite, got ${planes[i]}`);
+  }
+
+  const nanMat = new Array(16).fill(Number.NaN);
+  const nanPlanes = extractFrustumPlanesFromViewProj(nanMat);
+  for (let i = 0; i < nanPlanes.length; i++) {
+    assert.equal(nanPlanes[i], 0, `NaN matrix must yield finite zero plane entry at ${i}`);
+  }
+});
+
+test('#3920 packInstanceAabbs & cullInstanceAabbsCpu handle non-finite and inverted AABBs/planes safely', () => {
+  const ortho = new Float32Array([
+    1 / 100, 0, 0, 0,
+    0, 1 / 100, 0, 0,
+    0, 0, 1 / 200, 0,
+    0, 0, 0, 1,
+  ]);
+  const planes = extractFrustumPlanesFromViewProj(ortho);
+
+  // Non-finite AABB coordinates or instanceId are rejected by packInstanceAabbs.
+  for (const bad of [
+    [{ min: [Number.NaN, 0, 10], max: [10, 10, 20] }],
+    [{ min: [0, 0, 10], max: [Number.POSITIVE_INFINITY, 10, 20] }],
+    [{ min: [0, 0, 10], max: [10, 10, 20], instanceId: Number.NaN }],
+  ]) {
+    assert.throws(() => packInstanceAabbs(bad), RangeError);
+  }
+
+  // Inverted AABB (min > max) inside frustum is normalized by packInstanceAabbs and stays visible.
+  const packedInverted = packInstanceAabbs([
+    { min: [10, 10, 30], max: [-10, -10, 10], instanceId: 7 },
+    { min: [140, 20, 70], max: [120, 0, 50], instanceId: 8 },
+  ]);
+  assert.equal(packedInverted[0], -10);
+  assert.equal(packedInverted[4], 10);
+  const invRes = cullInstanceAabbsCpu(packedInverted, planes);
+  assert.deepEqual(Array.from(invRes.visibilityMask), [1, 0]);
+
+  // Raw Float32Array with NaN/Infinity AABB coords must be culled (0, NEVER 1),
+  // and raw inverted AABB inside frustum must still be visible (1).
+  const rawPacked = new Float32Array([
+    Number.NaN, 0, 10, 0, 10, 10, 20, 0,                 // NaN minX -> culled (0)
+    0, 0, 10, 0, Number.POSITIVE_INFINITY, 10, 20, 1,    // Inf maxX -> culled (0)
+    10, 10, 30, 0, -10, -10, 10, 2,                      // raw inverted inside -> visible (1)
+  ]);
+  const rawRes = cullInstanceAabbsCpu(rawPacked, planes);
+  assert.deepEqual(Array.from(rawRes.visibilityMask), [0, 0, 1]);
+  assert.equal(rawRes.visibleCount, 1);
+
+  // Frustum planes containing NaN must cull all instances (0, NEVER 1).
+  const corruptedPlanes = new Float32Array(planes);
+  corruptedPlanes[3] = Number.NaN;
+  const corruptRes = cullInstanceAabbsCpu(packedInverted, corruptedPlanes);
+  assert.equal(corruptRes.visibleCount, 0);
+  assert.deepEqual(Array.from(corruptRes.visibilityMask), [0, 0]);
+});
+
+test('#3920 bicubic patch packing & tessellation reject non-finite control points and avoid normal overflow NaN', async () => {
+  const pts = [];
+  for (let j = 0; j < 4; j++) {
+    for (let i = 0; i < 4; i++) {
+      pts.push([i * 10, j * 10, 0]);
+    }
+  }
+  const nanPts = pts.map((p, idx) => (idx === 5 ? [Number.NaN, p[1], p[2]] : p));
+  const infPts = pts.map((p, idx) => (idx === 9 ? [p[0], Number.POSITIVE_INFINITY, p[2]] : p));
+  assert.throws(() => packBicubicControlPoints(nanPts), RangeError);
+  assert.throws(() => packBicubicControlPoints(infPts), RangeError);
+
+  const rawBad = new Float32Array(64);
+  rawBad[4] = Number.NaN;
+  assert.throws(() => tessellateBicubicPatchCpu(rawBad, 2, 2), RangeError);
+  await assert.rejects(() => tessellateBicubicPatchWebGpu(rawBad, 2, 2, null), RangeError);
+
+  // Huge finite coordinates (~1e20) where unscaled du x dv overflows Float32 -> tangent scaling preserves exact [0, 0, 1] normal.
+  const hugePts = [];
+  for (let j = 0; j < 4; j++) {
+    for (let i = 0; i < 4; i++) {
+      hugePts.push([i * 1e20, j * 1e20, 0]);
+    }
+  }
+  const hugePacked = packBicubicControlPoints(hugePts);
+  const hugeMesh = tessellateBicubicPatchCpu(hugePacked, 2, 2);
+  for (let i = 0; i < hugeMesh.normals.length; i += 3) {
+    assert.ok(Number.isFinite(hugeMesh.normals[i]));
+    assert.ok(Number.isFinite(hugeMesh.normals[i + 1]));
+    assert.ok(Number.isFinite(hugeMesh.normals[i + 2]));
+    assert.ok(Math.abs(hugeMesh.normals[i + 2] - 1) < 1e-5, `expected exact +Z normal, got ${hugeMesh.normals[i + 2]}`);
+  }
+});
+
+test('#3920 validateComputeWgslSource strips line, block, and nested WGSL comments and detects unclosed block comments', () => {
+  const commentedShader = `
+// interval [0, 1) and unmatched { or ( in line comment
+/* block comment with ( { [ and /* nested comment ) } */ still comment ( */
+@group(0) @binding(0) var<storage, read_write> outBuf: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  // trailing ) comment
+  outBuf[gid.x] = gid.x;
+}
+`;
+  const report = validateComputeWgslSource(commentedShader);
+  assert.equal(report.ok, true, `Valid commented WGSL should pass, got: ${report.issues.join('; ')}`);
+  assert.deepEqual(report.entryPoints, ['main']);
+  assert.deepEqual(report.workgroupSizes, ['64']);
+
+  // Unclosed block comment must fail validation.
+  const unclosed = `/* unclosed comment\n${FRUSTUM_CULL_AABB_WGSL}`;
+  const unclosedReport = validateComputeWgslSource(unclosed);
+  assert.equal(unclosedReport.ok, false);
+  assert.ok(unclosedReport.issues.some((s) => /Unclosed block comment/.test(s)));
+
+  // Commented-out @compute entry point must NOT pass.
+  const onlyCommented = `
+// @group(0) @binding(0) var<storage, read_write> x: array<u32>;
+// @compute @workgroup_size(64) fn fake() {}
+fn helper() {}
+`;
+  assert.equal(validateComputeWgslSource(onlyCommented).ok, false);
+});
+
+test('#3920 benchmarkFrustumCulling10k rejects invalid instanceCount with RangeError', () => {
+  for (const badCount of [0, -1, 10.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2_000_000]) {
+    assert.throws(() => benchmarkFrustumCulling10k(badCount), RangeError);
+  }
+  const small = benchmarkFrustumCulling10k(64);
+  assert.equal(small.instanceCount, 64);
+  assert.equal(small.visibleCount + small.culledCount, 64);
+});
