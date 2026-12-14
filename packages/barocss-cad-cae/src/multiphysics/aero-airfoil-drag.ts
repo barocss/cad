@@ -49,26 +49,43 @@ function parseNaca4Params(spec: {
   readonly maxCamberPosFraction?: number;
   readonly thicknessRatio?: number;
 }): { code: string; m: number; p: number; t: number } {
+  let code: string;
+  let m: number;
+  let p: number;
+  let t: number;
+
   if (spec.code !== undefined) {
     const clean = spec.code.trim();
     if (!/^\d{4}$/.test(clean)) {
       throw new Error(`Invalid NACA 4-digit airfoil code "${spec.code}". Expected 4 digits like "2412" or "0012".`);
     }
-    const m = Number(clean[0]) / 100;
-    const p = Number(clean[1]) / 10;
-    const t = Number(clean.slice(2)) / 100;
-    return { code: clean, m, p, t };
+    code = clean;
+    m = Number(clean[0]) / 100;
+    p = Number(clean[1]) / 10;
+    t = Number(clean.slice(2)) / 100;
+  } else {
+    m = spec.maxCamberFraction ?? 0;
+    p = spec.maxCamberPosFraction ?? (m > 0 ? 0.4 : 0);
+    t = spec.thicknessRatio ?? 0.12;
+    const d1 = Math.round(m * 100);
+    const d2 = Math.round(p * 10);
+    const d34 = String(Math.round(t * 100)).padStart(2, '0');
+    code = `${d1}${d2}${d34}`;
   }
-  const m = spec.maxCamberFraction ?? 0;
-  const p = spec.maxCamberPosFraction ?? (m > 0 ? 0.4 : 0);
-  const t = spec.thicknessRatio ?? 0.12;
-  if (m < 0 || m > 0.15 || p < 0 || p >= 1 || !(t > 0 && t <= 0.4)) {
-    throw new Error('NACA 4-digit parameters require m in [0, 0.15], p in [0, 1), and t in (0, 0.4].');
+
+  // Enforce identical physical & finite domain validation for both spec.code and explicit params (#3820):
+  // t in (0, 0.4], m in [0, 0.1], p in [0, 1), and cambered sections (m > 0) require p in (0, 1).
+  if (
+    !Number.isFinite(m) || m < 0 || m > 0.1
+    || !Number.isFinite(p) || p < 0 || p >= 1
+    || (m > 0 && !(p > 0 && p < 1))
+    || !Number.isFinite(t) || !(t > 0 && t <= 0.4)
+  ) {
+    throw new Error(
+      `Invalid NACA 4-digit parameters (code="${code}", m=${m}, p=${p}, t=${t}): requires finite m in [0, 0.1], t in (0, 0.4], and m === 0 or p in (0, 1).`,
+    );
   }
-  const d1 = Math.round(m * 100);
-  const d2 = Math.round(p * 10);
-  const d34 = String(Math.round(t * 100)).padStart(2, '0');
-  return { code: `${d1}${d2}${d34}`, m, p, t };
+  return { code, m, p, t };
 }
 
 function camberSlopeAt(xFrac: number, m: number, p: number): number {
@@ -110,9 +127,11 @@ function computeGlauertThinAirfoil(m: number, p: number): { alphaL0Deg: number; 
 export function generateNaca4Airfoil(spec: Naca4AirfoilSpec): Naca4AirfoilResult {
   const { code, m, p, t } = parseNaca4Params(spec);
   const chord = spec.chordMM ?? 100;
-  const nPanels = Math.max(10, Math.floor(spec.panelCountPerSide ?? 40));
+  const rawPanels = spec.panelCountPerSide ?? 40;
+  if (!Number.isFinite(rawPanels)) throw new Error('panelCountPerSide must be a finite number.');
+  const nPanels = Math.max(10, Math.floor(rawPanels));
   const closedTE = spec.closedTrailingEdge ?? true;
-  if (!(chord > 0)) throw new Error('chordMM must be positive.');
+  if (!Number.isFinite(chord) || !(chord > 0)) throw new Error('chordMM must be a positive finite number.');
 
   const a4 = closedTE ? -0.1036 : -0.1015;
   const upperSurface: [number, number][] = [];
@@ -261,8 +280,16 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
   const e = spec.oswaldEfficiencyE ?? 0.85;
   const bl = spec.boundaryLayerRegime ?? 'turbulent';
 
-  if (!(b > 0) || !(c > 0) || !(V > 0) || !(rho > 0) || !(mu > 0) || !(e > 0.3 && e <= 1.0)) {
-    throw new Error('FiniteWingAeroSpec requires positive span, chord, airspeed, fluid properties, and e in (0.3, 1].');
+  if (
+    !Number.isFinite(b) || !(b > 0)
+    || !Number.isFinite(c) || !(c > 0)
+    || !Number.isFinite(V) || !(V > 0)
+    || !Number.isFinite(rho) || !(rho > 0)
+    || !Number.isFinite(mu) || !(mu > 0)
+    || !Number.isFinite(e) || !(e > 0.3 && e <= 1.0)
+    || !Number.isFinite(spec.angleOfAttackDeg)
+  ) {
+    throw new Error('FiniteWingAeroSpec requires positive finite span, chord, airspeed, fluid properties, finite angleOfAttackDeg, and e in (0.3, 1].');
   }
 
   const S = b * c;
