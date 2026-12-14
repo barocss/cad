@@ -28,7 +28,7 @@ export type LoftMultiGuideCurve =
       readonly kind: 'cubic-bezier';
       readonly controlPoints: readonly (readonly [number, number, number])[];
     }
-  | LoftNurbsGuideInput;
+  | (LoftNurbsGuideInput & { readonly weights?: readonly number[] });
 
 const COORD_LIMIT = ExtrudedProfileLimits.coordinateMM;
 const PERIODIC_U_SAMPLES = 36;
@@ -95,13 +95,27 @@ function guideToCurve(value: unknown, index: number): Curve {
     if (!Array.isArray(knots) || knots.length !== pts.length + p + 1 || !knots.every(x => typeof x === 'number' && Number.isFinite(x))) {
       return fail(`guide ${index + 1} needs ${pts.length + p + 1} finite knots`);
     }
+    let weights: number[];
+    if (g.weights !== undefined) {
+      const rawW = g.weights;
+      if (
+        !Array.isArray(rawW)
+        || rawW.length !== pts.length
+        || !rawW.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+      ) {
+        return fail(`guide ${index + 1} weights must be ${pts.length} finite positive numbers`);
+      }
+      weights = [...(rawW as number[])];
+    } else {
+      weights = new Array<number>(pts.length).fill(1);
+    }
     const c: Curve = {
       kind: 'curve',
       id: `rail_${index}`,
       degree: p,
       knots: [...(knots as number[])],
       controlPoints: pts.map(pt => [pt[0], pt[1], pt[2]] as Point),
-      weights: new Array<number>(pts.length).fill(1),
+      weights,
     };
     try { validateCurve(c); } catch (e) { return fail(`guide ${index + 1} invalid curve: ${(e as Error).message}`); }
     return c;
@@ -551,33 +565,95 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
     evalAt: (u: number) => s.evalAt(u + phaseShifts[m]),
   }));
 
-  // Locate exact rail station u_r on section 0 and verify rail passes through all sections.
+  // Locate exact rail stations u_r(m) on EVERY section m = 0..M-1 and verify rails pass through all sections (#3675).
   const K = guideCurves.length;
-  const railU: number[] = [];
+  const M = samplers.length;
+  const railGapTol = Math.max(0.05, 2e-3 * totalHeight);
+  const railUBySection: number[][] = Array.from({ length: M }, () => new Array<number>(K).fill(0));
   for (let r = 0; r < K; r++) {
-    const p0 = evalGuideAtZ(guideCurves[r], zMin);
-    const hit0 = closestUOnSection(samplers[0], p0);
-    if (hit0.dist > Math.max(0.05, 2e-3 * totalHeight)) {
-      return fail(`guide ${r + 1} start point does not lie on section 0 (gap=${hit0.dist.toFixed(4)} mm)`);
-    }
-    for (let m = 1; m < samplers.length; m++) {
+    for (let m = 0; m < M; m++) {
       const pm = evalGuideAtZ(guideCurves[r], heights[m]);
       const hitM = closestUOnSection(samplers[m], pm);
-      if (hitM.dist > Math.max(0.05, 2e-3 * totalHeight)) {
-        return fail(`guide ${r + 1} does not pass through section ${m} (gap=${hitM.dist.toFixed(4)} mm)`);
+      if (hitM.dist > railGapTol) {
+        const label = m === 0 ? 'start point does not lie on section 0' : `does not pass through section ${m}`;
+        return fail(`guide ${r + 1} ${label} (gap=${hitM.dist.toFixed(4)} mm)`);
       }
-    }
-    railU.push(hit0.u);
-  }
-  for (let i = 0; i < K; i++) {
-    for (let j = i + 1; j < K; j++) {
-      const diff = Math.abs(railU[i] - railU[j]);
-      const circDist = Math.min(diff, 1 - diff);
-      if (circDist < 1e-3) {
-        return fail(`guides ${i + 1} and ${j + 1} meet section 0 at the same perimeter station`);
-      }
+      railUBySection[m][r] = hitM.u;
     }
   }
+  const railU: number[] = railUBySection[0];
+  for (let m = 0; m < M; m++) {
+    for (let i = 0; i < K; i++) {
+      for (let j = i + 1; j < K; j++) {
+        const diff = Math.abs(railUBySection[m][i] - railUBySection[m][j]);
+        const circDist = Math.min(diff, 1 - diff);
+        if (circDist < 1e-3) {
+          return fail(`guides ${i + 1} and ${j + 1} meet section ${m} at the same perimeter station`);
+        }
+      }
+    }
+  }
+
+  // Piecewise-monotone circular section reparameterization (#3675): align every section m >= 1 so
+  // alignedSamplers[m].evalAt(railU[r]) === samplers[m].evalAt(railUBySection[m][r]), guaranteeing
+  // zero rail residual Δ_r(v_m) = 0 at EVERY section even under twist or dissimilar profiles.
+  const isSamplerCcw = (sampler: ClosedSectionSampler): boolean => {
+    const N = 64;
+    const p0 = sampler.evalAt(0);
+    let area2 = 0;
+    let prev = p0;
+    for (let i = 1; i <= N; i++) {
+      const cur = i === N ? p0 : sampler.evalAt(i / N);
+      area2 += (prev[0] - p0[0]) * (cur[1] - p0[1]) - (prev[1] - p0[1]) * (cur[0] - p0[0]);
+      prev = cur;
+    }
+    return area2 >= 0;
+  };
+  const sec0Ccw = isSamplerCcw(samplers[0]);
+  const railOrder = Array.from({ length: K }, (_, r) => r).sort((a, b) => railU[a] - railU[b]);
+  const srcStations = railOrder.map(r => railU[r]);
+  const srcKnots = [...srcStations, srcStations[0] + 1];
+  const alignedSamplers: ClosedSectionSampler[] = samplers.map((sampler, m) => {
+    if (m === 0) return sampler;
+    const sameWinding = isSamplerCcw(sampler) === sec0Ccw;
+    const dstRaw = railOrder.map(r => railUBySection[m][r]);
+    // Unwrap cyclic steps according to section winding to verify non-crossing guide order.
+    const fwd: number[] = [dstRaw[0]];
+    for (let k = 1; k < K; k++) {
+      const step = (((dstRaw[k] - dstRaw[k - 1]) % 1) + 1) % 1;
+      fwd.push(fwd[k - 1] + step);
+    }
+    const rev: number[] = [dstRaw[0]];
+    for (let k = 1; k < K; k++) {
+      const step = (((dstRaw[k - 1] - dstRaw[k]) % 1) + 1) % 1;
+      rev.push(rev[k - 1] - step);
+    }
+    const fwdOk = sameWinding && fwd[K - 1] - fwd[0] < 1 - 1e-4;
+    const revOk = !sameWinding && rev[0] - rev[K - 1] < 1 - 1e-4;
+    if (!fwdOk && !revOk) {
+      return fail(`guides cross or invert cyclic order between section 0 and section ${m}`);
+    }
+    const dstKnots = fwdOk ? [...fwd, fwd[0] + 1] : [...rev, rev[0] - 1];
+    const baseSrc = srcKnots[0];
+    return {
+      z: sampler.z,
+      evalAt(u: number): Point {
+        const w = ((u % 1) + 1) % 1;
+        const uw = w < baseSrc ? w + 1 : w;
+        let seg = K - 1;
+        for (let k = 0; k < K; k++) {
+          if (uw <= srcKnots[k + 1] || k === K - 1) {
+            seg = k;
+            break;
+          }
+        }
+        const spanU = srcKnots[seg + 1] - srcKnots[seg];
+        const f = spanU > 1e-12 ? (uw - srcKnots[seg]) / spanU : 0;
+        const mappedU = dstKnots[seg] + f * (dstKnots[seg + 1] - dstKnots[seg]);
+        return sampler.evalAt(mappedU);
+      },
+    };
+  });
 
   // Build C^∞ periodic cardinal basis Φ_r(u) = M^{-1} * [κ(u - u_0), ..., κ(u - u_{K-1})].
   const alpha = Math.max(2.0, 0.5 * K);
@@ -605,12 +681,14 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
     return w;
   };
 
-  // Baseline smooth loft evaluator L(u, v) interpolating across all M sections.
+  // Precompute V-direction baseline curves ONCE per u_i (Nu) and railU[r] (K) outside the v-loop (#3675).
   const sectionVParams = heights.map(z => (z - zMin) / totalHeight);
-  const evalBaseLoft = (u: number, v: number): Point => {
-    const secPts = samplers.map(s => s.evalAt(u));
+  const buildBaseVColumn = (u: number): ((v: number) => Point) => {
+    const secPts = alignedSamplers.map(s => s.evalAt(u));
     if (secPts.length === 2) {
-      return add(scale(secPts[0], 1 - v), scale(secPts[1], v));
+      const p0 = secPts[0];
+      const p1 = secPts[1];
+      return (v: number): Point => add(scale(p0, 1 - v), scale(p1, v));
     }
     const fitted = fitClampedCubic(secPts, sectionVParams);
     const crv: Curve = {
@@ -621,21 +699,40 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       controlPoints: fitted.poles,
       weights: new Array<number>(fitted.poles.length).fill(1),
     };
-    return evaluateCurve(crv, v);
+    return (v: number): Point => evaluateCurve(crv, v);
   };
 
   // Sample Gordon-blended single-wall surface grid P[j][i] over v_j in [0, 1] and periodic u_i in [0, 1).
   const Nu = PERIODIC_U_SAMPLES;
-  const Nv = Math.max(9, 4 * samplers.length + 1);
-  const vParams = Array.from({ length: Nv }, (_, j) => j / (Nv - 1));
+  const baseNv = Math.max(9, 4 * alignedSamplers.length + 1);
+  const vParams = Array.from({ length: baseNv }, (_, j) => j / (baseNv - 1));
+  // Ensure every intermediate section height v_m is represented cleanly in vParams.
+  for (let m = 1; m < sectionVParams.length - 1; m++) {
+    const vm = sectionVParams[m];
+    let nearestIdx = -1;
+    let nearestDiff = Infinity;
+    for (let j = 1; j < vParams.length - 1; j++) {
+      const d = Math.abs(vParams[j] - vm);
+      if (d < nearestDiff) { nearestDiff = d; nearestIdx = j; }
+    }
+    if (nearestDiff < 0.02 && nearestIdx > 0) {
+      vParams[nearestIdx] = vm;
+    } else {
+      vParams.push(vm);
+    }
+  }
+  vParams.sort((a, b) => a - b);
+  const Nv = vParams.length;
   const uWeights = Array.from({ length: Nu }, (_, i) => cardinalWeights(i / Nu));
+  const baseEvalU: readonly ((v: number) => Point)[] = Array.from({ length: Nu }, (_, i) => buildBaseVColumn(i / Nu));
+  const baseEvalRail: readonly ((v: number) => Point)[] = railU.map(ur => buildBaseVColumn(ur));
 
   // Precompute per-v rail residuals Δ_r(v_j) = G_r(z_j) - L(u_r, v_j) (strictly horizontal in XY at z = z_j).
   const railDeltasByV: Point[][] = vParams.map(v => {
     const zv = zMin + v * totalHeight;
     return guideCurves.map((gc, r) => {
       const pRail = evalGuideAtZ(gc, zv);
-      const pBase = evalBaseLoft(railU[r], v);
+      const pBase = baseEvalRail[r](v);
       return [pRail[0] - pBase[0], pRail[1] - pBase[1], 0] as Point;
     });
   });
@@ -643,13 +740,14 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
   // Step 1: Fit exact periodic C² clamped cubic ring at each height station v_j.
   let knotsU: number[] = [];
   const uPolesByV: Point[][] = [];
+  let bottomRingPts: Point[] = [];
   for (let j = 0; j < Nv; j++) {
     const v = vParams[j];
     const zv = zMin + v * totalHeight;
     const deltas = railDeltasByV[j];
     const ringPts: Point[] = [];
     for (let i = 0; i < Nu; i++) {
-      const base = evalBaseLoft(i / Nu, v);
+      const base = baseEvalU[i](v);
       const w = uWeights[i];
       let dx = 0, dy = 0;
       for (let r = 0; r < K; r++) {
@@ -658,6 +756,7 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       }
       ringPts.push([base[0] + dx, base[1] + dy, zv]);
     }
+    if (j === 0) bottomRingPts = ringPts;
     const fittedU = fitPeriodicClampedCubic(ringPts);
     knotsU = fittedU.knots;
     uPolesByV.push(fittedU.poles);
@@ -759,11 +858,14 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
     return { kind: 'curve', id, degree: 3, knots: revKnots, controlPoints: [...poles].reverse().map(mapPt), weights: new Array<number>(poles.length).fill(1) };
   };
 
-  // Check whether bottom ring is CCW in XY (signed area > 0); ensure outward face senses.
+  // Check whether bottom ring is CCW in XY (p0-anchored shoelace over full closed ringPts, #3675).
   let areaTwice = 0;
-  for (let i = 0; i < Nu; i++) {
-    const a = uPolesByV[0][i], b = uPolesByV[0][(i + 1) % Nu];
-    areaTwice += a[0] * b[1] - a[1] * b[0];
+  const rx0 = bottomRingPts[0][0];
+  const ry0 = bottomRingPts[0][1];
+  for (let i = 0; i < bottomRingPts.length; i++) {
+    const a = bottomRingPts[i];
+    const b = bottomRingPts[(i + 1) % bottomRingPts.length];
+    areaTwice += (a[0] - rx0) * (b[1] - ry0) - (a[1] - ry0) * (b[0] - rx0);
   }
   const ccw = areaTwice >= 0;
 
