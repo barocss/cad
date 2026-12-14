@@ -86,6 +86,7 @@ export {
   validateSurface,
 } from '../core/math.js';
 export { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+export { weldPoints27 } from '../core/spatial-vertex-welder.js';
 export type { SideTags } from '../document/side-names.js';
 export { draftedExtrusion } from '../features/drafted-extrusion.js';
 export { draftCircularWallIfAdmitted } from '../features/bored-cap-offset.js';
@@ -128,6 +129,8 @@ export {
 } from '../features/thread-solid.js';
 export type { DxfDocument, DxfEntity, DxfLayer } from '../io/dxf-writer.js';
 export { isMeshBrepError } from '../mesh/mesh-brep.js';
+export { splitSoup } from '../mesh/facet-split.js';
+export { compactPointPositions } from '../mesh/point-cloud-spatial.js';
 export { rayHit, triangleBvh, type TriangleBvh } from '../mesh/triangle-bvh.js';
 export { booleanTolerancesMM, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 export { resolveCadPartDim } from './part-dim.js';

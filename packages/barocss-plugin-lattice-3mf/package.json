@@ -1,0 +1,87 @@
+{
+  "name": "@barocss/plugin-lattice-3mf",
+  "version": "0.5.11",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Official BaroCSS CAD SPI v3 plugin for TPMS cellular lattices, additive manufacturing DFM & 3MF packaging, voxel field / marching tetrahedra, and exact mesh clearance",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-plugin-lattice-3mf"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-plugin-lattice-3mf#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./tpms": {
+      "types": "./src/tpms-lattice-3mf.ts",
+      "import": "./src/tpms-lattice-3mf.ts"
+    },
+    "./voxel": {
+      "types": "./src/voxel-field.ts",
+      "import": "./src/voxel-field.ts"
+    },
+    "./clearance": {
+      "types": "./src/mesh-clearance.ts",
+      "import": "./src/mesh-clearance.ts"
+    },
+    "./plugin": {
+      "types": "./src/plugin.ts",
+      "import": "./src/plugin.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./tpms": {
+        "types": "./dist/tpms-lattice-3mf.d.ts",
+        "import": "./dist/tpms-lattice-3mf.js"
+      },
+      "./voxel": {
+        "types": "./dist/voxel-field.d.ts",
+        "import": "./dist/voxel-field.js"
+      },
+      "./clearance": {
+        "types": "./dist/mesh-clearance.d.ts",
+        "import": "./dist/mesh-clearance.js"
+      },
+      "./plugin": {
+        "types": "./dist/plugin.d.ts",
+        "import": "./dist/plugin.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-plugin-lattice-3mf.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

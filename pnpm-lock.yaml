@@ -253,6 +253,32 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
 
+  packages/barocss-plugin-convergent-mesh:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
+  packages/barocss-plugin-lattice-3mf:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/barocss-plugin-mold-plastics:
     dependencies:
       '@barocss/cad':
@@ -267,6 +293,19 @@ importers:
         version: 5.9.2
 
   packages/barocss-plugin-plm-streaming:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
+  packages/barocss-plugin-vcarve-text:
     dependencies:
       '@barocss/cad':
         specifier: workspace:*

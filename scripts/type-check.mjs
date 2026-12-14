@@ -58,6 +58,9 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-ai-diff', dir: 'packages/barocss-plugin-ai-diff', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-mold-plastics', dir: 'packages/barocss-plugin-mold-plastics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-convergent-mesh', dir: 'packages/barocss-plugin-convergent-mesh', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-lattice-3mf', dir: 'packages/barocss-plugin-lattice-3mf', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-vcarve-text', dir: 'packages/barocss-plugin-vcarve-text', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
 ]);
 
 /**
