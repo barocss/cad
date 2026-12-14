@@ -108,6 +108,19 @@ function boxOverlapArea(
   return du > 1e-6 && dv > 1e-6 ? du * dv : 0;
 }
 
+function validateBendRules(
+  rules: { readonly kFactor: number } | { readonly bendTable: BendTable },
+  fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
+): void {
+  if ('kFactor' in rules) {
+    if (!Number.isFinite(rules.kFactor) || rules.kFactor < 0 || rules.kFactor > 1) {
+      const msg = `[INVALID_K_FACTOR] kFactor (${rules.kFactor}) must be finite and in [0, 1]`;
+      if (fail) fail('PARAMETER', msg);
+      throw new RangeError(msg);
+    }
+  }
+}
+
 function resolveBendRule(
   rules: { readonly kFactor: number } | { readonly bendTable: BendTable },
   thickness: number,
@@ -115,6 +128,7 @@ function resolveBendRule(
   angleRad: number,
   fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
 ): { readonly kFactor: number; readonly table?: BendTableUse } {
+  validateBendRules(rules, fail);
   if ('kFactor' in rules) {
     return { kFactor: rules.kFactor };
   }
@@ -139,6 +153,7 @@ export function recognizeSheetBends(
   rules: { readonly kFactor: number } | { readonly bendTable: BendTable },
   fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
 ): readonly SheetBendReport[] {
+  validateBendRules(rules, fail);
   if (!Number.isFinite(thickness) || !(thickness > 0)) return [];
 
   const loopById = new Map(brep.loops.map(l => [l.id, l]));
@@ -252,7 +267,7 @@ export function recognizeSheetBends(
   matchedPairs.sort((a, b) => (a.inner.face.name ?? a.inner.face.id).localeCompare(b.inner.face.name ?? b.inner.face.id));
 
   const measureBendAngleRad = (cyl: CylInfo): number => {
-    // 1. Exact angle from the two adjacent planar skin faces joined to the bend cylinder
+    // 1. Exact angle from the two adjacent tangent planar skin faces joined to the bend cylinder (#3852)
     const adjPlanes: Point[] = [];
     for (const loopId of cyl.face.loops) {
       const loop = loopById.get(loopId);
@@ -260,6 +275,22 @@ export function recognizeSheetBends(
       for (const coedgeId of loop.coedges) {
         const coedge = coedgeById.get(coedgeId);
         if (!coedge) continue;
+        const edge = edgeById.get(coedge.edge);
+        if (!edge || edge.vertices.length < 2) continue;
+        const p0 = vertexById.get(edge.vertices[0]);
+        const p1 = vertexById.get(edge.vertices[1]);
+        if (!p0 || !p1) continue;
+        const edgeVec = sub(p1, p0);
+        const edgeLen = len(edgeVec);
+        // A tangent join between a cylinder and a planar skin leg is a straight generator edge parallel to cyl.a.
+        if (edgeLen <= 1e-6 || Math.abs(dot(scale(edgeVec, 1 / edgeLen), cyl.a)) < 0.995) continue;
+        const edgeMid: Point = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+        const rel = sub(edgeMid, cyl.c);
+        const radialVec = sub(rel, scale(cyl.a, dot(rel, cyl.a)));
+        const radialLen = len(radialVec);
+        if (radialLen <= 1e-6) continue;
+        const cylOutNormal = scale(radialVec, cyl.out / radialLen);
+
         const adj = edgeToFaces.get(coedge.edge) ?? [];
         for (const other of adj) {
           if (other.id === cyl.face.id) continue;
@@ -268,6 +299,9 @@ export function recognizeSheetBends(
           const on = unit(og.n);
           // Skip end-wall faces whose normal is parallel to the bend axis
           if (Math.abs(dot(on, cyl.a)) > 0.05) continue;
+          // Require tangency to the cylinder outward normal at the shared generator edge
+          // so perpendicular relief-notch / cut walls adjacent to the bend are excluded (#3852).
+          if (dot(on, cylOutNormal) < 0.995) continue;
           if (!adjPlanes.some(n => dot(n, on) > 0.9999)) {
             adjPlanes.push(on);
           }
@@ -346,6 +380,7 @@ export function recognizeSheetBends(
  */
 export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult {
   const { targetBrep, existingSheet, faceName, thickness, bendRadius, rules, fail } = input;
+  validateBendRules(rules, fail);
   const faceMatches = targetBrep.faces.filter(f => f.name === faceName || baseName(f.name ?? f.id) === faceName);
   if (!faceMatches.length) fail('REFERENCE', `no face named ${faceName}`);
   if (faceMatches.length > 1) fail('REFERENCE', `face name ${faceName} is ambiguous (${faceMatches.length} pieces)`);
@@ -409,8 +444,10 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
     bends = existingSheet.bends.map(b => {
       const angleRad = (b.angle * Math.PI) / 180;
       const k = resolveBendRule(rules, detectedThickness, b.radius, angleRad, fail);
+      const { table: _droppedTable, ...base } = b;
+      void _droppedTable;
       return {
-        ...b,
+        ...base,
         allowance: bendAllowance(angleRad, b.radius, detectedThickness, k.kFactor),
         setback: outsideSetback(angleRad, b.radius, detectedThickness),
         deduction: bendDeduction(angleRad, b.radius, detectedThickness, k.kFactor),

@@ -221,3 +221,45 @@ test('placeByAnchor snaps two mating spur gears directly at pitch_point to exact
   const dist = Math.hypot(placed.pose.position[0], placed.pose.position[1]);
   assert.ok(Math.abs(dist - expectedCenterDistance) < 1e-6, `expected center distance ${expectedCenterDistance}, got ${dist}`);
 });
+
+test('#3851 resolveFastenerDims rejects non-finite or non-positive acrossFlats/headHeight/height on hex bolts and nuts', () => {
+  for (const bad of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, 0, -5]) {
+    assert.throws(
+      () => createAnchoredHexBolt({ nominalDiameter: 8, length: 14, acrossFlats: bad }),
+      RangeError,
+      `bolt acrossFlats=${String(bad)} must throw RangeError`,
+    );
+    assert.throws(
+      () => createAnchoredHexBolt({ nominalDiameter: 8, length: 14, headHeight: bad }),
+      RangeError,
+      `bolt headHeight=${String(bad)} must throw RangeError`,
+    );
+    assert.throws(
+      () => createAnchoredHexNut({ nominalDiameter: 8, acrossFlats: bad }),
+      RangeError,
+      `nut acrossFlats=${String(bad)} must throw RangeError`,
+    );
+    assert.throws(
+      () => createAnchoredHexNut({ nominalDiameter: 8, height: bad }),
+      RangeError,
+      `nut height=${String(bad)} must throw RangeError`,
+    );
+  }
+
+  // acrossFlats <= nominalDiameter and overflow nominalDiameter (1.5e308 * 1.65 === Infinity) must also reject cleanly
+  assert.throws(() => createAnchoredHexBolt({ nominalDiameter: 8, length: 14, acrossFlats: 8 }), RangeError);
+  assert.throws(() => createAnchoredHexNut({ nominalDiameter: 8, acrossFlats: 8 }), RangeError);
+  assert.throws(() => createAnchoredHexBolt({ nominalDiameter: 1.5e308, length: 14 }), RangeError);
+  assert.throws(() => createAnchoredHexNut({ nominalDiameter: 1.5e308 }), RangeError);
+
+  // Valid custom finite overrides still produce strict manifold B-reps
+  const customBolt = createAnchoredHexBolt({ id: 'custom_bolt', nominalDiameter: 8, length: 16, acrossFlats: 14, headHeight: 6 });
+  assert.equal(checkBrep(customBolt.brep, { strict: true }).valid, true);
+  assert.equal(customBolt.acrossFlats, 14);
+  assert.equal(customBolt.headHeight, 6);
+
+  const customNut = createAnchoredHexNut({ id: 'custom_nut', nominalDiameter: 8, boreDiameter: 8.4, acrossFlats: 14, height: 7 });
+  assert.equal(checkBrep(customNut.brep, { strict: true }).valid, true);
+  assert.equal(customNut.acrossFlats, 14);
+  assert.equal(customNut.height, 7);
+});
