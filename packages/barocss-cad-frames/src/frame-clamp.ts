@@ -99,13 +99,20 @@ export function buildFrameClampSolid(
     embed,
   } = params;
 
-  if (!(tubeDiameter >= 6)) fail('PARAMETER', 'frame-clamp tubeDiameter must be at least 6 mm');
-  if (!(bandWidth >= 4)) fail('PARAMETER', 'frame-clamp bandWidth must be at least 4 mm');
-  if (!(thickness >= 1)) fail('PARAMETER', 'frame-clamp thickness must be at least 1 mm');
-  if (!(earLength >= 4)) fail('PARAMETER', 'frame-clamp earLength must be at least 4 mm');
-  if (!(boltHoleDiameter >= 0)) fail('PARAMETER', 'frame-clamp boltHoleDiameter must be non-negative');
-  if (!(standoff >= 0)) fail('PARAMETER', 'frame-clamp standoff must be non-negative');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'frame-clamp center must be finite [u, v] coordinates');
+  }
+  if (style !== 'u-strap' && style !== 'p-clip') {
+    fail('PARAMETER', `frame-clamp style must be u-strap or p-clip (got ${String(style)})`);
+  }
+  if (!Number.isFinite(tubeDiameter) || tubeDiameter < 6) fail('PARAMETER', 'frame-clamp tubeDiameter must be a finite number at least 6 mm');
+  if (!Number.isFinite(bandWidth) || bandWidth < 4) fail('PARAMETER', 'frame-clamp bandWidth must be a finite number at least 4 mm');
+  if (!Number.isFinite(thickness) || thickness < 1) fail('PARAMETER', 'frame-clamp thickness must be a finite number at least 1 mm');
+  if (!Number.isFinite(earLength) || earLength < 4) fail('PARAMETER', 'frame-clamp earLength must be a finite number at least 4 mm');
+  if (!Number.isFinite(boltHoleDiameter) || boltHoleDiameter < 0) fail('PARAMETER', 'frame-clamp boltHoleDiameter must be a finite non-negative number');
+  if (!Number.isFinite(standoff) || standoff < 0) fail('PARAMETER', 'frame-clamp standoff must be a finite non-negative number');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-clamp angle must be a finite number');
+  if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-clamp embed must be a finite non-negative number');
 
   const rIn = tubeDiameter / 2;
   const rOut = rIn + thickness;

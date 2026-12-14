@@ -75,22 +75,29 @@ export function buildFrameBasePlate(
     embed,
   } = params;
 
-  if (!(width >= 4)) fail('PARAMETER', 'frame-base-plate width must be at least 4 mm');
-  if (!(length >= 4)) fail('PARAMETER', 'frame-base-plate length must be at least 4 mm');
-  if (!(thickness >= 0.5)) fail('PARAMETER', 'frame-base-plate thickness must be at least 0.5 mm');
-  if (cornerRadius < 0) fail('PARAMETER', 'frame-base-plate cornerRadius must be non-negative');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'frame-base-plate center must be finite [u, v] coordinates');
+  }
+  if (!Number.isFinite(width) || width < 4) fail('PARAMETER', 'frame-base-plate width must be a finite number at least 4 mm');
+  if (!Number.isFinite(length) || length < 4) fail('PARAMETER', 'frame-base-plate length must be a finite number at least 4 mm');
+  if (!Number.isFinite(thickness) || thickness < 0.5) fail('PARAMETER', 'frame-base-plate thickness must be a finite number at least 0.5 mm');
+  if (!Number.isFinite(cornerRadius) || cornerRadius < 0) fail('PARAMETER', 'frame-base-plate cornerRadius must be a finite non-negative number');
   if (cornerRadius > Math.min(width, length) / 2 - 0.1) {
     fail('PARAMETER', 'frame-base-plate cornerRadius must be less than half of the smaller plate dimension');
   }
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-base-plate angle must be a finite number');
+  if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-base-plate embed must be a finite non-negative number');
+  if (boltPattern !== '4-bolt' && boltPattern !== '2-bolt' && boltPattern !== 'none') {
+    fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${String(boltPattern)})`);
+  }
 
   const holes: ProfileSegmentInput[][] = [];
   if (boltPattern !== 'none') {
-    if (!(boltHoleDiameter >= 1)) {
-      fail('PARAMETER', 'frame-base-plate boltHoleDiameter must be at least 1 mm');
+    if (!Number.isFinite(boltHoleDiameter) || boltHoleDiameter < 1) {
+      fail('PARAMETER', 'frame-base-plate boltHoleDiameter must be a finite number at least 1 mm');
     }
     const r = boltHoleDiameter / 2;
-    if (!(boltMargin >= r + 0.5)) {
+    if (!Number.isFinite(boltMargin) || boltMargin < r + 0.5) {
       fail('PARAMETER', `frame-base-plate boltMargin (${boltMargin} mm) must exceed bolt hole radius (${r} mm) by at least 0.5 mm`);
     }
     const bx = width / 2 - boltMargin;
