@@ -64,3 +64,36 @@ test('check-microkernel-boundary enforces hard zero across all Layer 0 dirs with
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('check-microkernel-boundary blocks @barocss/plugin-* imports from both Layer 0 and higher-layer @barocss/cad files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mk-plugin-guard-'));
+  try {
+    for (const sub of ['core', 'brep', 'nurbs', 'intersect', 'blend', 'mesh', 'document', 'features']) {
+      mkdirSync(join(dir, 'packages/barocss-cad/src', sub), { recursive: true });
+    }
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(dir, 'scripts/microkernel-boundary-baseline.json'),
+      JSON.stringify({ version: 1, legacyFeatureEdges: [] }),
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/core/bad-plugin.ts'),
+      "import { PlmVault } from '@barocss/plugin-plm-streaming'; export const v = PlmVault;\n",
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/document/bad-doc-plugin.ts'),
+      "import { plmStreamingPlugin } from '@barocss/plugin-plm-streaming/plugin'; export const p = plmStreamingPlugin;\n",
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/index.ts'),
+      "export * from '@barocss/plugin-plm-streaming';\n",
+    );
+
+    const report = checkMicrokernelBoundary(dir);
+    assert.equal(report.ok, false);
+    assert.equal(report.hardViolations.length, 3);
+    assert.ok(report.hardViolations.every((v) => v.specifier.startsWith('@barocss/plugin-')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1232,6 +1232,11 @@ export {
   type SurfaceFairingOptions,
   type SurfaceFairingResult,
 } from './nurbs/surfaces/class-a-surfacing.js';
+/**
+ * @deprecated Stage 2A migration: import large-assembly SAH-BVH HLOD streaming APIs from
+ * `@barocss/plugin-plm-streaming` (`@barocss/plugin-plm-streaming/streaming`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   buildAssemblyHlodTree,
   evaluateAssemblyStreamingFrame,
@@ -1416,6 +1421,11 @@ export {
   type AcousticDiffuserAssemblyOutput,
 } from './document/node-scripting-sdk.js';
 
+/**
+ * @deprecated Stage 2A migration: import CAD-native PLM revision DAG / EBOM-MBOM / ECO APIs from
+ * `@barocss/plugin-plm-streaming` (`@barocss/plugin-plm-streaming/plm`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   PlmVault,
   evaluateEcoReleaseGate,
