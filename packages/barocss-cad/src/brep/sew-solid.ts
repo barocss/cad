@@ -166,6 +166,7 @@ export function sewSolid(req: SewSolidRequest): Brep {
       if (j <= i) continue;
       const b = sides[j];
       const fit = along(a, b); if (farther(fit, tol) || farther(along(b, a), tol)) continue;
+      if (mate[i] >= 0) throw sewError(`more than two surfaces meet along one edge (surfaces ${a.face + 1}, ${sides[mate[i]].face + 1} and ${b.face + 1})`);
       if (mate[j] >= 0) throw sewError(`more than two surfaces meet along one edge (surfaces ${sides[mate[j]].face + 1}, ${b.face + 1} and ${a.face + 1})`);
       mate[i] = j; mate[j] = i; same[i] = same[j] = fit[0][0] < fit[3][0] ? 1 : 0;
     }

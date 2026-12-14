@@ -259,10 +259,13 @@ function cotessMinTriangleAngleRad(a: XY, b: XY, c: XY): number {
 }
 
 function cotessPointInTriangle2D(p: XY, a: XY, b: XY, c: XY): boolean {
+  const area2 = cotessOrient2D(a, b, c);
+  if (!(area2 > 0)) return false;
+  const eps = 1e-12 * area2;
   const o1 = cotessOrient2D(a, b, p);
   const o2 = cotessOrient2D(b, c, p);
   const o3 = cotessOrient2D(c, a, p);
-  return o1 > 1e-12 && o2 > 1e-12 && o3 > 1e-12;
+  return o1 > eps && o2 > eps && o3 > eps;
 }
 
 function cotessSubdivideCurveAdaptive(
@@ -656,14 +659,35 @@ export function constrainedDelaunayUVTriangulation(
     const d = cotessOppositeVertex(tri1, a, b);
     if (d === c) continue;
 
+    // Center-shift & scale-normalize the quad (a, d, b, c) so orient2D O(L^2) and incircle2D O(L^4)
+    // remain accurate on tiny UV patches (L = 1e-4) and immune to rounding flips on large shifted quads (base/R = 1000).
+    const pa = pts[a];
+    const pb = pts[b];
+    const pc = pts[c];
+    const pd = pts[d];
+    const mx = 0.25 * (pa[0] + pb[0] + pc[0] + pd[0]);
+    const my = 0.25 * (pa[1] + pb[1] + pc[1] + pd[1]);
+    const quadScale = Math.max(
+      Math.hypot(pa[0] - mx, pa[1] - my),
+      Math.hypot(pb[0] - mx, pb[1] - my),
+      Math.hypot(pc[0] - mx, pc[1] - my),
+      Math.hypot(pd[0] - mx, pd[1] - my),
+    );
+    if (!(quadScale > 0)) continue;
+    const invScale = 1 / quadScale;
+    const qa: XY = [(pa[0] - mx) * invScale, (pa[1] - my) * invScale];
+    const qb: XY = [(pb[0] - mx) * invScale, (pb[1] - my) * invScale];
+    const qc: XY = [(pc[0] - mx) * invScale, (pc[1] - my) * invScale];
+    const qd: XY = [(pd[0] - mx) * invScale, (pd[1] - my) * invScale];
+
     // Quad (a, d, b, c) must be strictly convex to flip diagonal (a, b) -> (c, d).
-    const o1 = cotessOrient2D(pts[c], pts[a], pts[d]);
-    const o2 = cotessOrient2D(pts[d], pts[b], pts[c]);
+    const o1 = cotessOrient2D(qc, qa, qd);
+    const o2 = cotessOrient2D(qd, qb, qc);
     if (o1 <= 1e-12 || o2 <= 1e-12) continue;
 
     // Delaunay incircle test: flip if d lies strictly inside circumcircle of CCW (a, b, c).
-    const incVal = cotessIncircle2D(pts[a], pts[b], pts[c], pts[d]);
-    if (incVal > 1e-12) {
+    const incVal = cotessIncircle2D(qa, qb, qc, qd);
+    if (incVal > 1e-11) {
       const newDiagKey = cotessEdgeKeyPair(c, d);
       // Guard against creating a duplicate edge if (c, d) already exists in a non-convex multi-hole triangulation.
       if (edgeToTris.has(newDiagKey)) continue;
