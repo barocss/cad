@@ -1,0 +1,207 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  brepFromPrismatic,
+  prismaticFromProfile,
+  booleanAnalytic,
+  revolveProfile,
+  transformBrep,
+  checkBrep,
+  brepMassProperties,
+  analyzeFilletOverflow,
+  filletEdgesResilient,
+  BrepError,
+} from '../dist/index.js';
+
+function makeBox(x0, y0, z0, x1, y1, z1, tag = 'box') {
+  return brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'line', start: [x0, y0] },
+        { kind: 'line', start: [x1, y0] },
+        { kind: 'line', start: [x1, y1] },
+        { kind: 'line', start: [x0, y1] },
+      ],
+      from: z0,
+      height: z1 - z0,
+      tag,
+    }),
+    { id: tag },
+  );
+}
+
+function makeCylinderZ(cx, cy, r, z0, z1, tag = 'cyl') {
+  return brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' },
+      ],
+      from: z0,
+      height: z1 - z0,
+      tag,
+    }),
+    { id: tag },
+  );
+}
+
+function edgesMatching(body, predicate) {
+  return body.edges
+    .filter(e => e.name && predicate(e.name, e))
+    .map(e => e.name);
+}
+
+test('1. Curved-planar short boss rim: finite reach, rollover detection (R=3.5), and oversize refusal (R=15)', () => {
+  const plate = makeBox(-25, -25, 0, 25, 25, 10, 'plate');
+  const shortBoss = makeCylinderZ(0, 0, 10, 10, 12.5, 'sboss');
+  const part = booleanAnalytic(plate, shortBoss, 'union', { id: 'part' });
+
+  const bossTopRim = edgesMatching(part, n => n.includes('sboss.top') && n.includes('sboss.side'));
+  assert.ok(bossTopRim.length >= 1);
+
+  // 1a. Small radius fits directly with finite analytic reaches (~2.5mm wall, ~10mm cap).
+  const small = analyzeFilletOverflow(part, bossTopRim, 1.5);
+  assert.equal(small.feasible, true);
+  assert.equal(small.recommendedStrategy, 'direct');
+  assert.ok(Number.isFinite(small.maxDirectRadiusMM), `expected finite maxDirectRadiusMM, got ${small.maxDirectRadiusMM}`);
+  assert.ok(small.maxDirectRadiusMM > 2.4 && small.maxDirectRadiusMM < 2.6, `expected ~2.5mm reach, got ${small.maxDirectRadiusMM}`);
+  for (const e of small.edges) {
+    assert.ok(Number.isFinite(e.faceReachesMM[0]) && Number.isFinite(e.faceReachesMM[1]));
+    assert.equal(e.overflowDetected, false);
+  }
+
+  // 1b. Medium radius (3.5mm > 2.5mm boss height, <= 10mm cap radius) detects overflow cleanly and rolls over!
+  const mid = analyzeFilletOverflow(part, bossTopRim, 3.5);
+  assert.equal(mid.feasible, true);
+  assert.equal(mid.edges[0].overflowDetected, true);
+  assert.ok(mid.edges[0].narrowFaceName?.includes('sboss.side'), `expected narrow face sboss.side, got ${mid.edges[0].narrowFaceName}`);
+  assert.equal(mid.recommendedStrategy, 'cliff-rollover');
+
+  const res = filletEdgesResilient(part, bossTopRim, 3.5, { id: 'f1_short_boss' });
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+
+  // 1c. Oversize radius (15mm > both 2.5mm wall and 10mm cap radius) flags unfeasible + RADIUS_EXCEEDS_FACE!
+  const huge = analyzeFilletOverflow(part, bossTopRim, 15.0);
+  assert.equal(huge.feasible, false);
+  assert.equal(huge.recommendedStrategy, 'unfeasible');
+  assert.equal(huge.edges[0].overflowDetected, true);
+  assert.ok(huge.diagnostics.some(d => d.diagnosticCode === 'RADIUS_EXCEEDS_FACE'));
+});
+
+test('2. Curved-planar through-hole rim: finite plate & bore reaches and oversize detection', () => {
+  const plate = makeBox(-20, -20, 0, 20, 20, 10, 'plate');
+  const hole = makeCylinderZ(0, 0, 6, -2, 12, 'hole');
+  const cut = booleanAnalytic(plate, hole, 'difference', { id: 'plate_hole' });
+
+  const topHoleEdges = edgesMatching(cut, n => n.includes('plate.top') && n.includes('hole.'));
+  assert.ok(topHoleEdges.length >= 1);
+
+  const ok = analyzeFilletOverflow(cut, topHoleEdges, 1.5);
+  assert.equal(ok.feasible, true);
+  assert.equal(ok.recommendedStrategy, 'direct');
+  // Min reach is 10mm bore depth (plate.top clearance is 20 - 6 = 14mm)
+  assert.ok(Number.isFinite(ok.maxDirectRadiusMM));
+  assert.ok(ok.maxDirectRadiusMM > 9.8 && ok.maxDirectRadiusMM < 10.2, `expected ~10mm maxDirectRadiusMM, got ${ok.maxDirectRadiusMM}`);
+  assert.equal(ok.edges[0].overflowDetected, false);
+
+  const tooBig = analyzeFilletOverflow(cut, topHoleEdges, 25.0);
+  assert.equal(tooBig.feasible, false);
+  assert.equal(tooBig.recommendedStrategy, 'unfeasible');
+  assert.equal(tooBig.edges[0].overflowDetected, true);
+  assert.ok(tooBig.diagnostics.some(d => d.diagnosticCode === 'RADIUS_EXCEEDS_FACE'));
+});
+
+test('3. Curved-curved T-pipe seam: finite analytic reach & oversize detection', () => {
+  const mainPipe = makeCylinderZ(0, 0, 10, -25, 25, 'main');
+  const rawBranch = makeCylinderZ(0, 0, 6, 0, 25, 'branch');
+  const branch = transformBrep(rawBranch, {
+    matrix: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+    offset: [0, 0, 0],
+  });
+  const tee = booleanAnalytic(mainPipe, branch, 'union', { id: 'tee' });
+  const seamEdges = edgesMatching(tee, n => n.includes('main.side') && n.includes('branch.side'));
+  assert.ok(seamEdges.length >= 1);
+
+  const small = analyzeFilletOverflow(tee, seamEdges, 1.5);
+  assert.equal(small.feasible, true);
+  assert.ok(Number.isFinite(small.maxDirectRadiusMM), `expected finite maxDirectRadiusMM on T-pipe, got ${small.maxDirectRadiusMM}`);
+  assert.ok(small.maxDirectRadiusMM > 1.5 && small.maxDirectRadiusMM < 35, `expected bounded T-pipe maxDirectRadiusMM, got ${small.maxDirectRadiusMM}`);
+  for (const e of small.edges) {
+    assert.ok(Number.isFinite(e.faceReachesMM[0]) && Number.isFinite(e.faceReachesMM[1]));
+    assert.equal(e.overflowDetected, false);
+  }
+
+  const oversize = analyzeFilletOverflow(tee, seamEdges, 40.0);
+  assert.equal(oversize.feasible, false);
+  assert.equal(oversize.recommendedStrategy, 'unfeasible');
+  assert.ok(oversize.edges.every(e => e.overflowDetected));
+  assert.ok(oversize.diagnostics.some(d => d.diagnosticCode === 'RADIUS_EXCEEDS_FACE'));
+});
+
+test('4. Conical frustum (surface of revolution) seam: finite reach & oversize detection', () => {
+  const frustum = revolveProfile({
+    id: 'cone',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [12, 0] },
+      { kind: 'line', start: [6, 8] },
+      { kind: 'line', start: [0, 8] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+
+  const topRim = edgesMatching(frustum, n => n.includes('cone.side1') && n.includes('cone.side2'));
+  assert.ok(topRim.length >= 1, `expected cone top rim edge, got ${frustum.edges.map(e => e.name).join(', ')}`);
+
+  const small = analyzeFilletOverflow(frustum, topRim, 1.0);
+  assert.equal(small.feasible, true);
+  assert.ok(Number.isFinite(small.maxDirectRadiusMM));
+  // Top cap radius is 6mm and interior dihedral is 126.87 deg (tan(half) = 2.0) -> exact maxDirectRadiusMM = 12.0mm!
+  assert.ok(Math.abs(small.edges[0].minReachMM - 6.0) < 0.05, `expected ~6mm cap reach, got ${small.edges[0].minReachMM}`);
+  assert.ok(Math.abs(small.maxDirectRadiusMM - 12.0) < 0.05, `expected ~12mm maxDirectRadiusMM, got ${small.maxDirectRadiusMM}`);
+  assert.equal(small.edges[0].overflowDetected, false);
+
+  const huge = analyzeFilletOverflow(frustum, topRim, 15.0);
+  assert.equal(huge.feasible, false);
+  assert.equal(huge.recommendedStrategy, 'unfeasible');
+  assert.equal(huge.edges[0].overflowDetected, true);
+  assert.ok(huge.diagnostics.some(d => d.diagnosticCode === 'RADIUS_EXCEEDS_FACE'));
+});
+
+test('5. Multi-shell hollow solid with enclosed inner void shell fillets cleanly with exact analytic volume', () => {
+  const outer = makeBox(0, 0, 0, 40, 30, 20, 'outer');
+  const inner = makeBox(10, 8, 5, 30, 22, 15, 'inner');
+  const hollow = booleanAnalytic(outer, inner, 'difference', { id: 'hollow' });
+
+  assert.equal(hollow.bodies.length, 1);
+  assert.equal(hollow.shells.length, 2, 'hollow solid must have 1 outer shell + 1 closed inner void shell');
+  assert.ok(hollow.shells.every(s => s.closed));
+  const expectedBefore = 40 * 30 * 20 - 20 * 14 * 10; // 21,200 mm^3
+
+  const res = filletEdgesResilient(hollow, ['outer.side0|outer.top'], 2.0, { id: 'f_hollow' });
+  assert.equal(res.strategy, 'direct');
+  assert.equal(res.brep.bodies.length, 1);
+  assert.equal(res.brep.shells.length, 2, 'inner void shell must be preserved after resilient fillet');
+  assert.ok(res.brep.shells.every(s => s.closed));
+
+  const chk = checkBrep(res.brep, { strict: true });
+  assert.equal(chk.valid, true, `strict checkBrep failed on hollow solid: ${chk.issues.join('; ')}`);
+
+  const expectedAfter = expectedBefore - 40 * (2 * 2 - (Math.PI * 2 * 2) / 4);
+  const volAfter = brepMassProperties(res.brep, 1).volume;
+  assert.ok(
+    Math.abs(volAfter - expectedAfter) < 1e-4,
+    `expected analytical hollow volume ${expectedAfter.toFixed(6)}, got ${volAfter.toFixed(6)}`,
+  );
+
+  // Verify open (unclosed) shell still throws CAPABILITY cleanly
+  const openShellBrep = {
+    ...hollow,
+    shells: hollow.shells.map((s, idx) => (idx === 1 ? { ...s, closed: false } : s)),
+  };
+  assert.throws(
+    () => filletEdgesResilient(openShellBrep, ['outer.side0|outer.top'], 2.0),
+    err => err instanceof BrepError && /CAPABILITY/.test(err.message),
+  );
+});
