@@ -5,6 +5,7 @@
 // Compiled once into sheet-space (mm, Y-up) vector primitives for 1:1 parity across
 // SVG (`renderDrawingSheetSvg`), Vector PDF 1.4 (`renderPdf`), and layered AC1015 DXF (`exportDrawingDxf`).
 import type { SheetLayout, SheetRect, SheetViewPlacement } from './sheet-layout.js';
+import { projectionDiagnosticError } from './projection-error.js';
 
 export type ShopAnnotationLayer = 'VISIBLE' | 'HIDDEN' | 'CENTER' | 'DIM' | 'SECTION_HATCH' | 'BORDER';
 export type ShopStrokeDash = 'solid' | 'dashed' | 'center';
@@ -252,6 +253,58 @@ export interface CompiledShopAnnotations {
 const SA_DEG2RAD = Math.PI / 180;
 const SA_HEADER_FILL: readonly [number, number, number] = Object.freeze([0.93, 0.95, 0.97]);
 const SA_WHITE_FILL: readonly [number, number, number] = Object.freeze([1, 1, 1]);
+const MAX_BOLT_CIRCLE_HOLES = 1024;
+const MAX_CLOUD_SCALLOPS_PER_SEG = 1024;
+const MAX_CLOUD_SCALLOPS = 4096;
+const VALID_BEND_DIRECTIONS: ReadonlySet<DrawingBendDirection> = new Set(['UP', 'DOWN']);
+const VALID_ORDINATE_AXES: ReadonlySet<'x' | 'y'> = new Set(['x', 'y']);
+
+function assertFiniteNumber(v: number, name: string): void {
+  if (!Number.isFinite(v)) {
+    throw projectionDiagnosticError(
+      'PROJECTION_INVALID_SHOP_ANNOTATION',
+      `${name} must be a finite number (got ${v})`,
+      `Provide a finite numeric value for ${name}.`,
+    );
+  }
+}
+
+function assertPositiveFinite(v: number, name: string): void {
+  if (!Number.isFinite(v) || v <= 0) {
+    throw projectionDiagnosticError(
+      'PROJECTION_INVALID_SHOP_ANNOTATION',
+      `${name} must be a positive finite number (got ${v})`,
+      `Provide a finite value > 0 for ${name}.`,
+    );
+  }
+}
+
+function assertNonNegativeFinite(v: number, name: string): void {
+  if (!Number.isFinite(v) || v < 0) {
+    throw projectionDiagnosticError(
+      'PROJECTION_INVALID_SHOP_ANNOTATION',
+      `${name} must be a non-negative finite number (got ${v})`,
+      `Provide a finite value >= 0 for ${name}.`,
+    );
+  }
+}
+
+function assertFinitePoint2(pt: readonly [number, number], name: string): void {
+  if (!Array.isArray(pt) || pt.length !== 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+    throw projectionDiagnosticError(
+      'PROJECTION_INVALID_SHOP_ANNOTATION',
+      `${name} must be a finite 2D point [x, y]`,
+      `Provide finite [x, y] coordinates for ${name}.`,
+    );
+  }
+}
+
+function assertValidSheetRect(rect: SheetRect, name: string): void {
+  assertFiniteNumber(rect.x, `${name}.x`);
+  assertFiniteNumber(rect.y, `${name}.y`);
+  assertPositiveFinite(rect.width, `${name}.width`);
+  assertPositiveFinite(rect.height, `${name}.height`);
+}
 
 function sa_fmtNum(v: number, digits = 2): string {
   const clean = Math.abs(v) < 1e-9 ? 0 : v;
@@ -280,12 +333,29 @@ function sa_groupLetter(idx: number): string {
  */
 export function buildHoleTable(table: DrawingHoleTable): ResolvedHoleTable {
   const datumOrigin: readonly [number, number] = table.datumOrigin ?? [0, 0];
+  assertFinitePoint2(datumOrigin, 'holeTable.datumOrigin');
+  if (table.rect !== undefined) {
+    assertValidSheetRect(table.rect, 'holeTable.rect');
+  }
   const groupByKey = new Map<string, { letter: string; count: number }>();
   const rows: ResolvedHoleTableRow[] = [];
 
-  for (const h of table.holes) {
+  for (let i = 0; i < table.holes.length; i++) {
+    const h = table.holes[i];
+    assertFiniteNumber(h.x, `holeTable.holes[${i}].x`);
+    assertFiniteNumber(h.y, `holeTable.holes[${i}].y`);
+    assertPositiveFinite(h.diameterMm, `holeTable.holes[${i}].diameterMm`);
     const isThru = h.through !== undefined ? h.through : h.depthMm === undefined;
-    const depth = isThru ? null : (h.depthMm ?? 0);
+    let depth: number | null;
+    if (isThru) {
+      if (h.depthMm !== undefined) {
+        assertNonNegativeFinite(h.depthMm, `holeTable.holes[${i}].depthMm`);
+      }
+      depth = null;
+    } else {
+      assertPositiveFinite(h.depthMm as number, `holeTable.holes[${i}].depthMm`);
+      depth = h.depthMm as number;
+    }
     const sizeBase = isThru
       ? `Ø${sa_fmtTrim(h.diameterMm, 2)} THRU`
       : `Ø${sa_fmtTrim(h.diameterMm, 2)} DP ${sa_fmtTrim(depth ?? 0, 2)}`;
@@ -328,6 +398,21 @@ export function buildHoleTable(table: DrawingHoleTable): ResolvedHoleTable {
 export function formatBendNote(
   row: Pick<ResolvedBendTableRow, 'tag' | 'direction' | 'angleDeg' | 'innerRadiusMm' | 'bendDeductionMm' | 'bendAllowanceMm'>,
 ): string {
+  if (!VALID_BEND_DIRECTIONS.has(row.direction)) {
+    throw projectionDiagnosticError(
+      'PROJECTION_INVALID_SHOP_ANNOTATION',
+      `bend.direction must be 'UP' or 'DOWN' (got ${String(row.direction)})`,
+      `Use 'UP' or 'DOWN' for bend direction.`,
+    );
+  }
+  assertPositiveFinite(row.angleDeg, 'bend.angleDeg');
+  assertNonNegativeFinite(row.innerRadiusMm, 'bend.innerRadiusMm');
+  if (row.bendDeductionMm !== null) {
+    assertFiniteNumber(row.bendDeductionMm, 'bend.bendDeductionMm');
+  }
+  if (row.bendAllowanceMm !== null) {
+    assertFiniteNumber(row.bendAllowanceMm, 'bend.bendAllowanceMm');
+  }
   const base = `${row.tag}: ${row.direction} ${sa_fmtTrim(row.angleDeg, 1)}° R${sa_fmtTrim(row.innerRadiusMm, 2)}`;
   if (row.bendDeductionMm !== null) {
     return `${base} · Ded ${sa_fmtNum(row.bendDeductionMm, 2)} mm`;
@@ -342,9 +427,43 @@ export function formatBendNote(
  * Build a deterministic Sheet-Metal Bend Table (`B1, B2, ...`) with shop-floor bend direction notes.
  */
 export function buildBendTable(table: DrawingBendTable): ResolvedBendTable {
+  if (table.rect !== undefined) {
+    assertValidSheetRect(table.rect, 'bendTable.rect');
+  }
   const rows: ResolvedBendTableRow[] = [];
   for (let i = 0; i < table.bends.length; i++) {
     const b = table.bends[i];
+    if (!VALID_BEND_DIRECTIONS.has(b.direction)) {
+      throw projectionDiagnosticError(
+        'PROJECTION_INVALID_SHOP_ANNOTATION',
+        `bendTable.bends[${i}].direction must be 'UP' or 'DOWN' (got ${String(b.direction)})`,
+        `Use 'UP' or 'DOWN' for bend direction.`,
+      );
+    }
+    assertPositiveFinite(b.angleDeg, `bendTable.bends[${i}].angleDeg`);
+    assertNonNegativeFinite(b.innerRadiusMm, `bendTable.bends[${i}].innerRadiusMm`);
+    if (b.bendDeductionMm !== undefined) {
+      assertFiniteNumber(b.bendDeductionMm, `bendTable.bends[${i}].bendDeductionMm`);
+    }
+    if (b.bendAllowanceMm !== undefined) {
+      assertFiniteNumber(b.bendAllowanceMm, `bendTable.bends[${i}].bendAllowanceMm`);
+    }
+    if (b.kFactor !== undefined) {
+      assertFiniteNumber(b.kFactor, `bendTable.bends[${i}].kFactor`);
+      if (b.kFactor < 0 || b.kFactor > 1) {
+        throw projectionDiagnosticError(
+          'PROJECTION_INVALID_SHOP_ANNOTATION',
+          `bendTable.bends[${i}].kFactor must lie in [0, 1] (got ${b.kFactor})`,
+          `Provide a sheet-metal K-factor between 0 and 1.`,
+        );
+      }
+    }
+    if (b.lineStart !== undefined) {
+      assertFinitePoint2(b.lineStart, `bendTable.bends[${i}].lineStart`);
+    }
+    if (b.lineEnd !== undefined) {
+      assertFinitePoint2(b.lineEnd, `bendTable.bends[${i}].lineEnd`);
+    }
     const tag = b.tag ?? `B${i + 1}`;
     const bendDeductionMm = b.bendDeductionMm !== undefined ? b.bendDeductionMm : null;
     const bendAllowanceMm = b.bendAllowanceMm !== undefined ? b.bendAllowanceMm : null;
@@ -403,6 +522,7 @@ function sa_emitTableGrid(
   lines: CompiledShopLine[],
   texts: CompiledShopText[],
 ): void {
+  assertValidSheetRect(rect, 'table.rect');
   const rowCount = 2 + bodyRows.length; // title row + column header row + body rows
   const rowH = rect.height / rowCount;
 
@@ -542,15 +662,31 @@ function sa_emitCentermarkAt(
 
 function sa_emitRevisionCloud(
   cloud: DrawingRevisionCloud,
+  cloudIdx: number,
   view: SheetViewPlacement,
   arcs: CompiledShopArc[],
   lines: CompiledShopLine[],
   texts: CompiledShopText[],
 ): void {
+  if (cloud.arcChordMm !== undefined) {
+    assertPositiveFinite(cloud.arcChordMm, `revisionClouds[${cloudIdx}].arcChordMm`);
+  }
   let modelPts: readonly (readonly [number, number])[];
-  if (cloud.points && cloud.points.length >= 3) {
+  if (cloud.points !== undefined) {
+    if (cloud.points.length > MAX_CLOUD_SCALLOPS) {
+      throw projectionDiagnosticError(
+        'PROJECTION_INVALID_SHOP_ANNOTATION',
+        `revisionClouds[${cloudIdx}].points exceeds maximum vertex count (${MAX_CLOUD_SCALLOPS})`,
+        `Reduce the revision cloud boundary to at most ${MAX_CLOUD_SCALLOPS} vertices.`,
+      );
+    }
+    for (let j = 0; j < cloud.points.length; j++) {
+      assertFinitePoint2(cloud.points[j], `revisionClouds[${cloudIdx}].points[${j}]`);
+    }
+    if (cloud.points.length < 3) return;
     modelPts = cloud.points;
-  } else if (cloud.rect) {
+  } else if (cloud.rect !== undefined) {
+    assertValidSheetRect(cloud.rect, `revisionClouds[${cloudIdx}].rect`);
     const r = cloud.rect;
     modelPts = [
       [r.x, r.y],
@@ -562,7 +698,13 @@ function sa_emitRevisionCloud(
     return;
   }
 
-  const sheetPts: [number, number][] = modelPts.map(([mx, my]) => [sa_toSheetX(view, mx), sa_toSheetY(view, my)]);
+  const sheetPts: [number, number][] = modelPts.map(([mx, my], j) => {
+    const sx = sa_toSheetX(view, mx);
+    const sy = sa_toSheetY(view, my);
+    assertFiniteNumber(sx, `revisionClouds[${cloudIdx}].sheetPoints[${j}].x`);
+    assertFiniteNumber(sy, `revisionClouds[${cloudIdx}].sheetPoints[${j}].y`);
+    return [sx, sy];
+  });
   // Ensure CCW winding so outward normal points outside the loop
   let area2 = 0;
   for (let i = 0; i < sheetPts.length; i++) {
@@ -572,19 +714,45 @@ function sa_emitRevisionCloud(
   }
   if (area2 < 0) sheetPts.reverse();
 
-  const targetChord = Math.max(2.0, cloud.arcChordMm ?? 6.0);
+  const segLens: number[] = [];
+  let totalPerimeter = 0;
+  let nonZeroSegCount = 0;
+  for (let i = 0; i < sheetPts.length; i++) {
+    const [ax, ay] = sheetPts[i];
+    const [bx, by] = sheetPts[(i + 1) % sheetPts.length];
+    const segLen = Math.hypot(bx - ax, by - ay);
+    assertFiniteNumber(segLen, `revisionClouds[${cloudIdx}].segmentLength[${i}]`);
+    segLens.push(segLen);
+    if (segLen > 1e-6) {
+      totalPerimeter += segLen;
+      nonZeroSegCount += 1;
+    }
+  }
+  assertFiniteNumber(totalPerimeter, `revisionClouds[${cloudIdx}].perimeter`);
+  if (nonZeroSegCount === 0) return;
+
+  const baseChord = Math.max(2.0, cloud.arcChordMm ?? 6.0);
+  const targetChord = Math.max(baseChord, totalPerimeter / MAX_CLOUD_SCALLOPS);
   let topX = sheetPts[0][0];
   let topY = sheetPts[0][1];
+  let emittedScallops = 0;
+  let remainingNonZeroSegs = nonZeroSegCount;
 
   for (let i = 0; i < sheetPts.length; i++) {
     const [ax, ay] = sheetPts[i];
     const [bx, by] = sheetPts[(i + 1) % sheetPts.length];
     if (ay > topY) { topY = ay; topX = ax; }
+    const segLen = segLens[i];
+    if (!(segLen > 1e-6)) continue;
+    remainingNonZeroSegs -= 1;
+    const budgetForSeg = Math.max(1, MAX_CLOUD_SCALLOPS - emittedScallops - remainingNonZeroSegs);
+    const nScallops = Math.min(
+      MAX_CLOUD_SCALLOPS_PER_SEG,
+      budgetForSeg,
+      Math.max(1, Math.round(segLen / targetChord)),
+    );
     const dx = bx - ax;
     const dy = by - ay;
-    const segLen = Math.hypot(dx, dy);
-    if (!(segLen > 1e-6)) continue;
-    const nScallops = Math.max(1, Math.round(segLen / targetChord));
     const ux = dx / segLen;
     const uy = dy / segLen;
     // Outward right-hand normal for CCW loop is (uy, -ux); semi-circle center at chord midpoint
@@ -599,6 +767,7 @@ function sa_emitRevisionCloud(
       const endAngleRad = segAngle;
       arcs.push({ cx: mx, cy: my, r: radius, startAngleRad, endAngleRad, layer: 'DIM', strokeWidthMm: 0.25 });
     }
+    emittedScallops += nScallops;
   }
 
   if (cloud.revisionTag) {
@@ -632,6 +801,9 @@ export function compileShopAnnotations(
 
   // 1. Hole Table + Datum Origin + On-View Hole Tags
   let resolvedHoleTable: ResolvedHoleTable | null = null;
+  if (bundle.holeTable?.rect !== undefined) {
+    assertValidSheetRect(bundle.holeTable.rect, 'holeTable.rect');
+  }
   if (bundle.holeTable && bundle.holeTable.holes.length > 0) {
     resolvedHoleTable = buildHoleTable(bundle.holeTable);
     const view = sa_resolveView(layout, resolvedHoleTable.view);
@@ -679,6 +851,9 @@ export function compileShopAnnotations(
 
   // 2. Sheet-Metal Bend Table + Flat-Pattern Bend Lines & Bend Direction Notes
   let resolvedBendTable: ResolvedBendTable | null = null;
+  if (bundle.bendTable?.rect !== undefined) {
+    assertValidSheetRect(bundle.bendTable.rect, 'bendTable.rect');
+  }
   if (bundle.bendTable && bundle.bendTable.bends.length > 0) {
     resolvedBendTable = buildBendTable(bundle.bendTable);
     const view = sa_resolveView(layout, resolvedBendTable.view);
@@ -730,9 +905,42 @@ export function compileShopAnnotations(
   }
 
   // 3. Bolt-Circle (PCD) Centerlines
-  for (const bc of bundle.boltCircles ?? []) {
+  const boltCircles = bundle.boltCircles ?? [];
+  for (let bcIdx = 0; bcIdx < boltCircles.length; bcIdx++) {
+    const bc = boltCircles[bcIdx];
+    assertFiniteNumber(bc.centerX, `boltCircles[${bcIdx}].centerX`);
+    assertFiniteNumber(bc.centerY, `boltCircles[${bcIdx}].centerY`);
+    assertPositiveFinite(bc.pcdDiameterMm, `boltCircles[${bcIdx}].pcdDiameterMm`);
+    if (bc.holeDiameterMm !== undefined) {
+      assertPositiveFinite(bc.holeDiameterMm, `boltCircles[${bcIdx}].holeDiameterMm`);
+    }
+    if (bc.startAngleDeg !== undefined) {
+      assertFiniteNumber(bc.startAngleDeg, `boltCircles[${bcIdx}].startAngleDeg`);
+    }
+    if (bc.holeCount !== undefined) {
+      if (!Number.isInteger(bc.holeCount) || bc.holeCount < 1 || bc.holeCount > MAX_BOLT_CIRCLE_HOLES) {
+        throw projectionDiagnosticError(
+          'PROJECTION_INVALID_SHOP_ANNOTATION',
+          `boltCircles[${bcIdx}].holeCount must be an integer in [1, ${MAX_BOLT_CIRCLE_HOLES}] (got ${bc.holeCount})`,
+          `Specify an integer holeCount between 1 and ${MAX_BOLT_CIRCLE_HOLES}.`,
+        );
+      }
+    }
+    if (bc.holes !== undefined) {
+      if (bc.holes.length > MAX_BOLT_CIRCLE_HOLES) {
+        throw projectionDiagnosticError(
+          'PROJECTION_INVALID_SHOP_ANNOTATION',
+          `boltCircles[${bcIdx}].holes exceeds maximum count (${MAX_BOLT_CIRCLE_HOLES})`,
+          `Limit explicit bolt-circle hole positions to at most ${MAX_BOLT_CIRCLE_HOLES}.`,
+        );
+      }
+      for (let hIdx = 0; hIdx < bc.holes.length; hIdx++) {
+        assertFinitePoint2(bc.holes[hIdx], `boltCircles[${bcIdx}].holes[${hIdx}]`);
+      }
+    }
+
     const view = sa_resolveView(layout, bc.view);
-    if (!view || !(bc.pcdDiameterMm > 0)) continue;
+    if (!view) continue;
     const cx = sa_toSheetX(view, bc.centerX);
     const cy = sa_toSheetY(view, bc.centerY);
     const pcdR = 0.5 * bc.pcdDiameterMm * view.scale;
@@ -742,7 +950,7 @@ export function compileShopAnnotations(
     sa_emitCentermarkAt(cx, cy, Math.min(pcdR * 0.25, 4), 1.5, 0, lines);
 
     // Radial hole centermarks around the bolt circle
-    const holeR = bc.holeDiameterMm ? 0.5 * bc.holeDiameterMm * view.scale : Math.max(1.5, pcdR * 0.1);
+    const holeR = bc.holeDiameterMm !== undefined ? 0.5 * bc.holeDiameterMm * view.scale : Math.max(1.5, pcdR * 0.1);
     if (bc.holes && bc.holes.length > 0) {
       for (const [hxM, hyM] of bc.holes) {
         const hx = sa_toSheetX(view, hxM);
@@ -750,7 +958,7 @@ export function compileShopAnnotations(
         const angDeg = Math.atan2(hy - cy, hx - cx) / SA_DEG2RAD;
         sa_emitCentermarkAt(hx, hy, holeR, 1.8, angDeg, lines);
       }
-    } else if (bc.holeCount && bc.holeCount > 0) {
+    } else if (bc.holeCount !== undefined) {
       const startDeg = bc.startAngleDeg ?? 0;
       for (let i = 0; i < bc.holeCount; i++) {
         const angDeg = startDeg + (360 * i) / bc.holeCount;
@@ -761,7 +969,7 @@ export function compileShopAnnotations(
       }
     }
 
-    const defaultLabel = bc.holeCount && bc.holeDiameterMm
+    const defaultLabel = bc.holeCount !== undefined && bc.holeDiameterMm !== undefined
       ? `PCD Ø${sa_fmtTrim(bc.pcdDiameterMm, 2)} (${bc.holeCount}x Ø${sa_fmtTrim(bc.holeDiameterMm, 2)})`
       : `PCD Ø${sa_fmtTrim(bc.pcdDiameterMm, 2)}`;
     const label = bc.label ?? defaultLabel;
@@ -773,16 +981,49 @@ export function compileShopAnnotations(
   }
 
   // 4. Standalone Centermarks
-  for (const cm of bundle.centermarks ?? []) {
+  const centermarks = bundle.centermarks ?? [];
+  for (let cmIdx = 0; cmIdx < centermarks.length; cmIdx++) {
+    const cm = centermarks[cmIdx];
+    assertFiniteNumber(cm.x, `centermarks[${cmIdx}].x`);
+    assertFiniteNumber(cm.y, `centermarks[${cmIdx}].y`);
+    assertPositiveFinite(cm.radiusMm, `centermarks[${cmIdx}].radiusMm`);
+    if (cm.extensionMm !== undefined) {
+      assertNonNegativeFinite(cm.extensionMm, `centermarks[${cmIdx}].extensionMm`);
+    }
+    if (cm.rotationDeg !== undefined) {
+      assertFiniteNumber(cm.rotationDeg, `centermarks[${cmIdx}].rotationDeg`);
+    }
     const view = sa_resolveView(layout, cm.view);
-    if (!view || !(cm.radiusMm > 0)) continue;
+    if (!view) continue;
     const cx = sa_toSheetX(view, cm.x);
     const cy = sa_toSheetY(view, cm.y);
     sa_emitCentermarkAt(cx, cy, cm.radiusMm * view.scale, cm.extensionMm ?? 2.5, cm.rotationDeg ?? 0, lines);
   }
 
   // 5. Ordinate Dimensions
-  for (const ord of bundle.ordinateDimensions ?? []) {
+  const ordinateDimensions = bundle.ordinateDimensions ?? [];
+  for (let ordIdx = 0; ordIdx < ordinateDimensions.length; ordIdx++) {
+    const ord = ordinateDimensions[ordIdx];
+    if (!VALID_ORDINATE_AXES.has(ord.axis)) {
+      throw projectionDiagnosticError(
+        'PROJECTION_INVALID_SHOP_ANNOTATION',
+        `ordinateDimensions[${ordIdx}].axis must be 'x' or 'y' (got ${String(ord.axis)})`,
+        `Use 'x' or 'y' for ordinate dimension axis.`,
+      );
+    }
+    if (ord.datumCoord !== undefined) {
+      assertFiniteNumber(ord.datumCoord, `ordinateDimensions[${ordIdx}].datumCoord`);
+    }
+    assertFiniteNumber(ord.baselineCoord, `ordinateDimensions[${ordIdx}].baselineCoord`);
+    if (ord.witnessOffsetMm !== undefined) {
+      assertNonNegativeFinite(ord.witnessOffsetMm, `ordinateDimensions[${ordIdx}].witnessOffsetMm`);
+    }
+    for (let eIdx = 0; eIdx < ord.entries.length; eIdx++) {
+      const e = ord.entries[eIdx];
+      assertFiniteNumber(e.coord, `ordinateDimensions[${ordIdx}].entries[${eIdx}].coord`);
+      assertFiniteNumber(e.featureCoord, `ordinateDimensions[${ordIdx}].entries[${eIdx}].featureCoord`);
+    }
+
     const view = sa_resolveView(layout, ord.view);
     if (!view || ord.entries.length === 0) continue;
     const datum = ord.datumCoord ?? 0;
@@ -819,10 +1060,25 @@ export function compileShopAnnotations(
   }
 
   // 6. Revision Clouds
-  for (const rc of bundle.revisionClouds ?? []) {
+  const revisionClouds = bundle.revisionClouds ?? [];
+  for (let rcIdx = 0; rcIdx < revisionClouds.length; rcIdx++) {
+    const rc = revisionClouds[rcIdx];
     const view = sa_resolveView(layout, rc.view);
-    if (!view) continue;
-    sa_emitRevisionCloud(rc, view, arcs, lines, texts);
+    if (!view) {
+      if (rc.arcChordMm !== undefined) {
+        assertPositiveFinite(rc.arcChordMm, `revisionClouds[${rcIdx}].arcChordMm`);
+      }
+      if (rc.rect !== undefined) {
+        assertValidSheetRect(rc.rect, `revisionClouds[${rcIdx}].rect`);
+      }
+      if (rc.points !== undefined) {
+        for (let j = 0; j < rc.points.length; j++) {
+          assertFinitePoint2(rc.points[j], `revisionClouds[${rcIdx}].points[${j}]`);
+        }
+      }
+      continue;
+    }
+    sa_emitRevisionCloud(rc, rcIdx, view, arcs, lines, texts);
   }
 
   return {
