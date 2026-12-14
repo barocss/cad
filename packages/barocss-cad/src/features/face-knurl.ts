@@ -185,10 +185,11 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     innerIdxs: readonly number[],
     normal: Point,
   ) => {
-    const p0 = vertices[outerIdxs[0]].point;
+    const zPlane = vertices[outerIdxs[0]].point[2];
+    const p0: Point = [0, 0, zPlane];
     const xAxis: Point = [1, 0, 0];
     const yAxis: Point = normal[2] > 0 ? [0, 1, 0] : [0, -1, 0];
-    const extent = rC + 2;
+    const extent = rC + Math.max(2, rC * 0.1);
     const fid = `${id}_f${faces.length}`;
     const { surface, analytic } = buildPlaneSurface(`${fid}_s`, p0, xAxis, yAxis, -extent, extent, -extent, extent);
     const outerUses = outerIdxs.map((vi, k) => getEdge(vi, outerIdxs[(k + 1) % outerIdxs.length]));
@@ -314,9 +315,12 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     const sign = pattern === 'diagonal-right' ? 1 : pattern === 'diagonal-left' ? -1 : 0;
     const tanA = sign === 0 ? 0 : Math.tan((helixAngleDeg * Math.PI) / 180);
     const totalTwist = sign * ((spanTooth * tanA) / rV);
+    const maxSagMM = Math.min(0.02, depth * 0.05);
+    const cosHalfMax = Math.max(0.9, 1 - maxSagMM / rV);
+    const maxStepRad = Math.min(twoPi / N, 2 * Math.acos(cosHalfMax));
     const toothSlices = sign === 0
       ? 1
-      : Math.max(3, Math.min(12, Math.ceil((Math.abs(totalTwist) * N) / (Math.PI * 0.9))));
+      : Math.max(3, Math.min(128, Math.ceil(Math.abs(totalTwist) / maxStepRad)));
 
     const rings: number[][] = [];
     // Bottom flat-radius transition ring at z0 (all at rV so end bevel closes smoothly)
@@ -345,6 +349,10 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
         const jNext = (j + 1) % K;
         if (isStraightBody) {
           addPolyFace(`${id}.tooth_${r}_${j}`, [r0[j], r0[jNext], r1[jNext], r1[j]]);
+        } else if (sign > 0 && r > 0 && r < rings.length - 2) {
+          // Use the shorter helical diagonal (r0[jNext] -> r1[j]) on right-hand twist to avoid skew chords.
+          addPolyFace(`${id}.triA_${r}_${j}`, [r0[j], r0[jNext], r1[j]]);
+          addPolyFace(`${id}.triB_${r}_${j}`, [r0[jNext], r1[jNext], r1[j]]);
         } else {
           addPolyFace(`${id}.triA_${r}_${j}`, [r0[j], r0[jNext], r1[jNext]]);
           addPolyFace(`${id}.triB_${r}_${j}`, [r0[j], r1[jNext], r1[j]]);
@@ -354,8 +362,9 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
 
     botOuterRing = rings[0];
     topOuterRing = rings[rings.length - 1];
+    // Keep inner bore strictly vertical (untwisted) across [z0, z1] so long diagonal knurls never collapse or self-intersect (#3736).
     botInnerRing = Array.from({ length: K }, (_, j) => addVertex(cylPt(rIn, (twoPi * j) / K, z0)));
-    topInnerRing = Array.from({ length: K }, (_, j) => addVertex(cylPt(rIn, (twoPi * j) / K + totalTwist, z1)));
+    topInnerRing = Array.from({ length: K }, (_, j) => addVertex(cylPt(rIn, (twoPi * j) / K, z1)));
   }
 
   // Inner cylindrical bore wall (inward-pointing normal -> CW from +Z when looking down)
@@ -364,12 +373,7 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     const kNext = (k + 1) % nInner;
     // Outward normal of inner bore points toward axis (-radial) -> [botNext, bot, top, topNext]
     // Check cross(bot - botNext, top - botNext): tangent(-theta) x (+Z) = -radial!
-    if (pattern === 'diamond' || pattern === 'straight') {
-      addPolyFace(`${id}.inner_${k}`, [botInnerRing[kNext], botInnerRing[k], topInnerRing[k], topInnerRing[kNext]]);
-    } else {
-      addPolyFace(`${id}.innerA_${k}`, [botInnerRing[kNext], botInnerRing[k], topInnerRing[k]]);
-      addPolyFace(`${id}.innerB_${k}`, [botInnerRing[kNext], topInnerRing[k], topInnerRing[kNext]]);
-    }
+    addPolyFace(`${id}.inner_${k}`, [botInnerRing[kNext], botInnerRing[k], topInnerRing[k], topInnerRing[kNext]]);
   }
 
   // Bottom annular cap at z0 (outward normal = [0, 0, -1])
