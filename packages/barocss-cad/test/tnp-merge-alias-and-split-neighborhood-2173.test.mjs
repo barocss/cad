@@ -165,3 +165,274 @@ test('#2173 disambiguateSplitByNeighborhood & resolveEntityV3 survive extreme re
   assert.equal(v3Right.status, 'disambiguated');
   assert.equal(v3Right.target, afterRight.entityId);
 });
+
+test('#3673-1: resolveEntityAcrossLineage traces merged->split and merged->deleted aliases even with recoveryContext', () => {
+  const beforeBrep = makeBox('before', 0, 0, 10, 10, 0, 10);
+  const afterBrep = makeBox('after', 0, 0, 10, 10, 0, 10);
+
+  // 1a. Merged face fA -> fB, then fB splits into fB#1, fB#2 (so fB is NOT in afterBrep liveKeys!).
+  const mergeThenSplitFaceLineage = {
+    version: 1,
+    entries: [
+      {
+        opId: 'op_merge',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['fA', 'fB'],
+        relation: 'merged',
+        targetEntityIds: ['fB'],
+      },
+      {
+        opId: 'op_split',
+        entityKind: 'face',
+        opKind: 'difference',
+        sourceEntityIds: ['fB'],
+        relation: 'split',
+        targetEntityIds: ['fB#1', 'fB#2'],
+      },
+    ],
+  };
+  const faceSplitRes = resolveEntityAcrossLineage(
+    undefined,
+    mergeThenSplitFaceLineage,
+    'fA#1',
+    'face',
+    { beforeBrep, afterBrep },
+  );
+  assert.equal(faceSplitRes.status, 'split');
+  assert.deepEqual([...faceSplitRes.targets].sort(), ['fB#1', 'fB#2']);
+
+  // 1b. Merged face fA -> fB, then fB is deleted (fB not in afterBrep liveKeys).
+  const mergeThenDeleteFaceLineage = {
+    version: 1,
+    entries: [
+      {
+        opId: 'op_merge',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['fA', 'fB'],
+        relation: 'merged',
+        targetEntityIds: ['fB'],
+      },
+      {
+        opId: 'op_del',
+        entityKind: 'face',
+        opKind: 'delete-face',
+        sourceEntityIds: ['fB'],
+        relation: 'deleted',
+        targetEntityIds: [],
+      },
+    ],
+  };
+  const faceDelRes = resolveEntityAcrossLineage(
+    undefined,
+    mergeThenDeleteFaceLineage,
+    'fA#1',
+    'face',
+    { beforeBrep, afterBrep },
+  );
+  assert.equal(faceDelRes.status, 'deleted');
+  assert.deepEqual(faceDelRes.targets, []);
+
+  // 1c. Composite edge fA|fSide -> alias fB|fSide, then edge fB|fSide splits into 2 pieces / is deleted.
+  const mergeThenSplitEdgeLineage = {
+    version: 1,
+    entries: [
+      {
+        opId: 'op_merge',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['fA', 'fB'],
+        relation: 'merged',
+        targetEntityIds: ['fB'],
+      },
+      {
+        opId: 'op_split_edge',
+        entityKind: 'edge',
+        opKind: 'difference',
+        sourceEntityIds: ['fB|fSide'],
+        relation: 'split',
+        targetEntityIds: ['fB|fSide#1', 'fB|fSide#2'],
+      },
+    ],
+  };
+  const edgeSplitRes = resolveEntityAcrossLineage(
+    undefined,
+    mergeThenSplitEdgeLineage,
+    'fA|fSide',
+    'edge',
+    { beforeBrep, afterBrep },
+  );
+  assert.equal(edgeSplitRes.status, 'split');
+  assert.deepEqual([...edgeSplitRes.targets].sort(), ['fB|fSide#1', 'fB|fSide#2']);
+
+  const mergeThenDeleteEdgeLineage = {
+    version: 1,
+    entries: [
+      {
+        opId: 'op_merge',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['fA', 'fB'],
+        relation: 'merged',
+        targetEntityIds: ['fB'],
+      },
+      {
+        opId: 'op_del_edge',
+        entityKind: 'edge',
+        opKind: 'delete-face',
+        sourceEntityIds: ['fB|fSide'],
+        relation: 'deleted',
+        targetEntityIds: [],
+      },
+    ],
+  };
+  const edgeDelRes = resolveEntityAcrossLineage(
+    undefined,
+    mergeThenDeleteEdgeLineage,
+    'fA|fSide',
+    'edge',
+    { beforeBrep, afterBrep },
+  );
+  assert.equal(edgeDelRes.status, 'deleted');
+  assert.deepEqual(edgeDelRes.targets, []);
+});
+
+test('#3673-2: splitCompositeEdgeKey / resolveEdgeAlias checks full faceB#k alias before stripping edge duplicate suffix', () => {
+  const lineage = {
+    version: 1,
+    entries: [
+      {
+        opId: 'u1',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['faceB#2', 'faceC'],
+        relation: 'merged',
+        targetEntityIds: ['faceC'],
+      },
+      {
+        opId: 'u2',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['faceB', 'faceD'],
+        relation: 'merged',
+        targetEntityIds: ['faceD'],
+      },
+      {
+        opId: 'u3',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['faceP', 'faceQ'],
+        relation: 'merged',
+        targetEntityIds: ['faceQ'],
+      },
+    ],
+  };
+  const aliases = buildMergeAliasTable(lineage);
+  // Exact split-face alias faceB#2 -> faceC MUST win over stripping #2 as an edge suffix!
+  assert.equal(resolveEdgeAlias(aliases, 'faceA|faceB#2'), 'faceA|faceC');
+  // True edge-duplicate suffix after a split-face alias is still preserved.
+  assert.equal(resolveEdgeAlias(aliases, 'faceA|faceB#2#1'), 'faceA|faceC#1');
+  // Unaliased face with edge duplicate suffix #2 preserves #2.
+  assert.equal(resolveEdgeAlias(aliases, 'faceP|faceX#2'), 'faceQ|faceX#2');
+
+  const cross = resolveEntityAcrossLineage(undefined, lineage, 'faceA|faceB#2', 'edge');
+  assert.equal(cross.status, 'unique');
+  assert.deepEqual(cross.targets, ['faceA|faceC']);
+});
+
+test('#3673-3: multi-body B-Rep with duplicate face.key ("a_top") scopes edgeKeysByBodyId without body collision', () => {
+  const boxA = makeBox('bodyA', 0, 0, 10, 10, 0, 10);
+  const boxB = makeBox('bodyB', 30, 0, 40, 10, 0, 10);
+
+  // Give both bodies the exact same lexicographically-first face key "a_top" on their top faces,
+  // while keeping distinct side face keys ("b_..." vs "c_...") so ef[0] is ALWAYS "a_top" on top edges!
+  const renameFacesAndEdges = (brep, sidePrefix) => {
+    const faceRename = new Map();
+    const faces = brep.faces.map((f) => {
+      const oldName = f.name ?? f.id;
+      const newName = oldName.endsWith('.top') ? 'a_top' : `${sidePrefix}_${oldName}`;
+      faceRename.set(oldName, newName);
+      return { ...f, name: newName };
+    });
+    const edges = brep.edges.map((e) => {
+      if (!e.name || !e.name.includes('|')) return e;
+      const parts = e.name.split('|').map((p) => faceRename.get(p) ?? p).sort();
+      return { ...e, name: parts.join('|') };
+    });
+    return { ...brep, faces, edges };
+  };
+  const a = renameFacesAndEdges(boxA, 'b');
+  const b = renameFacesAndEdges(boxB, 'c');
+
+  const combined = {
+    format: 'barocss-brep',
+    version: 0,
+    lengthUnit: 'mm',
+    source: { family: 'test', id: 'multi_body_dup_top' },
+    bodies: [...a.bodies, ...b.bodies],
+    shells: [...a.shells, ...b.shells],
+    faces: [...a.faces, ...b.faces],
+    loops: [...a.loops, ...b.loops],
+    coedges: [...a.coedges, ...b.coedges],
+    edges: [...a.edges, ...b.edges],
+    vertices: [...a.vertices, ...b.vertices],
+  };
+
+  const bodyAId = a.bodies[0].id;
+  const bodyBId = b.bodies[0].id;
+  const edgeA = 'a_top|b_bodyA.side0';
+  const edgeB = 'a_top|c_bodyB.side0';
+
+  const sigA = captureEntitySignature(combined, edgeA, 'edge');
+  const sigB = captureEntitySignature(combined, edgeB, 'edge');
+  assert.ok(sigA && sigB, 'both edges touching duplicate "a_top" face key must have signatures');
+
+  const resA = resolveEntityV3(combined, combined, edgeA, { kind: 'edge', bodyId: bodyAId, signature: sigA });
+  assert.equal(resA.status, 'recovered', `expected bodyA edge to resolve under bodyAId, got ${JSON.stringify(resA)}`);
+  assert.equal(resA.target, edgeA);
+  assert.ok(resA.candidates.every((c) => !c.entityId.includes('c_bodyB')), 'bodyA edge pool must never include bodyB edges');
+
+  const resB = resolveEntityV3(combined, combined, edgeB, { kind: 'edge', bodyId: bodyBId, signature: sigB });
+  assert.equal(resB.status, 'recovered', `expected bodyB edge to resolve under bodyBId, got ${JSON.stringify(resB)}`);
+  assert.equal(resB.target, edgeB);
+  assert.ok(resB.candidates.every((c) => !c.entityId.includes('b_bodyA')), 'bodyB edge pool must never include bodyA edges');
+
+  // Scoping edgeA to bodyB must NOT return edgeA!
+  const crossScope = resolveEntityV3(combined, combined, edgeA, { kind: 'edge', bodyId: bodyBId, signature: sigA });
+  assert.notEqual(crossScope.target, edgeA);
+
+  // Also verify with explicit lineage that bodyId-scoped lookup hits method: 'lineage', status: 'unique'!
+  const withLineage = {
+    ...combined,
+    lineage: {
+      version: 1,
+      entries: [
+        { opId: 'op1', entityKind: 'edge', opKind: 'extrude', sourceEntityIds: [edgeA], relation: 'retained', targetEntityIds: [edgeA] },
+        { opId: 'op1', entityKind: 'edge', opKind: 'extrude', sourceEntityIds: [edgeB], relation: 'retained', targetEntityIds: [edgeB] },
+      ],
+    },
+  };
+  const linA = resolveEntityV3(withLineage, withLineage, edgeA, { kind: 'edge', bodyId: bodyAId });
+  assert.equal(linA.status, 'unique');
+  assert.equal(linA.method, 'lineage');
+  assert.equal(linA.target, edgeA);
+  const linB = resolveEntityV3(withLineage, withLineage, edgeB, { kind: 'edge', bodyId: bodyBId });
+  assert.equal(linB.status, 'unique');
+  assert.equal(linB.method, 'lineage');
+  assert.equal(linB.target, edgeB);
+});
+
+test('#3673-4: qualifySplitFaceNeighborhoods reuses WeakMap cache for identical Brep reference', () => {
+  const base = makeBox('cache_base', 0, 0, 20, 10, 0, 10);
+  const slot = makeBox('cache_slot', 8, -1, 12, 11, 6, 12);
+  const cut = booleanAnalytic(base, slot, 'difference', { id: 'cache_slotted' });
+
+  const first = qualifySplitFaceNeighborhoods(cut);
+  const second = qualifySplitFaceNeighborhoods(cut);
+  assert.strictEqual(first, second, 'repeated calls on the same Brep must hit the WeakMap cache');
+
+  const cloneWithNewLineage = { ...cut, lineage: { version: 1, entries: [] } };
+  const third = qualifySplitFaceNeighborhoods(cloneWithNewLineage);
+  assert.notStrictEqual(first, third, 'distinct Brep reference must compute its own cached map');
+});

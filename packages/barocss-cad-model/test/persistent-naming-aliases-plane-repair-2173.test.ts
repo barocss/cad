@@ -221,3 +221,28 @@ test('#2173 inspectPlaneAttachment, detachNodeToFixedPlane, and rebindSketchPlan
   const badRebind = rebindSketchPlaneRef(suppressedDoc, 3, 2);
   assert.ok('error' in badRebind);
 });
+
+test('#3673-4: extractFaceAdjacencyFromBody reuses WeakMap cache per BodyResult and respects split-face merge aliases', () => {
+  const lineage: BrepLineageTable = {
+    version: 1,
+    entries: [
+      {
+        opId: 'u1',
+        entityKind: 'face',
+        opKind: 'union',
+        sourceEntityIds: ['n1.top#2', 'n2.top'],
+        relation: 'merged',
+        targetEntityIds: ['n2.top'],
+      },
+    ],
+  };
+  const body = stubBodyWithEdges(['n1.side_west|n1.top#2', 'n1.side_east|n2.top'], lineage);
+  const first = extractFaceAdjacencyFromBody(body);
+  const second = extractFaceAdjacencyFromBody(body);
+  assert.strictEqual(first, second, 'repeated calls on the same BodyResult must return cached adjacency map');
+  assert.ok(first.get('n1.side_west')?.has('n2.top'), 'split-face alias n1.top#2 -> n2.top must be preserved');
+
+  const otherBody = stubBodyWithEdges(['n1.side_west|n2.top'], lineage);
+  const third = extractFaceAdjacencyFromBody(otherBody);
+  assert.notStrictEqual(first, third, 'distinct BodyResult must not share cached map');
+});
