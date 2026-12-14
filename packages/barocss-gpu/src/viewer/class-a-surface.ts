@@ -146,7 +146,8 @@ fn fs_class_a(in: FragInput) -> @location(0) vec4<f32> {
     let rz = r.x * s + r.z * c;
     let phi = atan2(rz, max(1e-5, length(vec2<f32>(rx, r.y))));
     let wave = sin(phi * params.stripeCount * 3.14159265);
-    let band = smoothstep(-1.0 / params.sharpness, 1.0 / params.sharpness, wave);
+    let invSharp = 1.0 / max(1.0, params.sharpness);
+    let band = smoothstep(-invSharp, invSharp, wave);
     let col = mix(vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.96, 0.98, 1.0), band);
     return vec4<f32>(col, 1.0);
   }
@@ -217,9 +218,42 @@ function vNorm(a: ClassAVec3): [number, number, number] {
   return l > 1e-12 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1];
 }
 
+const MAX_CLASS_A_SAMPLES = 4096;
+const VALID_CONTINUITY_ORDERS = new Set<ClassAContinuityOrder>(['G0', 'G1', 'G2', 'G3']);
+const VALID_MIRROR_AXES = new Set<'x' | 'y' | 'z'>(['x', 'y', 'z']);
+const VALID_ZEBRA_MODES = new Set<ClassADiagnosticMode>([
+  'zebra',
+  'isophote',
+  'gaussian',
+  'mean',
+]);
+
+function assertFiniteVec3(v: ClassAVec3, label: string): void {
+  if (
+    !v ||
+    typeof v.length !== 'number' ||
+    v.length !== 3 ||
+    !Number.isFinite(v[0]) ||
+    !Number.isFinite(v[1]) ||
+    !Number.isFinite(v[2])
+  ) {
+    throw new RangeError(`${label} must be a finite 3-tuple`);
+  }
+}
+
+function assertBoundedSampleCount(sampleCount: number, label: string): number {
+  if (!Number.isFinite(sampleCount) || !Number.isInteger(sampleCount) || sampleCount < 3 || sampleCount > MAX_CLASS_A_SAMPLES) {
+    throw new RangeError(`${label} must be a finite integer in [3, ${MAX_CLASS_A_SAMPLES}]`);
+  }
+  return sampleCount;
+}
+
 function assertPatch(patch: ClassABezierPatch): void {
   if (!patch || !Array.isArray(patch.controlPoints) || patch.controlPoints.length !== 16) {
     throw new RangeError('ClassABezierPatch must contain exactly 16 control points (4x4 net)');
+  }
+  for (let i = 0; i < 16; i++) {
+    assertFiniteVec3(patch.controlPoints[i], `ClassABezierPatch.controlPoints[${i}]`);
   }
 }
 
@@ -252,6 +286,9 @@ export function evaluateBicubicPatch(
   vRaw: number,
 ): ClassASurfaceSample {
   assertPatch(patch);
+  if (!Number.isFinite(uRaw) || !Number.isFinite(vRaw)) {
+    throw new RangeError('evaluateBicubicPatch: u and v must be finite numbers');
+  }
   const u = Math.max(0, Math.min(1, uRaw));
   const v = Math.max(0, Math.min(1, vRaw));
   const cps = patch.controlPoints;
@@ -314,7 +351,7 @@ export function measureBoundaryContinuity(
 ): BoundaryContinuityMetrics {
   assertPatch(master);
   assertPatch(slave);
-  const count = Math.max(3, Math.floor(sampleCount));
+  const count = assertBoundedSampleCount(sampleCount, 'measureBoundaryContinuity: sampleCount');
   let maxPos = 0;
   let maxTanDeg = 0;
   let maxCurv = 0;
@@ -363,7 +400,13 @@ export function matchClassABoundary(
   assertPatch(master);
   assertPatch(slave);
   const order: ClassAContinuityOrder = options.order ?? 'G2';
-  const verifySamples = options.verifySamples ?? 17;
+  if (!VALID_CONTINUITY_ORDERS.has(order)) {
+    throw new RangeError(`matchClassABoundary: order must be one of G0, G1, G2, G3 (got ${String(order)})`);
+  }
+  const verifySamples = assertBoundedSampleCount(options.verifySamples ?? 17, 'matchClassABoundary: verifySamples');
+  if (options.tangentScale !== undefined && (!Number.isFinite(options.tangentScale) || options.tangentScale <= 0)) {
+    throw new RangeError('matchClassABoundary: tangentScale must be a finite number > 0');
+  }
   const before = measureBoundaryContinuity(master, slave, verifySamples);
 
   const mCps = master.controlPoints;
@@ -450,9 +493,31 @@ export function sculptPatchControlPoints(
   options: CvSculptOptions,
 ): ClassABezierPatch {
   assertPatch(patch);
-  const falloff = Math.max(0, options.falloffRadius ?? 1.5);
-  const lockRowsU = Math.max(0, Math.min(4, Math.floor(options.lockRowsU ?? 0)));
-  const fairing = Math.max(0, Math.min(0.5, options.fairingWeight ?? 0));
+  if (!options || typeof options !== 'object') {
+    throw new RangeError('sculptPatchControlPoints: options must be an object');
+  }
+  if (!Number.isFinite(options.targetU) || !Number.isFinite(options.targetV)) {
+    throw new RangeError('sculptPatchControlPoints: targetU and targetV must be finite numbers');
+  }
+  assertFiniteVec3(options.delta, 'sculptPatchControlPoints: delta');
+  const rawFalloff = options.falloffRadius ?? 1.5;
+  if (!Number.isFinite(rawFalloff) || rawFalloff < 0) {
+    throw new RangeError('sculptPatchControlPoints: falloffRadius must be a finite number >= 0');
+  }
+  const rawLockRows = options.lockRowsU ?? 0;
+  if (!Number.isFinite(rawLockRows) || !Number.isInteger(rawLockRows) || rawLockRows < 0 || rawLockRows > 4) {
+    throw new RangeError('sculptPatchControlPoints: lockRowsU must be a finite integer in [0, 4]');
+  }
+  const rawFairing = options.fairingWeight ?? 0;
+  if (!Number.isFinite(rawFairing) || rawFairing < 0 || rawFairing > 0.5) {
+    throw new RangeError('sculptPatchControlPoints: fairingWeight must be a finite number in [0, 0.5]');
+  }
+  if (options.mirrorAxis !== undefined && options.mirrorAxis !== null && !VALID_MIRROR_AXES.has(options.mirrorAxis)) {
+    throw new RangeError(`sculptPatchControlPoints: mirrorAxis must be 'x' | 'y' | 'z' | null`);
+  }
+  const falloff = rawFalloff;
+  const lockRowsU = rawLockRows;
+  const fairing = rawFairing;
   const cps: [number, number, number][] = patch.controlPoints.map(p => [p[0], p[1], p[2]]);
 
   const mirrorV = options.mirrorAxis ? 3 - options.targetV : -1;
@@ -520,12 +585,27 @@ export function evaluateZebraStripeIntensity(
   viewDir: ClassAVec3,
   options: ZebraShaderOptions = {},
 ): number {
+  assertFiniteVec3(normal, 'evaluateZebraStripeIntensity: normal');
+  assertFiniteVec3(viewDir, 'evaluateZebraStripeIntensity: viewDir');
+  const stripeCount = options.stripeCount ?? 18;
+  if (!Number.isFinite(stripeCount) || stripeCount <= 0) {
+    throw new RangeError('evaluateZebraStripeIntensity: stripeCount must be a finite number > 0');
+  }
+  const angle = options.stripeAngleRad ?? 0;
+  if (!Number.isFinite(angle)) {
+    throw new RangeError('evaluateZebraStripeIntensity: stripeAngleRad must be finite');
+  }
+  const rawSharpness = options.sharpness ?? 10;
+  if (!Number.isFinite(rawSharpness) || rawSharpness <= 0) {
+    throw new RangeError('evaluateZebraStripeIntensity: sharpness must be a finite number > 0');
+  }
+  const mode = options.mode ?? 'zebra';
+  if (!VALID_ZEBRA_MODES.has(mode)) {
+    throw new RangeError(`evaluateZebraStripeIntensity: invalid mode ${String(mode)}`);
+  }
   const n = vNorm(normal);
   const v = vNorm(viewDir);
-  const stripeCount = options.stripeCount ?? 18;
-  const angle = options.stripeAngleRad ?? 0;
-  const sharpness = Math.max(1, options.sharpness ?? 10);
-  const mode = options.mode ?? 'zebra';
+  const sharpness = Math.max(1, rawSharpness);
 
   const smoothstep = (e0: number, e1: number, x: number) => {
     const t = Math.max(0, Math.min(1, (x - e0) / Math.max(1e-6, e1 - e0)));
@@ -563,7 +643,16 @@ export function buildCurvatureComb(
   combScaleMM = 350,
 ): CurvatureCombResult {
   assertPatch(patch);
-  const count = Math.max(3, Math.floor(samples));
+  if (sliceAxis !== 'u' && sliceAxis !== 'v') {
+    throw new RangeError(`buildCurvatureComb: sliceAxis must be 'u' or 'v'`);
+  }
+  if (!Number.isFinite(fixedParam)) {
+    throw new RangeError('buildCurvatureComb: fixedParam must be finite');
+  }
+  const count = assertBoundedSampleCount(samples, 'buildCurvatureComb: samples');
+  if (!Number.isFinite(combScaleMM)) {
+    throw new RangeError('buildCurvatureComb: combScaleMM must be finite');
+  }
   const teeth: CurvatureCombTooth[] = [];
   let maxAbs = 0;
   let inflections = 0;

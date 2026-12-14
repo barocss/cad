@@ -288,20 +288,50 @@ function solveCoupledShell3x3LowestHz(
  * Solves structural eigenmodes (`Kφ = ω²Mφ`) for an aluminum electric motor housing,
  * sorting the lowest `modeCount` modes and verifying accuracy against analytical shell theory (< 3%).
  */
+const MAX_NVH_MODES = 64;
+const MAX_NVH_FRF_BINS = 16_384;
+const MAX_NVH_ACOUSTIC_GRID_DIM = 1024;
+
 export function solveMotorHousingModalAnalysis(
   input: MotorHousingModalSpec = {},
 ): MotorHousingModalResult {
   const t0 = performance.now();
+  const radiusMM = input.radiusMM ?? 85;
+  const lengthMM = input.lengthMM ?? 180;
+  const wallThicknessMM = input.wallThicknessMM ?? 6.5;
+  const youngsModulusGPa = input.youngsModulusGPa ?? 69;
+  const poissonRatio = input.poissonRatio ?? 0.33;
+  const densityKgM3 = input.densityKgM3 ?? 2700;
+  const ribStiffnessMultiplier = input.ribStiffnessMultiplier ?? 1.0;
+  const rawModeCount = input.modeCount ?? 6;
+  const dampingRatio = input.dampingRatio ?? 0.015;
+  if (
+    !Number.isFinite(radiusMM) || radiusMM <= 0 ||
+    !Number.isFinite(lengthMM) || lengthMM <= 0 ||
+    !Number.isFinite(wallThicknessMM) || wallThicknessMM <= 0 ||
+    !Number.isFinite(youngsModulusGPa) || youngsModulusGPa <= 0 ||
+    !Number.isFinite(densityKgM3) || densityKgM3 <= 0 ||
+    !Number.isFinite(ribStiffnessMultiplier) || ribStiffnessMultiplier <= 0 ||
+    !Number.isFinite(dampingRatio) || dampingRatio <= 0
+  ) {
+    throw new RangeError('solveMotorHousingModalAnalysis: material and geometric parameters must be finite and > 0');
+  }
+  if (!Number.isFinite(poissonRatio) || poissonRatio <= -1 || poissonRatio >= 0.5) {
+    throw new RangeError('solveMotorHousingModalAnalysis: poissonRatio must be finite in (-1, 0.5)');
+  }
+  if (!Number.isFinite(rawModeCount) || rawModeCount < 1 || rawModeCount > MAX_NVH_MODES) {
+    throw new RangeError(`solveMotorHousingModalAnalysis: modeCount must be finite in [1, ${MAX_NVH_MODES}]`);
+  }
   const spec: Required<MotorHousingModalSpec> = {
-    radiusMM: input.radiusMM ?? 85,
-    lengthMM: input.lengthMM ?? 180,
-    wallThicknessMM: input.wallThicknessMM ?? 6.5,
-    youngsModulusGPa: input.youngsModulusGPa ?? 69,
-    poissonRatio: input.poissonRatio ?? 0.33,
-    densityKgM3: input.densityKgM3 ?? 2700,
-    ribStiffnessMultiplier: input.ribStiffnessMultiplier ?? 1.0,
-    modeCount: Math.max(4, Math.min(16, Math.floor(input.modeCount ?? 6))),
-    dampingRatio: input.dampingRatio ?? 0.015,
+    radiusMM,
+    lengthMM,
+    wallThicknessMM,
+    youngsModulusGPa,
+    poissonRatio,
+    densityKgM3,
+    ribStiffnessMultiplier,
+    modeCount: Math.max(4, Math.min(16, Math.floor(rawModeCount))),
+    dampingRatio,
   };
 
   // Enumerate circumferential n=2..7 and axial m=1..3 flexural shell wave pairs
@@ -382,7 +412,19 @@ export function computeModalFrfAndResonance(
 ): ModalFrfResult {
   const fMin = options.fMinHz ?? 400;
   const fMax = options.fMaxHz ?? Math.max(5000, (modal.modes[modal.modes.length - 1]?.frequencyHz ?? 4000) * 1.25);
-  const bins = Math.max(64, Math.floor(options.bins ?? 240));
+  const rawBins = options.bins ?? 240;
+  if (!Number.isFinite(fMin) || fMin <= 0 || !Number.isFinite(fMax) || fMax <= fMin) {
+    throw new RangeError('computeModalFrfAndResonance: fMinHz and fMaxHz must be finite with 0 < fMinHz < fMaxHz');
+  }
+  if (!Number.isFinite(rawBins) || rawBins < 1 || rawBins > MAX_NVH_FRF_BINS) {
+    throw new RangeError(`computeModalFrfAndResonance: bins must be finite in [1, ${MAX_NVH_FRF_BINS}]`);
+  }
+  for (const exc of excitations) {
+    if (!Number.isFinite(exc.frequencyHz) || exc.frequencyHz <= 0) {
+      throw new RangeError('computeModalFrfAndResonance: excitation frequencyHz must be finite and > 0');
+    }
+  }
+  const bins = Math.max(64, Math.floor(rawBins));
   const zeta = modal.spec.dampingRatio;
 
   const frequenciesHz = new Float32Array(bins);
@@ -475,12 +517,35 @@ export function evaluateRayleighAcousticField(
     readonly phaseRad?: number;
   } = {},
 ): RayleighAcousticFieldResult {
-  const mode = modal.modes[Math.max(0, Math.min(modal.modes.length - 1, modeIndex1Based - 1))];
-  const nx = Math.max(24, Math.floor(options.nx ?? 84));
-  const ny = Math.max(24, Math.floor(options.ny ?? 84));
+  if (!modal || !Array.isArray(modal.modes) || modal.modes.length === 0) {
+    throw new RangeError('evaluateRayleighAcousticField: modal.modes must be non-empty');
+  }
+  if (!Number.isFinite(modeIndex1Based)) {
+    throw new RangeError('evaluateRayleighAcousticField: modeIndex1Based must be finite');
+  }
+  const rawNx = options.nx ?? 84;
+  const rawNy = options.ny ?? 84;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > MAX_NVH_ACOUSTIC_GRID_DIM) {
+    throw new RangeError(`evaluateRayleighAcousticField: nx must be finite in [1, ${MAX_NVH_ACOUSTIC_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > MAX_NVH_ACOUSTIC_GRID_DIM) {
+    throw new RangeError(`evaluateRayleighAcousticField: ny must be finite in [1, ${MAX_NVH_ACOUSTIC_GRID_DIM}]`);
+  }
   const fieldExtentMM = options.fieldExtentMM ?? 1200;
   const vPeak = options.surfacePeakVelMPerS ?? 0.018; // 18 mm/s resonant housing vibration velocity
   const phaseRad = options.phaseRad ?? 0;
+  if (!Number.isFinite(fieldExtentMM) || fieldExtentMM <= 0) {
+    throw new RangeError('evaluateRayleighAcousticField: fieldExtentMM must be finite and > 0');
+  }
+  if (!Number.isFinite(vPeak) || vPeak < 0) {
+    throw new RangeError('evaluateRayleighAcousticField: surfacePeakVelMPerS must be finite and >= 0');
+  }
+  if (!Number.isFinite(phaseRad)) {
+    throw new RangeError('evaluateRayleighAcousticField: phaseRad must be finite');
+  }
+  const mode = modal.modes[Math.max(0, Math.min(modal.modes.length - 1, Math.floor(modeIndex1Based) - 1))];
+  const nx = Math.max(24, Math.floor(rawNx));
+  const ny = Math.max(24, Math.floor(rawNy));
 
   const cAir = 343.0; // m/s
   const rhoAir = 1.21; // kg/m³

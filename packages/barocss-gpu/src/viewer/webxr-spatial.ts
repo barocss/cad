@@ -225,7 +225,7 @@ fn fs_webxr_stereo(in: XrVertOut) -> @location(0) vec4<f32> {
 
   // Foveated specular quality modulation (full glossy specular inside foveal ring)
   let rNdc = length(in.ndcXy);
-  let inFovea = smoothstep(xr.foveationParams.x + 0.18, xr.foveationParams.x, rNdc);
+  let inFovea = 1.0 - smoothstep(xr.foveationParams.x, xr.foveationParams.x + 0.18, rNdc);
   let specPow = mix(12.0, 36.0, inFovea);
   let spec = pow(max(0.0, dot(n, halfVec)), specPow) * mix(0.12, 0.34, inFovea);
 
