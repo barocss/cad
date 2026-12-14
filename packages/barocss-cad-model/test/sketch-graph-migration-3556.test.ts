@@ -356,4 +356,95 @@ describe('Lossless Legacy Loop Sketch -> Sketch Graph Migration (#3556)', () => 
     assert.equal(freshGraph.schemaVersion, SKETCH_SCHEMA_VERSION_GRAPH);
     assert.equal(freshGraph.autoMigrated, false);
   });
+
+  it('12. (#3657) Migrates 4-level concentric profile (outer -> recess -> inner boss -> center bore) without double-subtracting bore area', () => {
+    const shapes: SketchShape[] = [
+      { kind: 'rectangle', a: [0, 0], b: [100, 100] }, // depth 0 (include): 10,000 mm^2
+      { kind: 'circle', c: [50, 50], r: 40 },          // depth 1 (exclude): -1600*pi
+      { kind: 'circle', c: [50, 50], r: 20 },          // depth 2 (include): +400*pi
+      { kind: 'circle', c: [50, 50], r: 5 },           // depth 3 (exclude): -25*pi
+    ];
+    const expectedNetArea = 10000 - Math.PI * (40 * 40 - 20 * 20 + 5 * 5); // 10000 - 1225*pi ≈ 6151.55 mm^2
+    const expectedNetVol = expectedNetArea * 10;
+
+    const res = migrateLegacySketchToGraph(shapes, { verifyExtrudeDepthMm: 10 });
+    assert.equal(res.ok, true, `4-level concentric migration failed: ${JSON.stringify(res.diagnostic)} report=${JSON.stringify(res.report)}`);
+    assert.ok(res.migrated);
+    assert.equal(res.report.passed, true);
+    assert.equal(res.report.extrudeValid, true);
+    assert.equal(res.migrated.regionRefs.length, 4);
+    assert.equal(res.migrated.regionRefs.filter(r => r.intent === 'include').length, 2);
+    assert.equal(res.migrated.regionRefs.filter(r => r.intent === 'exclude').length, 2);
+    assert.ok(
+      Math.abs(res.report.beforeAreaMm2 - expectedNetArea) < 1e-1,
+      `beforeArea=${res.report.beforeAreaMm2} expected=${expectedNetArea}`,
+    );
+    assert.ok(
+      Math.abs(res.report.afterAreaMm2 - expectedNetArea) < 1e-1,
+      `afterArea=${res.report.afterAreaMm2} expected=${expectedNetArea} (must not double-subtract inner bore)`,
+    );
+    assert.ok(res.report.areaRelError <= 1e-4, `areaRelError=${res.report.areaRelError}`);
+    assert.ok(
+      Math.abs(res.report.afterVolumeMm3 - expectedNetVol) < 1.0,
+      `afterVol=${res.report.afterVolumeMm3} expected=${expectedNetVol}`,
+    );
+    assert.ok(res.report.volumeRelError <= 1e-4, `volumeRelError=${res.report.volumeRelError}`);
+  });
+
+  it('13. (#3657) Anchors migrated circles by center so editing circle:radius preserves center (cx, cy) without eccentric drift', () => {
+    const shapes: SketchShape[] = [
+      { kind: 'rectangle', a: [0, 0], b: [50, 30] },
+      { kind: 'circle', c: [25, 15], r: 6 },
+    ];
+    const res = migrateLegacySketchToGraph(shapes, { verifyExtrudeDepthMm: 10 });
+    assert.equal(res.ok, true, res.diagnostic?.message);
+    assert.ok(res.migrated);
+
+    const radConstraintId = res.migrated.entityIdMap.constraints['1:circle:radius'];
+    const v0Id = res.migrated.entityIdMap.vertices['1:0'];
+    const v1Id = res.migrated.entityIdMap.vertices['1:1'];
+    assert.ok(radConstraintId && v0Id && v1Id);
+
+    const edited = applySketchGraphOps(res.migrated.graph, [
+      { type: 'set_dimension', constraintId: radConstraintId, value: 10 },
+    ]);
+    assert.equal(edited.opResults[0]?.ok, true, `set_dimension op failed: ${JSON.stringify(edited.opResults)} conflicts=${JSON.stringify(edited.conflicts)}`);
+    assert.equal(edited.solved, true, `edit failed: ${JSON.stringify(edited.conflicts)}`);
+
+    const v0 = edited.sketch.vertices.find(v => v.id === v0Id);
+    const v1 = edited.sketch.vertices.find(v => v.id === v1Id);
+    assert.ok(v0 && v1);
+    const cx = 0.5 * (v0.x + v1.x);
+    const cy = 0.5 * (v0.y + v1.y);
+    const rSolved = 0.5 * Math.hypot(v0.x - v1.x, v0.y - v1.y);
+    assert.ok(Math.abs(cx - 25) < 1e-4, `expected circle center X=25 invariant, got ${cx}`);
+    assert.ok(Math.abs(cy - 15) < 1e-4, `expected circle center Y=15 invariant, got ${cy}`);
+    assert.ok(Math.abs(rSolved - 10) < 1e-4, `expected circle radius 10, got ${rSolved}`);
+  });
+
+  it('14. (#3657) Migrates polygon equal rule between two arc segments to equal_radius constraint', () => {
+    const polyWithEqualArcs: SketchShape = {
+      kind: 'polygon',
+      closed: true,
+      points: [[0, 0], [30, 0], [30, 20], [0, 20]],
+      bulges: [0, 0.35, 0, 0.35],
+      rules: [{ kind: 'equal', a: 1, b: 3 }],
+      ids: ['bot', 'right_arc', 'top', 'left_arc'],
+    };
+
+    const res = migrateLegacySketchToGraph(polyWithEqualArcs, { verifyExtrudeDepthMm: 10 });
+    assert.equal(res.ok, true, res.diagnostic?.message);
+    assert.ok(res.migrated);
+    assert.equal(
+      res.report.skippedConstraintKeys.some(k => k.includes(':equal')),
+      false,
+      `arc equal rule must migrate rather than be skipped: ${JSON.stringify(res.report.skippedConstraintKeys)}`,
+    );
+    const migratedCid = res.migrated.entityIdMap.constraints['0:rule:0'];
+    assert.ok(migratedCid, 'expected migrated constraint id for 0:rule:0');
+    const c = res.migrated.graph.constraints.find(item => item.id === migratedCid);
+    assert.ok(c && c.kind === 'equal_radius', `expected equal_radius constraint, got ${JSON.stringify(c)}`);
+    assert.equal(c.segmentAId, res.migrated.entityIdMap.segments['right_arc']);
+    assert.equal(c.segmentBId, res.migrated.entityIdMap.segments['left_arc']);
+  });
 });

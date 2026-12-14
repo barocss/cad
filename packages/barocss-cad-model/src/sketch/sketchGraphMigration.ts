@@ -523,7 +523,9 @@ export function migrateLegacySketchToGraph(
       pushEdge(si, 1, s.ids?.[0] ? `${s.ids[0]}#2` : undefined, { startVertexId: v1, endVertexId: v0, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
       if (!isConstruction) {
         if (anchorPrimitives) {
-          pushConstraint(`${si}:circle:fix0`, { kind: 'fixed', vertexId: v0, x: s.c[0] + s.r, y: s.c[1] });
+          // Anchor the circle by its center (rather than perimeter vertex v0) so editing
+          // `circle:radius` keeps center (cx, cy) invariant (#3657).
+          pushConstraint(`${si}:circle:fix_center`, { kind: 'fixed', segmentId: e0, x: s.c[0], y: s.c[1] });
           pushConstraint(`${si}:circle:h`, { kind: 'horizontal', aVertexId: v0, bVertexId: v1 });
         }
         pushConstraint(`${si}:circle:radius`, { kind: 'radius', segmentId: e0, value: s.r });
@@ -696,6 +698,8 @@ export function migrateLegacySketchToGraph(
             pushConstraint(key, { kind: 'perpendicular', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
           } else if (r.kind === 'equal' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'line' && edgeKinds[r.b] === 'line') {
             pushConstraint(key, { kind: 'equal_length', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
+          } else if (r.kind === 'equal' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'arc' && edgeKinds[r.b] === 'arc') {
+            pushConstraint(key, { kind: 'equal_radius', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
           } else if (r.kind === 'distance' && polyVerts[r.a] && polyVerts[r.b] && r.value > 0) {
             pushConstraint(key, { kind: 'distance', aVertexId: polyVerts[r.a], bVertexId: polyVerts[r.b], value: r.value });
           } else if (r.kind === 'angle' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'line' && edgeKinds[r.b] === 'line') {
@@ -788,23 +792,41 @@ export function migrateLegacySketchToGraph(
     hasClosedGeometry ? { validateExtrude: { depthMm }, regionToleranceMm: weldTol } : { regionToleranceMm: weldTol },
   );
 
-  // Compute exact net active area after migration (sum of include regions minus enclosed exclude holes).
+  // Compute exact net active area after migration via the same boolean subtract semantics as
+  // measureLegacyReferenceGeometry, avoiding double-subtracting depth>=3 concentric holes (#3657).
   let afterAreaMm2 = 0;
   const evalActive = evalGraph.regions.filter(r => r.role === 'active');
   const evalHoles = evalGraph.regions.filter(r => r.role === 'hole');
   const postDetected = detectVectorNetworkRegions({ vertices: evalGraph.sketch.vertices, edges: evalGraph.sketch.edges }, weldTol);
   const postById = new Map(postDetected.map(r => [r.id, r]));
   for (const ar of evalActive) {
-    let a = ar.area;
     const arFull = postById.get(ar.id);
-    if (arFull) {
-      for (const hr of evalHoles) {
-        if (locateInRegion(hr.interiorPoint, arFull.curveRegion, weldTol) === 'in') {
-          a -= hr.area;
-        }
+    if (!arFull) {
+      afterAreaMm2 += Math.max(0, ar.area);
+      continue;
+    }
+    const nestedHoles: CurveRegion2[] = [];
+    for (const hr of evalHoles) {
+      const hrFull = postById.get(hr.id);
+      if (hrFull && locateInRegion(hr.interiorPoint, arFull.curveRegion, weldTol) === 'in') {
+        nestedHoles.push(hrFull.curveRegion);
       }
     }
-    afterAreaMm2 += Math.max(0, a);
+    if (nestedHoles.length > 0) {
+      const cut = evaluateSketchBoolean2D(
+        [
+          { id: ar.id, kind: 'regions', regions: [arFull.curveRegion] },
+          { id: '__migrated_holes', kind: 'regions', regions: nestedHoles },
+        ],
+        'subtract',
+        weldTol,
+      );
+      for (const cr of cut.regions) {
+        afterAreaMm2 += regionMoments(cr.curveRegion)[0];
+      }
+    } else {
+      afterAreaMm2 += Math.max(0, ar.area);
+    }
   }
 
   const afterVolumeMm3 = hasClosedGeometry ? (evalGraph.extrudeValidation?.totalVolumeMm3 ?? 0) : 0;

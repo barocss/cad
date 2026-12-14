@@ -71,7 +71,7 @@ export type SketchGraphDimensionKind =
   | 'arc_angle';
 
 export type SketchGraphConstraint =
-  | { readonly id: string; readonly kind: 'fixed'; readonly vertexId: string; readonly x?: number; readonly y?: number }
+  | { readonly id: string; readonly kind: 'fixed'; readonly vertexId?: string; readonly segmentId?: string; readonly x?: number; readonly y?: number }
   | { readonly id: string; readonly kind: 'coincident'; readonly aVertexId: string; readonly bVertexId: string }
   | { readonly id: string; readonly kind: 'horizontal'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
   | { readonly id: string; readonly kind: 'vertical'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
@@ -99,7 +99,7 @@ export type SketchGraphConstraint =
 export type SketchGraphDimensionConstraint = Extract<SketchGraphConstraint, { readonly kind: SketchGraphDimensionKind }>;
 
 export type SketchGraphConstraintInput =
-  | { readonly id?: string; readonly kind: 'fixed'; readonly vertexId: string; readonly x?: number; readonly y?: number }
+  | { readonly id?: string; readonly kind: 'fixed'; readonly vertexId?: string; readonly segmentId?: string; readonly x?: number; readonly y?: number }
   | { readonly id?: string; readonly kind: 'coincident'; readonly aVertexId: string; readonly bVertexId: string }
   | { readonly id?: string; readonly kind: 'horizontal'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
   | { readonly id?: string; readonly kind: 'vertical'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
@@ -573,7 +573,8 @@ function constraintEntityIds(c: SketchGraphConstraint): string[] {
   const ids: string[] = [c.id];
   switch (c.kind) {
     case 'fixed':
-      ids.push(c.vertexId);
+      if (c.vertexId) ids.push(c.vertexId);
+      if (c.segmentId) ids.push(c.segmentId);
       break;
     case 'coincident':
     case 'distance':
@@ -622,6 +623,7 @@ function constraintEntityIds(c: SketchGraphConstraint): string[] {
 
 function constraintReferencesSegment(c: SketchGraphConstraint, segmentId: string): boolean {
   switch (c.kind) {
+    case 'fixed':
     case 'horizontal':
     case 'vertical':
       return c.segmentId === segmentId;
@@ -808,6 +810,31 @@ function buildGcsFromSketchGraph(
 
     switch (c.kind) {
       case 'fixed': {
+        if (c.segmentId) {
+          const aMeta = arcCenterByEdge.get(c.segmentId);
+          const ea = eMap.get(c.segmentId);
+          const info = arcInfoByEdge.get(c.segmentId);
+          if (!aMeta || !ea || !info) break;
+          pushConstraint(
+            { id: c.id, kind: 'fixed', pointId: aMeta.centerPointId, x: c.x ?? info.center[0], y: c.y ?? info.center[1] },
+            c.id,
+          );
+          // For a 180-degree semicircle arc, keep the fixed center collinear with (start, end)
+          // so diametric endpoints expand symmetrically around (cx, cy) when radius is edited (#3657).
+          if (Math.abs(Math.abs(ea.bulge ?? 0) - 1) < 1e-6) {
+            pushConstraint(
+              {
+                id: `${c.id}__semi`,
+                kind: 'point-on-line',
+                pointId: aMeta.centerPointId,
+                lineId: ensureVirtualLine(ea.startVertexId, ea.endVertexId),
+              },
+              c.id,
+            );
+          }
+          break;
+        }
+        if (!c.vertexId) break;
         const v = vMap.get(c.vertexId);
         if (!v) break;
         pushConstraint({ id: c.id, kind: 'fixed', pointId: c.vertexId, x: c.x ?? v.x, y: c.y ?? v.y }, c.id);
@@ -1701,6 +1728,22 @@ function validateConstraintPreconditions(
 
   switch (c.kind) {
     case 'fixed': {
+      if (c.segmentId) {
+        const e = eMap.get(c.segmentId);
+        if (!e) {
+          return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [c.segmentId], message: `Unknown segment '${c.segmentId}' for fixed center constraint.` };
+        }
+        if (e.kind !== 'arc' || Math.abs(e.bulge ?? 0) <= GEOM_EPS) {
+          return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.segmentId], message: `Fixed center constraint requires an arc segment ('${c.segmentId}').` };
+        }
+        if ((c.x !== undefined && !isFiniteNum(c.x)) || (c.y !== undefined && !isFiniteNum(c.y))) {
+          return { ok: false, code: 'INVALID_COORDINATE', entityIds: [c.segmentId], message: 'Fixed constraint coordinates must be finite.' };
+        }
+        return { ok: true };
+      }
+      if (!c.vertexId) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [], message: 'Fixed constraint requires vertexId or arc segmentId.' };
+      }
       const m = requireVertex(c.vertexId);
       if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown vertex '${m}' for fixed constraint.` };
       if ((c.x !== undefined && !isFiniteNum(c.x)) || (c.y !== undefined && !isFiniteNum(c.y))) {
